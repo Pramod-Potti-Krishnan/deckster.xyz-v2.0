@@ -115,6 +115,7 @@ export function stripPl61DashboardThumbnail(rel, text) {
 export const PL61_SCOPE_FILES = new Set([
   "app/(app)/dashboard/page.tsx",
   "hooks/use-studio-deck-card-thumbnail.tsx",
+  "scripts/test-studio-audit-previews.mjs",
   "scripts/test-studio-create-word.mjs",
   "scripts/test-studio-deck-card-count.mjs",
   "scripts/test-studio-deck-card-thumbnail.mjs",
