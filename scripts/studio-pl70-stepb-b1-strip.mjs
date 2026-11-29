@@ -14,6 +14,8 @@ export const PL70_B1_SCOPE_FILES = new Set([
   '.env.example',
   'scripts/studio-pl70-stepb-b1-strip.mjs',
   'scripts/test-studio-pl70-b1-server-duplicate.mjs',
+  'scripts/test-studio-compose-entitlement.mjs',
+  'scripts/test-studio-pl61-dashboard-thumbnail.mjs',
   'scripts/studio-later-changes.mjs',
 ])
 
@@ -42,7 +44,13 @@ export function stripPl70B1(rel, text) {
     }
     return reg
   }
-  if (rel === PL70_B1_CLIENT_FILE) {
+  if (rel === 'scripts/test-studio-pl61-dashboard-thumbnail.mjs') {
+    return text.replace(
+      "  assert.ok(registry.LATER_STRIPS.includes(strip.stripPl61DashboardThumbnail), 'the strip is registered') // LATER-CHANGES: registry read (PL-70-STEPB-B1)\n",
+      "  assert.equal(registry.LATER_STRIPS.at(-1), strip.stripPl61DashboardThumbnail, 'the strip is registered, last')\n",
+    )
+  }
+  if (rel === PL70_B1_CLIENT_FILE || rel === 'scripts/test-studio-compose-entitlement.mjs') {
     return text.split('\n').filter((line) => !line.includes(PL70_B1_MARK)).join('\n')
   }
   return text

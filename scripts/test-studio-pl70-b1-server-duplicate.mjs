@@ -80,7 +80,7 @@ const FRESH_SESSION = '44444444-4444-4444-8444-444444444444'
 const OP_ID = '55555555-5555-4555-8555-555555555555'
 const LAYOUT_URL = 'https://layout.example.invalid'
 const DIRECTOR_URL = 'https://director.example.invalid'
-const LAYOUT_TOKEN = 'test-layout-service-token-redacted'
+const LAYOUT_TOKEN = 'fake-layout-tok'
 const VIEWER_TICKET = 'test-edit-viewer-ticket-token'
 const ENTITLEMENT_VAL = 'deckster-rest-v1.test-entitlement'
 const NOW = new Date('2026-11-29T02:00:00.000Z')
@@ -543,6 +543,13 @@ await check('10. strip restores lib/studio-duplicate-deck.ts, registry, and .env
   const strippedClient = stripPl70B1(CLIENT_LIB, read(CLIENT_LIB))
   assert.equal(strippedClient, baseClient)
   assert.equal(stripPl70B1(CLIENT_LIB, strippedClient), baseClient)
+
+  for (const rel of ['scripts/test-studio-compose-entitlement.mjs', 'scripts/test-studio-pl61-dashboard-thumbnail.mjs']) {
+    const prior = git('show', `${PL70_B1_BASE_COMMIT}:${rel}`)
+    const current = read(rel)
+    assert.ok(current !== prior, `${rel} contains its B1 proof adjustment`)
+    assert.equal(stripPl70B1(rel, current), prior, `${rel} restores byte-for-byte`)
+  }
 
   const baseReg = git('show', `${PL70_B1_BASE_COMMIT}:scripts/studio-later-changes.mjs`)
   const strippedReg = stripPl70B1('scripts/studio-later-changes.mjs', read('scripts/studio-later-changes.mjs'))
