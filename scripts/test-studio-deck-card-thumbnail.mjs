@@ -23,7 +23,8 @@ import { stripAuditConsole } from './studio-audit-console-strip.mjs' // LATER-CH
 import { stripAuditPreviews } from './studio-audit-previews-strip.mjs' // LATER-CHANGES: registry read (AUDIT-PREVIEWS)
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
+import { stripPl61DashboardThumbnail } from './studio-pl61-dashboard-thumbnail-strip.mjs' // LATER-CHANGES: registry read (PL-61): the Decks page's marked lines come out first
+const read = rel => (rel === DASHBOARD_PAGE ? stripPl61DashboardThumbnail(rel, fs.readFileSync(path.join(root, rel), 'utf8')) : fs.readFileSync(path.join(root, rel), 'utf8')) // LATER-CHANGES: registry read (PL-61): the Decks page's marked lines come out first
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
 const sha = text => crypto.createHash('sha256').update(text).digest('hex')
 const LIB = 'lib/studio-deck-card-thumbnail.ts'
