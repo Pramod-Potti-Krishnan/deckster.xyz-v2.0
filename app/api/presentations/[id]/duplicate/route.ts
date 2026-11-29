@@ -99,7 +99,6 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           where: {
             id: sessionId,
             userId,
-            status: { not: 'deleted' },
           },
           select: COPY_SESSION_SELECT,
         }),
@@ -124,6 +123,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       finalizeCopySession: async ({
         sessionId,
         userId,
+        title,
         slot,
         presentationId,
         presentationUrl,
@@ -143,6 +143,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           where: { id: sessionId, userId },
           data: {
             ...slotFields,
+            title,
+            status: 'active',
             currentStage,
             slideCount,
             lastMessageAt,
@@ -165,7 +167,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       },
       softDeleteSession: async (sessionId, userId) => {
         const updated = await prisma.chatSession.updateMany({
-          where: { id: sessionId, userId },
+          where: {
+            id: sessionId,
+            userId,
+            status: { not: 'deleted' },
+            finalPresentationId: null,
+            strawmanPresentationId: null,
+            blankPresentationId: null,
+          },
           data: { status: 'deleted', updatedAt: new Date() },
         })
         return updated.count > 0

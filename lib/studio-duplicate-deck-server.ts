@@ -127,6 +127,7 @@ export interface SourceSessionRecord {
 export interface FinalizeCopySessionInput {
   sessionId: string
   userId: string
+  title: string
   slot: ServerDeckSlot
   presentationId: string
   presentationUrl: string
@@ -199,6 +200,18 @@ function sessionHoldsCopyId(session: Record<string, unknown>, slot: ServerDeckSl
       : slot === 'strawman' ? 'strawmanPresentationId'
         : 'blankPresentationId'
   return session[key] === copyId
+}
+
+function isIncompleteCopySession(session: Record<string, unknown>): boolean {
+  for (const key of ['finalPresentationId', 'strawmanPresentationId', 'blankPresentationId'] as const) {
+    const val = session[key]
+    if (typeof val === 'string' && val.trim().length > 0) return false
+  }
+  return true
+}
+
+function isCompletedCopySession(session: Record<string, unknown>, slot: ServerDeckSlot, copyId: string): boolean {
+  return session.status !== 'deleted' && sessionHoldsCopyId(session, slot, copyId)
 }
 
 function isUniqueConstraintError(error: unknown): boolean {
@@ -503,28 +516,36 @@ export async function executeServerDuplicateDeck(args: {
   const layoutReused = layoutBody.reused === true
   const responseSlot: DeckSlot = resolvedSlot === 'blank' ? 'strawman' : resolvedSlot
 
-  // 4. Idempotent Studio ChatSession reuse (sequential & concurrent P2002 retries).
+  // 4. Idempotent Studio ChatSession reuse (sequential, transient-failure recovery, & concurrent P2002 retries).
+  const completedResponse = async (session: Record<string, unknown>): Promise<ServerDuplicateDeckResponse> => {
+    const directorAdopted = await tryDirectorAdopt({ deps, newSessionId, userId, copyId, log })
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        sessionId: newSessionId,
+        title: typeof session.title === 'string' && session.title ? session.title : copyTitle,
+        slot: responseSlot,
+        presentationId: copyId,
+        presentationUrl,
+        slideCount: typeof session.slideCount === 'number' ? session.slideCount : slideCount,
+        currentStage: typeof session.currentStage === 'number' ? session.currentStage : currentStage,
+        reused: true,
+        directorAdopted,
+        session,
+      },
+    }
+  }
+
   let createdByThisCall = false
   try {
     let existing = await deps.findExistingCopySession(newSessionId, userId)
-    if (existing && sessionHoldsCopyId(existing, resolvedSlot, copyId)) {
-      const directorAdopted = await tryDirectorAdopt({ deps, newSessionId, userId, copyId, log })
-      return {
-        status: 200,
-        body: {
-          ok: true,
-          sessionId: newSessionId,
-          title: typeof existing.title === 'string' && existing.title ? existing.title : copyTitle,
-          slot: responseSlot,
-          presentationId: copyId,
-          presentationUrl,
-          slideCount: typeof existing.slideCount === 'number' ? existing.slideCount : slideCount,
-          currentStage: typeof existing.currentStage === 'number' ? existing.currentStage : currentStage,
-          reused: true,
-          directorAdopted,
-          session: existing,
-        },
-      }
+    if (existing && isCompletedCopySession(existing, resolvedSlot, copyId)) {
+      return await completedResponse(existing)
+    }
+    if (existing && !isIncompleteCopySession(existing)) {
+      log('refused', 'duplicate_session_conflict')
+      return { status: 409, body: { ok: false, error: 'duplicate_session_conflict' } }
     }
 
     let reusedSession = Boolean(existing)
@@ -544,24 +565,12 @@ export async function executeServerDuplicateDeck(args: {
           log('refused', 'duplicate_session_conflict')
           return { status: 409, body: { ok: false, error: 'duplicate_session_conflict' } }
         }
-        if (sessionHoldsCopyId(raced, resolvedSlot, copyId)) {
-          const directorAdopted = await tryDirectorAdopt({ deps, newSessionId, userId, copyId, log })
-          return {
-            status: 200,
-            body: {
-              ok: true,
-              sessionId: newSessionId,
-              title: typeof raced.title === 'string' && raced.title ? raced.title : copyTitle,
-              slot: responseSlot,
-              presentationId: copyId,
-              presentationUrl,
-              slideCount: typeof raced.slideCount === 'number' ? raced.slideCount : slideCount,
-              currentStage: typeof raced.currentStage === 'number' ? raced.currentStage : currentStage,
-              reused: true,
-              directorAdopted,
-              session: raced,
-            },
-          }
+        if (isCompletedCopySession(raced, resolvedSlot, copyId)) {
+          return await completedResponse(raced)
+        }
+        if (!isIncompleteCopySession(raced)) {
+          log('refused', 'duplicate_session_conflict')
+          return { status: 409, body: { ok: false, error: 'duplicate_session_conflict' } }
         }
         existing = raced
         reusedSession = true
@@ -571,6 +580,7 @@ export async function executeServerDuplicateDeck(args: {
     const finalizedSession = await deps.finalizeCopySession({
       sessionId: newSessionId,
       userId,
+      title: copyTitle,
       slot: resolvedSlot,
       presentationId: copyId,
       presentationUrl,
@@ -599,16 +609,42 @@ export async function executeServerDuplicateDeck(args: {
       },
     }
   } catch {
-    log('error', 'session_persist_failed')
+    // Re-check shared session state before any cleanup: if a concurrent retry already completed
+    // this exact copy session, preserve it and return 200 instead of deleting a live deck.
+    let current: Record<string, unknown> | null = null
+    try {
+      current = await deps.findExistingCopySession(newSessionId, userId)
+    } catch {
+      current = null
+    }
+    if (current && isCompletedCopySession(current, resolvedSlot, copyId)) {
+      return await completedResponse(current)
+    }
+
     let sessionCleanup: 'removed' | 'failed' = 'removed'
-    if (createdByThisCall) {
+    if (createdByThisCall && (!current || isIncompleteCopySession(current))) {
+      let cleaned = false
       try {
-        const cleaned = await deps.softDeleteSession(newSessionId, userId)
-        sessionCleanup = cleaned ? 'removed' : 'failed'
+        cleaned = await deps.softDeleteSession(newSessionId, userId)
       } catch {
+        cleaned = false
+      }
+      if (!cleaned) {
+        // Atomic incomplete-only updateMany matched 0 rows: re-read once in case a concurrent
+        // retry finalized the session in the narrow window between read and updateMany.
+        let afterSoftDelete: Record<string, unknown> | null = null
+        try {
+          afterSoftDelete = await deps.findExistingCopySession(newSessionId, userId)
+        } catch {
+          afterSoftDelete = null
+        }
+        if (afterSoftDelete && isCompletedCopySession(afterSoftDelete, resolvedSlot, copyId)) {
+          return await completedResponse(afterSoftDelete)
+        }
         sessionCleanup = 'failed'
       }
     }
+    log('error', 'session_persist_failed')
     return {
       status: 500,
       body: {

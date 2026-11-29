@@ -134,7 +134,7 @@ function makeServerDeps(over = {}) {
     findExistingCopySession: async (sessionId, userId) => {
       calls.findExistingCopy.push({ sessionId, userId })
       const row = sessions.get(sessionId)
-      if (!row || row.userId !== userId || row.status === 'deleted') return null
+      if (!row || row.userId !== userId) return null
       return { ...row }
     },
     createCopySession: async (input) => {
@@ -166,6 +166,8 @@ function makeServerDeps(over = {}) {
       const prev = sessions.get(input.sessionId) ?? { id: input.sessionId, userId: input.userId, title: 'Board Deck Q4 (copy)', status: 'active' }
       const updated = {
         ...prev,
+        title: input.title ?? prev.title,
+        status: 'active',
         createdAt: NOW.toISOString(),
         updatedAt: NOW.toISOString(),
         currentStage: input.currentStage,
@@ -183,11 +185,18 @@ function makeServerDeps(over = {}) {
     softDeleteSession: async (sessionId, userId) => {
       calls.softDelete.push({ sessionId, userId })
       const row = sessions.get(sessionId)
-      if (row && row.userId === userId) {
+      if (
+        row &&
+        row.userId === userId &&
+        row.status !== 'deleted' &&
+        !row.finalPresentationId &&
+        !row.strawmanPresentationId &&
+        !row.blankPresentationId
+      ) {
         row.status = 'deleted'
         return true
       }
-      return true
+      return false
     },
     layoutServiceToken: () => LAYOUT_TOKEN,
     layoutBaseUrl: () => LAYOUT_URL,
@@ -734,6 +743,152 @@ await check('15. Layout /viewer-ticket?scope=edit 403/404(auth-off)/503/missing-
   }
 })
 
+// 10b. REVIEW-CX remaining P2: transient finalization failure recovery & concurrent-completion preservation
+await check('16. transient finalization failure soft-deletes incomplete row and retry recovers to 200 (never 409); user-deleted completed deck still refuses 409', async () => {
+  const srv = loadTs(SERVER_LIB, { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' })
+  let finalizeAttempt = 0
+  const base = makeServerDeps()
+  const origFinalize = base.deps.finalizeCopySession
+  base.deps.finalizeCopySession = async (input) => {
+    finalizeAttempt += 1
+    if (finalizeAttempt === 1) throw new Error('transient db timeout')
+    return await origFinalize(input)
+  }
+
+  // First attempt: creates row, fails finalization, soft-deletes incomplete row -> 500
+  const first = await srv.executeServerDuplicateDeck({
+    presentationId: SRC_PRES,
+    rawBody: { sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' },
+    deps: base.deps,
+  })
+  assert.equal(first.status, 500)
+  assert.equal(first.body.error, 'session_unfinished')
+  assert.equal(first.body.sessionCleanup, 'removed')
+  const sid = srv.deriveCopySessionId(USER_A, SRC_SESSION, SRC_PRES, OP_ID)
+  assert.equal(base.sessions.get(sid)?.status, 'deleted')
+  assert.equal(base.sessions.get(sid)?.finalPresentationId, null)
+
+  // Retry with the same operationId: recovers soft-deleted incomplete row -> 200 (NEVER 409!)
+  const second = await srv.executeServerDuplicateDeck({
+    presentationId: SRC_PRES,
+    rawBody: { sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' },
+    deps: base.deps,
+  })
+  assert.equal(second.status, 200)
+  assert.equal(second.body.ok, true)
+  assert.equal(second.body.sessionId, sid)
+  assert.equal(second.body.reused, true)
+  assert.equal(base.sessions.size, 1)
+  assert.equal(base.sessions.get(sid)?.status, 'active')
+  assert.equal(base.sessions.get(sid)?.finalPresentationId, COPY_PRES)
+
+  // User later deletes the completed copy deck -> retry with same operationId refuses 409 (never resurrects)
+  base.sessions.get(sid).status = 'deleted'
+  const third = await srv.executeServerDuplicateDeck({
+    presentationId: SRC_PRES,
+    rawBody: { sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' },
+    deps: base.deps,
+  })
+  assert.equal(third.status, 409)
+  assert.equal(third.body.error, 'duplicate_session_conflict')
+})
+
+await check('17. concurrent interleaving: creator failure after peer finalization preserves completed session (0 softDelete, returns 200) + route.ts atomic null-slot guard', async () => {
+  const srv = loadTs(SERVER_LIB, { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' })
+  const base = makeServerDeps()
+  const origFinalize = base.deps.finalizeCopySession
+
+  let releaseReq1Finalize
+  const req1StartedFinalize = new Promise((resolve) => {
+    let callNum = 0
+    base.deps.finalizeCopySession = async (input) => {
+      callNum += 1
+      if (callNum === 1) {
+        resolve()
+        await new Promise((r) => { releaseReq1Finalize = r })
+        throw new Error('creator finalization timed out after peer completed')
+      }
+      return await origFinalize(input)
+    }
+  })
+
+  // Start Req 1 (creator): creates deterministic session and pauses in finalizeCopySession
+  const p1 = srv.executeServerDuplicateDeck({
+    presentationId: SRC_PRES,
+    rawBody: { sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' },
+    deps: base.deps,
+  })
+  await req1StartedFinalize
+
+  // Start Req 2 (concurrent retry): finds incomplete row, finalizes it cleanly, returns 200
+  const r2 = await srv.executeServerDuplicateDeck({
+    presentationId: SRC_PRES,
+    rawBody: { sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' },
+    deps: base.deps,
+  })
+  assert.equal(r2.status, 200)
+  assert.equal(r2.body.ok, true)
+
+  // Now Req 1's finalizeCopySession fails: cleanup MUST NOT soft-delete the completed session!
+  releaseReq1Finalize()
+  const r1 = await p1
+  assert.equal(r1.status, 200)
+  assert.equal(r1.body.ok, true)
+  assert.equal(r1.body.sessionId, r2.body.sessionId)
+  assert.equal(r1.body.reused, true)
+  assert.equal(base.calls.softDelete.length, 0, 'creator failure MUST NEVER soft-delete a completed shared session')
+  const stored = base.sessions.get(r2.body.sessionId)
+  assert.equal(stored?.status, 'active')
+  assert.equal(stored?.finalPresentationId, COPY_PRES)
+
+  // Also cover the tight commit window between pre-cleanup read and atomic softDeleteSession:
+  // pre-cleanup findExistingCopySession sees incomplete, peer finalizes right before updateMany,
+  // atomic softDeleteSession returns false (row untouched), post-softDelete re-read returns 200!
+  {
+    const tight = makeServerDeps()
+    const origFind = tight.deps.findExistingCopySession
+    const origSoftDelete = tight.deps.softDeleteSession
+    let findCount = 0
+    tight.deps.finalizeCopySession = async () => {
+      throw new Error('creator timed out before peer committed')
+    }
+    tight.deps.findExistingCopySession = async (sessionId, userId) => {
+      findCount += 1
+      return await origFind(sessionId, userId)
+    }
+    tight.deps.softDeleteSession = async (sessionId, userId) => {
+      // Peer commits right between pre-cleanup read and atomic updateMany!
+      const row = tight.sessions.get(sessionId)
+      row.finalPresentationId = COPY_PRES
+      row.finalPresentationUrl = `${LAYOUT_URL}/p/${COPY_PRES}`
+      row.status = 'active'
+      return await origSoftDelete(sessionId, userId)
+    }
+    const tightRes = await srv.executeServerDuplicateDeck({
+      presentationId: SRC_PRES,
+      rawBody: { sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' },
+      deps: tight.deps,
+    })
+    assert.equal(tightRes.status, 200)
+    assert.equal(tightRes.body.ok, true)
+    assert.equal(tightRes.body.reused, true)
+    assert.equal(tight.calls.softDelete.length, 1)
+    assert.equal(findCount, 3, 'initial read + pre-cleanup read + post-softDelete re-read')
+    const tightRow = tight.sessions.get(tightRes.body.sessionId)
+    assert.equal(tightRow?.status, 'active')
+    assert.equal(tightRow?.finalPresentationId, COPY_PRES)
+  }
+
+  // Verify route.ts Prisma guards: lookup includes deleted, finalize restores status:'active' + title, softDelete guards all 3 slots null
+  const routeSrc = read(ROUTE_FILE)
+  assert.ok(!routeSrc.includes("status: { not: 'deleted' },\n          },\n          select: COPY_SESSION_SELECT"))
+  assert.ok(routeSrc.includes("title,\n            status: 'active',"))
+  assert.ok(routeSrc.includes('finalPresentationId: null,'))
+  assert.ok(routeSrc.includes('strawmanPresentationId: null,'))
+  assert.ok(routeSrc.includes('blankPresentationId: null,'))
+  assert.ok(routeSrc.includes('return updated.count > 0'))
+})
+
 // 11. In-memory mutants (ALL 14 MUST be caught by assertions!)
 const MUTANTS = [
   {
@@ -857,14 +1012,92 @@ const MUTANTS = [
   {
     name: 'sequential idempotent reuse bypassed (overwrites finalized session)',
     file: SERVER_LIB,
-    from: 'if (existing && sessionHoldsCopyId(existing, resolvedSlot, copyId)) {',
+    from: 'if (existing && isCompletedCopySession(existing, resolvedSlot, copyId)) {',
     to: 'if (false) {',
     test: async (mod) => {
       const { deps, calls } = makeServerDeps()
-      await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
-      await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
+      const r1 = await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
+      const r2 = await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
+      assert.equal(r1.status, 200)
+      assert.equal(r2.status, 200)
       assert.equal(calls.createCopy.length, 1)
       assert.equal(calls.finalizeCopy.length, 1)
+    },
+    env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
+  },
+  {
+    name: 'cleanup deletes completed shared session after concurrent peer finalized it',
+    file: SERVER_LIB,
+    from: 'if (current && isCompletedCopySession(current, resolvedSlot, copyId)) {',
+    to: 'if (false) {',
+    test: async (mod) => {
+      const base = makeServerDeps()
+      const origFinalize = base.deps.finalizeCopySession
+      let n = 0
+      base.deps.finalizeCopySession = async (input) => {
+        n += 1
+        if (n === 1) {
+          // Simulate peer completing the session before creator's finalize throws
+          await origFinalize(input)
+          throw new Error('late creator timeout')
+        }
+        return await origFinalize(input)
+      }
+      const res = await mod.executeServerDuplicateDeck({
+        presentationId: SRC_PRES,
+        rawBody: { sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID },
+        deps: base.deps,
+      })
+      assert.equal(res.status, 200)
+      assert.equal(base.calls.softDelete.length, 0)
+    },
+    env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
+  },
+  {
+    name: 'tight-window post-softDelete re-read skipped after atomic softDelete returns false',
+    file: SERVER_LIB,
+    from: 'if (afterSoftDelete && isCompletedCopySession(afterSoftDelete, resolvedSlot, copyId)) {',
+    to: 'if (false) {',
+    test: async (mod) => {
+      const tight = makeServerDeps()
+      const origSoftDelete = tight.deps.softDeleteSession
+      tight.deps.finalizeCopySession = async () => { throw new Error('creator timed out') }
+      tight.deps.softDeleteSession = async (sessionId, userId) => {
+        const row = tight.sessions.get(sessionId)
+        row.finalPresentationId = COPY_PRES
+        row.finalPresentationUrl = `${LAYOUT_URL}/p/${COPY_PRES}`
+        row.status = 'active'
+        return await origSoftDelete(sessionId, userId)
+      }
+      const res = await mod.executeServerDuplicateDeck({
+        presentationId: SRC_PRES,
+        rawBody: { sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID },
+        deps: tight.deps,
+      })
+      assert.equal(res.status, 200)
+      assert.equal(res.body.reused, true)
+    },
+    env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
+  },
+  {
+    name: 'user-deleted completed copy session silently resurrected instead of 409',
+    file: SERVER_LIB,
+    from: 'if (existing && !isIncompleteCopySession(existing)) {',
+    to: 'if (false) {',
+    test: async (mod) => {
+      const base = makeServerDeps()
+      const r1 = await mod.executeServerDuplicateDeck({
+        presentationId: SRC_PRES,
+        rawBody: { sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID },
+        deps: base.deps,
+      })
+      base.sessions.get(r1.body.sessionId).status = 'deleted'
+      const r2 = await mod.executeServerDuplicateDeck({
+        presentationId: SRC_PRES,
+        rawBody: { sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID },
+        deps: base.deps,
+      })
+      assert.equal(r2.status, 409)
     },
     env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
   },
@@ -883,7 +1116,7 @@ const MUTANTS = [
     env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
   },
   {
-    name: 'concurrent P2002 race soft-deletes winning session',
+    name: 'concurrent P2002 race soft-deletes unfinalized peer session',
     file: SERVER_LIB,
     from: 'if (!isUniqueConstraintError(createErr)) throw createErr',
     to: 'createdByThisCall = true; throw createErr',
@@ -891,7 +1124,7 @@ const MUTANTS = [
       const expectedSid = mod.deriveCopySessionId(USER_A, SRC_SESSION, SRC_PRES, OP_ID)
       let n = 0
       const { deps, calls } = makeServerDeps({
-        findExistingCopySession: async () => (++n === 1 ? null : { id: expectedSid, userId: USER_A, finalPresentationId: COPY_PRES }),
+        findExistingCopySession: async () => (++n === 1 ? null : { id: expectedSid, userId: USER_A, status: 'active', finalPresentationId: null }),
         createCopySession: async () => { const e = new Error('dup'); e.code = 'P2002'; throw e },
       })
       const res = await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
@@ -903,8 +1136,8 @@ const MUTANTS = [
   {
     name: 'partial-failure softDeleteSession rollback skipped',
     file: SERVER_LIB,
-    from: 'const cleaned = await deps.softDeleteSession(newSessionId, userId)',
-    to: 'const cleaned = true',
+    from: 'cleaned = await deps.softDeleteSession(newSessionId, userId)',
+    to: 'cleaned = true',
     test: async (mod) => {
       const { deps, calls } = makeServerDeps({ finalizeCopySession: async () => { throw new Error('boom') } })
       await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
