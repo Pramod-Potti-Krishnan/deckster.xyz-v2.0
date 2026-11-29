@@ -58,6 +58,7 @@ const TOKEN_ROUTE = 'app/api/researcher/session-token/route.ts'
 const UPLOAD_PROXY_ROUTE = 'app/api/researcher/upload/[step]/route.ts'
 const DIRECTOR_WS_ROUTE = 'app/api/director/ws-token/route.ts'
 const CONNECTORS = 'lib/connectors-gdrive-server.ts'
+const HEADER_UID_HELPER = 'lib/researcher-header-uid-routes.ts' // CA-78 Stage B
 const CHAT_HEADER = 'chatSessionIdentityHeader'
 const OWNER_GATE = 'ownChatRefusal'
 const LINKS_HANDLER = 'handleSessionLinks'
@@ -67,7 +68,7 @@ const LIBRARY_EXPORTS = ['MintResearcherSessionTokenInput', 'MintedResearcherSes
   'RESEARCHER_SESSION_TOKEN_MIN_SECRET_BYTES', 'RESEARCHER_SESSION_TOKEN_VERSION', 'isTokenClaim', 'mintResearcherSessionToken', 'researcherSessionTokenSecret']
 const NOTES = 'See KNOWLEDGE-3 streams/knowledge-3/reviews/F1-OWNER-CHECKED-CLAIM.md and REVIEW-1 streams/review1/uploads-v1.0-277.md (F1) before adding or moving a mint site.'
 
-const ALLOWED_CALLS = { [INGEST_ROUTE]: 1, [TOKEN_ROUTE]: 1, [UPLOAD_PROXY_ROUTE]: 1, [CONNECTORS]: 2, [DIRECTOR_WS_ROUTE]: 1 }
+const ALLOWED_CALLS = { [INGEST_ROUTE]: 1, [TOKEN_ROUTE]: 1, [UPLOAD_PROXY_ROUTE]: 1, [CONNECTORS]: 2, [DIRECTOR_WS_ROUTE]: 1, [HEADER_UID_HELPER]: 1 }
 const SOURCE_EXT = /\.(?:[cm]?[jt]sx?)$/
 const SKIP_DIRS = new Set(['node_modules', '.next', '.git', '__tests__'])
 const SKIP_TOP = new Set(['scripts', 'tests'])
@@ -320,6 +321,27 @@ check(`b. the files that import ${MINT} are exactly the four call-site files`, (
   // the module reached without naming the minter (a namespace or default import, export *, require(), import()) from any file outside the four: named imports of its other exports are fine
   const reachedAnotherWay = reachWholeModule(isTokenModule, [DEFINITION, ...CALL_SITE_FILES])
   equal(reachedAnotherWay.length, 0, `lib/${TOKEN_MODULE} is reached as a whole module (namespace import, export *, require or import()) outside the four: ${reachedAnotherWay.join(', ')}. ${NOTES}`)
+})
+
+// CA-78 Stage B: the additional mint site can sign only for the configured, authenticated KG caller.
+check('b. the CA-78 KG mint is server-only and signs a canonical owner scoped to kg:<uid>', () => {
+  const sf = need(parsed.get(HEADER_UID_HELPER), HEADER_UID_HELPER)
+  const [mint] = callsTo(sf, MINT)
+  assert.ok(mint && ts.isIdentifier(mint.expression))
+  const holder = nearestFunction(mint)
+  equal(functionName(holder), 'buildKgResearcherRequest', 'only the request builder can mint')
+  assert.ok(isExportedHandler(holder, 'buildKgResearcherRequest'))
+  assert.doesNotMatch(sf.text, /^\s*['"]use client['"]/m)
+  assert.equal(objectProp(mint.arguments[0], 'sessionId')?.getText(sf), "'kg:' + userId")
+  assert.equal(objectProp(mint.arguments[0], 'userId')?.getText(sf), 'userId')
+  assert.equal(objectProp(mint.arguments[0], 'ttlSeconds')?.getText(sf), '300')
+  assert.ok(ts.isConditionalExpression(mint.parent) && mint.parent.whenTrue === mint)
+  assert.deepEqual(callsTo(mint.parent.condition, 'isCanonicalResearcherOwner').map(call => call.arguments[0]?.getText(sf)), ['userId'])
+  const callers = files.filter(rel => rel !== HEADER_UID_HELPER
+    && fs.readFileSync(path.join(root, rel), 'utf8').includes('researcher-header-uid-routes'))
+  const allowed = ['graph', 'nodes/[nodeId]', 'purge', 'search', 'settings', 'stats']
+    .map(route => `app/api/knowledge-graph/${route}/route.ts`)
+  deepEqual(callers.sort(), [...allowed, CONNECTORS].sort(), 'the mint helper is imported only by the authorized server files')
 })
 
 // ---- c. the connector file's shape
