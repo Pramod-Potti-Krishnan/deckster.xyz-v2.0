@@ -16,6 +16,7 @@ import {
   stripPl70B1,
 } from './studio-pl70-stepb-b1-strip.mjs'
 import { LATER_CHANGE_FILES, stripLaterEnvBlocks } from './studio-later-changes.mjs'
+import { LATER_STRIPS } from './studio-later-changes.mjs' // PL-70 STEP B2
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const plain = (value) => JSON.parse(JSON.stringify(value))
@@ -539,6 +540,9 @@ await check('9. client flag ON calls ONLY POST /api/presentations/[id]/duplicate
 
 // 7. Strip byte-identity, scope lock, and untouched files
 await check('10. strip restores lib/studio-duplicate-deck.ts, registry, and .env.example byte-for-byte; builder/dashboard/prisma untouched', () => {
+  // Strip the newest registered changes first, leaving the B1 additions under test. // PL-70 STEP B2
+  const stripPeers = (rel, text) => LATER_STRIPS.slice().reverse().filter(strip => strip !== stripPl70B1) // PL-70 STEP B2
+    .reduce((out, strip) => strip(rel, out) ?? out, text) // PL-70 STEP B2
   const baseClient = git('show', `${PL70_B1_BASE_COMMIT}:${CLIENT_LIB}`)
   const strippedClient = stripPl70B1(CLIENT_LIB, read(CLIENT_LIB))
   assert.equal(strippedClient, baseClient)
@@ -552,18 +556,21 @@ await check('10. strip restores lib/studio-duplicate-deck.ts, registry, and .env
   }
 
   const baseReg = git('show', `${PL70_B1_BASE_COMMIT}:scripts/studio-later-changes.mjs`)
-  const strippedReg = stripPl70B1('scripts/studio-later-changes.mjs', read('scripts/studio-later-changes.mjs'))
-  assert.equal(strippedReg, baseReg)
+  const registry = 'scripts/studio-later-changes.mjs' // PL-70 STEP B2
+  const strippedReg = stripPl70B1(registry, stripPeers(registry, read(registry)))
+  assert.equal(strippedReg, stripPeers(registry, baseReg))
 
   const baseEnv = git('show', `${PL70_B1_BASE_COMMIT}:.env.example`)
   assert.equal(stripLaterEnvBlocks('.env.example', read('.env.example')), stripLaterEnvBlocks('.env.example', baseEnv))
-  assert.equal(read('.env.example').replace(`\n\n${PL70_B1_ENV_BLOCK.trimEnd()}`, ''), baseEnv)
+  assert.equal(stripPeers('.env.example', read('.env.example')).replace(`\n\n${PL70_B1_ENV_BLOCK.trimEnd()}`, ''), stripPeers('.env.example', baseEnv))
   assert.match(read('.env.example'), /^STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED="false"$/m)
   assert.match(read('.env.example'), /^NEXT_PUBLIC_STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED="false"$/m)
   assert.ok(PL70_B1_ENV_BLOCK.includes('STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED="false"'))
   assert.equal(PL70_B1_REGISTRY_LINES.length, 3)
 
-  for (const untouched of ['app/builder/page.tsx', 'app/(app)/dashboard/page.tsx', 'prisma/schema.prisma']) {
+  const schema = 'prisma/schema.prisma' // PL-70 STEP B2
+  assert.equal(stripPeers(schema, read(schema)), stripPeers(schema, git('show', `${PL70_B1_BASE_COMMIT}:${schema}`)), 'Prisma schema MUST NOT be touched in Slice B1') // PL-70 STEP B2
+  for (const untouched of ['app/builder/page.tsx', 'app/(app)/dashboard/page.tsx']) {
     assert.equal(read(untouched), git('show', `${PL70_B1_BASE_COMMIT}:${untouched}`), `${untouched} MUST NOT be touched in Slice B1`)
   }
   const routeSrc = read(ROUTE_FILE)

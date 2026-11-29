@@ -412,16 +412,20 @@ test('CA-29 B2 strips exactly its additions from every previously tracked file',
     return execFileSync('git', args, { cwd: new URL('..', import.meta.url), encoding: 'utf8' })
   }
   const commit = git('log', '-1', '--format=%H', '--grep=^PL-70 B2:').trim()
-  const base = commit ? commit + '^' : 'db03081007e3a6cf402b1d51051ea81423e1aed7'
+  const initialCommit = git('log', '-1', '--format=%H', '--grep=^PL-70 B2: persist verified Studio deck bindings$').trim()
+  const base = initialCommit ? initialCommit + '^' : '672260c8885973d5401ff413c698a146a08437c4'
   for (const rel of [
     '.env.example', 'prisma/schema.prisma', HANDOFF, SESSION, 'scripts/studio-later-changes.mjs',
     'scripts/test-studio-deck-sync-truth.mjs', 'scripts/test-studio-brand-kit.mjs',
+    'scripts/test-studio-pl70-b1-server-duplicate.mjs',
   ]) {
     const text = commit ? git('show', commit + ':' + rel) : read(rel)
     const original = git('show', base + ':' + rel)
     assert.ok(PL70_B2_SCOPE_FILES.has(rel))
     assert.notEqual(text, original)
-    assert.equal(stripPl70B2(rel, text), original)
+    const stripped = stripPl70B2(rel, text)
+    assert.equal(stripped, original, `${rel} restores byte-for-byte`)
+    assert.equal(stripPl70B2(rel, stripped), stripped, `${rel} strip is idempotent`)
   }
   if (commit) {
     const files = git('diff', '--name-only', base, commit).trim().split('\n')
