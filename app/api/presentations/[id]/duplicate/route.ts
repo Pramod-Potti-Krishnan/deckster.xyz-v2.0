@@ -139,30 +139,47 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
               ? { strawmanPresentationId: presentationId, strawmanPreviewUrl: presentationUrl }
               : { blankPresentationId: presentationId, blankPresentationUrl: presentationUrl }
 
-        return prisma.chatSession.update({
-          where: { id: sessionId, userId },
-          data: {
-            ...slotFields,
-            title,
-            status: 'active',
-            currentStage,
-            slideCount,
-            lastMessageAt,
-            updatedAt: lastMessageAt,
-            stateCache: {
-              upsert: {
-                create: {
-                  activeVersion: slot === 'blank' ? 'strawman' : slot,
-                  currentStatus: { copiedFrom },
-                },
-                update: {
-                  activeVersion: slot === 'blank' ? 'strawman' : slot,
-                  currentStatus: { copiedFrom },
-                },
-              },
+        const run = async <T>(fn: (tx: typeof prisma) => Promise<T>): Promise<T> =>
+          typeof prisma.$transaction === 'function'
+            ? prisma.$transaction((tx) => fn(tx as unknown as typeof prisma))
+            : fn(prisma)
+
+        return run(async (tx) => {
+          const updated = await tx.chatSession.updateMany({
+            where: {
+              id: sessionId,
+              userId,
+              finalPresentationId: null,
+              strawmanPresentationId: null,
+              blankPresentationId: null,
             },
-          },
-          select: COPY_SESSION_SELECT,
+            data: {
+              ...slotFields,
+              title,
+              status: 'active',
+              currentStage,
+              slideCount,
+              lastMessageAt,
+              updatedAt: lastMessageAt,
+            },
+          })
+          if (updated.count === 0) return null
+          await tx.sessionStateCache.upsert({
+            where: { sessionId },
+            create: {
+              sessionId,
+              activeVersion: slot === 'blank' ? 'strawman' : slot,
+              currentStatus: { copiedFrom },
+            },
+            update: {
+              activeVersion: slot === 'blank' ? 'strawman' : slot,
+              currentStatus: { copiedFrom },
+            },
+          })
+          return tx.chatSession.findFirst({
+            where: { id: sessionId, userId },
+            select: COPY_SESSION_SELECT,
+          })
         })
       },
       softDeleteSession: async (sessionId, userId) => {

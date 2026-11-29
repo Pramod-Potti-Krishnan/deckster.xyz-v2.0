@@ -27,7 +27,7 @@ const SERVER_LIB = 'lib/studio-duplicate-deck-server.ts'
 const CLIENT_LIB = 'lib/studio-duplicate-deck.ts'
 const ROUTE_FILE = 'app/api/presentations/[id]/duplicate/route.ts'
 
-function loadTs(rel, env = {}, overrides = {}, sourceOverride = null) {
+function loadTs(rel, env = {}, overrides = {}, sourceOverride = null, globalsOverride = {}) {
   const src = sourceOverride ?? read(rel)
   const compiled = ts.transpileModule(src, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
@@ -64,6 +64,8 @@ function loadTs(rel, env = {}, overrides = {}, sourceOverride = null) {
     encodeURIComponent,
     decodeURIComponent,
     URL,
+    AbortSignal,
+    ...globalsOverride,
   })
   return mod.exports
 }
@@ -163,10 +165,15 @@ function makeServerDeps(over = {}) {
     },
     finalizeCopySession: async (input) => {
       calls.finalizeCopy.push(input)
-      const prev = sessions.get(input.sessionId) ?? { id: input.sessionId, userId: input.userId, title: 'Board Deck Q4 (copy)', status: 'active' }
+      const prev = sessions.get(input.sessionId)
+      if (prev) {
+        if (prev.userId !== input.userId) return null
+        if (prev.finalPresentationId || prev.strawmanPresentationId || prev.blankPresentationId) return null
+      }
+      const baseRow = prev ?? { id: input.sessionId, userId: input.userId, title: 'Board Deck Q4 (copy)', status: 'active' }
       const updated = {
-        ...prev,
-        title: input.title ?? prev.title,
+        ...baseRow,
+        title: input.title ?? baseRow.title,
         status: 'active',
         createdAt: NOW.toISOString(),
         updatedAt: NOW.toISOString(),
@@ -879,14 +886,290 @@ await check('17. concurrent interleaving: creator failure after peer finalizatio
     assert.equal(tightRow?.finalPresentationId, COPY_PRES)
   }
 
-  // Verify route.ts Prisma guards: lookup includes deleted, finalize restores status:'active' + title, softDelete guards all 3 slots null
+  // Verify route.ts Prisma guards: lookup includes deleted, atomic incomplete-only finalize + sessionStateCache upsert, softDelete guards all 3 slots null
   const routeSrc = read(ROUTE_FILE)
   assert.ok(!routeSrc.includes("status: { not: 'deleted' },\n          },\n          select: COPY_SESSION_SELECT"))
-  assert.ok(routeSrc.includes("title,\n            status: 'active',"))
+  assert.ok(routeSrc.includes("title,\n              status: 'active',"))
   assert.ok(routeSrc.includes('finalPresentationId: null,'))
   assert.ok(routeSrc.includes('strawmanPresentationId: null,'))
   assert.ok(routeSrc.includes('blankPresentationId: null,'))
+  assert.ok(routeSrc.includes('if (updated.count === 0) return null'))
+  assert.ok(routeSrc.includes('tx.sessionStateCache.upsert('))
   assert.ok(routeSrc.includes('return updated.count > 0'))
+})
+
+// 10c. REVIEW-CX repin #3 P2: compiled route.ts + in-memory Prisma double atomic finalizeCopySession
+function makeInMemoryRouteHarness(routeSourceOverride = null, hooks = {}) {
+  const rows = new Map()
+  const caches = new Map()
+  const stats = { chatSessionWrites: 0, stateCacheWrites: 0, softDeleteMatches: 0 }
+  rows.set(SRC_SESSION, {
+    ...makeSourceSession(),
+    createdAt: NOW,
+    updatedAt: NOW,
+  })
+
+  const matchesWhere = (row, where = {}) => {
+    for (const [k, cond] of Object.entries(where)) {
+      if (k === 'OR') {
+        if (!cond.some((sub) => matchesWhere(row, sub))) return false
+        continue
+      }
+      const val = row[k] ?? null
+      if (cond && typeof cond === 'object' && !Array.isArray(cond) && 'not' in cond) {
+        if (val === cond.not) return false
+      } else if (val !== cond) {
+        return false
+      }
+    }
+    return true
+  }
+
+  const pickSelect = (row, select) => {
+    if (!select) return { ...row }
+    const out = {}
+    for (const [k, v] of Object.entries(select)) {
+      if (v) out[k] = row[k] ?? null
+    }
+    return out
+  }
+
+  const txClient = {
+    chatSession: {
+      findUnique: async ({ where, select }) => {
+        const row = rows.get(where.id)
+        return row ? pickSelect(row, select) : null
+      },
+      findFirst: async ({ where, select }) => {
+        for (const row of rows.values()) {
+          if (matchesWhere(row, where)) return pickSelect(row, select)
+        }
+        return null
+      },
+      create: async ({ data, select }) => {
+        if (rows.has(data.id)) {
+          const e = new Error('Unique constraint failed')
+          e.code = 'P2002'
+          throw e
+        }
+        const row = {
+          finalPresentationId: null,
+          finalPresentationUrl: null,
+          strawmanPresentationId: null,
+          strawmanPreviewUrl: null,
+          blankPresentationId: null,
+          blankPresentationUrl: null,
+          slideCount: 0,
+          createdAt: NOW,
+          updatedAt: NOW,
+          ...data,
+        }
+        rows.set(row.id, row)
+        stats.chatSessionWrites += 1
+        return pickSelect(row, select)
+      },
+      updateMany: async ({ where, data }) => {
+        if (hooks.beforeUpdateMany) await hooks.beforeUpdateMany({ where, data, rows })
+        let count = 0
+        for (const row of rows.values()) {
+          if (matchesWhere(row, where)) {
+            Object.assign(row, data)
+            count += 1
+            stats.chatSessionWrites += 1
+            if (data.status === 'deleted') stats.softDeleteMatches += 1
+          }
+        }
+        return { count }
+      },
+    },
+    sessionStateCache: {
+      upsert: async ({ where, create, update }) => {
+        const prev = caches.get(where.sessionId)
+        caches.set(where.sessionId, prev ? { ...prev, ...update } : { ...create })
+        stats.stateCacheWrites += 1
+        return caches.get(where.sessionId)
+      },
+    },
+  }
+
+  const prisma = {
+    ...txClient,
+    $transaction: async (fn) => fn(txClient),
+  }
+
+  const routeEnv = {
+    STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true',
+    LAYOUT_SERVICE_TOKEN: LAYOUT_TOKEN,
+  }
+  const routeMod = loadTs(
+    ROUTE_FILE,
+    routeEnv,
+    {
+      'next/server': {
+        NextResponse: {
+          json: (body, init = {}) => ({ status: init.status ?? 200, headers: init.headers ?? {}, body }),
+        },
+      },
+      '@/lib/prisma': { prisma },
+      '@/lib/publish/service-urls': { getLayoutServiceBaseUrl: () => LAYOUT_URL },
+      '@/lib/studio-director-rest-sign': { dbVerifiedSessionUserId: async () => USER_A },
+    },
+    routeSourceOverride,
+    {
+      fetch: async (url) => {
+        if (String(url).includes('/viewer-ticket')) {
+          return jsonResp(200, { ticket: VIEWER_TICKET, expires_in: 600 })
+        }
+        return jsonResp(200, {
+          success: true,
+          id: COPY_PRES,
+          presentation_id: COPY_PRES,
+          url: `/p/${COPY_PRES}`,
+          presentation_url: `/p/${COPY_PRES}`,
+          slide_count: 7,
+          reused: false,
+        })
+      },
+    },
+  )
+
+  const post = (body) =>
+    routeMod.POST(
+      { json: async () => body },
+      { params: Promise.resolve({ id: SRC_PRES }) },
+    )
+
+  return { post, rows, caches, stats }
+}
+
+await check('18. compiled route.ts + in-memory Prisma double: delayed finalize NEVER resurrects owner-deleted completed deck (409, 0 writes) & handles competing active completion (200) + tombstone recovery + creator-error overlap', async () => {
+  // (i) Exact REVIEW-CX P2 probe: two requests poised at incomplete row -> req 1 finalizes (200)
+  // -> owner deletes completed row (status='deleted') -> delayed req 2 -> 0 writes, stays deleted, 409!
+  {
+    let finalizeCalls = 0
+    let releaseDelayed
+    const delayedPoised = new Promise((resolve) => {
+      const origResolve = resolve
+      var hook = async ({ data }) => {
+        if (data.status === 'active') {
+          finalizeCalls += 1
+          if (finalizeCalls === 1) {
+            origResolve()
+            await new Promise((r) => { releaseDelayed = r })
+          }
+        }
+      }
+      thisHook = hook
+    })
+    var thisHook
+    const h = makeInMemoryRouteHarness(null, { beforeUpdateMany: (ctx) => thisHook(ctx) })
+    const pDelayed = h.post({ sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' })
+    await delayedPoised
+
+    // Competing request completes the shared row -> 200
+    const rWinner = await h.post({ sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' })
+    assert.equal(rWinner.status, 200)
+    assert.equal(rWinner.body.ok, true)
+    const copySid = rWinner.body.sessionId
+    assert.equal(h.rows.get(copySid).status, 'active')
+
+    // Owner deliberately deletes the completed copy deck
+    h.rows.get(copySid).status = 'deleted'
+    const writesBeforeDelayed = h.stats.chatSessionWrites
+    const cacheWritesBeforeDelayed = h.stats.stateCacheWrites
+
+    // Delayed request's finalize now runs: MUST NOT write or resurrect; MUST return 409!
+    releaseDelayed()
+    const rDelayed = await pDelayed
+    assert.equal(rDelayed.status, 409)
+    assert.equal(rDelayed.body.error, 'duplicate_session_conflict')
+    assert.equal(h.stats.chatSessionWrites, writesBeforeDelayed, 'delayed finalize MUST NOT write chatSession after owner delete')
+    assert.equal(h.stats.stateCacheWrites, cacheWritesBeforeDelayed, 'delayed finalize MUST NOT write sessionStateCache after owner delete')
+    assert.equal(h.rows.get(copySid).status, 'deleted', 'owner-deleted completed row MUST stay deleted')
+  }
+
+  // (ii) Delayed request after competing active completion (owner did NOT delete): 0 writes, 200 reused:true
+  {
+    let finalizeCalls = 0
+    let releaseDelayed
+    let hookFn
+    const delayedPoised = new Promise((resolve) => {
+      hookFn = async ({ data }) => {
+        if (data.status === 'active') {
+          finalizeCalls += 1
+          if (finalizeCalls === 1) {
+            resolve()
+            await new Promise((r) => { releaseDelayed = r })
+          }
+        }
+      }
+    })
+    const h = makeInMemoryRouteHarness(null, { beforeUpdateMany: (ctx) => hookFn(ctx) })
+    const pDelayed = h.post({ sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' })
+    await delayedPoised
+
+    const rWinner = await h.post({ sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' })
+    assert.equal(rWinner.status, 200)
+    const writesBeforeDelayed = h.stats.chatSessionWrites
+    const cacheWritesBeforeDelayed = h.stats.stateCacheWrites
+
+    releaseDelayed()
+    const rDelayed = await pDelayed
+    assert.equal(rDelayed.status, 200)
+    assert.equal(rDelayed.body.ok, true)
+    assert.equal(rDelayed.body.reused, true)
+    assert.equal(rDelayed.body.sessionId, rWinner.body.sessionId)
+    assert.equal(h.stats.chatSessionWrites, writesBeforeDelayed, 'competing active completion MUST NOT perform extra chatSession writes')
+    assert.equal(h.stats.stateCacheWrites, cacheWritesBeforeDelayed, 'competing active completion MUST NOT perform extra stateCache writes')
+  }
+
+  // (iii) Prior controls on compiled route.ts: incomplete tombstone recovery (500 -> 200) + creator-error overlap (0 cleanup writes, 200)
+  {
+    let failFirst = true
+    const h = makeInMemoryRouteHarness(null, {
+      beforeUpdateMany: async ({ data }) => {
+        if (data.status === 'active' && failFirst) {
+          failFirst = false
+          throw new Error('transient finalize failure')
+        }
+      },
+    })
+    const rFail = await h.post({ sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' })
+    assert.equal(rFail.status, 500)
+    assert.equal(h.stats.softDeleteMatches, 1)
+    const rRecover = await h.post({ sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' })
+    assert.equal(rRecover.status, 200)
+    assert.equal(rRecover.body.reused, true)
+    assert.equal(h.rows.get(rRecover.body.sessionId).status, 'active')
+  }
+  {
+    let finalizeCalls = 0
+    let releaseCreator
+    let hookFn
+    const creatorPoised = new Promise((resolve) => {
+      hookFn = async ({ data }) => {
+        if (data.status === 'active') {
+          finalizeCalls += 1
+          if (finalizeCalls === 1) {
+            resolve()
+            await new Promise((r) => { releaseCreator = r })
+            throw new Error('creator timed out after peer completed')
+          }
+        }
+      }
+    })
+    const h = makeInMemoryRouteHarness(null, { beforeUpdateMany: (ctx) => hookFn(ctx) })
+    const pCreator = h.post({ sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' })
+    await creatorPoised
+    const rPeer = await h.post({ sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' })
+    assert.equal(rPeer.status, 200)
+    releaseCreator()
+    const rCreator = await pCreator
+    assert.equal(rCreator.status, 200)
+    assert.equal(rCreator.body.reused, true)
+    assert.equal(h.stats.softDeleteMatches, 0, 'creator error after peer completion MUST perform 0 cleanup writes')
+    assert.equal(h.rows.get(rPeer.body.sessionId).status, 'active')
+  }
 })
 
 // 11. In-memory mutants (ALL 14 MUST be caught by assertions!)
@@ -1080,6 +1363,64 @@ const MUTANTS = [
     env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
   },
   {
+    name: 'atomic finalizeCopySession null-return branch ignores owner-deleted conflict (resurrects instead of 409)',
+    file: SERVER_LIB,
+    from: 'if (afterRace && isCompletedCopySession(afterRace, resolvedSlot, copyId)) {',
+    to: 'if (afterRace) {',
+    test: async (mod) => {
+      const expectedSid = mod.deriveCopySessionId(USER_A, SRC_SESSION, SRC_PRES, OP_ID)
+      let findCalls = 0
+      const { deps } = makeServerDeps({
+        findExistingCopySession: async () => {
+          findCalls += 1
+          if (findCalls === 1) return { id: expectedSid, userId: USER_A, status: 'active', finalPresentationId: null }
+          return { id: expectedSid, userId: USER_A, status: 'deleted', finalPresentationId: COPY_PRES }
+        },
+        finalizeCopySession: async () => null,
+      })
+      const res = await mod.executeServerDuplicateDeck({
+        presentationId: SRC_PRES,
+        rawBody: { sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID },
+        deps,
+      })
+      assert.equal(res.status, 409)
+    },
+    env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
+  },
+  {
+    name: 'route.ts finalizeCopySession missing atomic null-slot guard (resurrects owner-deleted completed row)',
+    file: ROUTE_FILE,
+    from: 'if (updated.count === 0) return null',
+    to: 'if (false) return null',
+    customRun: async (mutatedSrc) => {
+      let finalizeCalls = 0
+      let releaseDelayed
+      let hookFn
+      const delayedPoised = new Promise((resolve) => {
+        hookFn = async ({ data }) => {
+          if (data.status === 'active') {
+            finalizeCalls += 1
+            if (finalizeCalls === 1) {
+              resolve()
+              await new Promise((r) => { releaseDelayed = r })
+            }
+          }
+        }
+      })
+      const h = makeInMemoryRouteHarness(mutatedSrc, { beforeUpdateMany: (ctx) => hookFn(ctx) })
+      const pDelayed = h.post({ sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' })
+      await delayedPoised
+      const rWinner = await h.post({ sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' })
+      h.rows.get(rWinner.body.sessionId).status = 'deleted'
+      const cacheBefore = h.stats.stateCacheWrites
+      releaseDelayed()
+      const rDelayed = await pDelayed
+      assert.equal(rDelayed.status, 409)
+      assert.equal(h.stats.stateCacheWrites, cacheBefore)
+    },
+    env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
+  },
+  {
     name: 'user-deleted completed copy session silently resurrected instead of 409',
     file: SERVER_LIB,
     from: 'if (existing && !isIncompleteCopySession(existing)) {',
@@ -1098,6 +1439,7 @@ const MUTANTS = [
         deps: base.deps,
       })
       assert.equal(r2.status, 409)
+      assert.equal(base.calls.finalizeCopy.length, 1, 'pre-write conflict check must reject before calling finalizeCopySession')
     },
     env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
   },
@@ -1208,10 +1550,14 @@ for (const m of MUTANTS) {
   const orig = read(m.file)
   assert.equal(orig.split(m.from).length, 2, `mutant anchor must match once: ${m.name}`)
   const mutatedSrc = orig.replace(m.from, m.to)
-  const mod = loadTs(m.file, m.env, {}, mutatedSrc)
   let failedAsExpected = false
   try {
-    await m.test(mod)
+    if (m.customRun) {
+      await m.customRun(mutatedSrc)
+    } else {
+      const mod = loadTs(m.file, m.env, {}, mutatedSrc)
+      await m.test(mod)
+    }
   } catch (err) {
     if (err?.code === 'ERR_ASSERTION') failedAsExpected = true
     else throw err

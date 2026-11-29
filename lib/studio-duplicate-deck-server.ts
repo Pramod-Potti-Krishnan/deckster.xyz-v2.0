@@ -143,7 +143,7 @@ export interface ServerDuplicateDeckDeps {
   hasForeignOwner: (presentationId: string, userId: string) => Promise<boolean>
   findExistingCopySession: (sessionId: string, userId: string) => Promise<Record<string, unknown> | null>
   createCopySession: (input: { sessionId: string; userId: string; title: string }) => Promise<Record<string, unknown>>
-  finalizeCopySession: (input: FinalizeCopySessionInput) => Promise<Record<string, unknown>>
+  finalizeCopySession: (input: FinalizeCopySessionInput) => Promise<Record<string, unknown> | null>
   softDeleteSession: (sessionId: string, userId: string) => Promise<boolean>
   layoutServiceToken: () => string | null
   layoutBaseUrl: () => string | null
@@ -589,6 +589,16 @@ export async function executeServerDuplicateDeck(args: {
       lastMessageAt: deps.now(),
       copiedFrom: { sessionId: sourceSession.id, title: sourceLabel },
     })
+    if (!finalizedSession) {
+      // Atomic incomplete-only finalize matched 0 rows: distinguish competing active completion
+      // (return 200 reused:true with 0 writes) from owner-deleted completed deck or conflict (409).
+      const afterRace = await deps.findExistingCopySession(newSessionId, userId)
+      if (afterRace && isCompletedCopySession(afterRace, resolvedSlot, copyId)) {
+        return await completedResponse(afterRace)
+      }
+      log('refused', 'duplicate_session_conflict')
+      return { status: 409, body: { ok: false, error: 'duplicate_session_conflict' } }
+    }
 
     const directorAdopted = await tryDirectorAdopt({ deps, newSessionId, userId, copyId, log })
 
