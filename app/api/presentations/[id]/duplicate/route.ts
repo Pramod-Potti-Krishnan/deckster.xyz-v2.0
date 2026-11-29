@@ -15,6 +15,22 @@ export const dynamic = 'force-dynamic'
 
 const NO_STORE = { 'Cache-Control': 'no-store' }
 
+const COPY_SESSION_SELECT = {
+  id: true,
+  title: true,
+  createdAt: true,
+  updatedAt: true,
+  currentStage: true,
+  slideCount: true,
+  status: true,
+  finalPresentationId: true,
+  finalPresentationUrl: true,
+  strawmanPresentationId: true,
+  strawmanPreviewUrl: true,
+  blankPresentationId: true,
+  blankPresentationUrl: true,
+} as const
+
 function optionalDirectorBaseUrl(): string | null {
   const raw = process.env.DIRECTOR_API_URL || process.env.NEXT_PUBLIC_DIRECTOR_API_URL || ''
   const trimmed = raw.trim().replace(/\/+$/, '')
@@ -78,6 +94,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             select: { id: true },
           }),
         ),
+      findExistingCopySession: async (sessionId, userId) =>
+        prisma.chatSession.findFirst({
+          where: {
+            id: sessionId,
+            userId,
+            status: { not: 'deleted' },
+          },
+          select: COPY_SESSION_SELECT,
+        }),
       createCopySession: async ({ sessionId, userId, title }) =>
         prisma.chatSession.create({
           data: {
@@ -98,6 +123,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         }),
       finalizeCopySession: async ({
         sessionId,
+        userId,
         slot,
         presentationId,
         presentationUrl,
@@ -114,7 +140,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
               : { blankPresentationId: presentationId, blankPresentationUrl: presentationUrl }
 
         return prisma.chatSession.update({
-          where: { id: sessionId },
+          where: { id: sessionId, userId },
           data: {
             ...slotFields,
             currentStage,
@@ -134,21 +160,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
               },
             },
           },
-          select: {
-            id: true,
-            title: true,
-            createdAt: true,
-            updatedAt: true,
-            currentStage: true,
-            slideCount: true,
-            status: true,
-            finalPresentationId: true,
-            finalPresentationUrl: true,
-            strawmanPresentationId: true,
-            strawmanPreviewUrl: true,
-            blankPresentationId: true,
-            blankPresentationUrl: true,
-          },
+          select: COPY_SESSION_SELECT,
         })
       },
       softDeleteSession: async (sessionId, userId) => {

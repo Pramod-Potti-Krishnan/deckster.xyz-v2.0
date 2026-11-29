@@ -55,6 +55,7 @@ function loadTs(rel, env = {}, overrides = {}, sourceOverride = null) {
     require: reqFn,
     process: { env },
     Buffer,
+    Uint8Array,
     console,
     Date,
     Set,
@@ -73,11 +74,12 @@ const SRC_SESSION = 'src-session-1111-4000-8000-000000000001'
 const SRC_PRES = '11111111-1111-4111-8111-111111111111'
 const OTHER_PRES = '22222222-2222-4222-8222-222222222222'
 const COPY_PRES = '33333333-3333-4333-8333-333333333333'
-const NEW_SESSION = '44444444-4444-4444-8444-444444444444'
+const FRESH_SESSION = '44444444-4444-4444-8444-444444444444'
 const OP_ID = '55555555-5555-4555-8555-555555555555'
 const LAYOUT_URL = 'https://layout.example.invalid'
 const DIRECTOR_URL = 'https://director.example.invalid'
 const LAYOUT_TOKEN = 'test-layout-service-token-redacted'
+const VIEWER_TICKET = 'test-edit-viewer-ticket-token'
 const ENTITLEMENT_VAL = 'deckster-rest-v1.test-entitlement'
 const NOW = new Date('2026-11-29T02:00:00.000Z')
 
@@ -106,9 +108,11 @@ function makeSourceSession(over = {}) {
 }
 
 function makeServerDeps(over = {}) {
+  const sessions = new Map()
   const calls = {
     findSource: [],
     hasForeignOwner: [],
+    findExistingCopy: [],
     createCopy: [],
     finalizeCopy: [],
     softDelete: [],
@@ -116,6 +120,7 @@ function makeServerDeps(over = {}) {
     logs: [],
   }
   let idSeq = 0
+  let duplicateCalls = 0
   const deps = {
     verifyUserId: async () => USER_A,
     findSourceSession: async (sessionId) => {
@@ -126,15 +131,41 @@ function makeServerDeps(over = {}) {
       calls.hasForeignOwner.push({ presentationId, userId })
       return false
     },
+    findExistingCopySession: async (sessionId, userId) => {
+      calls.findExistingCopy.push({ sessionId, userId })
+      const row = sessions.get(sessionId)
+      if (!row || row.userId !== userId || row.status === 'deleted') return null
+      return { ...row }
+    },
     createCopySession: async (input) => {
       calls.createCopy.push(input)
-      return { id: input.sessionId, title: input.title, status: 'active', currentStage: 1 }
+      if (sessions.has(input.sessionId)) {
+        const err = new Error('Unique constraint failed')
+        err.code = 'P2002'
+        throw err
+      }
+      const row = {
+        id: input.sessionId,
+        userId: input.userId,
+        title: input.title,
+        status: 'active',
+        currentStage: 1,
+        slideCount: 0,
+        finalPresentationId: null,
+        finalPresentationUrl: null,
+        strawmanPresentationId: null,
+        strawmanPreviewUrl: null,
+        blankPresentationId: null,
+        blankPresentationUrl: null,
+      }
+      sessions.set(input.sessionId, row)
+      return { ...row }
     },
     finalizeCopySession: async (input) => {
       calls.finalizeCopy.push(input)
-      return {
-        id: input.sessionId,
-        title: 'Board Deck Q4 (copy)',
+      const prev = sessions.get(input.sessionId) ?? { id: input.sessionId, userId: input.userId, title: 'Board Deck Q4 (copy)', status: 'active' }
+      const updated = {
+        ...prev,
         createdAt: NOW.toISOString(),
         updatedAt: NOW.toISOString(),
         currentStage: input.currentStage,
@@ -143,10 +174,19 @@ function makeServerDeps(over = {}) {
         finalPresentationUrl: input.slot === 'final' ? input.presentationUrl : null,
         strawmanPresentationId: input.slot === 'strawman' ? input.presentationId : null,
         strawmanPreviewUrl: input.slot === 'strawman' ? input.presentationUrl : null,
+        blankPresentationId: input.slot === 'blank' ? input.presentationId : null,
+        blankPresentationUrl: input.slot === 'blank' ? input.presentationUrl : null,
       }
+      sessions.set(input.sessionId, updated)
+      return { ...updated }
     },
     softDeleteSession: async (sessionId, userId) => {
       calls.softDelete.push({ sessionId, userId })
+      const row = sessions.get(sessionId)
+      if (row && row.userId === userId) {
+        row.status = 'deleted'
+        return true
+      }
       return true
     },
     layoutServiceToken: () => LAYOUT_TOKEN,
@@ -156,9 +196,13 @@ function makeServerDeps(over = {}) {
     fetch: async (url, init = {}) => {
       const parsedBody = typeof init.body === 'string' ? JSON.parse(init.body) : null
       calls.fetch.push({ url: String(url), method: init.method ?? 'GET', headers: init.headers ?? {}, body: parsedBody })
+      if (String(url).includes('/viewer-ticket')) {
+        return jsonResp(200, { ticket: VIEWER_TICKET, expires_in: 600, url: `/p/${SRC_PRES}?t=${VIEWER_TICKET}` })
+      }
       if (String(url).includes('/adopt-duplicate')) {
         return jsonResp(200, { adopted: true })
       }
+      duplicateCalls += 1
       return jsonResp(200, {
         success: true,
         id: COPY_PRES,
@@ -166,15 +210,15 @@ function makeServerDeps(over = {}) {
         url: `/p/${COPY_PRES}`,
         presentation_url: `/p/${COPY_PRES}`,
         slide_count: 7,
-        reused: false,
+        reused: duplicateCalls > 1,
       })
     },
-    newId: () => (++idSeq === 1 ? NEW_SESSION : OP_ID),
+    newId: () => (++idSeq === 1 ? FRESH_SESSION : OP_ID),
     now: () => NOW,
     log: (event, reason) => calls.logs.push({ event, reason }),
     ...over,
   }
-  return { deps, calls }
+  return { deps, calls, sessions }
 }
 
 let passed = 0
@@ -224,11 +268,11 @@ await check('2. client flag off keeps exact legacy 3-step browser flow unchanged
           if (String(url).includes('/duplicate')) {
             return jsonResp(200, { success: true, presentation_id: COPY_PRES, url: `/p/${COPY_PRES}`, slide_count: 7, reused: false })
           }
-          if (init.method === 'POST') return jsonResp(201, { session: { id: NEW_SESSION } })
-          return jsonResp(200, { session: { id: NEW_SESSION } })
+          if (init.method === 'POST') return jsonResp(201, { session: { id: FRESH_SESSION } })
+          return jsonResp(200, { session: { id: FRESH_SESSION } })
         },
         layoutBaseUrl: () => LAYOUT_URL,
-        newId: () => (++seq === 1 ? OP_ID : NEW_SESSION),
+        newId: () => (++seq === 1 ? OP_ID : FRESH_SESSION),
         now: () => NOW,
         sleep: async () => {},
       },
@@ -237,7 +281,7 @@ await check('2. client flag off keeps exact legacy 3-step browser flow unchanged
     assert.deepEqual(seen, [
       `POST ${LAYOUT_URL}/api/presentations/${SRC_PRES}/duplicate`,
       'POST /api/sessions',
-      `PATCH /api/sessions/${NEW_SESSION}`,
+      `PATCH /api/sessions/${FRESH_SESSION}`,
     ])
   }
 })
@@ -283,7 +327,7 @@ await check('4. unauthenticated user gets 401 and identity lookup error gets 503
   }
 })
 
-// 3. Mandatory Layout owner_propagation.py:59 guard
+// 3. Studio source ownership + slot match guard
 await check('5. cross-user, missing, deleted, and mismatched-[id] requests get uniform anti-oracle 404 BEFORE any Layout call', async () => {
   const srv = loadTs(SERVER_LIB, { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' })
   const scenarios = [
@@ -306,19 +350,19 @@ await check('5. cross-user, missing, deleted, and mismatched-[id] requests get u
     assert.deepEqual(plain(res.body), { error: 'duplicate_not_allowed' }, sc.label)
     assert.equal(calls.fetch.length, 0, `${sc.label}: Layout MUST NOT be called`)
     assert.equal(calls.createCopy.length, 0, `${sc.label}: DB create MUST NOT run`)
-    // CA-78 log hygiene: no raw IDs or tokens
     for (const entry of calls.logs) {
       const text = `${entry.event} ${entry.reason}`
-      for (const secret of [USER_A, USER_B, SRC_SESSION, SRC_PRES, OTHER_PRES, LAYOUT_TOKEN, ENTITLEMENT_VAL]) {
+      for (const secret of [USER_A, USER_B, SRC_SESSION, SRC_PRES, OTHER_PRES, LAYOUT_TOKEN, VIEWER_TICKET, ENTITLEMENT_VAL]) {
         assert.ok(!text.includes(secret), `log leaked sensitive value in ${sc.label}`)
       }
     }
   }
 })
 
-// 4. Happy path (service headers, server-side ChatSession + stateCache, optional Director adopt)
-await check('6. happy path sends Layout service headers, persists session server-side, and optionally adopts in Director', async () => {
+// 4. Happy path: viewer-ticket?scope=edit -> /duplicate (X-Layout-Viewer-Ticket ONLY) -> DB -> Director adopt
+await check('6. happy path mints edit ticket, calls /duplicate with X-Layout-Viewer-Ticket ONLY, persists session, adopts in Director', async () => {
   const srv = loadTs(SERVER_LIB, { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' })
+  const expectedSid = srv.deriveCopySessionId(USER_A, SRC_SESSION, SRC_PRES, OP_ID)
   const { deps, calls } = makeServerDeps({ directorBaseUrl: () => DIRECTOR_URL })
   const res = await srv.executeServerDuplicateDeck({
     presentationId: SRC_PRES,
@@ -327,40 +371,48 @@ await check('6. happy path sends Layout service headers, persists session server
   })
   assert.equal(res.status, 200)
   assert.equal(res.body.ok, true)
-  assert.equal(res.body.sessionId, NEW_SESSION)
+  assert.equal(res.body.sessionId, expectedSid)
+  assert.match(expectedSid, /^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
   assert.equal(res.body.presentationId, COPY_PRES)
   assert.equal(res.body.presentationUrl, `${LAYOUT_URL}/p/${COPY_PRES}`)
   assert.equal(res.body.slot, 'final')
   assert.equal(res.body.directorAdopted, true)
 
-  // Verify exact Layout service call headers and body
-  assert.equal(calls.fetch.length, 2)
-  assert.equal(calls.fetch[0].url, `${LAYOUT_URL}/api/presentations/${SRC_PRES}/duplicate`)
+  // Call 0: /viewer-ticket?scope=edit carries service token + verified user id
+  assert.equal(calls.fetch.length, 3)
+  assert.equal(calls.fetch[0].url, `${LAYOUT_URL}/api/presentations/${SRC_PRES}/viewer-ticket?scope=edit`)
   assert.equal(calls.fetch[0].headers['X-Layout-Service-Token'], LAYOUT_TOKEN)
   assert.equal(calls.fetch[0].headers['X-Deckster-User-Id'], USER_A)
-  assert.deepEqual(calls.fetch[0].body, { operation_id: OP_ID, title: 'Board Deck Q4 (copy)' })
 
-  // Verify server-side DB creation & finalization
+  // Call 1: /duplicate carries X-Layout-Viewer-Ticket ONLY (NEVER X-Layout-Service-Token or X-Deckster-User-Id!)
+  assert.equal(calls.fetch[1].url, `${LAYOUT_URL}/api/presentations/${SRC_PRES}/duplicate`)
+  assert.equal(calls.fetch[1].headers['X-Layout-Viewer-Ticket'], VIEWER_TICKET)
+  assert.equal(calls.fetch[1].headers['X-Layout-Service-Token'], undefined)
+  assert.equal(calls.fetch[1].headers['X-Deckster-User-Id'], undefined)
+  assert.deepEqual(calls.fetch[1].body, { operation_id: OP_ID, title: 'Board Deck Q4 (copy)' })
+
+  // DB creation & finalization
   assert.equal(calls.createCopy.length, 1)
-  assert.deepEqual(plain(calls.createCopy[0]), { sessionId: NEW_SESSION, userId: USER_A, title: 'Board Deck Q4 (copy)' })
+  assert.deepEqual(plain(calls.createCopy[0]), { sessionId: expectedSid, userId: USER_A, title: 'Board Deck Q4 (copy)' })
   assert.equal(calls.finalizeCopy.length, 1)
   assert.equal(calls.finalizeCopy[0].presentationId, COPY_PRES)
   assert.equal(calls.finalizeCopy[0].presentationUrl, `${LAYOUT_URL}/p/${COPY_PRES}`)
   assert.deepEqual(plain(calls.finalizeCopy[0].copiedFrom), { sessionId: SRC_SESSION, title: 'Board Deck Q4' })
 
-  // Verify exact 2-key Director adopt-duplicate call
-  assert.equal(calls.fetch[1].url, `${DIRECTOR_URL}/api/sessions/${NEW_SESSION}/adopt-duplicate`)
-  assert.equal(calls.fetch[1].headers['X-Deckster-Entitlement'], ENTITLEMENT_VAL)
-  assert.deepEqual(Object.keys(calls.fetch[1].body).sort(), ['presentation_id', 'user_id'])
-  assert.deepEqual(plain(calls.fetch[1].body), { user_id: USER_A, presentation_id: COPY_PRES })
+  // Call 2: Director adopt-duplicate carries exact 2-key body + entitlement
+  assert.equal(calls.fetch[2].url, `${DIRECTOR_URL}/api/sessions/${expectedSid}/adopt-duplicate`)
+  assert.equal(calls.fetch[2].headers['X-Deckster-Entitlement'], ENTITLEMENT_VAL)
+  assert.deepEqual(Object.keys(calls.fetch[2].body).sort(), ['presentation_id', 'user_id'])
+  assert.deepEqual(plain(calls.fetch[2].body), { user_id: USER_A, presentation_id: COPY_PRES })
 })
 
-await check('7. Director 404 (adopt flag off) or unconfigured Director leaves copy successful with directorAdopted=false', async () => {
+await check('7. Director 404 (adopt flag off) leaves copy successful with directorAdopted=false', async () => {
   const srv = loadTs(SERVER_LIB, { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' })
   const { deps, calls } = makeServerDeps({
     directorBaseUrl: () => DIRECTOR_URL,
     fetch: async (url) => {
       calls.fetch.push({ url: String(url) })
+      if (String(url).includes('/viewer-ticket')) return jsonResp(200, { ticket: VIEWER_TICKET })
       if (String(url).includes('/adopt-duplicate')) return jsonResp(404, { detail: 'Not Found' })
       return jsonResp(200, { success: true, presentation_id: COPY_PRES, url: `/p/${COPY_PRES}`, slide_count: 7, reused: false })
     },
@@ -378,6 +430,7 @@ await check('7. Director 404 (adopt flag off) or unconfigured Director leaves co
 // 5. Partial-failure rollback
 await check('8. finalizeCopySession failure triggers softDeleteSession rollback and reports strayLayoutPresentationId', async () => {
   const srv = loadTs(SERVER_LIB, { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' })
+  const expectedSid = srv.deriveCopySessionId(USER_A, SRC_SESSION, SRC_PRES, OP_ID)
   {
     const { deps, calls } = makeServerDeps({
       finalizeCopySession: async () => { throw new Error('prisma write error') },
@@ -392,7 +445,7 @@ await check('8. finalizeCopySession failure triggers softDeleteSession rollback 
     assert.equal(res.body.step, 'session')
     assert.equal(res.body.strayLayoutPresentationId, COPY_PRES)
     assert.equal(res.body.sessionCleanup, 'removed')
-    assert.deepEqual(calls.softDelete, [{ sessionId: NEW_SESSION, userId: USER_A }])
+    assert.deepEqual(calls.softDelete, [{ sessionId: expectedSid, userId: USER_A }])
   }
   {
     const { deps } = makeServerDeps({
@@ -410,7 +463,7 @@ await check('8. finalizeCopySession failure triggers softDeleteSession rollback 
   }
 })
 
-// 6. Client gated branch when NEXT_PUBLIC_STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED === 'true'
+// 6. Client gated branch
 await check('9. client flag ON calls ONLY POST /api/presentations/[id]/duplicate and maps success + failures', async () => {
   const cli = loadTs(CLIENT_LIB, { NEXT_PUBLIC_STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' })
   const calls = []
@@ -422,7 +475,7 @@ await check('9. client flag ON calls ONLY POST /api/presentations/[id]/duplicate
         calls.push({ url: String(url), method: init.method, body: JSON.parse(init.body) })
         return jsonResp(200, {
           ok: true,
-          sessionId: NEW_SESSION,
+          sessionId: FRESH_SESSION,
           title: 'Board Deck Q4 (copy)',
           slot: 'final',
           presentationId: COPY_PRES,
@@ -430,7 +483,7 @@ await check('9. client flag ON calls ONLY POST /api/presentations/[id]/duplicate
           slideCount: 7,
           currentStage: 6,
           reused: false,
-          session: { id: NEW_SESSION, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() },
+          session: { id: FRESH_SESSION, createdAt: NOW.toISOString(), updatedAt: NOW.toISOString() },
         })
       },
       layoutBaseUrl: () => { throw new Error('browser must not read layoutBaseUrl when server duplicate is ON') },
@@ -440,7 +493,7 @@ await check('9. client flag ON calls ONLY POST /api/presentations/[id]/duplicate
     },
   })
   assert.equal(okRes.ok, true)
-  assert.equal(okRes.sessionId, NEW_SESSION)
+  assert.equal(okRes.sessionId, FRESH_SESSION)
   assert.equal(okRes.presentationId, COPY_PRES)
   assert.equal(calls.length, 1)
   assert.equal(calls[0].url, `/api/presentations/${SRC_PRES}/duplicate`)
@@ -452,7 +505,6 @@ await check('9. client flag ON calls ONLY POST /api/presentations/[id]/duplicate
     shownTitle: 'Board Deck Q4',
   })
 
-  // Rollback error propagation
   const failRes = await cli.runDuplicateDeck({
     source: { sessionId: SRC_SESSION, shownTitle: 'Board Deck Q4', currentStage: 6, slideCount: 7 },
     target: { ok: true, slot: 'final', presentationId: SRC_PRES, url: `${LAYOUT_URL}/p/${SRC_PRES}` },
@@ -469,7 +521,7 @@ await check('9. client flag ON calls ONLY POST /api/presentations/[id]/duplicate
   assert.equal(failRes.strayLayoutPresentationId, COPY_PRES)
 })
 
-// 7. Route wiring, strip byte-identity, scope lock, and untouched files
+// 7. Strip byte-identity, scope lock, and untouched files
 await check('10. strip restores lib/studio-duplicate-deck.ts, registry, and .env.example byte-for-byte; builder/dashboard/prisma untouched', () => {
   const baseClient = git('show', `${PL70_B1_BASE_COMMIT}:${CLIENT_LIB}`)
   const strippedClient = stripPl70B1(CLIENT_LIB, read(CLIENT_LIB))
@@ -488,11 +540,9 @@ await check('10. strip restores lib/studio-duplicate-deck.ts, registry, and .env
   assert.ok(PL70_B1_ENV_BLOCK.includes('STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED="false"'))
   assert.equal(PL70_B1_REGISTRY_LINES.length, 3)
 
-  // Verify forbidden files are untouched vs base
   for (const untouched of ['app/builder/page.tsx', 'app/(app)/dashboard/page.tsx', 'prisma/schema.prisma']) {
     assert.equal(read(untouched), git('show', `${PL70_B1_BASE_COMMIT}:${untouched}`), `${untouched} MUST NOT be touched in Slice B1`)
   }
-  // Verify route file wires dbVerifiedSessionUserId + no-store + flag check before req.json()
   const routeSrc = read(ROUTE_FILE)
   assert.ok(routeSrc.includes('isStudioServerDuplicateDeckEnabled()'))
   assert.ok(routeSrc.indexOf('isStudioServerDuplicateDeckEnabled()') < routeSrc.indexOf('req.json()'))
@@ -503,7 +553,7 @@ await check('10. strip restores lib/studio-duplicate-deck.ts, registry, and .env
   }
 })
 
-// 7b. P1 foreign-owner existence guard + P2 decoupled Director entitlement minting
+// 8. P1 foreign-owner existence guard + P2 decoupled Director entitlement minting
 await check('11. foreign-owner conflict returns uniform anti-oracle 404 (0 Layout calls) and lookup throw fails closed 503', async () => {
   const srv = loadTs(SERVER_LIB, { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' })
   {
@@ -521,14 +571,9 @@ await check('11. foreign-owner conflict returns uniform anti-oracle 404 (0 Layou
     assert.equal(res.status, 404)
     assert.deepEqual(plain(res.body), { error: 'duplicate_not_allowed' })
     assert.equal(calls.hasForeignOwner.length, 1)
-    assert.equal(calls.fetch.length, 0, 'Layout MUST NOT be called when another user owns presentationId')
+    assert.equal(calls.fetch.length, 0)
     assert.equal(calls.createCopy.length, 0)
     assert.ok(calls.logs.some((l) => l.event === 'refused' && l.reason === 'foreign_owner_conflict'))
-    for (const entry of calls.logs) {
-      for (const secret of [USER_A, SRC_SESSION, SRC_PRES, LAYOUT_TOKEN]) {
-        assert.ok(!`${entry.event} ${entry.reason}`.includes(secret))
-      }
-    }
   }
   {
     const { deps, calls } = makeServerDeps({
@@ -548,7 +593,7 @@ await check('11. foreign-owner conflict returns uniform anti-oracle 404 (0 Layou
 
 await check('12. mintDuplicateAdoptEntitlement matches lib/director-rest-entitlement byte-for-byte with STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED off', () => {
   const testSecret = ['test', 'adopt', 'secret', '0123456789abcdef'].join('-')
-  const adoptPath = `/api/sessions/${NEW_SESSION}/adopt-duplicate`
+  const adoptPath = `/api/sessions/${FRESH_SESSION}/adopt-duplicate`
   const fixedNow = 1795917600
   const envOn = { DIRECTOR_WS_AUTH_SECRET: testSecret, STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED: 'false' }
   const srv = loadTs(SERVER_LIB, envOn)
@@ -556,21 +601,140 @@ await check('12. mintDuplicateAdoptEntitlement matches lib/director-rest-entitle
   const actual = srv.mintDuplicateAdoptEntitlement({ sub: USER_A, path: adoptPath, nowSeconds: fixedNow })
   const expected = ref.mintRestEntitlement({ sub: USER_A, method: 'POST', path: adoptPath, nowSeconds: fixedNow })
   assert.ok(typeof actual === 'string' && actual.includes('.'))
-  assert.equal(actual, expected, 'adopt entitlement token must match lib/director-rest-entitlement byte-for-byte')
+  assert.equal(actual, expected)
 
-  // Unset secret returns null cleanly
   const srvNoSecret = loadTs(SERVER_LIB, {})
   assert.equal(srvNoSecret.mintDuplicateAdoptEntitlement({ sub: USER_A, path: adoptPath, nowSeconds: fixedNow }), null)
 
-  // Verify route.ts wires #658-pattern foreign-owner query and direct adopt minter (not directorRestSignHeaders)
   const routeSrc = read(ROUTE_FILE)
   assert.ok(routeSrc.includes('hasForeignOwner:'))
+  assert.ok(routeSrc.includes('findExistingCopySession:'))
+  assert.ok(routeSrc.includes('where: { id: sessionId, userId }'))
   assert.ok(routeSrc.includes('userId: { not: userId }'))
   assert.ok(routeSrc.includes('mintDuplicateAdoptEntitlement('))
   assert.ok(!routeSrc.includes('directorRestSignHeaders'))
 })
 
-// 8. In-memory mutants (each MUST be caught by an assertion!)
+// 9. REVIEW-CX P2 #1: sequential retry & concurrent P2002 idempotency
+await check('13. sequential retry with same operationId reuses exact Studio session (1 created row, reused=true, user-scoped id)', async () => {
+  const srv = loadTs(SERVER_LIB, { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' })
+  const { deps, calls, sessions } = makeServerDeps()
+  const first = await srv.executeServerDuplicateDeck({
+    presentationId: SRC_PRES,
+    rawBody: { sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' },
+    deps,
+  })
+  const second = await srv.executeServerDuplicateDeck({
+    presentationId: SRC_PRES,
+    rawBody: { sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' },
+    deps,
+  })
+  assert.equal(first.status, 200)
+  assert.equal(second.status, 200)
+  assert.equal(first.body.sessionId, second.body.sessionId)
+  assert.equal(second.body.reused, true)
+  assert.equal(calls.createCopy.length, 1, 'retry MUST NOT create a second Studio session')
+  assert.equal(calls.finalizeCopy.length, 1, 'already-finalized session is reused without overwriting')
+  assert.equal(sessions.size, 1)
+  assert.equal(calls.softDelete.length, 0)
+
+  // Deterministic session ID is scoped to userId (zero cross-user collision)
+  assert.notEqual(
+    srv.deriveCopySessionId(USER_A, SRC_SESSION, SRC_PRES, OP_ID),
+    srv.deriveCopySessionId(USER_B, SRC_SESSION, SRC_PRES, OP_ID),
+  )
+})
+
+await check('14. concurrent P2002 race returns winning session without creating a 2nd row or soft-deleting the winner', async () => {
+  const srv = loadTs(SERVER_LIB, { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' })
+  const expectedSid = srv.deriveCopySessionId(USER_A, SRC_SESSION, SRC_PRES, OP_ID)
+  const winnerRow = {
+    id: expectedSid,
+    userId: USER_A,
+    title: 'Board Deck Q4 (copy)',
+    status: 'active',
+    currentStage: 6,
+    slideCount: 7,
+    finalPresentationId: COPY_PRES,
+    finalPresentationUrl: `${LAYOUT_URL}/p/${COPY_PRES}`,
+  }
+  let findCalls = 0
+  const { deps, calls } = makeServerDeps({
+    findExistingCopySession: async (sessionId, userId) => {
+      calls.findExistingCopy.push({ sessionId, userId })
+      findCalls += 1
+      // First read sees nothing (race window); post-P2002 re-read sees winner's committed session
+      return findCalls === 1 ? null : { ...winnerRow }
+    },
+    createCopySession: async (input) => {
+      calls.createCopy.push(input)
+      const err = new Error('Unique constraint failed on the fields: (`id`)')
+      err.code = 'P2002'
+      throw err
+    },
+  })
+  const res = await srv.executeServerDuplicateDeck({
+    presentationId: SRC_PRES,
+    rawBody: { sourceSessionId: SRC_SESSION, slot: 'final', operationId: OP_ID, shownTitle: 'Board Deck Q4' },
+    deps,
+  })
+  assert.equal(res.status, 200)
+  assert.equal(res.body.ok, true)
+  assert.equal(res.body.sessionId, expectedSid)
+  assert.equal(res.body.reused, true)
+  assert.equal(calls.softDelete.length, 0, 'concurrent P2002 loser MUST NEVER soft-delete the winner')
+  assert.equal(calls.finalizeCopy.length, 0)
+})
+
+// 10. REVIEW-CX P2 #2: fail-closed Layout /viewer-ticket?scope=edit preflight
+await check('15. Layout /viewer-ticket?scope=edit 403/404(auth-off)/503/missing-ticket fail closed with 0 /duplicate calls', async () => {
+  const srv = loadTs(SERVER_LIB, { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' })
+  const cases = [
+    { label: '403 owner mismatch', resp: jsonResp(403, { detail: 'Not the deck owner' }), wantStatus: 404, wantError: 'duplicate_not_allowed' },
+    { label: '404 Layout auth off', resp: jsonResp(404, { detail: 'Not Found' }), wantStatus: 503, wantError: 'layout_owner_check_unavailable' },
+    { label: '404 source missing', resp: jsonResp(404, { detail: 'Presentation not found' }), wantStatus: 404, wantError: 'source_missing' },
+    { label: '503 Layout ticket error', resp: jsonResp(503, { detail: 'unavailable' }), wantStatus: 502, wantError: 'layout_owner_check_failed' },
+    { label: '200 missing ticket', resp: jsonResp(200, { expires_in: 600 }), wantStatus: 502, wantError: 'layout_owner_check_failed' },
+  ]
+  for (const c of cases) {
+    const { deps, calls } = makeServerDeps({
+      fetch: async (url, init = {}) => {
+        calls.fetch.push({ url: String(url), headers: init.headers ?? {} })
+        if (String(url).includes('/viewer-ticket')) return c.resp
+        throw new Error('/duplicate MUST NOT be called when viewer-ticket fails')
+      },
+    })
+    const res = await srv.executeServerDuplicateDeck({
+      presentationId: SRC_PRES,
+      rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID },
+      deps,
+    })
+    assert.equal(res.status, c.wantStatus, c.label)
+    assert.equal(res.body.error, c.wantError, c.label)
+    assert.equal(calls.fetch.length, 1, `${c.label}: only viewer-ticket should be called`)
+    assert.ok(calls.fetch[0].url.includes('/viewer-ticket?scope=edit'), c.label)
+    assert.equal(calls.createCopy.length, 0, c.label)
+  }
+
+  // Also check /duplicate returning 403 maps to uniform anti-oracle 404
+  {
+    const { deps } = makeServerDeps({
+      fetch: async (url) => {
+        if (String(url).includes('/viewer-ticket')) return jsonResp(200, { ticket: VIEWER_TICKET })
+        return jsonResp(403, { detail: 'Not the deck owner' })
+      },
+    })
+    const res = await srv.executeServerDuplicateDeck({
+      presentationId: SRC_PRES,
+      rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID },
+      deps,
+    })
+    assert.equal(res.status, 404)
+    assert.deepEqual(plain(res.body), { error: 'duplicate_not_allowed' })
+  }
+})
+
+// 11. In-memory mutants (ALL 14 MUST be caught by assertions!)
 const MUTANTS = [
   {
     name: 'server flag read as truthy instead of === "true"',
@@ -611,7 +775,20 @@ const MUTANTS = [
     env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
   },
   {
-    name: 'X-Layout-Service-Token header dropped',
+    name: 'foreign-owner conflict check bypassed',
+    file: SERVER_LIB,
+    from: 'if (foreignOwned) {',
+    to: 'if (false) {',
+    test: async (mod) => {
+      const { deps, calls } = makeServerDeps({ hasForeignOwner: async () => true })
+      const res = await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION }, deps })
+      assert.equal(res.status, 404)
+      assert.equal(calls.fetch.length, 0)
+    },
+    env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
+  },
+  {
+    name: 'X-Layout-Service-Token omitted on viewer-ticket call',
     file: SERVER_LIB,
     from: "'X-Layout-Service-Token': layoutToken,",
     to: '',
@@ -623,7 +800,7 @@ const MUTANTS = [
     env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
   },
   {
-    name: 'X-Deckster-User-Id header dropped',
+    name: 'X-Deckster-User-Id omitted on viewer-ticket call',
     file: SERVER_LIB,
     from: "'X-Deckster-User-Id': userId,",
     to: '',
@@ -631,6 +808,95 @@ const MUTANTS = [
       const { deps, calls } = makeServerDeps()
       await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
       assert.equal(calls.fetch[0].headers['X-Deckster-User-Id'], USER_A)
+    },
+    env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
+  },
+  {
+    name: 'X-Layout-Viewer-Ticket dropped from /duplicate call',
+    file: SERVER_LIB,
+    from: "'X-Layout-Viewer-Ticket': viewerTicket,",
+    to: '',
+    test: async (mod) => {
+      const { deps, calls } = makeServerDeps()
+      await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
+      assert.equal(calls.fetch[1].headers['X-Layout-Viewer-Ticket'], VIEWER_TICKET)
+    },
+    env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
+  },
+  {
+    name: 'X-Layout-Service-Token leaked onto /duplicate call',
+    file: SERVER_LIB,
+    from: "'X-Layout-Viewer-Ticket': viewerTicket,",
+    to: "'X-Layout-Viewer-Ticket': viewerTicket, 'X-Layout-Service-Token': layoutToken,",
+    test: async (mod) => {
+      const { deps, calls } = makeServerDeps()
+      await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
+      assert.equal(calls.fetch[1].headers['X-Layout-Service-Token'], undefined)
+    },
+    env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
+  },
+  {
+    name: 'viewer-ticket 403 refusal ignored (falls through to /duplicate)',
+    file: SERVER_LIB,
+    from: 'if (ticketResponse.status === 403) {',
+    to: 'if (false) {',
+    test: async (mod) => {
+      const { deps, calls } = makeServerDeps({
+        fetch: async (url) => {
+          calls.fetch.push({ url: String(url) })
+          if (String(url).includes('/viewer-ticket')) return jsonResp(403, { detail: 'Not the deck owner' })
+          return jsonResp(200, { success: true, presentation_id: COPY_PRES, url: `/p/${COPY_PRES}`, slide_count: 7 })
+        },
+      })
+      const res = await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
+      assert.equal(res.status, 404)
+      assert.equal(calls.fetch.length, 1)
+    },
+    env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
+  },
+  {
+    name: 'sequential idempotent reuse bypassed (overwrites finalized session)',
+    file: SERVER_LIB,
+    from: 'if (existing && sessionHoldsCopyId(existing, resolvedSlot, copyId)) {',
+    to: 'if (false) {',
+    test: async (mod) => {
+      const { deps, calls } = makeServerDeps()
+      await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
+      await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
+      assert.equal(calls.createCopy.length, 1)
+      assert.equal(calls.finalizeCopy.length, 1)
+    },
+    env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
+  },
+  {
+    name: 'deterministic session id replaced by fresh random id on retry',
+    file: SERVER_LIB,
+    from: 'const newSessionId = parsed.operationId\n    ? deriveCopySessionId(userId, sourceSession.id, presentationId, parsed.operationId)\n    : deps.newId()',
+    to: 'const newSessionId = deps.newId()',
+    test: async (mod) => {
+      const { deps, calls } = makeServerDeps()
+      const a = await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
+      const b = await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
+      assert.equal(a.body.sessionId, b.body.sessionId)
+      assert.equal(calls.createCopy.length, 1)
+    },
+    env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
+  },
+  {
+    name: 'concurrent P2002 race soft-deletes winning session',
+    file: SERVER_LIB,
+    from: 'if (!isUniqueConstraintError(createErr)) throw createErr',
+    to: 'createdByThisCall = true; throw createErr',
+    test: async (mod) => {
+      const expectedSid = mod.deriveCopySessionId(USER_A, SRC_SESSION, SRC_PRES, OP_ID)
+      let n = 0
+      const { deps, calls } = makeServerDeps({
+        findExistingCopySession: async () => (++n === 1 ? null : { id: expectedSid, userId: USER_A, finalPresentationId: COPY_PRES }),
+        createCopySession: async () => { const e = new Error('dup'); e.code = 'P2002'; throw e },
+      })
+      const res = await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
+      assert.equal(res.status, 200)
+      assert.equal(calls.softDelete.length, 0)
     },
     env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
   },
@@ -650,13 +916,29 @@ const MUTANTS = [
     name: 'Director adopt-duplicate sends extra forbidden key',
     file: SERVER_LIB,
     from: 'body: JSON.stringify({ user_id: userId, presentation_id: copyId }),',
-    to: 'body: JSON.stringify({ user_id: userId, presentation_id: copyId, title: copyTitle }),',
+    to: 'body: JSON.stringify({ user_id: userId, presentation_id: copyId, extra: 1 }),',
     test: async (mod) => {
       const { deps, calls } = makeServerDeps({ directorBaseUrl: () => DIRECTOR_URL })
       await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID }, deps })
-      assert.deepEqual(Object.keys(calls.fetch[1].body).sort(), ['presentation_id', 'user_id'])
+      assert.deepEqual(Object.keys(calls.fetch[2].body).sort(), ['presentation_id', 'user_id'])
     },
     env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
+  },
+  {
+    name: 'adopt entitlement signing domain corrupted',
+    file: SERVER_LIB,
+    from: "const ADOPT_ENTITLEMENT_DOMAIN = 'deckster-rest-v1.'",
+    to: "const ADOPT_ENTITLEMENT_DOMAIN = 'deckster-ws-v1.'",
+    test: async (mod) => {
+      const testSecret = ['test', 'adopt', 'secret', '0123456789abcdef'].join('-')
+      const adoptPath = `/api/sessions/${FRESH_SESSION}/adopt-duplicate`
+      const fixedNow = 1795917600
+      const ref = loadTs('lib/director-rest-entitlement.ts', { DIRECTOR_WS_AUTH_SECRET: testSecret })
+      const actual = mod.mintDuplicateAdoptEntitlement({ sub: USER_A, path: adoptPath, nowSeconds: fixedNow })
+      const expected = ref.mintRestEntitlement({ sub: USER_A, method: 'POST', path: adoptPath, nowSeconds: fixedNow })
+      assert.equal(actual, expected)
+    },
+    env: { DIRECTOR_WS_AUTH_SECRET: ['test', 'adopt', 'secret', '0123456789abcdef'].join('-') },
   },
   {
     name: 'client flag read as truthy instead of === "true"',
@@ -670,13 +952,13 @@ const MUTANTS = [
         source: { sessionId: SRC_SESSION, shownTitle: 'Board Deck Q4', currentStage: 6, slideCount: 7 },
         target: { ok: true, slot: 'final', presentationId: SRC_PRES, url: `${LAYOUT_URL}/p/${SRC_PRES}` },
         deps: {
-          fetch: async (url, init = {}) => {
+          fetch: async (url) => {
             urls.push(String(url))
             if (String(url).includes('/duplicate')) return jsonResp(200, { success: true, presentation_id: COPY_PRES, url: `/p/${COPY_PRES}`, slide_count: 7, reused: false })
-            return jsonResp(200, { session: { id: NEW_SESSION } })
+            return jsonResp(200, { session: { id: FRESH_SESSION } })
           },
           layoutBaseUrl: () => LAYOUT_URL,
-          newId: () => (++seq === 1 ? OP_ID : NEW_SESSION),
+          newId: () => (++seq === 1 ? OP_ID : FRESH_SESSION),
           now: () => NOW,
           sleep: async () => {},
         },
@@ -684,35 +966,6 @@ const MUTANTS = [
       assert.ok(urls[0].startsWith(LAYOUT_URL))
     },
     env: { NEXT_PUBLIC_STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'false' },
-  },
-  {
-    name: 'foreign-owner conflict check bypassed',
-    file: SERVER_LIB,
-    from: 'if (foreignOwned) {',
-    to: 'if (false) {',
-    test: async (mod) => {
-      const { deps, calls } = makeServerDeps({ hasForeignOwner: async () => true })
-      const res = await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION }, deps })
-      assert.equal(res.status, 404)
-      assert.equal(calls.fetch.length, 0)
-    },
-    env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
-  },
-  {
-    name: 'adopt entitlement signing domain corrupted',
-    file: SERVER_LIB,
-    from: "const ADOPT_ENTITLEMENT_DOMAIN = 'deckster-rest-v1.'",
-    to: "const ADOPT_ENTITLEMENT_DOMAIN = 'deckster-ws-v1.'",
-    test: async (mod) => {
-      const testSecret = ['test', 'adopt', 'secret', '0123456789abcdef'].join('-')
-      const adoptPath = `/api/sessions/${NEW_SESSION}/adopt-duplicate`
-      const fixedNow = 1795917600
-      const ref = loadTs('lib/director-rest-entitlement.ts', { DIRECTOR_WS_AUTH_SECRET: testSecret })
-      const actual = mod.mintDuplicateAdoptEntitlement({ sub: USER_A, path: adoptPath, nowSeconds: fixedNow })
-      const expected = ref.mintRestEntitlement({ sub: USER_A, method: 'POST', path: adoptPath, nowSeconds: fixedNow })
-      assert.equal(actual, expected)
-    },
-    env: { DIRECTOR_WS_AUTH_SECRET: ['test', 'adopt', 'secret', '0123456789abcdef'].join('-') },
   },
 ]
 

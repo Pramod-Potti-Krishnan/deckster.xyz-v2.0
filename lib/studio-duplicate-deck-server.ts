@@ -9,14 +9,23 @@
  *
  * Cross-service ownership invariant:
  *   Layout's owner_propagation.check_reader() skips ownership enforcement for trusted service callers
- *   (X-Layout-Service-Token). This module therefore MUST authenticate the caller via dbVerifiedSessionUserId(),
- *   verify the caller owns sourceSessionId, and verify sourceSessionId's stored slot matches presentationId
- *   BEFORE invoking Layout POST /api/presentations/{id}/duplicate.
+ *   (X-Layout-Service-Token). This module therefore:
+ *     1. Authenticates the caller via dbVerifiedSessionUserId(), verifies the caller owns sourceSessionId,
+ *        verifies sourceSessionId's stored slot matches presentationId, and checks hasForeignOwner().
+ *     2. Calls Layout POST /api/presentations/{id}/viewer-ticket?scope=edit with X-Layout-Service-Token +
+ *        X-Deckster-User-Id so Layout enforces canonical deck ownership before minting an edit-scoped ticket.
+ *     3. Calls Layout POST /api/presentations/{id}/duplicate with X-Layout-Viewer-Ticket ONLY (never
+ *        X-Layout-Service-Token or X-Deckster-User-Id), so LayoutAuthMiddleware enforces ticket ownership end-to-end.
+ *
+ * Idempotency:
+ *   When operationId is supplied, newSessionId is derived deterministically from
+ *   (userId, sourceSessionId, presentationId, operationId). Sequential retries and concurrent P2002
+ *   races reuse the single Studio ChatSession without creating duplicates or soft-deleting the winner.
  *
  * CA-78 log hygiene: log fixed event labels and reason codes only — never raw user IDs, session IDs,
  * presentation IDs, titles, URLs, emails, or tokens.
  */
-import { createHmac } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import {
   COPY_SESSION_NOT_REMOVED_NOTE,
   COPY_STRAY_NOTE,
@@ -31,6 +40,27 @@ import {
 const ADOPT_ENTITLEMENT_DOMAIN = 'deckster-rest-v1.'
 const ADOPT_ENTITLEMENT_TTL_SECONDS = 120
 const ADOPT_ENTITLEMENT_MAX_BYTES = 4096
+const DUP_SESSION_ID_PREFIX = 'deckster-dup-session-v1:'
+
+/**
+ * Derive a deterministic RFC-4122-shaped UUID scoped to (userId, sourceSessionId, presentationId, operationId)
+ * so sequential and concurrent retries of the same operation resolve to the exact same Studio ChatSession ID.
+ */
+export function deriveCopySessionId(
+  userId: string,
+  sourceSessionId: string,
+  presentationId: string,
+  operationId: string,
+): string {
+  const digest = createHash('sha256')
+    .update(DUP_SESSION_ID_PREFIX + JSON.stringify([userId, sourceSessionId, presentationId, operationId]))
+    .digest()
+  const bytes = Uint8Array.from(digest.subarray(0, 16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x50
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Buffer.from(bytes).toString('hex')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
 
 /**
  * Mint a POST-bound deckster-rest-v1 X-Deckster-Entitlement token for a DB-verified userId
@@ -110,6 +140,7 @@ export interface ServerDuplicateDeckDeps {
   verifyUserId: () => Promise<string | null>
   findSourceSession: (sessionId: string) => Promise<SourceSessionRecord | null>
   hasForeignOwner: (presentationId: string, userId: string) => Promise<boolean>
+  findExistingCopySession: (sessionId: string, userId: string) => Promise<Record<string, unknown> | null>
   createCopySession: (input: { sessionId: string; userId: string; title: string }) => Promise<Record<string, unknown>>
   finalizeCopySession: (input: FinalizeCopySessionInput) => Promise<Record<string, unknown>>
   softDeleteSession: (sessionId: string, userId: string) => Promise<boolean>
@@ -160,6 +191,18 @@ export function matchSourceSessionSlot(
   if (matches.strawman) return 'strawman'
   if (matches.blank) return 'blank'
   return null
+}
+
+function sessionHoldsCopyId(session: Record<string, unknown>, slot: ServerDeckSlot, copyId: string): boolean {
+  const key =
+    slot === 'final' ? 'finalPresentationId'
+      : slot === 'strawman' ? 'strawmanPresentationId'
+        : 'blankPresentationId'
+  return session[key] === copyId
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === 'P2002')
 }
 
 function stageForSlot(slot: ServerDeckSlot, sourceStage: number | null | undefined): number {
@@ -235,6 +278,39 @@ function parseRequestBody(raw: unknown): {
   return { sourceSessionId, operationId, slot, shownTitle }
 }
 
+async function tryDirectorAdopt(args: {
+  deps: ServerDuplicateDeckDeps
+  newSessionId: string
+  userId: string
+  copyId: string
+  log: (event: string, reason: string) => void
+}): Promise<boolean> {
+  const { deps, newSessionId, userId, copyId, log } = args
+  const directorBase = deps.directorBaseUrl()
+  if (!directorBase) return false
+  const adoptPath = `/api/sessions/${encodeURIComponent(newSessionId)}/adopt-duplicate`
+  const entitlement = await deps.directorEntitlementHeader({ userId, path: adoptPath })
+  if (!entitlement) return false
+  try {
+    const adoptResp = await deps.fetch(`${directorBase.replace(/\/+$/, '')}${adoptPath}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Deckster-Entitlement': entitlement,
+      },
+      body: JSON.stringify({ user_id: userId, presentation_id: copyId }),
+      cache: 'no-store',
+    })
+    if (adoptResp.ok) return true
+    if (adoptResp.status !== 404) {
+      log('warn', `director_adopt_status_${adoptResp.status}`)
+    }
+  } catch {
+    log('warn', 'director_adopt_unreachable')
+  }
+  return false
+}
+
 /**
  * Pure/injectable handler body for POST /api/presentations/[id]/duplicate.
  */
@@ -270,7 +346,7 @@ export async function executeServerDuplicateDeck(args: {
     return { status: 401, body: { error: 'Unauthorized' } }
   }
 
-  // Mandatory ownership + slot match guard BEFORE calling Layout with a service token.
+  // 1. Studio source session ownership + slot match + non-evictable foreign-owner guard.
   let sourceSession: SourceSessionRecord | null
   try {
     sourceSession = await deps.findSourceSession(parsed.sourceSessionId)
@@ -290,7 +366,6 @@ export async function executeServerDuplicateDeck(args: {
     return { status: 404, body: { error: 'duplicate_not_allowed' } }
   }
 
-  // Non-evictable #658-pattern foreign-owner existence check BEFORE calling Layout with service token.
   let foreignOwned: boolean
   try {
     foreignOwned = await deps.hasForeignOwner(presentationId, userId)
@@ -320,21 +395,70 @@ export async function executeServerDuplicateDeck(args: {
     return layoutError(503, 'layout_not_configured', 'not_configured')
   }
 
+  const trimmedLayoutBase = layoutBase.replace(/\/+$/, '')
+
+  // 2. Positive authoritative Layout ownership proof: mint an edit-scoped viewer ticket first.
+  //    Layout's /viewer-ticket?scope=edit enforces canonical owner_user_id == userId (403 on mismatch or unowned).
+  //    Never fall back to calling /duplicate with X-Layout-Service-Token.
+  let ticketResponse: Response
+  try {
+    ticketResponse = await deps.fetch(
+      `${trimmedLayoutBase}/api/presentations/${encodeURIComponent(presentationId)}/viewer-ticket?scope=edit`,
+      {
+        method: 'POST',
+        headers: {
+          'X-Layout-Service-Token': layoutToken,
+          'X-Deckster-User-Id': userId,
+        },
+        cache: 'no-store',
+      },
+    )
+  } catch {
+    log('error', 'layout_ticket_unreachable')
+    return layoutError(502, 'layout_unreachable', 'unreachable')
+  }
+
+  const ticketBody = await readJsonSafe(ticketResponse)
+  if (!ticketResponse.ok) {
+    if (ticketResponse.status === 403) {
+      log('refused', 'layout_owner_refused')
+      return { status: 404, body: { error: 'duplicate_not_allowed' } }
+    }
+    if (ticketResponse.status === 404) {
+      const detail = typeof ticketBody?.detail === 'string' ? ticketBody.detail : ''
+      if (/presentation not found/i.test(detail)) {
+        return layoutError(404, 'source_missing', 'source_missing')
+      }
+      log('refused', 'layout_owner_check_unavailable')
+      return layoutError(503, 'layout_owner_check_unavailable', 'unavailable')
+    }
+    log('error', `layout_ticket_status_${ticketResponse.status}`)
+    return layoutError(502, 'layout_owner_check_failed', 'failed')
+  }
+
+  const viewerTicket = typeof ticketBody?.ticket === 'string' ? ticketBody.ticket.trim() : ''
+  if (!viewerTicket) {
+    log('error', 'layout_ticket_missing')
+    return layoutError(502, 'layout_owner_check_failed', 'failed')
+  }
+
   const sourceLabel = parsed.shownTitle || (typeof sourceSession.title === 'string' && sourceSession.title.trim()) || 'Untitled Presentation'
   const copyTitle = duplicateTitle(sourceLabel)
   const operationId = parsed.operationId ?? deps.newId()
-  const newSessionId = deps.newId()
+  const newSessionId = parsed.operationId
+    ? deriveCopySessionId(userId, sourceSession.id, presentationId, parsed.operationId)
+    : deps.newId()
 
+  // 3. Call Layout /duplicate with X-Layout-Viewer-Ticket ONLY (no X-Layout-Service-Token or X-Deckster-User-Id).
   let layoutResponse: Response
   try {
     layoutResponse = await deps.fetch(
-      `${layoutBase.replace(/\/+$/, '')}/api/presentations/${encodeURIComponent(presentationId)}/duplicate`,
+      `${trimmedLayoutBase}/api/presentations/${encodeURIComponent(presentationId)}/duplicate`,
       {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'X-Layout-Service-Token': layoutToken,
-          'X-Deckster-User-Id': userId,
+          'X-Layout-Viewer-Ticket': viewerTicket,
         },
         body: JSON.stringify({ operation_id: operationId, title: copyTitle }),
         cache: 'no-store',
@@ -347,6 +471,10 @@ export async function executeServerDuplicateDeck(args: {
 
   const layoutBody = await readJsonSafe(layoutResponse)
   if (!layoutResponse.ok) {
+    if (layoutResponse.status === 403) {
+      log('refused', 'layout_duplicate_refused')
+      return { status: 404, body: { error: 'duplicate_not_allowed' } }
+    }
     if (layoutResponse.status === 404) {
       const detail = typeof layoutBody?.detail === 'string' ? layoutBody.detail : ''
       if (/presentation not found/i.test(detail)) {
@@ -366,22 +494,79 @@ export async function executeServerDuplicateDeck(args: {
     return layoutError(502, 'layout_failed', 'failed')
   }
 
-  const presentationUrl = copyViewerUrl(layoutBase, layoutBody, copyId)
+  const presentationUrl = copyViewerUrl(trimmedLayoutBase, layoutBody, copyId)
   const slideCount =
     typeof layoutBody.slide_count === 'number' && Number.isInteger(layoutBody.slide_count) && layoutBody.slide_count >= 0
       ? layoutBody.slide_count
       : (sourceSession.slideCount ?? 0)
   const currentStage = stageForSlot(resolvedSlot, sourceSession.currentStage)
-  const reused = layoutBody.reused === true
+  const layoutReused = layoutBody.reused === true
+  const responseSlot: DeckSlot = resolvedSlot === 'blank' ? 'strawman' : resolvedSlot
 
-  let createdSession = false
+  // 4. Idempotent Studio ChatSession reuse (sequential & concurrent P2002 retries).
+  let createdByThisCall = false
   try {
-    await deps.createCopySession({
-      sessionId: newSessionId,
-      userId,
-      title: copyTitle,
-    })
-    createdSession = true
+    let existing = await deps.findExistingCopySession(newSessionId, userId)
+    if (existing && sessionHoldsCopyId(existing, resolvedSlot, copyId)) {
+      const directorAdopted = await tryDirectorAdopt({ deps, newSessionId, userId, copyId, log })
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          sessionId: newSessionId,
+          title: typeof existing.title === 'string' && existing.title ? existing.title : copyTitle,
+          slot: responseSlot,
+          presentationId: copyId,
+          presentationUrl,
+          slideCount: typeof existing.slideCount === 'number' ? existing.slideCount : slideCount,
+          currentStage: typeof existing.currentStage === 'number' ? existing.currentStage : currentStage,
+          reused: true,
+          directorAdopted,
+          session: existing,
+        },
+      }
+    }
+
+    let reusedSession = Boolean(existing)
+    if (!existing) {
+      try {
+        await deps.createCopySession({
+          sessionId: newSessionId,
+          userId,
+          title: copyTitle,
+        })
+        createdByThisCall = true
+      } catch (createErr) {
+        if (!isUniqueConstraintError(createErr)) throw createErr
+        // Concurrent retry lost the unique-ID race: NEVER soft-delete the winning session.
+        const raced = await deps.findExistingCopySession(newSessionId, userId)
+        if (!raced) {
+          log('refused', 'duplicate_session_conflict')
+          return { status: 409, body: { ok: false, error: 'duplicate_session_conflict' } }
+        }
+        if (sessionHoldsCopyId(raced, resolvedSlot, copyId)) {
+          const directorAdopted = await tryDirectorAdopt({ deps, newSessionId, userId, copyId, log })
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              sessionId: newSessionId,
+              title: typeof raced.title === 'string' && raced.title ? raced.title : copyTitle,
+              slot: responseSlot,
+              presentationId: copyId,
+              presentationUrl,
+              slideCount: typeof raced.slideCount === 'number' ? raced.slideCount : slideCount,
+              currentStage: typeof raced.currentStage === 'number' ? raced.currentStage : currentStage,
+              reused: true,
+              directorAdopted,
+              session: raced,
+            },
+          }
+        }
+        existing = raced
+        reusedSession = true
+      }
+    }
 
     const finalizedSession = await deps.finalizeCopySession({
       sessionId: newSessionId,
@@ -395,33 +580,7 @@ export async function executeServerDuplicateDeck(args: {
       copiedFrom: { sessionId: sourceSession.id, title: sourceLabel },
     })
 
-    // Optional Director adoption (runs only when Director URL + entitlement signer are configured).
-    let directorAdopted = false
-    const directorBase = deps.directorBaseUrl()
-    if (directorBase) {
-      const adoptPath = `/api/sessions/${encodeURIComponent(newSessionId)}/adopt-duplicate`
-      const entitlement = await deps.directorEntitlementHeader({ userId, path: adoptPath })
-      if (entitlement) {
-        try {
-          const adoptResp = await deps.fetch(`${directorBase.replace(/\/+$/, '')}${adoptPath}`, {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Deckster-Entitlement': entitlement,
-            },
-            body: JSON.stringify({ user_id: userId, presentation_id: copyId }),
-            cache: 'no-store',
-          })
-          if (adoptResp.ok) {
-            directorAdopted = true
-          } else if (adoptResp.status !== 404) {
-            log('warn', `director_adopt_status_${adoptResp.status}`)
-          }
-        } catch {
-          log('warn', 'director_adopt_unreachable')
-        }
-      }
-    }
+    const directorAdopted = await tryDirectorAdopt({ deps, newSessionId, userId, copyId, log })
 
     return {
       status: 200,
@@ -429,12 +588,12 @@ export async function executeServerDuplicateDeck(args: {
         ok: true,
         sessionId: newSessionId,
         title: copyTitle,
-        slot: resolvedSlot === 'blank' ? 'strawman' : resolvedSlot,
+        slot: responseSlot,
         presentationId: copyId,
         presentationUrl,
         slideCount,
         currentStage,
-        reused,
+        reused: layoutReused || reusedSession,
         directorAdopted,
         session: finalizedSession,
       },
@@ -442,7 +601,7 @@ export async function executeServerDuplicateDeck(args: {
   } catch {
     log('error', 'session_persist_failed')
     let sessionCleanup: 'removed' | 'failed' = 'removed'
-    if (createdSession) {
+    if (createdByThisCall) {
       try {
         const cleaned = await deps.softDeleteSession(newSessionId, userId)
         sessionCleanup = cleaned ? 'removed' : 'failed'
