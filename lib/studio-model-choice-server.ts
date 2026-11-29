@@ -18,6 +18,7 @@
 //     is the session user's.
 
 import { MODEL_CHOICE_CHOOSABLE_GROUPS, MODEL_CHOICE_PRESET_IDS } from '@/lib/studio-model-choice'
+import { buildRouterUserTarget } from '@/lib/router-header-user-id-routes'
 
 export const MODEL_CHOICE_FLAG = 'NEXT_PUBLIC_STUDIO_MODEL_CHOICE'
 /** The router path segment of the deck scope: the Studio session (ROUTER-2, 26 Oct). The one place to change if the deck key ever becomes the presentation id ('presentations'). */
@@ -28,7 +29,7 @@ export const TIMELINE_LIMIT = 500
 type Env = Record<string, string | undefined>
 export type RouterConfig = { baseUrl: string; key: string }
 export type Outcome = { status: number; body: Record<string, unknown>; etag?: string }
-export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal; cache?: string }) => Promise<{ status: number; headers: { get(name: string): string | null }; json(): Promise<unknown> }>
+export type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body?: string; signal?: AbortSignal; cache?: string; redirect?: RequestRedirect }) => Promise<{ status: number; headers: { get(name: string): string | null }; json(): Promise<unknown> }>
 export type SessionUser = { id?: string | null; email?: string | null } | null | undefined
 export type OwnedSession = { userId: string; status?: string | null } | null
 
@@ -138,12 +139,12 @@ function view(scope: 'user' | 'deck', body: unknown): Record<string, unknown> {
 }
 
 type Call = { status: number; body: unknown; etag: string | null } | { failed: 'timeout' | 'unreachable' }
-async function callRouter(fetchImpl: FetchLike, config: RouterConfig, method: string, routerPath: string, payload?: unknown, ifMatch?: string | null): Promise<Call> {
-  const headers: Record<string, string> = { Accept: 'application/json', Authorization: `Bearer ${config.key}` }
+async function callRouter(fetchImpl: FetchLike, config: RouterConfig, method: string, routerPath: string, payload?: unknown, ifMatch?: string | null, identityHeaders?: Record<string, string>): Promise<Call> {
+  const headers: Record<string, string> = { Accept: 'application/json', Authorization: `Bearer ${config.key}`, ...identityHeaders }
   if (payload !== undefined) headers['Content-Type'] = 'application/json'
   if (ifMatch) headers['If-Match'] = ifMatch
   try {
-    const response = await fetchImpl(`${config.baseUrl}${routerPath}`, { method, headers, body: payload === undefined ? undefined : JSON.stringify(payload), cache: 'no-store', signal: AbortSignal.timeout(ROUTER_TIMEOUT_MS) })
+    const response = await fetchImpl(`${config.baseUrl}${routerPath}`, { method, headers, body: payload === undefined ? undefined : JSON.stringify(payload), cache: 'no-store', signal: AbortSignal.timeout(ROUTER_TIMEOUT_MS), ...(identityHeaders ? { redirect: 'error' as const } : {}) })
     let body: unknown = null
     try { body = await response.json() } catch { body = null }
     const etag = response.headers.get('etag')
@@ -191,7 +192,9 @@ export async function handlePrefs(method: 'GET' | 'PATCH', deckKey: string | nul
     if (!owned || owned.status === 'deleted') return fail(404, 'session_not_found', 'This presentation is not saved yet, so your reusable defaults apply.', false)
     if (owned.userId !== user.id) return fail(403, 'forbidden', 'This presentation is not yours.', false)
   }
-  const routerPath = routerPrefsPath(userId, deckKey)
+  const headerPath = deckKey ? `/v1/prefs/sessions/${encodeURIComponent(deckKey)}` : '/v1/prefs'
+  const target = buildRouterUserTarget(user?.id || user?.email || '', () => routerPrefsPath(userId, deckKey), headerPath, deps.env)
+  if (!target) return fail(422, 'invalid_user_id', 'Sign in again.', false)
   const scope = deck ? 'deck' : 'user'
 
   // A PATCH is checked whole before anything is sent: its If-Match and its body.
@@ -212,7 +215,7 @@ export async function handlePrefs(method: 'GET' | 'PATCH', deckKey: string | nul
   const askedAuto = Object.values(changes).some(choice => choice !== null && 'auto' in choice)
 
   // Then read (both methods): the current map and its ETag.
-  const current = await callRouter(deps.fetch, config, 'GET', routerPath)
+  const current = await callRouter(deps.fetch, config, 'GET', target.path, undefined, undefined, target.identityHeaders)
   if ('failed' in current || current.status !== 200) return routerFailure(current, deck)
   if (method === 'GET') return { status: 200, body: view(scope, current.body), etag: current.etag ?? undefined }
 
@@ -227,15 +230,15 @@ export async function handlePrefs(method: 'GET' | 'PATCH', deckKey: string | nul
     const merged: Record<string, Choice> = {}
     for (const [group, row] of Object.entries(rowsOf(current.body))) merged[group] = row.auto ? { auto: true } : row.preset !== null ? { preset: row.preset } : { model: row.model as string }
     for (const [group, choice] of Object.entries(changes)) { if (choice === null) delete merged[group]; else merged[group] = choice }
-    written = await callRouter(deps.fetch, config, 'PUT', routerPath, { preferences: merged }, current.etag)
+    written = await callRouter(deps.fetch, config, 'PUT', target.path, { preferences: merged }, current.etag, target.identityHeaders)
   } else {
-    written = await callRouter(deps.fetch, config, 'PATCH', routerPath, { preferences: changes }, current.etag)
+    written = await callRouter(deps.fetch, config, 'PATCH', target.path, { preferences: changes }, current.etag, target.identityHeaders)
   }
   if ('failed' in written || written.status !== 200) return routerFailure(written, deck, askedAuto)
   let etag = written.etag
   let body = written.body
   if (!etag) {
-    const again = await callRouter(deps.fetch, config, 'GET', routerPath)
+    const again = await callRouter(deps.fetch, config, 'GET', target.path, undefined, undefined, target.identityHeaders)
     if (!('failed' in again) && again.status === 200) { etag = again.etag; body = again.body }
   }
   return { status: 200, body: view(scope, body), etag: etag ?? undefined }

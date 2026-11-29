@@ -28,6 +28,7 @@ import { stripVoiceCore } from './studio-voice-core-strip.mjs' // LATER-CHANGES:
 //   O. mutants    each one must make A-N fail
 import { LATER_CHANGE_FILES } from './studio-later-changes.mjs' // LATER-CHANGES: registry read (BILLING-F4F6)
 import assert from 'node:assert/strict'
+import { stripCa78MrHeaderUid } from './studio-ca78-mr-header-uid-strip.mjs' // LATER-CHANGES: registry read (CA-78 MR)
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -55,7 +56,7 @@ const FIX = 'scripts/fixtures/studio-model-choice', FIXTURE = `${FIX}/catalogue-
 const SNAPSHOT = 'components/studio-personal/model-catalog-snapshot.json', SNAPSHOT_10 = 'components/studio-personal/model-catalog-snapshot-2026-10.json'
 
 let overrides = {}
-const read = rel => stripVoiceCore(rel, (rel in overrides ? overrides[rel] : fs.readFileSync(path.join(root, rel), 'utf8')))
+const read = rel => { const text = stripVoiceCore(rel, (rel in overrides ? overrides[rel] : fs.readFileSync(path.join(root, rel), 'utf8'))); return rel === 'lib/studio-model-choice-server.ts' ? stripCa78MrHeaderUid(rel, text) : text } // LATER-CHANGES: registry read (CA-78 MR)
 const json = rel => JSON.parse(read(rel))
 const stripModule = async () => import(`data:text/javascript,${encodeURIComponent(read(STRIP))}`)
 const BASE = process.env.MODEL_CHOICE_BASE || (await stripModule()).BASE_COMMIT

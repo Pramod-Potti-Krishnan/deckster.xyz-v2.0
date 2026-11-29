@@ -14,6 +14,7 @@
 //  5. the pins: .env.example (one block after the last, the flag "false", the key's value EMPTY), the registry (three lines at the true end), the two older proofs taught (put back they are the base's, byte for byte), the strip is plain data;
 //  6. scope over the COMMITTED diff, GATE-SAFE and ROBUST AFTER MERGE (own commits by subject across `rev-list --no-merges BASE..head`, HEAD^2 on the gate's merge, `laterStrips`, ON_OWN_LINE, no hash-object --stdin); 7. mutants are caught.
 import assert from 'node:assert/strict'
+import { stripCa78MrHeaderUid } from './studio-ca78-mr-header-uid-strip.mjs' // LATER-CHANGES: registry read (CA-78 MR)
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -33,7 +34,7 @@ import {
 import * as registry from './studio-later-changes.mjs'
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
-const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
+const read = rel => { const text = fs.readFileSync(path.join(root, rel), 'utf8'); return rel === 'app/api/usage/credits/route.ts' ? stripCa78MrHeaderUid(rel, text) : text } // LATER-CHANGES: registry read (CA-78 MR)
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 })
 const baseText = rel => git('show', `${BASE_COMMIT}:${rel}`)
 const sha = text => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16)

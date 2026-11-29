@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth-options'
+import { buildRouterUserTarget } from '@/lib/router-header-user-id-routes'
 import { STUDIO_USAGE_CREDITS_ENABLED, parseUsageCredits, type UsageCreditsErrorCode } from '@/lib/studio-usage-credits'
 
 export const dynamic = 'force-dynamic'
@@ -96,11 +97,14 @@ export async function GET() {
     if (!base || !KEY_SHAPE.test(key)) return fail(503, 'usage_read_unconfigured')
     if (!SAFE_USER_ID.test(userId)) return fail(422, 'usage_read_user_invalid')
 
+    const target = buildRouterUserTarget(userId, () => `/v1/usage/user/${encodeURIComponent(userId)}/credits`, '/v1/usage/credits')
+    if (!target) return fail(422, 'usage_read_user_invalid')
+
     let res: Response, text: string
     try {
-      res = await fetch(`${base}/v1/usage/user/${encodeURIComponent(userId)}/credits`, {
+      res = await fetch(`${base}${target.path}`, {
         method: 'GET',
-        headers: { Authorization: `Bearer ${key}`, Accept: 'application/json' },
+        headers: { Authorization: `Bearer ${key}`, Accept: 'application/json', ...target.identityHeaders },
         cache: 'no-store',
         redirect: 'error',
         signal: AbortSignal.timeout(ROUTER_TIMEOUT_MS),

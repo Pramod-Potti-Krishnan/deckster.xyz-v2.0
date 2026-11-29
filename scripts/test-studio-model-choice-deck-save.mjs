@@ -27,6 +27,7 @@
 //
 // Offline: no socket, fetch or real timer; the router is an in-process fake built from the router's own handler code; git is read for E and F (and F writes one unreachable commit object for the gate-style merge).
 import assert from 'node:assert/strict'
+import { stripCa78MrHeaderUid } from './studio-ca78-mr-header-uid-strip.mjs' // LATER-CHANGES: registry read (CA-78 MR)
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -49,7 +50,7 @@ async function check(label, fn) {
 }
 
 let overrides = {}
-const read = rel => (rel in overrides ? overrides[rel] : fs.readFileSync(path.join(root, rel), 'utf8'))
+const read = rel => { const text = (rel in overrides ? overrides[rel] : fs.readFileSync(path.join(root, rel), 'utf8')); return rel === 'lib/studio-model-choice-server.ts' ? stripCa78MrHeaderUid(rel, text) : text } // LATER-CHANGES: registry read (CA-78 MR)
 const json = rel => JSON.parse(read(rel))
 const registry = await import('./studio-later-changes.mjs')
 const stripModule = await import('./studio-model-choice-deck-save-strip.mjs')
