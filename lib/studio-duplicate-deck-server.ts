@@ -16,6 +16,7 @@
  * CA-78 log hygiene: log fixed event labels and reason codes only — never raw user IDs, session IDs,
  * presentation IDs, titles, URLs, emails, or tokens.
  */
+import { createHmac } from 'node:crypto'
 import {
   COPY_SESSION_NOT_REMOVED_NOTE,
   COPY_STRAY_NOTE,
@@ -26,6 +27,44 @@ import {
   type DeckSlot,
   type LayoutFailureReason,
 } from '@/lib/studio-duplicate-deck'
+
+const ADOPT_ENTITLEMENT_DOMAIN = 'deckster-rest-v1.'
+const ADOPT_ENTITLEMENT_TTL_SECONDS = 120
+const ADOPT_ENTITLEMENT_MAX_BYTES = 4096
+
+/**
+ * Mint a POST-bound deckster-rest-v1 X-Deckster-Entitlement token for a DB-verified userId
+ * calling Director /adopt-duplicate, decoupled from STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED.
+ * Returns null when DIRECTOR_WS_AUTH_SECRET is unset or inputs are invalid.
+ */
+export function mintDuplicateAdoptEntitlement(input: {
+  sub: string
+  path: string
+  nowSeconds?: number
+}): string | null {
+  const secret = process.env.DIRECTOR_WS_AUTH_SECRET
+  if (!secret) return null
+  if (typeof input.sub !== 'string' || !input.sub) return null
+  if (typeof input.path !== 'string' || !input.path) return null
+  const iat = input.nowSeconds ?? Math.floor(Date.now() / 1000)
+  const payload = Buffer.from(
+    JSON.stringify({
+      v: 1,
+      typ: 'rest',
+      sub: input.sub,
+      iat,
+      exp: iat + ADOPT_ENTITLEMENT_TTL_SECONDS,
+      m: 'POST',
+      path: input.path,
+    }),
+    'utf8',
+  ).toString('base64url')
+  const signature = createHmac('sha256', secret)
+    .update(ADOPT_ENTITLEMENT_DOMAIN + payload)
+    .digest('base64url')
+  const value = `${payload}.${signature}`
+  return Buffer.byteLength(value, 'utf8') > ADOPT_ENTITLEMENT_MAX_BYTES ? null : value
+}
 
 export const STUDIO_SERVER_DUPLICATE_DECK_FLAG = 'STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED'
 export const NEXT_PUBLIC_STUDIO_SERVER_DUPLICATE_DECK_FLAG = 'NEXT_PUBLIC_STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED'
@@ -70,6 +109,7 @@ export interface FinalizeCopySessionInput {
 export interface ServerDuplicateDeckDeps {
   verifyUserId: () => Promise<string | null>
   findSourceSession: (sessionId: string) => Promise<SourceSessionRecord | null>
+  hasForeignOwner: (presentationId: string, userId: string) => Promise<boolean>
   createCopySession: (input: { sessionId: string; userId: string; title: string }) => Promise<Record<string, unknown>>
   finalizeCopySession: (input: FinalizeCopySessionInput) => Promise<Record<string, unknown>>
   softDeleteSession: (sessionId: string, userId: string) => Promise<boolean>
@@ -247,6 +287,19 @@ export async function executeServerDuplicateDeck(args: {
   const resolvedSlot = matchSourceSessionSlot(sourceSession, presentationId, parsed.slot)
   if (!resolvedSlot) {
     log('refused', 'source_slot_mismatch')
+    return { status: 404, body: { error: 'duplicate_not_allowed' } }
+  }
+
+  // Non-evictable #658-pattern foreign-owner existence check BEFORE calling Layout with service token.
+  let foreignOwned: boolean
+  try {
+    foreignOwned = await deps.hasForeignOwner(presentationId, userId)
+  } catch {
+    log('error', 'foreign_owner_lookup_failed')
+    return { status: 503, body: { error: 'session_lookup_failed' } }
+  }
+  if (foreignOwned) {
+    log('refused', 'foreign_owner_conflict')
     return { status: 404, body: { error: 'duplicate_not_allowed' } }
   }
 

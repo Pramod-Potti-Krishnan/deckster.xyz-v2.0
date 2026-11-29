@@ -1,6 +1,7 @@
 // PL-70 Step B Slice B1 offline proof + mutation suite (0 live DB/UAT calls, 0 installs, plain node).
 // Run: node scripts/test-studio-pl70-b1-server-duplicate.mjs
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
@@ -37,6 +38,7 @@ function loadTs(rel, env = {}, overrides = {}, sourceOverride = null) {
   const cache = new Map()
   const reqFn = (id) => {
     if (id in overrides) return overrides[id]
+    if (id === 'node:crypto' || id === 'crypto') return crypto
     if (id === '@/lib/studio-duplicate-deck') {
       if (!cache.has(id)) cache.set(id, loadTs(CLIENT_LIB, env, overrides))
       return cache.get(id)
@@ -52,6 +54,7 @@ function loadTs(rel, env = {}, overrides = {}, sourceOverride = null) {
     exports: mod.exports,
     require: reqFn,
     process: { env },
+    Buffer,
     console,
     Date,
     Set,
@@ -105,6 +108,7 @@ function makeSourceSession(over = {}) {
 function makeServerDeps(over = {}) {
   const calls = {
     findSource: [],
+    hasForeignOwner: [],
     createCopy: [],
     finalizeCopy: [],
     softDelete: [],
@@ -117,6 +121,10 @@ function makeServerDeps(over = {}) {
     findSourceSession: async (sessionId) => {
       calls.findSource.push(sessionId)
       return makeSourceSession()
+    },
+    hasForeignOwner: async (presentationId, userId) => {
+      calls.hasForeignOwner.push({ presentationId, userId })
+      return false
     },
     createCopySession: async (input) => {
       calls.createCopy.push(input)
@@ -495,6 +503,73 @@ await check('10. strip restores lib/studio-duplicate-deck.ts, registry, and .env
   }
 })
 
+// 7b. P1 foreign-owner existence guard + P2 decoupled Director entitlement minting
+await check('11. foreign-owner conflict returns uniform anti-oracle 404 (0 Layout calls) and lookup throw fails closed 503', async () => {
+  const srv = loadTs(SERVER_LIB, { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' })
+  {
+    const { deps, calls } = makeServerDeps({
+      hasForeignOwner: async (pid, uid) => {
+        calls.hasForeignOwner.push({ pid, uid })
+        return true
+      },
+    })
+    const res = await srv.executeServerDuplicateDeck({
+      presentationId: SRC_PRES,
+      rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID },
+      deps,
+    })
+    assert.equal(res.status, 404)
+    assert.deepEqual(plain(res.body), { error: 'duplicate_not_allowed' })
+    assert.equal(calls.hasForeignOwner.length, 1)
+    assert.equal(calls.fetch.length, 0, 'Layout MUST NOT be called when another user owns presentationId')
+    assert.equal(calls.createCopy.length, 0)
+    assert.ok(calls.logs.some((l) => l.event === 'refused' && l.reason === 'foreign_owner_conflict'))
+    for (const entry of calls.logs) {
+      for (const secret of [USER_A, SRC_SESSION, SRC_PRES, LAYOUT_TOKEN]) {
+        assert.ok(!`${entry.event} ${entry.reason}`.includes(secret))
+      }
+    }
+  }
+  {
+    const { deps, calls } = makeServerDeps({
+      hasForeignOwner: async () => { throw new Error('db connection lost') },
+    })
+    const res = await srv.executeServerDuplicateDeck({
+      presentationId: SRC_PRES,
+      rawBody: { sourceSessionId: SRC_SESSION, operationId: OP_ID },
+      deps,
+    })
+    assert.equal(res.status, 503)
+    assert.deepEqual(plain(res.body), { error: 'session_lookup_failed' })
+    assert.equal(calls.fetch.length, 0)
+    assert.equal(calls.createCopy.length, 0)
+  }
+})
+
+await check('12. mintDuplicateAdoptEntitlement matches lib/director-rest-entitlement byte-for-byte with STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED off', () => {
+  const testSecret = ['test', 'adopt', 'secret', '0123456789abcdef'].join('-')
+  const adoptPath = `/api/sessions/${NEW_SESSION}/adopt-duplicate`
+  const fixedNow = 1795917600
+  const envOn = { DIRECTOR_WS_AUTH_SECRET: testSecret, STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED: 'false' }
+  const srv = loadTs(SERVER_LIB, envOn)
+  const ref = loadTs('lib/director-rest-entitlement.ts', envOn)
+  const actual = srv.mintDuplicateAdoptEntitlement({ sub: USER_A, path: adoptPath, nowSeconds: fixedNow })
+  const expected = ref.mintRestEntitlement({ sub: USER_A, method: 'POST', path: adoptPath, nowSeconds: fixedNow })
+  assert.ok(typeof actual === 'string' && actual.includes('.'))
+  assert.equal(actual, expected, 'adopt entitlement token must match lib/director-rest-entitlement byte-for-byte')
+
+  // Unset secret returns null cleanly
+  const srvNoSecret = loadTs(SERVER_LIB, {})
+  assert.equal(srvNoSecret.mintDuplicateAdoptEntitlement({ sub: USER_A, path: adoptPath, nowSeconds: fixedNow }), null)
+
+  // Verify route.ts wires #658-pattern foreign-owner query and direct adopt minter (not directorRestSignHeaders)
+  const routeSrc = read(ROUTE_FILE)
+  assert.ok(routeSrc.includes('hasForeignOwner:'))
+  assert.ok(routeSrc.includes('userId: { not: userId }'))
+  assert.ok(routeSrc.includes('mintDuplicateAdoptEntitlement('))
+  assert.ok(!routeSrc.includes('directorRestSignHeaders'))
+})
+
 // 8. In-memory mutants (each MUST be caught by an assertion!)
 const MUTANTS = [
   {
@@ -609,6 +684,35 @@ const MUTANTS = [
       assert.ok(urls[0].startsWith(LAYOUT_URL))
     },
     env: { NEXT_PUBLIC_STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'false' },
+  },
+  {
+    name: 'foreign-owner conflict check bypassed',
+    file: SERVER_LIB,
+    from: 'if (foreignOwned) {',
+    to: 'if (false) {',
+    test: async (mod) => {
+      const { deps, calls } = makeServerDeps({ hasForeignOwner: async () => true })
+      const res = await mod.executeServerDuplicateDeck({ presentationId: SRC_PRES, rawBody: { sourceSessionId: SRC_SESSION }, deps })
+      assert.equal(res.status, 404)
+      assert.equal(calls.fetch.length, 0)
+    },
+    env: { STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true' },
+  },
+  {
+    name: 'adopt entitlement signing domain corrupted',
+    file: SERVER_LIB,
+    from: "const ADOPT_ENTITLEMENT_DOMAIN = 'deckster-rest-v1.'",
+    to: "const ADOPT_ENTITLEMENT_DOMAIN = 'deckster-ws-v1.'",
+    test: async (mod) => {
+      const testSecret = ['test', 'adopt', 'secret', '0123456789abcdef'].join('-')
+      const adoptPath = `/api/sessions/${NEW_SESSION}/adopt-duplicate`
+      const fixedNow = 1795917600
+      const ref = loadTs('lib/director-rest-entitlement.ts', { DIRECTOR_WS_AUTH_SECRET: testSecret })
+      const actual = mod.mintDuplicateAdoptEntitlement({ sub: USER_A, path: adoptPath, nowSeconds: fixedNow })
+      const expected = ref.mintRestEntitlement({ sub: USER_A, method: 'POST', path: adoptPath, nowSeconds: fixedNow })
+      assert.equal(actual, expected)
+    },
+    env: { DIRECTOR_WS_AUTH_SECRET: ['test', 'adopt', 'secret', '0123456789abcdef'].join('-') },
   },
 ]
 

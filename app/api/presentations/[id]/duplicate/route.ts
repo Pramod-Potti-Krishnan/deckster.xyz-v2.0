@@ -3,10 +3,11 @@ import { NextResponse } from 'next/server'
 
 import { prisma } from '@/lib/prisma'
 import { getLayoutServiceBaseUrl } from '@/lib/publish/service-urls'
-import { dbVerifiedSessionUserId, directorRestSignHeaders } from '@/lib/studio-director-rest-sign'
+import { dbVerifiedSessionUserId } from '@/lib/studio-director-rest-sign'
 import {
   executeServerDuplicateDeck,
   isStudioServerDuplicateDeckEnabled,
+  mintDuplicateAdoptEntitlement,
 } from '@/lib/studio-duplicate-deck-server'
 
 export const runtime = 'nodejs'
@@ -63,6 +64,20 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             blankPresentationUrl: true,
           },
         }),
+      hasForeignOwner: async (pid, userId) =>
+        Boolean(
+          await prisma.chatSession.findFirst({
+            where: {
+              userId: { not: userId },
+              OR: [
+                { finalPresentationId: pid },
+                { strawmanPresentationId: pid },
+                { blankPresentationId: pid },
+              ],
+            },
+            select: { id: true },
+          }),
+        ),
       createCopySession: async ({ sessionId, userId, title }) =>
         prisma.chatSession.create({
           data: {
@@ -146,10 +161,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       layoutServiceToken: () => process.env.LAYOUT_SERVICE_TOKEN?.trim() || null,
       layoutBaseUrl: () => getLayoutServiceBaseUrl().replace(/\/+$/, ''),
       directorBaseUrl: optionalDirectorBaseUrl,
-      directorEntitlementHeader: async ({ userId, path }) => {
-        const headers = await directorRestSignHeaders(userId, 'POST', { path })
-        return headers['X-Deckster-Entitlement'] ?? null
-      },
+      directorEntitlementHeader: ({ userId, path }) =>
+        mintDuplicateAdoptEntitlement({ sub: userId, path }),
       fetch: (input, init) =>
         fetch(input, { ...init, signal: AbortSignal.timeout(15_000) }),
       newId: () => crypto.randomUUID(),
