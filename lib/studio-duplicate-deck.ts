@@ -215,6 +215,39 @@ async function patchWithRetry(deps: DuplicateDeckDeps, sessionId: string, body: 
 }
 
 export async function runDuplicateDeck({ source, target, deps }: DuplicateDeckInput): Promise<DuplicateDeckResult> {
+  if (process.env.NEXT_PUBLIC_STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED === 'true') { // PL-70-STEPB-B1
+    let serverOpId: string // PL-70-STEPB-B1
+    try { serverOpId = deps.newId() } catch { return layoutFailure('failed') } // PL-70-STEPB-B1
+    let serverResponse: Response // PL-70-STEPB-B1
+    try { // PL-70-STEPB-B1
+      serverResponse = await deps.fetch(`/api/presentations/${encodeURIComponent(target.presentationId)}/duplicate`, { // PL-70-STEPB-B1
+        method: 'POST', // PL-70-STEPB-B1
+        headers: JSON_HEADERS, // PL-70-STEPB-B1
+        body: JSON.stringify({ sourceSessionId: source.sessionId, slot: target.slot, operationId: serverOpId, shownTitle: source.shownTitle }), // PL-70-STEPB-B1
+      }) // PL-70-STEPB-B1
+    } catch { return layoutFailure('unreachable') } // PL-70-STEPB-B1
+    const serverBody = await readBody(serverResponse) // PL-70-STEPB-B1
+    if (!serverResponse.ok || !serverBody || serverBody.ok !== true) { // PL-70-STEPB-B1
+      if (serverBody?.step === 'session' && typeof serverBody.strayLayoutPresentationId === 'string') { // PL-70-STEPB-B1
+        const cleanup: 'removed' | 'failed' = serverBody.sessionCleanup === 'failed' ? 'failed' : 'removed' // PL-70-STEPB-B1
+        return { ok: false, step: 'session', message: typeof serverBody.message === 'string' && serverBody.message ? serverBody.message : COPY_UNFINISHED_MESSAGE, strayLayoutPresentationId: serverBody.strayLayoutPresentationId, sessionCleanup: cleanup } // PL-70-STEPB-B1
+      } // PL-70-STEPB-B1
+      const reason: LayoutFailureReason = typeof serverBody?.reason === 'string' && serverBody.reason in LAYOUT_FAILURE_MESSAGE ? (serverBody.reason as LayoutFailureReason) : serverResponse.status === 404 && serverBody?.error === 'not_enabled' ? 'unavailable' : 'failed' // PL-70-STEPB-B1
+      return layoutFailure(reason) // PL-70-STEPB-B1
+    } // PL-70-STEPB-B1
+    const resolvedSlot: DeckSlot = serverBody.slot === 'strawman' ? 'strawman' : 'final' // PL-70-STEPB-B1
+    const resolvedTitle = typeof serverBody.title === 'string' && serverBody.title ? serverBody.title : duplicateTitle(source.shownTitle) // PL-70-STEPB-B1
+    const resolvedPresId = typeof serverBody.presentationId === 'string' ? serverBody.presentationId : '' // PL-70-STEPB-B1
+    const resolvedSessionId = typeof serverBody.sessionId === 'string' ? serverBody.sessionId : '' // PL-70-STEPB-B1
+    const resolvedUrl = typeof serverBody.presentationUrl === 'string' ? serverBody.presentationUrl : '' // PL-70-STEPB-B1
+    if (!resolvedSessionId || !resolvedPresId || !resolvedUrl) return layoutFailure('failed') // PL-70-STEPB-B1
+    return { // PL-70-STEPB-B1
+      ok: true, sessionId: resolvedSessionId, title: resolvedTitle, slot: resolvedSlot, presentationId: resolvedPresId, presentationUrl: resolvedUrl, // PL-70-STEPB-B1
+      slideCount: Number.isInteger(serverBody.slideCount) && serverBody.slideCount >= 0 ? serverBody.slideCount : (source.slideCount ?? 0), // PL-70-STEPB-B1
+      currentStage: Number.isInteger(serverBody.currentStage) ? serverBody.currentStage : stageFor(resolvedSlot, source.currentStage), // PL-70-STEPB-B1
+      reused: serverBody.reused === true, session: serverBody.session && typeof serverBody.session === 'object' ? serverBody.session : null, // PL-70-STEPB-B1
+    } // PL-70-STEPB-B1
+  } // PL-70-STEPB-B1
   let operationId: string
   let newSessionId: string
   try {

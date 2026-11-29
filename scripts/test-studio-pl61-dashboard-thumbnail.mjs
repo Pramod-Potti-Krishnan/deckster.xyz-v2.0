@@ -134,7 +134,7 @@ await check('STRIP the registered strip takes the marked lines out and puts the 
   const hook = strip.stripPl61DashboardThumbnail(HOOK, real(HOOK)); assert.ok(hook.includes('  const id = STUDIO_DECK_CARD_THUMBNAILS_ENABLED ? deckCardThumbnailTarget(')); assert.ok(!hook.includes('isStudioLayoutTicketEnabled'))
   assert.equal(strip.stripPl61DashboardThumbnail('lib/x.ts', 'abc'), 'abc')
   for (const rel of strip.PL61_SCOPE_FILES) assert.ok(registry.LATER_CHANGE_FILES.has(rel), `registered: ${rel}`)
-  assert.equal(registry.LATER_STRIPS.at(-1), strip.stripPl61DashboardThumbnail, 'the strip is registered, last')
+  assert.ok(registry.LATER_STRIPS.includes(strip.stripPl61DashboardThumbnail), 'the strip is registered') // LATER-CHANGES: registry read (PL-70-STEPB-B1)
   assert.equal(Object.keys(strip.PL61_REVERSE_HUNKS).length, 8, 'eight older proofs are taught')
   for (const rel of Object.keys(strip.PL61_REVERSE_HUNKS)) { assert.ok(strip.PL61_SCOPE_FILES.has(rel), `${rel}: in the scope`); assert.ok(/registry read \(PL-61\)|, PL-61\)/.test(real(rel)), `${rel}: carries the marker`); assert.ok(!/registry read \(PL-61\)/.test(strip.stripPl61DashboardThumbnail(rel, real(rel))), `${rel}: the strip puts its taught line back`) }
 })
