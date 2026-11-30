@@ -29,6 +29,7 @@
 // missed push; until then a failed push (timeout, 503) leaves the router's row stale until the person's next plan event. A push waits at most PUSH_TIMEOUT_MS. Logs carry the user id and an outcome word only.
 import { requireServiceUrl, ServiceUrlConfigError } from '@/lib/service-url'
 import { prisma } from '@/lib/prisma'
+import { buildRouterUserTarget } from '@/lib/router-header-user-id-routes'
 
 export const ROUTER_ENTITLEMENTS_PUSH_FLAG = 'STUDIO_ROUTER_ENTITLEMENTS_PUSH'
 export const ROUTER_ENTITLEMENTS_KEY_NAME = 'MODEL_ROUTER_BILLING_KEY'
@@ -207,11 +208,14 @@ export async function pushEntitlement(built: BuiltEntitlement): Promise<PushOutc
     const body = JSON.stringify(built.body)
     if (body.length > MAX_PUSH_BYTES) return fail('too_large')
 
+    const target = buildRouterUserTarget(built.userId, () => `/v1/entitlements/${encodeURIComponent(built.userId)}`, '/v1/entitlements')
+    if (!target) return { skipped: true, reason: 'invalid_user_id' }
+
     let res: Response, text: string
     try {
-      res = await fetch(`${base}/v1/entitlements/${encodeURIComponent(built.userId)}`, {
+      res = await fetch(`${base}${target.path}`, {
         method: 'PUT',
-        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+        headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', Accept: 'application/json', ...target.identityHeaders },
         body,
         cache: 'no-store',
         redirect: 'error',

@@ -28,6 +28,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { FILES, loadPicker, nodeRequire, realDeps, root, runModule } from './studio-model-picker-kit.mjs'
+import { stripCa78MrHeaderUid } from './studio-ca78-mr-header-uid-strip.mjs' // LATER-CHANGES: registry read (CA-78 MR)
 
 const postcss = nodeRequire('postcss')
 const { renderToStaticMarkup } = nodeRequire('react-dom/server')
@@ -53,7 +54,7 @@ const EDITED = ['components/studio-personal/intelligence-model-choice.tsx', SERV
 const TEXT_GROUPS = ['planning_strategy', 'content_writing', 'research_analysis']
 
 let overrides = {}
-const read = rel => (rel in overrides ? overrides[rel] : fs.readFileSync(path.join(root, rel), 'utf8'))
+const read = rel => { const text = rel in overrides ? overrides[rel] : fs.readFileSync(path.join(root, rel), 'utf8'); return rel === SERVER ? stripCa78MrHeaderUid(rel, text) : text }
 const json = rel => JSON.parse(read(rel))
 
 // The made-up router key (built at run time, so no file carries one) and the made-up people.

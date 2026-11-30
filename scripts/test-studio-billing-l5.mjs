@@ -19,6 +19,7 @@
 //  6. the pins: .env.example (one block at the true end, flags "false", keys EMPTY), the registry (three lines at the true end), the two older proofs taught (put back they are the base's, byte for byte), the strip is plain data;
 //  7. scope over the COMMITTED diff, GATE-SAFE (HEAD^2) and ROBUST AFTER MERGE, plus a LINEAR STACK check; 8. mutants are caught.
 import assert from 'node:assert/strict'
+import { stripCa78MrHeaderUid } from './studio-ca78-mr-header-uid-strip.mjs' // LATER-CHANGES: registry read (CA-78 MR)
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -35,7 +36,7 @@ import * as registry from './studio-later-changes.mjs'
 
 const { BASE_COMMIT, stripBillingL5 } = S
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
-const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
+const read = rel => { const text = fs.readFileSync(path.join(root, rel), 'utf8'); return rel === 'lib/billing/router-entitlements.ts' ? stripCa78MrHeaderUid(rel, text) : text } // LATER-CHANGES: registry read (CA-78 MR)
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 })
 const baseCache = new Map()
 const baseText = rel => { if (!baseCache.has(rel)) baseCache.set(rel, git('show', `${BASE_COMMIT}:${rel}`)); return baseCache.get(rel) }
