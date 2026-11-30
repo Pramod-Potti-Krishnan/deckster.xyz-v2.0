@@ -18,6 +18,7 @@ import { isGdriveSessionLinksEnabled, validChatSessionId, validateLinkedItemIds 
 import { GDRIVE_RETURN_COOKIE, GDRIVE_RETURN_QUERY, returnRedirectPath, validReturnPath } from '@/lib/connectors-gdrive-composer' // GDRIVE-COMPOSER
 import { GDRIVE_MARKER_COOKIE, GDRIVE_MARKER_COOKIE_PATH, GDRIVE_MARKER_MAX_AGE_SECONDS } from '@/lib/connectors-gdrive-composer'
 import { validateRemoveItemIds } from '@/lib/connectors-gdrive-remove'
+import { gdriveItemsQuery, isCanonicalResearcherOwner, isResearcherHeaderUidRoutesEnabled } from '@/lib/researcher-header-uid-routes'
 
 // The flag-off answer: left exactly as it was (no extra header), so a flag-off request reads byte for byte as before.
 const notFound = () => NextResponse.json({ error: 'Not found' }, { status: 404 })
@@ -192,8 +193,9 @@ export async function handlePickerToken(): Promise<NextResponse> {
 
 export async function handleItemsGet(): Promise<NextResponse> {
   const g = await gate(); if (g.error) return g.error
+  if (isResearcherHeaderUidRoutesEnabled() && !isCanonicalResearcherOwner(g.userId)) return notConfigured()
   const msg = 'Could not load your Drive files. Please try again.'
-  return guarded(msg, async () => relay(await callResearcher(g.userId, '/gdrive/items', 'GET', undefined, { owner_id: g.userId }), listView, msg))
+  return guarded(msg, async () => relay(await callResearcher(g.userId, '/gdrive/items', 'GET', undefined, gdriveItemsQuery(g.userId)), listView, msg))
 }
 
 export async function handleItemsPost(req: Request): Promise<NextResponse> {

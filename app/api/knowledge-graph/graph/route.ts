@@ -1,6 +1,7 @@
 import { ServiceUrlConfigError } from '@/lib/service-url'
 import { NextRequest, NextResponse } from 'next/server'
-import { getKgBaseUrl, kgHeaders, requireKgEntitled } from '@/lib/kg-proxy'
+import { getKgBaseUrl, requireKgEntitled } from '@/lib/kg-proxy'
+import { buildKgResearcherRequest, isResearcherHeaderUidRoutesEnabled } from '@/lib/researcher-header-uid-routes'
 
 export async function GET(request: NextRequest) {
   const gate = await requireKgEntitled()
@@ -10,10 +11,9 @@ export async function GET(request: NextRequest) {
 
   try {
     const kgBaseUrl = getKgBaseUrl()
-    const resp = await fetch(
-      `${kgBaseUrl}/api/v1/kg/${gate.userId}/graph?limit=${encodeURIComponent(limit)}`,
-      { headers: kgHeaders({ Accept: 'application/json' }) }
-    )
+    const upstream = buildKgResearcherRequest(kgBaseUrl, 'graph', gate.userId, { Accept: 'application/json' }, { limit })
+    if (upstream.error) return upstream.error
+    const resp = await fetch(upstream.url, { headers: upstream.headers, ...upstream.options })
     if (resp.status === 404) {
       return NextResponse.json(
         { error: 'Knowledge Graph is not activated on the backend yet', service_unavailable: true },
@@ -26,7 +26,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json(await resp.json())
   } catch (e) {
     if (e instanceof ServiceUrlConfigError) return NextResponse.json({ error: e.message, code: e.code, service_unavailable: true }, { status: 503 })
-    console.error('[KG Proxy] Graph error:', e)
+    console.error('[KG Proxy] Graph error:', isResearcherHeaderUidRoutesEnabled() ? 'upstream_failure' : e)
     return NextResponse.json(
       { error: 'Knowledge graph service is temporarily unavailable', service_unavailable: true },
       { status: 503 }
