@@ -6,6 +6,13 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth-options'
 import { HANDOFF_BODY_KEYS, isApiHardeningEnabled, pickAllowedKeys, requireApprovedUser, requireSessionOwner } from '@/lib/api-hardening'
 
+// PL-70 STEP B2 START
+import { prisma } from '@/lib/prisma'
+import { getLayoutServiceBaseUrl } from '@/lib/publish/service-urls'
+import { isDeckBindingAccountId, isDeckBindingPresentationId, isStudioDeckBindingsWriteEnabled, upsertDeckBinding } from '@/lib/studio-deck-bindings'
+import { dbVerifiedSessionUserId } from '@/lib/studio-director-rest-sign'
+import { viewerTicketPath } from '@/lib/studio-layout-viewer-ticket'
+// PL-70 STEP B2 END
 export const maxDuration = 60
 
 function directorBaseUrl(): string {
@@ -20,6 +27,66 @@ type SessionUser = {
   email?: string | null
 }
 
+// PL-70 STEP B2 START
+async function bindHandoffBlank(data: unknown, sourceSessionId: string, userId: string, requestTitle: string): Promise<void> {
+  if (!data || typeof data !== 'object' || !('status' in data) || data.status !== 'ready'
+    || !('source_session_id' in data) || data.source_session_id !== sourceSessionId
+    || !('new_session_id' in data) || !isDeckBindingPresentationId(data.new_session_id)
+    || data.new_session_id === sourceSessionId || !isDeckBindingAccountId(userId)) return
+
+  try {
+    if (await dbVerifiedSessionUserId() !== userId) return
+    const targetId = data.new_session_id
+    const sourceWhere = { id: sourceSessionId, userId, status: { not: 'deleted' } }
+    const source = await prisma.chatSession.findFirst({ where: sourceWhere, select: { blankPresentationId: true } })
+    const presentationId = source?.blankPresentationId
+    if (!isDeckBindingPresentationId(presentationId)) return
+
+    // The legacy slot proposes a deck. Only Layout's positive edit-ownership
+    // check can turn that candidate into a new durable handoff binding.
+    const credential = process.env.LAYOUT_SERVICE_TOKEN
+    if (!credential) return
+    const ownership = await fetch(getLayoutServiceBaseUrl() + viewerTicketPath(presentationId, 'edit'), {
+      method: 'POST',
+      headers: { 'X-Layout-Service-Token': credential, 'X-Deckster-User-Id': userId },
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(5000),
+    })
+    if (!ownership.ok) return
+    const ticket = await ownership.json()
+    if (ticket?.scope !== 'edit' || typeof ticket.ticket !== 'string' || !ticket.ticket) return
+
+    await prisma.$transaction(async tx => {
+      const stillOwned = await tx.chatSession.findFirst({
+        where: { ...sourceWhere, blankPresentationId: presentationId }, select: { id: true },
+      })
+      if (!stillOwned) return
+      const foreignBinding = await tx.deckBinding.findFirst({
+        where: { presentationId, userId: { not: userId } }, select: { id: true },
+      })
+      if (foreignBinding) return
+      const existing = await tx.deckBinding.findUnique({
+        where: { sessionId_slot: { sessionId: targetId, slot: 'blank' } }, select: { id: true },
+      })
+      if (existing) return
+
+      // The Builder creates this same owned history row after receiving the
+      // response. Its POST is idempotent, and we preserve any existing row.
+      const title = requestTitle.length > 50 ? requestTitle.slice(0, 50) + '...' : requestTitle
+      await tx.chatSession.upsert({
+        where: { id: targetId, userId, status: { not: 'deleted' } },
+        create: { id: targetId, userId, title, currentStage: 1, status: 'active' },
+        update: {},
+      })
+      await upsertDeckBinding(tx, { sessionId: targetId, userId, slot: 'blank', presentationId, source: 'handoff' })
+    }, { isolationLevel: 'Serializable' })
+  } catch {
+    console.warn('studio_deck_binding_handoff_failed')
+  }
+}
+
+// PL-70 STEP B2 END
 export async function POST(
   req: NextRequest,
   context: { params: Promise<{ sourceSessionId: string }> },
@@ -87,6 +154,7 @@ export async function POST(
         data = { error: text }
       }
     }
+    if (response.ok && isStudioDeckBindingsWriteEnabled()) await bindHandoffBlank(data, sourceSessionId, userId, body.pending_request as string) // PL-70 STEP B2
     return NextResponse.json(data, { status: response.status })
   } catch (error) {
     if (error instanceof ServiceUrlConfigError) return NextResponse.json({ error: error.message, code: error.code }, { status: 503 })

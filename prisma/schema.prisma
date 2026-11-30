@@ -137,10 +137,28 @@ model ChatSession {
   stateCache             SessionStateCache?
   uploadedFiles          UploadedFile[]
   publishedDeck          PublishedDeck?
+  deckBindings           DeckBinding[]       // PL-70 STEP B2
 
   @@index([userId, createdAt(sort: Desc)])
   @@index([userId, lastMessageAt(sort: Desc)])
   @@map("fe_chat_sessions")
+}
+
+// PL-70 STEP B2: durable server-origin deck pointers.
+model DeckBinding {
+  id             String      @id @default(cuid())
+  sessionId      String      @map("session_id")
+  userId         String      @map("user_id")
+  slot           String
+  presentationId String      @map("presentation_id")
+  source         String
+  boundAt        DateTime    @default(now()) @map("bound_at")
+  session        ChatSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, slot])
+  @@index([userId, presentationId])
+  @@index([presentationId])
+  @@map("fe_deck_bindings")
 }
 
 // Stores all messages (user and bot) for a session

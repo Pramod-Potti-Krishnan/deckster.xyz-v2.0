@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth-options';
 import { prisma } from '@/lib/prisma';
 import { guardSessionPatch } from '@/lib/studio-session-patch-guard'; // PL-70 STEP A: the named allowlist (shadow and enforce flags, both default off); off, the route is exactly what it was
+import { deriveViewerUrlsFromBindings, isStudioDeckBindingsWriteEnabled, resolveDeckBindings } from '@/lib/studio-deck-bindings'; // PL-70 STEP B2
 
 /**
  * GET /api/sessions/[id]
@@ -71,6 +72,23 @@ export async function GET(
       );
     }
 
+    // PL-70 STEP B2 START
+    if (isStudioDeckBindingsWriteEnabled()) {
+      try {
+        const bindings = await resolveDeckBindings(prisma, id, user.id);
+        const urls = deriveViewerUrlsFromBindings(bindings, process.env.NEXT_PUBLIC_LAYOUT_SERVICE_URL ?? '');
+        const { blankPresentationUrl, strawmanPreviewUrl, finalPresentationUrl } = urls;
+        return NextResponse.json({ session: {
+          ...chatSession,
+          ...(blankPresentationUrl ? { blankPresentationUrl, blankPresentationId: bindings.blank } : {}),
+          ...(strawmanPreviewUrl ? { strawmanPreviewUrl, strawmanPresentationId: bindings.strawman } : {}),
+          ...(finalPresentationUrl ? { finalPresentationUrl, finalPresentationId: bindings.final } : {}),
+        } });
+      } catch {
+        console.warn('studio_deck_binding_read_failed');
+      }
+    }
+    // PL-70 STEP B2 END
     return NextResponse.json({ session: chatSession });
 
   } catch (error) {
