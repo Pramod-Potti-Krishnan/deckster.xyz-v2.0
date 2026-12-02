@@ -6,7 +6,7 @@
  * renewed in place; a REFUSED ticket draws nothing (never a blank page over what the place shows otherwise) and is logged to the console, not toasted. A URL that is not a deck viewer
  * URL (no presentation id) loads as it is.
  */
-import { forwardRef, useEffect, type ComponentPropsWithoutRef } from 'react'
+import { forwardRef, useEffect, useRef, type ComponentPropsWithoutRef } from 'react' // PL-60b: useRef
 import { LAYOUT_VIEWER_URL_POLICY } from '@/lib/layout-service-client'
 import { useLayoutViewerTicket } from '@/lib/studio-layout-viewer-ticket-client'
 import { evaluateLayoutViewerUrl } from '@/lib/layout-viewer-url-policy'
@@ -17,9 +17,9 @@ function safeOrigin(url: string): string {
   try { return new URL(url).origin } catch { return 'unparseable' }
 }
 
-type ViewTicketedIframeProps = Omit<ComponentPropsWithoutRef<'iframe'>, 'src'> & { src: string }
+type ViewTicketedIframeProps = Omit<ComponentPropsWithoutRef<'iframe'>, 'src'> & { src: string; onRefused?: (status: number | null) => void } // PL-60b: optional, called when the frame will draw nothing (see below)
 
-export const ViewTicketedIframe = forwardRef<HTMLIFrameElement, ViewTicketedIframeProps>(function ViewTicketedIframe({ src, ...rest }, ref) {
+export const ViewTicketedIframe = forwardRef<HTMLIFrameElement, ViewTicketedIframeProps>(function ViewTicketedIframe({ src, onRefused, ...rest }, ref) { // PL-60b: onRefused is taken out of `rest`: it never reaches the DOM iframe
   // A ticket is attached, minted and renewed ONLY for a viewer URL on the Studio's approved Layout origins (REVIEW-CX P2). With view tickets ON the frame is a Layout viewer by contract, so a URL outside the approved
   // origins (a misconfiguration, or an event-supplied address such as the template workspace's) FAILS CLOSED (ARCH-PLATFORM 16:00Z): no ticket, no request, no frame, one console line. Flag off: as before.
   const presentationId = approvedPresentationIdFromViewerUrl(src, LAYOUT_VIEWER_URL_POLICY)
@@ -28,6 +28,12 @@ export const ViewTicketedIframe = forwardRef<HTMLIFrameElement, ViewTicketedIfra
     if (unapproved) console.warn(`[viewer-ticket] no view ticket: the viewer URL's origin (${safeOrigin(src)}) is not an approved Layout origin; the frame draws nothing`)
   }, [unapproved, src])
   const { src: ticketed, refusedStatus } = useLayoutViewerTicket(src, presentationId, 'view')
+  // PL-60b (STUDIO-PL60B-PUBLISH-PREVIEW-TICKET): a host that has its own fallback (the Publish preview) is told, once, when this frame will draw nothing for good: a refused ticket (the status) or an unapproved origin (null),
+  // PL-60b: so it can show that fallback instead of an empty box. Flag off, or a good ticket: never called. The latest callback is read through a ref, so an inline arrow does not re-run the effects; nothing else changes.
+  const onRefusedRef = useRef(onRefused) // PL-60b
+  onRefusedRef.current = onRefused // PL-60b
+  useEffect(() => { if (unapproved) onRefusedRef.current?.(null) }, [unapproved, src]) // PL-60b: per viewer URL, from the URL alone (no hook state that lags a src change)
+  useEffect(() => { if (refusedStatus !== null) onRefusedRef.current?.(refusedStatus) }, [refusedStatus]) // PL-60b: per refusal
   if (unapproved) return null
   if (refusedStatus !== null) return null
   // PL-60 (REVIEW-CX P3): a frame still waiting for its FIRST ticket is not mounted at all. An iframe with no src fires `load` on its empty about:blank document, which the rail takes for "the viewer

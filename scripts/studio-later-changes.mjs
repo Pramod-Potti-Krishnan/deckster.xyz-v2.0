@@ -143,6 +143,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-ca78-researcher-header-uid-strip.mjs')).CA78_RESEARCHER_SCOPE_FILES, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-CODEX), CA-78 Stage B Researcher header identity
   ...(await import('./studio-pl61-dashboard-thumbnail-strip.mjs')).PL61_SCOPE_FILES, // LATER-CHANGE: PLATFORM (LEAD-PLATFORM-CLAUDE), PL-61 Studio dashboard thumbnails: with the Layout viewer ticket flag on a deck card draws the first-slide thumbnail, never a live viewer (NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED)
   ...(await import('./studio-pl70-stepb-b1-strip.mjs')).PL70_B1_SCOPE_FILES, // LATER-CHANGE: PLATFORM (LEAD-PLATFORM-GEMINI), PL-70 Step B Slice B1 server duplicate deck (STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED / NEXT_PUBLIC_STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED)
+  ...(await import('./studio-pl60b-publish-preview-ticket-strip.mjs')).PL60B_SCOPE_FILES, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-60b the Publish preview frame asks for a view ticket (NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED; no .env.example block)
   // one line per later change, above this comment
 ])
 
@@ -353,6 +354,7 @@ export const LATER_STRIPS = [
   (await import('./studio-ca78-researcher-header-uid-strip.mjs')).stripCa78ResearcherHeaderUid, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-CODEX), CA-78 Stage B Researcher header identity
   (await import('./studio-pl61-dashboard-thumbnail-strip.mjs')).stripPl61DashboardThumbnail, // LATER-CHANGE: PLATFORM (LEAD-PLATFORM-CLAUDE), PL-61 Studio dashboard thumbnails (NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED; no .env.example block of its own)
   (await import('./studio-pl70-stepb-b1-strip.mjs')).stripPl70B1, // LATER-CHANGE: PLATFORM (LEAD-PLATFORM-GEMINI), PL-70 Step B Slice B1 server duplicate deck (STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED / NEXT_PUBLIC_STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED)
+  (await import('./studio-pl60b-publish-preview-ticket-strip.mjs')).stripPl60bPublishPreviewTicket, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-60b the Publish preview frame asks for a view ticket (NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED; no .env.example block)
   // one line per later change, above this comment
 ]
 
