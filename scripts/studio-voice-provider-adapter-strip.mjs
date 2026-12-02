@@ -13,6 +13,7 @@ export const SCOPE_FILES = [
 export const ENV_BLOCK = [
   '# Only the string "true" sends voice speech through the provider adapter, with no direct vendor call. Anything else leaves the voice routes unchanged.',
   'STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED="false"',
+  '',
 ].join('\n')
 
 const entry = "(await import('./studio-voice-provider-adapter-strip.mjs'))"
@@ -79,7 +80,7 @@ const SPEAK_BRANCH = `  if ('viaAdapter' in gated) {
 
 export function stripVoiceSpeechProvider(rel, text) {
   if (typeof text !== 'string') return text
-  if (rel === '.env.example') return drop(text, '\n' + ENV_BLOCK + '\n')
+  if (rel === '.env.example') return drop(text, '\n' + ENV_BLOCK)
   if (rel === 'scripts/studio-later-changes.mjs') return REGISTRY_LINES.reduce((out, line) => drop(out, line), text)
   if (rel === 'app/api/studio/voice/speak/route.ts' || rel === 'app/api/studio/voice/transcribe/route.ts') {
     return drop(text, ROUTE_APPROVE)
