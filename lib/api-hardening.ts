@@ -14,6 +14,7 @@ import {
   sessionOwnershipVerdict,
 } from '@/lib/api-hardening-core'
 import { deckBindingsReadMode, hasForeignDeckBindingOwner, noteDeckBindingShadow } from '@/lib/studio-deck-bindings' // PL-70 B3a
+const FOREIGN_BINDING_OWNER = 'deck-binding-foreign-owner' // PL-70 B3a: stands for "another user" in the verdict when only a binding names the deck
 
 export * from '@/lib/api-hardening-core'
 
@@ -86,7 +87,7 @@ export async function requireSessionOwner(
         if (bindingMode === 'enforce') return NextResponse.json({ error: 'Could not verify session ownership' }, { status: 503 })
       }
       if (foreignBinding && bindingMode === 'shadow' && !foreignOwner) noteDeckBindingShadow({ route: 'api_hardening', reason: 'foreign_binding_only' })
-      if (foreignBinding && bindingMode === 'enforce') presentationOwners.push({ userId: 'deck-binding-foreign-owner' })
+      if (foreignBinding && bindingMode === 'enforce') presentationOwners.push({ userId: userId === FOREIGN_BINDING_OWNER ? FOREIGN_BINDING_OWNER + '#' : FOREIGN_BINDING_OWNER }) // the placeholder owner the unchanged verdict compares with the caller: it can never equal the caller's own id (never logged, never returned)
     }
     // PL-70 B3a END
     const verdict = sessionOwnershipVerdict({

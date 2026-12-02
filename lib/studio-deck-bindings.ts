@@ -182,13 +182,17 @@ export type DeckBindingRoute = typeof DECK_BINDING_ROUTES[number]
 export const DECK_BINDING_LOG_REASONS = ['missing_binding', 'binding_mismatch', 'foreign_binding_only', 'pointer_server_owned', 'lookup_failed', 'enforce_requires_write_flag'] as const
 export type DeckBindingLogReason = typeof DECK_BINDING_LOG_REASONS[number]
 
-/** One line: the prefix, the mode, the route, the slot and the reason, each from a closed list; `keys` is the PATCH key-name label the session guard builds from its own closed labels. Never an id, a user, an e-mail, a slug or a URL. */
-export function deckBindingLogLine(entry: { mode?: 'shadow' | 'enforce'; route?: DeckBindingRoute; slot?: DeckBindingSlot; reason: DeckBindingLogReason; keys?: string }): string {
+/**
+ * One line: the prefix, the mode, the route, the slot and the reason, each from a closed list; `n` is a count (only a plain non-negative integer is written, anything else is dropped, never echoed);
+ * `keys` is the PATCH key-name label the session guard builds from its own closed labels. Never an id, a user, an e-mail, a slug or a URL.
+ */
+export function deckBindingLogLine(entry: { mode?: 'shadow' | 'enforce'; route?: DeckBindingRoute; slot?: DeckBindingSlot; reason: DeckBindingLogReason; n?: number; keys?: string }): string {
   const mode = entry.mode === 'enforce' ? 'enforce' : 'shadow'
   const parts = ['[deck-bindings ' + mode + ']', 'mode=' + mode]
   if ((DECK_BINDING_ROUTES as readonly string[]).includes(entry.route as string)) parts.push('route=' + entry.route)
   if (typeof entry.slot === 'string' && isBindingSlot(entry.slot)) parts.push('slot=' + entry.slot)
   parts.push('reason=' + ((DECK_BINDING_LOG_REASONS as readonly string[]).includes(entry.reason) ? entry.reason : 'lookup_failed'))
+  if (typeof entry.n === 'number' && Number.isSafeInteger(entry.n) && entry.n >= 0) parts.push('n=' + entry.n)
   if (typeof entry.keys === 'string' && /^[A-Za-z0-9,()]{1,400}$/.test(entry.keys)) parts.push('keys=' + entry.keys)
   return parts.join(' ')
 }
@@ -302,7 +306,8 @@ type ListedSession = {
 const idOfLegacyUrl = (url: string | null | undefined): string | null => (typeof url === 'string' ? /\/p\/([^/?#]+)/.exec(url)?.[1] ?? null : null)
 
 /**
- * GET /api/sessions: the rows with their pointer fields. off: the rows, untouched, no read. shadow: ONE batch read, a closed reason logged per differing slot, the rows untouched (a failed read logs lookup_failed).
+ * GET /api/sessions: the rows with their pointer fields. off: the rows, untouched, no read. shadow: ONE batch read; the differences are counted and logged as ONE closed line per request per (slot, reason) with
+ * the count n (at most six lines, whatever the page size), the rows untouched (a failed read logs ONE lookup_failed line).
  * enforce: ONE batch read and the pointer fields come from the bindings only (an unbound slot is null, so a stale or foreign URL is never sent); a failed read throws (the route answers its own 500).
  */
 export async function applyDeckBindingsToSessionList<T extends ListedSession>(
@@ -312,12 +317,19 @@ export async function applyDeckBindingsToSessionList<T extends ListedSession>(
   if (mode === 'shadow') {
     try {
       const bySession = await resolveDeckBindingsBatch(db, userId, rows.map(row => row.id))
+      const counts = new Map<string, number>()
       for (const row of rows) {
         const bound = bySession.get(row.id) ?? {}
         const legacy: Record<DeckBindingSlot, string | null> = { blank: row.blankPresentationId ?? idOfLegacyUrl(row.blankPresentationUrl), strawman: idOfLegacyUrl(row.strawmanPreviewUrl), final: idOfLegacyUrl(row.finalPresentationUrl) }
         for (const slot of DECK_BINDING_SLOTS) {
           const reason = shadowReason(legacy[slot], bound[slot] ?? null)
-          if (reason) noteDeckBindingShadow({ route: 'sessions.get', slot, reason })
+          if (reason) counts.set(slot + '|' + reason, (counts.get(slot + '|' + reason) ?? 0) + 1)
+        }
+      }
+      for (const slot of DECK_BINDING_SLOTS) {
+        for (const reason of ['missing_binding', 'binding_mismatch'] as const) {
+          const n = counts.get(slot + '|' + reason)
+          if (n) noteDeckBindingShadow({ route: 'sessions.get', slot, reason, n })
         }
       }
     } catch {

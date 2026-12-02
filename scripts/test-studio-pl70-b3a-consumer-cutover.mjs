@@ -36,7 +36,11 @@ const SESSIONS = 'app/api/sessions/route.ts', PUBLISH = 'app/api/publish/route.t
 const MANIFEST = 'app/api/narration/manifest/route.ts', RENDER = 'app/api/narration/render/route.ts', SCRIPT = 'app/api/narration/script/route.ts', SEGMENT = 'app/api/narration/segment/[segmentId]/route.ts'
 const ID_ROUTE = 'app/api/sessions/[id]/route.ts' // read only: it already calls the guard
 const SOURCES = [BINDINGS, ALLOW, GUARD, HARDENING, SESSIONS, PUBLISH, ROTATE, BYSESSION, MANIFEST, RENDER, SCRIPT, SEGMENT]
-const FENCE = [...SOURCES, ENV_FILE, STRIP_FILE, REGISTRY_FILE, THIS_FILE].sort()
+/** The three older proofs this change teaches (one read line each: they hold the routes to their own base text, so they read the routes through this change's strip, innermost). */
+const TAUGHT = ['scripts/test-studio-narration-router.mjs', 'scripts/test-studio-p2-publish.mjs', 'scripts/test-studio-sessions-owner.mjs']
+const STRIP_OWNED = [...SOURCES, ...TAUGHT]
+const TAUGHT_MARKER_RE = /(?<![\w-])PL-70-STEPB-B3A(?![\w-])/
+const FENCE = [...STRIP_OWNED, ENV_FILE, STRIP_FILE, REGISTRY_FILE, THIS_FILE].sort() // the card's sixteen files plus the three older proofs (the architect's written scope amendment: tests only)
 const SH = 'STUDIO_DECK_BINDINGS_SHADOW_V1_ENABLED', V1 = 'STUDIO_DECK_BINDINGS_V1_ENABLED', WR = 'STUDIO_DECK_BINDINGS_WRITE_V1_ENABLED'
 
 let checks = 0, caught = 0
@@ -48,7 +52,7 @@ const cuid = (c) => 'c' + c.repeat(24)
 const uuid = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const U1 = cuid('a'), U2 = cuid('b'), EMAIL1 = 'owner@mail.example', EMAIL2 = 'other@mail.example'
 const BOUND = uuid(111), BLANK_B = uuid(121), STRAW_B = uuid(131), DRIFT = uuid(777), SOURCE = uuid(555), OTHER_DECK = uuid(999), LEGACY_BLANK = uuid(701), LEGACY_STRAW = uuid(702)
-const SESS = 'sess-own-0001', SESS2 = 'sess-own-0002', SESS_DEL = 'sess-own-deleted', SESS_X = 'sess-other-0001', SLUG = 'slugAbc123'
+const SESS = 'sess-own-0001', SESS2 = 'sess-own-0002', SESS_S = 'sess-sentinel-0001', SESS_DEL = 'sess-own-deleted', SESS_X = 'sess-other-0001', SLUG = 'slugAbc123'
 const CANARIES = [U1, U2, EMAIL1, EMAIL2, BOUND, BLANK_B, STRAW_B, DRIFT, SOURCE, OTHER_DECK, LEGACY_BLANK, LEGACY_STRAW, SESS, SESS2, SESS_DEL, SESS_X, SLUG, 'layout.example', 'studio.example', 'seg-1']
 const sess = (id, userId, extra = {}) => ({ id, userId, title: 'Deck ' + id, status: 'active', currentStage: 3, slideCount: 5, isFavorite: false, lastMessageAt: new Date(NOW), createdAt: new Date(NOW - 1e6), updatedAt: new Date(NOW),
   blankPresentationId: null, blankPresentationUrl: null, strawmanPresentationId: null, strawmanPreviewUrl: null, finalPresentationId: null, finalPresentationUrl: null, ...extra })
@@ -217,7 +221,7 @@ const sig = async (res) => (res === null || res === undefined ? 'null' : JSON.st
 const bindingCalls = (S) => S.ctx.world.calls.filter((c) => c.startsWith('deckBinding.'))
 const REASONS = 'missing_binding|binding_mismatch|foreign_binding_only|pointer_server_owned|lookup_failed|enforce_requires_write_flag'
 const ROUTES = 'sessions\\.get|sessions\\.patch|api_hardening|publish\\.create|publish\\.rotate|publish\\.by_session|narration\\.(?:manifest|render|script|segment)'
-const CLOSED_LINE = new RegExp(`^warn \\[deck-bindings (shadow|enforce)\\] mode=\\1(?: route=(?:${ROUTES}))?(?: slot=(?:blank|strawman|final))?(?: reason=(?:${REASONS}))(?: keys=[A-Za-z0-9,()]+)?$`)
+const CLOSED_LINE = new RegExp(`^warn \\[deck-bindings (shadow|enforce)\\] mode=\\1(?: route=(?:${ROUTES}))?(?: slot=(?:blank|strawman|final))?(?: reason=(?:${REASONS}))(?: n=\\d+)?(?: keys=[A-Za-z0-9,()]+)?$`)
 /** G: every line this change writes is a closed line, and no line anywhere carries a raw id, user, e-mail, slug or URL. */
 function assertCleanLogs(S, label) {
   for (const line of S.ctx.logs) {
@@ -226,7 +230,7 @@ function assertCleanLogs(S, label) {
   }
 }
 const lines = (S, needle = 'deck-bindings') => S.ctx.logs.filter((l) => l.includes(needle))
-const one = (S, reason, route, slot) => `warn [deck-bindings shadow] mode=shadow route=${route}${slot ? ` slot=${slot}` : ''} reason=${reason}`
+const one = (S, reason, route, slot, n) => `warn [deck-bindings shadow] mode=shadow route=${route}${slot ? ` slot=${slot}` : ''} reason=${reason}${n === undefined ? '' : ` n=${n}`}`
 
 // ================================================================================================ A. flags and mode
 async function suiteModes(ov = {}) {
@@ -323,6 +327,19 @@ async function suiteResolver(ov = {}) {
   S.ctx.world.calls.length = 0; assert.equal(await foreign(U1, 'not-a-deck-id'), false); assert.equal(S.ctx.world.calls.length, 0, 'an id that is no canonical deck id is in no binding')
 }
 
+async function suiteLogLine(ov = {}) {
+  const B = fresh(ov).load(BINDINGS), line = (entry) => B.deckBindingLogLine(entry)
+  const base = { route: 'sessions.get', slot: 'final', reason: 'binding_mismatch' }
+  assert.equal(line({ ...base, n: 3 }), '[deck-bindings shadow] mode=shadow route=sessions.get slot=final reason=binding_mismatch n=3', 'a plain integer count is written after the reason')
+  assert.equal(line(base), '[deck-bindings shadow] mode=shadow route=sessions.get slot=final reason=binding_mismatch', 'no n, no n=')
+  for (const n of [0, 1, 7, 40, 100000, Number.MAX_SAFE_INTEGER]) assert.ok(line({ ...base, n }).endsWith(` reason=binding_mismatch n=${n}`), `n=${n} is a plain non-negative integer and is written`)
+  for (const n of [-1, 1.5, NaN, Infinity, -Infinity, '3', '3 user=x', ' 3', '', null, undefined, true, false, {}, [], [3], 1e21, 2 ** 53, 3n, () => 3, 'n=5']) assert.equal(line({ ...base, n }), line(base), `a non-integer n (${typeof n === 'bigint' ? n + 'n' : JSON.stringify(n) ?? String(n)}) is dropped, never echoed`)
+  assert.equal(line({ ...base, n: 2, keys: 'finalPresentationId,blankPresentationUrl' }), '[deck-bindings shadow] mode=shadow route=sessions.get slot=final reason=binding_mismatch n=2 keys=finalPresentationId,blankPresentationUrl', 'n comes before keys')
+  for (const keys of ['a b', 'a=1', 'a;b', '', 'x'.repeat(401)]) assert.equal(line({ ...base, keys }), line(base), `a key label outside the closed charset is dropped (${keys.slice(0, 10)})`)
+  assert.equal(line({ route: 'nope', slot: 'nope', reason: 'nope', n: 1 }), '[deck-bindings shadow] mode=shadow reason=lookup_failed n=1', 'an unknown route, slot or reason is never echoed')
+  assert.equal(line({ mode: 'enforce', route: 'sessions.get', reason: 'lookup_failed' }), '[deck-bindings enforce] mode=enforce route=sessions.get reason=lookup_failed')
+}
+
 // ================================================================================================ C. PATCH
 const POINTER_BODIES = [['blankPresentationId', uuid(11)], ['strawmanPresentationId', uuid(12)], ['finalPresentationId', uuid(13)], ['blankPresentationUrl', `${LAYOUT}/p/${uuid(11)}`], ['strawmanPreviewUrl', `${LAYOUT}/p/${uuid(12)}`], ['finalPresentationUrl', `${LAYOUT}/p/${uuid(13)}`]]
 const UNIFORM = JSON.stringify([400, '{"error":"Invalid request"}', [['content-type', 'application/json']]])
@@ -338,6 +355,12 @@ async function suiteGuard(ov = {}) {
     assert.equal(await guard.guardSessionPatch({ ...args, prisma: deadDb, userId: U1, sessionId: SESS, existing: {}, body: trap }).catch((error) => 'threw: ' + error.message), null, 'both flags off: the guard returns null before it reads the body or the database')
   }
   for (const env of OFF_ENVS) { S.env(env); assert.equal(await guard.guardSessionPatch({ prisma: deadDb, userId: U1, sessionId: SESS, existing: {}, body: trap }).catch((error) => 'threw: ' + error.message), null, `off spellings ${JSON.stringify(env)}: nothing is read (not the body, not the database)`) }
+  // an absent bindingsMode argument reads the live env (an explicit one wins over it)
+  const direct = (extra) => guard.guardSessionPatch({ mode: 'off', prisma: S.ctx.world.prisma, userId: U1, sessionId: SESS, existing: {}, body: { finalPresentationId: uuid(13) }, ...extra })
+  S.env(E.off); patchWorld(S); assert.equal(await sig(await direct({})), 'null', 'absent bindingsMode, flags off: nothing refused')
+  S.env(E.enforce); patchWorld(S); assert.equal(await sig(await direct({})), UNIFORM, 'absent bindingsMode reads the env: enforce refuses the pointer key')
+  assert.equal(await sig(await direct({ bindingsMode: 'off' })), 'null', 'an explicit bindingsMode wins over the env')
+  S.env(E.shadow); patchWorld(S); assert.equal(await sig(await direct({})), 'null', 'absent bindingsMode reads the env: shadow does not refuse'); assert.deepEqual(lines(S), ['warn [deck-bindings shadow] mode=shadow route=sessions.patch reason=pointer_server_owned keys=finalPresentationId'], 'absent bindingsMode reads the env: shadow notes the pointer key')
   // enforce: the six pointer keys are refused, singly and mixed, for every Step A mode; zero write and zero extra read
   for (const stepA of ['off', 'shadow', 'enforce']) {
     for (const [key, value] of [...POINTER_BODIES, ['finalPresentationId', null], ['blankPresentationUrl', null]]) {
@@ -422,6 +445,13 @@ async function suiteHardening(ov = {}) {
   w = world(); w.failBindingReads = true; assert.equal(await ask(U1, SESS, OTHER_DECK), E503, 'enforce: a failed binding read is the same 503 a failed legacy read answers'); assertCleanLogs(S, 'hardening enforce failed')
   assert.ok(S.ctx.logs.some((l) => l === 'warn [deck-bindings enforce] mode=enforce route=api_hardening reason=lookup_failed'), 'and it is logged as one closed line')
   w = world(); w.failLegacy = true; assert.equal(await ask(U1, SESS, OTHER_DECK), E503, 'a failed legacy read is the 503 as before')
+  // the placeholder owner the verdict is fed for a foreign binding can never equal the caller's own id; it is never logged or returned
+  for (const callerId of ['deck-binding-foreign-owner', 'deck-binding-foreign-owner#']) {
+    S.env({ ...HARD, ...E.enforce }); S.world({ sessions: [sess(SESS_S, callerId), sess(SESS_X, U2)], bindings: [bind(SESS_X, U2, 'final', OTHER_DECK), bind(SESS_S, callerId, 'final', BOUND)] })
+    assert.equal(await ask(callerId, SESS_S, OTHER_DECK), FORBIDDEN, `a caller whose id equals a placeholder owner (${callerId}) is still denied on a foreign binding`)
+    assert.equal(await ask(callerId, SESS_S, BOUND), OK, "and its own binding still does not deny"); assert.equal(await ask(callerId, SESS_S, uuid(31)), OK)
+    assert.ok(!S.ctx.logs.some((l) => l.includes('deck-binding-foreign-owner')), 'the placeholder is never logged')
+  }
   // the four other callers reach the same function with these argument shapes (static)
   const callers = { 'app/api/director/sessions/[sourceSessionId]/handoff/route.ts': 'requireSessionOwner(sessionUser?.id, sourceSessionId)', 'app/api/slides/compose/route.ts': 'requireSessionOwner(sessionUser?.id, body.session_id, body.presentation_id)',
     'app/api/slides/refine/route.ts': 'requireSessionOwner(sessionUser?.id, body.session_id, body.presentation_id)', 'app/api/slides/jobs/[jobId]/route.ts': 'requireSessionOwner(sessionUser?.id, sessionId, presentationId)' }
@@ -437,18 +467,22 @@ async function suiteList(ov = {}) {
   const S = fresh(ov)
   const world = () => S.world({ sessions: [
     sess('s-a', U1, { blankPresentationId: LEGACY_BLANK, blankPresentationUrl: `${LAYOUT}/p/${LEGACY_BLANK}`, strawmanPreviewUrl: `${LAYOUT}/p/${LEGACY_STRAW}`, finalPresentationUrl: `${LAYOUT}/p/${DRIFT}?x=1#/0` }),
-    sess('s-b', U1, { finalPresentationUrl: 'https://stale.example/p/' + DRIFT, blankPresentationId: DRIFT, blankPresentationUrl: `${LAYOUT}/p/${DRIFT}` }), sess('s-c', U1, { finalPresentationUrl: `${LAYOUT}/p/${BOUND}` }), sess('s-del', U1, { status: 'deleted' }), sess('s-x', U2, { finalPresentationUrl: `${LAYOUT}/p/${OTHER_DECK}` })],
+    sess('s-b', U1, { finalPresentationUrl: 'https://stale.example/p/' + DRIFT, blankPresentationId: DRIFT, blankPresentationUrl: `${LAYOUT}/p/${DRIFT}` }), sess('s-c', U1, { finalPresentationUrl: `${LAYOUT}/p/${BOUND}` }), sess('s-d', U1, { finalPresentationUrl: `${LAYOUT}/p/${DRIFT}`, blankPresentationId: DRIFT }), sess('s-e', U1, { finalPresentationUrl: `${LAYOUT}/p/${DRIFT}`, blankPresentationId: DRIFT }), sess('s-del', U1, { status: 'deleted' }), sess('s-x', U2, { finalPresentationUrl: `${LAYOUT}/p/${OTHER_DECK}` })],
     bindings: [bind('s-a', U1, 'final', BOUND), bind('s-a', U1, 'blank', BLANK_B), bind('s-c', U1, 'final', BOUND), bind('s-x', U2, 'final', OTHER_DECK), bind('s-b', U2, 'final', OTHER_DECK)] })
   const listed = async (qs = '') => { const res = await R.list(S, qs); return { status: res.status, body: await res.json(), text: await res.text() } }
   S.env(withLayout({})); world(); const legacy = await listed()
   assert.equal(legacy.status, 200); assert.equal(bindingCallsOf(S.ctx.world), 0, 'off: no binding read')
-  assert.equal(JSON.stringify(legacy.body.sessions.map((s) => s.id)), '["s-a","s-b","s-c"]')
+  assert.equal(JSON.stringify(legacy.body.sessions.map((s) => s.id)), '["s-a","s-b","s-c","s-d","s-e"]')
   // shadow: the same answer, ONE batch read, closed lines only
   S.env(withLayout(E.shadow)); world(); const sh = await listed()
   assert.equal(sh.text, legacy.text, 'shadow answers byte for byte as off'); assert.equal(S.ctx.world.calls.filter((c) => c === 'deckBinding.findMany').length, 1, 'shadow: one batch read for the whole page'); assert.equal(bindingCallsOf(S.ctx.world), 1)
-  const shLines = lines(S); assert.ok(shLines.length >= 3 && shLines.every((l) => l.startsWith('warn [deck-bindings shadow] mode=shadow route=sessions.get slot=')), 'shadow logs closed lines for the route and slot')
-  assert.ok(shLines.includes(one(S, 'binding_mismatch', 'sessions.get', 'final')) && shLines.includes(one(S, 'missing_binding', 'sessions.get', 'blank')) || shLines.includes(one(S, 'binding_mismatch', 'sessions.get', 'blank')), 'the differing slots are named by reason and slot')
-  assert.ok(!shLines.some((l) => l.includes('s-c')), 'a row that agrees logs nothing about itself'); assertCleanLogs(S, 'list shadow')
+  // ONE closed line per request per (slot, reason), with the count n: never a line per session
+  assert.deepEqual(lines(S), [one(S, 'missing_binding', 'sessions.get', 'blank', 3), one(S, 'binding_mismatch', 'sessions.get', 'blank', 1), one(S, 'missing_binding', 'sessions.get', 'strawman', 1), one(S, 'missing_binding', 'sessions.get', 'final', 3), one(S, 'binding_mismatch', 'sessions.get', 'final', 1)],
+    'shadow: one closed line per (slot, reason) with its count (a row that agrees logs nothing about itself)')
+  assert.ok(!S.ctx.logs.some((l) => /s-[a-e]|Deck /.test(l)), 'no session id or title in a line'); assertCleanLogs(S, 'list shadow')
+  const many = Array.from({ length: 40 }, (_, i) => sess(`s-m${i}`, U1, { blankPresentationId: DRIFT, finalPresentationUrl: `${LAYOUT}/p/${DRIFT}` }))
+  S.env(withLayout(E.shadow)); S.world({ sessions: many, bindings: [] }); await listed('?limit=100')
+  assert.deepEqual(lines(S), [one(S, 'missing_binding', 'sessions.get', 'blank', 40), one(S, 'missing_binding', 'sessions.get', 'final', 40)], 'a page of 40 differing rows is still ONE line per (slot, reason) (never 3N lines)')
   S.env(withLayout(E.shadow)); world(); S.ctx.world.failBindingReads = true; const shf = await listed(); assert.equal(shf.text, legacy.text, 'a failed shadow read changes nothing in the answer'); assert.deepEqual(lines(S), [one(S, 'lookup_failed', 'sessions.get')]); assertCleanLogs(S, 'list shadow failed')
   // enforce: the pointer fields come from the bindings and nothing else
   S.env(withLayout(E.enforce)); world(); const en = await listed(); const byId = Object.fromEntries(en.body.sessions.map((s) => [s.id, s]))
@@ -613,14 +647,14 @@ const lineDiff = (was, now) => { const count = new Map(); for (const l of was.sp
 async function suiteStrip(ov = {}) {
   const M = ov[STRIP_FILE] ? await import('data:text/javascript;base64,' + Buffer.from(ov[STRIP_FILE]).toString('base64')) : STRIP
   // every edited file goes back to the base byte for byte, twice over changes nothing, a peer's line elsewhere in the file survives
-  assert.deepEqual(Object.keys(M.PL70_B3A_REVERSE_HUNKS).sort(), [...SOURCES].sort(), 'the strip owns exactly the twelve source files this change edits')
-  for (const rel of SOURCES) {
+  assert.deepEqual(Object.keys(M.PL70_B3A_REVERSE_HUNKS).sort(), [...STRIP_OWNED].sort(), 'the strip owns exactly the twelve source files this change edits and the three older proofs it teaches')
+  for (const rel of STRIP_OWNED) {
     const now = read(rel), out = M.stripPl70StepBB3a(rel, now), was = baseText(rel)
     assert.notEqual(now, out, `${rel}: the change is there to strip`); assert.equal(out, was, `${rel}: without this change's edits the file is the base's, byte for byte`); assert.equal(M.stripPl70StepBB3a(rel, out), out, `${rel}: stripping twice changes nothing more`)
     for (const [has] of M.PL70_B3A_REVERSE_HUNKS[rel]) assert.equal(now.split(has).length - 1, 1, `${rel}: each hunk occurs exactly once`)
     assert.equal(M.stripPl70StepBB3a(rel, '// a peer line\n' + now), '// a peer line\n' + was, `${rel}: a peer's line elsewhere in the file is left alone`)
   }
-  for (const rel of ['app/builder/page.tsx', 'lib/prisma.ts', 'app/api/sessions/[id]/route.ts']) assert.equal(M.stripPl70StepBB3a(rel, 'x\nPL-70 B3a\n'), 'x\nPL-70 B3a\n', `${rel}: not owned, comes back as it is`)
+  for (const rel of ['app/builder/page.tsx', 'lib/prisma.ts', 'app/api/sessions/[id]/route.ts', 'scripts/test-studio-api-hardening.mjs']) assert.equal(M.stripPl70StepBB3a(rel, 'x\nPL-70 B3a\n'), 'x\nPL-70 B3a\n', `${rel}: not owned, comes back as it is`)
   assert.equal(M.stripPl70StepBB3a(BINDINGS, undefined), undefined)
   // the .env.example block: ends with an empty element, comes out the way the audit-previews laterEnv takes it out, and the strip takes it out too
   const env = read(ENV_FILE), block = M.PL70_B3A_ENV_BLOCK
@@ -644,6 +678,8 @@ async function suiteStrip(ov = {}) {
 async function suiteRegistryPeers() {
   // read through the registry, both sides: the base's text and this change's text come out the same whatever else is registered (a peer registered later is stripped from both)
   for (const rel of [...SOURCES, ENV_FILE, REGISTRY_FILE]) assert.equal(REGISTRY.stripLaterChanges(rel, read(rel)), REGISTRY.stripLaterChanges(rel, baseText(rel)), `${rel}: stripLaterChanges leaves the same text on both sides`)
+  // the three taught proofs are read the way they read: this change's strip innermost, then the older strips that own their own lines (an older strip matches its own text, which this change's one read line sits inside)
+  for (const rel of TAUGHT) assert.equal(REGISTRY.stripLaterChanges(rel, STRIP.stripPl70StepBB3a(rel, read(rel))), REGISTRY.stripLaterChanges(rel, baseText(rel)), `${rel}: this change's strip first, then the registry: the same text on both sides`)
   assert.ok(REGISTRY.LATER_STRIPS.includes(STRIP.stripPl70StepBB3a) && REGISTRY.LATER_ENV_BLOCKS.includes(STRIP.PL70_B3A_ENV_BLOCK)); for (const rel of STRIP.PL70_B3A_SCOPE_FILES) assert.ok(REGISTRY.LATER_CHANGE_FILES.has(rel), `${rel} is in the registry's scope`)
   assert.equal(REGISTRY.stripLaterChanges(ENV_FILE, read(ENV_FILE)).includes('STUDIO_DECK_BINDINGS_V1_ENABLED'), false, 'read through the registry, .env.example has no B3a flag')
 }
@@ -651,6 +687,7 @@ async function suiteRegistryPeers() {
 // ================================================================================================ the checks
 await check('A. the flags are the exact string "true"; enforce needs WRITE (else shadow, one closed line); every loose spelling is off', () => suiteModes())
 await check('B. the helpers: off reads nothing; shadow compares, logs a closed reason, and a failed read is lookup_failed (never a match); enforce is the binding or null; one batch query; owner scoping', () => suiteResolver())
+await check('B2. the log line: a count n is written only when it is a plain non-negative integer; a route, slot, reason or key label outside the closed lists is never echoed', () => suiteLogLine())
 await check('C. PATCH: both off reads nothing; enforce refuses the six pointer keys singly and mixed (uniform 400, no write) and leaves every other key as today; shadow only notes', () => suiteGuard())
 await check('D. the owner check: off nothing; shadow logs foreign_binding_only; enforce denies on EITHER lookup, a failed binding read is the 503; the four other callers', () => suiteHardening())
 await check('E1. GET /api/sessions: off the same rows; shadow one batch read and closed lines; enforce the pointer fields from the bindings only, never a stale URL', () => suiteList())
@@ -659,7 +696,7 @@ await check('E3. all 7 publish and narration routes resolve the SAME bound final
 let identityHashes = []
 await check('F. flags off (unset, "false", "1", loose spellings): every answer, query, write and log line is the base commit\'s (sha256 of the transcripts); Step A in all three modes is the base\'s too', async () => { identityHashes = await suiteOffIdentity() })
 console.log(`     transcript sha256 (12 hex) per off spelling: ${identityHashes.join(' ')}`)
-await check('H1. the strip puts all twelve files back byte for byte (idempotent), takes the env block and exactly its three registry lines out, ends the ENV_BLOCK with an empty element', () => suiteStrip())
+await check('H1. the strip puts all fifteen files (twelve sources, three taught proofs) back byte for byte (idempotent), takes the env block and exactly its three registry lines out, ends the ENV_BLOCK with an empty element', () => suiteStrip())
 await check('H2. peer tolerant: read through stripLaterChanges both sides are the same text, whatever else is registered', () => suiteRegistryPeers())
 await check('H3. every line this change adds to an existing code file is marked PL-70 B3a (or inside a START/END block); no new env read outside the lib', () => {
   for (const rel of SOURCES) {
@@ -668,11 +705,16 @@ await check('H3. every line this change adds to an existing code file is marked 
     const unmarked = added.filter((l) => !STRIP.PL70_B3A_MARKER_RE.test(l) && !blockLines.has(l)); assert.deepEqual(unmarked, [], `${rel}: unmarked added lines`)
     if (rel !== BINDINGS) assert.ok(!/process\.env\./.test(lineDiff(was, now).join('\n').replaceAll('process.env.NEXT_PUBLIC_LAYOUT_SERVICE_URL ?? \'\'', '')), `${rel}: reads no env itself but the Layout origin (as GET /api/sessions/[id] does); the flags are read in the lib`)
   }
+  for (const rel of TAUGHT) {
+    const added = lineDiff(baseText(rel), read(rel)).filter((l) => l.trim() !== ''); assert.ok(added.length >= 1 && added.length <= 3, `${rel}: one import and one changed read line (${added.length} added)`)
+    assert.deepEqual(added.filter((l) => !TAUGHT_MARKER_RE.test(l)), [], `${rel}: every added line is tagged "LATER-CHANGES: registry read (PL-70-STEPB-B3A)"`)
+    assert.ok(read(rel).includes("import { stripPl70StepBB3a } from './studio-pl70-stepb-b3a-strip.mjs'") && !/stripLaterChanges/.test(added.join('\n')), `${rel}: imports only stripPl70StepBB3a, never stripLaterChanges`)
+  }
   assert.ok(read(BINDINGS).includes('PL-70 B3a START') && read(BINDINGS).includes('PL-70 B3a END'))
   assert.equal(git('diff', '--stat', BASE, '--', 'prisma/schema.prisma').trim(), '', 'zero schema change')
 })
-await check('I. the fence: the strip scope is exactly the sixteen files and this change touches no other file', () => {
-  assert.deepEqual([...STRIP.PL70_B3A_SCOPE_FILES].sort(), FENCE, 'the scope is exactly the card\'s sixteen files'); for (const rel of FENCE) assert.ok(fs.existsSync(path.join(root, rel)), `${rel} exists`)
+await check('I. the fence: the strip scope is exactly the nineteen files and this change touches no other file', () => {
+  assert.deepEqual([...STRIP.PL70_B3A_SCOPE_FILES].sort(), FENCE, 'the scope is exactly the nineteen files'); assert.equal(FENCE.length, 19); for (const rel of FENCE) assert.ok(fs.existsSync(path.join(root, rel)), `${rel} exists`)
   const touched = new Set(); const own = git('log', `${BASE}..HEAD`, '--format=%H', '--grep=^PL-70 B3a:').split('\n').filter(Boolean)
   for (const sha of own) for (const f of git('diff-tree', '--no-commit-id', '--name-only', '-r', sha).split('\n').filter(Boolean)) touched.add(f)
   // before the first commit the working tree is the change; once committed, only the commits are read (another proof run in the same checkout may leave evidence files in the tree, and that is not this change)
@@ -685,7 +727,7 @@ await check('I. the fence: the strip scope is exactly the sixteen files and this
 const once = (text, from) => { const at = text.indexOf(from); assert.ok(at >= 0 && text.indexOf(from, at + 1) === -1, `mutation anchor must occur exactly once: ${from.slice(0, 70)}`); return at }
 const edit = (rel, from, to) => { const text = read(rel); const at = once(text, from); return { [rel]: text.slice(0, at) + (typeof to === 'function' ? to(from) : to) + text.slice(at + from.length) } }
 const editRe = (rel, re, to) => { const text = read(rel); assert.ok(re.test(text), `mutation pattern must match: ${re}`); return { [rel]: text.replace(re, to) } }
-const SUITES = { modes: suiteModes, resolver: suiteResolver, guard: suiteGuard, hardening: suiteHardening, list: suiteList, routes: suiteRoutes, cross: suiteCross, identity: suiteOffIdentity, strip: suiteStrip }
+const SUITES = { logline: suiteLogLine, modes: suiteModes, resolver: suiteResolver, guard: suiteGuard, hardening: suiteHardening, list: suiteList, routes: suiteRoutes, cross: suiteCross, identity: suiteOffIdentity, strip: suiteStrip }
 const MUTANTS = [
   ['the flag "1" is accepted as truthy', edit(BINDINGS, "env[name] === 'true'", "(env[name] === 'true' || env[name] === '1')"), ['modes'], /loose spelling/],
   ['enforce is honoured without the WRITE flag', edit(BINDINGS, "if (flagIsTrue(env, DECK_BINDINGS_WRITE_FLAG)) return 'enforce'", "return 'enforce'"), ['modes'], /without the WRITE flag|enforce without WRITE|WRITE alone/],
@@ -702,14 +744,14 @@ const MUTANTS = [
   ['the foreign-owner lookup becomes a list', edit(BINDINGS, "const row = await bindingRead(() => db.deckBinding.findFirst({ where: { presentationId, userId: { not: userId } }, select: { sessionId: true } }))\n  return Boolean(row)", "const row = (await bindingRead(() => db.deckBinding.findMany({ where: { presentationId, userId: { not: userId } }, select: { sessionId: true } }))) as unknown[]\n  return row.length > 0"), ['resolver'], /existence query|findMany/],
   ['the batch asks once per session (N+1)', edit(BINDINGS, "for (const { sessionId, slot, presentationId } of rows) {", "for (const id of ids.slice(1)) await db.deckBinding.findMany({ where: { sessionId: id } as never })\n  for (const { sessionId, slot, presentationId } of rows) {"), ['resolver'], /ONE batch query|no N\+1/],
   ['the owner check skips hasForeignDeckBindingOwner in enforce', edit(HARDENING, 'foreignBinding = await hasForeignDeckBindingOwner(prisma, userId, pid)', 'foreignBinding = false'), ['hardening'], /foreign_binding_only|BINDING denies|every ChatSession column/],
-  ['the owner check does not deny on a foreign binding in enforce', edit(HARDENING, "if (foreignBinding && bindingMode === 'enforce') presentationOwners.push({ userId: 'deck-binding-foreign-owner' })", ''), ['hardening'], /BINDING denies|every ChatSession column/],
+  ['the owner check does not deny on a foreign binding in enforce', edit(HARDENING, "if (foreignBinding && bindingMode === 'enforce') presentationOwners.push({ userId: userId === FOREIGN_BINDING_OWNER ? FOREIGN_BINDING_OWNER + '#' : FOREIGN_BINDING_OWNER })", ''), ['hardening'], /BINDING denies|every ChatSession column/],
   ['a failed binding read in shadow answers the 503', edit(HARDENING, "if (bindingMode === 'enforce') return NextResponse.json({ error: 'Could not verify session ownership' }, { status: 503 })", "return NextResponse.json({ error: 'Could not verify session ownership' }, { status: 503 })"), ['hardening'], /never changes the verdict/],
   ['the owner check logs a raw deck id', edit(HARDENING, "noteDeckBindingShadow({ route: 'api_hardening', reason: 'foreign_binding_only' })", "console.warn('[deck-bindings shadow] mode=shadow route=api_hardening reason=foreign_binding_only id=' + pid)"), ['hardening'], /raw value|closed line|foreign_binding_only/],
-  ['finalPresentationId is let through the narrow PATCH refusal in enforce', edit(GUARD, 'const pointerKeys = sessionPatchPointerKeys(args.body) // PL-70 B3a\n    if (pointerKeys.length > 0) { logRefusal', "const pointerKeys = sessionPatchPointerKeys(args.body).filter((key) => key !== 'finalPresentationId') // PL-70 B3a\n    if (pointerKeys.length > 0) { logRefusal"), ['guard'], /finalPresentationId is refused/],
-  ['finalPresentationId is let through the allowlist under Step A enforce', edit(ALLOW, "return Object.keys(body).filter((key) => (SESSION_POINTER_ID_FIELDS", "return Object.keys(body).filter((key) => key !== 'finalPresentationId').filter((key) => (SESSION_POINTER_ID_FIELDS"), ['guard'], /finalPresentationId is refused/],
+  ['finalPresentationId is let through the narrow PATCH refusal in enforce', edit(GUARD, 'const pointerKeys = sessionPatchPointerKeys(args.body) // PL-70 B3a\n    if (pointerKeys.length > 0) { logRefusal', "const pointerKeys = sessionPatchPointerKeys(args.body).filter((key) => key !== 'finalPresentationId') // PL-70 B3a\n    if (pointerKeys.length > 0) { logRefusal"), ['guard'], /finalPresentationId is refused|absent bindingsMode reads the env: enforce refuses/],
+  ['finalPresentationId is let through the allowlist under Step A enforce', edit(ALLOW, "return Object.keys(body).filter((key) => (SESSION_POINTER_ID_FIELDS", "return Object.keys(body).filter((key) => key !== 'finalPresentationId').filter((key) => (SESSION_POINTER_ID_FIELDS"), ['guard'], /finalPresentationId is refused|absent bindingsMode reads the env: enforce refuses/],
   ['the narrow PATCH refusal runs the full allowlist when Step A is not enforce', edit(GUARD, "if (pointerKeys.length > 0) { logRefusal('enforce', 'pointer_server_owned', pointerKeys); return sessionPatchRefusal() }", "if (pointerKeys.length > 0 || !decideSessionPatch(args.body, { row: args.existing as Record<string, string | null | undefined> | null, urlPolicy: LAYOUT_VIEWER_URL_POLICY }).ok) { logRefusal('enforce', 'pointer_server_owned', pointerKeys); return sessionPatchRefusal() }"), ['guard'], /newly refuses another key|answers exactly as the base/],
   ['the PATCH refusal logs the body', edit(GUARD, "if (pointerKeys.length > 0) { logRefusal('enforce', 'pointer_server_owned', pointerKeys); return sessionPatchRefusal() }", "if (pointerKeys.length > 0) { console.warn('refused ' + JSON.stringify(args.body)); return sessionPatchRefusal() }"), ['guard'], /refusal log names|refusal line|raw value|one refusal line/],
-  ['Step A is broken when the B3a flags are off (pointer keys are refused with the bindings off)', edit(GUARD, "if (bindings === 'enforce' && mode !== 'enforce') {", "if (mode !== 'enforce') {"), ['identity', 'guard'], { identity: /base's|PATCH is the base/, guard: /shadow never refuses|base/ }],
+  ['Step A is broken when the B3a flags are off (pointer keys are refused with the bindings off)', edit(GUARD, "if (bindings === 'enforce' && mode !== 'enforce') {", "if (mode !== 'enforce') {"), ['identity', 'guard'], { identity: /base's|PATCH is the base/, guard: /shadow never refuses|base|absent bindingsMode reads the env: shadow does not refuse/ }],
   ['the guard reads the body even when both flags are off', edit(GUARD, "if (mode === 'off' && bindings === 'off') return null // PL-70 B3a: both off, nothing is read (not the body, not the database)", "if (mode === 'off' && bindings === 'off') { sessionPatchPointerKeys(args.body); return null }"), ['guard'], /before it reads the body|nothing is read/],
   ['the shadow foreign-binding check refuses (it changes the verdict)', edit(GUARD, "if (args.bindings === 'shadow') await shadowForeignBinding(args.prisma, args.userId, id)", "if (args.bindings === 'shadow') { await shadowForeignBinding(args.prisma, args.userId, id); if (args.prisma.deckBinding && (await hasForeignDeckBindingOwner({ deckBinding: args.prisma.deckBinding }, args.userId, id))) return { refused: true, reason: 'pointer_recorded_elsewhere', keys: [field] } }"), ['guard'], /shadow never refuses/],
   ['the sameDeck binding check is skipped on the segment route', editRe(SEGMENT, /const finalPresentationId = [^\n]*\n/, 'const finalPresentationId = deck?.session?.finalPresentationId; // MUTANT\n'), ['routes', 'cross'], /segment/],
@@ -723,6 +765,16 @@ const MUTANTS = [
   ['GET /api/sessions is not wired', edit(SESSIONS, 'sessions: listedSessions, // PL-70 B3a', 'sessions, // PL-70 B3a'), ['list'], /bound|derived|stale|batch/],
   ['the enforced list keeps a stale URL when the slot is unbound', edit(BINDINGS, 'blankPresentationUrl: urls.blankPresentationUrl,', 'blankPresentationUrl: urls.blankPresentationUrl ?? row.blankPresentationUrl,'), ['list'], /stale|unbound/],
   ['the enforced list reads the binding per session', edit(BINDINGS, "    bySession = await resolveDeckBindingsBatch(db, userId, rows.map(row => row.id))\n  } catch (error) {", "    bySession = new Map<string, DeckBindings>()\n    for (const row of rows) for (const [k, v] of await resolveDeckBindingsBatch(db, userId, [row.id])) bySession.set(k, v)\n  } catch (error) {"), ['list'], /ONE batch read/],
+  ['the list logs a line per session again (3N lines)', edit(BINDINGS, "if (reason) counts.set(slot + '|' + reason, (counts.get(slot + '|' + reason) ?? 0) + 1)", "if (reason) { noteDeckBindingShadow({ route: 'sessions.get', slot, reason, n: 1 }); counts.set(slot + '|' + reason, (counts.get(slot + '|' + reason) ?? 0) + 1) }"), ['list'], /one closed line per \(slot, reason\)/],
+  ['the list counts a difference twice', edit(BINDINGS, "(counts.get(slot + '|' + reason) ?? 0) + 1)", "(counts.get(slot + '|' + reason) ?? 0) + 2)"), ['list'], /one closed line per \(slot, reason\)/],
+  ['the list drops the slot from the count key (slots are merged)', edit(BINDINGS, "if (reason) counts.set(slot + '|' + reason, (counts.get(slot + '|' + reason) ?? 0) + 1)", "if (reason) counts.set('final|' + reason, (counts.get('final|' + reason) ?? 0) + 1)"), ['list'], /one closed line per \(slot, reason\)/],
+  ['a non-integer n is echoed into the line', edit(BINDINGS, "if (typeof entry.n === 'number' && Number.isSafeInteger(entry.n) && entry.n >= 0) parts.push('n=' + entry.n)", "if (entry.n !== undefined) parts.push('n=' + entry.n)"), ['logline'], /non-integer n/],
+  ['a negative n is written', edit(BINDINGS, "Number.isSafeInteger(entry.n) && entry.n >= 0)", "Number.isSafeInteger(entry.n))"), ['logline'], /non-integer n/],
+  ['a fractional n is written', edit(BINDINGS, "Number.isSafeInteger(entry.n) && entry.n >= 0)", "Number.isFinite(entry.n) && entry.n >= 0)"), ['logline'], /non-integer n/],
+  ['the placeholder owner can equal the caller (no guard)', edit(HARDENING, "userId: userId === FOREIGN_BINDING_OWNER ? FOREIGN_BINDING_OWNER + '#' : FOREIGN_BINDING_OWNER }", "userId: FOREIGN_BINDING_OWNER }"), ['hardening'], /equals a placeholder owner/],
+  ['the placeholder owner fallback is always the second value', edit(HARDENING, "userId: userId === FOREIGN_BINDING_OWNER ? FOREIGN_BINDING_OWNER + '#' : FOREIGN_BINDING_OWNER }", "userId: FOREIGN_BINDING_OWNER + '#' }"), ['hardening'], /equals a placeholder owner/],
+  ['the placeholder owner is the caller itself', edit(HARDENING, "userId: userId === FOREIGN_BINDING_OWNER ? FOREIGN_BINDING_OWNER + '#' : FOREIGN_BINDING_OWNER }", "userId }"), ['hardening'], /BINDING denies|equals a placeholder owner/],
+  ['an absent bindingsMode no longer reads the env', edit(GUARD, "const bindings = args.bindingsMode ?? deckBindingsReadMode() // PL-70 B3a", "const bindings = args.bindingsMode ?? 'off' // PL-70 B3a"), ['guard'], /absent bindingsMode/],
   ['the strip no longer removes its own registry lines', edit(STRIP_FILE, "if (rel === REGISTRY) return PL70_B3A_REGISTRY_LINES.reduce(takeOut, text)", ''), ['strip'], /three registration lines|registry/],
   ['the ENV_BLOCK has no trailing empty element', edit(STRIP_FILE, '  "",\n].join', '].join'), ['strip'], /ends with exactly one newline/],
   ['the strip leaves the env block in .env.example', edit(STRIP_FILE, "if (rel === '.env.example') return takeOut(text, '\\n' + PL70_B3A_ENV_BLOCK)", ''), ['strip'], /env block|ENV|\.env/],
