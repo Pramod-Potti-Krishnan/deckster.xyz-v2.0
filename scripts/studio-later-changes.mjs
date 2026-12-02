@@ -145,6 +145,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-pl70-stepb-b1-strip.mjs')).PL70_B1_SCOPE_FILES, // LATER-CHANGE: PLATFORM (LEAD-PLATFORM-GEMINI), PL-70 Step B Slice B1 server duplicate deck (STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED / NEXT_PUBLIC_STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED)
   ...(await import('./studio-voice-router-only-strip.mjs')).SCOPE_FILES, // LATER-CHANGE: LEAD-VOICE-GROK, narration router-only adapter (NARRATION_ROUTER_ONLY_ENABLED)
   ...(await import('./studio-pl60b-publish-preview-ticket-strip.mjs')).PL60B_SCOPE_FILES, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-60b the Publish preview frame asks for a view ticket (NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED; no .env.example block)
+  ...(await import('./studio-pl70-stepb-b3a-strip.mjs')).PL70_B3A_SCOPE_FILES, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-70 Step B Slice B3a server consumers read deck bindings (STUDIO_DECK_BINDINGS_SHADOW_V1_ENABLED / STUDIO_DECK_BINDINGS_V1_ENABLED)
   // one line per later change, above this comment
 ])
 
@@ -237,6 +238,7 @@ export const LATER_ENV_BLOCKS = [
   (await import('./studio-ca78-researcher-header-uid-strip.mjs')).CA78_RESEARCHER_ENV_BLOCK, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-CODEX), CA-78 Stage B Researcher header identity
   (await import('./studio-ca78-mr-header-uid-strip.mjs')).CA78_MR_ENV_BLOCK, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-CODEX), CA-78 Stage B Model Router header identity
   (await import('./studio-voice-router-only-strip.mjs')).ENV_BLOCK, // LATER-CHANGE: LEAD-VOICE-GROK, narration router-only adapter (NARRATION_ROUTER_ONLY_ENABLED)
+  (await import('./studio-pl70-stepb-b3a-strip.mjs')).PL70_B3A_ENV_BLOCK, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-70 Step B Slice B3a server consumers read deck bindings (STUDIO_DECK_BINDINGS_SHADOW_V1_ENABLED / STUDIO_DECK_BINDINGS_V1_ENABLED)
   // one line per later change, above this comment
 ]
 
@@ -358,6 +360,7 @@ export const LATER_STRIPS = [
   (await import('./studio-pl70-stepb-b1-strip.mjs')).stripPl70B1, // LATER-CHANGE: PLATFORM (LEAD-PLATFORM-GEMINI), PL-70 Step B Slice B1 server duplicate deck (STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED / NEXT_PUBLIC_STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED)
   (await import('./studio-voice-router-only-strip.mjs')).stripVoiceRouterOnly, // LATER-CHANGE: LEAD-VOICE-GROK, narration router-only adapter (NARRATION_ROUTER_ONLY_ENABLED)
   (await import('./studio-pl60b-publish-preview-ticket-strip.mjs')).stripPl60bPublishPreviewTicket, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-60b the Publish preview frame asks for a view ticket (NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED; no .env.example block)
+  (await import('./studio-pl70-stepb-b3a-strip.mjs')).stripPl70StepBB3a, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-70 Step B Slice B3a server consumers read deck bindings (STUDIO_DECK_BINDINGS_SHADOW_V1_ENABLED / STUDIO_DECK_BINDINGS_V1_ENABLED)
   // one line per later change, above this comment
 ]
 

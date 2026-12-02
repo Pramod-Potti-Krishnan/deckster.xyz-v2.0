@@ -13,6 +13,7 @@ import {
   isApiHardeningEnabled,
   sessionOwnershipVerdict,
 } from '@/lib/api-hardening-core'
+import { deckBindingsReadMode, hasForeignDeckBindingOwner, noteDeckBindingShadow } from '@/lib/studio-deck-bindings' // PL-70 B3a
 
 export * from '@/lib/api-hardening-core'
 
@@ -73,6 +74,21 @@ export async function requireSessionOwner(
         })
       : null
     const presentationOwners = foreignOwner ? [foreignOwner] : [] // PL-70 STEP A
+    // PL-70 B3a START: with a presentation id, ask the bindings too (off: nothing is read). Shadow only logs a closed reason when a binding names another user's deck and no ChatSession column does; enforce denies when EITHER the
+    // PL-70 B3a: legacy lookup or the bindings name another owner, and a failed binding read is the same 503 a failed legacy read answers.
+    const bindingMode = pid ? deckBindingsReadMode() : 'off'
+    if (bindingMode !== 'off') {
+      let foreignBinding = false
+      try {
+        foreignBinding = await hasForeignDeckBindingOwner(prisma, userId, pid)
+      } catch {
+        noteDeckBindingShadow({ mode: bindingMode, route: 'api_hardening', reason: 'lookup_failed' })
+        if (bindingMode === 'enforce') return NextResponse.json({ error: 'Could not verify session ownership' }, { status: 503 })
+      }
+      if (foreignBinding && bindingMode === 'shadow' && !foreignOwner) noteDeckBindingShadow({ route: 'api_hardening', reason: 'foreign_binding_only' })
+      if (foreignBinding && bindingMode === 'enforce') presentationOwners.push({ userId: 'deck-binding-foreign-owner' })
+    }
+    // PL-70 B3a END
     const verdict = sessionOwnershipVerdict({
       userId,
       sessionId: sid,

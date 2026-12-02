@@ -35,6 +35,7 @@ export const SESSION_PATCH_REASONS = [
   'store_immutable',
   'body_not_object',
   'state_cache_invalid',
+  'pointer_server_owned', // PL-70 B3a: a pointer column is written by the server only (STUDIO_DECK_BINDINGS_V1_ENABLED)
 ] as const
 export type SessionPatchReason = typeof SESSION_PATCH_REASONS[number]
 
@@ -89,6 +90,7 @@ export interface SessionPatchContext {
   /** the approved Layout viewer origins; absent means NO URL can be approved (fail closed) */
   urlPolicy: LayoutViewerUrlPolicy | null | undefined
   now?: Date
+  refusePointers?: boolean // PL-70 B3a: true refuses a body that carries any of the six pointer keys (default false: Step A is unchanged)
 }
 
 const refuse = (reason: SessionPatchReason, keys: string[] = []): SessionPatchDecision => ({ ok: false, reason, keys })
@@ -98,6 +100,12 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   return proto === Object.prototype || proto === null
 }
 const isInt = (value: unknown, min: number, max: number): value is number => typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
+
+/** PL-70 B3a: the pointer keys a body carries (the three ids, the three URLs), in the body's own order. Pure; a body that is not a plain object carries none. */
+export function sessionPatchPointerKeys(body: unknown): string[] { // PL-70 B3a
+  if (!isPlainObject(body)) return [] // PL-70 B3a
+  return Object.keys(body).filter((key) => (SESSION_POINTER_ID_FIELDS as readonly string[]).includes(key) || (SESSION_POINTER_URL_FIELDS as readonly string[]).includes(key)) // PL-70 B3a
+} // PL-70 B3a
 
 /** The id a Layout viewer URL names: `/p/<id>` (optionally one trailing slash), nothing else. Null when it names none. */
 export function presentationIdOfViewerUrl(value: string): string | null {
@@ -131,6 +139,10 @@ export function decideSessionPatch(body: unknown, context: SessionPatchContext):
   const keys = Object.keys(body)
   const unlisted = keys.filter((key) => !SESSION_PATCH_ALLOWED_KEYS.includes(key))
   if (unlisted.length > 0) return refuse('key_not_allowed', unlisted)
+  if (context?.refusePointers === true) { // PL-70 B3a
+    const pointerKeys = sessionPatchPointerKeys(body) // PL-70 B3a
+    if (pointerKeys.length > 0) return refuse('pointer_server_owned', pointerKeys) // PL-70 B3a
+  } // PL-70 B3a
 
   const now = context?.now instanceof Date && !Number.isNaN(context.now.getTime()) ? context.now : new Date()
   const row = context?.row && typeof context.row === 'object' ? context.row : {}

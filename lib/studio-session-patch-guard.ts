@@ -8,17 +8,21 @@
  *                itself (a database error, a missing client method) is NOT a pass: it propagates to the route's own error answer and nothing is written.
  */
 import { NextResponse } from 'next/server'
+import type { PrismaClient } from '@prisma/client' // PL-70 B3a
 import { LAYOUT_VIEWER_URL_POLICY } from '@/lib/layout-service-client'
 import {
   SESSION_PATCH_REFUSAL_BODY,
   SESSION_PATCH_REFUSAL_STATUS,
   decideSessionPatch,
   isSessionStoreName,
+  sessionPatchLogKeys, // PL-70 B3a
   sessionPatchLogLine,
   sessionPatchMode,
+  sessionPatchPointerKeys, // PL-70 B3a
   type SessionPatchMode,
   type SessionPatchReason,
 } from '@/lib/studio-session-patch-allowlist'
+import { deckBindingsReadMode, hasForeignDeckBindingOwner, noteDeckBindingShadow, type DeckBindingsReadMode } from '@/lib/studio-deck-bindings' // PL-70 B3a
 
 /** The one refusal: always the same status, body bytes and headers. */
 export function sessionPatchRefusal(): NextResponse {
@@ -30,6 +34,7 @@ interface GuardPrisma {
     findFirst(args: unknown): Promise<unknown>
     update(args: unknown): Promise<unknown>
   }
+  deckBinding?: Pick<PrismaClient['deckBinding'], 'findFirst'> // PL-70 B3a: read only in shadow, to see whether a binding names a deck another user holds
 }
 
 const logRefusal = (mode: 'shadow' | 'enforce', reason: SessionPatchReason, keys: readonly string[]) => {
@@ -38,8 +43,18 @@ const logRefusal = (mode: 'shadow' | 'enforce', reason: SessionPatchReason, keys
 
 type Verdict = { refused: false; data?: Record<string, unknown> } | { refused: true; reason: SessionPatchReason; keys: string[] }
 
-async function judgePatch(args: { prisma: GuardPrisma; userId: string; existing: unknown; body: unknown }): Promise<Verdict> {
-  const decision = decideSessionPatch(args.body, { row: args.existing as Record<string, string | null | undefined> | null, urlPolicy: LAYOUT_VIEWER_URL_POLICY })
+/** PL-70 B3a, shadow only: does a binding name this deck for another user while no ChatSession column does? Only a closed reason is logged; a failed read logs lookup_failed and never changes the verdict. */
+async function shadowForeignBinding(prisma: GuardPrisma, userId: string, id: string): Promise<void> { // PL-70 B3a
+  try { // PL-70 B3a
+    if (!prisma.deckBinding) throw new Error('no deckBinding client') // PL-70 B3a
+    if (await hasForeignDeckBindingOwner({ deckBinding: prisma.deckBinding }, userId, id)) noteDeckBindingShadow({ route: 'sessions.patch', reason: 'foreign_binding_only' }) // PL-70 B3a
+  } catch { // PL-70 B3a
+    noteDeckBindingShadow({ route: 'sessions.patch', reason: 'lookup_failed' }) // PL-70 B3a
+  } // PL-70 B3a
+} // PL-70 B3a
+
+async function judgePatch(args: { prisma: GuardPrisma; userId: string; existing: unknown; body: unknown; bindings?: DeckBindingsReadMode }): Promise<Verdict> { // PL-70 B3a: bindings
+  const decision = decideSessionPatch(args.body, { row: args.existing as Record<string, string | null | undefined> | null, urlPolicy: LAYOUT_VIEWER_URL_POLICY, refusePointers: args.bindings === 'enforce' }) // PL-70 B3a: refusePointers
   if (!decision.ok) return { refused: true, reason: decision.reason, keys: decision.keys }
   // a deck id another user's session already records is not this caller's to write (an existence query, never a list)
   for (const { field, id } of decision.pointerIds) {
@@ -48,6 +63,7 @@ async function judgePatch(args: { prisma: GuardPrisma; userId: string; existing:
       select: { id: true },
     })
     if (elsewhere) return { refused: true, reason: 'pointer_recorded_elsewhere', keys: [field] }
+    if (args.bindings === 'shadow') await shadowForeignBinding(args.prisma, args.userId, id) // PL-70 B3a: shadow only (in enforce every pointer key is refused before this loop)
   }
   return { refused: false, data: decision.data }
 }
@@ -58,6 +74,7 @@ async function judgePatch(args: { prisma: GuardPrisma; userId: string; existing:
  */
 export async function guardSessionPatch(args: {
   mode?: SessionPatchMode
+  bindingsMode?: DeckBindingsReadMode // PL-70 B3a: tests only; absent, the mode is read from the env
   prisma: GuardPrisma
   userId: string
   sessionId: string
@@ -65,10 +82,22 @@ export async function guardSessionPatch(args: {
   body: unknown
 }): Promise<NextResponse | null> {
   const mode = args.mode ?? sessionPatchMode()
+  const bindings = args.bindingsMode ?? deckBindingsReadMode() // PL-70 B3a
+  if (mode === 'off' && bindings === 'off') return null // PL-70 B3a: both off, nothing is read (not the body, not the database)
+  if (bindings === 'enforce' && mode !== 'enforce') { // PL-70 B3a: Step A is off or shadow: ONLY the pointer keys are refused (the full allowlist would newly refuse unrelated keys); everything else carries on exactly as it does today
+    const pointerKeys = sessionPatchPointerKeys(args.body) // PL-70 B3a
+    if (pointerKeys.length > 0) { logRefusal('enforce', 'pointer_server_owned', pointerKeys); return sessionPatchRefusal() } // PL-70 B3a: the uniform 400, nothing written
+  } // PL-70 B3a
+  if (bindings === 'shadow') { // PL-70 B3a: a pointer key is only noted, the write follows; a failure here never reaches the request
+    try { // PL-70 B3a
+      const pointerKeys = sessionPatchPointerKeys(args.body) // PL-70 B3a
+      if (pointerKeys.length > 0) noteDeckBindingShadow({ route: 'sessions.patch', reason: 'pointer_server_owned', keys: sessionPatchLogKeys(pointerKeys) }) // PL-70 B3a
+    } catch { /* PL-70 B3a: nothing */ } // PL-70 B3a
+  } // PL-70 B3a
   if (mode === 'off') return null
   if (mode === 'shadow') {
     try {
-      const verdict = await judgePatch(args)
+      const verdict = await judgePatch({ ...args, bindings }) // PL-70 B3a: bindings
       if (verdict.refused) logRefusal('shadow', verdict.reason, verdict.keys)
     } catch {
       try { console.warn('[sessions PATCH shadow] guard error') } catch { /* nothing */ }
@@ -76,7 +105,7 @@ export async function guardSessionPatch(args: {
     return null
   }
   // enforce: nothing in here is allowed to turn into a pass
-  const verdict = await judgePatch(args)
+  const verdict = await judgePatch({ ...args, bindings }) // PL-70 B3a: bindings (enforce refuses the pointer keys here)
   if (verdict.refused) {
     logRefusal('enforce', verdict.reason, verdict.keys)
     return sessionPatchRefusal()

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { applyDeckBindingsToSessionList } from '@/lib/studio-deck-bindings'; // PL-70 B3a
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth-options';
 import { prisma } from '@/lib/prisma';
@@ -102,8 +103,11 @@ export async function GET(req: NextRequest) {
       }
     });
 
+    // PL-70 B3a: off (both flags unset) returns the same rows without a read; shadow compares and logs a closed reason only; enforce takes the pointer fields from DeckBinding only
+    const listedSessions = await applyDeckBindingsToSessionList(prisma, user.id, sessions, process.env.NEXT_PUBLIC_LAYOUT_SERVICE_URL ?? ''); // PL-70 B3a
+
     return NextResponse.json({
-      sessions,
+      sessions: listedSessions, // PL-70 B3a
       pagination: {
         total: totalCount,
         limit,
