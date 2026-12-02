@@ -339,7 +339,7 @@ check('b. the CA-78 KG mint is server-only and signs a canonical owner scoped to
   assert.deepEqual(callsTo(mint.parent.condition, 'isCanonicalResearcherOwner').map(call => call.arguments[0]?.getText(sf)), ['userId'])
   const callers = files.filter(rel => rel !== HEADER_UID_HELPER
     && fs.readFileSync(path.join(root, rel), 'utf8').includes('researcher-header-uid-routes'))
-  const allowed = ['graph', 'nodes/[nodeId]', 'purge', 'search', 'settings', 'stats']
+  const allowed = ['backfill', 'graph', 'nodes/[nodeId]', 'purge', 'query', 'search', 'settings', 'stats', 'subscribe', 'unsubscribe']
     .map(route => `app/api/knowledge-graph/${route}/route.ts`)
   deepEqual(callers.sort(), [...allowed, CONNECTORS].sort(), 'the mint helper is imported only by the authorized server files')
 })

@@ -197,7 +197,7 @@ test('flag-OFF calls and responses match base d078fcaa byte for byte across all 
 
 test('CA-29 strip restores every edited file byte-for-byte, ENV_BLOCK ends with newline, and stripLaterChanges is peer-tolerant', () => {
   assert.ok(KG_CONSENT_ME_TWINS_ENV_BLOCK.endsWith('\n'), 'ENV_BLOCK ends with trailing newline')
-  assert.ok(KG_CONSENT_ME_TWINS_SCOPE_FILES.size === 14, 'exact 14-file fence')
+  assert.ok(KG_CONSENT_ME_TWINS_SCOPE_FILES.size === 16, 'exact 16-file amended fence')
 
   for (const rel of [...Object.keys(KG_CONSENT_ME_TWINS_REVERSE_HUNKS), '.env.example', 'scripts/studio-later-changes.mjs']) {
     const baseText = git('show', `${BASE}:${rel}`)

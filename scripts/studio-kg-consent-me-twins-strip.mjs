@@ -275,6 +275,18 @@ export const KG_CONSENT_ME_TWINS_REVERSE_HUNKS = {
       "  if (!kg.serviceAvailable || (kg.error && !kg.settings)) return <AccessState kind=\"unavailable\" onRetry={() => void kg.refetch()} />\n  if (CONSENT_V2 && (kg.reconsentRequired || reconsentBlocked)) return <AccessState kind=\"reconsent\" /> // KG-CONSENT-ME-TWINS\n  if (!kg.isSubscribed) return <AccessState kind=\"paused\" />\n",
       "  if (!kg.serviceAvailable || (kg.error && !kg.settings)) return <AccessState kind=\"unavailable\" onRetry={() => void kg.refetch()} />\n  if (!kg.isSubscribed) return <AccessState kind=\"paused\" />\n"
     ]
+  ],
+  "scripts/test-studio-researcher-token-mint-sites.mjs": [
+    [
+      "  const allowed = ['backfill', 'graph', 'nodes/[nodeId]', 'purge', 'query', 'search', 'settings', 'stats', 'subscribe', 'unsubscribe']",
+      "  const allowed = ['graph', 'nodes/[nodeId]', 'purge', 'search', 'settings', 'stats']"
+    ]
+  ],
+  "scripts/test-studio-kg-ask.mjs": [
+    [
+      "import { stripChatParityMore, CHAT_PARITY_MORE_FILES } from './studio-chat-parity-more-strip.mjs' // LATER-CHANGES: registry read (CHAT-PARITY-MORE): the remaining slash commands (stacked after the workspace's) mark lines in the Knowledge, Themes and Templates files; this proof reads them as the workspace commands left them\nimport { stripKgConsentMeTwins } from './studio-kg-consent-me-twins-strip.mjs' // LATER-CHANGE: L7 Card 2 Part 2 (KG-CONSENT-ME-TWINS): strip its Knowledge page lines before this proof reads them\n\nconst repoRoot = path.resolve(new URL('..', import.meta.url).pathname)\n{ const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(repoRoot, file) : ''; const withoutKg = typeof out === 'string' && (rel === 'app/(app)/knowledge/page.tsx' || rel === 'app/api/knowledge-graph/query/route.ts') ? stripKgConsentMeTwins(rel, out) : out; return typeof withoutKg === 'string' && CHAT_PARITY_MORE_FILES.includes(rel) ? stripChatParityMore(rel, withoutKg) : withoutKg } } // LATER-CHANGES: registry read (CHAT-PARITY-MORE): every read of a file the remaining commands touched is the file without their marked lines (that change's own strip, never the registry, before this proof's own strips read it)",
+      "import { stripChatParityMore, CHAT_PARITY_MORE_FILES } from './studio-chat-parity-more-strip.mjs' // LATER-CHANGES: registry read (CHAT-PARITY-MORE): the remaining slash commands (stacked after the workspace's) mark lines in the Knowledge, Themes and Templates files; this proof reads them as the workspace commands left them\n\nconst repoRoot = path.resolve(new URL('..', import.meta.url).pathname)\n{ const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(repoRoot, file) : ''; return typeof out === 'string' && CHAT_PARITY_MORE_FILES.includes(rel) ? stripChatParityMore(rel, out) : out } } // LATER-CHANGES: registry read (CHAT-PARITY-MORE): every read of a file the remaining commands touched is the file without their marked lines (that change's own strip, never the registry, before this proof's own strips read it)"
+    ]
   ]
 }
 
@@ -315,5 +327,7 @@ export const KG_CONSENT_ME_TWINS_SCOPE_FILES = new Set([
   ".env.example",
   "scripts/studio-kg-consent-me-twins-strip.mjs",
   "scripts/studio-later-changes.mjs",
-  "scripts/test-studio-kg-consent-me-twins.mjs"
+  "scripts/test-studio-kg-consent-me-twins.mjs",
+  "scripts/test-studio-researcher-token-mint-sites.mjs",
+  "scripts/test-studio-kg-ask.mjs"
 ])
