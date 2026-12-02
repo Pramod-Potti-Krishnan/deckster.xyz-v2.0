@@ -362,7 +362,7 @@ function fileChecks(texts = TEXTS) {
   assert.ok(texts[CARD_HOOK].includes("if (result === 'unknown') setFailedId(id)") && texts[CARD_HOOK].includes('pending: !answer && !unobservable && failedId !== id'), 'a read that said "unknown" is the card\'s own: it stops waiting (the store does not keep it)')
   assert.ok(texts[FRAME_HOOK].includes('STUDIO_INVENTORY_FALLBACK_ENABLED ? publishFrameRequest(preview.status, publishSessionId, source) : null') && texts[FRAME_HOOK].includes("answers[request.key] !== 'here'"), 'the frame hook asks only with the flag on and only for an unavailable preview, and needs the answer "here"')
   assert.ok(texts[FRAME_HOOK].includes('railLivePreviewSrc(rehomedViewerUrl(origin, request.presentationId), 0, LAYOUT_VIEWER_URL_POLICY)'), 'the frame URL goes through the view-only builder and the Layout allow-list')
-  assert.ok(texts[FRAME].includes('aria-hidden="true"') && texts[FRAME].includes('tabIndex={-1}') && texts[FRAME].includes("pointerEvents: 'none'") && texts[FRAME].includes('<iframe src={src}'), 'the frame is not clickable, focusable or read aloud')
+  assert.ok(texts[FRAME].includes('aria-hidden="true"') && texts[FRAME].includes('tabIndex={-1}') && texts[FRAME].includes("pointerEvents: 'none'") && /<(?:iframe|ViewTicketedIframe) src=\{src\}/.test(texts[FRAME]), 'the frame is not clickable, focusable or read aloud') // PL-60b: the frame is a ViewTicketedIframe now (a bare <iframe> in a ticketed file fails the PL-60 census)
 }
 
 

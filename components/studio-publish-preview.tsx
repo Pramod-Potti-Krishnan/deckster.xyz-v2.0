@@ -33,7 +33,7 @@ export function StudioPublishPreview({ sessionId, source }: Props) {
   )
 }
 
-function PreviewFallback({ loading, failed = false }: { loading: boolean; failed?: boolean }) {
+export function PreviewFallback({ loading, failed = false }: { loading: boolean; failed?: boolean }) { // PL-60b: exported for the ticketed Publish preview frame (components/studio-publish-preview-frame.tsx)
   return (
     <div className="studio-publish-preview-fallback" role="status" aria-busy={loading}>
       <ImageIcon size={22} aria-hidden="true" />

@@ -109,6 +109,7 @@ const SUITE = {
       'the rail live preview': { src: FRAME_URL, title: 'Live slide preview', 'aria-hidden': 'true', tabIndex: -1, 'data-studio-rail-live-frame': 'loading', style: { position: 'absolute', top: 0, left: 0, width: 1920, height: 1080, border: 0, opacity: 0 } },
       'the Present view-only frame': { src: 'https://layout.test/p/deck-1?viewOnly=true#/4', title: 'Presentation (view only)', allow: 'fullscreen', className: 'h-full w-full border-0 transition-opacity duration-200 opacity-0' },
       'the template workspace': { src: 'https://layout.test/p/deck-1', title: 'Slide 2 of the as-is deck' },
+      'the Publish preview frame': { src: 'https://layout.test/p/deck-1?viewOnly=true#/0', title: 'First slide of the current Final deck (view only)', 'aria-hidden': 'true', tabIndex: -1, loading: 'lazy', style: { width: '100%', height: '100%', border: 0, pointerEvents: 'none' } }, // PL-60b
     }
     for (const [site, props] of Object.entries(SITES)) assert.equal(renderToStaticMarkup(React.createElement(Wrapper, props)), renderToStaticMarkup(React.createElement('iframe', props)), `${site}: the same markup as the bare iframe`)
   },
@@ -213,9 +214,8 @@ const SUITE = {
 }
 /** The raw <iframe>s in app/ and components/: each is ticketed (the wrapper) or on the documented exclusion list. */
 const EXCLUDED = { 'components/layout-viewer-ticketed-iframe.tsx': 'the wrapper itself', 'components/presentation-viewer.tsx': "the Builder's editing frame (edit ticket, PL-46)",
-  'components/published-viewer.tsx': 'the published snapshot viewer (viewOnly; ARCH-RENDER: snapshots stay open without a ticket)', 'app/(app)/dashboard/page.tsx': 'the dashboard deck cards (one iframe per card: awaiting ARCH-PLATFORM\'s ruling on how many tickets that mints)',
-  'components/studio-publish-preview-frame.tsx': 'AUDIT P-29 Publish preview fallback (NEXT_PUBLIC_STUDIO_INVENTORY_FALLBACK, default off; landed on uat after PL-60, flagged for ARCH-PLATFORM follow-up)' }
-const TICKETED = ['components/rail-live-preview.tsx', 'components/present-view-only-frame.tsx', 'components/studio-template-workspace/shared.tsx']
+  'components/published-viewer.tsx': 'the published snapshot viewer (viewOnly; ARCH-RENDER: snapshots stay open without a ticket)', 'app/(app)/dashboard/page.tsx': 'the dashboard deck cards (one iframe per card: awaiting ARCH-PLATFORM\'s ruling on how many tickets that mints)' } // PL-60b: the Publish preview frame is ticketed now (it was on this list as "AUDIT P-29 Publish preview fallback, flagged for ARCH-PLATFORM follow-up")
+const TICKETED = ['components/rail-live-preview.tsx', 'components/present-view-only-frame.tsx', 'components/studio-template-workspace/shared.tsx', 'components/studio-publish-preview-frame.tsx'] // PL-60b: the Publish preview frame
 function iframeFailures(overrides = {}) {
   const out = [], files = ['app', 'components'].flatMap(function walk(dir) { return fs.readdirSync(path.join(repoRoot, dir), { withFileTypes: true }).flatMap(e => { const rel = path.posix.join(dir, e.name); return e.isDirectory() ? (e.name === 'node_modules' || e.name.startsWith('.') ? [] : walk(rel)) : /\.(ts|tsx)$/.test(e.name) ? [rel] : [] }) })
   for (const rel of [...new Set([...files, ...Object.keys(overrides)])]) {
@@ -295,7 +295,8 @@ for (const [name, overrides, suite] of MUTANTS) await check(`MUTANT is caught: $
 const IFRAME_MUTANTS = [
   ['a new component draws a raw iframe', { 'components/pl60-new-frame.tsx': '<iframe src={url} />\n' }, 'C1'],
   ['the rail preview goes back to a raw iframe', { 'components/rail-live-preview.tsx': real('components/rail-live-preview.tsx').replace('<ViewTicketedIframe', '<iframe') }, 'C2'],
-  ['the Present frame loses its import of the wrapper', { 'components/present-view-only-frame.tsx': real('components/present-view-only-frame.tsx').replace("from '@/components/layout-viewer-ticketed-iframe'", "from '@/components/other'") }, 'C2'],
+  ['the Publish preview frame goes back to a raw iframe', { 'components/studio-publish-preview-frame.tsx': real('components/studio-publish-preview-frame.tsx').replace('<ViewTicketedIframe', '<iframe') }, 'C2'], // PL-60b
+  ['the Present frame loses its import of the wrapper',{ 'components/present-view-only-frame.tsx': real('components/present-view-only-frame.tsx').replace("from '@/components/layout-viewer-ticketed-iframe'", "from '@/components/other'") }, 'C2'],
   ['a component uses the wrapper without being on the list', { 'components/pl60-new-frame.tsx': '<ViewTicketedIframe src={url} />\n' }, 'C3'],
   ['the id pattern drifts from the route\'s', { [LIB]: real(LIB).replace('{0,254}$/', '{0,200}$/') }, 'C5'],
   ['the wrapper takes the deck id without the approved-origin policy', { [WRAP]: real(WRAP).replace('approvedPresentationIdFromViewerUrl(src, LAYOUT_VIEWER_URL_POLICY)', 'presentationIdFromViewerUrl(src)') }, 'C6'],
