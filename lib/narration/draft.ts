@@ -137,6 +137,9 @@ export async function draftSlideScript(
   /** Who the draft is for. Used only when NARRATION_VIA_ROUTER routes the call. */
   context?: NarrationCallContext
 ): Promise<DraftedScript> {
+  if (isNarrationRouterOnlyEnabled()) {
+    return draftSlideScriptRouterOnly(slide, words, compressedWords, context)
+  }
   const key = process.env.OPENROUTER_API_KEY
   // Null unless NARRATION_VIA_ROUTER is on and the router is configured.
   const router = routerSettings()
@@ -201,3 +204,58 @@ export async function draftSlideScript(
 }
 
 export { COMPRESSED_RATIO }
+
+import { isNarrationRouterOnlyEnabled } from './model-router'
+declare function require(id: string): any
+
+function loadDraftAdapter(): {
+  isConfigured(): boolean
+  draftScript(body: string, context?: NarrationCallContext): Promise<{ response: Response }>
+} {
+  return require('./provider-adapter').getNarrationProviderAdapter()
+}
+
+function draftRouterOnlyReason(error: unknown): string {
+  if (error && typeof error === 'object' && (error as { name?: string }).name === 'NarrationRouterOnlyError') {
+    const reason = (error as { reason?: string }).reason
+    if (reason === 'router_unconfigured' || reason === 'router_connect_failed' || reason === 'router_upstream_error') return reason
+  }
+  return 'router_connect_failed'
+}
+
+async function draftSlideScriptRouterOnly(
+  slide: SlideSource,
+  words: number,
+  compressedWords: number,
+  context?: NarrationCallContext
+): Promise<DraftedScript> {
+  const adapter = loadDraftAdapter()
+  if (!adapter.isConfigured()) throw new DraftError('router_unconfigured')
+  const requestBody = JSON.stringify({
+    model: DRAFT_MODEL,
+    messages: [
+      { role: 'system', content: SYSTEM_PROMPT },
+      { role: 'user', content: buildUserPrompt(slide, words, compressedWords) },
+    ],
+    temperature: 0.4,
+    response_format: { type: 'json_object' },
+  })
+  let response: Response
+  try {
+    ;({ response } = await adapter.draftScript(requestBody, context))
+  } catch (error) {
+    throw new DraftError(draftRouterOnlyReason(error))
+  }
+  if (!response.ok) throw new DraftError('router_upstream_error')
+  const body = (await response.json()) as { choices?: { message?: { content?: string } }[] }
+  const parsed = parseJson(body?.choices?.[0]?.message?.content ?? '')
+  const full = typeof parsed?.full === 'string' ? parsed.full.trim() : ''
+  const compressed = typeof parsed?.compressed === 'string' ? parsed.compressed.trim() : ''
+  if (!full) throw new DraftError('The model returned no script')
+  const source = [slide.title, slide.bodyText, slide.speakerNotes].filter(Boolean).join('\n')
+  const grounded = numbersAreGrounded(`${full}\n${compressed}`, source)
+  if (!grounded.ok) {
+    throw new DraftError(`Draft invented figures not on the slide: ${grounded.missing.slice(0, 4).join(', ')}`)
+  }
+  return { full, compressed: compressed || full }
+}

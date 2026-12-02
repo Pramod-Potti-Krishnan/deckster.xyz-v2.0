@@ -18,6 +18,7 @@
 import { getVoice, type NarrationVoice } from './voices'
 import {
   callModel,
+  isNarrationRouterOnlyEnabled,
   routerSettings,
   ROUTER_LOOKUP_TIMEOUT_MS,
   ROUTER_SPEECH_TIMEOUT_MS,
@@ -63,8 +64,13 @@ export class SynthesisError extends Error {
   }
 }
 
+declare function require(id: string): any
+
 export function isNarrationConfigured(): boolean {
   // Either key will do while NARRATION_VIA_ROUTER is on and both exist.
+  if (isNarrationRouterOnlyEnabled()) {
+    return loadNarrationProviderAdapter().isConfigured()
+  }
   return Boolean(process.env.OPENROUTER_API_KEY) || routerSettings() !== null
 }
 
@@ -74,6 +80,9 @@ class OpenRouterSpeechProvider implements MediaProvider {
     voice: NarrationVoice,
     context?: NarrationCallContext
   ): Promise<SynthesisResult> {
+    if (isNarrationRouterOnlyEnabled()) {
+      return synthesizeRouterOnly(text, voice, context)
+    }
     const key = process.env.OPENROUTER_API_KEY
     // Null unless NARRATION_VIA_ROUTER is on and the router is configured.
     const router = routerSettings()
@@ -190,6 +199,9 @@ export async function billedCostUsd(
   /** From the synthesis result: audio that fell back to OpenRouter is looked up there, not on the router. */
   servedBy?: NarrationServedBy
 ): Promise<number | null> {
+  if (isNarrationRouterOnlyEnabled()) {
+    return billedCostRouterOnly(generationId)
+  }
   const key = process.env.OPENROUTER_API_KEY
   const router = servedBy === 'direct' ? null : routerSettings()
   if (!generationId || (!key && !router)) return null
@@ -212,6 +224,76 @@ export async function billedCostUsd(
         )
     if (!response.ok) return null
     const body = (await response.json()) as { data?: { total_cost?: number } }
+    return body?.data?.total_cost ?? null
+  } catch {
+    return null
+  }
+}
+
+function loadNarrationProviderAdapter(): {
+  isConfigured(): boolean
+  synthesizeSpeech(body: string, context?: NarrationCallContext): Promise<{ response: Response; servedBy: NarrationServedBy }>
+  lookupGenerationCost(generationId: string): Promise<{ response: Response; servedBy: NarrationServedBy } | null>
+} {
+  return require('./provider-adapter').getNarrationProviderAdapter()
+}
+
+function routerOnlyReason(error: unknown): string {
+  if (error && typeof error === 'object' && (error as { name?: string }).name === 'NarrationRouterOnlyError') {
+    const reason = (error as { reason?: string }).reason
+    if (reason === 'router_unconfigured' || reason === 'router_connect_failed' || reason === 'router_upstream_error') return reason
+  }
+  return 'router_connect_failed'
+}
+
+async function synthesizeRouterOnly(
+  text: string,
+  voice: NarrationVoice,
+  context?: NarrationCallContext
+): Promise<SynthesisResult> {
+  const trimmed = text.trim()
+  if (!trimmed) throw new SynthesisError('Nothing to speak', null, voice.id)
+  const started = Date.now()
+  let response: Response
+  let servedBy: NarrationServedBy = 'router'
+  try {
+    const requestBody = JSON.stringify({
+      model: voice.model,
+      input: trimmed,
+      voice: voice.providerVoice,
+      response_format: voice.responseFormat,
+    })
+    const routed = await loadNarrationProviderAdapter().synthesizeSpeech(requestBody, context)
+    response = routed.response
+    servedBy = routed.servedBy
+  } catch (error) {
+    throw new SynthesisError(routerOnlyReason(error), null, voice.id)
+  }
+  const firstAudioSeconds = (Date.now() - started) / 1000
+  if (!response.ok) {
+    throw new SynthesisError('router_upstream_error', response.status, voice.id)
+  }
+  const audio = Buffer.from(await response.arrayBuffer())
+  if (audio.byteLength < 500) {
+    throw new SynthesisError(`Speech synthesis returned ${audio.byteLength} bytes, which is not audio`, response.status, voice.id)
+  }
+  return {
+    audio,
+    format: voice.responseFormat,
+    contentType: voice.responseFormat === 'mp3' ? 'audio/mpeg' : 'audio/pcm',
+    generationId: response.headers.get('x-generation-id'),
+    firstAudioSeconds,
+    durationSeconds: voice.responseFormat === 'pcm' ? audio.byteLength / (PCM_SAMPLE_RATE * PCM_BYTES_PER_SAMPLE) : null,
+    servedBy,
+  }
+}
+
+async function billedCostRouterOnly(generationId: string | null): Promise<number | null> {
+  if (!generationId) return null
+  try {
+    const looked = await loadNarrationProviderAdapter().lookupGenerationCost(generationId)
+    if (!looked?.response.ok) return null
+    const body = (await looked.response.json()) as { data?: { total_cost?: number } }
     return body?.data?.total_cost ?? null
   } catch {
     return null

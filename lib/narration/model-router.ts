@@ -111,6 +111,23 @@ export function narrationViaRouterOn(): boolean {
   return process.env.NARRATION_VIA_ROUTER === 'true'
 }
 
+/** Exactly the string "true". Default off. Fail-closed router-only narration. */
+export function isNarrationRouterOnlyEnabled(): boolean {
+  return process.env.NARRATION_ROUTER_ONLY_ENABLED === 'true'
+}
+
+/**
+ * The router address and key, or null when either is missing or unusable.
+ * Unlike routerSettings(), this does not consult NARRATION_VIA_ROUTER and it
+ * never logs a direct-provider fallback.
+ */
+export function requireRouterSettings(): RouterSettings | null {
+  const baseUrl = routerBase(process.env.MODEL_ROUTER_URL)
+  const key = (process.env.MODEL_ROUTER_STUDIO_KEY ?? '').trim()
+  if (!baseUrl || KEY_SHAPE.test(key) === false) return null
+  return { baseUrl, key }
+}
+
 /**
  * The router to use, or null for "call OpenRouter directly".
  *
@@ -125,7 +142,7 @@ export function routerSettings(): RouterSettings | null {
   // A key with a space or a control character would make fetch throw an error
   // that quotes the header value, so one that is not plain visible text is not used.
   if (!baseUrl || !KEY_SHAPE.test(key)) {
-    logOnce(
+    if (!isNarrationRouterOnlyEnabled()) logOnce(
       'router-unconfigured',
       'NARRATION_VIA_ROUTER is on, but MODEL_ROUTER_URL or MODEL_ROUTER_STUDIO_KEY is missing or unusable; narration calls go straight to OpenRouter.'
     )
@@ -166,11 +183,15 @@ export function mintNarrationTraceId(): string {
 export function narrationCallContext(
   ids: Pick<NarrationCallContext, 'userId' | 'sessionId' | 'presentationId'>
 ): NarrationCallContext | undefined {
+  // Router-only mints a trace while NARRATION_VIA_ROUTER is off. The next two lines stay the via-router path.
+  if (!narrationViaRouterOn() && isNarrationRouterOnlyEnabled()) {
+    return { ...ids, traceId: mintNarrationTraceId() }
+  }
   if (!narrationViaRouterOn()) return undefined
   return { ...ids, traceId: mintNarrationTraceId() }
 }
 
-function routerHeaders(
+export function routerHeaders(
   router: RouterSettings,
   task: NarrationTask | null,
   context: NarrationCallContext | undefined,
