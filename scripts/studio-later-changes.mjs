@@ -144,6 +144,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-pl61-dashboard-thumbnail-strip.mjs')).PL61_SCOPE_FILES, // LATER-CHANGE: PLATFORM (LEAD-PLATFORM-CLAUDE), PL-61 Studio dashboard thumbnails: with the Layout viewer ticket flag on a deck card draws the first-slide thumbnail, never a live viewer (NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED)
   ...(await import('./studio-pl70-stepb-b1-strip.mjs')).PL70_B1_SCOPE_FILES, // LATER-CHANGE: PLATFORM (LEAD-PLATFORM-GEMINI), PL-70 Step B Slice B1 server duplicate deck (STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED / NEXT_PUBLIC_STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED)
   ...(await import('./studio-voice-router-only-strip.mjs')).SCOPE_FILES, // LATER-CHANGE: LEAD-VOICE-GROK, narration router-only adapter (NARRATION_ROUTER_ONLY_ENABLED)
+  ...(await import('./studio-voice-provider-adapter-strip.mjs')).SCOPE_FILES, // LATER-CHANGE: LEAD-VOICE-GROK, voice speech provider adapter (STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED)
   // one line per later change, above this comment
 ])
 
@@ -236,6 +237,7 @@ export const LATER_ENV_BLOCKS = [
   (await import('./studio-ca78-researcher-header-uid-strip.mjs')).CA78_RESEARCHER_ENV_BLOCK, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-CODEX), CA-78 Stage B Researcher header identity
   (await import('./studio-ca78-mr-header-uid-strip.mjs')).CA78_MR_ENV_BLOCK, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-CODEX), CA-78 Stage B Model Router header identity
   (await import('./studio-voice-router-only-strip.mjs')).ENV_BLOCK, // LATER-CHANGE: LEAD-VOICE-GROK, narration router-only adapter (NARRATION_ROUTER_ONLY_ENABLED)
+  (await import('./studio-voice-provider-adapter-strip.mjs')).ENV_BLOCK, // LATER-CHANGE: LEAD-VOICE-GROK, voice speech provider adapter (STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED)
   // one line per later change, above this comment
 ]
 
@@ -356,6 +358,7 @@ export const LATER_STRIPS = [
   (await import('./studio-pl61-dashboard-thumbnail-strip.mjs')).stripPl61DashboardThumbnail, // LATER-CHANGE: PLATFORM (LEAD-PLATFORM-CLAUDE), PL-61 Studio dashboard thumbnails (NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED; no .env.example block of its own)
   (await import('./studio-pl70-stepb-b1-strip.mjs')).stripPl70B1, // LATER-CHANGE: PLATFORM (LEAD-PLATFORM-GEMINI), PL-70 Step B Slice B1 server duplicate deck (STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED / NEXT_PUBLIC_STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED)
   (await import('./studio-voice-router-only-strip.mjs')).stripVoiceRouterOnly, // LATER-CHANGE: LEAD-VOICE-GROK, narration router-only adapter (NARRATION_ROUTER_ONLY_ENABLED)
+  (await import('./studio-voice-provider-adapter-strip.mjs')).stripVoiceSpeechProvider, // LATER-CHANGE: LEAD-VOICE-GROK, voice speech provider adapter (STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED)
   // one line per later change, above this comment
 ]
 
