@@ -99,6 +99,16 @@ export const PL60B_REVERSE_HUNKS = {
       "  assert.ok(texts[FRAME].includes('aria-hidden=\"true\"') && texts[FRAME].includes('tabIndex={-1}') && texts[FRAME].includes(\"pointerEvents: 'none'\") && texts[FRAME].includes('<iframe src={src}'), 'the frame is not clickable, focusable or read aloud')\n"
     ],
   ],
+  "scripts/studio-later-changes.mjs": [
+    [
+      "  ...(await import('./studio-pl60b-publish-preview-ticket-strip.mjs')).PL60B_SCOPE_FILES, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-60b the Publish preview frame asks for a view ticket (NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED; no .env.example block)\n",
+      ""
+    ],
+    [
+      "  (await import('./studio-pl60b-publish-preview-ticket-strip.mjs')).stripPl60bPublishPreviewTicket, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-60b the Publish preview frame asks for a view ticket (NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED; no .env.example block)\n",
+      ""
+    ],
+  ],
 }
 
 /** Each file this change edits, with its lines put back; every other file comes back untouched. */

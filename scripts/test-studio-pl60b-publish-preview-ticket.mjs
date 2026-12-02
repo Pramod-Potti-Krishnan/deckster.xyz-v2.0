@@ -258,11 +258,17 @@ const git = (...args) => execFileSync('git', args, { cwd: repoRoot, encoding: 'u
 const FENCE = ['components/layout-viewer-ticketed-iframe.tsx', 'components/studio-publish-preview-frame.tsx', 'components/studio-publish-preview.tsx', 'hooks/use-studio-publish-preview-frame.ts', 'scripts/test-studio-pl60-view-tickets.mjs',
   'scripts/test-studio-audit-previews.mjs', STRIP_FILE, REGISTRY_FILE, THIS_FILE].sort() // the card's eight files plus the one test line ARCH-PLATFORM approved in writing (CA-29 amendment, 02:28Z)
 await check('STRIP each edited file goes back to its UAT base byte for byte, twice over changes nothing, and a file it does not own comes back as it is', () => {
-  const files = Object.keys(STRIP.PL60B_REVERSE_HUNKS); assert.deepEqual(files.sort(), FENCE.filter(f => !/strip\.mjs$|later-changes|test-studio-pl60b/.test(f)).sort(), 'the strip owns exactly the six existing files this change edits')
+  const files = Object.keys(STRIP.PL60B_REVERSE_HUNKS); assert.deepEqual(files.sort(), FENCE.filter(f => f !== STRIP_FILE && f !== THIS_FILE).sort(), 'the strip owns exactly the seven existing files this change edits (the registry included: the older pins strip every registered change out of it)')
   for (const rel of files) {
-    const now = real(rel), base = git('show', `${STRIP.PL60B_BASE_COMMIT}:${rel}`), out = STRIP.stripPl60bPublishPreviewTicket(rel, now)
-    assert.equal(out, base, `${rel}: without this change's edits the file is the base's, byte for byte`); assert.equal(STRIP.stripPl60bPublishPreviewTicket(rel, out), out, `${rel}: stripping twice changes nothing more`); assert.notEqual(now, base, `${rel}: the change is there to strip`)
+    const now = real(rel), out = STRIP.stripPl60bPublishPreviewTicket(rel, now)
+    assert.equal(STRIP.stripPl60bPublishPreviewTicket(rel, out), out, `${rel}: stripping twice changes nothing more`); assert.notEqual(now, out, `${rel}: the change is there to strip`)
     for (const [has] of STRIP.PL60B_REVERSE_HUNKS[rel]) assert.equal(now.split(has).length - 1, 1, `${rel}: each hunk occurs once`)
+    if (rel === REGISTRY_FILE) { // the registry grows with every later change, so it is not compared with a base it will outgrow: this change's two lines come out, and nothing else does
+      const nowLines = now.split('\n'), mine = nowLines.filter(l => l.includes('studio-pl60b-publish-preview-ticket-strip.mjs'))
+      assert.equal(mine.length, 2, 'the registry carries exactly this change\'s two registration lines'); assert.deepEqual(out.split('\n'), nowLines.filter(l => !mine.includes(l)), `${rel}: only this change's two lines are taken out`)
+      continue
+    }
+    assert.equal(out, git('show', `${STRIP.PL60B_BASE_COMMIT}:${rel}`), `${rel}: without this change's edits the file is the base's, byte for byte`)
   }
   for (const rel of ['app/builder/page.tsx', '.env.example', 'components/rail-live-preview.tsx']) assert.equal(STRIP.stripPl60bPublishPreviewTicket(rel, 'x\nPL-60b\n'), 'x\nPL-60b\n', `${rel}: not owned, comes back as it is`)
   assert.equal(STRIP.stripPl60bPublishPreviewTicket(FRAME, undefined), undefined)
