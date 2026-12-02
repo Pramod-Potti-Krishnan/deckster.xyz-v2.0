@@ -25,11 +25,7 @@ export const REGISTRY_LINES = [
 
 const drop = (text, block) => text.split(block).join('')
 
-const ROUTE_PRELUDE = `  // Loaded only when the adapter flag is exactly "true", so the voice-route proof never resolves this module while the flag is off.
-  const approveUser = process.env.STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED === 'true'
-    ? (await import('@/lib/api-hardening')).requireApprovedUser
-    : undefined
-`
+const ROUTE_APPROVE = `    // Imported only when the gate calls this, which is after the voice-call flag is on.\n    approveUser: async () => (await import('@/lib/api-hardening')).requireApprovedUser(),\n`
 
 const DEPS_FIELDS = `  /** Ignored unless the provider-adapter flag is exactly "true". A returned response is the route's answer. */
   approveUser?: () => Promise<Response | null>
@@ -86,7 +82,7 @@ export function stripVoiceSpeechProvider(rel, text) {
   if (rel === '.env.example') return drop(text, '\n' + ENV_BLOCK + '\n')
   if (rel === 'scripts/studio-later-changes.mjs') return REGISTRY_LINES.reduce((out, line) => drop(out, line), text)
   if (rel === 'app/api/studio/voice/speak/route.ts' || rel === 'app/api/studio/voice/transcribe/route.ts') {
-    return drop(drop(text, ROUTE_PRELUDE), '    approveUser,\n')
+    return drop(text, ROUTE_APPROVE)
   }
   if (rel === 'lib/server/studio-voice-router.ts') {
     let out = drop(text, DEPS_FIELDS)

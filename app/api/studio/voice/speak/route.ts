@@ -8,10 +8,6 @@ export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 export async function POST(request: Request) {
-  // Loaded only when the adapter flag is exactly "true", so the voice-route proof never resolves this module while the flag is off.
-  const approveUser = process.env.STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED === 'true'
-    ? (await import('@/lib/api-hardening')).requireApprovedUser
-    : undefined
   return handleSpeak(request, {
     env: process.env,
     fetch: (url, init) => fetch(url, init),
@@ -21,6 +17,7 @@ export async function POST(request: Request) {
       return user?.email && typeof user.id === 'string' && user.id ? user.id : null
     },
     traceId: () => `trc_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
-    approveUser,
+    // Imported only when the gate calls this, which is after the voice-call flag is on.
+    approveUser: async () => (await import('@/lib/api-hardening')).requireApprovedUser(),
   })
 }

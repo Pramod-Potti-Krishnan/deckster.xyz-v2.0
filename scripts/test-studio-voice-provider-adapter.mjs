@@ -7,7 +7,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
-import { stripVoiceSpeechProvider } from './studio-voice-provider-adapter-strip.mjs'
+import { stripVoiceSpeechProvider, ENV_BLOCK, REGISTRY_LINES } from './studio-voice-provider-adapter-strip.mjs'
+import { stripLaterChanges } from './studio-later-changes.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -231,13 +232,51 @@ for (const [rel, from, to, name] of MUTANTS) {
   caught++
 }
 
-for (const rel of ['lib/server/studio-voice-router.ts', 'app/api/studio/voice/speak/route.ts', 'app/api/studio/voice/transcribe/route.ts', '.env.example', 'scripts/studio-later-changes.mjs']) {
+for (const rel of ['lib/server/studio-voice-router.ts', 'app/api/studio/voice/speak/route.ts', 'app/api/studio/voice/transcribe/route.ts']) {
   const base = execSync(`git show ${PIN}:${rel}`, { cwd: root, encoding: 'utf8' })
   eq(stripVoiceSpeechProvider(rel, read(rel)), base, `strip restores ${rel}`)
 }
+for (const rel of ['.env.example', 'scripts/studio-later-changes.mjs']) {
+  const base = execSync(`git show ${PIN}:${rel}`, { cwd: root, encoding: 'utf8' })
+  const now = read(rel)
+  eq(stripLaterChanges(rel, now), stripLaterChanges(rel, base), `peer strips agree on ${rel}`)
+}
+const envNow = read('.env.example')
+ok(envNow.includes(ENV_BLOCK), 'env carries the flag block')
+ok(!stripVoiceSpeechProvider('.env.example', envNow).includes(ENV_BLOCK), 'own strip removes the env block')
+const regNow = read('scripts/studio-later-changes.mjs')
+for (const line of REGISTRY_LINES) {
+  ok(regNow.includes(line), 'registry carries the later-change line')
+  ok(!stripVoiceSpeechProvider('scripts/studio-later-changes.mjs', regNow).includes(line), 'own strip removes the later-change line')
+}
 for (const rel of ['app/api/studio/voice/speak/route.ts', 'app/api/studio/voice/transcribe/route.ts']) {
   const text = read(rel)
-  ok(text.includes('requireApprovedUser') && text.includes("STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED === 'true'") && text.includes("from '@/lib/server/studio-voice-router'"), `${rel} passes requireApprovedUser only when the flag is on`)
+  ok(text.includes("approveUser: async () => (await import('@/lib/api-hardening')).requireApprovedUser()") && text.includes("from '@/lib/server/studio-voice-router'"), `${rel} loads requireApprovedUser only inside the thunk`)
+  const saved = { ...process.env }
+  process.env.NEXT_PUBLIC_STUDIO_VOICE_CALL = 'false'
+  process.env.STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED = 'true'
+  globalThis.__voiceHardeningLoads = 0
+  const dir = path.join(tmp, `route-${rel.replace(/\W/g, '-')}`)
+  fs.mkdirSync(dir, { recursive: true })
+  const js = source => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
+  fs.writeFileSync(path.join(dir, 'na.mjs'), 'export async function getServerSession() { return null }')
+  fs.writeFileSync(path.join(dir, 'ao.mjs'), 'export const authOptions = {}')
+  fs.writeFileSync(path.join(dir, 'hard.mjs'), 'globalThis.__voiceHardeningLoads = (globalThis.__voiceHardeningLoads || 0) + 1\nexport async function requireApprovedUser() { return null }\n')
+  const routerJs = js(read('lib/server/studio-voice-router.ts')).replaceAll("'./studio-voice-provider-adapter'", "'./studio-voice-provider-adapter.mjs'")
+  fs.writeFileSync(path.join(dir, 'studio-voice-provider-adapter.mjs'), js(read('lib/server/studio-voice-provider-adapter.ts')))
+  fs.writeFileSync(path.join(dir, 'studio-voice-router.mjs'), routerJs)
+  const routeJs = js(text)
+    .replaceAll("'next-auth'", "'./na.mjs'")
+    .replaceAll("'@/lib/auth-options'", "'./ao.mjs'")
+    .replaceAll("'@/lib/server/studio-voice-router'", "'./studio-voice-router.mjs'")
+    .replaceAll("'@/lib/api-hardening'", "'./hard.mjs'")
+  fs.writeFileSync(path.join(dir, 'route.mjs'), routeJs)
+  const route = await import(pathToFileURL(path.join(dir, 'route.mjs')).href)
+  const res = await route.POST(rel.includes('speak') ? ttsRequest({ text: 'Hi.' }) : sttRequest())
+  eq(res.status, 404, `${rel} dark voice call is 404`)
+  eq(globalThis.__voiceHardeningLoads, 0, `${rel} dark voice call does not load api-hardening`)
+  for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]
+  Object.assign(process.env, saved)
 }
 ok(!/^import /m.test(ROUTER) && !/^import /m.test(ADAPTER), 'both server modules stay import-free')
 fs.rmSync(tmp, { recursive: true, force: true })
