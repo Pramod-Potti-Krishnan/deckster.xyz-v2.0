@@ -5,9 +5,13 @@
 // call, no console call. The photo lives in a PhotoHold: preview only, never written to storage, never logged, never sent, and let go of when a look is picked, when a job is refused, when the person cancels and on unmount.
 import { useEffect, useRef, useState } from 'react'
 import {
+  CONSENT_ITEMS_LIVE, // AV-B3
+  CONSENT_PLACEHOLDER_NOTE, // AV-B3
+  CONSENT_VERSION_LIVE, // AV-B3
   MockSpawnClient,
   PhotoHold,
   STUDIO_AVATAR_SPAWN_ENABLED,
+  allConsentTicked, // AV-B3
   buildConsentRecord,
   deletedNotice,
   pickAndDiscard,
@@ -22,13 +26,14 @@ import { CompanionsList, ConsentStep, MastersStep, ProgressStep, ReadyStep, Refu
 
 const TRY_AGAIN = 'Something went wrong. Please try again.'
 const WAITING_STAGES = ['intake', 'masters', 'building']
+const SPAWN_LIVE_ON = STUDIO_AVATAR_SPAWN_ENABLED && process.env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE === 'true' // AV-B3
 
 export function StudioAvatarSpawnApp({ userId, client }: { userId: string | null | undefined; client?: SpawnClient }) {
   if (!STUDIO_AVATAR_SPAWN_ENABLED) return null
   return (
     <main className="mx-auto max-w-2xl p-6" data-testid="studio-companions-page">
       <h1 className="text-2xl font-semibold">My companions</h1>
-      <p className="mt-1 text-sm text-muted-foreground" data-sas-part="mock">This is a preview. Nothing is sent anywhere and no picture is made yet.</p>
+      {SPAWN_LIVE_ON ? <p className="mt-1 text-sm text-muted-foreground" data-sas-part="live">Create your own companion from a photo. Your photo is deleted when you pick your look.</p> : <p className="mt-1 text-sm text-muted-foreground" data-sas-part="mock">This is a preview. Nothing is sent anywhere and no picture is made yet.</p>}
       <div data-studio-avatar-spawn="true">
         {userId ? <AvatarSpawnFlow key={userId} userId={userId} client={client} /> : <p className="sas-note" role="status">Loading…</p>}
       </div>
@@ -59,6 +64,11 @@ function AvatarSpawnFlow({ userId, client: given }: { userId: string; client?: S
   // The client is made in the browser, after the first render, so no storage is touched while rendering on the server.
   useEffect(() => {
     if (given) { setClient(given); return }
+    if (SPAWN_LIVE_ON) { // AV-B3
+      let active = true // AV-B3
+      import('@/lib/studio-avatar-spawn-http').then(({ HttpSpawnClient }) => { if (active) setClient(new HttpSpawnClient({ userId })) }).catch(() => { if (active) setError(TRY_AGAIN) }) // AV-B3
+      return () => { active = false } // AV-B3
+    } // AV-B3
     setClient(new MockSpawnClient({ userId, refuse: refuseScenarioFrom(window.location.search) }))
   }, [given, userId])
   useEffect(() => {
@@ -76,8 +86,8 @@ function AvatarSpawnFlow({ userId, client: given }: { userId: string; client?: S
         if (!live || !next) return
         if (next.stage === 'refused') { hold().discard(); setPreviewUrl(null); setHasFile(false) }
         setJob(next)
-      }).catch(() => { if (live) setError(TRY_AGAIN) })
-    }, 400)
+      }).catch(() => { if (live) { if (SPAWN_LIVE_ON) { hold().discard(); setPreviewUrl(null); setHasFile(false); clearInterval(timer) } setError(TRY_AGAIN) } }) // AV-B3
+    }, SPAWN_LIVE_ON ? 3000 : 400) // AV-B3
     return () => { live = false; clearInterval(timer) }
   }, [client, jobId, stage])
   useEffect(() => () => holdRef.current?.discard(), [])
@@ -91,6 +101,29 @@ function AvatarSpawnFlow({ userId, client: given }: { userId: string; client?: S
 
   const renderStep = () => {
     if (mode === 'consent') {
+      if (SPAWN_LIVE_ON) { // AV-B3
+        const all = allConsentTicked(ticked) // AV-B3
+        return ( // AV-B3
+          <section className="sas-card" data-sas-step="consent" aria-labelledby="sas-consent-title"> {/* AV-B3 */}
+            <h2 id="sas-consent-title">Before we start</h2> {/* AV-B3 */}
+            <p className="sas-placeholder" data-sas-part="placeholder">{CONSENT_PLACEHOLDER_NOTE}</p> {/* AV-B3 */}
+            <ul className="sas-consent"> {/* AV-B3 */}
+              {CONSENT_ITEMS_LIVE.map(item => ( // AV-B3
+                <li key={item.id}> {/* AV-B3 */}
+                  <label> {/* AV-B3 */}
+                    <input type="checkbox" checked={ticked.includes(item.id)} onChange={() => setTicked(current => (current.includes(item.id) ? current.filter(entry => entry !== item.id) : [...current, item.id]))} data-sas-consent={item.id} /> {/* AV-B3 */}
+                    <span>{item.text}</span> {/* AV-B3 */}
+                  </label> {/* AV-B3 */}
+                </li> // AV-B3
+              ))} {/* AV-B3 */}
+            </ul> {/* AV-B3 */}
+            <div className="sas-actions"> {/* AV-B3 */}
+              <button type="button" className="sas-primary" disabled={!all || !!busy} onClick={() => { const consent = buildConsentRecord(ticked, Date.now(), CONSENT_VERSION_LIVE); if (!consent || !client) return; run(async () => { setJob(await client.createJob(consent)); setMode('flow') }) }}>Continue</button> {/* AV-B3 */}
+              <button type="button" className="sas-secondary" onClick={reset}>Cancel</button> {/* AV-B3 */}
+            </div> {/* AV-B3 */}
+          </section> // AV-B3
+        ) // AV-B3
+      } // AV-B3
       return (
         <ConsentStep
           ticked={ticked}
