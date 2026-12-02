@@ -7,7 +7,7 @@ export const SCOPE_FILES = [
   '.env.example',
   'scripts/studio-voice-router-only-strip.mjs',
   'scripts/studio-later-changes.mjs',
-  'scripts/test-studio-narration-router-only.mjs',
+  'scripts/test-studio-voice-router-only.mjs',
 ]
 
 export const ENV_BLOCK = [
@@ -56,20 +56,15 @@ export function stripVoiceRouterOnly(rel, text) {
   }
   if (rel === 'lib/narration/tts.ts') {
     let out = text
-    out = out.replace('  callModel,\n  isNarrationRouterOnlyEnabled,\n  routerSettings,', '  callModel,\n  routerSettings,')
-    out = drop(out, 'declare function require(id: string): any\n\n')
-    out = drop(out, '  if (isNarrationRouterOnlyEnabled()) {\n    return loadNarrationProviderAdapter().isConfigured()\n  }\n')
+    out = out.replace('  callModel,\n  isNarrationRouterOnlyEnabled,\n  requireRouterSettings,\n  routerSettings,', '  callModel,\n  routerSettings,')
+    out = drop(out, '  if (isNarrationRouterOnlyEnabled()) {\n    return requireRouterSettings() !== null\n  }\n')
     out = drop(out, '    if (isNarrationRouterOnlyEnabled()) {\n      return synthesizeRouterOnly(text, voice, context)\n    }\n')
     out = drop(out, '  if (isNarrationRouterOnlyEnabled()) {\n    return billedCostRouterOnly(generationId)\n  }\n')
-    return cutFrom(out, '\nfunction loadNarrationProviderAdapter()')
+    return cutFrom(out, '\nfunction routerOnlyReason(')
   }
   if (rel === 'lib/narration/draft.ts') {
-    let out = text.replace(
-      'import { callModel, isNarrationRouterOnlyEnabled, routerSettings, ROUTER_DRAFT_TIMEOUT_MS, type NarrationCallContext } from \'./model-router\'',
-      'import { callModel, routerSettings, ROUTER_DRAFT_TIMEOUT_MS, type NarrationCallContext } from \'./model-router\''
-    )
-    out = drop(out, '  if (isNarrationRouterOnlyEnabled()) {\n    return draftSlideScriptRouterOnly(slide, words, compressedWords, context)\n  }\n')
-    return cutFrom(out, '\nimport { isNarrationRouterOnlyEnabled } from \'./model-router\'')
+    let out = drop(text, '  // Same predicate as isNarrationRouterOnlyEnabled(). Inline so the import above stays the one line the narration-router pin removes.\n  if (process.env.NARRATION_ROUTER_ONLY_ENABLED === \'true\') {\n    return draftSlideScriptRouterOnly(slide, words, compressedWords, context)\n  }\n')
+    return cutFrom(out, '\nfunction draftRouterOnlyReason(')
   }
   return text
 }

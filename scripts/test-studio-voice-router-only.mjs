@@ -1,5 +1,5 @@
 // LEAD-VOICE-GROK: NARRATION_ROUTER_ONLY_ENABLED (exact "true", default off). Offline. Injected fetch only. $0.
-// Run: node scripts/test-studio-narration-router-only.mjs
+// Run: node scripts/test-studio-voice-router-only.mjs
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -49,7 +49,7 @@ function runtime(sources, env, steps) {
     const localRequire = id => id.startsWith('./') ? load(`${path.posix.dirname(rel)}/${id.slice(2).replace(/\.js$/, '')}.ts`) : nodeRequire(id)
     compile(text).runInNewContext({
       module, exports: module.exports, require: localRequire, process: { env: { ...env } }, fetch: fetchStub, console,
-      AbortSignal, URL, Buffer, Response, Error, TypeError, DOMException,
+      AbortSignal, URL, Buffer, Response, Error, TypeError, DOMException, Promise,
     })
     cache.set(rel, module.exports)
     return module.exports
@@ -102,6 +102,7 @@ async function suite(sources) {
 
   const missing = runtime(sources, { OPENROUTER_API_KEY: DIRECT_KEY, NARRATION_ROUTER_ONLY_ENABLED: 'true', MODEL_ROUTER_STUDIO_KEY: ROUTER_KEY }, [])
   assert.equal(missing.load(TTS).isNarrationConfigured(), false, 'flag on ignores the direct key when the router is missing')
+  assert.equal(missing.load(ADAPTER).getNarrationProviderAdapter().isConfigured(), false, 'the adapter ignores the direct key too')
   await assert.rejects(() => missing.load(ADAPTER).getNarrationProviderAdapter().draftScript('{}'), error => {
     assert.equal(error.reason, 'router_unconfigured')
     assertNoSecret(error.message)
@@ -139,6 +140,7 @@ async function suite(sources) {
     assert.equal(header(call.headers, 'Authorization'), `Bearer ${ROUTER_KEY}`)
     assert.ok(header(call.headers, 'X-MR-Trace-ID'))
   }
+  assert.equal(header(on.calls[0].headers, 'X-MR-Trace-ID'), context.traceId, 'a caller trace is kept')
   assert.equal(header(on.calls[0].headers, 'X-MR-Task'), 'studio.narration_draft')
   assert.equal(header(on.calls[0].headers, 'X-MR-User-ID'), 'user1')
   assert.equal(header(on.calls[1].headers, 'X-MR-Task'), 'studio.narration_tts')
@@ -152,6 +154,13 @@ async function suite(sources) {
     ['proxy', status(502), 'router_upstream_error'],
     ['proxy503', status(503), 'router_upstream_error'],
   ]
+  const omitted = runtime(sources, { OPENROUTER_API_KEY: DIRECT_KEY, NARRATION_ROUTER_ONLY_ENABLED: 'true', MODEL_ROUTER_URL: ROUTER_URL, MODEL_ROUTER_STUDIO_KEY: ROUTER_KEY }, [chatOk, audio()])
+  await omitted.load(DRAFT).draftSlideScript(SLIDE, 40, 20)
+  await omitted.load(TTS).synthesize('Revenue grew 12 percent.', 'alloy', { userId: 'user1' })
+  for (const call of omitted.calls) assert.match(header(call.headers, 'X-MR-Trace-ID') ?? '', /^trc_[0-9a-f]{12}$/, 'draft and speech mint a trace when the caller omits one')
+  assert.equal(header(omitted.calls[1].headers, 'X-MR-User-ID'), 'user1')
+  assertNoDirect(omitted.calls, 'omitted trace')
+
   for (const [name, step, reason] of failures) {
     const rt = runtime(sources, { OPENROUTER_API_KEY: DIRECT_KEY, NARRATION_ROUTER_ONLY_ENABLED: 'true', MODEL_ROUTER_URL: ROUTER_URL, MODEL_ROUTER_STUDIO_KEY: ROUTER_KEY }, [step, step])
     await assert.rejects(() => rt.load(DRAFT).draftSlideScript(SLIDE, 40, 20, context), error => error.message === reason, name)
@@ -164,11 +173,13 @@ async function suite(sources) {
 
 const mutants = [
   ['fallback to openrouter.ai on connect error', ADAPTER, "throw new NarrationRouterOnlyError(isConnectFailure(error) || isTimeout(error) ? 'router_connect_failed' : 'router_upstream_error')", "return { response: await fetch('https://openrouter.ai/api/v1/chat/completions', init), servedBy: 'direct' }"],
-  ['isConfigured true from the direct key when the flag is on', ADAPTER, 'return requireRouterSettings() !== null', "return Boolean(process.env.OPENROUTER_API_KEY) || requireRouterSettings() !== null"],
+  ['isConfigured true from the direct key when the flag is on', TTS, 'return requireRouterSettings() !== null', "return Boolean(process.env.OPENROUTER_API_KEY) || requireRouterSettings() !== null"],
+  ['adapter isConfigured true from the direct key', ADAPTER, 'return requireRouterSettings() !== null', "return Boolean(process.env.OPENROUTER_API_KEY) || requireRouterSettings() !== null"],
   ['drop X-MR-Service and X-MR-Task', LIB, "  headers['X-MR-Service'] = 'studio'\n  if (task) headers['X-MR-Task'] = task\n", ''],
   ['leak the router key in the error', ADAPTER, 'super(reason)', 'super(`${reason} ${process.env.MODEL_ROUTER_STUDIO_KEY}`)'],
   ['treat flag false as on', LIB, "return process.env.NARRATION_ROUTER_ONLY_ENABLED === 'true'", "return process.env.NARRATION_ROUTER_ONLY_ENABLED !== 'false'"],
   ['skip the trace when NARRATION_VIA_ROUTER is off', LIB, "  if (!narrationViaRouterOn() && isNarrationRouterOnlyEnabled()) {\n    return { ...ids, traceId: mintNarrationTraceId() }\n  }\n", ''],
+  ['skip minting a trace when the caller omits one', ADAPTER, 'if (context?.traceId) return context\n  return { ...context, traceId: mintNarrationTraceId() }', 'return (context ?? {}) as NarrationCallContext'],
 ]
 
 let failed = 0
@@ -198,4 +209,4 @@ for (const [name, rel, from, to] of mutants) {
 
 assert.equal(failed, 0)
 assert.equal(caught, mutants.length)
-console.log(`PASS test-studio-narration-router-only (${caught} mutants)`)
+console.log(`PASS test-studio-voice-router-only (${caught} mutants)`)

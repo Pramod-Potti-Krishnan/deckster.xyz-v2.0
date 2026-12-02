@@ -88,6 +88,11 @@ async function callRouterOnly(
   return { response, servedBy: 'router' }
 }
 
+function tracedContext(context?: NarrationCallContext): NarrationCallContext {
+  if (context?.traceId) return context
+  return { ...context, traceId: mintNarrationTraceId() }
+}
+
 class RouterOnlyNarrationAdapter implements NarrationProviderAdapter {
   isConfigured(): boolean {
     return requireRouterSettings() !== null
@@ -96,25 +101,24 @@ class RouterOnlyNarrationAdapter implements NarrationProviderAdapter {
   draftScript(body: string, context?: NarrationCallContext) {
     const router = requireRouterSettings()
     if (!router) return Promise.reject(new NarrationRouterOnlyError('router_unconfigured'))
-    return callRouterOnly(router, '/v1/chat/completions', 'studio.narration_draft', body, context, ROUTER_DRAFT_TIMEOUT_MS)
+    return callRouterOnly(router, '/v1/chat/completions', 'studio.narration_draft', body, tracedContext(context), ROUTER_DRAFT_TIMEOUT_MS)
   }
 
   synthesizeSpeech(body: string, context?: NarrationCallContext) {
     const router = requireRouterSettings()
     if (!router) return Promise.reject(new NarrationRouterOnlyError('router_unconfigured'))
-    return callRouterOnly(router, '/v1/audio/speech', 'studio.narration_tts', body, context, ROUTER_SPEECH_TIMEOUT_MS)
+    return callRouterOnly(router, '/v1/audio/speech', 'studio.narration_tts', body, tracedContext(context), ROUTER_SPEECH_TIMEOUT_MS)
   }
 
   lookupGenerationCost(generationId: string, context?: NarrationCallContext) {
     const router = requireRouterSettings()
     if (!router) return Promise.resolve(null)
-    const traced: NarrationCallContext = context?.traceId ? context : { ...context, traceId: mintNarrationTraceId() }
     return callRouterOnly(
       router,
       `/v1/generation?id=${encodeURIComponent(generationId)}`,
       'studio.narration_tts',
       undefined,
-      traced,
+      tracedContext(context),
       ROUTER_LOOKUP_TIMEOUT_MS
     )
   }

@@ -137,7 +137,8 @@ export async function draftSlideScript(
   /** Who the draft is for. Used only when NARRATION_VIA_ROUTER routes the call. */
   context?: NarrationCallContext
 ): Promise<DraftedScript> {
-  if (isNarrationRouterOnlyEnabled()) {
+  // Same predicate as isNarrationRouterOnlyEnabled(). Inline so the import above stays the one line the narration-router pin removes.
+  if (process.env.NARRATION_ROUTER_ONLY_ENABLED === 'true') {
     return draftSlideScriptRouterOnly(slide, words, compressedWords, context)
   }
   const key = process.env.OPENROUTER_API_KEY
@@ -205,16 +206,6 @@ export async function draftSlideScript(
 
 export { COMPRESSED_RATIO }
 
-import { isNarrationRouterOnlyEnabled } from './model-router'
-declare function require(id: string): any
-
-function loadDraftAdapter(): {
-  isConfigured(): boolean
-  draftScript(body: string, context?: NarrationCallContext): Promise<{ response: Response }>
-} {
-  return require('./provider-adapter').getNarrationProviderAdapter()
-}
-
 function draftRouterOnlyReason(error: unknown): string {
   if (error && typeof error === 'object' && (error as { name?: string }).name === 'NarrationRouterOnlyError') {
     const reason = (error as { reason?: string }).reason
@@ -229,7 +220,8 @@ async function draftSlideScriptRouterOnly(
   compressedWords: number,
   context?: NarrationCallContext
 ): Promise<DraftedScript> {
-  const adapter = loadDraftAdapter()
+  const { getNarrationProviderAdapter } = await import('./provider-adapter')
+  const adapter = getNarrationProviderAdapter()
   if (!adapter.isConfigured()) throw new DraftError('router_unconfigured')
   const requestBody = JSON.stringify({
     model: DRAFT_MODEL,

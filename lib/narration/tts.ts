@@ -19,6 +19,7 @@ import { getVoice, type NarrationVoice } from './voices'
 import {
   callModel,
   isNarrationRouterOnlyEnabled,
+  requireRouterSettings,
   routerSettings,
   ROUTER_LOOKUP_TIMEOUT_MS,
   ROUTER_SPEECH_TIMEOUT_MS,
@@ -64,12 +65,10 @@ export class SynthesisError extends Error {
   }
 }
 
-declare function require(id: string): any
-
 export function isNarrationConfigured(): boolean {
   // Either key will do while NARRATION_VIA_ROUTER is on and both exist.
   if (isNarrationRouterOnlyEnabled()) {
-    return loadNarrationProviderAdapter().isConfigured()
+    return requireRouterSettings() !== null
   }
   return Boolean(process.env.OPENROUTER_API_KEY) || routerSettings() !== null
 }
@@ -230,14 +229,6 @@ export async function billedCostUsd(
   }
 }
 
-function loadNarrationProviderAdapter(): {
-  isConfigured(): boolean
-  synthesizeSpeech(body: string, context?: NarrationCallContext): Promise<{ response: Response; servedBy: NarrationServedBy }>
-  lookupGenerationCost(generationId: string): Promise<{ response: Response; servedBy: NarrationServedBy } | null>
-} {
-  return require('./provider-adapter').getNarrationProviderAdapter()
-}
-
 function routerOnlyReason(error: unknown): string {
   if (error && typeof error === 'object' && (error as { name?: string }).name === 'NarrationRouterOnlyError') {
     const reason = (error as { reason?: string }).reason
@@ -263,7 +254,8 @@ async function synthesizeRouterOnly(
       voice: voice.providerVoice,
       response_format: voice.responseFormat,
     })
-    const routed = await loadNarrationProviderAdapter().synthesizeSpeech(requestBody, context)
+    const { getNarrationProviderAdapter } = await import('./provider-adapter')
+    const routed = await getNarrationProviderAdapter().synthesizeSpeech(requestBody, context)
     response = routed.response
     servedBy = routed.servedBy
   } catch (error) {
@@ -291,7 +283,8 @@ async function synthesizeRouterOnly(
 async function billedCostRouterOnly(generationId: string | null): Promise<number | null> {
   if (!generationId) return null
   try {
-    const looked = await loadNarrationProviderAdapter().lookupGenerationCost(generationId)
+    const { getNarrationProviderAdapter } = await import('./provider-adapter')
+    const looked = await getNarrationProviderAdapter().lookupGenerationCost(generationId)
     if (!looked?.response.ok) return null
     const body = (await looked.response.json()) as { data?: { total_cost?: number } }
     return body?.data?.total_cost ?? null
