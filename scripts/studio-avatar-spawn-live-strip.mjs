@@ -75,7 +75,7 @@ const REVERSE_HUNKS = {
       '',
     ],
     [
-      "      {SPAWN_LIVE_ON ? <p className=\"mt-1 text-sm text-muted-foreground\" data-sas-part=\"live\">Create your own companion from a photo. Your photo is deleted when you pick your look.</p> : <p className=\"mt-1 text-sm text-muted-foreground\" data-sas-part=\"mock\">This is a preview. Nothing is sent anywhere and no picture is made yet.</p>}\n",
+      "      {SPAWN_LIVE_ON ? <p className=\"mt-1 text-sm text-muted-foreground\" data-sas-part=\"live\">Create your own companion from a photo. Deckster deletes its copy when you pick your look, cancel, or are refused (and after 24 hours if abandoned); our image provider may keep the photo for up to 30 days for abuse checks.</p> : <p className=\"mt-1 text-sm text-muted-foreground\" data-sas-part=\"mock\">This is a preview. Nothing is sent anywhere and no picture is made yet.</p>}\n",
       "      <p className=\"mt-1 text-sm text-muted-foreground\" data-sas-part=\"mock\">This is a preview. Nothing is sent anywhere and no picture is made yet.</p>\n",
     ],
     [

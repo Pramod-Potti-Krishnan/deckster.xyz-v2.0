@@ -33,7 +33,7 @@ export function StudioAvatarSpawnApp({ userId, client }: { userId: string | null
   return (
     <main className="mx-auto max-w-2xl p-6" data-testid="studio-companions-page">
       <h1 className="text-2xl font-semibold">My companions</h1>
-      {SPAWN_LIVE_ON ? <p className="mt-1 text-sm text-muted-foreground" data-sas-part="live">Create your own companion from a photo. Your photo is deleted when you pick your look.</p> : <p className="mt-1 text-sm text-muted-foreground" data-sas-part="mock">This is a preview. Nothing is sent anywhere and no picture is made yet.</p>}
+      {SPAWN_LIVE_ON ? <p className="mt-1 text-sm text-muted-foreground" data-sas-part="live">Create your own companion from a photo. Deckster deletes its copy when you pick your look, cancel, or are refused (and after 24 hours if abandoned); our image provider may keep the photo for up to 30 days for abuse checks.</p> : <p className="mt-1 text-sm text-muted-foreground" data-sas-part="mock">This is a preview. Nothing is sent anywhere and no picture is made yet.</p>}
       <div data-studio-avatar-spawn="true">
         {userId ? <AvatarSpawnFlow key={userId} userId={userId} client={client} /> : <p className="sas-note" role="status">Loading…</p>}
       </div>

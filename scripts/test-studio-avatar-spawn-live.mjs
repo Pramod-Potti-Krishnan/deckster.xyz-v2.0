@@ -409,6 +409,10 @@ await check('Zero console.* calls, zero browser-side server-secret references, c
     assert.doesNotMatch(read(rel), /AVATAR_SPAWN_APP_KEY|AVATAR_SPAWN_SERVICE_URL|AVATAR_SPAWN_ALLOWED_USERS|SUPABASE_SERVICE_ROLE_KEY/, `${rel} must not name server secrets`)
   }
   assert.ok(read('.env.example').includes(AVATAR_SPAWN_LIVE_ENV_BLOCK.trim()), '.env.example contains exact AV-B3 block')
+  assert.ok(
+    read(APP_REL).includes('Create your own companion from a photo. Deckster deletes its copy when you pick your look, cancel, or are refused (and after 24 hours if abandoned); our image provider may keep the photo for up to 30 days for abuse checks.'),
+    'live intro copy matches placeholder-2 consent and W4 24h/cancel/refusal deletion truth (T2-670-1)',
+  )
   // Strip idempotency check.
   for (const rel of [LIB_REL, APP_REL, 'scripts/studio-later-changes.mjs']) {
     const once = stripAvatarSpawnLive(rel, read(rel))
