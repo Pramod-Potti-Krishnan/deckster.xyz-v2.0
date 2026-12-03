@@ -5,7 +5,7 @@
 // they hold the routes to their own base text, byte for byte, and read them through this strip, innermost. The .env.example block and the three registry lines are this change's own. Put each [has, was] pair back (has = the text
 // the file has now, was = the text the file had at PL70_B3A_BASE_COMMIT), take the env block and the registry lines out, and every file is its base, byte for byte. Plain node, nothing is read from disk or git here.
 
-export const PL70_B3A_BASE_COMMIT = 'd078fcaa5fc7' // origin/uat when the change was cut (after #668, PL-60b)
+export const PL70_B3A_BASE_COMMIT = 'bcae9280e6f3' // origin/uat this change was last repinned onto (M352, after #669); the twelve owned source files are byte-identical there to the first cut at d078fcaa5fc7 (after #668, PL-60b), so every was-text below is unchanged
 export const PL70_B3A_COMMIT_SUBJECT = /^PL-70 B3a:/
 export const PL70_B3A_MARKER_RE = /(?<![\w-])PL-70 B3a(?![\w-])/
 export const PL70_B3A_FLAGS = ['STUDIO_DECK_BINDINGS_SHADOW_V1_ENABLED', 'STUDIO_DECK_BINDINGS_V1_ENABLED']
