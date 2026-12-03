@@ -45,6 +45,7 @@ import { debitWallet, InsufficientFundsError } from '@/lib/wallet';
 import { narrationCallContext } from '@/lib/narration/model-router';
 import { DEFAULT_CLOSING_LINE } from '@/lib/narration/spoken';
 import { requireApprovedUser } from '@/lib/api-hardening'
+import { resolveAuthoritativeSlotPresentationId } from '@/lib/studio-deck-bindings' // PL-70 B3a
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -106,7 +107,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'Narration is not enabled for this deck' }, { status: 400 });
     }
 
-    const presentationId = deck.session?.finalPresentationId;
+    const presentationId = await resolveAuthoritativeSlotPresentationId(prisma, { sessionId: deck.sessionId, userId: deck.userId, slot: 'final', legacyPresentationId: deck.session?.finalPresentationId, route: 'narration.render' }); // PL-70 B3a: enforce: the bound final deck or none
     if (!presentationId) {
       return NextResponse.json({ error: 'This deck has no slides yet' }, { status: 400 });
     }

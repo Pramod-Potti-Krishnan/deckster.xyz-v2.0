@@ -20,6 +20,7 @@ import {
 import { isPublishVisibility, serializePublishedDeck } from '@/lib/publish/serialize';
 import { linkOriginOf } from '@/lib/studio-p2-publish';
 import { refreshQaCorpus } from '@/lib/publish/qa-corpus';
+import { resolveAuthoritativeSlotPresentationId } from '@/lib/studio-deck-bindings'; // PL-70 B3a
 
 /**
  * POST /api/publish
@@ -105,8 +106,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // PL-70 B3a: the final deck id comes from one place (off and shadow: the ChatSession column as before; enforce: the DeckBinding, or none)
+    const finalPresentationId = await resolveAuthoritativeSlotPresentationId(prisma, { sessionId, userId: user.id, slot: 'final', legacyPresentationId: chatSession.finalPresentationId, route: 'publish.create' }); // PL-70 B3a
+
     // Only a final deck can be published
-    if (!chatSession.finalPresentationId) {
+    if (!finalPresentationId) { // PL-70 B3a
       return NextResponse.json(
         { error: 'This session has no final deck yet. Finish building the presentation before publishing.' },
         { status: 409 }
@@ -141,11 +145,11 @@ export async function POST(req: NextRequest) {
     // Best-effort with one retry: never fails a publish, but a null here would
     // permanently disable staleness for this deck, so it's worth a second try.
     const sourceUpdatedAtBefore = await getPresentationUpdatedAtWithRetry(
-      chatSession.finalPresentationId,
+      finalPresentationId, // PL-70 B3a
     );
 
     // Freeze the deck: snapshot on the Layout Service
-    const snapshot = await snapshotPresentation(chatSession.finalPresentationId);
+    const snapshot = await snapshotPresentation(finalPresentationId); // PL-70 B3a
     if (!snapshot) {
       return NextResponse.json(
         { error: 'Failed to snapshot the presentation. Please try again.' },
@@ -177,7 +181,7 @@ export async function POST(req: NextRequest) {
     // when the pre-snapshot read came back unknown. Best-effort throughout —
     // neither read throws, and a null is simply stored as "unknown" (surfaced to
     // the owner as "can't verify", never as "up to date").
-    const sourceUpdatedAtAfter = await getPresentationUpdatedAt(chatSession.finalPresentationId);
+    const sourceUpdatedAtAfter = await getPresentationUpdatedAt(finalPresentationId); // PL-70 B3a
     const sourceUpdatedAt = resolveStalenessBaseline(
       sourceUpdatedAtBefore,
       sourceUpdatedAtAfter,
@@ -216,7 +220,7 @@ export async function POST(req: NextRequest) {
       const swap = await prisma.publishedDeck.updateMany({
         where: { id: existing.id, version: existing.version },
         data: {
-          sourcePresentationId: chatSession.finalPresentationId,
+          sourcePresentationId: finalPresentationId, // PL-70 B3a (republish)
           snapshotPresentationId: snapshot.snapshotId,
           title,
           slideCount,
@@ -288,7 +292,7 @@ export async function POST(req: NextRequest) {
             slug: generateSlug(),
             userId: user.id,
             sessionId,
-            sourcePresentationId: chatSession.finalPresentationId,
+            sourcePresentationId: finalPresentationId, // PL-70 B3a (first publish)
             snapshotPresentationId: snapshot.snapshotId,
             title,
             slideCount,
