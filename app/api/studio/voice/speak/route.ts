@@ -17,5 +17,7 @@ export async function POST(request: Request) {
       return user?.email && typeof user.id === 'string' && user.id ? user.id : null
     },
     traceId: () => `trc_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
+    // Imported only when the gate calls this, which is after the voice-call flag is on.
+    approveUser: async () => (await import('@/lib/api-hardening')).requireApprovedUser(),
   })
 }
