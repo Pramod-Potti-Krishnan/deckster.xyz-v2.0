@@ -79,6 +79,9 @@ function colorOverrides(value: unknown): Record<string, string> | undefined {
 export function restoredThemeSelection(theme: unknown): BuildThemeSelection | null {
   if (!isRecord(theme)) return null
   const fonts = themeFontFields(theme)
+  if (theme.mode === 'auto' && process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true' && (theme.palette_mode === 'light' || theme.palette_mode === 'dark')) { // STUDIO-THEME-AUTO-PALETTE-MODE
+    return { mode: 'auto', palette_mode: theme.palette_mode, ...fonts } // STUDIO-THEME-AUTO-PALETTE-MODE
+  } // STUDIO-THEME-AUTO-PALETTE-MODE
   if (theme.mode === 'auto') return { mode: 'auto', ...fonts }
 
   const overrides = colorOverrides(theme.color_overrides)

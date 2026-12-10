@@ -409,6 +409,9 @@ function normalizeStoredBuildThemeSelection(value: unknown): BuildThemeSelection
 
   const raw = value as Partial<BuildThemeSelection>
   if (raw.mode === 'preset') {
+    if (typeof raw.preset_id !== 'string' && process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true') { // STUDIO-THEME-AUTO-PALETTE-MODE
+      return { mode: 'auto', ...(raw.palette_mode === 'light' || raw.palette_mode === 'dark' ? { palette_mode: raw.palette_mode } : {}), ...themeFontFields(raw) } // STUDIO-THEME-AUTO-PALETTE-MODE
+    } // STUDIO-THEME-AUTO-PALETTE-MODE
     return typeof raw.preset_id === 'string'
       ? { mode: 'preset', preset_id: raw.preset_id, ...presetPaletteModeField(raw), ...themeFontFields(raw) }
       : { mode: 'auto' }
@@ -436,9 +439,15 @@ function normalizeStoredBuildThemeSelection(value: unknown): BuildThemeSelection
       next.color_overrides = raw.color_overrides
     }
     Object.assign(next, themeFontFields(raw))
+    if (!(next.primary_hex || next.secondary_hex || next.tertiary_hex || next.color_overrides) && process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true') { // STUDIO-THEME-AUTO-PALETTE-MODE
+      return { mode: 'auto', ...(raw.palette_mode === 'light' || raw.palette_mode === 'dark' ? { palette_mode: raw.palette_mode } : {}), ...themeFontFields(raw) } // STUDIO-THEME-AUTO-PALETTE-MODE
+    } // STUDIO-THEME-AUTO-PALETTE-MODE
     return next.primary_hex || next.secondary_hex || next.tertiary_hex || next.color_overrides ? next : { mode: 'auto' }
   }
 
+  if (process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true') { // STUDIO-THEME-AUTO-PALETTE-MODE
+    return { mode: 'auto', ...(raw.palette_mode === 'light' || raw.palette_mode === 'dark' ? { palette_mode: raw.palette_mode } : {}), ...themeFontFields(raw) } // STUDIO-THEME-AUTO-PALETTE-MODE
+  } // STUDIO-THEME-AUTO-PALETTE-MODE
   return { mode: 'auto' }
 }
 
@@ -484,6 +493,10 @@ function stableStringifyRecord(value: Record<string, string> | undefined): strin
 
 function buildThemeSelectionsEqual(a: BuildThemeSelection, b: BuildThemeSelection): boolean {
   if (a.mode !== b.mode) return false
+  if (process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true') { // STUDIO-THEME-AUTO-PALETTE-MODE
+    if (a.mode === 'auto') return (a.palette_mode || 'light') === (b.palette_mode || 'light') && themeFontsEqual(a, b) // STUDIO-THEME-AUTO-PALETTE-MODE
+    if (a.mode === 'preset') return a.preset_id === b.preset_id && (a.palette_mode || 'light') === (b.palette_mode || 'light') && themeFontsEqual(a, b) // STUDIO-THEME-AUTO-PALETTE-MODE
+  } // STUDIO-THEME-AUTO-PALETTE-MODE
   if (a.mode === 'auto') return true
   if (a.mode === 'preset') return a.preset_id === b.preset_id && themeFontsEqual(a, b)
 
@@ -939,11 +952,13 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     ) {
       return
     }
+    if (process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true' && (buildThemeSelection.palette_mode === 'light' || buildThemeSelection.palette_mode === 'dark')) return // STUDIO-THEME-AUTO-PALETTE-MODE
 
     standardThemeLoadedRef.current = true
     void (async () => {
       try {
         const profile = await getStandardTheme()
+        if (process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true' && (buildThemeSelectionRef.current.palette_mode === 'light' || buildThemeSelectionRef.current.palette_mode === 'dark')) return // STUDIO-THEME-AUTO-PALETTE-MODE
         if (
           profile?.theme_payload &&
           profile.theme_payload.mode !== 'auto' &&
