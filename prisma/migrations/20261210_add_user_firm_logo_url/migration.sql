@@ -1,0 +1,1 @@
+ALTER TABLE auth_users ADD COLUMN IF NOT EXISTS firm_logo_url TEXT NULL;

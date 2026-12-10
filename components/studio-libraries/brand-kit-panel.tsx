@@ -35,6 +35,7 @@ import {
   type BrandKitState,
 } from '@/lib/studio-brand-kit-state'
 import { LibraryNotice } from './library-controls'
+import { isAllowedFirmLogoUrl, isFirmLogoUploadClientEnabled } from '@/lib/firm-logo' // CARD4-FIRM-LOGO
 import { themePreviewPalette } from './theme-preview'
 import './brand-kit.css'
 
@@ -126,7 +127,7 @@ export function useBrandKitDraft(enabled: boolean): BrandKitController {
 
   return {
     enabled, state, pick, agree, cancel, extract, markColoursUsed, markFontsUsed, setForm, saveAfterTheme, retry, reset,
-    blocksSave: enabled && brandFormBlocksSave(state.form),
+    blocksSave: enabled && (brandFormBlocksSave(state.form) || (isFirmLogoUploadClientEnabled() && Boolean(state.form.logoUrl.trim()) && !isAllowedFirmLogoUrl(state.form.logoUrl.trim()))), // CARD4-FIRM-LOGO
     hasContent: enabled && brandFormHasContent(state.form),
   }
 }
@@ -178,7 +179,7 @@ export function BrandProposalView({ result, draft, confirmed, fontsApplied, onUs
 /** A 16:9 sample as Layout draws the logo slot today: one box top right (150 by 50 of 1600 by 900), the footer along the bottom. Colours and fonts are the draft's. */
 export function BrandKitSample({ selection, name, logoUrl, footer, confidentiality }: { selection: BuildThemeSelection; name: string; logoUrl: string; footer: string; confidentiality: string }) {
   const palette = themePreviewPalette(selection)
-  const logo = cleanBrandLogoUrl(logoUrl)
+  const logo = isFirmLogoUploadClientEnabled() ? (isAllowedFirmLogoUrl(logoUrl.trim()) ? logoUrl.trim() : undefined) : cleanBrandLogoUrl(logoUrl) // CARD4-FIRM-LOGO
   const [logoFailed, setLogoFailed] = useState(false)
   useEffect(() => { setLogoFailed(false) }, [logo])
   const heading = selection.font_family_heading ? `'${selection.font_family_heading}'` : undefined
@@ -211,6 +212,8 @@ export function BrandKitSectionView({ state, draft, name, locked, onPick, onAgre
   const ids = { agree: useId(), logo: useId(), footer: useId(), conf: useId() }
   const ex = state.extract
   const problems = brandFormProblems(state.form)
+  const firmLogoStrict = isFirmLogoUploadClientEnabled() // CARD4-FIRM-LOGO
+  if (firmLogoStrict && state.form.logoUrl.trim() && !isAllowedFirmLogoUrl(state.form.logoUrl.trim())) problems.logoUrl = 'Logo link must be an uploaded Deckster firm logo URL.' // CARD4-FIRM-LOGO
   const picker = <label className="sl-field">{BRAND_COPY.pickFile}<input type="file" accept="image/png,image/jpeg" disabled={locked} data-brand-file="true" onChange={event => { onPick(event.target.files?.[0] ?? null); event.target.value = '' }} /></label>
   return <section className="sl-brand-kit" aria-label={BRAND_COPY.heading} data-brand-kit="true" data-brand-phase={ex.phase}>
     <h3>{BRAND_COPY.heading}</h3>

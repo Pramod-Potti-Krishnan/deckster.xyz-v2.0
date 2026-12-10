@@ -1,4 +1,5 @@
 import { stripVoiceCore } from './studio-voice-core-strip.mjs' // LATER-CHANGES: registry read (STUDIO-VOICE-CORE): remove only this later port's exact test metadata
+import { stripStudioCard4FirmLogo } from './studio-card4-firm-logo-strip.mjs' // LATER-CHANGES: registry read (CARD4-FIRM-LOGO): this test reads profile files through the strip of the change registered after it
 // PASS2 Profile page (FRONTEND-1): /settings/profile in the Studio shell's tokens, with every state spoken. There is no mockup for this page.
 // Flag NEXT_PUBLIC_STUDIO_P2_PROFILE_PAGE (exact "true"), default off, and it also needs the Studio shell (NEXT_PUBLIC_STUDIO_V4_SHELL "true").
 //   The same three things as before: display name, account photo, the way to Billing. No new action. The old page's code is untouched (renamed only).
@@ -26,7 +27,7 @@ import postcss from 'postcss'
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
 const BASE_COMMIT = process.env.P2_PROFILE_BASE || 'bcd8aed0d0e8d202c8859c4fd45ccae06de8e307'
-const read = rel => stripVoiceCore(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))
+const read = rel => stripVoiceCore(rel, stripStudioCard4FirmLogo(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // LATER-CHANGES: registry read (CARD4-FIRM-LOGO): innermost, so older strips see the file as it was before this change
 const baseCache = new Map()
 const baseSource = rel => {
   if (!baseCache.has(rel)) {

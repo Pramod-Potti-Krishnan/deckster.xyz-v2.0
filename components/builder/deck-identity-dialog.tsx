@@ -20,6 +20,7 @@ import { isDeckIdentityEnabled, type DeckIdentityForm } from "@/lib/deck-identit
 import { keepStudioScrollFocusVisible } from "@/lib/studio-inspector-focus"
 import "./studio-deck-identity.css"
 import { BrandKitIdentityNote } from "./brand-kit-identity-note" // BRAND-KIT-CALLER (NEXT_PUBLIC_STUDIO_BRAND_KIT)
+import { FIRM_LOGO_MAX_URL_CHARS, isAllowedFirmLogoUrl, isFirmLogoUploadClientEnabled } from "@/lib/firm-logo" // CARD4-FIRM-LOGO
 
 /** Director caps each identity field at 120 characters. */
 const DECK_IDENTITY_MAX_LENGTH = 120
@@ -51,6 +52,7 @@ export function DeckIdentityDialog({ isDark = false }: { isDark?: boolean }) {
   const contentRef = useRef<HTMLDivElement | null>(null)
   const openedContentRef = useRef<HTMLDivElement | null>(null)
   const enabled = isDeckIdentityEnabled()
+  const firmLogoEnabled = isFirmLogoUploadClientEnabled() // CARD4-FIRM-LOGO
   const [open, setOpen] = useState(false)
   const { form, presenter, save } = useDeckIdentityForm()
   const [draft, setDraft] = useState<DeckIdentityForm>({})
@@ -76,9 +78,13 @@ export function DeckIdentityDialog({ isDark = false }: { isDark?: boolean }) {
   if (!enabled) return null
 
   const logoUrl = draft.logoUrl?.trim() ?? ""
-  const logoLooksWrong = logoUrl.length > 0 && !/^https:\/\//i.test(logoUrl)
+  const logoMode = draft.logoMode ?? (logoUrl.length > 0 ? "explicit" : "inherit") // CARD4-FIRM-LOGO
+  const logoLooksWrong = firmLogoEnabled // CARD4-FIRM-LOGO
+    ? logoMode !== "clear" && logoUrl.length > 0 && !isAllowedFirmLogoUrl(logoUrl) // CARD4-FIRM-LOGO
+    : logoUrl.length > 0 && !/^https:\/\//i.test(logoUrl) // CARD4-FIRM-LOGO
 
   const onSave = () => {
+    if (firmLogoEnabled && logoLooksWrong) return // CARD4-FIRM-LOGO
     save(draft)
     setOpen(false)
   }
@@ -177,20 +183,48 @@ export function DeckIdentityDialog({ isDark = false }: { isDark?: boolean }) {
               <Label htmlFor="deck-identity-logo" className="text-xs">
                 Logo URL
               </Label>
+              {firmLogoEnabled && ( // CARD4-FIRM-LOGO
+                <div className="flex flex-wrap items-center gap-2 pb-1 text-xs" data-studio-deck-identity-logo-mode={logoMode}>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={logoMode === "clear"}
+                      onChange={(event) =>
+                        setDraft((prev) =>
+                          event.target.checked
+                            ? { ...prev, logoMode: "clear", logoUrl: "" }
+                            : { ...prev, logoMode: "inherit", logoUrl: "" }
+                        )
+                      }
+                    />
+                    <span>No logo for this deck</span>
+                  </label>
+                  <Link href="/settings/profile" className="underline underline-offset-2 hover:no-underline">
+                    Manage firm logo in profile
+                  </Link>
+                </div>
+              )}
               <Input
                 id="deck-identity-logo"
-                aria-invalid={studioShell ? logoLooksWrong : undefined}
-                aria-describedby={studioShell && logoLooksWrong ? "deck-identity-logo-warning" : undefined}
-                maxLength={DECK_IDENTITY_MAX_LENGTH}
-                value={draft.logoUrl ?? ""}
-                placeholder="Optional — https://…"
+                aria-invalid={studioShell || firmLogoEnabled ? logoLooksWrong : undefined}
+                aria-describedby={(studioShell || firmLogoEnabled) && logoLooksWrong ? "deck-identity-logo-warning" : undefined}
+                maxLength={firmLogoEnabled ? FIRM_LOGO_MAX_URL_CHARS : DECK_IDENTITY_MAX_LENGTH}
+                disabled={firmLogoEnabled && logoMode === "clear"}
+                value={firmLogoEnabled && logoMode === "clear" ? "" : (draft.logoUrl ?? "")}
+                placeholder={firmLogoEnabled ? "Default from Brand Kit or profile" : "Optional — https://…"}
                 onChange={(event) =>
-                  setDraft((prev) => ({ ...prev, logoUrl: event.target.value }))
+                  setDraft((prev) =>
+                    firmLogoEnabled
+                      ? { ...prev, logoUrl: event.target.value, logoMode: event.target.value.trim() ? "explicit" : "inherit" }
+                      : { ...prev, logoUrl: event.target.value }
+                  )
                 }
               />
               {logoLooksWrong && (
-                <p data-studio-deck-identity-warning={studioShell ? "true" : undefined} id={studioShell ? "deck-identity-logo-warning" : undefined} role={studioShell ? "alert" : undefined} className="text-xs text-amber-600 dark:text-amber-400">
-                  Must start with https:// — anything else is ignored.
+                <p data-studio-deck-identity-warning={studioShell ? "true" : undefined} id={studioShell || firmLogoEnabled ? "deck-identity-logo-warning" : undefined} role={studioShell || firmLogoEnabled ? "alert" : undefined} className="text-xs text-amber-600 dark:text-amber-400">
+                  {firmLogoEnabled
+                    ? "Only uploaded Deckster firm logo URLs are allowed. Upload your logo in Profile settings."
+                    : "Must start with https:// — anything else is ignored."}
                 </p>
               )}
             </div>
@@ -200,7 +234,7 @@ export function DeckIdentityDialog({ isDark = false }: { isDark?: boolean }) {
             <Button data-studio-deck-identity-action={studioShell ? "cancel" : undefined} variant="ghost" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button data-studio-deck-identity-action={studioShell ? "save" : undefined} onClick={onSave}>Save</Button>
+            <Button data-studio-deck-identity-action={studioShell ? "save" : undefined} disabled={firmLogoEnabled && logoLooksWrong} onClick={onSave}>Save</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
