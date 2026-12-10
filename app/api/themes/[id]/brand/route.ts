@@ -4,6 +4,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth-options'
 import { requireApprovedUser } from '@/lib/api-hardening'
 import { restEntitlementHeaders } from '@/lib/director-rest-entitlement'
+import { isAllowedFirmLogoUrl, isFirmLogoUploadServerEnabled } from '@/lib/firm-logo' // CARD4-FIRM-LOGO
 import {
   BRAND_RECORD_MAX_BODY_BYTES,
   brandRecordIsEmpty,
@@ -106,6 +107,7 @@ export async function PUT(
   }
   const checked = validateBrandRecord(payload)
   if (!checked.ok) return refuse(422, 'invalid_brand', { field: checked.field })
+  if (isFirmLogoUploadServerEnabled() && checked.record.logo_url && !isAllowedFirmLogoUrl(checked.record.logo_url)) return refuse(422, 'invalid_brand', { field: 'logo_url' }) // CARD4-FIRM-LOGO
   if (brandRecordIsEmpty(checked.record) && new URL(req.url).searchParams.get('clear') !== '1') return refuse(400, 'clear_refused')
   try {
     const r = await fetch(

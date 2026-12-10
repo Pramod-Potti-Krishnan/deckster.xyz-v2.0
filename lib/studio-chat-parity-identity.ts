@@ -26,6 +26,41 @@ export interface ChatParityIdentityDeps {
 type Result = ChatParityResultData
 const fail = (id: string, code: Parameters<typeof chatParityResult>[2]) => chatParityResult(id, 'failed', code)
 
+// CARD4-FIRM-LOGO START
+const CARD4_CHAT_LOGO_PREFIX = '/storage/v1/object/public/firm-logos/'
+const CARD4_CHAT_LOGO_OBJECT_RE = /^[A-Za-z0-9_-]{1,128}\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.(png|jpg)$/
+const CARD4_CHAT_LOGO_FORBIDDEN_RE = /\.\.|%2f|%5c|\\/i
+const CARD4_CHAT_LOGO_CTRL_WS_RE = /[\u0000-\u001f\u007f\s]/
+
+function isAllowedCard4ChatLogoUrl(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false
+  const text = raw.trim()
+  if (text.length === 0 || text.length > 2048) return false
+  if (CARD4_CHAT_LOGO_CTRL_WS_RE.test(text) || CARD4_CHAT_LOGO_FORBIDDEN_RE.test(text)) return false
+  if (text.includes('?') || text.includes('#')) return false
+  const envOrigin = process.env.DECKSTER_LOGO_STORAGE_ORIGIN || process.env.NEXT_PUBLIC_SUPABASE_URL || ''
+  let expectedOrigin = ''
+  try {
+    const o = new URL(envOrigin.trim())
+    if (o.protocol !== 'https:' || !o.hostname || o.username || o.password) return false
+    expectedOrigin = o.origin
+  } catch {
+    return false
+  }
+  try {
+    const parsed = new URL(text)
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false
+    if (parsed.origin !== expectedOrigin || parsed.search !== '' || parsed.hash !== '') return false
+    if (!parsed.pathname.startsWith(CARD4_CHAT_LOGO_PREFIX)) return false
+    const objectPath = parsed.pathname.slice(CARD4_CHAT_LOGO_PREFIX.length)
+    if (!CARD4_CHAT_LOGO_OBJECT_RE.test(objectPath)) return false
+    return text === `${expectedOrigin}${CARD4_CHAT_LOGO_PREFIX}${objectPath}`
+  } catch {
+    return false
+  }
+}
+// CARD4-FIRM-LOGO END
+
 /** Runs one identity request (the action is one of CHAT_PARITY_ACTIONS.identity) to a known status. */
 export async function runChatParityIdentityAction(request: ChatParityRequest, presentationId: string | null, deps: ChatParityIdentityDeps): Promise<Result> {
   const id = request.requestId
@@ -34,6 +69,7 @@ export async function runChatParityIdentityAction(request: ChatParityRequest, pr
   for (const key of ['image_url', 'logo_url'] as const) {
     if ((request.action === 'set_logo' && key === 'image_url') || (request.action === 'set_deck_identity' && key === 'logo_url' && request.args[key] !== undefined && request.args[key] !== null)) {
       if (!cleanLogoUrl(request.args[key])) return fail(id, 'invalid_url')
+      if (process.env.NEXT_PUBLIC_STUDIO_FIRM_LOGO_UPLOAD_ENABLED === 'true' && !isAllowedCard4ChatLogoUrl(request.args[key])) return fail(id, 'invalid_url') // CARD4-FIRM-LOGO
     }
   }
   const args = chatParityIdentityArgs(request.action, request.args)

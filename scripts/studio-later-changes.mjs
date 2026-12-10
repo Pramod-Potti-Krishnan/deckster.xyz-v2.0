@@ -147,6 +147,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-pl60b-publish-preview-ticket-strip.mjs')).PL60B_SCOPE_FILES, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-60b the Publish preview frame asks for a view ticket (NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED; no .env.example block)
   ...(await import('./studio-voice-provider-adapter-strip.mjs')).SCOPE_FILES, // LATER-CHANGE: LEAD-VOICE-GROK, voice speech provider adapter (STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED)
   ...(await import('./studio-pl70-stepb-b3a-strip.mjs')).PL70_B3A_SCOPE_FILES, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-70 Step B Slice B3a server consumers read deck bindings (STUDIO_DECK_BINDINGS_SHADOW_V1_ENABLED / STUDIO_DECK_BINDINGS_V1_ENABLED)
+  ...(await import('./studio-card4-firm-logo-strip.mjs')).STUDIO_CARD4_FIRM_LOGO_SCOPE_FILES, // LATER-CHANGE: OWNER-G, Card 4C + 4D firm logo upload and own-storage allowlist (STUDIO_FIRM_LOGO_UPLOAD_ENABLED / NEXT_PUBLIC_STUDIO_FIRM_LOGO_UPLOAD_ENABLED)
   // one line per later change, above this comment
 ])
 
@@ -241,6 +242,7 @@ export const LATER_ENV_BLOCKS = [
   (await import('./studio-voice-router-only-strip.mjs')).ENV_BLOCK, // LATER-CHANGE: LEAD-VOICE-GROK, narration router-only adapter (NARRATION_ROUTER_ONLY_ENABLED)
   (await import('./studio-voice-provider-adapter-strip.mjs')).ENV_BLOCK, // LATER-CHANGE: LEAD-VOICE-GROK, voice speech provider adapter (STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED)
   (await import('./studio-pl70-stepb-b3a-strip.mjs')).PL70_B3A_ENV_BLOCK, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-70 Step B Slice B3a server consumers read deck bindings (STUDIO_DECK_BINDINGS_SHADOW_V1_ENABLED / STUDIO_DECK_BINDINGS_V1_ENABLED)
+  (await import('./studio-card4-firm-logo-strip.mjs')).STUDIO_CARD4_FIRM_LOGO_ENV_BLOCK, // LATER-CHANGE: OWNER-G, Card 4C + 4D firm logo upload and own-storage allowlist (STUDIO_FIRM_LOGO_UPLOAD_ENABLED / NEXT_PUBLIC_STUDIO_FIRM_LOGO_UPLOAD_ENABLED)
   // one line per later change, above this comment
 ]
 
@@ -364,6 +366,7 @@ export const LATER_STRIPS = [
   (await import('./studio-pl60b-publish-preview-ticket-strip.mjs')).stripPl60bPublishPreviewTicket, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-60b the Publish preview frame asks for a view ticket (NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED; no .env.example block)
   (await import('./studio-voice-provider-adapter-strip.mjs')).stripVoiceSpeechProvider, // LATER-CHANGE: LEAD-VOICE-GROK, voice speech provider adapter (STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED)
   (await import('./studio-pl70-stepb-b3a-strip.mjs')).stripPl70StepBB3a, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-70 Step B Slice B3a server consumers read deck bindings (STUDIO_DECK_BINDINGS_SHADOW_V1_ENABLED / STUDIO_DECK_BINDINGS_V1_ENABLED)
+  (await import('./studio-card4-firm-logo-strip.mjs')).stripStudioCard4FirmLogo, // LATER-CHANGE: OWNER-G, Card 4C + 4D firm logo upload and own-storage allowlist (STUDIO_FIRM_LOGO_UPLOAD_ENABLED / NEXT_PUBLIC_STUDIO_FIRM_LOGO_UPLOAD_ENABLED)
   // one line per later change, above this comment
 ]
 
