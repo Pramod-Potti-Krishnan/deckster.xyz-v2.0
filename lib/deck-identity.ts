@@ -27,6 +27,7 @@ export interface DeckIdentity {
   date?: string;
   confidentiality?: string;
   logo_url?: string;
+  logo_source?: 'profile' | 'explicit'; // CARD4-FIRM-LOGO
   source: DeckIdentitySource;
 }
 
@@ -305,16 +306,25 @@ export function buildDeckIdentity(input: BuildDeckIdentityInput = {}): DeckIdent
       company ||
         confidentiality ||
         resolvedLogo.state === 'explicit' ||
+        resolvedLogo.state === 'clear' ||
         resolvedLogo.state === 'brand_kit'
     );
     const hasProfileValue = Boolean(presenter || resolvedLogo.state === 'profile');
     if (!hasProfileValue && !hasFormValue) return null;
+    const logoFields: Pick<DeckIdentity, 'logo_url' | 'logo_source'> =
+      resolvedLogo.state === 'clear'
+        ? { logo_url: '' }
+        : resolvedLogo.state === 'profile' || resolvedLogo.state === 'brand_kit'
+          ? { logo_url: resolvedLogo.logoUrl, logo_source: 'profile' }
+          : resolvedLogo.state === 'explicit'
+            ? { logo_url: resolvedLogo.logoUrl }
+            : {};
     return {
       ...(presenter ? { presenter } : {}),
       ...(company ? { company } : {}),
       date: formatDeckIdentityDate(input.now),
       ...(confidentiality ? { confidentiality } : {}),
-      ...(resolvedLogo.logoUrl ? { logo_url: resolvedLogo.logoUrl } : {}),
+      ...logoFields,
       source: hasFormValue ? 'form' : 'profile',
     };
   }
