@@ -676,7 +676,7 @@ await check("6. lib/deck-identity.ts: 3-state precedence (explicit/clear > Brand
     globals: { window: fakeWindow },
   }).load("lib/deck-identity.ts")
 
-  // 1. Explicit per-deck asset beats Brand Kit AND profile default
+  // 1. Explicit per-deck asset beats Brand Kit AND profile default; omits logo_source
   const explicit = idOn.buildDeckIdentity({
     sessionName: "Ada",
     form: { logoMode: "explicit", logoUrl: VALID_LONG_LOGO_URL },
@@ -685,9 +685,10 @@ await check("6. lib/deck-identity.ts: 3-state precedence (explicit/clear > Brand
     now: FIXED_NOW,
   })
   assert.equal(explicit.logo_url, VALID_LONG_LOGO_URL, ">=150-char explicit URL preserved unchanged")
+  assert.equal("logo_source" in explicit, false, "explicit asset omits logo_source")
   assert.equal(explicit.source, "form")
 
-  // 2. Explicit CLEAR suppresses BOTH Brand Kit AND profile default across reload!
+  // 2. Explicit CLEAR emits logo_url: "" (Director !882 LOGO_CLEAR) and suppresses BOTH Brand Kit & profile default across reload!
   idOn.writeDeckIdentityForm({ logoMode: "clear" })
   const reloadedForm = idOn.readDeckIdentityForm()
   assert.deepEqual(plain(reloadedForm), { logoMode: "clear" })
@@ -698,10 +699,12 @@ await check("6. lib/deck-identity.ts: 3-state precedence (explicit/clear > Brand
     profileFirmLogoUrl: VALID_LOGO_C,
     now: FIXED_NOW,
   })
-  assert.equal("logo_url" in cleared, false, "explicit clear MUST suppress Brand Kit & profile default")
+  assert.equal(cleared.logo_url, "", "explicit clear MUST emit exact empty string logo_url: ''")
+  assert.equal("logo_source" in cleared, false, "explicit clear omits logo_source")
   assert.equal(cleared.company, "Acme")
+  assert.equal(cleared.source, "form")
 
-  // Clear with nothing else known -> returns null (zero placeholder!)
+  // Clear with nothing else known (no presenter/company/confidentiality) -> still returns non-null DeckIdentity with logo_url: ""!
   const clearedAlone = idOn.buildDeckIdentity({
     sessionName: null,
     form: reloadedForm,
@@ -709,9 +712,14 @@ await check("6. lib/deck-identity.ts: 3-state precedence (explicit/clear > Brand
     profileFirmLogoUrl: VALID_LOGO_C,
     now: FIXED_NOW,
   })
-  assert.equal(clearedAlone, null)
+  assert.deepEqual(plain(clearedAlone), {
+    date: "2026-12-10",
+    logo_url: "",
+    source: "form",
+  })
+  assert.equal("logo_source" in clearedAlone, false)
 
-  // 3. Inherit: Brand Kit beats profile default
+  // 3. Inherit: Brand Kit (Studio's Standard-kit fallback) beats profile default and emits logo_source: "profile"
   idOn.writeDeckIdentityForm({ logoMode: "inherit" })
   const kitWins = idOn.buildDeckIdentity({
     sessionName: "Ada",
@@ -721,9 +729,10 @@ await check("6. lib/deck-identity.ts: 3-state precedence (explicit/clear > Brand
     now: FIXED_NOW,
   })
   assert.equal(kitWins.logo_url, VALID_LOGO_B)
+  assert.equal(kitWins.logo_source, "profile", "Standard Brand Kit fallback emits logo_source: 'profile'")
   assert.equal(kitWins.source, "form")
 
-  // 4. Inherit: Profile default applies when Brand Kit has no logo (source stays "profile"!)
+  // 4. Inherit: Profile default applies when Brand Kit has no logo and emits logo_source: "profile" (source stays "profile"!)
   const profileWins = idOn.buildDeckIdentity({
     sessionName: "Ada",
     form: {},
@@ -732,6 +741,7 @@ await check("6. lib/deck-identity.ts: 3-state precedence (explicit/clear > Brand
     now: FIXED_NOW,
   })
   assert.equal(profileWins.logo_url, VALID_LOGO_C)
+  assert.equal(profileWins.logo_source, "profile", "profile default emits logo_source: 'profile'")
   assert.equal(profileWins.source, "profile")
 
   // Profile default rejects external non-own-storage URL
@@ -743,8 +753,9 @@ await check("6. lib/deck-identity.ts: 3-state precedence (explicit/clear > Brand
     now: FIXED_NOW,
   })
   assert.equal("logo_url" in externalRejected, false, "external URLs rejected at all 3 tiers")
+  assert.equal("logo_source" in externalRejected, false)
 
-  // 5. Absent everywhere -> no logo_url, zero placeholder
+  // 5. Absent everywhere -> omits BOTH logo_url and logo_source, zero placeholder
   const absent = idOn.buildDeckIdentity({
     sessionName: "Ada",
     form: {},
@@ -753,13 +764,29 @@ await check("6. lib/deck-identity.ts: 3-state precedence (explicit/clear > Brand
     now: FIXED_NOW,
   })
   assert.equal("logo_url" in absent, false)
+  assert.equal("logo_source" in absent, false)
   assert.equal(idOn.buildDeckIdentity({ sessionName: null, form: {}, brandKit: null, profileFirmLogoUrl: null, now: FIXED_NOW }), null)
 
-  // Flag OFF: cleanLogoUrl allows generic https:// (exact M358 parity)
+  // Flag OFF: cleanLogoUrl allows generic https:// and buildDeckIdentity emits ZERO logo_source & ZERO logo_url: "" (100% M358 parity)
   const idOff = createWorld({
     env: { NEXT_PUBLIC_STUDIO_FIRM_LOGO_UPLOAD_ENABLED: "false", NEXT_PUBLIC_SUPABASE_URL: ORIGIN },
   }).load("lib/deck-identity.ts")
   assert.equal(idOff.cleanLogoUrl(EXTERNAL_URL), EXTERNAL_URL)
+  const offClear = idOff.buildDeckIdentity({
+    sessionName: "Ada",
+    form: { logoMode: "clear" },
+    brandKit: { logo_url: VALID_LOGO_B },
+    profileFirmLogoUrl: VALID_LOGO_C,
+    now: FIXED_NOW,
+  })
+  assert.deepEqual(plain(offClear), { presenter: "Ada", date: "2026-12-10", source: "profile" })
+  assert.equal("logo_url" in offClear, false, "flag OFF: zero logo_url: ''")
+  assert.equal("logo_source" in offClear, false, "flag OFF: zero logo_source")
+  assert.equal(
+    idOff.buildDeckIdentity({ sessionName: null, form: { logoMode: "clear" }, profileFirmLogoUrl: VALID_LOGO_C, now: FIXED_NOW }),
+    null,
+    "flag OFF: clear alone still returns null"
+  )
 })
 
 // ============================================================================

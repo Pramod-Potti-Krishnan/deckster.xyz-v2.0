@@ -206,6 +206,10 @@ export const STUDIO_CARD4_FIRM_LOGO_REVERSE_HUNKS = {
   ],
   "lib/deck-identity.ts": [
     [
+      "  logo_source?: 'profile' | 'explicit'; // CARD4-FIRM-LOGO\n",
+      ""
+    ],
+    [
       "/** Three-state per-deck logo choice (Card 4C): inherit from Brand Kit/Profile, explicit own-storage asset, or explicit clear. */ // CARD4-FIRM-LOGO\nexport type DeckIdentityLogoMode = 'inherit' | 'explicit' | 'clear'; // CARD4-FIRM-LOGO\n\n",
       ""
     ],
@@ -230,7 +234,7 @@ export const STUDIO_CARD4_FIRM_LOGO_REVERSE_HUNKS = {
       ""
     ],
     [
-      "  // CARD4-FIRM-LOGO START\n  if (\n    isCard4FirmLogoEnabled() &&\n    (input.brandKit !== undefined ||\n      input.profileFirmLogoUrl !== undefined ||\n      form.logoMode !== undefined ||\n      input.configuredOrigin !== undefined)\n  ) {\n    const kitOverride = brandKitIdentityOverride(input.brandKit);\n    const company = cleanIdentityValue(kitOverride ? kitOverride.company : form.company);\n    const confidentiality = cleanIdentityValue(kitOverride ? kitOverride.confidentiality : form.confidentiality);\n    const resolvedLogo = resolveDeckIdentityLogo({\n      form,\n      brandKit: input.brandKit,\n      profileFirmLogoUrl: input.profileFirmLogoUrl,\n      configuredOrigin: input.configuredOrigin,\n    });\n    const hasFormValue = Boolean(\n      company ||\n        confidentiality ||\n        resolvedLogo.state === 'explicit' ||\n        resolvedLogo.state === 'brand_kit'\n    );\n    const hasProfileValue = Boolean(presenter || resolvedLogo.state === 'profile');\n    if (!hasProfileValue && !hasFormValue) return null;\n    return {\n      ...(presenter ? { presenter } : {}),\n      ...(company ? { company } : {}),\n      date: formatDeckIdentityDate(input.now),\n      ...(confidentiality ? { confidentiality } : {}),\n      ...(resolvedLogo.logoUrl ? { logo_url: resolvedLogo.logoUrl } : {}),\n      source: hasFormValue ? 'form' : 'profile',\n    };\n  }\n  // CARD4-FIRM-LOGO END\n",
+      "  // CARD4-FIRM-LOGO START\n  if (\n    isCard4FirmLogoEnabled() &&\n    (input.brandKit !== undefined ||\n      input.profileFirmLogoUrl !== undefined ||\n      form.logoMode !== undefined ||\n      input.configuredOrigin !== undefined)\n  ) {\n    const kitOverride = brandKitIdentityOverride(input.brandKit);\n    const company = cleanIdentityValue(kitOverride ? kitOverride.company : form.company);\n    const confidentiality = cleanIdentityValue(kitOverride ? kitOverride.confidentiality : form.confidentiality);\n    const resolvedLogo = resolveDeckIdentityLogo({\n      form,\n      brandKit: input.brandKit,\n      profileFirmLogoUrl: input.profileFirmLogoUrl,\n      configuredOrigin: input.configuredOrigin,\n    });\n    const hasFormValue = Boolean(\n      company ||\n        confidentiality ||\n        resolvedLogo.state === 'explicit' ||\n        resolvedLogo.state === 'clear' ||\n        resolvedLogo.state === 'brand_kit'\n    );\n    const hasProfileValue = Boolean(presenter || resolvedLogo.state === 'profile');\n    if (!hasProfileValue && !hasFormValue) return null;\n    const logoFields: Pick<DeckIdentity, 'logo_url' | 'logo_source'> =\n      resolvedLogo.state === 'clear'\n        ? { logo_url: '' }\n        : resolvedLogo.state === 'profile' || resolvedLogo.state === 'brand_kit'\n          ? { logo_url: resolvedLogo.logoUrl, logo_source: 'profile' }\n          : resolvedLogo.state === 'explicit'\n            ? { logo_url: resolvedLogo.logoUrl }\n            : {};\n    return {\n      ...(presenter ? { presenter } : {}),\n      ...(company ? { company } : {}),\n      date: formatDeckIdentityDate(input.now),\n      ...(confidentiality ? { confidentiality } : {}),\n      ...logoFields,\n      source: hasFormValue ? 'form' : 'profile',\n    };\n  }\n  // CARD4-FIRM-LOGO END\n",
       ""
     ],
     [
