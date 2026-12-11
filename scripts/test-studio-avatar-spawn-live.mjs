@@ -18,6 +18,7 @@ import {
   AVATAR_SPAWN_LIVE_COEXIST_SCOPE_FILES,
   AVATAR_SPAWN_LIVE_CANCEL_SCOPE_FILES,
   AVATAR_SPAWN_LIVE_PACKS_SCOPE_FILES,
+  AVATAR_SPAWN_LIVE_ERASE_SCOPE_FILES,
   AVATAR_SPAWN_LIVE_SCOPE_FILES,
   stripAvatarSpawnLive,
 } from './studio-avatar-spawn-live-strip.mjs'
@@ -77,6 +78,7 @@ const ROUTES = [
   'app/api/avatar/spawn/[id]/route.ts',
   'app/api/avatar/spawn/[id]/pick/route.ts',
   'app/api/avatar/spawn/[id]/cancel/route.ts',
+  'app/api/avatar/spawn/packs/[id]/route.ts',
 ]
 
 const SRC = {
@@ -384,9 +386,9 @@ async function runHttpClientSuite(httpSource = SRC.http) {
   assert.equal(listed[0].displayName, 'My Clay Pal')
   assert.equal(listed[0].packBaseUrl, `/api/avatar/pack/${PACK_ID}`)
 
-  // deletePack calls DELETE /api/avatar/spawn/{jobId} and returns { erased: true }.
-  const receipt = await client.deletePack(PACK_ID)
-  assert.deepEqual(receipt, { id: PACK_ID, erased: true })
+  // Existing explicit job DELETE is still supported.
+  const receipt = await client.deletePack(JOB_ID)
+  assert.deepEqual(receipt, { id: JOB_ID, erased: true })
 
   // Refusal maps cleanly and never loops; failure throws cleanly.
   const refusedClient = new httpMod.HttpSpawnClient({
@@ -433,7 +435,7 @@ function defer() {
   return { promise, resolve, reject }
 }
 
-function mountLiveSpawn(client) {
+function mountLiveSpawn(client, { startAtConsent = true } = {}) {
   const require = createRequire(import.meta.url)
   const modules = new Map()
   const imports = {
@@ -466,7 +468,7 @@ function mountLiveSpawn(client) {
 
   const { StudioAvatarSpawnApp } = load(APP_REL)
   const root = new Root()
-  root.setElement(React.createElement(StudioAvatarSpawnApp, { userId: USER_A, client, startAtConsent: true }))
+  root.setElement(React.createElement(StudioAvatarSpawnApp, { userId: USER_A, client, startAtConsent }))
   root.flush()
   const nodes = (type, filter = () => true) => hostNodes(root.tree).filter(node => node.type === type && filter(node))
   const button = label => nodes('button', node => textOf(node).trim() === label)[0]
@@ -567,9 +569,131 @@ async function runCancelUI() {
   }
 }
 
+async function runGeneratedEraseRoute() {
+  const { url: proxyUrl } = await loadTs(SRC.proxy)
+  const { url: registryUrl } = await loadTs(read('lib/server/avatar-pack-access.ts'))
+  const { url: authUrl } = await loadTs('export async function getServerSession() { return globalThis.__eraseFixtureSession }')
+  const { url: authOptionsUrl } = await loadTs('export const authOptions = {}')
+  const { mod: route } = await loadTs(read('app/api/avatar/spawn/packs/[id]/route.ts'), {
+    'next-auth': authUrl,
+    '@/lib/auth-options': authOptionsUrl,
+    '@/lib/server/avatar-pack-access': registryUrl,
+    '@/lib/server/avatar-spawn-proxy': proxyUrl,
+  })
+  const previousEnv = process.env
+  const previousFetch = globalThis.fetch
+  const calls = []
+  let receipt = { erased: true, spawns: 1, packs: 1, files: 3, jobId: 'private-fixture-job' }
+  process.env = { ...ENV_ON, AVATAR_SPAWN_ALLOWED_USERS: '[]' }
+  globalThis.__eraseFixtureSession = { user: { id: USER_A } }
+  globalThis.fetch = async (url, init) => {
+    calls.push([String(url), init])
+    const owner = init.headers['X-Spawn-User']
+    const accepted = owner === USER_A && url === `${UPSTREAM_URL}/v1/packs/${PACK_ID}`
+    return Response.json(accepted ? receipt : { error: 'Not found' }, { status: accepted ? 200 : 404 })
+  }
+  const erase = id => route.DELETE(new Request(`http://studio.test/api/avatar/spawn/packs/${id}`, {
+    method: 'DELETE', headers: { 'X-Spawn-User': USER_B },
+  }), { params: Promise.resolve({ id }) })
+
+  try {
+    const res = await erase(PACK_ID)
+    assert.equal(res.status, 200)
+    assert.equal(res.headers.get('cache-control'), 'private, no-store')
+    assert.deepEqual(await res.json(), { id: PACK_ID, erased: true })
+    assert.equal(calls[0][1].headers['X-Spawn-User'], USER_A)
+    assert.equal(calls[0][1].method, 'DELETE')
+    assert.equal(calls[0][1].body, undefined)
+    assert.equal(calls[0][1].redirect, 'error')
+
+    receipt = { erased: false, spawns: 0, packs: 0, files: 0 }
+    assert.deepEqual(await (await erase(PACK_ID)).json(), { id: PACK_ID, erased: false })
+    receipt = { erased: 'true', spawns: 1, packs: 1, files: 3 }
+    assert.equal((await erase(PACK_ID)).status, 503)
+
+    const unknown = await erase('u-' + 'z'.repeat(26))
+    assert.equal(unknown.status, 404)
+    const uniform = await unknown.text()
+    globalThis.__eraseFixtureSession = { user: { id: USER_B } }
+    const other = await erase(PACK_ID)
+    assert.equal(other.status, 404)
+    assert.equal(await other.text(), uniform)
+    assert.equal(calls.at(-1)[1].headers['X-Spawn-User'], USER_B)
+
+    const checked = calls.length
+    globalThis.__eraseFixtureSession = null
+    assert.equal(await (await erase(PACK_ID)).text(), uniform)
+    globalThis.__eraseFixtureSession = { user: { id: USER_A } }
+    process.env.AVATAR_COMPANIONS_REGISTRY = JSON.stringify([{ id: PACK_ID, displayName: 'Fixture', owner: { userId: USER_A } }])
+    assert.equal(await (await erase(PACK_ID)).text(), uniform)
+    assert.equal(await (await erase('malformed')).text(), uniform)
+    process.env.STUDIO_AVATAR_SPAWN_LIVE_ENABLED = 'false'
+    assert.equal(await (await erase(PACK_ID)).text(), uniform)
+    assert.equal(calls.length, checked)
+  } finally {
+    process.env = previousEnv
+    globalThis.fetch = previousFetch
+    delete globalThis.__eraseFixtureSession
+  }
+}
+
+async function runGeneratedEraseUI() {
+  const { url: libUrl } = await loadTs(SRC.lib)
+  const { mod: http } = await loadTs(SRC.http, { './studio-avatar-spawn': libUrl })
+  const generated = { id: PACK_ID, displayName: 'Fixture', packBaseUrl: `/api/avatar/pack/${PACK_ID}` }
+  const listPath = '/api/avatar/companions'
+  const erasePath = '/api/avatar/spawn/packs/' + PACK_ID
+
+  for (const scenario of ['confirmed', 'negative', 'missing', 'mismatch', 'stale', 'fallback']) {
+    const calls = []
+    let erased = false
+    const client = new http.HttpSpawnClient({
+      userId: USER_A,
+      storage: null,
+      fetch: async (url, init) => {
+        calls.push([url, init.method])
+        if (url === listPath) {
+          const hide = erased && scenario !== 'stale'
+          const current = !(erased && scenario === 'fallback')
+          return Response.json({ companions: hide ? [] : [generated] }, {
+            headers: current ? { 'X-Avatar-Generated-Packs': 'current' } : {},
+          })
+        }
+        assert.equal(url, erasePath)
+        assert.equal(init.method, 'DELETE')
+        if (scenario === 'missing') return new Response(null, { status: 404 })
+        erased = !['negative', 'mismatch'].includes(scenario)
+        return Response.json({ id: scenario === 'mismatch' ? 'fixture-other' : PACK_ID, erased: scenario !== 'negative' })
+      },
+    })
+
+    const app = mountLiveSpawn(client, { startAtConsent: false })
+    const rows = () => app.nodes('li', node => node.props['data-sas-companion'] === PACK_ID).length
+    try {
+      await app.settle()
+      assert.equal(rows(), 1)
+      await app.click('Delete')
+      await app.click('Delete companion')
+      if (scenario === 'confirmed') {
+        assert.equal(rows(), 0)
+        assert.match(app.text(), /Deleted Fixture\./)
+      } else {
+        assert.equal(rows(), 1, scenario)
+        assert.doesNotMatch(app.text(), /Deleted Fixture\./)
+        assert.match(app.text(), /could not confirm deletion/)
+      }
+      assert.deepEqual(calls, [[listPath, 'GET'], [erasePath, 'DELETE'], ...(erased ? [[listPath, 'GET']] : [])])
+    } finally {
+      app.root.unmount()
+    }
+  }
+}
+
 await check('Server spawn proxy dark mode, allow-list of one, owner erase, consent placeholder-2, W4 headers, packBaseUrl mapping, 503 fail-closed', () => runProxySuite())
 await check('HttpSpawnClient offline lifecycle, placeholder-2 wording, local displayName isolation, refusal/failure handling', () => runHttpClientSuite())
 await check('Live cancellation confirms the matching receipt, drops the preview, and rejects stale work', () => runCancelUI())
+await check('Generated erase route scopes owner, preserves privacy and sanitizes the receipt', () => runGeneratedEraseRoute())
+await check('Fresh generated-pack erase awaits a matching receipt and authoritative refreshed state', () => runGeneratedEraseUI())
 await check('Zero console.* calls, zero browser-side server-secret references, clean strip & env block', () => {
   const stripComments = text => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1')
   for (const rel of [PROXY_REL, LIB_REL, HTTP_REL, APP_REL, ...ROUTES]) {
@@ -619,9 +743,20 @@ await check('Zero console.* calls, zero browser-side server-secret references, c
     'scripts/test-studio-avatar-pack-route.mjs',
     'scripts/test-studio-avatar-spawn-live.mjs',
   ].sort(), 'generated pack integration is fenced separately')
+  assert.deepEqual([...AVATAR_SPAWN_LIVE_ERASE_SCOPE_FILES].sort(), [
+    'app/api/avatar/spawn/packs/[id]/route.ts',
+    'components/studio-avatar-spawn/studio-avatar-spawn-app.tsx',
+    'lib/server/avatar-pack-access.ts',
+    'lib/server/avatar-spawn-proxy.ts',
+    'lib/studio-avatar-spawn-http.ts',
+    'lib/studio-avatar-spawn.ts',
+    'scripts/studio-avatar-spawn-live-strip.mjs',
+    'scripts/test-studio-avatar-pack-route.mjs',
+    'scripts/test-studio-avatar-spawn-live.mjs',
+  ].sort(), 'generated pack erasure is fenced separately')
   assert.deepEqual(AVATAR_SPAWN_LIVE_SCOPE_FILES, new Set([
     ...AVATAR_SPAWN_LIVE_BASE_SCOPE_FILES, ...AVATAR_SPAWN_LIVE_COEXIST_SCOPE_FILES,
-    ...AVATAR_SPAWN_LIVE_CANCEL_SCOPE_FILES, ...AVATAR_SPAWN_LIVE_PACKS_SCOPE_FILES,
+    ...AVATAR_SPAWN_LIVE_CANCEL_SCOPE_FILES, ...AVATAR_SPAWN_LIVE_PACKS_SCOPE_FILES, ...AVATAR_SPAWN_LIVE_ERASE_SCOPE_FILES,
   ]), 'the existing registry sees both Avatar fences')
 })
 

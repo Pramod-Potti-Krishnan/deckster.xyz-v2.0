@@ -37,7 +37,8 @@ const LINK_REL = 'lib/server/avatar-pack-link.ts'
 const ACCESS_REL = 'lib/server/avatar-pack-access.ts'
 const PACK_ROUTE_REL = 'app/api/avatar/pack/[packId]/[...path]/route.ts'
 const COMPANIONS_ROUTE_REL = 'app/api/avatar/companions/route.ts'
-const NEW_FILES = [LINK_REL, ACCESS_REL, PACK_ROUTE_REL, COMPANIONS_ROUTE_REL, 'scripts/test-studio-avatar-pack-route.mjs']
+const ERASE_ROUTE_REL = 'app/api/avatar/spawn/packs/[id]/route.ts'
+const NEW_FILES = [LINK_REL, ACCESS_REL, PACK_ROUTE_REL, COMPANIONS_ROUTE_REL, ERASE_ROUTE_REL, 'scripts/test-studio-avatar-pack-route.mjs']
 const SRC = { link: read(LINK_REL), access: read(ACCESS_REL), pack: read(PACK_ROUTE_REL), companions: read(COMPANIONS_ROUTE_REL), spawnProxy: read('lib/server/avatar-spawn-proxy.ts') }
 
 // Made-up values only: the ids are computed (a repeated letter), the users are user-a / user-b, the links are the fake db.test shape of Supabase's signed URL.
@@ -635,7 +636,7 @@ async function sectionC(src, accessUrl, linkUrl) {
     globalThis.fetch = async (url, init) => {
       calls.push([String(url), init])
       if (url === 'https://spawn.test/v1/packs') {
-        const packs = [PACK_A, PACK_B, PACK_E, PACK_X, PACK_X, 'broken'].map(packId => ({ packId }))
+        const packs = [PACK_A, PACK_B, PACK_E, PACK_X, PACK_X].map(packId => ({ packId }))
         return Response.json({ packs }, { status: listStatus })
       }
       return Response.json(receipt)
@@ -643,7 +644,7 @@ async function sectionC(src, accessUrl, linkUrl) {
 
     setEnv(spawn); reset(); g.__avSession = { user: { id: USER_A } }
     const listed = await listGo()
-    eq(listed.headers.get('cache-control'), 'private, no-store', 'C generated list is never cached')
+    eq([listed.headers.get('cache-control'), listed.headers.get('X-Avatar-Generated-Packs')], ['private, no-store', 'current'], 'C generated list is never cached and marks an authoritative read')
     eq(await listed.json(), { companions: [
       { id: PACK_A, displayName: 'PK', packBaseUrl: BASE(PACK_A) },
       { id: PACK_X, displayName: 'My avatar', packBaseUrl: BASE(PACK_X) },
@@ -678,7 +679,9 @@ async function sectionC(src, accessUrl, linkUrl) {
     }
     receipt = validReceipt
     listStatus = 503
-    eq(await (await listGo()).json(), { companions: [{ id: PACK_A, displayName: 'PK', packBaseUrl: BASE(PACK_A) }] }, 'C Spawn outage leaves Step A listing intact')
+    const fallbackList = await listGo()
+    eq(fallbackList.headers.get('X-Avatar-Generated-Packs'), null, 'C offline fallback is never authoritative for confirming erasure')
+    eq(await fallbackList.json(), { companions: [{ id: PACK_A, displayName: 'PK', packBaseUrl: BASE(PACK_A) }] }, 'C Spawn outage leaves Step A listing intact')
     listStatus = 200
     for (const config of [
       { ...spawn, NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE: 'false' },
@@ -724,7 +727,7 @@ const afterABC = checks
 
 // ---------- D. flag-off identity and hygiene ----------
 for (const rel of [LINK_REL, ACCESS_REL]) ok(!/^import /m.test(SRC[rel === LINK_REL ? 'link' : 'access']) && !/^export .* from /m.test(SRC[rel === LINK_REL ? 'link' : 'access']), `D: ${rel} is import-free`)
-for (const [rel, text] of [[LINK_REL, SRC.link], [ACCESS_REL, SRC.access], [PACK_ROUTE_REL, SRC.pack], [COMPANIONS_ROUTE_REL, SRC.companions]]) ok(!/\bconsole\s*\./.test(text), `D: ${rel} makes no console call (a log line could carry an id or a link)`)
+for (const [rel, text] of [[LINK_REL, SRC.link], [ACCESS_REL, SRC.access], [PACK_ROUTE_REL, SRC.pack], [COMPANIONS_ROUTE_REL, SRC.companions], [ERASE_ROUTE_REL, read(ERASE_ROUTE_REL)]]) ok(!/\bconsole\s*\./.test(text), `D: ${rel} makes no console call (a log line could carry an id or a link)`)
 ok(!/\bprocess\s*\./.test(SRC.link) && !/\bprocess\s*\./.test(SRC.access) && !/\bfetch\s*\(/.test(SRC.link + SRC.access), 'D: the two modules read no environment themselves and make no network call')
 ok(!/node:fs|from 'fs'|process\s*\.\s*cwd/.test(SRC.pack), 'D: the pack route builds no file path from a request (no fs, no cwd)')
 const target = /function redirectTarget[\s\S]*?\n}\n/.exec(SRC.access)?.[0] ?? ''
@@ -739,7 +742,7 @@ eq(others.filter(f => /AVATAR_COMPANIONS_REGISTRY|AVATAR_PACK_BUCKET|AVATAR_PACK
 const browserSide = others.filter(f => f.startsWith('components/') || f.startsWith('hooks/') || (f.startsWith('app/') && !f.startsWith('app/api/')) || /^lib\/(?:studio-|avatar|companion)/.test(f) || /avatar|companion/i.test(f))
 eq(browserSide.filter(f => /SUPABASE_SERVICE_ROLE_KEY/.test(read(f))), [], 'D: no browser-side file names the service-role variable')
 ok(!/api\/avatar/.test(read('middleware.ts')), 'D: middleware does not match /api/avatar (each route does its own session and owner check)')
-for (const [rel, text] of [[LINK_REL, SRC.link], [ACCESS_REL, SRC.access], [PACK_ROUTE_REL, SRC.pack], [COMPANIONS_ROUTE_REL, SRC.companions], ['scripts/test-studio-avatar-pack-route.mjs', read('scripts/test-studio-avatar-pack-route.mjs')]]) {
+for (const [rel, text] of [[LINK_REL, SRC.link], [ACCESS_REL, SRC.access], [PACK_ROUTE_REL, SRC.pack], [COMPANIONS_ROUTE_REL, SRC.companions], [ERASE_ROUTE_REL, read(ERASE_ROUTE_REL)], ['scripts/test-studio-avatar-pack-route.mjs', read('scripts/test-studio-avatar-pack-route.mjs')]]) {
   ok(!/sk-[A-Za-z0-9]/.test(text) && !/eyJ[A-Za-z0-9]/.test(text), `D key scan: ${rel} has no sk- or JWT-shaped literal`)
   ok(!/[A-Za-z0-9+/_-]{40,}/.test(text.replace(/(^|\s)\/\/[^\n]*/g, '$1').replace(/https?:\/\/\S+/g, '')), `D key scan: ${rel} has no long random-looking token`)
   ok(!/\b(?:password|passwd|secret|api[_-]?key|service[_-]?role[_-]?key|private[_-]?key)\b['"]?\s*[:=]\s*['"][^'"\s]{4,}['"]/i.test(text), `D key scan: ${rel} has no secret-looking assignment`)

@@ -178,14 +178,14 @@ async function generatedPackRequest(
   }
 }
 
-export async function listGeneratedSpawnPacks(userId: string, deps: GeneratedPackDeps): Promise<string[]> {
+export async function listGeneratedSpawnPacks(userId: string, deps: GeneratedPackDeps): Promise<string[] | null> {
   const payload = (await generatedPackRequest(userId, deps, '/v1/packs', { method: 'GET' })) as { packs?: unknown } | null
-  if (!Array.isArray(payload?.packs)) return []
+  if (!Array.isArray(payload?.packs) || payload.packs.length > MAX_GENERATED_PACKS) return null
 
   const ids = new Set<string>()
   for (const pack of payload.packs) {
-    if (ids.size >= MAX_GENERATED_PACKS) break
-    if (typeof pack?.packId === 'string' && PACK_ID_PATTERN.test(pack.packId)) ids.add(pack.packId)
+    if (typeof pack?.packId !== 'string' || !PACK_ID_PATTERN.test(pack.packId)) return null
+    ids.add(pack.packId)
   }
   return [...ids]
 }
@@ -502,6 +502,38 @@ export async function handleDeleteSpawn(request: Request, jobId: string, deps: S
   try {
     const data = (await upstream.json()) as Record<string, unknown>
     return jsonResponse({ id: jobId, erased: Boolean(data?.erased) }, 200)
+  } catch {
+    return unavailable()
+  }
+}
+
+/** Like job erasure, pack erasure remains available to its owner after removal from the creation allowlist. */
+export async function handleDeleteGeneratedPack(
+  request: Request,
+  packId: string,
+  deps: SpawnProxyDeps & { isRegistered: (id: string) => boolean },
+): Promise<Response> {
+  if (!studioAvatarSpawnLiveServerOn(deps.env)) return refuse()
+  if (request.method.toUpperCase() !== 'DELETE' || typeof packId !== 'string' || !PACK_ID_PATTERN.test(packId)) return refuse()
+  const ownerId = await sessionUserId(deps)
+  if (ownerId === null || deps.isRegistered(packId)) return refuse()
+
+  const config = resolveUpstreamConfig(deps.env)
+  if (!config) return unavailable()
+  try {
+    const upstream = await deps.fetch(`${config.baseUrl}/v1/packs/${packId}`, {
+      method: 'DELETE',
+      headers: upstreamHeaders(config, ownerId),
+      cache: 'no-store',
+      redirect: 'error',
+    })
+    if (upstream.status === 404 || upstream.status === 401) return refuse()
+    if (upstream.status !== 200) return unavailable()
+    const receipt = (await upstream.json()) as { erased?: unknown; spawns?: unknown; packs?: unknown; files?: unknown } | null
+    if (typeof receipt?.erased !== 'boolean' || ![receipt.spawns, receipt.packs, receipt.files].every(
+      count => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0,
+    )) return unavailable()
+    return jsonResponse({ id: packId, erased: receipt.erased }, 200)
   } catch {
     return unavailable()
   }

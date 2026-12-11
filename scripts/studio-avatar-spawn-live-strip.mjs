@@ -53,11 +53,24 @@ export const AVATAR_SPAWN_LIVE_PACKS_SCOPE_FILES = new Set([
   'scripts/test-studio-avatar-spawn-live.mjs',
 ])
 
+export const AVATAR_SPAWN_LIVE_ERASE_SCOPE_FILES = new Set([
+  'app/api/avatar/spawn/packs/[id]/route.ts',
+  'components/studio-avatar-spawn/studio-avatar-spawn-app.tsx',
+  'lib/server/avatar-pack-access.ts',
+  'lib/server/avatar-spawn-proxy.ts',
+  'lib/studio-avatar-spawn-http.ts',
+  'lib/studio-avatar-spawn.ts',
+  'scripts/studio-avatar-spawn-live-strip.mjs',
+  'scripts/test-studio-avatar-pack-route.mjs',
+  'scripts/test-studio-avatar-spawn-live.mjs',
+])
+
 export const AVATAR_SPAWN_LIVE_SCOPE_FILES = new Set([
   ...AVATAR_SPAWN_LIVE_BASE_SCOPE_FILES,
   ...AVATAR_SPAWN_LIVE_COEXIST_SCOPE_FILES,
   ...AVATAR_SPAWN_LIVE_CANCEL_SCOPE_FILES,
   ...AVATAR_SPAWN_LIVE_PACKS_SCOPE_FILES,
+  ...AVATAR_SPAWN_LIVE_ERASE_SCOPE_FILES,
 ])
 
 export const AVATAR_SPAWN_LIVE_ENV_BLOCK =
@@ -72,6 +85,252 @@ export const AVATAR_SPAWN_LIVE_REGISTRY_LINES = [
   "  (await import('./studio-avatar-spawn-live-strip.mjs')).AVATAR_SPAWN_LIVE_ENV_BLOCK, // LATER-CHANGE: PLATFORM (LEAD-AVATAR-GM), AV-B3 Studio W5 Step B live spawn proxy & HttpSpawnClient (STUDIO_AVATAR_SPAWN_LIVE_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE)\n",
   "  (await import('./studio-avatar-spawn-live-strip.mjs')).stripAvatarSpawnLive, // LATER-CHANGE: PLATFORM (LEAD-AVATAR-GM), AV-B3 Studio W5 Step B live spawn proxy & HttpSpawnClient (STUDIO_AVATAR_SPAWN_LIVE_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE)\n",
 ]
+
+const ERASE_REVERSE_HUNKS = {
+  "components/studio-avatar-spawn/studio-avatar-spawn-app.tsx": [
+    [
+      "const UPLOAD_UNCONFIRMED = 'We could not confirm the upload. You can go back to My companions.'\n" +
+      "const ERASE_UNCONFIRMED = 'We could not confirm deletion. Please try again.'\n" +
+      "const WAITING_STAGES = ['intake', 'masters', 'building']\n",
+      "const UPLOAD_UNCONFIRMED = 'We could not confirm the upload. You can go back to My companions.'\n" +
+      "const WAITING_STAGES = ['intake', 'masters', 'building']\n",
+    ],
+    [
+      "  const pollGeneration = useRef(0)\n" +
+      "  const listGeneration = useRef(0)\n" +
+      "  const retiredJob = useRef<string | null>(null)\n",
+      "  const pollGeneration = useRef(0)\n" +
+      "  const retiredJob = useRef<string | null>(null)\n",
+    ],
+    [
+      "    let live = true\n" +
+      "    const generation = ++listGeneration.current\n" +
+      "    const isCurrent = () => live && (!SPAWN_LIVE_ON || generation === listGeneration.current)\n" +
+      "    if (client) client.listPacks().then(list => { if (isCurrent()) setEntries(list) }).catch(() => { if (isCurrent()) setError(TRY_AGAIN) })\n" +
+      "    return () => { live = false }\n",
+      "    let live = true\n" +
+      "    if (client) client.listPacks().then(list => { if (live) setEntries(list) }).catch(() => { if (live) setError(TRY_AGAIN) })\n" +
+      "    return () => { live = false }\n",
+    ],
+    [
+      "\n" +
+      "  const refresh = () => {\n" +
+      "    if (!client) return\n" +
+      "    const generation = ++listGeneration.current\n" +
+      "    const isCurrent = () => !SPAWN_LIVE_ON || generation === listGeneration.current\n" +
+      "    client.listPacks().then(list => { if (isCurrent()) setEntries(list) }).catch(() => { if (isCurrent()) setError(TRY_AGAIN) })\n" +
+      "  }\n" +
+      "  const discardPhoto = () => {\n",
+      "\n" +
+      "  const refresh = () => { if (client) client.listPacks().then(setEntries).catch(() => setError(TRY_AGAIN)) }\n" +
+      "  const discardPhoto = () => {\n",
+    ],
+    [
+      "          setConfirmingId(null)\n" +
+      "          if (SPAWN_LIVE_ON) {\n" +
+      "            run(async () => {\n" +
+      "              listGeneration.current++\n" +
+      "              const receipt = await client.deletePack(id)\n" +
+      "              if (receipt.id !== id || receipt.erased !== true) throw new Error('spawn_erase_unconfirmed')\n" +
+      "              const current = await client.listPacks({ confirmErased: id })\n" +
+      "              if (current.some(entry => entry.id === id)) throw new Error('spawn_erase_unconfirmed')\n" +
+      "              setEntries(current)\n" +
+      "              setChosenId(chosen => chosen === id ? null : chosen)\n" +
+      "              setNotice(deletedNotice(gone?.displayName ?? null))\n" +
+      "            }, ERASE_UNCONFIRMED)\n" +
+      "            return\n" +
+      "          }\n" +
+      "          client.deletePack(id).then(() => {\n",
+      "          setConfirmingId(null)\n" +
+      "          client.deletePack(id).then(() => {\n",
+    ],
+  ],
+  "lib/server/avatar-pack-access.ts": [
+    [
+      "  userId: () => Promise<string | null>\n" +
+      "  listGenerated?: (userId: string) => Promise<readonly string[] | null>\n" +
+      "}\n",
+      "  userId: () => Promise<string | null>\n" +
+      "  listGenerated?: (userId: string) => Promise<readonly string[]>\n" +
+      "}\n",
+    ],
+    [
+      "  const companions = companionsFor(registry, userId)\n" +
+      "  let generatedRead = false\n" +
+      "  if (deps.listGenerated && companions.length < REGISTRY_MAX_ENTRIES) {\n",
+      "  const companions = companionsFor(registry, userId)\n" +
+      "  if (deps.listGenerated && companions.length < REGISTRY_MAX_ENTRIES) {\n",
+    ],
+    [
+      "      let generatedCount = 0\n" +
+      "      const generated = await deps.listGenerated(userId)\n" +
+      "      generatedRead = Array.isArray(generated)\n" +
+      "      for (const id of generated ?? []) {\n" +
+      "        if (companions.length >= REGISTRY_MAX_ENTRIES) break\n",
+      "      let generatedCount = 0\n" +
+      "      for (const id of await deps.listGenerated(userId)) {\n" +
+      "        if (companions.length >= REGISTRY_MAX_ENTRIES) break\n",
+    ],
+    [
+      "  }\n" +
+      "  const response = new Response(JSON.stringify({ companions }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })\n" +
+      "  if (generatedRead) response.headers.set('X-Avatar-Generated-Packs', 'current')\n" +
+      "  return response\n" +
+      "}\n",
+      "  }\n" +
+      "  return new Response(JSON.stringify({ companions }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })\n" +
+      "}\n",
+    ],
+  ],
+  "lib/server/avatar-spawn-proxy.ts": [
+    [
+      "\n" +
+      "export async function listGeneratedSpawnPacks(userId: string, deps: GeneratedPackDeps): Promise<string[] | null> {\n" +
+      "  const payload = (await generatedPackRequest(userId, deps, '/v1/packs', { method: 'GET' })) as { packs?: unknown } | null\n" +
+      "  if (!Array.isArray(payload?.packs) || payload.packs.length > MAX_GENERATED_PACKS) return null\n" +
+      "\n",
+      "\n" +
+      "export async function listGeneratedSpawnPacks(userId: string, deps: GeneratedPackDeps): Promise<string[]> {\n" +
+      "  const payload = (await generatedPackRequest(userId, deps, '/v1/packs', { method: 'GET' })) as { packs?: unknown } | null\n" +
+      "  if (!Array.isArray(payload?.packs)) return []\n" +
+      "\n",
+    ],
+    [
+      "  for (const pack of payload.packs) {\n" +
+      "    if (typeof pack?.packId !== 'string' || !PACK_ID_PATTERN.test(pack.packId)) return null\n" +
+      "    ids.add(pack.packId)\n" +
+      "  }\n",
+      "  for (const pack of payload.packs) {\n" +
+      "    if (ids.size >= MAX_GENERATED_PACKS) break\n" +
+      "    if (typeof pack?.packId === 'string' && PACK_ID_PATTERN.test(pack.packId)) ids.add(pack.packId)\n" +
+      "  }\n",
+    ],
+    [
+      "}\n" +
+      "\n" +
+      "/** Like job erasure, pack erasure remains available to its owner after removal from the creation allowlist. */\n" +
+      "export async function handleDeleteGeneratedPack(\n" +
+      "  request: Request,\n" +
+      "  packId: string,\n" +
+      "  deps: SpawnProxyDeps & { isRegistered: (id: string) => boolean },\n" +
+      "): Promise<Response> {\n" +
+      "  if (!studioAvatarSpawnLiveServerOn(deps.env)) return refuse()\n" +
+      "  if (request.method.toUpperCase() !== 'DELETE' || typeof packId !== 'string' || !PACK_ID_PATTERN.test(packId)) return refuse()\n" +
+      "  const ownerId = await sessionUserId(deps)\n" +
+      "  if (ownerId === null || deps.isRegistered(packId)) return refuse()\n" +
+      "\n" +
+      "  const config = resolveUpstreamConfig(deps.env)\n" +
+      "  if (!config) return unavailable()\n" +
+      "  try {\n" +
+      "    const upstream = await deps.fetch(`${config.baseUrl}/v1/packs/${packId}`, {\n" +
+      "      method: 'DELETE',\n" +
+      "      headers: upstreamHeaders(config, ownerId),\n" +
+      "      cache: 'no-store',\n" +
+      "      redirect: 'error',\n" +
+      "    })\n" +
+      "    if (upstream.status === 404 || upstream.status === 401) return refuse()\n" +
+      "    if (upstream.status !== 200) return unavailable()\n" +
+      "    const receipt = (await upstream.json()) as { erased?: unknown; spawns?: unknown; packs?: unknown; files?: unknown } | null\n" +
+      "    if (typeof receipt?.erased !== 'boolean' || ![receipt.spawns, receipt.packs, receipt.files].every(\n" +
+      "      count => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0,\n" +
+      "    )) return unavailable()\n" +
+      "    return jsonResponse({ id: packId, erased: receipt.erased }, 200)\n" +
+      "  } catch {\n" +
+      "    return unavailable()\n" +
+      "  }\n" +
+      "}\n",
+      "}\n",
+    ],
+  ],
+  "lib/studio-avatar-spawn-http.ts": [
+    [
+      "\n" +
+      "  async listPacks({ confirmErased }: { confirmErased?: string } = {}): Promise<StoredCompanionEntry[]> {\n" +
+      "    const local = this.localEntries()\n",
+      "\n" +
+      "  async listPacks(): Promise<StoredCompanionEntry[]> {\n" +
+      "    const local = this.localEntries()\n",
+    ],
+    [
+      "      })\n" +
+      "      if (!res.ok && confirmErased !== undefined) throw new Error('spawn_erase_unconfirmed')\n" +
+      "      if (res.ok) {\n" +
+      "        const data = (await res.json()) as { companions?: unknown }\n" +
+      "        if (confirmErased !== undefined) {\n" +
+      "          if (res.headers.get('X-Avatar-Generated-Packs') !== 'current' || !Array.isArray(data?.companions) ||\n" +
+      "              data.companions.some(entry => entry?.id === confirmErased)) throw new Error('spawn_erase_unconfirmed')\n" +
+      "          this.forgetErased(confirmErased)\n" +
+      "          byId.delete(confirmErased)\n" +
+      "        }\n" +
+      "        if (Array.isArray(data?.companions)) {\n",
+      "      })\n" +
+      "      if (res.ok) {\n" +
+      "        const data = (await res.json()) as { companions?: unknown }\n" +
+      "        if (Array.isArray(data?.companions)) {\n",
+    ],
+    [
+      "      }\n" +
+      "    } catch (error) {\n" +
+      "      if (confirmErased !== undefined) throw error\n" +
+      "      // Keep local entries when companions listing is unavailable.\n",
+      "      }\n" +
+      "    } catch {\n" +
+      "      // Keep local entries when companions listing is unavailable.\n",
+    ],
+    [
+      "\n" +
+      "  private forgetErased(id: string, jobId = this.jobIdByPackId.get(id)): void {\n" +
+      "    const entries = this.localEntries()\n" +
+      "    const kept = entries.filter(entry => entry.id !== id && (jobId === undefined || this.jobIdByPackId.get(entry.id) !== jobId))\n" +
+      "    if (kept.length !== entries.length) this.saveLocalEntries(kept)\n" +
+      "    this.jobIdByPackId.delete(id)\n" +
+      "    if (jobId !== undefined) this.readyJobs.delete(jobId)\n" +
+      "  }\n" +
+      "\n" +
+      "  async deletePack(packIdOrJobId: string): Promise<EraseReceipt> {\n" +
+      "    const pack = PACK_ID_PATTERN.test(packIdOrJobId)\n" +
+      "    const path = (pack ? '/packs/' : '/') + encodeURIComponent(packIdOrJobId)\n" +
+      "    const res = await this.fetchImpl(`${this.baseUrl}/api/avatar/spawn${path}`, { method: 'DELETE' })\n" +
+      "    if (res.status === 404) return { id: packIdOrJobId, erased: false }\n" +
+      "    if (!res.ok) throw new Error(`spawn_delete_failed_${res.status}`)\n" +
+      "\n" +
+      "    const data = (await res.json()) as { id?: unknown; erased?: unknown } | null\n" +
+      "    const erased = data?.id === packIdOrJobId && data.erased === true\n" +
+      "    if (erased && !pack) this.forgetErased(packIdOrJobId, packIdOrJobId)\n" +
+      "    return { id: packIdOrJobId, erased }\n",
+      "\n" +
+      "  async deletePack(packIdOrJobId: string): Promise<EraseReceipt> {\n" +
+      "    const targetId = this.jobIdByPackId.get(packIdOrJobId) ?? packIdOrJobId\n" +
+      "    const res = await this.fetchImpl(`${this.baseUrl}/api/avatar/spawn/${encodeURIComponent(targetId)}`, {\n" +
+      "      method: 'DELETE',\n" +
+      "    })\n" +
+      "    if (res.status === 404) {\n" +
+      "      return { id: packIdOrJobId, erased: false }\n" +
+      "    }\n" +
+      "    if (!res.ok) throw new Error(`spawn_delete_failed_${res.status}`)\n" +
+      "    const data = (await res.json()) as { erased?: unknown }\n" +
+      "    const erased = Boolean(data?.erased)\n" +
+      "    if (erased) {\n" +
+      "      const entries = this.localEntries()\n" +
+      "      const kept = entries.filter(e => e.id !== packIdOrJobId && this.jobIdByPackId.get(e.id) !== targetId)\n" +
+      "      if (kept.length !== entries.length) this.saveLocalEntries(kept)\n" +
+      "      this.jobIdByPackId.delete(packIdOrJobId)\n" +
+      "      this.readyJobs.delete(targetId)\n" +
+      "    }\n" +
+      "    return { id: packIdOrJobId, erased }\n",
+    ],
+  ],
+  "lib/studio-avatar-spawn.ts": [
+    [
+      "  /** The owner's packs (spec section 4: visible only in that user's picker). */\n" +
+      "  listPacks(options?: { confirmErased?: string }): Promise<StoredCompanionEntry[]>\n" +
+      "  /** DELETE /v1/spawns/{id}: erases the pack and its previews; the receipt says whether there was one. */\n",
+      "  /** The owner's packs (spec section 4: visible only in that user's picker). */\n" +
+      "  listPacks(): Promise<StoredCompanionEntry[]>\n" +
+      "  /** DELETE /v1/spawns/{id}: erases the pack and its previews; the receipt says whether there was one. */\n",
+    ],
+  ],
+}
 
 const PACKS_REVERSE_HUNKS = {
   "app/api/avatar/companions/route.ts": [
@@ -768,6 +1027,7 @@ export function stripAvatarSpawnLive(rel, text) {
   }
   if (rel === '.env.example') return text.replace('\n' + AVATAR_SPAWN_LIVE_ENV_BLOCK, '')
   const hunks = [
+    ...(ERASE_REVERSE_HUNKS[rel] ?? []),
     ...(PACKS_REVERSE_HUNKS[rel] ?? []),
     ...(CANCEL_REVERSE_HUNKS[rel] ?? []),
     ...(REVERSE_HUNKS[rel] ?? []),

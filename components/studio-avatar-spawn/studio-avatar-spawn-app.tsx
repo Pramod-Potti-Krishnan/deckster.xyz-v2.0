@@ -27,6 +27,7 @@ import { CompanionsList, ConsentStep, MastersStep, ProgressStep, ReadyStep, Refu
 const TRY_AGAIN = 'Something went wrong. Please try again.'
 const CANCEL_UNCONFIRMED = 'We could not confirm cancellation. Please try again.'
 const UPLOAD_UNCONFIRMED = 'We could not confirm the upload. You can go back to My companions.'
+const ERASE_UNCONFIRMED = 'We could not confirm deletion. Please try again.'
 const WAITING_STAGES = ['intake', 'masters', 'building']
 const SPAWN_LIVE_ON = STUDIO_AVATAR_SPAWN_ENABLED && process.env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE === 'true' // AV-B3
 
@@ -64,6 +65,7 @@ function AvatarSpawnFlow({ userId, client: given, startAtConsent }: { userId: st
   const liveMutation = useRef(false)
   const photoSubmitted = useRef(false)
   const pollGeneration = useRef(0)
+  const listGeneration = useRef(0)
   const retiredJob = useRef<string | null>(null)
   const holdRef = useRef<PhotoHold | null>(null)
   const hold = () => (holdRef.current ??= new PhotoHold(typeof URL !== 'undefined' ? URL : null))
@@ -80,7 +82,9 @@ function AvatarSpawnFlow({ userId, client: given, startAtConsent }: { userId: st
   }, [given, userId])
   useEffect(() => {
     let live = true
-    if (client) client.listPacks().then(list => { if (live) setEntries(list) }).catch(() => { if (live) setError(TRY_AGAIN) })
+    const generation = ++listGeneration.current
+    const isCurrent = () => live && (!SPAWN_LIVE_ON || generation === listGeneration.current)
+    if (client) client.listPacks().then(list => { if (isCurrent()) setEntries(list) }).catch(() => { if (isCurrent()) setError(TRY_AGAIN) })
     return () => { live = false }
   }, [client])
   // The mock's stages move on timers; the page asks for the job again, as it would of the service.
@@ -102,7 +106,12 @@ function AvatarSpawnFlow({ userId, client: given, startAtConsent }: { userId: st
   }, [client, jobId, stage])
   useEffect(() => () => holdRef.current?.discard(), [])
 
-  const refresh = () => { if (client) client.listPacks().then(setEntries).catch(() => setError(TRY_AGAIN)) }
+  const refresh = () => {
+    if (!client) return
+    const generation = ++listGeneration.current
+    const isCurrent = () => !SPAWN_LIVE_ON || generation === listGeneration.current
+    client.listPacks().then(list => { if (isCurrent()) setEntries(list) }).catch(() => { if (isCurrent()) setError(TRY_AGAIN) })
+  }
   const discardPhoto = () => {
     hold().discard()
     setPreviewUrl(null)
@@ -269,6 +278,19 @@ function AvatarSpawnFlow({ userId, client: given, startAtConsent }: { userId: st
           if (!client) return
           const gone = entries.find(entry => entry.id === id)
           setConfirmingId(null)
+          if (SPAWN_LIVE_ON) {
+            run(async () => {
+              listGeneration.current++
+              const receipt = await client.deletePack(id)
+              if (receipt.id !== id || receipt.erased !== true) throw new Error('spawn_erase_unconfirmed')
+              const current = await client.listPacks({ confirmErased: id })
+              if (current.some(entry => entry.id === id)) throw new Error('spawn_erase_unconfirmed')
+              setEntries(current)
+              setChosenId(chosen => chosen === id ? null : chosen)
+              setNotice(deletedNotice(gone?.displayName ?? null))
+            }, ERASE_UNCONFIRMED)
+            return
+          }
           client.deletePack(id).then(() => {
             setChosenId(current => (current === id ? null : current))
             setNotice(deletedNotice(gone ? gone.displayName : null))
