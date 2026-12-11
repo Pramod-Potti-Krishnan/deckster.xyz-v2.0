@@ -4,7 +4,7 @@ import { getKgBaseUrl, kgHeaders, requireKgEntitled } from '@/lib/kg-proxy'
 import { CURRENT_KG_CONSENT_VERSION } from '@/lib/kg-consent-policy' // KG-CONSENT-ME-TWINS
 import { buildKgResearcherRequest, isStudioKgConsentMeTwinsEnabled } from '@/lib/researcher-header-uid-routes' // KG-CONSENT-ME-TWINS
 
-export async function POST(request?: Request) { // KG-CONSENT-ME-TWINS
+export async function POST(request: Request) { // KG-CONSENT-ME-TWINS
   // Paid-entitlement gate (review finding 1): only a Pro-and-above account
   // may create backend entitlement — a free user cannot self-grant here.
   const gate = await requireKgEntitled()

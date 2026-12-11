@@ -42,7 +42,7 @@ export const KG_CONSENT_ME_TWINS_REVERSE_HUNKS = {
   ],
   "app/api/knowledge-graph/subscribe/route.ts": [
     [
-      "import { getKgBaseUrl, kgHeaders, requireKgEntitled } from '@/lib/kg-proxy'\nimport { CURRENT_KG_CONSENT_VERSION } from '@/lib/kg-consent-policy' // KG-CONSENT-ME-TWINS\nimport { buildKgResearcherRequest, isStudioKgConsentMeTwinsEnabled } from '@/lib/researcher-header-uid-routes' // KG-CONSENT-ME-TWINS\n\nexport async function POST(request?: Request) { // KG-CONSENT-ME-TWINS\n  // Paid-entitlement gate (review finding 1): only a Pro-and-above account\n",
+      "import { getKgBaseUrl, kgHeaders, requireKgEntitled } from '@/lib/kg-proxy'\nimport { CURRENT_KG_CONSENT_VERSION } from '@/lib/kg-consent-policy' // KG-CONSENT-ME-TWINS\nimport { buildKgResearcherRequest, isStudioKgConsentMeTwinsEnabled } from '@/lib/researcher-header-uid-routes' // KG-CONSENT-ME-TWINS\n\nexport async function POST(request: Request) { // KG-CONSENT-ME-TWINS\n  // Paid-entitlement gate (review finding 1): only a Pro-and-above account\n",
       "import { getKgBaseUrl, kgHeaders, requireKgEntitled } from '@/lib/kg-proxy'\n\nexport async function POST() {\n  // Paid-entitlement gate (review finding 1): only a Pro-and-above account\n"
     ],
     [
