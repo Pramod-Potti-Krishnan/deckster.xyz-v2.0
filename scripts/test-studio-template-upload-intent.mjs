@@ -302,7 +302,7 @@ async function runBehaviorChecks(sourceOverrides = {}) {
     {
       name: 'anonymous userId',
       userId: 'anonymous',
-      tokenResponder: () => jsonResp(200, { header: 'X-Deckster-Session-Token', token: 'v1.should-never-mint', ttl_seconds: 900, expires_at: 9999999999 }),
+      tokenResponder: () => jsonResp(200, { header: 'X-Deckster-Session-Token', token: 'v1.no-mint', ttl_seconds: 900, expires_at: 9999999999 }),
     },
   ]
   for (const fc of failCases) {
