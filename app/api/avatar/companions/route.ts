@@ -17,6 +17,7 @@ export async function GET(request: Request) {
       return typeof user?.id === 'string' && user.id ? user.id : null
     },
     listGenerated: userId => listGeneratedSpawnPacks(userId, { env: process.env, fetch: globalThis.fetch }),
+    confirmErased: () => request.headers.get('X-Avatar-Confirm-Erase'),
   })
 }
 

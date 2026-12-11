@@ -644,7 +644,7 @@ async function runGeneratedEraseUI() {
   const listPath = '/api/avatar/companions'
   const erasePath = '/api/avatar/spawn/packs/' + PACK_ID
 
-  for (const scenario of ['confirmed', 'negative', 'missing', 'mismatch', 'stale', 'fallback']) {
+  for (const scenario of ['confirmed', 'negative', 'missing', 'mismatch', 'stale', 'hidden', 'fallback', 'unscoped']) {
     const calls = []
     let erased = false
     const client = new http.HttpSpawnClient({
@@ -653,10 +653,20 @@ async function runGeneratedEraseUI() {
       fetch: async (url, init) => {
         calls.push([url, init.method])
         if (url === listPath) {
+          const confirmErased = init.headers?.['X-Avatar-Confirm-Erase']
+          assert.equal(confirmErased, erased ? PACK_ID : undefined)
           const hide = erased && scenario !== 'stale'
-          const current = !(erased && scenario === 'fallback')
-          return Response.json({ companions: hide ? [] : [generated] }, {
-            headers: current ? { 'X-Avatar-Generated-Packs': 'current' } : {},
+          const marker = !erased || scenario === 'unscoped' ? 'current'
+            : scenario === 'fallback' ? null
+            : scenario === 'hidden' || scenario === 'stale' ? 'present' : 'absent'
+          const companions = scenario === 'hidden' && erased
+            ? Array.from({ length: 20 }, (_, index) => {
+              const id = 'u-' + index.toString(36).padStart(26, 'q')
+              return { id, packBaseUrl: '/api/avatar/pack/' + id, displayName: 'Other fixture' }
+            })
+            : hide ? [] : [generated]
+          return Response.json({ companions }, {
+            headers: marker ? { 'X-Avatar-Generated-Packs': marker } : {},
           })
         }
         assert.equal(url, erasePath)

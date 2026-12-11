@@ -36,7 +36,8 @@ export interface AccessDeps {
   env: Env
   /** The signed-in Studio user's opaque id from the SERVER session, or null when nobody is signed in. Called only after the flag is known to be on. */
   userId: () => Promise<string | null>
-  listGenerated?: (userId: string) => Promise<readonly string[] | null>
+  listGenerated?: (userId: string) => Promise<{ ids: readonly string[]; complete: boolean } | null>
+  confirmErased?: () => string | null
 }
 export interface PackDeps extends AccessDeps {
   /** The minter, or a function that builds it from the environment (called only once the caller is known to own the pack, so a signer is never built for anyone else). */
@@ -226,14 +227,21 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
   if (userId === null) return refuse()
   const registry = registryFromEnv(deps.env)
   const companions = companionsFor(registry, userId)
-  let generatedRead = false
-  if (deps.listGenerated && companions.length < REGISTRY_MAX_ENTRIES) {
+  const requested = deps.confirmErased?.()
+  const confirmId = typeof requested === 'string' && PACK_ID_PATTERN.test(requested) ? requested : null
+  let generatedRead: 'current' | 'present' | 'absent' | null = null
+  if (deps.listGenerated && (companions.length < REGISTRY_MAX_ENTRIES || confirmId !== null)) {
     try {
       const known = new Set(registry.map(entry => entry.id))
       let generatedCount = 0
       const generated = await deps.listGenerated(userId)
-      generatedRead = Array.isArray(generated)
-      for (const id of generated ?? []) {
+      if (generated) {
+        // Test membership against the unprojected list. A full transport page cannot prove absence.
+        if (confirmId === null) generatedRead = 'current'
+        else if (generated.ids.includes(confirmId)) generatedRead = 'present'
+        else if (generated.complete) generatedRead = 'absent'
+      }
+      for (const id of generated?.ids ?? []) {
         if (companions.length >= REGISTRY_MAX_ENTRIES) break
         if (typeof id !== 'string' || !PACK_ID_PATTERN.test(id) || known.has(id)) continue
         known.add(id)
@@ -246,7 +254,7 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
     }
   }
   const response = new Response(JSON.stringify({ companions }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })
-  if (generatedRead) response.headers.set('X-Avatar-Generated-Packs', 'current')
+  if (generatedRead) response.headers.set('X-Avatar-Generated-Packs', generatedRead)
   return response
 }
 

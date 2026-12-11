@@ -31,7 +31,7 @@ const IDENTIFIER_PATTERN = /^[A-Za-z0-9_.@-]{1,128}$/
 const VISIBLE_ASCII_PATTERN = /^[\x21-\x7e]+$/
 const TZ_ISO_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/
 const ALLOWED_USER_ID_PATTERN = /^[A-Za-z0-9_.@:-]{1,200}$/
-const MAX_GENERATED_PACKS = 20
+const MAX_GENERATED_PACKS = 100
 
 export interface SpawnProxyDeps {
   env: Env
@@ -178,7 +178,10 @@ async function generatedPackRequest(
   }
 }
 
-export async function listGeneratedSpawnPacks(userId: string, deps: GeneratedPackDeps): Promise<string[] | null> {
+export async function listGeneratedSpawnPacks(
+  userId: string,
+  deps: GeneratedPackDeps,
+): Promise<{ ids: string[]; complete: boolean } | null> {
   const payload = (await generatedPackRequest(userId, deps, '/v1/packs', { method: 'GET' })) as { packs?: unknown } | null
   if (!Array.isArray(payload?.packs) || payload.packs.length > MAX_GENERATED_PACKS) return null
 
@@ -187,7 +190,7 @@ export async function listGeneratedSpawnPacks(userId: string, deps: GeneratedPac
     if (typeof pack?.packId !== 'string' || !PACK_ID_PATTERN.test(pack.packId)) return null
     ids.add(pack.packId)
   }
-  return [...ids]
+  return { ids: [...ids], complete: payload.packs.length < MAX_GENERATED_PACKS }
 }
 
 export async function mintGeneratedSpawnPack(

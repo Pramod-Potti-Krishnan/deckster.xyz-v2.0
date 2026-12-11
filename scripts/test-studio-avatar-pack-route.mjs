@@ -632,11 +632,12 @@ async function sectionC(src, accessUrl, linkUrl) {
     const calls = []
     const expectedLink = fakeLink({ packId: PACK_X, path: MANIFEST })
     let listStatus = 200
+    let generatedIds = [PACK_A, PACK_B, PACK_E, PACK_X, PACK_X]
     let receipt = { url: expectedLink, expiresAt: new Date(Date.now() + 90_000).toISOString() }
     globalThis.fetch = async (url, init) => {
       calls.push([String(url), init])
       if (url === 'https://spawn.test/v1/packs') {
-        const packs = [PACK_A, PACK_B, PACK_E, PACK_X, PACK_X].map(packId => ({ packId }))
+        const packs = generatedIds.map(packId => ({ packId }))
         return Response.json({ packs }, { status: listStatus })
       }
       return Response.json(receipt)
@@ -654,6 +655,26 @@ async function sectionC(src, accessUrl, linkUrl) {
     eq([generated.status, generated.headers.get('location'), generated.headers.get('cache-control'), generated.headers.get('vary'), generated.headers.get('referrer-policy')], [302, expectedLink, 'private, no-store', 'Cookie', 'no-referrer'], 'C one generated file has a verified non-cached redirect')
     eq([calls[1][0], calls[1][1].method, JSON.parse(calls[1][1].body), calls[1][1].headers['X-Spawn-User'], calls[1][1].redirect], [`https://spawn.test/v1/packs/${PACK_X}/mint`, 'POST', { path: MANIFEST }, USER_A, 'error'], 'C generated mint sends only that file with the trusted owner and refuses upstream redirects')
     eq([g.__avSbCreate.length, g.__avSbSign.length], [0, 0], 'C generated requests never instantiate the raw Step A signer')
+
+    const confirm = { headers: { 'X-Avatar-Confirm-Erase': PACK_X } }
+    const generatedRow = n => 'u-' + n.toString(36).padStart(26, 'q')
+    const firstTwenty = Array.from({ length: 20 }, (_, index) => generatedRow(index))
+    generatedIds = [...firstTwenty, PACK_X]
+    const twentyOne = await listGo(confirm)
+    const projected = (await twentyOne.json()).companions
+    eq(projected.length, 20, 'C 21 generated packs still return the 20-row picker view')
+    eq(projected[0].id, PACK_A, 'C the 20-row projection preserves the explicit Step A entry')
+    eq(projected.some(entry => entry.id === PACK_X), false, 'C the confirmed ID can be hidden beyond the projection')
+    eq(twentyOne.headers.get('X-Avatar-Generated-Packs'), 'present', 'C unprojected membership blocks confirming a hidden ID')
+    generatedIds = firstTwenty
+    eq((await listGo(confirm)).headers.get('X-Avatar-Generated-Packs'), 'absent', 'C complete validated listing can confirm absence')
+    generatedIds = Array.from({ length: 100 }, (_, index) => generatedRow(index))
+    const capped = await listGo(confirm)
+    eq((await capped.json()).companions.length, 20, 'C transport limit preserves the bounded picker view')
+    eq(capped.headers.get('X-Avatar-Generated-Packs'), null, 'C reaching the transport cap cannot certify absence')
+    generatedIds[99] = PACK_X
+    eq((await listGo(confirm)).headers.get('X-Avatar-Generated-Packs'), 'present', 'C presence remains certain at the transport cap')
+    generatedIds = [PACK_A, PACK_B, PACK_E, PACK_X, PACK_X]
 
     const beforeLocalChecks = calls.length
     eq((await go(PACK_A, MANIFEST)).headers.get('location'), fakeLink({ packId: PACK_A, path: MANIFEST }), 'C explicit Step A pack uses existing signer even if Spawn collides')

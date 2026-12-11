@@ -258,12 +258,13 @@ export class HttpSpawnClient implements SpawnClient {
       const res = await this.fetchImpl(`${this.baseUrl}/api/avatar/companions`, {
         method: 'GET',
         cache: 'no-store',
+        ...(confirmErased === undefined ? {} : { headers: { 'X-Avatar-Confirm-Erase': confirmErased } }),
       })
       if (!res.ok && confirmErased !== undefined) throw new Error('spawn_erase_unconfirmed')
       if (res.ok) {
         const data = (await res.json()) as { companions?: unknown }
         if (confirmErased !== undefined) {
-          if (res.headers.get('X-Avatar-Generated-Packs') !== 'current' || !Array.isArray(data?.companions) ||
+          if (res.headers.get('X-Avatar-Generated-Packs') !== 'absent' || !Array.isArray(data?.companions) ||
               data.companions.some(entry => entry?.id === confirmErased)) throw new Error('spawn_erase_unconfirmed')
           this.forgetErased(confirmErased)
           byId.delete(confirmErased)

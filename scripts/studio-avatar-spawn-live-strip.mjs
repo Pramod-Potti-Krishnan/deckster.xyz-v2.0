@@ -86,6 +86,110 @@ export const AVATAR_SPAWN_LIVE_REGISTRY_LINES = [
   "  (await import('./studio-avatar-spawn-live-strip.mjs')).stripAvatarSpawnLive, // LATER-CHANGE: PLATFORM (LEAD-AVATAR-GM), AV-B3 Studio W5 Step B live spawn proxy & HttpSpawnClient (STUDIO_AVATAR_SPAWN_LIVE_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE)\n",
 ]
 
+const ERASE_MEMBERSHIP_REVERSE_HUNKS = {
+  "app/api/avatar/companions/route.ts": [
+    [
+      "    listGenerated: userId => listGeneratedSpawnPacks(userId, { env: process.env, fetch: globalThis.fetch }),\n" +
+      "    confirmErased: () => request.headers.get('X-Avatar-Confirm-Erase'),\n" +
+      "  })\n",
+      "    listGenerated: userId => listGeneratedSpawnPacks(userId, { env: process.env, fetch: globalThis.fetch }),\n" +
+      "  })\n",
+    ],
+  ],
+  "lib/server/avatar-pack-access.ts": [
+    [
+      "  userId: () => Promise<string | null>\n" +
+      "  listGenerated?: (userId: string) => Promise<{ ids: readonly string[]; complete: boolean } | null>\n" +
+      "  confirmErased?: () => string | null\n" +
+      "}\n",
+      "  userId: () => Promise<string | null>\n" +
+      "  listGenerated?: (userId: string) => Promise<readonly string[] | null>\n" +
+      "}\n",
+    ],
+    [
+      "  const companions = companionsFor(registry, userId)\n" +
+      "  const requested = deps.confirmErased?.()\n" +
+      "  const confirmId = typeof requested === 'string' && PACK_ID_PATTERN.test(requested) ? requested : null\n" +
+      "  let generatedRead: 'current' | 'present' | 'absent' | null = null\n" +
+      "  if (deps.listGenerated && (companions.length < REGISTRY_MAX_ENTRIES || confirmId !== null)) {\n" +
+      "    try {\n",
+      "  const companions = companionsFor(registry, userId)\n" +
+      "  let generatedRead = false\n" +
+      "  if (deps.listGenerated && companions.length < REGISTRY_MAX_ENTRIES) {\n" +
+      "    try {\n",
+    ],
+    [
+      "      const generated = await deps.listGenerated(userId)\n" +
+      "      if (generated) {\n" +
+      "        // Test membership against the unprojected list. A full transport page cannot prove absence.\n" +
+      "        if (confirmId === null) generatedRead = 'current'\n" +
+      "        else if (generated.ids.includes(confirmId)) generatedRead = 'present'\n" +
+      "        else if (generated.complete) generatedRead = 'absent'\n" +
+      "      }\n" +
+      "      for (const id of generated?.ids ?? []) {\n" +
+      "        if (companions.length >= REGISTRY_MAX_ENTRIES) break\n",
+      "      const generated = await deps.listGenerated(userId)\n" +
+      "      generatedRead = Array.isArray(generated)\n" +
+      "      for (const id of generated ?? []) {\n" +
+      "        if (companions.length >= REGISTRY_MAX_ENTRIES) break\n",
+    ],
+    [
+      "  const response = new Response(JSON.stringify({ companions }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })\n" +
+      "  if (generatedRead) response.headers.set('X-Avatar-Generated-Packs', generatedRead)\n" +
+      "  return response\n",
+      "  const response = new Response(JSON.stringify({ companions }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })\n" +
+      "  if (generatedRead) response.headers.set('X-Avatar-Generated-Packs', 'current')\n" +
+      "  return response\n",
+    ],
+  ],
+  "lib/server/avatar-spawn-proxy.ts": [
+    [
+      "const ALLOWED_USER_ID_PATTERN = /^[A-Za-z0-9_.@:-]{1,200}$/\n" +
+      "const MAX_GENERATED_PACKS = 100\n" +
+      "\n",
+      "const ALLOWED_USER_ID_PATTERN = /^[A-Za-z0-9_.@:-]{1,200}$/\n" +
+      "const MAX_GENERATED_PACKS = 20\n" +
+      "\n",
+    ],
+    [
+      "\n" +
+      "export async function listGeneratedSpawnPacks(\n" +
+      "  userId: string,\n" +
+      "  deps: GeneratedPackDeps,\n" +
+      "): Promise<{ ids: string[]; complete: boolean } | null> {\n" +
+      "  const payload = (await generatedPackRequest(userId, deps, '/v1/packs', { method: 'GET' })) as { packs?: unknown } | null\n",
+      "\n" +
+      "export async function listGeneratedSpawnPacks(userId: string, deps: GeneratedPackDeps): Promise<string[] | null> {\n" +
+      "  const payload = (await generatedPackRequest(userId, deps, '/v1/packs', { method: 'GET' })) as { packs?: unknown } | null\n",
+    ],
+    [
+      "  }\n" +
+      "  return { ids: [...ids], complete: payload.packs.length < MAX_GENERATED_PACKS }\n" +
+      "}\n",
+      "  }\n" +
+      "  return [...ids]\n" +
+      "}\n",
+    ],
+  ],
+  "lib/studio-avatar-spawn-http.ts": [
+    [
+      "        cache: 'no-store',\n" +
+      "        ...(confirmErased === undefined ? {} : { headers: { 'X-Avatar-Confirm-Erase': confirmErased } }),\n" +
+      "      })\n",
+      "        cache: 'no-store',\n" +
+      "      })\n",
+    ],
+    [
+      "        if (confirmErased !== undefined) {\n" +
+      "          if (res.headers.get('X-Avatar-Generated-Packs') !== 'absent' || !Array.isArray(data?.companions) ||\n" +
+      "              data.companions.some(entry => entry?.id === confirmErased)) throw new Error('spawn_erase_unconfirmed')\n",
+      "        if (confirmErased !== undefined) {\n" +
+      "          if (res.headers.get('X-Avatar-Generated-Packs') !== 'current' || !Array.isArray(data?.companions) ||\n" +
+      "              data.companions.some(entry => entry?.id === confirmErased)) throw new Error('spawn_erase_unconfirmed')\n",
+    ],
+  ],
+}
+
 const ERASE_REVERSE_HUNKS = {
   "components/studio-avatar-spawn/studio-avatar-spawn-app.tsx": [
     [
@@ -1027,6 +1131,7 @@ export function stripAvatarSpawnLive(rel, text) {
   }
   if (rel === '.env.example') return text.replace('\n' + AVATAR_SPAWN_LIVE_ENV_BLOCK, '')
   const hunks = [
+    ...(ERASE_MEMBERSHIP_REVERSE_HUNKS[rel] ?? []),
     ...(ERASE_REVERSE_HUNKS[rel] ?? []),
     ...(PACKS_REVERSE_HUNKS[rel] ?? []),
     ...(CANCEL_REVERSE_HUNKS[rel] ?? []),
