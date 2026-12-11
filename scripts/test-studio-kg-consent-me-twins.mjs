@@ -22,6 +22,7 @@ import {
   stripKgConsentMeTwins,
 } from './studio-kg-consent-me-twins-strip.mjs'
 import { stripLaterChanges } from './studio-later-changes.mjs'
+import { stripStudioLiveSlideCountSync } from './studio-live-slide-count-sync-strip.mjs' // LIVE-SLIDE-COUNT-SYNC
 
 const require = createRequire(import.meta.url)
 const ts = require('typescript')
@@ -50,7 +51,7 @@ function git(...args) {
 }
 
 function readRel(rel) {
-  return readFileSync(new URL('../' + rel, import.meta.url), 'utf8')
+  return stripStudioLiveSlideCountSync(rel, readFileSync(new URL('../' + rel, import.meta.url), 'utf8')) // LIVE-SLIDE-COUNT-SYNC
 }
 
 function world({

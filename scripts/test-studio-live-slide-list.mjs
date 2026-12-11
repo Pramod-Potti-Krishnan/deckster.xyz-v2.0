@@ -192,6 +192,7 @@ await check('4a. Real wiring: pure insertions in app/builder/page.tsx, import-fr
     'scripts/studio-later-changes.mjs',
     'scripts/studio-live-slide-count-sync-strip.mjs',
     'scripts/test-studio-live-slide-list.mjs',
+    'scripts/test-studio-kg-consent-me-twins.mjs',
     'scripts/test-studio-row5-browser-ticket.mjs',
   ])
   for (const f of diffFiles) {
@@ -367,7 +368,7 @@ await check('6. Strip restores modified files byte-for-byte to BASE_COMMIT and i
 
   const gitShow = rel => execFileSync('git', ['show', `${STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT}:${rel}`], { cwd: root, encoding: 'utf8' })
 
-  for (const rel of ['app/builder/page.tsx', 'scripts/studio-later-changes.mjs']) {
+  for (const rel of ['app/builder/page.tsx', 'scripts/studio-later-changes.mjs', 'scripts/test-studio-kg-consent-me-twins.mjs']) {
     const current = read(rel)
     const stripped = stripStudioLiveSlideCountSync(rel, current)
     const base = gitShow(rel)
