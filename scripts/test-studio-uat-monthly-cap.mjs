@@ -11,7 +11,16 @@ import {
   STUDIO_UAT_MONTHLY_CAP_ENV_BLOCK,
   stripStudioUatMonthlyCap,
 } from './studio-uat-monthly-cap-strip.mjs'
-import { stripLaterEnvBlocks } from './studio-later-changes.mjs'
+import { LATER_STRIPS, stripLaterEnvBlocks } from './studio-later-changes.mjs'
+
+const peelLaterPeers = (rel, text) => {
+  const at = LATER_STRIPS.indexOf(stripStudioUatMonthlyCap)
+  const later = at === -1 ? [] : LATER_STRIPS.slice(at + 1).reverse()
+  return later.reduce((out, strip) => {
+    const next = typeof strip === 'function' ? strip(rel, out) : out
+    return typeof next === 'string' ? next : out
+  }, text)
+}
 
 let checks = 0
 const ok = (cond, msg) => {
@@ -180,16 +189,18 @@ for (const bad of garbageValues) {
   ok(st.caps.monthlyCents === 10000, `garbage ${JSON.stringify(bad)} falls back to 10000`)
 }
 
-// 7. Strip identity back to base commit 0f254d780ab4
+// 7. Strip identity back to base commit 0f254d780ab4 (peeling any later peers registered after #681)
 const baseQuota = execSync(`git show ${STUDIO_UAT_MONTHLY_CAP_BASE_COMMIT}:"lib/quota/quota.ts"`, { encoding: 'utf8' })
-ok(stripStudioUatMonthlyCap('lib/quota/quota.ts', quotaSrc) === baseQuota, 'strip restores lib/quota/quota.ts byte-for-byte to base')
+ok(stripStudioUatMonthlyCap('lib/quota/quota.ts', peelLaterPeers('lib/quota/quota.ts', quotaSrc)) === baseQuota, 'strip restores lib/quota/quota.ts byte-for-byte to base')
 ok(stripStudioUatMonthlyCap('lib/quota/quota.ts', baseQuota) === baseQuota, 'strip is idempotent on lib/quota/quota.ts')
 const baseReg = execSync(`git show ${STUDIO_UAT_MONTHLY_CAP_BASE_COMMIT}:"scripts/studio-later-changes.mjs"`, { encoding: 'utf8' })
 const curReg = readFileSync('scripts/studio-later-changes.mjs', 'utf8')
-ok(stripStudioUatMonthlyCap('scripts/studio-later-changes.mjs', curReg) === baseReg, 'strip restores scripts/studio-later-changes.mjs byte-for-byte to base')
+ok(stripStudioUatMonthlyCap('scripts/studio-later-changes.mjs', peelLaterPeers('scripts/studio-later-changes.mjs', curReg)) === baseReg, 'strip restores scripts/studio-later-changes.mjs byte-for-byte to base')
 const baseEnv = execSync(`git show ${STUDIO_UAT_MONTHLY_CAP_BASE_COMMIT}:".env.example"`, { encoding: 'utf8' })
 const curEnv = readFileSync('.env.example', 'utf8')
 ok(curEnv.includes(STUDIO_UAT_MONTHLY_CAP_ENV_BLOCK.trim()), '.env.example contains both UAT cap env vars')
+ok(stripStudioUatMonthlyCap('.env.example', peelLaterPeers('.env.example', curEnv)) === baseEnv, 'stripStudioUatMonthlyCap restores .env.example byte-for-byte to base')
+ok(stripStudioUatMonthlyCap('.env.example', baseEnv) === baseEnv, 'stripStudioUatMonthlyCap is idempotent on .env.example')
 ok(stripLaterEnvBlocks('.env.example', curEnv) === stripLaterEnvBlocks('.env.example', baseEnv), '.env.example strips cleanly via later-changes')
 
 // 8. Mutant checks
