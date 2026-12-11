@@ -7,7 +7,8 @@ import {
   researcherSessionTokenSecret,
 } from '@/lib/researcher-session-token'
 
-type KgRoute = 'settings' | 'purge' | 'stats' | 'graph' | 'search' | { nodeId: string }
+type KgWriteRoute = 'subscribe' | 'unsubscribe' | 'query' | 'backfill' // KG-CONSENT-ME-TWINS
+type KgRoute = 'settings' | 'purge' | 'stats' | 'graph' | 'search' | KgWriteRoute | { nodeId: string } // KG-CONSENT-ME-TWINS
 type KgRequest =
   | { url: string; headers: Record<string, string>; options?: Pick<RequestInit, 'redirect' | 'cache'>; error?: undefined }
   | { error: NextResponse }
@@ -15,6 +16,12 @@ type KgRequest =
 export function isResearcherHeaderUidRoutesEnabled(): boolean {
   return process.env.STUDIO_RESEARCHER_HEADER_UID_ROUTES_ENABLED === 'true'
 }
+
+export function isStudioKgConsentMeTwinsEnabled(): boolean { // KG-CONSENT-ME-TWINS
+  return process.env.STUDIO_KG_CONSENT_ME_TWINS_V1_ENABLED === 'true' // KG-CONSENT-ME-TWINS
+} // KG-CONSENT-ME-TWINS
+
+const KG_WRITE_ROUTES = new Set<string>(['subscribe', 'unsubscribe', 'query', 'backfill']) // KG-CONSENT-ME-TWINS
 
 /** Matches the canonical owner accepted by the paired Researcher receiver. */
 export function isCanonicalResearcherOwner(userId: unknown): userId is string {
@@ -37,8 +44,11 @@ export function buildKgResearcherRequest(
     .join('&')
   const suffix = queryString ? '?' + queryString : ''
 
-  if (!isResearcherHeaderUidRoutesEnabled()) {
-    const legacyPath = route === 'settings' ? '/settings/' + userId
+  const isWriteRoute = typeof route === 'string' && KG_WRITE_ROUTES.has(route) // KG-CONSENT-ME-TWINS
+  const useMeRoute = isWriteRoute ? isStudioKgConsentMeTwinsEnabled() : isResearcherHeaderUidRoutesEnabled() // KG-CONSENT-ME-TWINS
+  if (!useMeRoute) { // KG-CONSENT-ME-TWINS
+    const legacyPath = isWriteRoute ? '/' + route // KG-CONSENT-ME-TWINS
+      : route === 'settings' ? '/settings/' + userId
       : route === 'purge' ? '/' + userId
       : '/' + userId + '/' + segment
     return { url: baseUrl + kgPath + legacyPath + suffix, headers: kgHeaders(extraHeaders) }
