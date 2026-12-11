@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import vm from 'node:vm'
 import ts from 'typescript'
+import { stripStudioCard4FirmLogo } from './studio-card4-firm-logo-strip.mjs' // LATER-CHANGES: registry read (CARD4-FIRM-LOGO): this harness reads studio-personal leaves through the strip of the change registered after it
 
 // Actual leaf code with an offline hook/event host; no browser, account or service is used.
 export function detailsHarness(shell = 'true') {
@@ -40,8 +41,9 @@ export function detailsHarness(shell = 'true') {
   const workflowAction = function StudioWorkflowAction() {}
   function loadLeaf(name) {
     if (cache.has(name)) return cache.get(name)
-    const path = new URL(`../components/studio-personal/${name}.tsx`, import.meta.url)
-    const compiled = ts.transpileModule(fs.readFileSync(path, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX }, reportDiagnostics: true })
+    const rel = `components/studio-personal/${name}.tsx`
+    const path = new URL(`../${rel}`, import.meta.url)
+    const compiled = ts.transpileModule(stripStudioCard4FirmLogo(rel, fs.readFileSync(path, 'utf8')), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX }, reportDiagnostics: true }) // LATER-CHANGES: registry read (CARD4-FIRM-LOGO)
     assert.equal(compiled.diagnostics.length, 0)
     const module = { exports: {} }
     vm.runInNewContext(compiled.outputText, {

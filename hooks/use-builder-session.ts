@@ -12,6 +12,7 @@ import {
 import { debugLog } from '@/lib/debug-log'
 import { directorHistoryTimestamp, missingDirectorUserTurns } from '@/lib/director-chat-history'
 import { getLayoutServiceUrl, LAYOUT_URL_CONFIG_ERROR, LAYOUT_VIEWER_URL_POLICY } from '@/lib/layout-service-client'
+import { fetchLayoutWithTicket } from '@/lib/studio-layout-api-ticket' // ROW5-BROWSER-TICKET
 import { recoverRestoredLayoutViewerUrls } from '@/lib/layout-viewer-url-policy'
 import { type DirectorMessage, type SlideUpdate } from "@/hooks/use-deckster-websocket-v2"
 import {
@@ -494,9 +495,11 @@ export function useBuilderSession({
               LAYOUT_VIEWER_URL_POLICY,
               async (presentationId) => {
                 if (!mayContinueInitialization()) return false
-                const response = await fetch(
+                const response = await fetchLayoutWithTicket( // ROW5-BROWSER-TICKET
                   `${getLayoutServiceUrl()}/api/presentations/${encodeURIComponent(presentationId)}`,
                   { cache: 'no-store' },
+                  presentationId, // ROW5-BROWSER-TICKET
+                  'view', // ROW5-BROWSER-TICKET
                 )
                 return mayContinueInitialization() && response.ok
               },

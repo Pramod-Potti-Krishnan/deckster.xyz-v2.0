@@ -257,6 +257,7 @@ import {
   type ThemeRestoreGate,
 } from '@/lib/studio-theme-restore'
 import { getLayoutServiceUrl, LAYOUT_URL_CONFIG_ERROR, LAYOUT_VIEWER_URL_POLICY, getPresentationViewerUrl } from '@/lib/layout-service-client'
+import { isStudioLayoutApiTicketEnabled, layoutApiFetchFor } from '@/lib/studio-layout-api-ticket' // ROW5-BROWSER-TICKET
 import { ServiceUrlConfigError } from '@/lib/service-url'
 import { evaluateLayoutViewerUrl } from '@/lib/layout-viewer-url-policy'
 import { shouldDeferStudioInitialNative, type StudioInitialStageTarget } from '@/lib/studio-initial-stage-admission'
@@ -409,6 +410,9 @@ function normalizeStoredBuildThemeSelection(value: unknown): BuildThemeSelection
 
   const raw = value as Partial<BuildThemeSelection>
   if (raw.mode === 'preset') {
+    if (typeof raw.preset_id !== 'string' && process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true') { // STUDIO-THEME-AUTO-PALETTE-MODE
+      return { mode: 'auto', ...(raw.palette_mode === 'light' || raw.palette_mode === 'dark' ? { palette_mode: raw.palette_mode } : {}), ...themeFontFields(raw) } // STUDIO-THEME-AUTO-PALETTE-MODE
+    } // STUDIO-THEME-AUTO-PALETTE-MODE
     return typeof raw.preset_id === 'string'
       ? { mode: 'preset', preset_id: raw.preset_id, ...presetPaletteModeField(raw), ...themeFontFields(raw) }
       : { mode: 'auto' }
@@ -436,9 +440,15 @@ function normalizeStoredBuildThemeSelection(value: unknown): BuildThemeSelection
       next.color_overrides = raw.color_overrides
     }
     Object.assign(next, themeFontFields(raw))
+    if (!(next.primary_hex || next.secondary_hex || next.tertiary_hex || next.color_overrides) && process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true') { // STUDIO-THEME-AUTO-PALETTE-MODE
+      return { mode: 'auto', ...(raw.palette_mode === 'light' || raw.palette_mode === 'dark' ? { palette_mode: raw.palette_mode } : {}), ...themeFontFields(raw) } // STUDIO-THEME-AUTO-PALETTE-MODE
+    } // STUDIO-THEME-AUTO-PALETTE-MODE
     return next.primary_hex || next.secondary_hex || next.tertiary_hex || next.color_overrides ? next : { mode: 'auto' }
   }
 
+  if (process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true') { // STUDIO-THEME-AUTO-PALETTE-MODE
+    return { mode: 'auto', ...(raw.palette_mode === 'light' || raw.palette_mode === 'dark' ? { palette_mode: raw.palette_mode } : {}), ...themeFontFields(raw) } // STUDIO-THEME-AUTO-PALETTE-MODE
+  } // STUDIO-THEME-AUTO-PALETTE-MODE
   return { mode: 'auto' }
 }
 
@@ -484,6 +494,10 @@ function stableStringifyRecord(value: Record<string, string> | undefined): strin
 
 function buildThemeSelectionsEqual(a: BuildThemeSelection, b: BuildThemeSelection): boolean {
   if (a.mode !== b.mode) return false
+  if (process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true') { // STUDIO-THEME-AUTO-PALETTE-MODE
+    if (a.mode === 'auto') return (a.palette_mode || 'light') === (b.palette_mode || 'light') && themeFontsEqual(a, b) // STUDIO-THEME-AUTO-PALETTE-MODE
+    if (a.mode === 'preset') return a.preset_id === b.preset_id && (a.palette_mode || 'light') === (b.palette_mode || 'light') && themeFontsEqual(a, b) // STUDIO-THEME-AUTO-PALETTE-MODE
+  } // STUDIO-THEME-AUTO-PALETTE-MODE
   if (a.mode === 'auto') return true
   if (a.mode === 'preset') return a.preset_id === b.preset_id && themeFontsEqual(a, b)
 
@@ -939,11 +953,13 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     ) {
       return
     }
+    if (process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true' && (buildThemeSelection.palette_mode === 'light' || buildThemeSelection.palette_mode === 'dark')) return // STUDIO-THEME-AUTO-PALETTE-MODE
 
     standardThemeLoadedRef.current = true
     void (async () => {
       try {
         const profile = await getStandardTheme()
+        if (process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true' && (buildThemeSelectionRef.current.palette_mode === 'light' || buildThemeSelectionRef.current.palette_mode === 'dark')) return // STUDIO-THEME-AUTO-PALETTE-MODE
         if (
           profile?.theme_payload &&
           profile.theme_payload.mode !== 'auto' &&
@@ -1156,6 +1172,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   // The flag is read inline (not imported), so a harness that stubs the page's imports never switches the settler on.
   const deckMutationCountSettlerRef = useRef(process.env.NEXT_PUBLIC_STUDIO_DECK_MUTATION_DEDUPE === 'true' ? createDeckMutationCountSettler({
     readLayoutCount: async id => {
+      const fetch = layoutApiFetchFor(id, 'view') // ROW5-BROWSER-TICKET
       const result = await fetchSlideInventory({ baseUrl: getLayoutServiceUrl(), presentationId: id, fetchImpl: (input, init) => fetch(input, init) })
       return result.kind === 'ok' ? result.inventory.slideCount : null
     },
@@ -1317,6 +1334,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const fetchSlideComposePresentationSnapshot = useCallback(async (presentationId: string | null | undefined) => {
     if (!presentationId) return null
     try {
+      const fetch = layoutApiFetchFor(presentationId, 'view') // ROW5-BROWSER-TICKET
       const response = await fetch(`${getLayoutServiceUrl()}/api/presentations/${encodeURIComponent(presentationId)}`, {
         cache: 'no-store',
       })
@@ -3765,6 +3783,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     const persisted = await probePersistedPresentationTheme({
       presentationId: targetPresentationId,
       layoutServiceUrl: getLayoutServiceUrl(),
+      fetchImpl: layoutApiFetchFor(targetPresentationId, 'view'), // ROW5-BROWSER-TICKET
     })
     return {
       ready: true,
@@ -5485,6 +5504,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     ensure: owns => ensureViewerMatchesServer({ // CHAT-STALE-VIEWER-GUARD CHAT-ELEMENT-EDIT-2
       readServerSlideIds: async () => { // CHAT-STALE-VIEWER-GUARD CHAT-ELEMENT-EDIT-2
         const shownId = elementDirectiveGenerationOwnerRef.current.presentationId; if (!shownId) throw new Error('no deck on screen') // CHAT-STALE-VIEWER-GUARD CHAT-ELEMENT-EDIT-2
+        const fetch = layoutApiFetchFor(shownId, 'view') // ROW5-BROWSER-TICKET // CHAT-STALE-VIEWER-GUARD CHAT-ELEMENT-EDIT-2
         const read = await fetchSlideInventory({ baseUrl: getLayoutServiceUrl(), presentationId: shownId, fetchImpl: (input, init) => fetch(input, init) }) // CHAT-STALE-VIEWER-GUARD CHAT-ELEMENT-EDIT-2: the read #538 makes
         if (read.kind === 'unavailable') return read.reason === 'invalid_inventory' ? 'unusable' : null; if (read.kind !== 'ok') throw new Error('Layout could not answer the slide inventory') // CHAT-STALE-VIEWER-GUARD CHAT-ELEMENT-EDIT-2: an inventory with a slide that has no id (or two with one) cannot be compared by id: 'unusable'; no inventory route: null
         return read.inventory.slides.map(row => row.slideId) // CHAT-STALE-VIEWER-GUARD CHAT-ELEMENT-EDIT-2
@@ -5496,6 +5516,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       }, // CHAT-STALE-VIEWER-GUARD CHAT-ELEMENT-EDIT-2
       readServerSignature: async () => { // CHAT-STALE-VIEWER-GUARD CHAT-ELEMENT-EDIT-2: for a deck whose ids cannot be compared: Layout's inventory as it is (each slide's layout, content version and id, in order)
         const sigId = elementDirectiveGenerationOwnerRef.current.presentationId; if (!sigId) return null // CHAT-STALE-VIEWER-GUARD CHAT-ELEMENT-EDIT-2
+        const fetch = layoutApiFetchFor(sigId, 'view') // ROW5-BROWSER-TICKET // CHAT-STALE-VIEWER-GUARD CHAT-ELEMENT-EDIT-2
         const sigRes = await fetch(`${getLayoutServiceUrl()}/api/presentations/${encodeURIComponent(sigId)}/slides/inventory`, { cache: 'no-store' }); if (!sigRes.ok) return null // CHAT-STALE-VIEWER-GUARD CHAT-ELEMENT-EDIT-2
         const sigBody = await sigRes.json(); if (!Array.isArray(sigBody?.slides)) return null // CHAT-STALE-VIEWER-GUARD CHAT-ELEMENT-EDIT-2
         return JSON.stringify(sigBody.slides.map((row: { layout?: unknown; content_version?: unknown; slide_id?: unknown }) => [row.layout ?? null, row.content_version ?? null, row.slide_id ?? null])) // CHAT-STALE-VIEWER-GUARD CHAT-ELEMENT-EDIT-2
@@ -5536,6 +5557,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   // CHAT-ELEMENT-EDIT-2 (NEXT_PUBLIC_STUDIO_CHAT_ELEMENT_EDIT_2, default off): the element edit's slide check reads the SHOWN deck's ids from Layout's slide inventory (the session slideStructure holds Director's outline ids, not Layout's), and the element
   // CHAT-ELEMENT-EDIT-2: reference of a send is dropped when the deck changes under it (an Undo, a restored or mutated deck, another deck) or the shown slide is not the one it was selected on. Off: nothing below runs.
   const chatElementEdit2ShownSlides = async (presentationId: string) => { // CHAT-ELEMENT-EDIT-2
+    const fetch = layoutApiFetchFor(presentationId, 'view') // ROW5-BROWSER-TICKET // CHAT-ELEMENT-EDIT-2
     const result = await fetchSlideInventory({ baseUrl: getLayoutServiceUrl(), presentationId, fetchImpl: (input, init) => fetch(input, init) }) // CHAT-ELEMENT-EDIT-2
     return result.kind === 'ok' ? shownSlidesFromInventory(result.inventory) : null // CHAT-ELEMENT-EDIT-2
   } // CHAT-ELEMENT-EDIT-2
@@ -5551,6 +5573,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const deckSyncBuildingRef = useRef(false) // DECK-SYNC-TRUTH
   deckSyncBuildingRef.current = !studioShell || studioPartialMetadata || templateModeOn || isGeneratingFinal || isGeneratingStrawman || slideComposeThumbnailJobs.length > 0 // DECK-SYNC-TRUTH: the viewer's "a build is in progress" rule
   const deckSyncRowCountRef = useRef<ReturnType<typeof createSettledRowCountWriter> | null>(null) // DECK-SYNC-TRUTH
+  if (process.env.NEXT_PUBLIC_STUDIO_DECK_SYNC_TRUTH === 'true' && !deckSyncRowCountRef.current && isStudioLayoutApiTicketEnabled()) deckSyncRowCountRef.current = createSettledRowCountWriter({ readLayoutCount: async id => { const result = await fetchSlideInventory({ baseUrl: getLayoutServiceUrl(), presentationId: id, fetchImpl: layoutApiFetchFor(id, 'view') }); return result.kind === 'ok' ? result.inventory.slideCount : null }, getDisplayed: () => slideComposerPresentationRef.current, isBuilding: () => deckSyncBuildingRef.current, writeRowCount: count => { if (currentSessionIdRef.current && persistenceRef.current) persistenceRef.current.updateMetadata({ slideCount: count, lastMessageAt: new Date() }, { passive: true }) } }) // ROW5-BROWSER-TICKET // DECK-SYNC-TRUTH
   if (process.env.NEXT_PUBLIC_STUDIO_DECK_SYNC_TRUTH === 'true' && !deckSyncRowCountRef.current) deckSyncRowCountRef.current = createSettledRowCountWriter({ // DECK-SYNC-TRUTH: the flag is read inline, as the count settler's is
     readLayoutCount: async id => { const result = await fetchSlideInventory({ baseUrl: getLayoutServiceUrl(), presentationId: id, fetchImpl: (input, init) => fetch(input, init) }); return result.kind === 'ok' ? result.inventory.slideCount : null }, // DECK-SYNC-TRUTH
     getDisplayed: () => slideComposerPresentationRef.current, // DECK-SYNC-TRUTH
@@ -6186,6 +6209,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       if (pendingManualDeckBuild || manualDeckInspectionInFlightRef.current) return
       manualDeckInspectionInFlightRef.current = true
       try {
+        const fetch = layoutApiFetchFor(manualSourcePresentationId, 'view') // ROW5-BROWSER-TICKET
         const response = await fetch(
           `${getLayoutServiceUrl()}/api/presentations/${encodeURIComponent(manualSourcePresentationId!)}`,
           { cache: 'no-store' },

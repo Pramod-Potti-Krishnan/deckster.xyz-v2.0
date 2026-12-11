@@ -76,6 +76,47 @@ const FOOTER_TEMPLATES = [
  * Slide-out panel for managing derivative elements (footer and logo)
  * that appear consistently across all slides.
  */
+// CARD4-FIRM-LOGO START
+const CARD4_MASTER_LOGO_PREFIX = '/storage/v1/object/public/firm-logos/'
+const CARD4_MASTER_LOGO_OBJECT_RE = /^[A-Za-z0-9_-]{1,128}\/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\.(png|jpg)$/
+const CARD4_MASTER_LOGO_FORBIDDEN_RE = /\.\.|%2f|%5c|\\/i
+const CARD4_MASTER_LOGO_CTRL_WS_RE = /[\u0000-\u001f\u007f\s]/
+
+function isCard4MasterFirmLogoEnabled(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_FIRM_LOGO_UPLOAD_ENABLED === 'true'
+  } catch {
+    return false
+  }
+}
+
+function isAllowedCard4MasterLogoUrl(raw: unknown): boolean {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 2048) return false
+  if (CARD4_MASTER_LOGO_CTRL_WS_RE.test(raw) || CARD4_MASTER_LOGO_FORBIDDEN_RE.test(raw)) return false
+  if (raw.includes('?') || raw.includes('#')) return false
+  const envOrigin = process.env.DECKSTER_LOGO_STORAGE_ORIGIN || process.env.NEXT_PUBLIC_SUPABASE_URL || ''
+  let expectedOrigin = ''
+  try {
+    const o = new URL(envOrigin.trim())
+    if (o.protocol !== 'https:' || !o.hostname || o.username || o.password) return false
+    expectedOrigin = o.origin
+  } catch {
+    return false
+  }
+  try {
+    const parsed = new URL(raw)
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false
+    if (parsed.origin !== expectedOrigin || parsed.search !== '' || parsed.hash !== '') return false
+    if (!parsed.pathname.startsWith(CARD4_MASTER_LOGO_PREFIX)) return false
+    const objectPath = parsed.pathname.slice(CARD4_MASTER_LOGO_PREFIX.length)
+    if (!CARD4_MASTER_LOGO_OBJECT_RE.test(objectPath)) return false
+    return raw === `${expectedOrigin}${CARD4_MASTER_LOGO_PREFIX}${objectPath}`
+  } catch {
+    return false
+  }
+}
+// CARD4-FIRM-LOGO END
+
 export function PresentationSettingsPanel({
   isOpen,
   onClose,
@@ -421,6 +462,14 @@ export function PresentationSettingsPanel({
    * Handle file upload for logo
    */
   const handleLogoUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    if (isCard4MasterFirmLogoEnabled()) { // CARD4-FIRM-LOGO: retire broken /api/upload logo stub when firm-logo upload is enabled
+      toast({
+        title: 'Manage logo in Profile settings',
+        description: 'Upload or replace your firm logo in Profile settings (/settings/profile).',
+        variant: 'destructive'
+      })
+      return
+    } // CARD4-FIRM-LOGO
     if (studio && !studioIsCurrent()) return
     const studioVersion = studioDraft.current.version
     const file = event.target.files?.[0]
@@ -587,6 +636,15 @@ export function PresentationSettingsPanel({
             alt_text: logoAltText || 'Logo'
           }
         : null
+
+      if (isCard4MasterFirmLogoEnabled() && logo && !isAllowedCard4MasterLogoUrl(logo.image_url)) { // CARD4-FIRM-LOGO: enforce own-storage allowlist
+        toast({
+          title: 'Invalid logo URL',
+          description: 'Only uploaded Deckster firm logo URLs are allowed.',
+          variant: 'destructive'
+        })
+        return
+      } // CARD4-FIRM-LOGO
 
       await sendOwnedCommand('updateDerivativeElements', {
         presentationId,
@@ -883,6 +941,12 @@ export function PresentationSettingsPanel({
               )}
 
               {/* Logo Actions */}
+              {isCard4MasterFirmLogoEnabled() && (
+                <p data-studio-master-firm-logo-note="true" className="text-[11px] text-gray-500 dark:text-slate-400">
+                  Upload or change your firm logo in Profile settings (/settings/profile).
+                </p>
+              )}
+              {!isCard4MasterFirmLogoEnabled() && (
               <div data-studio-master-part={studio ? 'logo-actions' : undefined} className="flex gap-2">
                 <Button
                   variant="outline"
@@ -910,9 +974,10 @@ export function PresentationSettingsPanel({
                   className="hidden"
                 />
               </div>
+              )}
 
               {/* AI Generation Prompt */}
-              {showLogoPrompt && (
+              {!isCard4MasterFirmLogoEnabled() && showLogoPrompt && (
                 <div className="space-y-1.5 p-2.5 bg-purple-50 rounded-lg border border-purple-200">
                   <Label htmlFor="logo-prompt" className="text-[10px] text-purple-700">
                     Describe your logo
@@ -946,6 +1011,7 @@ export function PresentationSettingsPanel({
               )}
 
               {/* Direct URL Input */}
+              {!isCard4MasterFirmLogoEnabled() && (
               <div className="space-y-1.5">
                 <Label htmlFor="logo-url" className="text-[10px] text-gray-600 dark:text-slate-300">
                   Or enter URL directly
@@ -963,6 +1029,7 @@ export function PresentationSettingsPanel({
                   className="h-7 text-[11px]"
                 />
               </div>
+              )}
 
               {/* Alt Text */}
               {logoUrl && (

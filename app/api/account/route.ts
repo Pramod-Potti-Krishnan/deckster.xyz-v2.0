@@ -3,6 +3,8 @@ import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth-options"
 import { prisma } from "@/lib/prisma"
 import { getStripe } from "@/lib/stripe/stripe"
+import { isFirmLogoUploadServerEnabled } from "@/lib/firm-logo" // CARD4-FIRM-LOGO
+import { deleteAllFirmLogosForUser } from "@/lib/supabase-storage" // CARD4-FIRM-LOGO
 
 /**
  * DELETE /api/account
@@ -41,6 +43,12 @@ export async function DELETE() {
         console.error("[api/account] Stripe cancel failed:", stripeError)
       }
     }
+
+    // CARD4-FIRM-LOGO: Best-effort firm-logo storage erasure when enabled (log counts/booleans only, never paths/URLs).
+    if (isFirmLogoUploadServerEnabled()) { // CARD4-FIRM-LOGO
+      const logoCleanup = await deleteAllFirmLogosForUser(userId) // CARD4-FIRM-LOGO
+      console.info("[api/account] firm logo cleanup", { ok: logoCleanup.ok, deletedCount: logoCleanup.deletedCount }) // CARD4-FIRM-LOGO
+    } // CARD4-FIRM-LOGO
 
     // 2. Payment rows have no cascade relation — remove them explicitly.
     await prisma.payment.deleteMany({ where: { userId } })

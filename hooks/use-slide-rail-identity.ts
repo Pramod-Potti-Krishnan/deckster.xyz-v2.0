@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getLayoutServiceUrl } from '@/lib/layout-service-client'
+import { fetchLayoutWithTicket } from '@/lib/studio-layout-api-ticket' // ROW5-BROWSER-TICKET
 import {
   buildRailRows,
   createSlideInventoryController,
@@ -58,7 +59,7 @@ export function useSlideRailIdentity({
     const controller = createSlideInventoryController({
       presentationId,
       getBaseUrl: () => getLayoutServiceUrl(),
-      fetchImpl: (input, init) => fetch(input, init),
+      fetchImpl: (input, init) => fetchLayoutWithTicket(input, init, presentationId, 'view'), // ROW5-BROWSER-TICKET
       onChange: state => setSnapshot({ presentationId, state }),
       ...(STUDIO_INVENTORY_FALLBACK_ENABLED ? { readFallback: async args => { if (knownPicturesRef.current) return null; const derived = await readInventoryFallback(args); return derived.kind === 'ok' ? derived : null } } : {}), // AUDIT-PREVIEWS
     })

@@ -25,6 +25,7 @@ import { stripVoiceCore } from './studio-voice-core-strip.mjs' // LATER-CHANGES:
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
+import { stripPl70StepBB3a } from './studio-pl70-stepb-b3a-strip.mjs' // LATER-CHANGES: registry read (PL-70-STEPB-B3A): this test reads the routes through the strip of the change registered after it
 import path from 'node:path'
 import vm from 'node:vm'
 import { execFileSync } from 'node:child_process'
@@ -56,7 +57,7 @@ const CSS = 'components/studio-publish.css'
 const ROUTES_WITH_RECORD = ['app/api/publish/route.ts', 'app/api/publish/by-session/[sessionId]/route.ts', 'app/api/publish/[slug]/route.ts', 'app/api/publish/[slug]/rotate/route.ts']
 
 // the Pass 2 polish change (scripts/test-studio-p2-polish.mjs) is put back out first: this test holds the files as this page's change left them
-const read = rel => stripP2Polish(rel, stripVoiceCore(rel, fs.readFileSync(path.join(root, rel), 'utf8')))
+const read = rel => stripP2Polish(rel, stripVoiceCore(rel, stripPl70StepBB3a(rel, fs.readFileSync(path.join(root, rel), 'utf8')))) // LATER-CHANGES: registry read (PL-70-STEPB-B3A): innermost, so the older strips see the file as it was before this change
 const baseOf = rel => execFileSync('git', ['show', `${BASE}:${rel}`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
 const sha = text => crypto.createHash('sha256').update(text).digest('hex')
 const ser = value => JSON.stringify(value, (key, item) => typeof item === 'function' ? '[fn]' : item === undefined ? '__undefined__' : item)

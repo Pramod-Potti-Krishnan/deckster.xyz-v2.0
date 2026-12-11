@@ -47,10 +47,23 @@ export interface SpeechDeps {
   traceId?: () => string
   /** Where the internal figures go (server log). Default console.info. */
   log?: (line: string) => void
+  /** Ignored unless the provider-adapter flag is exactly "true". A returned response is the route's answer. */
+  approveUser?: () => Promise<Response | null>
+  /** Ignored unless the provider-adapter flag is exactly "true". Tests inject one; otherwise the router adapter is used. */
+  provider?: {
+    isConfigured(env: Env): boolean
+    transcribe(input: { wav: Uint8Array; userId: string; traceId: string | null }, call: { env: Env; fetch: FetchLike; log?: (line: string) => void; timeoutMs?: number }): Promise<Response>
+    speak(input: { text: string; voiceId: string; userId: string; traceId: string | null }, call: { env: Env; fetch: FetchLike; log?: (line: string) => void; timeoutMs?: number }): Promise<Response>
+  }
 }
 
 export function voiceSpeechOn(env: Env): boolean {
   return env[VOICE_SPEECH_FLAG] === 'true'
+}
+
+/** Exactly the string "true". Default off. Voice speech then uses the provider adapter. */
+export function voiceProviderAdapterOn(env: Env): boolean {
+  return env.STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED === 'true'
 }
 
 const KEY_SHAPE = /^[\x21-\x7e]+$/
@@ -161,11 +174,26 @@ async function callRouter(deps: SpeechDeps, address: RouterAddress, path: string
   }
 }
 
+async function adapterFor(deps: SpeechDeps): Promise<NonNullable<SpeechDeps['provider']>> {
+  if (deps.provider) return deps.provider
+  const { getVoiceSpeechProviderAdapter } = await import('./studio-voice-provider-adapter')
+  return getVoiceSpeechProviderAdapter()
+}
+
 /** The gate both routes share: the flag (404), the signed-in user (401), the router's address (503, which the client reads as "Speech isn't connected yet"). */
-async function gate(deps: SpeechDeps): Promise<{ error: Response } | { userId: string; address: RouterAddress }> {
+async function gate(deps: SpeechDeps): Promise<{ error: Response } | { userId: string; address: RouterAddress } | { userId: string; viaAdapter: true }> {
   if (!voiceSpeechOn(deps.env)) return { error: json(404, 'Not found') }
+  if (voiceProviderAdapterOn(deps.env)) {
+    const refused = await deps.approveUser?.()
+    if (refused) return { error: refused }
+  }
   const userId = await deps.userId()
   if (!userId) return { error: json(401, 'Unauthorized') }
+  if (voiceProviderAdapterOn(deps.env)) {
+    const adapter = await adapterFor(deps)
+    if (!adapter.isConfigured(deps.env)) return { error: json(503, 'Speech is not connected') }
+    return { userId, viaAdapter: true }
+  }
   const address = routerAddress(deps.env)
   if (!address) return { error: json(503, 'Speech is not connected') }
   return { userId, address }
@@ -188,6 +216,10 @@ export async function handleTranscribe(request: Request, deps: SpeechDeps): Prom
   const wav = new Uint8Array(await (file as Blob).arrayBuffer())
   if (wav.byteLength > VOICE_STT_MAX_BYTES) return json(413, 'That recording is too long')
   if (!isCallWav(readWavHeader(wav))) return json(415, 'The recording must be a 16 kHz mono 16-bit WAV')
+  if ('viaAdapter' in gated) {
+    const adapter = await adapterFor(deps)
+    return adapter.transcribe({ wav, userId: gated.userId, traceId: deps.traceId?.() ?? null }, { env: deps.env, fetch: deps.fetch, log: deps.log, timeoutMs: deps.timeoutMs })
+  }
   const routed = await callRouter(deps, gated.address, '/v1/chat/completions', VOICE_TASKS.stt, buildTranscribeBody(wav), gated.userId)
   if ('error' in routed) return routed.error
   let body: unknown
@@ -211,6 +243,10 @@ export async function handleSpeak(request: Request, deps: SpeechDeps): Promise<R
   if (text.length > VOICE_TTS_MAX_CHARS) return json(413, 'That line is too long')
   const voice = body.voice === undefined || body.voice === null ? VOICE_TTS_DEFAULT : body.voice
   if (typeof voice !== 'string' || !Object.prototype.hasOwnProperty.call(VOICE_TTS_VOICES, voice)) return json(400, 'Unknown voice')
+  if ('viaAdapter' in gated) {
+    const adapter = await adapterFor(deps)
+    return adapter.speak({ text, voiceId: voice, userId: gated.userId, traceId: deps.traceId?.() ?? null }, { env: deps.env, fetch: deps.fetch, log: deps.log, timeoutMs: deps.timeoutMs })
+  }
   const routed = await callRouter(deps, gated.address, '/v1/audio/speech', VOICE_TASKS.tts, buildSpeakBody(text, voice), gated.userId)
   if ('error' in routed) return routed.error
   const contentType = routed.response.headers.get('content-type') ?? ''

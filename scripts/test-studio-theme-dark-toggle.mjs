@@ -23,11 +23,12 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { stripStudioThemeAutoPaletteMode } from './studio-theme-auto-palette-mode-strip.mjs' // LATER-CHANGES: registry read (STUDIO-THEME-AUTO-PALETTE-MODE): this test reads page.tsx through the strip of the change registered after it
 
 const repoRoot = process.env.P2C_ROOT
   ? path.resolve(process.env.P2C_ROOT)
   : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = rel => fs.readFileSync(path.join(repoRoot, rel), 'utf8')
+const read = rel => stripStudioThemeAutoPaletteMode(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')) // LATER-CHANGES: registry read (STUDIO-THEME-AUTO-PALETTE-MODE)
 const FLAG = 'NEXT_PUBLIC_THEME_DARK_MODE_ENABLED'
 const SHELL = 'NEXT_PUBLIC_STUDIO_V4_SHELL'
 const PICKER = 'NEXT_PUBLIC_STUDIO_THEME_PICKER_V2'

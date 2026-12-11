@@ -20,6 +20,7 @@ import { getPresentation, getLayoutServiceUrl } from '@/lib/layout-service-clien
 import { getSessionVoiceId } from '@/lib/narration/voice-store';
 import { buildManifest } from '@/lib/narration/manifest';
 import { resolveBudget } from '@/lib/narration/budget';
+import { deckBindingsReadMode, findOwnedSessionByBoundFinalPresentation, noteDeckBindingShadow, resolveAuthoritativeSlotPresentationId } from '@/lib/studio-deck-bindings'; // PL-70 B3a
 
 export const dynamic = 'force-dynamic';
 
@@ -62,7 +63,7 @@ export async function GET(request: NextRequest) {
       if (!deck.narrationEnabled) {
         return NextResponse.json({ error: 'Narration is not enabled for this deck' }, { status: 404 });
       }
-      presentationId = deck.session?.finalPresentationId ?? null;
+      presentationId = await resolveAuthoritativeSlotPresentationId(prisma, { sessionId: deck.sessionId, userId: deck.userId, slot: 'final', legacyPresentationId: deck.session?.finalPresentationId, route: 'narration.manifest' }); // PL-70 B3a: enforce: the bound final deck or none
       sessionId = deck.sessionId;
       ownerId = deck.userId;
       budget = resolveBudget(deck.narrationBudgetMinutes, deck.qaReserveMinutes);
@@ -90,10 +91,21 @@ export async function GET(request: NextRequest) {
         });
         if (user) {
           if (presentationIdParam) {
-            const owned = await prisma.chatSession.findFirst({
+            // PL-70 B3a: enforce asks the bindings and nothing else (the ChatSession column is not asked); off and shadow ask the column as before, and shadow also asks the bindings and logs a closed reason on a difference
+            const bindingMode = deckBindingsReadMode(); // PL-70 B3a
+            const boundSessionId = bindingMode === 'enforce' ? await findOwnedSessionByBoundFinalPresentation(prisma, user.id, presentationIdParam) : null; // PL-70 B3a
+            const owned = bindingMode === 'enforce' ? (boundSessionId ? { id: boundSessionId } : null) : await prisma.chatSession.findFirst({ // PL-70 B3a
               where: { userId: user.id, finalPresentationId: presentationIdParam },
               select: { id: true },
             });
+            if (bindingMode === 'shadow') { // PL-70 B3a
+              try { // PL-70 B3a
+                const shadowSessionId = await findOwnedSessionByBoundFinalPresentation(prisma, user.id, presentationIdParam); // PL-70 B3a
+                if ((owned?.id ?? null) !== shadowSessionId) noteDeckBindingShadow({ route: 'narration.manifest', slot: 'final', reason: shadowSessionId === null ? 'missing_binding' : 'binding_mismatch' }); // PL-70 B3a
+              } catch { // PL-70 B3a
+                noteDeckBindingShadow({ route: 'narration.manifest', slot: 'final', reason: 'lookup_failed' }); // PL-70 B3a
+              } // PL-70 B3a
+            } // PL-70 B3a
             if (owned) {
               presentationId = presentationIdParam;
               sessionId = owned.id;

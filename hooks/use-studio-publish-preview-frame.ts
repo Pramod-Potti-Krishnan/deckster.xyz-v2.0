@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { LAYOUT_VIEWER_URL_POLICY, getLayoutServiceUrl } from '@/lib/layout-service-client'
+import { fetchLayoutWithTicket } from '@/lib/studio-layout-api-ticket' // ROW5-BROWSER-TICKET
 import { railLivePreviewSrc } from '@/lib/rail-live-preview'
 import type { StudioPublishPreview, StudioPublishPreviewSource } from '@/lib/studio-publish-preview'
 import { readPresentationHere, rehomedViewerUrl, type DeckCardRehomeAnswer } from '@/lib/studio-deck-card-rehome'
@@ -26,7 +27,7 @@ export function useStudioPublishPreviewFrame(
     if (!request || askedRef.current === request.key) return
     askedRef.current = request.key
     const { key: askedKey, presentationId } = request
-    void readPresentationHere({ getBaseUrl: getLayoutServiceUrl, presentationId, fetchImpl: (input, init) => fetch(input, init) }).then(
+    void readPresentationHere({ getBaseUrl: getLayoutServiceUrl, presentationId, fetchImpl: (input, init) => fetchLayoutWithTicket(input, init, presentationId, 'view') }).then( // ROW5-BROWSER-TICKET
       answer => setAnswers(previous => ({ ...previous, [askedKey]: answer })),
       () => setAnswers(previous => ({ ...previous, [askedKey]: 'unknown' })),
     )

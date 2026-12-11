@@ -6,6 +6,9 @@ import { useSession } from "next-auth/react"
 import { Camera, Loader2, Save, UserRound } from "lucide-react"
 import { useAuth } from "@/hooks/use-auth"
 import { keepStudioScrollFocusVisible } from "@/lib/studio-inspector-focus"
+import { FirmLogoUploadField } from "@/components/settings/firm-logo-upload-field" // CARD4-FIRM-LOGO
+
+const FIRM_LOGO_UPLOAD_ENABLED = process.env.NEXT_PUBLIC_STUDIO_FIRM_LOGO_UPLOAD_ENABLED === "true" // CARD4-FIRM-LOGO
 
 /** Uses the existing profile routes and JWT refresh, without adding presenter defaults. */
 export function AccountProfileEditor() {
@@ -114,6 +117,7 @@ export function AccountProfileEditor() {
         <div className="sp-account-photo"><div className="sp-account-avatar">{user.image ? <img src={user.image} alt={`${user.name || "Your"} account photo`} /> : <UserRound size={28} aria-hidden="true" />}</div><div><strong>{user.name || "Your profile"}</strong><p>{user.email}</p><button className="sp-button" type="button" disabled={Boolean(operation)} onClick={() => fileInput.current?.click()}>{operation === "avatar" ? <Loader2 size={14} className="sp-spin" /> : <Camera size={14} />} {operation === "avatar" ? "Uploading…" : "Change account photo"}</button><small>JPEG, PNG, WebP, or GIF · up to 5 MB</small></div><input ref={fileInput} className="sr-only" type="file" accept="image/jpeg,image/png,image/webp,image/gif" aria-label="Upload account photo" disabled={Boolean(operation)} onChange={event => { void uploadAvatar(event.target.files?.[0]); event.target.value = "" }} /></div>
         <div className="sp-field"><span>Display name</span>{editing ? <input aria-label="Account display name" value={name} maxLength={80} autoComplete="name" disabled={Boolean(operation)} onChange={event => { setName(event.target.value); setError("") }} onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void saveName() } }} /> : <strong className="sp-account-value">{user.name || "Not set"}</strong>}<small>This name appears in your account. It does not rename existing presentations.</small></div>
         <div className="sp-account-readonly"><span>Email address</span><strong>{user.email}</strong><p>Your email is linked to your Google account.</p></div>
+        {FIRM_LOGO_UPLOAD_ENABLED && <FirmLogoUploadField variant="details" />}
         <div className="sp-account-links"><div><strong>Your plan</strong><p>Plan, payment method, and invoices</p></div><Link className="sp-button" href="/billing">Manage plan</Link></div>
       </div>
       <div className="sp-account-controls">
@@ -131,6 +135,7 @@ export function AccountProfileEditor() {
     <div className="sp-actions-row">{editing ? <><button className="sp-button sp-button-save" type="button" disabled={Boolean(operation) || !name.trim()} onClick={() => void saveName()}>{operation === "name" ? <Loader2 size={14} className="sp-spin" /> : <Save size={14} />}{operation === "name" ? "Saving…" : "Save account name"}</button><button className="sp-button" type="button" disabled={Boolean(operation)} onClick={() => { setEditing(false); setError("") }}>Cancel</button></> : <button className="sp-button" type="button" disabled={Boolean(operation)} onClick={() => { setName(user.name || ""); setEditing(true); setError(""); setNotice("") }}>Edit display name</button>}</div>
     {error && <p className="sp-error" role="alert">{error}</p>}{notice && <p className="sp-account-status" role="status">{notice}</p>}
     <div className="sp-account-readonly"><span>Email address</span><strong>{user.email}</strong><p>Your email is linked to your Google account.</p></div>
+    {FIRM_LOGO_UPLOAD_ENABLED && <FirmLogoUploadField variant="details" />}
     <div className="sp-account-links"><div><strong>Your plan</strong><p>Plan, payment method, and invoices</p></div><Link className="sp-button" href="/billing">Manage plan</Link></div>
   </div>
 }

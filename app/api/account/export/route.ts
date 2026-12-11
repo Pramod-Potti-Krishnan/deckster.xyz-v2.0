@@ -2,6 +2,8 @@ import { NextResponse } from "next/server"
 import { getServerSession } from "next-auth"
 import { authOptions } from "@/lib/auth-options"
 import { prisma } from "@/lib/prisma"
+import { isFirmLogoUploadServerEnabled } from "@/lib/firm-logo" // CARD4-FIRM-LOGO
+import { getUserFirmLogoUrl } from "@/lib/firm-logo-db" // CARD4-FIRM-LOGO
 
 /**
  * GET /api/account/export
@@ -85,9 +87,11 @@ export async function GET() {
         }),
       ])
 
+    const firmLogoUrl = isFirmLogoUploadServerEnabled() ? await getUserFirmLogoUrl(userId) : undefined // CARD4-FIRM-LOGO
+
     const bundle = {
       exportedAt: new Date().toISOString(),
-      profile: user,
+      profile: user && firmLogoUrl !== undefined ? { ...user, firmLogoUrl } : user, // CARD4-FIRM-LOGO
       presentations: chatSessions,
       uploadedFiles,
       billing: { subscriptions, payments },

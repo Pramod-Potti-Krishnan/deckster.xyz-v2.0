@@ -16,6 +16,7 @@ import {
 } from '@/lib/publish/layout';
 import { serializePublishedDeck } from '@/lib/publish/serialize';
 import { linkOriginOf } from '@/lib/studio-p2-publish';
+import { resolveAuthoritativeSlotPresentationId } from '@/lib/studio-deck-bindings'; // PL-70 B3a
 
 /**
  * POST /api/publish/[slug]/rotate
@@ -78,8 +79,10 @@ export async function POST(
     const chatSession = await prisma.chatSession.findUnique({
       where: { id: existing.sessionId },
     });
+    // PL-70 B3a: off and shadow keep the ChatSession column first; enforce takes the bound final deck, else the id this deck recorded when it was published (server-written), never the column
+    const boundFinalId = await resolveAuthoritativeSlotPresentationId(prisma, { sessionId: existing.sessionId, userId: user.id, slot: 'final', legacyPresentationId: chatSession?.finalPresentationId, route: 'publish.rotate' }); // PL-70 B3a
     const sourcePresentationId =
-      chatSession?.finalPresentationId || existing.sourcePresentationId;
+      boundFinalId || existing.sourcePresentationId; // PL-70 B3a
 
     // Mandatory snapshot work requires explicit configuration before any
     // advisory read, service dispatch or publish-state persistence.
