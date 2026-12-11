@@ -5,7 +5,7 @@
 const REGISTRY = 'scripts/studio-later-changes.mjs'
 const ENV = '.env.example'
 
-export const KG_CONSENT_ME_TWINS_BASE_COMMIT = 'd078fcaa5fc7'
+export const KG_CONSENT_ME_TWINS_BASE_COMMIT = '0f254d780ab4'
 export const KG_CONSENT_ME_TWINS_SERVER_FLAG = 'STUDIO_KG_CONSENT_ME_TWINS_V1_ENABLED'
 export const KG_CONSENT_ME_TWINS_CLIENT_FLAG = 'NEXT_PUBLIC_STUDIO_KG_CONSENT_V2_ENABLED'
 
