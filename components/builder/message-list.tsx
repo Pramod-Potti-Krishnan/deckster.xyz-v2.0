@@ -2,6 +2,8 @@
 
 import React, { useMemo, useEffect, useRef, useState } from "react"
 import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm' // CHAT-GFM-FORMAT-UX
+import { STUDIO_CHAT_GFM_CLASSES, STUDIO_CHAT_GFM_ENABLED } from '@/lib/studio-chat-gfm' // CHAT-GFM-FORMAT-UX
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -912,6 +914,7 @@ export function MessageList({
                       <p data-studio-director-part="speaker" className="text-[11px] font-medium text-gray-500 dark:text-slate-400 mb-0.5">Director</p>
                       <div data-studio-director-part="body" className="text-xs text-gray-700 dark:text-slate-200 leading-relaxed">
                         <ReactMarkdown
+                          {...(STUDIO_CHAT_GFM_ENABLED ? { remarkPlugins: [remarkGfm] } : {})}
                           components={{
                             ...(studio ? {
                               pre: StudioDirectorCodeBlock,
@@ -927,7 +930,25 @@ export function MessageList({
                             p: ({ node, ...props }) => <p {...props} className="leading-relaxed mb-1 last:mb-0" />,
                             strong: ({ node, ...props }) => <strong {...props} className="font-semibold text-gray-900 dark:text-slate-100" />,
                             ul: ({ node, ...props }) => <ul {...props} className="list-disc pl-4 mb-1 space-y-0.5" />,
-                            li: ({ node, ...props }) => <li {...props} className="leading-relaxed" />
+                            li: ({ node, ...props }) => <li {...props} className="leading-relaxed" />,
+                            ...(STUDIO_CHAT_GFM_ENABLED ? {
+                              table: ({ node, ...props }) => (
+                                <div className={STUDIO_CHAT_GFM_CLASSES.tableWrapper}>
+                                  <table {...props} className={STUDIO_CHAT_GFM_CLASSES.table} />
+                                </div>
+                              ),
+                              thead: ({ node, ...props }) => <thead {...props} className={STUDIO_CHAT_GFM_CLASSES.thead} />,
+                              th: ({ node, ...props }) => <th {...props} className={STUDIO_CHAT_GFM_CLASSES.th} />,
+                              td: ({ node, ...props }) => <td {...props} className={STUDIO_CHAT_GFM_CLASSES.td} />,
+                              ol: ({ node, ...props }) => <ol {...props} className={STUDIO_CHAT_GFM_CLASSES.ol} />,
+                              code: ({ node, ...props }) => (
+                                <code
+                                  {...props}
+                                  className={props.className ? `${STUDIO_CHAT_GFM_CLASSES.codeBlock} ${props.className}` : STUDIO_CHAT_GFM_CLASSES.codeInline}
+                                />
+                              ),
+                              blockquote: ({ node, ...props }) => <blockquote {...props} className={STUDIO_CHAT_GFM_CLASSES.blockquote} />,
+                            } : {}),
                           }}
                         >
                           {chatMsg.payload.text}

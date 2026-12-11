@@ -28,9 +28,10 @@ import {
   stripStudioRow5BrowserTicket,
 } from './studio-row5-browser-ticket-strip.mjs'
 import * as registry from './studio-later-changes.mjs'
+import { stripStudioChatGfmFormatUx } from './studio-chat-gfm-format-ux-strip.mjs' // CHAT-GFM-FORMAT-UX
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
+const read = rel => stripStudioChatGfmFormatUx(rel, fs.readFileSync(path.join(root, rel), 'utf8')) // CHAT-GFM-FORMAT-UX
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
 
 const LIB_REL = 'lib/studio-layout-api-ticket.ts'
