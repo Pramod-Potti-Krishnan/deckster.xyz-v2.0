@@ -1,8 +1,8 @@
 // OWNER-G (PR #678): live slide count sync for @ mentions and chat element directives.
 // Default-OFF (NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED === "true").
-// Plain Node, zero disk or git I/O: restores every modified file byte-for-byte to origin/uat (a6a6bbecdb6cd199258c173338d6b12957e6dbd1).
+// Plain Node, zero disk or git I/O: restores every modified file byte-for-byte to origin/uat (0db0c6ec2bad0dcec9233631abd97af67e69af42).
 
-export const STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT = "a6a6bbecdb6cd199258c173338d6b12957e6dbd1"
+export const STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT = "0db0c6ec2bad0dcec9233631abd97af67e69af42"
 export const STUDIO_LIVE_SLIDE_COUNT_SYNC_FLAGS = [
   "NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED",
 ]
