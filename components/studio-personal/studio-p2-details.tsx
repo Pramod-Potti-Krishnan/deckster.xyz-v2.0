@@ -9,6 +9,7 @@ import { StudioWorkflowAction } from "@/components/studio-libraries/studio-workf
 import { StudioIntroReplay } from "@/components/studio-intro-replay"
 import { lastBuilderSessionKey } from "@/lib/last-builder-session"
 import { getLayoutServiceUrl, LAYOUT_URL_CONFIG_ERROR } from "@/lib/layout-service-client"
+import { fetchLayoutWithTicket } from "@/lib/studio-layout-api-ticket" // ROW5-BROWSER-TICKET
 import {
   STUDIO_DETAILS_FIELD_TOKENS, STUDIO_DETAILS_FOOTER_PRESETS, STUDIO_DETAILS_WORDS, studioDetailsDeckTarget, studioDetailsDraftFromDeck, studioDetailsFooterText, studioDetailsInitial,
   studioDetailsMergeDerivative, studioDetailsValid, studioDetailsWouldChange, type StudioDeckDerivative, type StudioDetailsDraft,
@@ -61,7 +62,7 @@ export function StudioP2DetailsWorkspace({ userId, accountName, accountEmail, ac
         const target = studioDetailsDeckTarget((await sessionResponse.json().catch(() => null) as { session?: unknown } | null)?.session)
         if (!target) { setDeck({ status: "none" }); return }
         if (LAYOUT_URL_CONFIG_ERROR) { setDeck({ status: "error" }); return }
-        const layoutResponse = await fetch(`${getLayoutServiceUrl()}/api/presentations/${encodeURIComponent(target.presentationId)}/derivative-elements`, { signal: controller.signal, cache: "no-store" })
+        const layoutResponse = await fetchLayoutWithTicket(`${getLayoutServiceUrl()}/api/presentations/${encodeURIComponent(target.presentationId)}/derivative-elements`, { signal: controller.signal, cache: "no-store" }, target.presentationId, "view") // ROW5-BROWSER-TICKET
         if (!layoutResponse.ok) { setDeck({ status: "error" }); return }
         const body = await layoutResponse.json().catch(() => null) as { derivative_elements?: StudioDeckDerivative | null } | null
         const existingElements = body?.derivative_elements ?? null
@@ -91,9 +92,9 @@ export function StudioP2DetailsWorkspace({ userId, accountName, accountEmail, ac
     const body = studioDetailsMergeDerivative(deck.existing, draft, new Date())
     setSaving(true); setStatus(STUDIO_DETAILS_WORDS.saving)
     try {
-      const response = await fetch(`${getLayoutServiceUrl()}/api/presentations/${encodeURIComponent(deck.presentationId)}/derivative-elements?${new URLSearchParams({ created_by: "user", change_summary: "Updated from Your details" })}`, {
+      const response = await fetchLayoutWithTicket(`${getLayoutServiceUrl()}/api/presentations/${encodeURIComponent(deck.presentationId)}/derivative-elements?${new URLSearchParams({ created_by: "user", change_summary: "Updated from Your details" })}`, { // ROW5-BROWSER-TICKET
         method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
-      })
+      }, deck.presentationId, "edit") // ROW5-BROWSER-TICKET
       if (!response.ok) throw new Error(String(response.status))
       setDeck({ ...deck, existing: body })
       setLoaded(draft)

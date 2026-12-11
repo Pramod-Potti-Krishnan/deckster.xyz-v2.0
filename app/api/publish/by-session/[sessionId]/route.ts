@@ -6,6 +6,7 @@ import { prisma } from '@/lib/prisma';
 import { getPresentationMeta } from '@/lib/publish/layout';
 import { serializePublishedDeck } from '@/lib/publish/serialize';
 import { linkOriginOf } from '@/lib/studio-p2-publish';
+import { resolveAuthoritativeSlotPresentationId } from '@/lib/studio-deck-bindings'; // PL-70 B3a
 
 /**
  * GET /api/publish/by-session/[sessionId]
@@ -83,8 +84,10 @@ export async function GET(
     const chatSession = await prisma.chatSession.findUnique({
       where: { id: deck.sessionId },
     });
+    // PL-70 B3a: the same rule as rotate (enforce: the bound final deck, else the recorded source, never the ChatSession column)
+    const boundFinalId = await resolveAuthoritativeSlotPresentationId(prisma, { sessionId: deck.sessionId, userId: deck.userId, slot: 'final', legacyPresentationId: chatSession?.finalPresentationId, route: 'publish.by_session' }); // PL-70 B3a
     const currentSourceId =
-      chatSession?.finalPresentationId || deck.sourcePresentationId;
+      boundFinalId || deck.sourcePresentationId; // PL-70 B3a
     const { updatedAt, slideCount } = await getPresentationMeta(currentSourceId);
 
     // Report UNKNOWN, not "current", when either side is missing: a record

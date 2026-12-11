@@ -1,5 +1,6 @@
 import { useEffect, useReducer, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { LAYOUT_VIEWER_URL_POLICY, getLayoutServiceUrl } from '@/lib/layout-service-client'
+import { fetchLayoutWithTicket } from '@/lib/studio-layout-api-ticket' // ROW5-BROWSER-TICKET
 import { observeFirstVisibility, type VisibilityObserverClass } from '@/lib/studio-deck-card-thumbnail'
 import {
   STUDIO_DECK_CARD_REHOME_ENABLED,
@@ -45,7 +46,7 @@ export function useStudioDeckCardRehome(savedUrl: string | null | undefined, dec
   useEffect(() => {
     if (!id || !seen || store.peek(id)) return
     let live = true
-    void store.request(id, () => readPresentationHere({ getBaseUrl: getLayoutServiceUrl, presentationId: id, fetchImpl: (input, init) => fetch(input, init) })).then(result => { if (live) { if (result === 'unknown') setFailedId(id); refresh() } })
+    void store.request(id, () => readPresentationHere({ getBaseUrl: getLayoutServiceUrl, presentationId: id, fetchImpl: (input, init) => fetchLayoutWithTicket(input, init, id, 'view') })).then(result => { if (live) { if (result === 'unknown') setFailedId(id); refresh() } }) // ROW5-BROWSER-TICKET
     return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, seen])

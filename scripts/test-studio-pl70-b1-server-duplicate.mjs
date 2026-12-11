@@ -17,10 +17,11 @@ import {
 } from './studio-pl70-stepb-b1-strip.mjs'
 import { LATER_CHANGE_FILES, stripLaterEnvBlocks } from './studio-later-changes.mjs'
 import { LATER_STRIPS } from './studio-later-changes.mjs' // PL-70 STEP B2
+import { stripStudioRow5ServerAuth } from './studio-row5-server-auth-strip.mjs' // ROW5-SERVER-AUTH
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const plain = (value) => JSON.parse(JSON.stringify(value))
-const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8')
+const read = (rel) => stripStudioRow5ServerAuth(rel, fs.readFileSync(path.join(root, rel), 'utf8')) // ROW5-SERVER-AUTH
 const git = (...args) =>
   execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
 
@@ -571,7 +572,7 @@ await check('10. strip restores lib/studio-duplicate-deck.ts, registry, and .env
   const schema = 'prisma/schema.prisma' // PL-70 STEP B2
   assert.equal(stripPeers(schema, read(schema)), stripPeers(schema, git('show', `${PL70_B1_BASE_COMMIT}:${schema}`)), 'Prisma schema MUST NOT be touched in Slice B1') // PL-70 STEP B2
   for (const untouched of ['app/builder/page.tsx', 'app/(app)/dashboard/page.tsx']) {
-    assert.equal(read(untouched), git('show', `${PL70_B1_BASE_COMMIT}:${untouched}`), `${untouched} MUST NOT be touched in Slice B1`)
+    assert.equal(stripPeers(untouched, read(untouched)), stripPeers(untouched, git('show', `${PL70_B1_BASE_COMMIT}:${untouched}`)), `${untouched} MUST NOT be touched in Slice B1`) // ROW5-SERVER-AUTH
   }
   const routeSrc = read(ROUTE_FILE)
   assert.ok(routeSrc.includes('isStudioServerDuplicateDeckEnabled()'))

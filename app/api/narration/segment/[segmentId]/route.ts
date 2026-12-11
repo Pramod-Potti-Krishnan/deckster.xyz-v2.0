@@ -20,6 +20,7 @@ import { authOptions } from '@/lib/auth-options';
 import { prisma } from '@/lib/prisma';
 import { unlockCookieName, verifyUnlockCookie } from '@/lib/publish/passcode';
 import { getMedia } from '@/lib/narration/media-store';
+import { resolveAuthoritativeSlotPresentationId } from '@/lib/studio-deck-bindings'; // PL-70 B3a
 
 export const dynamic = 'force-dynamic';
 
@@ -65,6 +66,8 @@ export async function GET(
         const deck = await prisma.publishedDeck.findUnique({
           where: { slug },
           select: {
+            sessionId: true, // PL-70 B3a
+            userId: true, // PL-70 B3a
             revokedAt: true,
             visibility: true,
             passcodeHash: true,
@@ -74,7 +77,9 @@ export async function GET(
         });
         // Every condition matters, and the presentation match is the one that
         // stops a published deck being used as a key to somebody else's audio.
-        const sameDeck = deck?.session?.finalPresentationId === segment.presentationId;
+        // PL-70 B3a: the deck's final id is the bound one in enforce (none when unbound: no audio), the ChatSession column as before otherwise
+        const finalPresentationId = deck ? await resolveAuthoritativeSlotPresentationId(prisma, { sessionId: deck.sessionId, userId: deck.userId, slot: 'final', legacyPresentationId: deck.session?.finalPresentationId, route: 'narration.segment' }) : null; // PL-70 B3a
+        const sameDeck = finalPresentationId === segment.presentationId; // PL-70 B3a
         if (deck && !deck.revokedAt && deck.narrationEnabled && sameDeck) {
           if (deck.visibility === 'restricted') {
             const cookieStore = await cookies();

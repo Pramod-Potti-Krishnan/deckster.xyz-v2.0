@@ -173,6 +173,7 @@ function buildWorld({ env = { [FLAG]: 'true' }, overrides = {}, routes = answers
     '@/lib/layout-service-client': { getLayoutServiceUrl: () => { layoutUrlCalls.push(1); return layoutUrl() } },
     '@/lib/slide-rail-identity': rail,
     '@/lib/studio-publish-preview-inventory': lib,
+    '@/lib/studio-layout-api-ticket': { layoutApiFetchFor: () => fetch }, // LATER-CHANGES: registry read (ROW5-BROWSER-TICKET): flag off here, pass through to fetch
   }, globals, overrides)
   const component = load(COMPONENT, {
     react: runtime.react, 'react/jsx-runtime': { jsx: runtime.jsx, jsxs: runtime.jsx }, 'lucide-react': { ImageIcon: 'ImageIcon' },

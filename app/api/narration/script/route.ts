@@ -29,6 +29,7 @@ import { allocate, allocatedSeconds } from '@/lib/narration/allocate';
 import { draftSlideScript, DraftError } from '@/lib/narration/draft';
 import { narrationCallContext } from '@/lib/narration/model-router';
 import { requireApprovedUser } from '@/lib/api-hardening'
+import { resolveAuthoritativeSlotPresentationId } from '@/lib/studio-deck-bindings' // PL-70 B3a
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -116,7 +117,7 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const presentationId = deck.session?.finalPresentationId;
+    const presentationId = await resolveAuthoritativeSlotPresentationId(prisma, { sessionId: deck.sessionId, userId: deck.userId, slot: 'final', legacyPresentationId: deck.session?.finalPresentationId, route: 'narration.script' }); // PL-70 B3a: enforce: the bound final deck or none
     if (!presentationId) {
       return NextResponse.json({ error: 'This deck has no slides yet' }, { status: 400 });
     }

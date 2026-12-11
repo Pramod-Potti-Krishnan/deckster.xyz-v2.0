@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { getLayoutServiceUrl } from '@/lib/layout-service-client'
+import { layoutApiFetchFor } from '@/lib/studio-layout-api-ticket' // ROW5-BROWSER-TICKET
 import { fetchSlideInventory } from '@/lib/slide-rail-identity'
 import type { StudioPublishPreview, StudioPublishPreviewSource } from '@/lib/studio-publish-preview'
 import {
@@ -18,6 +19,7 @@ async function readLayoutInventory(presentationId: string): Promise<PublishPrevi
   const abort = typeof AbortController === 'function' ? new AbortController() : null
   const timer = abort ? setTimeout(() => abort.abort(), INVENTORY_TIMEOUT_MS) : null
   try {
+    const fetch = layoutApiFetchFor(presentationId, 'view') // ROW5-BROWSER-TICKET
     const result = await fetchSlideInventory({
       baseUrl: getLayoutServiceUrl(),
       presentationId,

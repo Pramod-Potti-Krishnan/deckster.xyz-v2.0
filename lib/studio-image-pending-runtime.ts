@@ -7,6 +7,7 @@
  * seen long before the first job).
  */
 import { requireServiceUrl } from '@/lib/service-url'
+import { fetchLayoutWithTicket } from '@/lib/studio-layout-api-ticket' // ROW5-BROWSER-TICKET
 import { createSaveStatusTracker, isCleanSaveEvent, type SaveStatusTracker } from '@/lib/studio-slide-ops-via-viewer'
 import {
   IMAGE_PENDING_SETTLE_MS,
@@ -47,7 +48,7 @@ export function startImagePendingJob(presentationId: string, slideIndex: number)
   }
   const deps: ImagePendingDeps = {
     baseUrl,
-    fetchImpl: (url, init) => fetch(url, init),
+    fetchImpl: (url, init) => fetchLayoutWithTicket(url, init, presentationId, init?.method === 'PUT' ? 'edit' : 'view'), // ROW5-BROWSER-TICKET
     now: () => Date.now(),
     nonce: randomNonce,
     settleViewer: async () => {
