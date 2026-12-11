@@ -28,14 +28,14 @@ const TRY_AGAIN = 'Something went wrong. Please try again.'
 const WAITING_STAGES = ['intake', 'masters', 'building']
 const SPAWN_LIVE_ON = STUDIO_AVATAR_SPAWN_ENABLED && process.env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE === 'true' // AV-B3
 
-export function StudioAvatarSpawnApp({ userId, client }: { userId: string | null | undefined; client?: SpawnClient }) {
+export function StudioAvatarSpawnApp({ userId, client, startAtConsent = false }: { userId: string | null | undefined; client?: SpawnClient; startAtConsent?: boolean }) {
   if (!STUDIO_AVATAR_SPAWN_ENABLED) return null
   return (
     <main className="mx-auto max-w-2xl p-6" data-testid="studio-companions-page">
       <h1 className="text-2xl font-semibold">My companions</h1>
       {SPAWN_LIVE_ON ? <p className="mt-1 text-sm text-muted-foreground" data-sas-part="live">Create your own companion from a photo. Deckster deletes its copy when you pick your look, cancel, or are refused (and after 24 hours if abandoned); our image provider may keep the photo for up to 30 days for abuse checks.</p> : <p className="mt-1 text-sm text-muted-foreground" data-sas-part="mock">This is a preview. Nothing is sent anywhere and no picture is made yet.</p>}
       <div data-studio-avatar-spawn="true">
-        {userId ? <AvatarSpawnFlow key={userId} userId={userId} client={client} /> : <p className="sas-note" role="status">Loading…</p>}
+        {userId ? <AvatarSpawnFlow key={userId} userId={userId} client={client} startAtConsent={SPAWN_LIVE_ON && startAtConsent} /> : <p className="sas-note" role="status">Loading…</p>}
       </div>
     </main>
   )
@@ -43,10 +43,10 @@ export function StudioAvatarSpawnApp({ userId, client }: { userId: string | null
 
 type Mode = 'list' | 'consent' | 'flow'
 
-function AvatarSpawnFlow({ userId, client: given }: { userId: string; client?: SpawnClient }) {
+function AvatarSpawnFlow({ userId, client: given, startAtConsent }: { userId: string; client?: SpawnClient; startAtConsent: boolean }) {
   const [client, setClient] = useState<SpawnClient | null>(given ?? null)
   const [entries, setEntries] = useState<StoredCompanionEntry[]>([])
-  const [mode, setMode] = useState<Mode>('list')
+  const [mode, setMode] = useState<Mode>(startAtConsent ? 'consent' : 'list')
   const [ticked, setTicked] = useState<string[]>([])
   const [job, setJob] = useState<SpawnJob | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)

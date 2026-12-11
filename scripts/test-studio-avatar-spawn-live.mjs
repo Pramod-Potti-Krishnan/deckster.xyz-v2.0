@@ -11,6 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import {
   AVATAR_SPAWN_LIVE_ENV_BLOCK,
+  AVATAR_SPAWN_LIVE_BASE_SCOPE_FILES,
+  AVATAR_SPAWN_LIVE_COEXIST_SCOPE_FILES,
   AVATAR_SPAWN_LIVE_SCOPE_FILES,
   stripAvatarSpawnLive,
 } from './studio-avatar-spawn-live-strip.mjs'
@@ -419,7 +421,22 @@ await check('Zero console.* calls, zero browser-side server-secret references, c
     const twice = stripAvatarSpawnLive(rel, once)
     assert.equal(once, twice, `stripAvatarSpawnLive must be idempotent on ${rel}`)
   }
-  assert.equal(AVATAR_SPAWN_LIVE_SCOPE_FILES.size, 12, 'exact 12-file fence')
+  assert.equal(AVATAR_SPAWN_LIVE_BASE_SCOPE_FILES.size, 12, 'original exact 12-file fence')
+  assert.deepEqual([...AVATAR_SPAWN_LIVE_COEXIST_SCOPE_FILES].sort(), [
+    'app/(app)/studio/companions/page.tsx',
+    'app/(app)/studio/companions/creation-access.ts',
+    'app/(app)/studio/companions/layout.tsx',
+    'app/(app)/studio/companions/create/page.tsx',
+    'app/(app)/studio/companions/coexist.test.mjs',
+    'components/studio-avatar-spawn/creation-access-context.tsx',
+    'components/studio-avatar-spawn/my-companions-page.tsx',
+    'components/studio-avatar-spawn/studio-avatar-spawn-app.tsx',
+    'scripts/studio-avatar-spawn-live-strip.mjs',
+    'scripts/test-studio-avatar-spawn-live.mjs',
+  ].sort(), 'coexistence is fenced separately from the AV-B3 draft')
+  assert.deepEqual(AVATAR_SPAWN_LIVE_SCOPE_FILES, new Set([
+    ...AVATAR_SPAWN_LIVE_BASE_SCOPE_FILES, ...AVATAR_SPAWN_LIVE_COEXIST_SCOPE_FILES,
+  ]), 'the existing registry sees both Avatar fences')
 })
 
 // ---- In-memory mutants (8 mutants, all MUST fail) ----

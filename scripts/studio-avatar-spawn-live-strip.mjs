@@ -6,7 +6,7 @@
 export const AVATAR_SPAWN_LIVE_BASE_COMMIT = 'd078fcaa'
 export const AVATAR_SPAWN_LIVE_MARK = 'AV-B3'
 
-export const AVATAR_SPAWN_LIVE_SCOPE_FILES = new Set([
+export const AVATAR_SPAWN_LIVE_BASE_SCOPE_FILES = new Set([
   'lib/server/avatar-spawn-proxy.ts',
   'app/api/avatar/spawn/route.ts',
   'app/api/avatar/spawn/[id]/route.ts',
@@ -19,6 +19,24 @@ export const AVATAR_SPAWN_LIVE_SCOPE_FILES = new Set([
   'scripts/studio-avatar-spawn-live-strip.mjs',
   'scripts/studio-later-changes.mjs',
   'scripts/test-studio-avatar-spawn-live.mjs',
+])
+
+export const AVATAR_SPAWN_LIVE_COEXIST_SCOPE_FILES = new Set([
+  'app/(app)/studio/companions/page.tsx',
+  'app/(app)/studio/companions/creation-access.ts',
+  'app/(app)/studio/companions/layout.tsx',
+  'app/(app)/studio/companions/create/page.tsx',
+  'app/(app)/studio/companions/coexist.test.mjs',
+  'components/studio-avatar-spawn/creation-access-context.tsx',
+  'components/studio-avatar-spawn/my-companions-page.tsx',
+  'components/studio-avatar-spawn/studio-avatar-spawn-app.tsx',
+  'scripts/studio-avatar-spawn-live-strip.mjs',
+  'scripts/test-studio-avatar-spawn-live.mjs',
+])
+
+export const AVATAR_SPAWN_LIVE_SCOPE_FILES = new Set([
+  ...AVATAR_SPAWN_LIVE_BASE_SCOPE_FILES,
+  ...AVATAR_SPAWN_LIVE_COEXIST_SCOPE_FILES,
 ])
 
 export const AVATAR_SPAWN_LIVE_ENV_BLOCK =
@@ -35,6 +53,63 @@ export const AVATAR_SPAWN_LIVE_REGISTRY_LINES = [
 ]
 
 const REVERSE_HUNKS = {
+  'app/(app)/studio/companions/page.tsx': [
+    [
+      "  // MY-COMPANIONS: The owner list remains the landing view. Live creation has a separate entry from that list.\n",
+      "  // MY-COMPANIONS (NEXT_PUBLIC_STUDIO_MY_COMPANIONS): the owner's own companions, list only. It wins over the upload mock even when that flag is on too: until Step B's real client there is nothing real to upload to.\n",
+    ],
+    [
+      "import { useAvatarCreationAccess } from \"@/components/studio-avatar-spawn/creation-access-context\"\n",
+      '',
+    ],
+    [
+      "  const canCreate = useAvatarCreationAccess()\n" +
+      "  if (process.env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE === \"true\" && !canCreate) notFound()\n",
+      '',
+    ],
+  ],
+  'components/studio-avatar-spawn/my-companions-page.tsx': [
+    [
+      "// load: the mock's CompanionThumb, reused) and its name. Live creation is a separate page for the server-authorized owner. The look is the mock list's (studio-avatar-spawn.css, unchanged).\n",
+      "// load: the mock's CompanionThumb, reused) and its name. No Pick, no Create, no Delete, no file input: there is nothing real to upload to until Step B. The look is the mock list's (studio-avatar-spawn.css, unchanged).\n",
+    ],
+    [
+      "import Link from 'next/link'\n",
+      '',
+    ],
+    [
+      "import { useAvatarCreationAccess } from './creation-access-context'\n",
+      '',
+    ],
+    [
+      "export function MyCompanionsList({ view, canCreate = false }: { view: MyCompanionsView; canCreate?: boolean }) {\n",
+      "export function MyCompanionsList({ view }: { view: MyCompanionsView }) {\n",
+    ],
+    [
+      "        {canCreate ? (\n" +
+      "          <div className=\"sas-actions mt-4\">\n" +
+      "            <Link className=\"sas-primary\" href=\"/studio/companions/create\" prefetch={false}>Create my avatar</Link>\n" +
+      "          </div>\n" +
+      "        ) : null}\n",
+      '',
+    ],
+    [
+      "function MyCompanionsLoader({ fetchFn, canCreate }: { fetchFn?: MyCompanionsFetch; canCreate: boolean }) {\n",
+      "function MyCompanionsLoader({ fetchFn }: { fetchFn?: MyCompanionsFetch }) {\n",
+    ],
+    [
+      "  return <MyCompanionsList view={view} canCreate={canCreate} />\n",
+      "  return <MyCompanionsList view={view} />\n",
+    ],
+    [
+      "  const canCreate = useAvatarCreationAccess()\n",
+      '',
+    ],
+    [
+      "  return <MyCompanionsLoader fetchFn={fetchFn} canCreate={canCreate} />\n",
+      "  return <MyCompanionsLoader fetchFn={fetchFn} />\n",
+    ],
+  ],
   'lib/studio-avatar-spawn.ts': [
     [
       "\nexport const STUDIO_AVATAR_SPAWN_LIVE_FLAG = 'NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE' // AV-B3\n" +
@@ -62,6 +137,22 @@ const REVERSE_HUNKS = {
     ],
   ],
   'components/studio-avatar-spawn/studio-avatar-spawn-app.tsx': [
+    [
+      "export function StudioAvatarSpawnApp({ userId, client, startAtConsent = false }: { userId: string | null | undefined; client?: SpawnClient; startAtConsent?: boolean }) {\n",
+      "export function StudioAvatarSpawnApp({ userId, client }: { userId: string | null | undefined; client?: SpawnClient }) {\n",
+    ],
+    [
+      "        {userId ? <AvatarSpawnFlow key={userId} userId={userId} client={client} startAtConsent={SPAWN_LIVE_ON && startAtConsent} /> : <p className=\"sas-note\" role=\"status\">Loading…</p>}\n",
+      "        {userId ? <AvatarSpawnFlow key={userId} userId={userId} client={client} /> : <p className=\"sas-note\" role=\"status\">Loading…</p>}\n",
+    ],
+    [
+      "function AvatarSpawnFlow({ userId, client: given, startAtConsent }: { userId: string; client?: SpawnClient; startAtConsent: boolean }) {\n",
+      "function AvatarSpawnFlow({ userId, client: given }: { userId: string; client?: SpawnClient }) {\n",
+    ],
+    [
+      "  const [mode, setMode] = useState<Mode>(startAtConsent ? 'consent' : 'list')\n",
+      "  const [mode, setMode] = useState<Mode>('list')\n",
+    ],
     [
       "  CONSENT_ITEMS_LIVE, // AV-B3\n  CONSENT_PLACEHOLDER_NOTE, // AV-B3\n  CONSENT_VERSION_LIVE, // AV-B3\n",
       '',
