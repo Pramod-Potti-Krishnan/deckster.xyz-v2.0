@@ -11,6 +11,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { execFileSync } from 'node:child_process'
+import { stripStudioRow5BrowserTicket } from './studio-row5-browser-ticket-strip.mjs' // LATER-CHANGES: registry read (ROW5-BROWSER-TICKET)
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
 const nodeRequire = createRequire(path.join(repoRoot, 'package.json'))
@@ -260,7 +261,7 @@ const FENCE = ['components/layout-viewer-ticketed-iframe.tsx', 'components/studi
 await check('STRIP each edited file goes back to its UAT base byte for byte, twice over changes nothing, and a file it does not own comes back as it is', () => {
   const files = Object.keys(STRIP.PL60B_REVERSE_HUNKS); assert.deepEqual(files.sort(), FENCE.filter(f => f !== STRIP_FILE && f !== THIS_FILE).sort(), 'the strip owns exactly the seven existing files this change edits (the registry included: the older pins strip every registered change out of it)')
   for (const rel of files) {
-    const now = real(rel), out = STRIP.stripPl60bPublishPreviewTicket(rel, now)
+    const now = rel === REGISTRY_FILE ? real(rel) : stripStudioRow5BrowserTicket(rel, real(rel)), out = STRIP.stripPl60bPublishPreviewTicket(rel, now) // LATER-CHANGES: registry read (ROW5-BROWSER-TICKET)
     assert.equal(STRIP.stripPl60bPublishPreviewTicket(rel, out), out, `${rel}: stripping twice changes nothing more`); assert.notEqual(now, out, `${rel}: the change is there to strip`)
     for (const [has] of STRIP.PL60B_REVERSE_HUNKS[rel]) assert.equal(now.split(has).length - 1, 1, `${rel}: each hunk occurs once`)
     if (rel === REGISTRY_FILE) { // the registry grows with every later change, so it is not compared with a base it will outgrow: this change's two lines come out, and nothing else does
@@ -281,7 +282,7 @@ await check('REGISTRY the change is registered in the scope list and the strip l
 })
 check('TEXT every line this change adds to an existing code file is marked PL-60b (the hunks name the rewritten lines whole)', () => {
   for (const rel of [WRAP, FRAME_HOOK, HOST]) { const base = git('show', `${STRIP.PL60B_BASE_COMMIT}:${rel}`).split('\n'), count = new Map(); for (const l of base) count.set(l, (count.get(l) || 0) + 1)
-    const added = real(rel).split('\n').filter(l => { const n = count.get(l) || 0; if (n > 0) { count.set(l, n - 1); return false } return true }); assert.ok(added.length > 0 && added.every(l => STRIP.PL60B_MARKER_RE.test(l)), `${rel}: unmarked added lines: ${added.filter(l => !STRIP.PL60B_MARKER_RE.test(l)).join(' | ')}`) }
+    const added = stripStudioRow5BrowserTicket(rel, real(rel)).split('\n').filter(l => { const n = count.get(l) || 0; if (n > 0) { count.set(l, n - 1); return false } return true }); assert.ok(added.length > 0 && added.every(l => STRIP.PL60B_MARKER_RE.test(l)), `${rel}: unmarked added lines: ${added.filter(l => !STRIP.PL60B_MARKER_RE.test(l)).join(' | ')}`) } // LATER-CHANGES: registry read (ROW5-BROWSER-TICKET)
 })
 
 // ---------------------------------------------------------------------------------------------------------- mutants (the sources change in memory only)

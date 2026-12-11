@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getLayoutServiceUrl } from '@/lib/layout-service-client'
+import { fetchLayoutWithTicket } from '@/lib/studio-layout-api-ticket' // ROW5-BROWSER-TICKET
 import { fetchSlideInventory } from '@/lib/slide-rail-identity'
 import {
   STUDIO_RECONNECT_RESYNC_ENABLED,
@@ -66,7 +67,7 @@ export function useDeckChangedNotice({
           const result = await fetchSlideInventory({
             baseUrl: getLayoutServiceUrl(),
             presentationId,
-            fetchImpl: (input, init) => fetch(input, init),
+            fetchImpl: (input, init) => fetchLayoutWithTicket(input, init, presentationId, 'view'), // ROW5-BROWSER-TICKET
             signal: abort?.signal,
           })
           return result.kind === 'ok' ? result.inventory : null
