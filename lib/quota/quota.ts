@@ -48,11 +48,22 @@ export interface QuotaCaps {
   dailyCents: number
 }
 
+/** Optional UAT-only monthly cap override in cents (positive integer); unset/garbage -> null (constant wins). */ // UAT-MONTHLY-CAP
+export function parseUatMonthlyCapCents(raw: string | undefined = process.env.STUDIO_UAT_MONTHLY_CAP_CENTS): number | null { // UAT-MONTHLY-CAP
+  if (typeof raw !== "string") return null // UAT-MONTHLY-CAP
+  const trimmed = raw.trim() // UAT-MONTHLY-CAP
+  if (!/^[1-9]\d*$/.test(trimmed)) return null // UAT-MONTHLY-CAP
+  const parsed = Number(trimmed) // UAT-MONTHLY-CAP
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null // UAT-MONTHLY-CAP
+} // UAT-MONTHLY-CAP
+
 /** Weekly = monthly / 4, daily = weekly / 2 (= monthly / 8). */
 export function getQuotaCaps(tier: Tier): QuotaCaps {
-  const monthlyCents = TIER_MONTHLY_CAP_CENTS[tier] ?? 0
-  const weeklyCents = Math.round(monthlyCents / 4)
-  const dailyCents = Math.round(weeklyCents / 2)
+  const baseMonthlyCents = TIER_MONTHLY_CAP_CENTS[tier] ?? 0 // UAT-MONTHLY-CAP
+  const weeklyCents = Math.round(baseMonthlyCents / 4) // UAT-MONTHLY-CAP
+  const dailyCents = Math.round(weeklyCents / 2) // UAT-MONTHLY-CAP
+  const uatMonthlyCents = baseMonthlyCents > 0 ? parseUatMonthlyCapCents() : null // UAT-MONTHLY-CAP
+  const monthlyCents = uatMonthlyCents ?? baseMonthlyCents // UAT-MONTHLY-CAP
   return { monthlyCents, weeklyCents, dailyCents }
 }
 
