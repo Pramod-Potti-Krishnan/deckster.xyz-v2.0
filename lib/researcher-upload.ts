@@ -13,6 +13,8 @@ import { getKnowledgeServiceUrl } from '@/lib/config'
 import { researcherUploadUrl } from '@/lib/researcher-upload-proxy'
 import { requireServiceUrl } from '@/lib/service-url'
 import { researcherUploadFetch } from '@/lib/upload-session-token' // UPLOAD-SESSION-TOKEN (NEXT_PUBLIC_STUDIO_UPLOAD_SESSION_TOKEN_ENABLED, default off): the session token on the three Researcher calls below; off, each is the plain fetch it was
+import { uploadSessionTokenClient } from '@/lib/upload-session-token' // CA2-064-TEMPLATE-UPLOAD-INTENT
+import { buildStorageUploadUrlBody, resolveTemplateUploadPrepareHeaders } from '@/lib/studio-template-upload-intent' // CA2-064-TEMPLATE-UPLOAD-INTENT
 
 export interface ResearcherUploadProgress {
   /** 0–100 coarse progress across the four steps. */
@@ -106,14 +108,12 @@ export async function uploadFileToResearcher(options: ResearcherUploadOptions): 
 
   // 2) Ask Researcher for a signed storage upload URL.
   onProgress?.({ percent: 20, stage: 'prepare' })
+  const _templatePrepareHeaders = await resolveTemplateUploadPrepareHeaders({ fetchImpl: fetch, sessionId: researcherSessionId, userId, intent, client: uploadSessionTokenClient }) // CA2-064-TEMPLATE-UPLOAD-INTENT
+  const _prepareBody = buildStorageUploadUrlBody({ session_id: researcherSessionId, filename: file.name, content_type: contentType }, intent) // CA2-064-TEMPLATE-UPLOAD-INTENT
   const prepareResponse = await researcherUploadFetch(fetch, { sessionId: researcherSessionId, userId })(`${researcherBaseUrl}/api/v1/files/storage-upload-url`, { // UPLOAD-SESSION-TOKEN
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      session_id: researcherSessionId,
-      filename: file.name,
-      content_type: contentType,
-    }),
+    headers: { 'Content-Type': 'application/json', ..._templatePrepareHeaders }, // CA2-064-TEMPLATE-UPLOAD-INTENT
+    body: JSON.stringify(_prepareBody), // CA2-064-TEMPLATE-UPLOAD-INTENT
   })
   const prepareBody = await readResponseBody(prepareResponse)
   if (!prepareResponse.ok) {

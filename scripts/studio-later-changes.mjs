@@ -151,6 +151,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-theme-auto-palette-mode-strip.mjs')).STUDIO_THEME_AUTO_PALETTE_MODE_SCOPE_FILES, // LATER-CHANGE: OWNER-G, preserve palette_mode on mode auto across storage, restore, equality and hydration (NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED)
   ...(await import('./studio-row5-server-auth-strip.mjs')).STUDIO_ROW5_SERVER_AUTH_SCOPE_FILES, // LATER-CHANGE: OWNER-G, pre-Row-5 server auth for Layout/Downloads and duplicate DeckBinding write (STUDIO_LAYOUT_SERVER_AUTH_V1_ENABLED / STUDIO_PUBLISH_DOWNLOADS_AUTH_V1_ENABLED / STUDIO_DECK_BINDINGS_WRITE_V1_ENABLED)
   ...(await import('./studio-row5-browser-ticket-strip.mjs')).STUDIO_ROW5_BROWSER_TICKET_SCOPE_FILES, // LATER-CHANGE: OWNER-G, Row 5 browser-side Layout REST API viewer-ticket auth (NEXT_PUBLIC_STUDIO_LAYOUT_API_TICKET_ENABLED)
+  ...(await import('./studio-template-upload-intent-strip.mjs')).STUDIO_TEMPLATE_UPLOAD_INTENT_SCOPE_FILES, // LATER-CHANGE: OWNER-G, CA2-064 Doc D T2 template-upload custody sender seam (NEXT_PUBLIC_STUDIO_TEMPLATE_UPLOAD_INTENT_ENABLED)
   // one line per later change, above this comment
 ])
 
@@ -249,6 +250,7 @@ export const LATER_ENV_BLOCKS = [
   (await import('./studio-theme-auto-palette-mode-strip.mjs')).STUDIO_THEME_AUTO_PALETTE_MODE_ENV_BLOCK, // LATER-CHANGE: OWNER-G, preserve palette_mode on mode auto across storage, restore, equality and hydration (NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED)
   (await import('./studio-row5-server-auth-strip.mjs')).STUDIO_ROW5_SERVER_AUTH_ENV_BLOCK, // LATER-CHANGE: OWNER-G, pre-Row-5 server auth for Layout/Downloads and duplicate DeckBinding write (STUDIO_LAYOUT_SERVER_AUTH_V1_ENABLED / STUDIO_PUBLISH_DOWNLOADS_AUTH_V1_ENABLED / STUDIO_DECK_BINDINGS_WRITE_V1_ENABLED)
   (await import('./studio-row5-browser-ticket-strip.mjs')).STUDIO_ROW5_BROWSER_TICKET_ENV_BLOCK, // LATER-CHANGE: OWNER-G, Row 5 browser-side Layout REST API viewer-ticket auth (NEXT_PUBLIC_STUDIO_LAYOUT_API_TICKET_ENABLED)
+  (await import('./studio-template-upload-intent-strip.mjs')).STUDIO_TEMPLATE_UPLOAD_INTENT_ENV_BLOCK, // LATER-CHANGE: OWNER-G, CA2-064 Doc D T2 template-upload custody sender seam (NEXT_PUBLIC_STUDIO_TEMPLATE_UPLOAD_INTENT_ENABLED)
   // one line per later change, above this comment
 ]
 
@@ -376,6 +378,7 @@ export const LATER_STRIPS = [
   (await import('./studio-theme-auto-palette-mode-strip.mjs')).stripStudioThemeAutoPaletteMode, // LATER-CHANGE: OWNER-G, preserve palette_mode on mode auto across storage, restore, equality and hydration (NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED)
   (await import('./studio-row5-server-auth-strip.mjs')).stripStudioRow5ServerAuth, // LATER-CHANGE: OWNER-G, pre-Row-5 server auth for Layout/Downloads and duplicate DeckBinding write (STUDIO_LAYOUT_SERVER_AUTH_V1_ENABLED / STUDIO_PUBLISH_DOWNLOADS_AUTH_V1_ENABLED / STUDIO_DECK_BINDINGS_WRITE_V1_ENABLED)
   (await import('./studio-row5-browser-ticket-strip.mjs')).stripStudioRow5BrowserTicket, // LATER-CHANGE: OWNER-G, Row 5 browser-side Layout REST API viewer-ticket auth (NEXT_PUBLIC_STUDIO_LAYOUT_API_TICKET_ENABLED)
+  (await import('./studio-template-upload-intent-strip.mjs')).stripStudioTemplateUploadIntent, // LATER-CHANGE: OWNER-G, CA2-064 Doc D T2 template-upload custody sender seam (NEXT_PUBLIC_STUDIO_TEMPLATE_UPLOAD_INTENT_ENABLED)
   // one line per later change, above this comment
 ]
 
