@@ -74,6 +74,12 @@ export function stripStudioUatMonthlyCap(rel, text) {
     }
     return out
   }
+  if (rel === ".env.example") {
+    const withSep = "\n" + STUDIO_UAT_MONTHLY_CAP_ENV_BLOCK
+    if (text.includes(withSep)) return text.replace(withSep, () => "")
+    if (text.includes(STUDIO_UAT_MONTHLY_CAP_ENV_BLOCK)) return text.replace(STUDIO_UAT_MONTHLY_CAP_ENV_BLOCK, () => "")
+    return text
+  }
   const hunks = STUDIO_UAT_MONTHLY_CAP_REVERSE_HUNKS[rel]
   if (!hunks) return text
   let out = text
