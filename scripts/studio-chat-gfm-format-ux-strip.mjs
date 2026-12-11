@@ -1,7 +1,7 @@
 // Pure zero-I/O strip for OWNER-G Director Chat GFM + 320px Format Inspector Narrow UX (default-OFF).
-// Restores every modified file byte-for-byte to origin/uat base 0f254d780ab428f3a35b3acf881ee7324fe14097.
+// Restores every modified file byte-for-byte to origin/uat base 0240c515daef8b14fcfadd45b96c91ba798054f8.
 
-export const STUDIO_CHAT_GFM_FORMAT_UX_BASE_COMMIT = '0f254d780ab428f3a35b3acf881ee7324fe14097'
+export const STUDIO_CHAT_GFM_FORMAT_UX_BASE_COMMIT = '0240c515daef8b14fcfadd45b96c91ba798054f8'
 
 export const STUDIO_CHAT_GFM_FORMAT_UX_FLAGS = [
   'NEXT_PUBLIC_STUDIO_CHAT_GFM_ENABLED',
@@ -33,6 +33,7 @@ export const STUDIO_CHAT_GFM_FORMAT_UX_SCOPE_FILES = [
   'scripts/test-studio-arrange.mjs',
   'scripts/test-studio-chat-gfm-and-format-ux.mjs',
   'scripts/test-studio-row5-browser-ticket.mjs',
+  'scripts/test-studio-uat-monthly-cap.mjs',
 ]
 
 export const STUDIO_CHAT_GFM_FORMAT_UX_REVERSE_HUNKS = {
@@ -133,6 +134,16 @@ export const STUDIO_CHAT_GFM_FORMAT_UX_REVERSE_HUNKS = {
     [
       "const read = rel => stripStudioChatGfmFormatUx(rel, fs.readFileSync(path.join(root, rel), 'utf8')) // CHAT-GFM-FORMAT-UX\n",
       "const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')\n",
+    ],
+  ],
+  'scripts/test-studio-uat-monthly-cap.mjs': [
+    [
+      "import { stripStudioChatGfmFormatUx } from './studio-chat-gfm-format-ux-strip.mjs' // CHAT-GFM-FORMAT-UX\n",
+      '',
+    ],
+    [
+      "const curReg = stripStudioChatGfmFormatUx('scripts/studio-later-changes.mjs', readFileSync('scripts/studio-later-changes.mjs', 'utf8')) // CHAT-GFM-FORMAT-UX\n",
+      "const curReg = readFileSync('scripts/studio-later-changes.mjs', 'utf8')\n",
     ],
   ],
 }
