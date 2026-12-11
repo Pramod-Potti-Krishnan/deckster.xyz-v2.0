@@ -48,24 +48,26 @@ export interface QuotaCaps {
   dailyCents: number
 }
 
-/** Optional UAT-only monthly cap override in cents (positive integer); unset/garbage -> null (constant wins). */ // UAT-MONTHLY-CAP
-export function parseUatMonthlyCapCents(raw: string | undefined = process.env.STUDIO_UAT_MONTHLY_CAP_CENTS): number | null { // UAT-MONTHLY-CAP
+/** Weekly = monthly / 4, daily = weekly / 2 (= monthly / 8). */
+export function getQuotaCaps(tier: Tier): QuotaCaps {
+  const monthlyCents = TIER_MONTHLY_CAP_CENTS[tier] ?? 0
+  const weeklyCents = Math.round(monthlyCents / 4)
+  const dailyCents = Math.round(weeklyCents / 2)
+  return { monthlyCents, weeklyCents, dailyCents }
+}
+
+/** Optional UAT-only monthly cap override (cents) scoped to one exact authenticated premium user ID; fails closed. */ // UAT-MONTHLY-CAP
+export function resolveUatMonthlyCapCents(userId: string | undefined, tier: Tier, env: Record<string, string | undefined> = process.env): number | null { // UAT-MONTHLY-CAP
+  if (tier !== "premium") return null // UAT-MONTHLY-CAP
+  const allowedUserId = typeof env.STUDIO_UAT_MONTHLY_CAP_USER_ID === "string" ? env.STUDIO_UAT_MONTHLY_CAP_USER_ID.trim() : "" // UAT-MONTHLY-CAP
+  if (!allowedUserId || typeof userId !== "string" || userId !== allowedUserId) return null // UAT-MONTHLY-CAP
+  const raw = env.STUDIO_UAT_MONTHLY_CAP_CENTS // UAT-MONTHLY-CAP
   if (typeof raw !== "string") return null // UAT-MONTHLY-CAP
   const trimmed = raw.trim() // UAT-MONTHLY-CAP
   if (!/^[1-9]\d*$/.test(trimmed)) return null // UAT-MONTHLY-CAP
   const parsed = Number(trimmed) // UAT-MONTHLY-CAP
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null // UAT-MONTHLY-CAP
 } // UAT-MONTHLY-CAP
-
-/** Weekly = monthly / 4, daily = weekly / 2 (= monthly / 8). */
-export function getQuotaCaps(tier: Tier): QuotaCaps {
-  const baseMonthlyCents = TIER_MONTHLY_CAP_CENTS[tier] ?? 0 // UAT-MONTHLY-CAP
-  const weeklyCents = Math.round(baseMonthlyCents / 4) // UAT-MONTHLY-CAP
-  const dailyCents = Math.round(weeklyCents / 2) // UAT-MONTHLY-CAP
-  const uatMonthlyCents = baseMonthlyCents > 0 ? parseUatMonthlyCapCents() : null // UAT-MONTHLY-CAP
-  const monthlyCents = uatMonthlyCents ?? baseMonthlyCents // UAT-MONTHLY-CAP
-  return { monthlyCents, weeklyCents, dailyCents }
-}
 
 export interface QuotaStatus {
   tier: Tier
@@ -129,7 +131,9 @@ export async function getQuotaStatus(userId: string, tier: Tier): Promise<QuotaS
     sumUsage(),
   ])
 
-  const caps = getQuotaCaps(tier)
+  const baseCaps = getQuotaCaps(tier) // UAT-MONTHLY-CAP
+  const uatMonthlyCents = resolveUatMonthlyCapCents(userId, tier) // UAT-MONTHLY-CAP
+  const caps = uatMonthlyCents !== null ? { ...baseCaps, monthlyCents: uatMonthlyCents } : baseCaps // UAT-MONTHLY-CAP
   const dailyCents = daySum._sum.amountCents ?? 0
   const weeklyCents = weekSum._sum.amountCents ?? 0
   const monthlyCents = monthSum._sum.amountCents ?? 0
