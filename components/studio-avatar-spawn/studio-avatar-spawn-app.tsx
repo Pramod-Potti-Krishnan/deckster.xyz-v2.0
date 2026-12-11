@@ -25,6 +25,8 @@ import {
 import { CompanionsList, ConsentStep, MastersStep, ProgressStep, ReadyStep, RefusedStep, UploadStep } from './steps'
 
 const TRY_AGAIN = 'Something went wrong. Please try again.'
+const CANCEL_UNCONFIRMED = 'We could not confirm cancellation. Please try again.'
+const UPLOAD_UNCONFIRMED = 'We could not confirm the upload. You can go back to My companions.'
 const WAITING_STAGES = ['intake', 'masters', 'building']
 const SPAWN_LIVE_ON = STUDIO_AVATAR_SPAWN_ENABLED && process.env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE === 'true' // AV-B3
 
@@ -58,6 +60,11 @@ function AvatarSpawnFlow({ userId, client: given, startAtConsent }: { userId: st
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [submissionUnconfirmed, setSubmissionUnconfirmed] = useState(false)
+  const liveMutation = useRef(false)
+  const photoSubmitted = useRef(false)
+  const pollGeneration = useRef(0)
+  const retiredJob = useRef<string | null>(null)
   const holdRef = useRef<PhotoHold | null>(null)
   const hold = () => (holdRef.current ??= new PhotoHold(typeof URL !== 'undefined' ? URL : null))
 
@@ -82,22 +89,76 @@ function AvatarSpawnFlow({ userId, client: given, startAtConsent }: { userId: st
     if (!client || !jobId || !stage || !WAITING_STAGES.includes(stage)) return
     let live = true
     const timer = setInterval(() => {
+      if (retiredJob.current === jobId || liveMutation.current) return
+      const generation = pollGeneration.current
+      const isCurrent = () => live && retiredJob.current !== jobId && pollGeneration.current === generation
       client.getJob(jobId).then(next => {
-        if (!live || !next) return
+        if (!isCurrent() || !next) return
         if (next.stage === 'refused') { hold().discard(); setPreviewUrl(null); setHasFile(false) }
         setJob(next)
-      }).catch(() => { if (live) { if (SPAWN_LIVE_ON) { hold().discard(); setPreviewUrl(null); setHasFile(false); clearInterval(timer) } setError(TRY_AGAIN) } }) // AV-B3
+      }).catch(() => { if (isCurrent()) { if (SPAWN_LIVE_ON) { hold().discard(); setPreviewUrl(null); setHasFile(false); clearInterval(timer) } setError(TRY_AGAIN) } }) // AV-B3
     }, SPAWN_LIVE_ON ? 3000 : 400) // AV-B3
     return () => { live = false; clearInterval(timer) }
   }, [client, jobId, stage])
   useEffect(() => () => holdRef.current?.discard(), [])
 
   const refresh = () => { if (client) client.listPacks().then(setEntries).catch(() => setError(TRY_AGAIN)) }
-  const reset = () => {
+  const discardPhoto = () => {
     hold().discard()
-    setPreviewUrl(null); setHasFile(false); setJob(null); setTicked([]); setSelectedId(null); setName(''); setError(null); setBusy(false); setMode('list')
+    setPreviewUrl(null)
+    setHasFile(false)
   }
-  const run = (task: () => Promise<void>) => { setBusy(true); setError(null); task().catch(() => setError(TRY_AGAIN)).finally(() => setBusy(false)) }
+  const reset = () => {
+    if (SPAWN_LIVE_ON && job) retiredJob.current = job.id
+    discardPhoto()
+    photoSubmitted.current = false
+    setSubmissionUnconfirmed(false)
+    setJob(null); setTicked([]); setSelectedId(null); setName(''); setError(null); setBusy(false); setMode('list')
+  }
+  const run = (task: () => Promise<void>, errorMessage = TRY_AGAIN) => {
+    if (SPAWN_LIVE_ON) {
+      if (liveMutation.current) return
+      liveMutation.current = true
+      pollGeneration.current++
+    }
+    setBusy(true)
+    setError(null)
+    task().catch(() => setError(errorMessage)).finally(() => {
+      liveMutation.current = false
+      setBusy(false)
+    })
+  }
+  const submit = (currentJob: SpawnJob) => {
+    const photo = hold().current()
+    if (!photo || !client || photoSubmitted.current) return
+    run(async () => {
+      if (SPAWN_LIVE_ON) {
+        photoSubmitted.current = true
+        setSubmissionUnconfirmed(true)
+      }
+      try {
+        const next = await client.submitPhoto(currentJob.id, photo)
+        setSubmissionUnconfirmed(false)
+        setJob(next)
+      } catch (error) {
+        if (SPAWN_LIVE_ON) discardPhoto()
+        throw error
+      }
+    }, SPAWN_LIVE_ON ? UPLOAD_UNCONFIRMED : TRY_AGAIN)
+  }
+  const cancelAction = (currentJob: SpawnJob) => {
+    if (!SPAWN_LIVE_ON || !client?.cancelJob) return undefined
+    const cancel = client.cancelJob.bind(client)
+    return () => {
+      if (retiredJob.current === currentJob.id) return
+      run(async () => {
+        discardPhoto()
+        if (!await cancel(currentJob.id)) throw new Error('cancel_unconfirmed')
+        reset()
+        setNotice('Creation cancelled.')
+      }, CANCEL_UNCONFIRMED)
+    }
+  }
 
   const renderStep = () => {
     if (mode === 'consent') {
@@ -119,7 +180,7 @@ function AvatarSpawnFlow({ userId, client: given, startAtConsent }: { userId: st
             </ul> {/* AV-B3 */}
             <div className="sas-actions"> {/* AV-B3 */}
               <button type="button" className="sas-primary" disabled={!all || !!busy} onClick={() => { const consent = buildConsentRecord(ticked, Date.now(), CONSENT_VERSION_LIVE); if (!consent || !client) return; run(async () => { setJob(await client.createJob(consent)); setMode('flow') }) }}>Continue</button> {/* AV-B3 */}
-              <button type="button" className="sas-secondary" onClick={reset}>Cancel</button> {/* AV-B3 */}
+              <button type="button" className="sas-secondary" disabled={busy} onClick={() => { if (!liveMutation.current && !photoSubmitted.current) reset() }}>Cancel</button> {/* AV-B3 */}
             </div> {/* AV-B3 */}
           </section> // AV-B3
         ) // AV-B3
@@ -148,20 +209,28 @@ function AvatarSpawnFlow({ userId, client: given, startAtConsent }: { userId: st
             hasFile={hasFile}
             busy={busy}
             onFile={file => { setPreviewUrl(hold().hold(file)); setHasFile(true) }}
-            onCancel={reset}
-            onContinue={() => { const photo = hold().current(); if (!photo || !client) return; run(async () => { setJob(await client.submitPhoto(job.id, photo)) }) }}
+            live={SPAWN_LIVE_ON}
+            submissionUnconfirmed={submissionUnconfirmed}
+            onCancel={() => { if (!liveMutation.current && !photoSubmitted.current) reset() }}
+            onContinue={() => submit(job)}
           />
         )
       }
-      if (view === 'progress') return <ProgressStep job={job} />
+      if (view === 'progress') return <ProgressStep job={job} onCancel={cancelAction(job)} busy={busy} />
       if (view === 'pick') {
         return (
           <MastersStep
             candidates={job.candidates}
             selectedId={selectedId}
             busy={busy}
+            live={SPAWN_LIVE_ON}
+            onCancel={cancelAction(job)}
             onSelect={setSelectedId}
-            onPick={() => { if (!selectedId || !client) return; setPreviewUrl(null); setHasFile(false); run(async () => { setJob(await pickAndDiscard(client, hold(), job.id, selectedId)) }) }}
+            onPick={() => {
+              if (!selectedId || !client || liveMutation.current || retiredJob.current === job.id) return
+              setPreviewUrl(null); setHasFile(false)
+              run(async () => { setJob(await pickAndDiscard(client, hold(), job.id, selectedId)) })
+            }}
           />
         )
       }

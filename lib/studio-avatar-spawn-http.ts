@@ -235,16 +235,17 @@ export class HttpSpawnClient implements SpawnClient {
     return this.trackJob(mapProxyStatusToSpawnJob(await res.json()))
   }
 
-  async cancelJob(jobId: string): Promise<SpawnJob | null> {
+  async cancelJob(jobId: string): Promise<boolean> {
     const res = await this.fetchImpl(`${this.baseUrl}/api/avatar/spawn/${encodeURIComponent(jobId)}/cancel`, {
       method: 'POST',
     })
-    if (res.status === 404) return null
+    if (res.status === 404) return false
     if (!res.ok) throw new Error(`spawn_cancel_failed_${res.status}`)
     try {
-      return mapProxyStatusToSpawnJob(await res.json())
+      const receipt = (await res.json()) as { id?: unknown; status?: unknown; failure?: { code?: unknown } } | null
+      return receipt?.id === jobId && receipt.status === 'failed' && receipt.failure?.code === 'cancelled'
     } catch {
-      return null
+      return false
     }
   }
 

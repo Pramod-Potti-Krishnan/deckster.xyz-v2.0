@@ -4,15 +4,19 @@
 // Strictly $0 offline: global fetch throws unless explicitly injected; zero network, zero paid calls, zero PK likeness.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
+import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
+import React from 'react'
+import { Root, hostNodes, textOf } from './studio-chat-harness/mini-react.mjs'
 import {
   AVATAR_SPAWN_LIVE_ENV_BLOCK,
   AVATAR_SPAWN_LIVE_BASE_SCOPE_FILES,
   AVATAR_SPAWN_LIVE_COEXIST_SCOPE_FILES,
+  AVATAR_SPAWN_LIVE_CANCEL_SCOPE_FILES,
   AVATAR_SPAWN_LIVE_SCOPE_FILES,
   stripAvatarSpawnLive,
 } from './studio-avatar-spawn-live-strip.mjs'
@@ -398,10 +402,172 @@ async function runHttpClientSuite(httpSource = SRC.http) {
     fetch: async () => new Response(JSON.stringify({ id: 'j-fail', status: 'failed', progress: 0, failure: { code: 'cap_reached' } }), { status: 200 }),
   })
   await assert.rejects(() => failedClient.getJob('j-fail'), /cap_reached/)
+
+  const confirmed = { id: JOB_ID, status: 'failed', failure: { code: 'cancelled' } }
+  for (const [body, status, expected] of [
+    [confirmed, 200, true],
+    [{ ...confirmed, id: 'different-job' }, 200, false],
+    [{ ...confirmed, status: 'ready' }, 200, false],
+    [{ ...confirmed, failure: { code: 'cap_reached' } }, 200, false],
+    [null, 200, false],
+    [confirmed, 404, false],
+  ]) {
+    const cancellable = new httpMod.HttpSpawnClient({
+      userId: USER_A,
+      storage: null,
+      fetch: async (url, init) => {
+        assert.equal(url, `/api/avatar/spawn/${JOB_ID}/cancel`)
+        assert.equal(init.method, 'POST')
+        return Response.json(body, { status })
+      },
+    })
+    assert.equal(await cancellable.cancelJob(JOB_ID), expected)
+  }
+}
+
+function defer() {
+  let resolve, reject
+  const promise = new Promise((onResolve, onReject) => { resolve = onResolve; reject = onReject })
+  return { promise, resolve, reject }
+}
+
+function mountLiveSpawn(client) {
+  const require = createRequire(import.meta.url)
+  const modules = new Map()
+  const imports = {
+    '@/lib/studio-avatar-spawn': LIB_REL,
+    './steps': 'components/studio-avatar-spawn/steps.tsx',
+  }
+  const intervals = new Set()
+  const revoked = []
+  const urls = { createObjectURL: () => 'blob:synthetic-preview', revokeObjectURL: url => revoked.push(url) }
+  const env = {
+    NEXT_PUBLIC_STUDIO_V4_SHELL: 'true',
+    NEXT_PUBLIC_STUDIO_AVATAR_SPAWN: 'true',
+    NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE: 'true',
+  }
+  function load(rel) {
+    if (modules.has(rel)) return modules.get(rel).exports
+    const module = { exports: {} }
+    modules.set(rel, module)
+    const getImport = spec => spec in imports ? load(imports[spec]) : spec.endsWith('.css') ? {} : require(spec)
+    const { outputText } = ts.transpileModule(read(rel), {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
+      fileName: rel,
+    })
+    new Function('module', 'exports', 'require', 'process', 'URL', 'setInterval', 'clearInterval', outputText)(
+      module, module.exports, getImport, { env }, urls,
+      fn => { intervals.add(fn); return fn }, fn => intervals.delete(fn),
+    )
+    return module.exports
+  }
+
+  const { StudioAvatarSpawnApp } = load(APP_REL)
+  const root = new Root()
+  root.setElement(React.createElement(StudioAvatarSpawnApp, { userId: USER_A, client, startAtConsent: true }))
+  root.flush()
+  const nodes = (type, filter = () => true) => hostNodes(root.tree).filter(node => node.type === type && filter(node))
+  const button = label => nodes('button', node => textOf(node).trim() === label)[0]
+  const settle = async () => { await new Promise(resolve => setImmediate(resolve)); root.flush() }
+  async function click(label) {
+    const control = button(label)
+    assert.ok(control && !control.props.disabled, label + ' is enabled')
+    control.props.onClick()
+    await settle()
+  }
+  return { root, nodes, button, settle, click, intervals, revoked, text: () => textOf(root.tree) }
+}
+
+async function runCancelUI() {
+  const job = (stage, fields = {}) => ({ id: JOB_ID, stage, progress: 12, candidates: [], ...fields })
+  async function reachUpload(app) {
+    for (const checkbox of app.nodes('input', node => node.props.type === 'checkbox')) {
+      checkbox.props.onChange()
+      app.root.flush()
+    }
+    await app.click('Continue')
+    app.nodes('input', node => node.props.type === 'file')[0].props.onChange({ target: { files: [new Blob([PIXEL_PNG])] } })
+    app.root.flush()
+    assert.match(app.text(), /send your photo for creation/)
+    assert.doesNotMatch(app.text(), /Your photo stays in this tab/)
+  }
+
+  const unknownSubmit = defer()
+  const upload = mountLiveSpawn({ createJob: async () => job('upload'), submitPhoto: () => unknownSubmit.promise, listPacks: async () => [] })
+  try {
+    await reachUpload(upload)
+    const staleLocalCancel = upload.button('Cancel').props.onClick
+    await upload.click('Make my avatar')
+    assert.equal(upload.button('Cancel').props.disabled, true)
+    staleLocalCancel()
+    unknownSubmit.reject(new Error('no receipt'))
+    await upload.settle()
+    staleLocalCancel()
+    await upload.settle()
+    assert.match(upload.text(), /could not confirm the upload/)
+    assert.doesNotMatch(upload.text(), /Creation cancelled/)
+    assert.equal(upload.button('Make my avatar').props.disabled, true)
+    assert.deepEqual(upload.revoked, ['blob:synthetic-preview'])
+  } finally {
+    upload.root.unmount()
+  }
+
+  const stalePoll = defer()
+  const firstCancel = defer()
+  const confirmedCancel = defer()
+  const picked = job('pick', { candidates: [{ id: 'choice-1', previewUrl: '/fixture', label: 'Fixture' }] })
+  let polls = 0, cancels = 0, picks = 0
+  const postSubmit = mountLiveSpawn({
+    createJob: async () => job('upload'),
+    submitPhoto: async () => job('intake'),
+    getJob: () => ++polls === 1 ? stalePoll.promise : Promise.resolve(picked),
+    cancelJob: id => {
+      assert.equal(id, JOB_ID)
+      return ++cancels === 1 ? firstCancel.promise : confirmedCancel.promise
+    },
+    pickMaster: async () => { picks++; return job('building') },
+    listPacks: async () => [],
+  })
+  try {
+    await reachUpload(postSubmit)
+    await postSubmit.click('Make my avatar')
+    const poll = [...postSubmit.intervals][0]
+    assert.ok(poll)
+    poll()
+    await postSubmit.click('Cancel')
+    assert.deepEqual(postSubmit.revoked, ['blob:synthetic-preview'])
+    stalePoll.resolve(picked)
+    await postSubmit.settle()
+    assert.equal(postSubmit.nodes('section', node => node.props['data-sas-step'] === 'pick').length, 0)
+    firstCancel.resolve(false)
+    await postSubmit.settle()
+    assert.match(postSubmit.text(), /could not confirm cancellation/)
+    assert.doesNotMatch(postSubmit.text(), /Creation cancelled/)
+
+    poll()
+    await postSubmit.settle()
+    assert.match(postSubmit.text(), /Choose your look/)
+    assert.doesNotMatch(postSubmit.text(), /placeholders from our existing cast|let go of for good/)
+    postSubmit.nodes('input', node => node.props.type === 'radio')[0].props.onChange()
+    postSubmit.root.flush()
+    const stalePick = postSubmit.button("That's me").props.onClick
+    await postSubmit.click('Cancel')
+    stalePick()
+    confirmedCancel.resolve(true)
+    await postSubmit.settle()
+    stalePick()
+    await postSubmit.settle()
+    assert.equal(picks, 0)
+    assert.match(postSubmit.text(), /Creation cancelled/)
+    assert.equal(postSubmit.intervals.size, 0)
+  } finally {
+    postSubmit.root.unmount()
+  }
 }
 
 await check('Server spawn proxy dark mode, allow-list of one, owner erase, consent placeholder-2, W4 headers, packBaseUrl mapping, 503 fail-closed', () => runProxySuite())
 await check('HttpSpawnClient offline lifecycle, placeholder-2 wording, local displayName isolation, refusal/failure handling', () => runHttpClientSuite())
+await check('Live cancellation confirms the matching receipt, drops the preview, and rejects stale work', () => runCancelUI())
 await check('Zero console.* calls, zero browser-side server-secret references, clean strip & env block', () => {
   const stripComments = text => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1')
   for (const rel of [PROXY_REL, LIB_REL, HTTP_REL, APP_REL, ...ROUTES]) {
@@ -434,8 +600,16 @@ await check('Zero console.* calls, zero browser-side server-secret references, c
     'scripts/studio-avatar-spawn-live-strip.mjs',
     'scripts/test-studio-avatar-spawn-live.mjs',
   ].sort(), 'coexistence is fenced separately from the AV-B3 draft')
+  assert.deepEqual([...AVATAR_SPAWN_LIVE_CANCEL_SCOPE_FILES].sort(), [
+    'components/studio-avatar-spawn/steps.tsx',
+    'components/studio-avatar-spawn/studio-avatar-spawn-app.tsx',
+    'lib/studio-avatar-spawn-http.ts',
+    'lib/studio-avatar-spawn.ts',
+    'scripts/studio-avatar-spawn-live-strip.mjs',
+    'scripts/test-studio-avatar-spawn-live.mjs',
+  ].sort(), 'cancellation is fenced separately from coexistence')
   assert.deepEqual(AVATAR_SPAWN_LIVE_SCOPE_FILES, new Set([
-    ...AVATAR_SPAWN_LIVE_BASE_SCOPE_FILES, ...AVATAR_SPAWN_LIVE_COEXIST_SCOPE_FILES,
+    ...AVATAR_SPAWN_LIVE_BASE_SCOPE_FILES, ...AVATAR_SPAWN_LIVE_COEXIST_SCOPE_FILES, ...AVATAR_SPAWN_LIVE_CANCEL_SCOPE_FILES,
   ]), 'the existing registry sees both Avatar fences')
 })
 

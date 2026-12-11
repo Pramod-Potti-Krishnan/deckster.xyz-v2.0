@@ -287,6 +287,8 @@ export interface SpawnClient {
   getJob(jobId: string): Promise<SpawnJob | null>
   /** POST /v1/spawns/{id}/pick: "that's me". The photo is already gone by then. */
   pickMaster(jobId: string, candidateId: string): Promise<SpawnJob>
+  /** True only when the live service confirms cancellation of this job. */
+  cancelJob?(jobId: string): Promise<boolean>
   /** The owner's packs (spec section 4: visible only in that user's picker). */
   listPacks(): Promise<StoredCompanionEntry[]>
   /** DELETE /v1/spawns/{id}: erases the pack and its previews; the receipt says whether there was one. */
