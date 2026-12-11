@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { getKgBaseUrl, kgHeaders, requireKgEntitled } from '@/lib/kg-proxy'
 import { requireApprovedUser } from '@/lib/api-hardening'
+import { buildKgResearcherRequest, isStudioKgConsentMeTwinsEnabled } from '@/lib/researcher-header-uid-routes' // KG-CONSENT-ME-TWINS
 
 export const maxDuration = 300
 
@@ -90,12 +91,16 @@ export async function POST(request: Request) {
     })
   }
 
+  const meTwins = isStudioKgConsentMeTwinsEnabled() // KG-CONSENT-ME-TWINS
   try {
     const kgBaseUrl = getKgBaseUrl()
-    const resp = await fetch(`${kgBaseUrl}/api/v1/kg/backfill`, {
+    const upstream = meTwins ? buildKgResearcherRequest(kgBaseUrl, 'backfill', userId, { 'Content-Type': 'application/json' }) : null // KG-CONSENT-ME-TWINS
+    if (upstream?.error) return upstream.error // KG-CONSENT-ME-TWINS
+    const resp = await fetch(upstream ? upstream.url : `${kgBaseUrl}/api/v1/kg/backfill`, { // KG-CONSENT-ME-TWINS
       method: 'POST',
-      headers: kgHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({ user_id: userId, session_ids: sessionIds }),
+      headers: upstream ? upstream.headers : kgHeaders({ 'Content-Type': 'application/json' }), // KG-CONSENT-ME-TWINS
+      ...(upstream?.options ?? {}), // KG-CONSENT-ME-TWINS
+      body: JSON.stringify(meTwins ? { session_ids: sessionIds } : { user_id: userId, session_ids: sessionIds }), // KG-CONSENT-ME-TWINS
     })
     if (resp.status === 404) {
       return NextResponse.json(
@@ -104,7 +109,7 @@ export async function POST(request: Request) {
       )
     }
     if (!resp.ok) {
-      const body = await resp.text()
+      const body = meTwins ? 'upstream_failure' : await resp.text() // KG-CONSENT-ME-TWINS
       console.error('[KG Proxy] Backfill error:', resp.status, body)
       return NextResponse.json({ error: 'Backfill failed' }, { status: resp.status })
     }
@@ -115,7 +120,7 @@ export async function POST(request: Request) {
     })
   } catch (e) {
     if (e instanceof ServiceUrlConfigError) return NextResponse.json({ error: e.message, code: e.code, service_unavailable: true }, { status: 503 })
-    console.error('[KG Proxy] Backfill network error:', e)
+    console.error('[KG Proxy] Backfill network error:', meTwins ? 'upstream_network_failure' : e) // KG-CONSENT-ME-TWINS
     return NextResponse.json(
       { error: 'Knowledge graph service is temporarily unavailable', service_unavailable: true },
       { status: 503 }

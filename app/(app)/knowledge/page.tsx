@@ -48,6 +48,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import "@/components/knowledge/studio-knowledge.css"
+import { getCurrentKgConsentPolicy, isStudioKgConsentV2Enabled, summarizeBackfillOutcome, type BackfillSessionOutcomeLike } from "@/lib/kg-consent-policy" // KG-CONSENT-ME-TWINS
 
 export const dynamic = "force-dynamic"
 const STUDIO_SHELL = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === "true"
@@ -63,6 +64,7 @@ const KNOWLEDGE_EMPTY_STATE = STUDIO_SHELL && process.env.NEXT_PUBLIC_STUDIO_KNO
 const P2_SB = process.env.NEXT_PUBLIC_STUDIO_P2_SECOND_BRAIN === "true" && STUDIO_SHELL
 // "Ask your second brain" (lib/studio-kg-ask.ts): a question box above the map that shows the passages the graph holds on a question, with their sources. Exact "true" AND the Studio shell; default off, and then the page is exactly as before.
 const KG_ASK = process.env.NEXT_PUBLIC_STUDIO_KG_ASK === "true" && STUDIO_SHELL
+const CONSENT_V2 = typeof isStudioKgConsentV2Enabled === "function" && isStudioKgConsentV2Enabled() // KG-CONSENT-ME-TWINS
 
 interface KgStats {
   node_count: number
@@ -206,7 +208,7 @@ function AccessState({
   kind,
   onRetry,
 }: {
-  kind: "loading" | "locked" | "paused" | "unavailable"
+  kind: "loading" | "locked" | "paused" | "unavailable" | "reconsent" // KG-CONSENT-ME-TWINS
   onRetry?: () => void
 }) {
   const content = {
@@ -233,6 +235,11 @@ function AccessState({
       description:
         "Your Knowledge access and settings could not be verified. Try again to check availability. Your existing graph has not been changed.",
     },
+    reconsent: { // KG-CONSENT-ME-TWINS
+      icon: ShieldCheck, // KG-CONSENT-ME-TWINS
+      title: "Knowledge Graph consent update required", // KG-CONSENT-ME-TWINS
+      description: getCurrentKgConsentPolicy().retainedUnusedNotice, // KG-CONSENT-ME-TWINS
+    }, // KG-CONSENT-ME-TWINS
   }[kind]
   const Icon = content.icon
 
@@ -278,6 +285,12 @@ function AccessState({
                 <Button data-studio-v4-access-role="secondary" asChild variant="outline"><Link href="/settings/knowledge-graph">Open settings</Link></Button>
               </div>
             )}
+            {kind === "reconsent" && ( // KG-CONSENT-ME-TWINS
+              <div className="mt-7 flex flex-wrap gap-3"> {/* KG-CONSENT-ME-TWINS */}
+                <Button data-studio-v4-access-role="primary" asChild><Link href="/settings/knowledge-graph"><ShieldCheck className="mr-2 h-4 w-4" /> Review and renew consent</Link></Button> {/* KG-CONSENT-ME-TWINS */}
+                <Button data-studio-v4-access-role="secondary" asChild variant="outline"><Link href="/builder">{process.env.NEXT_PUBLIC_STUDIO_V4_LABELS === "true" ? "Back to Studio" : "Back to Builder"}</Link></Button> {/* KG-CONSENT-ME-TWINS */}
+              </div> // KG-CONSENT-ME-TWINS
+            )} {/* KG-CONSENT-ME-TWINS */}
           </div>
 
           <div className="relative hidden min-h-[360px] overflow-hidden rounded-3xl border border-white/10 bg-[#070b18] shadow-2xl md:block">
@@ -535,10 +548,11 @@ function KnowledgePageForAccount({ kg }: { kg: KnowledgeGraphAccess }) {
   const mountedRef = useRef(true)
   const admissionWaitersRef = useRef(new Set<() => void>())
 
+  const [reconsentBlocked, setReconsentBlocked] = useState(false) // KG-CONSENT-ME-TWINS
   // Match the rendered gate below. Hook loading can temporarily hide resolved
   // settings while checking access; it is not itself a durable revocation.
   const accessStatus = kg.isLoading ? "pending" :
-    !kg.isEntitled || !kg.serviceAvailable || (kg.error && !kg.settings) || !kg.isSubscribed ? "blocked" : "ready"
+    !kg.isEntitled || !kg.serviceAvailable || (kg.error && !kg.settings) || !kg.isSubscribed || (CONSENT_V2 && (kg.reconsentRequired || reconsentBlocked)) ? "blocked" : "ready" // KG-CONSENT-ME-TWINS
   const accessRef = useRef({ owner: kg.accountKey, lifetime: 0, revision: 0, status: accessStatus })
   if (accessRef.current.owner !== kg.accountKey || (accessStatus === "blocked" && accessRef.current.status !== "blocked")) {
     accessRef.current.lifetime += 1
@@ -660,6 +674,13 @@ function KnowledgePageForAccount({ kg }: { kg: KnowledgeGraphAccess }) {
       ])
       if (!await admitted() || !isCurrent()) return
       if (!statsResponse.ok || !graphResponse.ok) {
+        if (CONSENT_V2 && (statsResponse.status === 403 || graphResponse.status === 403)) { // KG-CONSENT-ME-TWINS
+          const errBody = await (statsResponse.status === 403 ? statsResponse : graphResponse).json().catch(() => ({})) as { error_code?: string; detail?: { error_code?: string } } // KG-CONSENT-ME-TWINS
+          if (errBody?.error_code === "KG_RECONSENT_REQUIRED" || errBody?.detail?.error_code === "KG_RECONSENT_REQUIRED") { // KG-CONSENT-ME-TWINS
+            setReconsentBlocked(true) // KG-CONSENT-ME-TWINS
+            return // KG-CONSENT-ME-TWINS
+          } // KG-CONSENT-ME-TWINS
+        } // KG-CONSENT-ME-TWINS
         const unavailable = statsResponse.status === 503 || graphResponse.status === 503
         throw new Error(
           unavailable
@@ -879,6 +900,9 @@ function KnowledgePageForAccount({ kg }: { kg: KnowledgeGraphAccess }) {
       processed: 0,
       completed: 0,
       retryable: 0,
+      skipped: 0, // KG-CONSENT-ME-TWINS
+      anyIncompleteFlag: false, // KG-CONSENT-ME-TWINS
+      results: [] as BackfillSessionOutcomeLike[], // KG-CONSENT-ME-TWINS
       alreadyPresent: 0,
       entitiesCreated: 0,
       entitiesMerged: 0,
@@ -917,6 +941,9 @@ function KnowledgePageForAccount({ kg }: { kg: KnowledgeGraphAccess }) {
         totals.processed += processed
         totals.completed += completed
         totals.retryable += Number(body.sessions_retryable ?? 0)
+        if (typeof body.sessions_skipped === "number") totals.skipped += body.sessions_skipped // KG-CONSENT-ME-TWINS
+        if (body.backfill_complete === false) totals.anyIncompleteFlag = true // KG-CONSENT-ME-TWINS
+        if (Array.isArray(body.results)) totals.results.push(...(body.results as BackfillSessionOutcomeLike[])) // KG-CONSENT-ME-TWINS
         totals.alreadyPresent += Number(body.sessions_already_consolidated ?? 0)
         totals.entitiesCreated += Number(body.entities_created ?? 0)
         totals.entitiesMerged += Number(body.entities_merged ?? 0)
@@ -935,6 +962,21 @@ function KnowledgePageForAccount({ kg }: { kg: KnowledgeGraphAccess }) {
       const moreBatchesRemain = cursor !== null
       const partial = incomplete > 0 || moreBatchesRemain
       if (!await admitted() || !isCurrent()) return
+      if (CONSENT_V2) { // KG-CONSENT-ME-TWINS
+        const summary = summarizeBackfillOutcome({ // KG-CONSENT-ME-TWINS
+          sessions_processed: totals.processed, // KG-CONSENT-ME-TWINS
+          sessions_completed: totals.completed, // KG-CONSENT-ME-TWINS
+          sessions_retryable: totals.retryable, // KG-CONSENT-ME-TWINS
+          sessions_skipped: totals.skipped || undefined, // KG-CONSENT-ME-TWINS
+          sessions_already_consolidated: totals.alreadyPresent, // KG-CONSENT-ME-TWINS
+          entities_created: totals.entitiesCreated, // KG-CONSENT-ME-TWINS
+          entities_merged: totals.entitiesMerged, // KG-CONSENT-ME-TWINS
+          backfill_complete: totals.anyIncompleteFlag ? false : undefined, // KG-CONSENT-ME-TWINS
+          more_batches_remain: moreBatchesRemain, // KG-CONSENT-ME-TWINS
+          results: totals.results, // KG-CONSENT-ME-TWINS
+        }) // KG-CONSENT-ME-TWINS
+        setImportNotice({ tone: summary.tone, text: summary.text }) // KG-CONSENT-ME-TWINS
+      } else { // KG-CONSENT-ME-TWINS
       setImportNotice({
         tone: nonRetryable > 0 ? "error" : partial ? "neutral" : "success",
         text:
@@ -950,6 +992,7 @@ function KnowledgePageForAccount({ kg }: { kg: KnowledgeGraphAccess }) {
             ? " This bounded import stopped before all eligible sessions were processed. More sessions remain according to the returned cursor. You can run Import past sessions again."
             : ""),
       })
+      } // KG-CONSENT-ME-TWINS
       if (await admitted() && isCurrent()) await loadData()
     } catch (error) {
       if (await admitted() && isCurrent()) {
@@ -1004,6 +1047,7 @@ function KnowledgePageForAccount({ kg }: { kg: KnowledgeGraphAccess }) {
   if (kg.isLoading) return <AccessState kind="loading" />
   if (!kg.isEntitled) return <AccessState kind="locked" />
   if (!kg.serviceAvailable || (kg.error && !kg.settings)) return <AccessState kind="unavailable" onRetry={() => void kg.refetch()} />
+  if (CONSENT_V2 && (kg.reconsentRequired || reconsentBlocked)) return <AccessState kind="reconsent" /> // KG-CONSENT-ME-TWINS
   if (!kg.isSubscribed) return <AccessState kind="paused" />
 
   const lastUpdated = formatDate(stats?.last_updated_at)

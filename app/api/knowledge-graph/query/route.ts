@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getKgBaseUrl, kgHeaders, requireKgEntitled } from '@/lib/kg-proxy'
 import { studioKgAskBackendBody, studioKgAskCheck, studioKgAskOn } from '@/lib/studio-kg-ask'
 import { requireApprovedUser } from '@/lib/api-hardening'
+import { buildKgResearcherRequest, isStudioKgConsentMeTwinsEnabled } from '@/lib/researcher-header-uid-routes' // KG-CONSENT-ME-TWINS
 
 // "Ask your second brain" (flag NEXT_PUBLIC_STUDIO_KG_ASK, default off): POST /api/v1/kg/query on the Researcher (KgQueryRequest -> KgQueryResponse, see lib/studio-kg-ask.ts).
 // Same pattern as the other /api/knowledge-graph/* routes: the paid-entitlement gate first, KNOWLEDGE_SERVICE_URL, X-API-Key from KNOWLEDGE_API_KEY. The backend route is keyed by a
@@ -31,12 +32,18 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: checked.message, code: checked.reason }, { status: 400 })
   }
 
+  const meTwins = typeof isStudioKgConsentMeTwinsEnabled === 'function' && isStudioKgConsentMeTwinsEnabled() // KG-CONSENT-ME-TWINS
   try {
     const kgBaseUrl = getKgBaseUrl()
-    const resp = await fetch(`${kgBaseUrl}/api/v1/kg/query`, {
+    const upstream = meTwins ? buildKgResearcherRequest(kgBaseUrl, 'query', gate.userId, { 'Content-Type': 'application/json' }) : null // KG-CONSENT-ME-TWINS
+    if (upstream?.error) return upstream.error // KG-CONSENT-ME-TWINS
+    const fullBody = studioKgAskBackendBody(gate.userId, checked.question) // KG-CONSENT-ME-TWINS
+    const { user_id: _omittedUserId, ...meQueryBody } = fullBody // KG-CONSENT-ME-TWINS
+    const resp = await fetch(upstream ? upstream.url : `${kgBaseUrl}/api/v1/kg/query`, { // KG-CONSENT-ME-TWINS
       method: 'POST',
-      headers: kgHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(studioKgAskBackendBody(gate.userId, checked.question)),
+      headers: upstream ? upstream.headers : kgHeaders({ 'Content-Type': 'application/json' }), // KG-CONSENT-ME-TWINS
+      ...(upstream?.options ?? {}), // KG-CONSENT-ME-TWINS
+      body: JSON.stringify(meTwins ? meQueryBody : fullBody), // KG-CONSENT-ME-TWINS
     })
     if (resp.status === 404) {
       // The Researcher mounts /kg/* only when RESEARCHER_KG_ENABLED is on.
@@ -51,7 +58,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json(await resp.json())
   } catch (e) {
     if (e instanceof ServiceUrlConfigError) return NextResponse.json({ error: e.message, code: e.code, service_unavailable: true }, { status: 503 })
-    console.error('[KG Proxy] Ask error:', e)
+    console.error('[KG Proxy] Ask error:', meTwins ? 'upstream_network_failure' : e) // KG-CONSENT-ME-TWINS
     return NextResponse.json(
       { error: 'Knowledge graph service is temporarily unavailable', service_unavailable: true },
       { status: 503 }

@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth-options'
 import { getKgBaseUrl } from '@/lib/kg-proxy'
-import { buildKgResearcherRequest, isResearcherHeaderUidRoutesEnabled } from '@/lib/researcher-header-uid-routes'
+import { buildKgResearcherRequest, isResearcherHeaderUidRoutesEnabled, isStudioKgConsentMeTwinsEnabled } from '@/lib/researcher-header-uid-routes' // KG-CONSENT-ME-TWINS
 
 export async function DELETE() {
   const session = await getServerSession(authOptions)
@@ -34,7 +34,7 @@ export async function DELETE() {
     }
 
     if (!resp.ok) {
-      const body = isResearcherHeaderUidRoutesEnabled() ? 'upstream_failure' : await resp.text()
+      const body = (isResearcherHeaderUidRoutesEnabled() || isStudioKgConsentMeTwinsEnabled()) ? 'upstream_failure' : await resp.text() // KG-CONSENT-ME-TWINS
       console.error('[KG Proxy] Purge error:', resp.status, body)
       return NextResponse.json(
         { error: 'Failed to delete knowledge graph' },
@@ -45,7 +45,7 @@ export async function DELETE() {
     return NextResponse.json(await resp.json())
   } catch (e) {
     if (e instanceof ServiceUrlConfigError) return NextResponse.json({ error: e.message, code: e.code, service_unavailable: true }, { status: 503 })
-    console.error('[KG Proxy] Purge network error:', isResearcherHeaderUidRoutesEnabled() ? 'upstream_failure' : e)
+    console.error('[KG Proxy] Purge network error:', isStudioKgConsentMeTwinsEnabled() ? 'upstream_network_failure' : isResearcherHeaderUidRoutesEnabled() ? 'upstream_failure' : e) // KG-CONSENT-ME-TWINS
     return NextResponse.json(
       {
         error: 'Knowledge graph service is temporarily unavailable',
