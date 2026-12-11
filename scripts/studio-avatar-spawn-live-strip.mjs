@@ -129,6 +129,7 @@ export function stripAvatarSpawnLive(rel, text) {
     }
     return reg
   }
+  if (rel === '.env.example') return text.replace('\n' + AVATAR_SPAWN_LIVE_ENV_BLOCK, '')
   const hunks = REVERSE_HUNKS[rel]
   if (!hunks) return text
   let out = text
