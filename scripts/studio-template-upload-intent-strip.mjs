@@ -1,7 +1,7 @@
 // Pure zero-I/O strip for OWNER-G CA2-064 Doc D T2 Template-Upload Custody Sender Seam (default-OFF).
-// Restores every modified file byte-for-byte to origin/uat base 0f254d780ab428f3a35b3acf881ee7324fe14097.
+// Restores every modified file byte-for-byte to origin/uat base 0240c515daef8b14fcfadd45b96c91ba798054f8.
 
-export const STUDIO_TEMPLATE_UPLOAD_INTENT_BASE_COMMIT = '0f254d780ab428f3a35b3acf881ee7324fe14097'
+export const STUDIO_TEMPLATE_UPLOAD_INTENT_BASE_COMMIT = '0240c515daef8b14fcfadd45b96c91ba798054f8'
 
 export const STUDIO_TEMPLATE_UPLOAD_INTENT_FLAGS = [
   'NEXT_PUBLIC_STUDIO_TEMPLATE_UPLOAD_INTENT_ENABLED',
@@ -30,6 +30,7 @@ export const STUDIO_TEMPLATE_UPLOAD_INTENT_SCOPE_FILES = [
   'scripts/studio-template-upload-intent-strip.mjs',
   'scripts/test-studio-row5-browser-ticket.mjs',
   'scripts/test-studio-template-upload-intent.mjs',
+  'scripts/test-studio-uat-monthly-cap.mjs',
 ]
 
 export const STUDIO_TEMPLATE_UPLOAD_INTENT_REVERSE_HUNKS = {
@@ -77,6 +78,16 @@ export const STUDIO_TEMPLATE_UPLOAD_INTENT_REVERSE_HUNKS = {
     [
       "const read = rel => stripStudioTemplateUploadIntent(rel, fs.readFileSync(path.join(root, rel), 'utf8')) // CA2-064-TEMPLATE-UPLOAD-INTENT\n",
       "const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')\n",
+    ],
+  ],
+  'scripts/test-studio-uat-monthly-cap.mjs': [
+    [
+      "import { stripStudioTemplateUploadIntent } from './studio-template-upload-intent-strip.mjs' // CA2-064-TEMPLATE-UPLOAD-INTENT\n",
+      '',
+    ],
+    [
+      "const curReg = stripStudioTemplateUploadIntent('scripts/studio-later-changes.mjs', readFileSync('scripts/studio-later-changes.mjs', 'utf8')) // CA2-064-TEMPLATE-UPLOAD-INTENT\n",
+      "const curReg = readFileSync('scripts/studio-later-changes.mjs', 'utf8')\n",
     ],
   ],
 }
