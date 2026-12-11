@@ -11,12 +11,13 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import vm from 'node:vm'
 import ts from 'typescript'
+import { stripStudioRow5ServerAuth } from './studio-row5-server-auth-strip.mjs' // ROW5-SERVER-AUTH
 
 const LIB = 'lib/export-view-only.ts'
 const SERVICE = 'lib/api/download-service.ts'
 const ROUTE = 'app/api/publish/[slug]/download/[format]/route.ts'
 
-const read = path => fs.readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
+const read = path => stripStudioRow5ServerAuth(path, fs.readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')) // ROW5-SERVER-AUTH
 const compile = text => ts.transpileModule(text, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText

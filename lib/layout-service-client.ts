@@ -12,6 +12,7 @@ import { createLayoutViewerUrlPolicy } from '@/lib/layout-viewer-url-policy'
 
 // Layout Service API Base URL
 import { inspectServiceUrl, requireServiceUrl, ServiceUrlConfigError } from '@/lib/service-url'
+import { layoutServerAuthHeaders } from '@/lib/layout-server-auth' // ROW5-SERVER-AUTH
 
 const layoutCandidates = () => [{ name: 'NEXT_PUBLIC_LAYOUT_SERVICE_URL', value: process.env.NEXT_PUBLIC_LAYOUT_SERVICE_URL }]
 export const getLayoutServiceUrl = (baseUrl?: string) => requireServiceUrl('Layout service', baseUrl === undefined
@@ -427,7 +428,7 @@ export async function updateSlideNarration(
       )}/narration`,
       {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH
         body: JSON.stringify({ ...fields, expected_updated_at: expectedUpdatedAt }),
       }
     )
@@ -487,10 +488,12 @@ export async function getPresentation(
   baseUrl?: string
 ): Promise<Record<string, any> | null> {
   try {
+    const authHeaders = layoutServerAuthHeaders() // ROW5-SERVER-AUTH
     const response = await fetch(
       `${getLayoutServiceUrl(baseUrl)}/api/presentations/${presentationId}`,
       {
         method: 'GET',
+        ...(Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {}), // ROW5-SERVER-AUTH
       }
     )
 

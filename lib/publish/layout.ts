@@ -7,6 +7,7 @@
 
 import { getLayoutServiceBaseUrl } from './service-urls'
 import { ServiceUrlConfigError } from '@/lib/service-url'
+import { layoutServerAuthHeaders } from '@/lib/layout-server-auth' // ROW5-SERVER-AUTH
 
 export { getLayoutServiceBaseUrl }
 
@@ -21,9 +22,10 @@ export interface SnapshotResult {
  */
 export async function snapshotPresentation(presentationId: string): Promise<SnapshotResult | null> {
   try {
+    const authHeaders = layoutServerAuthHeaders() // ROW5-SERVER-AUTH
     const response = await fetch(
       `${getLayoutServiceBaseUrl()}/api/presentations/${presentationId}/snapshot`,
-      { method: 'POST' }
+      { method: 'POST', ...(Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {}) } // ROW5-SERVER-AUTH
     )
     if (!response.ok) {
       console.error('[Publish] Snapshot failed:', response.status, await response.text().catch(() => ''))
@@ -66,7 +68,7 @@ export async function deletePresentationSnapshot(presentationId: string): Promis
       `${getLayoutServiceBaseUrl()}/api/presentations/${presentationId}`,
       {
         method: 'DELETE',
-        headers: { 'X-Publish-Key': process.env.LAYOUT_PUBLISH_KEY || '' },
+        headers: { 'X-Publish-Key': process.env.LAYOUT_PUBLISH_KEY || '', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH
       }
     )
     if (response.ok || response.status === 404) return { ok: true }
@@ -149,9 +151,10 @@ const PRESENTATION_META_TIMEOUT_MS = 5000
  */
 export async function getPresentationMeta(presentationId: string): Promise<PresentationMeta> {
   try {
+    const authHeaders = layoutServerAuthHeaders() // ROW5-SERVER-AUTH
     const response = await fetch(
       `${getLayoutServiceBaseUrl()}/api/presentations/${presentationId}`,
-      { signal: AbortSignal.timeout(PRESENTATION_META_TIMEOUT_MS) }
+      { signal: AbortSignal.timeout(PRESENTATION_META_TIMEOUT_MS), ...(Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {}) } // ROW5-SERVER-AUTH
     )
     if (!response.ok) return { updatedAt: null, slideCount: null }
     const data = await response.json()
@@ -292,9 +295,10 @@ export async function getPresentationJson(
   presentationId: string
 ): Promise<Record<string, unknown> | null> {
   try {
+    const authHeaders = layoutServerAuthHeaders() // ROW5-SERVER-AUTH
     const response = await fetch(
       `${getLayoutServiceBaseUrl()}/api/presentations/${presentationId}`,
-      { signal: AbortSignal.timeout(PRESENTATION_JSON_TIMEOUT_MS) }
+      { signal: AbortSignal.timeout(PRESENTATION_JSON_TIMEOUT_MS), ...(Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {}) } // ROW5-SERVER-AUTH
     )
     if (!response.ok) return null
     const data = await response.json()
