@@ -27,6 +27,7 @@ const require = createRequire(import.meta.url)
 const ts = require('typescript')
 
 const BASE = KG_CONSENT_ME_TWINS_BASE_COMMIT
+const SHARED_FILES_BASE = '0240c515daef8b14fcfadd45b96c91ba798054f8'
 const SERVER_FLAG = KG_CONSENT_ME_TWINS_SERVER_FLAG
 const CLIENT_FLAG = KG_CONSENT_ME_TWINS_CLIENT_FLAG
 const TOKEN_HEADER = 'X-Deckster-Session-Token'
@@ -199,10 +200,13 @@ test('CA-29 strip restores every edited file byte-for-byte, ENV_BLOCK ends with 
   assert.ok(KG_CONSENT_ME_TWINS_ENV_BLOCK.endsWith('\n'), 'ENV_BLOCK ends with trailing newline')
   assert.ok(KG_CONSENT_ME_TWINS_SCOPE_FILES.size === 16, 'exact 16-file amended fence')
 
-  for (const rel of [...Object.keys(KG_CONSENT_ME_TWINS_REVERSE_HUNKS), '.env.example', 'scripts/studio-later-changes.mjs']) {
-    const baseText = git('show', `${BASE}:${rel}`)
+  // The shared files also contain the already-landed UAT wallet settings and strip registration.
+  const fileBases = Object.keys(KG_CONSENT_ME_TWINS_REVERSE_HUNKS).map(rel => [rel, BASE])
+  fileBases.push(['.env.example', SHARED_FILES_BASE], ['scripts/studio-later-changes.mjs', SHARED_FILES_BASE])
+  for (const [rel, base] of fileBases) {
+    const baseText = git('show', `${base}:${rel}`)
     const stripped = stripKgConsentMeTwins(rel, readRel(rel))
-    assert.equal(stripped, baseText, `own strip restores ${rel} to ${BASE}`)
+    assert.equal(stripped, baseText, `own strip restores ${rel} to ${base}`)
   }
 
   // Peer-tolerant stripLaterChanges check: removing our block leaves zero stray lines in .env.example
