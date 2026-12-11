@@ -21,10 +21,11 @@ import {
   stripStudioThemeAutoPaletteMode,
 } from "./studio-theme-auto-palette-mode-strip.mjs"
 import { LATER_CHANGE_FILES, LATER_ENV_BLOCKS, LATER_STRIPS, stripLaterChanges } from "./studio-later-changes.mjs"
+import { stripStudioRow5ServerAuth } from "./studio-row5-server-auth-strip.mjs" // ROW5-SERVER-AUTH
 
 const root = path.resolve(fileURLToPath(new URL("../", import.meta.url)))
 const nodeRequire = createRequire(path.join(root, "package.json"))
-const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8")
+const read = (rel) => stripStudioRow5ServerAuth(rel, fs.readFileSync(path.join(root, rel), "utf8")) // ROW5-SERVER-AUTH
 const git = (...args) =>
   execFileSync("git", args, {
     cwd: root,

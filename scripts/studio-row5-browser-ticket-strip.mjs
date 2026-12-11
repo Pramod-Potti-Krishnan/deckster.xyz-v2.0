@@ -1,8 +1,8 @@
 // OWNER-G (Row 5 / G-S4): browser-side Layout REST API viewer-ticket auth (X-Layout-Viewer-Ticket).
 // Default-OFF behind NEXT_PUBLIC_STUDIO_LAYOUT_API_TICKET_ENABLED (exact "true").
-// Plain Node, zero disk or git I/O: restores every modified file byte-for-byte to origin/uat (9bb02cdc53e9).
+// Plain Node, zero disk or git I/O: restores every modified file byte-for-byte to origin/uat (afa42d98288f).
 
-export const STUDIO_ROW5_BROWSER_TICKET_BASE_COMMIT = "9bb02cdc53e9c8c878ceb4ce30c87ce5c7fa54b1"
+export const STUDIO_ROW5_BROWSER_TICKET_BASE_COMMIT = "afa42d98288f89b4f91b824e0c78909826a94282"
 export const STUDIO_ROW5_BROWSER_TICKET_FLAGS = ["NEXT_PUBLIC_STUDIO_LAYOUT_API_TICKET_ENABLED"]
 
 export const STUDIO_ROW5_BROWSER_TICKET_ENV_BLOCK = [
