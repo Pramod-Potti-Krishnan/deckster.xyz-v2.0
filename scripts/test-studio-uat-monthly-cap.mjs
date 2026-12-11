@@ -190,6 +190,8 @@ ok(stripStudioUatMonthlyCap('scripts/studio-later-changes.mjs', curReg) === base
 const baseEnv = execSync(`git show ${STUDIO_UAT_MONTHLY_CAP_BASE_COMMIT}:".env.example"`, { encoding: 'utf8' })
 const curEnv = readFileSync('.env.example', 'utf8')
 ok(curEnv.includes(STUDIO_UAT_MONTHLY_CAP_ENV_BLOCK.trim()), '.env.example contains both UAT cap env vars')
+ok(stripStudioUatMonthlyCap('.env.example', curEnv) === baseEnv, 'stripStudioUatMonthlyCap restores .env.example byte-for-byte to base')
+ok(stripStudioUatMonthlyCap('.env.example', baseEnv) === baseEnv, 'stripStudioUatMonthlyCap is idempotent on .env.example')
 ok(stripLaterEnvBlocks('.env.example', curEnv) === stripLaterEnvBlocks('.env.example', baseEnv), '.env.example strips cleanly via later-changes')
 
 // 8. Mutant checks
