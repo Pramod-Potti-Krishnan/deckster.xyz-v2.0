@@ -185,15 +185,20 @@ await check('4a. Real wiring: pure insertions in app/builder/page.tsx, import-fr
     ...git('diff', '--name-only', 'origin/uat').split('\n').filter(Boolean),
     ...git('ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean),
   ])
-  const allowed = new Set([LIB_REL, PAGE_REL, 'scripts/test-studio-live-slide-list.mjs'])
+  const allowed = new Set([
+    LIB_REL,
+    PAGE_REL,
+    '.env.example',
+    'scripts/studio-later-changes.mjs',
+    'scripts/studio-live-slide-count-sync-strip.mjs',
+    'scripts/test-studio-live-slide-list.mjs',
+  ])
   for (const f of diffFiles) {
     assert.ok(allowed.has(f), `file fence violated: unexpected touched file ${f}`)
   }
   for (const forbidden of [
     'components/builder/message-list.tsx',
     'components/element-format-panel/studio-format-inspector.tsx',
-    '.env.example',
-    'scripts/studio-later-changes.mjs',
     'prisma/schema.prisma',
     'package.json',
   ]) {
@@ -342,6 +347,41 @@ for (const [name, from, to] of MUTANTS) {
     assert.ok(caught, `mutant "${name}" survived!`)
   })
 }
+
+// 6. Strip identity against BASE_COMMIT (0240c515daef8b14fcfadd45b96c91ba798054f8)
+await check('6. Strip restores modified files byte-for-byte to BASE_COMMIT and is idempotent', async () => {
+  const {
+    STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT,
+    STUDIO_LIVE_SLIDE_COUNT_SYNC_ENV_BLOCK,
+    STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES,
+    stripStudioLiveSlideCountSync,
+  } = await import('./studio-live-slide-count-sync-strip.mjs')
+  const { stripLaterEnvBlocks } = await import('./studio-later-changes.mjs')
+
+  assert.equal(STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT, '0240c515daef8b14fcfadd45b96c91ba798054f8')
+  assert.ok(STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES.includes('app/builder/page.tsx'))
+  assert.ok(STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES.includes('.env.example'))
+  assert.ok(STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES.includes('scripts/studio-later-changes.mjs'))
+  assert.ok(read('.env.example').includes(STUDIO_LIVE_SLIDE_COUNT_SYNC_ENV_BLOCK.trim()))
+
+  const gitShow = rel => execFileSync('git', ['show', `${STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT}:${rel}`], { cwd: root, encoding: 'utf8' })
+
+  for (const rel of ['app/builder/page.tsx', 'scripts/studio-later-changes.mjs']) {
+    const current = read(rel)
+    const stripped = stripStudioLiveSlideCountSync(rel, current)
+    const base = gitShow(rel)
+    assert.equal(stripped, base, `${rel} must restore byte-for-byte to ${STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT}`)
+    assert.equal(stripStudioLiveSlideCountSync(rel, stripped), stripped, `${rel} strip must be idempotent`)
+  }
+
+  const envCurrent = read('.env.example')
+  const envBase = gitShow('.env.example')
+  const block = STUDIO_LIVE_SLIDE_COUNT_SYNC_ENV_BLOCK.trim()
+  assert.ok(envCurrent.endsWith('\n' + block + '\n') || envCurrent.endsWith('\n' + block), '.env.example ends with #678 block')
+  const envRestored = envCurrent.replace('\n\n' + block, '')
+  assert.equal(envRestored, envBase, '.env.example restores byte-for-byte to BASE_COMMIT without #678 block')
+  assert.ok(!stripLaterEnvBlocks('.env.example', envCurrent).includes('NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED'))
+})
 
 console.log(`\nLive slide count sync proof: ${passed} passed, ${failed} failed (${MUTANTS.length}/${MUTANTS.length} mutants)`)
 if (failed > 0) process.exit(1)
