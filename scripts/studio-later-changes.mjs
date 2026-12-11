@@ -149,6 +149,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-pl70-stepb-b3a-strip.mjs')).PL70_B3A_SCOPE_FILES, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-70 Step B Slice B3a server consumers read deck bindings (STUDIO_DECK_BINDINGS_SHADOW_V1_ENABLED / STUDIO_DECK_BINDINGS_V1_ENABLED)
   ...(await import('./studio-card4-firm-logo-strip.mjs')).STUDIO_CARD4_FIRM_LOGO_SCOPE_FILES, // LATER-CHANGE: OWNER-G, Card 4C + 4D firm logo upload and own-storage allowlist (STUDIO_FIRM_LOGO_UPLOAD_ENABLED / NEXT_PUBLIC_STUDIO_FIRM_LOGO_UPLOAD_ENABLED)
   ...(await import('./studio-theme-auto-palette-mode-strip.mjs')).STUDIO_THEME_AUTO_PALETTE_MODE_SCOPE_FILES, // LATER-CHANGE: OWNER-G, preserve palette_mode on mode auto across storage, restore, equality and hydration (NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED)
+  ...(await import('./studio-row5-browser-ticket-strip.mjs')).STUDIO_ROW5_BROWSER_TICKET_SCOPE_FILES, // LATER-CHANGE: OWNER-G, Row 5 browser-side Layout REST API viewer-ticket auth (NEXT_PUBLIC_STUDIO_LAYOUT_API_TICKET_ENABLED)
   // one line per later change, above this comment
 ])
 
@@ -245,6 +246,7 @@ export const LATER_ENV_BLOCKS = [
   (await import('./studio-pl70-stepb-b3a-strip.mjs')).PL70_B3A_ENV_BLOCK, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-70 Step B Slice B3a server consumers read deck bindings (STUDIO_DECK_BINDINGS_SHADOW_V1_ENABLED / STUDIO_DECK_BINDINGS_V1_ENABLED)
   (await import('./studio-card4-firm-logo-strip.mjs')).STUDIO_CARD4_FIRM_LOGO_ENV_BLOCK, // LATER-CHANGE: OWNER-G, Card 4C + 4D firm logo upload and own-storage allowlist (STUDIO_FIRM_LOGO_UPLOAD_ENABLED / NEXT_PUBLIC_STUDIO_FIRM_LOGO_UPLOAD_ENABLED)
   (await import('./studio-theme-auto-palette-mode-strip.mjs')).STUDIO_THEME_AUTO_PALETTE_MODE_ENV_BLOCK, // LATER-CHANGE: OWNER-G, preserve palette_mode on mode auto across storage, restore, equality and hydration (NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED)
+  (await import('./studio-row5-browser-ticket-strip.mjs')).STUDIO_ROW5_BROWSER_TICKET_ENV_BLOCK, // LATER-CHANGE: OWNER-G, Row 5 browser-side Layout REST API viewer-ticket auth (NEXT_PUBLIC_STUDIO_LAYOUT_API_TICKET_ENABLED)
   // one line per later change, above this comment
 ]
 
@@ -370,6 +372,7 @@ export const LATER_STRIPS = [
   (await import('./studio-pl70-stepb-b3a-strip.mjs')).stripPl70StepBB3a, // LATER-CHANGE: PLATFORM (LEAD-STUDIO-SONNET2), PL-70 Step B Slice B3a server consumers read deck bindings (STUDIO_DECK_BINDINGS_SHADOW_V1_ENABLED / STUDIO_DECK_BINDINGS_V1_ENABLED)
   (await import('./studio-card4-firm-logo-strip.mjs')).stripStudioCard4FirmLogo, // LATER-CHANGE: OWNER-G, Card 4C + 4D firm logo upload and own-storage allowlist (STUDIO_FIRM_LOGO_UPLOAD_ENABLED / NEXT_PUBLIC_STUDIO_FIRM_LOGO_UPLOAD_ENABLED)
   (await import('./studio-theme-auto-palette-mode-strip.mjs')).stripStudioThemeAutoPaletteMode, // LATER-CHANGE: OWNER-G, preserve palette_mode on mode auto across storage, restore, equality and hydration (NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED)
+  (await import('./studio-row5-browser-ticket-strip.mjs')).stripStudioRow5BrowserTicket, // LATER-CHANGE: OWNER-G, Row 5 browser-side Layout REST API viewer-ticket auth (NEXT_PUBLIC_STUDIO_LAYOUT_API_TICKET_ENABLED)
   // one line per later change, above this comment
 ]
 

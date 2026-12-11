@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
 import { StudioDeckCardThumbnailImage, StudioDeckCardThumbnailPending } from '@/components/studio-deck-card-thumbnail'
 import { LAYOUT_VIEWER_URL_POLICY, getLayoutServiceUrl } from '@/lib/layout-service-client'
+import { fetchLayoutWithTicket } from '@/lib/studio-layout-api-ticket' // ROW5-BROWSER-TICKET
 import type { LayoutViewerUrlDecision } from '@/lib/layout-viewer-url-policy'
 import { isStudioLayoutTicketEnabled } from '@/lib/studio-layout-viewer-ticket' // LAYOUT-TICKET-DASHBOARD (PL-61): with Layout viewer tickets on, the Decks page draws first-slide images, never a live viewer (no ticket mint per card)
 import {
@@ -44,7 +45,7 @@ export function useStudioDeckCardThumbnail(decision: LayoutViewerUrlDecision, ti
   useEffect(() => {
     if (!id || !seen || store.peek(id)) return
     let live = true
-    void store.request(id, () => readDeckCardThumbnail({ getBaseUrl: getLayoutServiceUrl, presentationId: id, fetchImpl: (input, init) => fetch(input, init) })).then(() => { if (live) refresh() })
+    void store.request(id, () => readDeckCardThumbnail({ getBaseUrl: getLayoutServiceUrl, presentationId: id, fetchImpl: (input, init) => fetchLayoutWithTicket(input, init, id, 'view') })).then(() => { if (live) refresh() }) // ROW5-BROWSER-TICKET
     return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, seen])

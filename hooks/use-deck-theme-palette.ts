@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { getLayoutServiceUrl } from '@/lib/layout-service-client'
+import { fetchLayoutWithTicket } from '@/lib/studio-layout-api-ticket' // ROW5-BROWSER-TICKET
 import type { ThemePalette } from '@/types/textlabs'
 import { STUDIO_SHAPE_TARGET_BACKGROUND_ENABLED } from '@/lib/studio-shape-target-background'
 
@@ -103,9 +104,9 @@ export function useDeckThemePalette(presentationId?: string | null) {
       return () => { cancelled = true }
     }
 
-    fetch(`${layoutServiceUrl}/api/presentations/${encodeURIComponent(presentationId)}/theme/css-variables`, {
+    fetchLayoutWithTicket(`${layoutServiceUrl}/api/presentations/${encodeURIComponent(presentationId)}/theme/css-variables`, { // ROW5-BROWSER-TICKET
       cache: 'no-store',
-    })
+    }, presentationId, 'view') // ROW5-BROWSER-TICKET
       .then(async response => {
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         return response.json()
