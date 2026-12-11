@@ -348,7 +348,7 @@ for (const [name, from, to] of MUTANTS) {
   })
 }
 
-// 6. Strip identity against BASE_COMMIT (0240c515daef8b14fcfadd45b96c91ba798054f8)
+// 6. Strip identity against BASE_COMMIT (a6a6bbecdb6cd199258c173338d6b12957e6dbd1)
 await check('6. Strip restores modified files byte-for-byte to BASE_COMMIT and is idempotent', async () => {
   const {
     STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT,
@@ -358,7 +358,7 @@ await check('6. Strip restores modified files byte-for-byte to BASE_COMMIT and i
   } = await import('./studio-live-slide-count-sync-strip.mjs')
   const { stripLaterEnvBlocks } = await import('./studio-later-changes.mjs')
 
-  assert.equal(STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT, '0240c515daef8b14fcfadd45b96c91ba798054f8')
+  assert.equal(STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT, 'a6a6bbecdb6cd199258c173338d6b12957e6dbd1')
   assert.ok(STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES.includes('app/builder/page.tsx'))
   assert.ok(STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES.includes('.env.example'))
   assert.ok(STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES.includes('scripts/studio-later-changes.mjs'))
