@@ -31,6 +31,7 @@ const IDENTIFIER_PATTERN = /^[A-Za-z0-9_.@-]{1,128}$/
 const VISIBLE_ASCII_PATTERN = /^[\x21-\x7e]+$/
 const TZ_ISO_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/
 const ALLOWED_USER_ID_PATTERN = /^[A-Za-z0-9_.@:-]{1,200}$/
+const MAX_GENERATED_PACKS = 20
 
 export interface SpawnProxyDeps {
   env: Env
@@ -110,6 +111,19 @@ export function parseAllowedUsers(raw: unknown): Set<string> {
   return out
 }
 
+function isAllowedSpawnUser(env: Env, userId: string): boolean {
+  const allowed = parseAllowedUsers(env[SPAWN_ALLOWED_USERS_VAR])
+  return allowed.size === 1 && allowed.has(userId) && IDENTIFIER_PATTERN.test(userId)
+}
+
+export function studioGeneratedAvatarPacksOn(env: Env): boolean {
+  return studioAvatarSpawnLiveServerOn(env)
+    && env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+    && env.NEXT_PUBLIC_STUDIO_MY_COMPANIONS === 'true'
+    && env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN === 'true'
+    && env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE === 'true'
+}
+
 export function resolveUpstreamConfig(env: Env): UpstreamConfig | null {
   const rawUrl = typeof env[SPAWN_SERVICE_URL_VAR] === 'string' ? env[SPAWN_SERVICE_URL_VAR].trim() : ''
   const rawKey = typeof env[SPAWN_APP_KEY_VAR] === 'string' ? env[SPAWN_APP_KEY_VAR].trim() : ''
@@ -136,6 +150,60 @@ function upstreamHeaders(config: UpstreamConfig, userId: string): Record<string,
     'X-Spawn-Tenant': config.tenantId,
     'X-Spawn-User': userId,
   }
+}
+
+type GeneratedPackDeps = Pick<SpawnProxyDeps, 'env' | 'fetch'>
+
+async function generatedPackRequest(
+  userId: string,
+  deps: GeneratedPackDeps,
+  path: string,
+  init: { method: 'GET' | 'POST'; body?: string },
+): Promise<unknown> {
+  if (!studioGeneratedAvatarPacksOn(deps.env) || !isAllowedSpawnUser(deps.env, userId)) return null
+  const config = resolveUpstreamConfig(deps.env)
+  if (!config) return null
+
+  try {
+    const response = await deps.fetch(config.baseUrl + path, {
+      ...init,
+      headers: { ...upstreamHeaders(config, userId), ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(3000),
+    })
+    return response.ok ? await response.json() : null
+  } catch {
+    return null
+  }
+}
+
+export async function listGeneratedSpawnPacks(userId: string, deps: GeneratedPackDeps): Promise<string[]> {
+  const payload = (await generatedPackRequest(userId, deps, '/v1/packs', { method: 'GET' })) as { packs?: unknown } | null
+  if (!Array.isArray(payload?.packs)) return []
+
+  const ids = new Set<string>()
+  for (const pack of payload.packs) {
+    if (ids.size >= MAX_GENERATED_PACKS) break
+    if (typeof pack?.packId === 'string' && PACK_ID_PATTERN.test(pack.packId)) ids.add(pack.packId)
+  }
+  return [...ids]
+}
+
+export async function mintGeneratedSpawnPack(
+  userId: string,
+  packId: string,
+  path: string,
+  deps: GeneratedPackDeps,
+): Promise<{ url: string; expiresAt: number } | null> {
+  if (!PACK_ID_PATTERN.test(packId)) return null
+  const payload = (await generatedPackRequest(userId, deps, `/v1/packs/${packId}/mint`, {
+    method: 'POST',
+    body: JSON.stringify({ path }),
+  })) as { url?: unknown; expiresAt?: unknown } | null
+  if (typeof payload?.url !== 'string' || typeof payload.expiresAt !== 'string' || !TZ_ISO_PATTERN.test(payload.expiresAt)) return null
+  const expiresAt = Date.parse(payload.expiresAt)
+  return Number.isFinite(expiresAt) ? { url: payload.url, expiresAt } : null
 }
 
 async function sessionUserId(deps: SpawnProxyDeps): Promise<string | null> {
@@ -230,8 +298,7 @@ export async function handleCreateSpawn(request: Request, deps: SpawnProxyDeps):
   if (request.method.toUpperCase() !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405)
   const userId = await sessionUserId(deps)
   if (userId === null) return refuse()
-  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])
-  if (!allowed.has(userId)) return refuse()
+  if (!isAllowedSpawnUser(deps.env, userId)) return refuse()
 
   let form: FormData
   try {
@@ -302,8 +369,7 @@ export async function handleGetSpawn(request: Request, jobId: string, deps: Spaw
   if (request.method.toUpperCase() !== 'GET') return jsonResponse({ error: 'Method not allowed' }, 405)
   const userId = await sessionUserId(deps)
   if (userId === null) return refuse()
-  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])
-  if (!allowed.has(userId)) return refuse()
+  if (!isAllowedSpawnUser(deps.env, userId)) return refuse()
   if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()
 
   const config = resolveUpstreamConfig(deps.env)
@@ -335,8 +401,7 @@ export async function handlePickSpawn(request: Request, jobId: string, deps: Spa
   if (request.method.toUpperCase() !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405)
   const userId = await sessionUserId(deps)
   if (userId === null) return refuse()
-  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])
-  if (!allowed.has(userId)) return refuse()
+  if (!isAllowedSpawnUser(deps.env, userId)) return refuse()
   if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()
 
   let candidate: string
@@ -382,8 +447,7 @@ export async function handleCancelSpawn(request: Request, jobId: string, deps: S
   if (request.method.toUpperCase() !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405)
   const userId = await sessionUserId(deps)
   if (userId === null) return refuse()
-  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])
-  if (!allowed.has(userId)) return refuse()
+  if (!isAllowedSpawnUser(deps.env, userId)) return refuse()
   if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()
 
   const config = resolveUpstreamConfig(deps.env)

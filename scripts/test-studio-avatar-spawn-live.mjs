@@ -17,6 +17,7 @@ import {
   AVATAR_SPAWN_LIVE_BASE_SCOPE_FILES,
   AVATAR_SPAWN_LIVE_COEXIST_SCOPE_FILES,
   AVATAR_SPAWN_LIVE_CANCEL_SCOPE_FILES,
+  AVATAR_SPAWN_LIVE_PACKS_SCOPE_FILES,
   AVATAR_SPAWN_LIVE_SCOPE_FILES,
   stripAvatarSpawnLive,
 } from './studio-avatar-spawn-live-strip.mjs'
@@ -148,6 +149,7 @@ async function runProxySuite(proxySource = SRC.proxy) {
     { label: 'signed-out', env: ENV_ON, uid: null },
     { label: 'empty-allowlist', env: { ...ENV_ON, AVATAR_SPAWN_ALLOWED_USERS: '' }, uid: USER_A },
     { label: 'empty-json-allowlist', env: { ...ENV_ON, AVATAR_SPAWN_ALLOWED_USERS: '[]' }, uid: USER_A },
+    { label: 'multi-user-allowlist', env: { ...ENV_ON, AVATAR_SPAWN_ALLOWED_USERS: JSON.stringify([USER_A, USER_B]) }, uid: USER_A },
     { label: 'malformed-json-allowlist', env: { ...ENV_ON, AVATAR_SPAWN_ALLOWED_USERS: '["owner-alpha"' }, uid: USER_A },
     { label: 'non-allowlisted-user', env: ENV_ON, uid: USER_B },
   ]
@@ -608,8 +610,18 @@ await check('Zero console.* calls, zero browser-side server-secret references, c
     'scripts/studio-avatar-spawn-live-strip.mjs',
     'scripts/test-studio-avatar-spawn-live.mjs',
   ].sort(), 'cancellation is fenced separately from coexistence')
+  assert.deepEqual([...AVATAR_SPAWN_LIVE_PACKS_SCOPE_FILES].sort(), [
+    'app/api/avatar/companions/route.ts',
+    'app/api/avatar/pack/[packId]/[...path]/route.ts',
+    'lib/server/avatar-pack-access.ts',
+    'lib/server/avatar-spawn-proxy.ts',
+    'scripts/studio-avatar-spawn-live-strip.mjs',
+    'scripts/test-studio-avatar-pack-route.mjs',
+    'scripts/test-studio-avatar-spawn-live.mjs',
+  ].sort(), 'generated pack integration is fenced separately')
   assert.deepEqual(AVATAR_SPAWN_LIVE_SCOPE_FILES, new Set([
-    ...AVATAR_SPAWN_LIVE_BASE_SCOPE_FILES, ...AVATAR_SPAWN_LIVE_COEXIST_SCOPE_FILES, ...AVATAR_SPAWN_LIVE_CANCEL_SCOPE_FILES,
+    ...AVATAR_SPAWN_LIVE_BASE_SCOPE_FILES, ...AVATAR_SPAWN_LIVE_COEXIST_SCOPE_FILES,
+    ...AVATAR_SPAWN_LIVE_CANCEL_SCOPE_FILES, ...AVATAR_SPAWN_LIVE_PACKS_SCOPE_FILES,
   ]), 'the existing registry sees both Avatar fences')
 })
 
@@ -636,7 +648,7 @@ await mutant('1. accepting placeholder-1 consent', () =>
   runProxySuite(swap(SRC.proxy, 'if (obj.version !== LIVE_CONSENT_VERSION) return null', "if (obj.version !== LIVE_CONSENT_VERSION && obj.version !== 'placeholder-1') return null")))
 
 await mutant('2. bypassing allow-list when empty', () =>
-  runProxySuite(swap(SRC.proxy, '  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])\n  if (!allowed.has(userId)) return refuse()\n\n  let form: FormData', '  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])\n  if (allowed.size > 0 && !allowed.has(userId)) return refuse()\n\n  let form: FormData')))
+  runProxySuite(swap(SRC.proxy, '  if (!isAllowedSpawnUser(deps.env, userId)) return refuse()\n\n  let form: FormData', '  if (parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR]).size > 0 && !isAllowedSpawnUser(deps.env, userId)) return refuse()\n\n  let form: FormData')))
 
 await mutant('3. trusting client-supplied owner.userId', () =>
   runProxySuite(swap(SRC.proxy, "outbound.set('owner', JSON.stringify({ app: config.app, tenantId: config.tenantId, userId }))", "outbound.set('owner', typeof form.get('owner') === 'string' ? String(form.get('owner')) : JSON.stringify({ app: config.app, tenantId: config.tenantId, userId }))")))

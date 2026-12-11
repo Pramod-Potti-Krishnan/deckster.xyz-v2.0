@@ -7,6 +7,7 @@ import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth-options'
 import { handlePack } from '@/lib/server/avatar-pack-access'
 import { mintPackLink, selectMinter } from '@/lib/server/avatar-pack-link'
+import { mintGeneratedSpawnPack } from '@/lib/server/avatar-spawn-proxy'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -53,7 +54,8 @@ export async function GET(request: Request, context: Context) {
       const user = session?.user as { id?: unknown } | undefined
       return typeof user?.id === 'string' && user.id ? user.id : null
     },
-    // The route asks mintPackLink(owner, packId, path) for the link; in Step B the inside of that module becomes one call to the spawn service and this route does not change.
+    mintGenerated: (userId, id, file) => mintGeneratedSpawnPack(userId, id, file, { env: process.env, fetch: globalThis.fetch }),
+    // Explicit Step A registry entries stay with the existing signer.
     minter: env => {
       const signerFor = selectMinter(env, { storage: signer, fileExists: relativePath => servedHere(request, relativePath) })
       return { mint: async ({ owner, packId: id, path: file, ttlSeconds }) => (await mintPackLink(owner, id, file, { minter: signerFor, ttlSeconds }))?.url ?? null }

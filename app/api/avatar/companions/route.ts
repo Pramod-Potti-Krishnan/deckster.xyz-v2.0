@@ -3,6 +3,7 @@
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth-options'
 import { handleCompanions } from '@/lib/server/avatar-pack-access'
+import { listGeneratedSpawnPacks } from '@/lib/server/avatar-spawn-proxy'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -15,6 +16,7 @@ export async function GET(request: Request) {
       const user = session?.user as { id?: unknown } | undefined
       return typeof user?.id === 'string' && user.id ? user.id : null
     },
+    listGenerated: userId => listGeneratedSpawnPacks(userId, { env: process.env, fetch: globalThis.fetch }),
   })
 }
 

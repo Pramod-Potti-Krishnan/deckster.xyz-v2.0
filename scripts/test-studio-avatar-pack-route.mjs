@@ -38,7 +38,7 @@ const ACCESS_REL = 'lib/server/avatar-pack-access.ts'
 const PACK_ROUTE_REL = 'app/api/avatar/pack/[packId]/[...path]/route.ts'
 const COMPANIONS_ROUTE_REL = 'app/api/avatar/companions/route.ts'
 const NEW_FILES = [LINK_REL, ACCESS_REL, PACK_ROUTE_REL, COMPANIONS_ROUTE_REL, 'scripts/test-studio-avatar-pack-route.mjs']
-const SRC = { link: read(LINK_REL), access: read(ACCESS_REL), pack: read(PACK_ROUTE_REL), companions: read(COMPANIONS_ROUTE_REL) }
+const SRC = { link: read(LINK_REL), access: read(ACCESS_REL), pack: read(PACK_ROUTE_REL), companions: read(COMPANIONS_ROUTE_REL), spawnProxy: read('lib/server/avatar-spawn-proxy.ts') }
 
 // Made-up values only: the ids are computed (a repeated letter), the users are user-a / user-b, the links are the fake db.test shape of Supabase's signed URL.
 const ID = c => 'u-' + c.repeat(26)
@@ -526,7 +526,8 @@ async function sectionC(src, accessUrl, linkUrl) {
     return { data: { signedUrl: url + '/storage/v1/object/sign/' + bucket + '/' + key + '?token=fake-1' }, error: null }
   } } } } }
 }`)
-    const replace = { 'next-auth': nextAuth, '@/lib/auth-options': authOptions, '@supabase/supabase-js': supabase, '@/lib/server/avatar-pack-access': accessUrl, '@/lib/server/avatar-pack-link': linkUrl }
+    const { url: spawnUrl } = await load(src.spawnProxy)
+    const replace = { 'next-auth': nextAuth, '@/lib/auth-options': authOptions, '@supabase/supabase-js': supabase, '@/lib/server/avatar-pack-access': accessUrl, '@/lib/server/avatar-pack-link': linkUrl, '@/lib/server/avatar-spawn-proxy': spawnUrl }
     const { m: packRoute } = await load(src.pack, replace)
     const { m: listRoute } = await load(src.companions, replace)
     eq(g.__avSbCreate, [], 'C: importing the pack route builds no Supabase client')
@@ -618,6 +619,88 @@ async function sectionC(src, accessUrl, linkUrl) {
       const res = await go(PACK_A, MANIFEST)
       eq([res.headers.get('location'), g.__avSbSign.length, g.__avFetch.length], [fakeLink({ packId: PACK_A, path: MANIFEST }), 1, 0], `C dev stand-in: NODE_ENV ${nodeEnv} with the variable "true" signs for real instead, and asks nobody`)
     }
+
+    const spawn = {
+      NEXT_PUBLIC_STUDIO_AVATAR_SPAWN: 'true',
+      NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE: 'true',
+      STUDIO_AVATAR_SPAWN_LIVE_ENABLED: 'true',
+      AVATAR_SPAWN_ALLOWED_USERS: JSON.stringify([USER_A]),
+      AVATAR_SPAWN_SERVICE_URL: 'https://spawn.test',
+      AVATAR_SPAWN_APP_KEY: 'fixture-app-key',
+    }
+    const calls = []
+    const expectedLink = fakeLink({ packId: PACK_X, path: MANIFEST })
+    let listStatus = 200
+    let receipt = { url: expectedLink, expiresAt: new Date(Date.now() + 90_000).toISOString() }
+    globalThis.fetch = async (url, init) => {
+      calls.push([String(url), init])
+      if (url === 'https://spawn.test/v1/packs') {
+        const packs = [PACK_A, PACK_B, PACK_E, PACK_X, PACK_X, 'broken'].map(packId => ({ packId }))
+        return Response.json({ packs }, { status: listStatus })
+      }
+      return Response.json(receipt)
+    }
+
+    setEnv(spawn); reset(); g.__avSession = { user: { id: USER_A } }
+    const listed = await listGo()
+    eq(listed.headers.get('cache-control'), 'private, no-store', 'C generated list is never cached')
+    eq(await listed.json(), { companions: [
+      { id: PACK_A, displayName: 'PK', packBaseUrl: BASE(PACK_A) },
+      { id: PACK_X, displayName: 'My avatar', packBaseUrl: BASE(PACK_X) },
+    ] }, 'C generated discovery adds only a normalized ready DTO without replacing a registry entry or reviving its tombstone')
+    eq([calls[0][0], calls[0][1].method, calls[0][1].headers['X-Spawn-User']], ['https://spawn.test/v1/packs', 'GET', USER_A], 'C discovery authenticates the exact server-session owner')
+    const generated = await go(PACK_X, MANIFEST)
+    eq([generated.status, generated.headers.get('location'), generated.headers.get('cache-control'), generated.headers.get('vary'), generated.headers.get('referrer-policy')], [302, expectedLink, 'private, no-store', 'Cookie', 'no-referrer'], 'C one generated file has a verified non-cached redirect')
+    eq([calls[1][0], calls[1][1].method, JSON.parse(calls[1][1].body), calls[1][1].headers['X-Spawn-User'], calls[1][1].redirect], [`https://spawn.test/v1/packs/${PACK_X}/mint`, 'POST', { path: MANIFEST }, USER_A, 'error'], 'C generated mint sends only that file with the trusted owner and refuses upstream redirects')
+    eq([g.__avSbCreate.length, g.__avSbSign.length], [0, 0], 'C generated requests never instantiate the raw Step A signer')
+
+    const beforeLocalChecks = calls.length
+    eq((await go(PACK_A, MANIFEST)).headers.get('location'), fakeLink({ packId: PACK_A, path: MANIFEST }), 'C explicit Step A pack uses existing signer even if Spawn collides')
+    eq(await sig(await go(PACK_B, MANIFEST)), NOT_FOUND, "C another owner's explicit registry pack is never delegated to Spawn")
+    eq(await sig(await go(PACK_E, MANIFEST)), NOT_FOUND, 'C erased registry pack never falls back to Spawn')
+    eq(await sig(await go(PACK_X, 'motion/a..b.json')), NOT_FOUND, 'C unsafe raw paths stop before Spawn')
+    eq(calls.length, beforeLocalChecks, 'C explicit, erased and unsafe paths called no Spawn endpoint')
+
+    const validReceipt = receipt
+    for (const invalid of [
+      { ...validReceipt, url: expectedLink.replace(DB, 'https://wrong.test') },
+      { ...validReceipt, url: expectedLink.replace('/avatar-packs/', '/other-bucket/') },
+      { ...validReceipt, url: expectedLink.replace(MANIFEST, 'portrait-512.webp') },
+      { ...validReceipt, url: expectedLink.replace(PACK_X, PACK_B) },
+      { ...validReceipt, url: expectedLink.split('?')[0] },
+      { ...validReceipt, url: '/companions/maya/' + MANIFEST },
+      { ...validReceipt, expiresAt: new Date(Date.now() - 1000).toISOString() },
+      { ...validReceipt, expiresAt: new Date(Date.now() + 360_000).toISOString() },
+      { ...validReceipt, expiresAt: 'not a timestamp' },
+    ]) {
+      receipt = invalid
+      eq(await sig(await go(PACK_X, MANIFEST)), NOT_FOUND, 'C an unusable Spawn signer receipt gets only the normal refusal')
+    }
+    receipt = validReceipt
+    listStatus = 503
+    eq(await (await listGo()).json(), { companions: [{ id: PACK_A, displayName: 'PK', packBaseUrl: BASE(PACK_A) }] }, 'C Spawn outage leaves Step A listing intact')
+    listStatus = 200
+    for (const config of [
+      { ...spawn, NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE: 'false' },
+      { ...spawn, STUDIO_AVATAR_SPAWN_LIVE_ENABLED: '1' },
+      { ...spawn, AVATAR_SPAWN_ALLOWED_USERS: JSON.stringify([USER_A, USER_B]) },
+      { ...spawn, AVATAR_SPAWN_ALLOWED_USERS: JSON.stringify([USER_B]) },
+    ]) {
+      setEnv(config)
+      const before = calls.length
+      eq((await (await listGo()).json()).companions.map(entry => entry.id), [PACK_A], 'C disabled/generated unauthorised state preserves the old list')
+      eq(await sig(await go(PACK_X, MANIFEST)), NOT_FOUND, 'C disabled/generated unauthorised mint gets the old refusal')
+      eq(calls.length, before, 'C disabled or unauthorised generated routes do not call Spawn')
+    }
+
+    setEnv(spawn)
+    const beforeDifferentUsers = calls.length
+    g.__avSession = { user: { id: USER_B } }
+    eq((await (await listGo()).json()).companions.map(entry => entry.id), [PACK_B], 'C a different signed-in user sees only their pre-existing Step A entry')
+    eq(await sig(await go(PACK_X, MANIFEST)), NOT_FOUND, 'C a different signed-in user cannot mint a generated pack')
+    g.__avSession = null
+    eq([await sig(await listGo()), await sig(await go(PACK_X, MANIFEST))], [NOT_FOUND, NOT_FOUND], 'C generated routes give the same refusals while signed out')
+    eq(calls.length, beforeDifferentUsers, 'C different or missing session does not call Spawn')
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]
     Object.assign(process.env, saved)
@@ -674,9 +757,9 @@ const MUTANTS = [
   ['access', "return env[STUDIO_SHELL_FLAG] === 'true' && env[MY_COMPANIONS_FLAG] === 'true'", "return env[STUDIO_SHELL_FLAG] === 'true' && env[MY_COMPANIONS_FLAG] === 'true' && !!env[REGISTRY_VAR]"],
   // the owner
   ['access', 'entry.owner.userId !== userId) return refuse()', 'entry.owner.userId === userId) return refuse()'],
-  ['access', "if (!entry || entry.erased || entry.owner.userId !== userId) return refuse()", "if (!entry || entry.owner.userId !== userId) return refuse()"],
-  ['access', "if (!entry || entry.erased || entry.owner.userId !== userId) return refuse()", "if (!entry || entry.erased || entry.owner.userId !== userId) return new Response('{\"error\":\"Forbidden\"}', { status: 403, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })"],
-  ['access', "if (!entry || entry.erased || entry.owner.userId !== userId) return refuse()", "if (!entry) return refuse()"],
+  ['access', "if (entry.erased || entry.owner.userId !== userId) return refuse()", "if (entry.owner.userId !== userId) return refuse()"],
+  ['access', "if (entry.erased || entry.owner.userId !== userId) return refuse()", "if (entry.erased || entry.owner.userId !== userId) return new Response('{\"error\":\"Forbidden\"}', { status: 403, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })"],
+  ['access', "if (entry.erased || entry.owner.userId !== userId) return refuse()", "if (false) return refuse()"],
   ['access', "return typeof id === 'string' && id.length > 0 ? id : null", "return id == null ? null : String(id)"],
   ['access', "  if (userId === null) return refuse()\n  const entry", "  const entry"],
   // one refusal that differs

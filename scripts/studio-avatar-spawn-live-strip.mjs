@@ -43,10 +43,21 @@ export const AVATAR_SPAWN_LIVE_CANCEL_SCOPE_FILES = new Set([
   'scripts/test-studio-avatar-spawn-live.mjs',
 ])
 
+export const AVATAR_SPAWN_LIVE_PACKS_SCOPE_FILES = new Set([
+  'app/api/avatar/companions/route.ts',
+  'app/api/avatar/pack/[packId]/[...path]/route.ts',
+  'lib/server/avatar-pack-access.ts',
+  'lib/server/avatar-spawn-proxy.ts',
+  'scripts/studio-avatar-spawn-live-strip.mjs',
+  'scripts/test-studio-avatar-pack-route.mjs',
+  'scripts/test-studio-avatar-spawn-live.mjs',
+])
+
 export const AVATAR_SPAWN_LIVE_SCOPE_FILES = new Set([
   ...AVATAR_SPAWN_LIVE_BASE_SCOPE_FILES,
   ...AVATAR_SPAWN_LIVE_COEXIST_SCOPE_FILES,
   ...AVATAR_SPAWN_LIVE_CANCEL_SCOPE_FILES,
+  ...AVATAR_SPAWN_LIVE_PACKS_SCOPE_FILES,
 ])
 
 export const AVATAR_SPAWN_LIVE_ENV_BLOCK =
@@ -61,6 +72,260 @@ export const AVATAR_SPAWN_LIVE_REGISTRY_LINES = [
   "  (await import('./studio-avatar-spawn-live-strip.mjs')).AVATAR_SPAWN_LIVE_ENV_BLOCK, // LATER-CHANGE: PLATFORM (LEAD-AVATAR-GM), AV-B3 Studio W5 Step B live spawn proxy & HttpSpawnClient (STUDIO_AVATAR_SPAWN_LIVE_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE)\n",
   "  (await import('./studio-avatar-spawn-live-strip.mjs')).stripAvatarSpawnLive, // LATER-CHANGE: PLATFORM (LEAD-AVATAR-GM), AV-B3 Studio W5 Step B live spawn proxy & HttpSpawnClient (STUDIO_AVATAR_SPAWN_LIVE_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE)\n",
 ]
+
+const PACKS_REVERSE_HUNKS = {
+  "app/api/avatar/companions/route.ts": [
+    [
+      "import { handleCompanions } from '@/lib/server/avatar-pack-access'\n" +
+      "import { listGeneratedSpawnPacks } from '@/lib/server/avatar-spawn-proxy'\n" +
+      "\n",
+      "import { handleCompanions } from '@/lib/server/avatar-pack-access'\n" +
+      "\n",
+    ],
+    [
+      "    },\n" +
+      "    listGenerated: userId => listGeneratedSpawnPacks(userId, { env: process.env, fetch: globalThis.fetch }),\n" +
+      "  })\n",
+      "    },\n" +
+      "  })\n",
+    ],
+  ],
+  "app/api/avatar/pack/[packId]/[...path]/route.ts": [
+    [
+      "import { mintPackLink, selectMinter } from '@/lib/server/avatar-pack-link'\n" +
+      "import { mintGeneratedSpawnPack } from '@/lib/server/avatar-spawn-proxy'\n" +
+      "\n",
+      "import { mintPackLink, selectMinter } from '@/lib/server/avatar-pack-link'\n" +
+      "\n",
+    ],
+    [
+      "    },\n" +
+      "    mintGenerated: (userId, id, file) => mintGeneratedSpawnPack(userId, id, file, { env: process.env, fetch: globalThis.fetch }),\n" +
+      "    // Explicit Step A registry entries stay with the existing signer.\n" +
+      "    minter: env => {\n",
+      "    },\n" +
+      "    // The route asks mintPackLink(owner, packId, path) for the link; in Step B the inside of that module becomes one call to the spawn service and this route does not change.\n" +
+      "    minter: env => {\n",
+    ],
+  ],
+  "lib/server/avatar-pack-access.ts": [
+    [
+      "  userId: () => Promise<string | null>\n" +
+      "  listGenerated?: (userId: string) => Promise<readonly string[]>\n" +
+      "}\n",
+      "  userId: () => Promise<string | null>\n" +
+      "}\n",
+    ],
+    [
+      "  minter: PackLinkMinter | ((env: Env) => PackLinkMinter)\n" +
+      "  mintGenerated?: (userId: string, packId: string, path: string) => Promise<{ url: string; expiresAt: number } | null>\n" +
+      "}\n",
+      "  minter: PackLinkMinter | ((env: Env) => PackLinkMinter)\n" +
+      "}\n",
+    ],
+    [
+      "const SIGN_PREFIX = '/storage/v1/object/sign/'\n" +
+      "const GENERATED_SIGN_PREFIX = SIGN_PREFIX + 'avatar-packs/'\n" +
+      "const GENERATED_LINK_TTL_MS = 300_000\n" +
+      "/** The dev stand-in's whole link: Maya's committed pack under public/, this same origin. */\n",
+      "const SIGN_PREFIX = '/storage/v1/object/sign/'\n" +
+      "/** The dev stand-in's whole link: Maya's committed pack under public/, this same origin. */\n",
+    ],
+    [
+      " *  Anything else (another origin or scheme or port, a lookalike host, another pack or file, a path on this site outside (b), a protocol-relative link, an unset or unusable NEXT_PUBLIC_SUPABASE_URL) is null, which is the one 404. */\n" +
+      "function redirectTarget(link: unknown, env: Env, packId: string, path: string, generated = false): string | null {\n" +
+      "  if (typeof link !== 'string' || link.length === 0 || link.length > 2048 || !/^[\\x21-\\x7e]+$/.test(link)) return null\n" +
+      "  if (!link.startsWith('https://')) return !generated && devStandInOn(env) && link === `${DEV_STAND_IN_PATH}${path}` ? link : null\n" +
+      "  const origin = storageOrigin(env)\n",
+      " *  Anything else (another origin or scheme or port, a lookalike host, another pack or file, a path on this site outside (b), a protocol-relative link, an unset or unusable NEXT_PUBLIC_SUPABASE_URL) is null, which is the one 404. */\n" +
+      "function redirectTarget(link: unknown, env: Env, packId: string, path: string): string | null {\n" +
+      "  if (typeof link !== 'string' || link.length === 0 || link.length > 2048 || !/^[\\x21-\\x7e]+$/.test(link)) return null\n" +
+      "  if (!link.startsWith('https://')) return devStandInOn(env) && link === `${DEV_STAND_IN_PATH}${path}` ? link : null\n" +
+      "  const origin = storageOrigin(env)\n",
+    ],
+    [
+      "  if (rawPath !== parsed.pathname || rawPath.includes('%') || rawPath.includes('//') || rawPath.includes('..')) return null\n" +
+      "  if (generated) {\n" +
+      "    const tokens = parsed.searchParams.getAll('token')\n" +
+      "    if (rawPath !== `${GENERATED_SIGN_PREFIX}${packId}/${path}` || tokens.length !== 1 || !tokens[0]) return null\n" +
+      "  } else if (!rawPath.startsWith(SIGN_PREFIX) || !rawPath.endsWith(`/${packId}/${path}`)) return null\n" +
+      "  return link\n",
+      "  if (rawPath !== parsed.pathname || rawPath.includes('%') || rawPath.includes('//') || rawPath.includes('..')) return null\n" +
+      "  if (!rawPath.startsWith(SIGN_PREFIX) || !rawPath.endsWith(`/${packId}/${path}`)) return null\n" +
+      "  return link\n",
+    ],
+    [
+      "  if (userId === null) return refuse()\n" +
+      "  const registry = registryFromEnv(deps.env)\n" +
+      "  const companions = companionsFor(registry, userId)\n" +
+      "  if (deps.listGenerated && companions.length < REGISTRY_MAX_ENTRIES) {\n" +
+      "    try {\n" +
+      "      const known = new Set(registry.map(entry => entry.id))\n" +
+      "      let generatedCount = 0\n" +
+      "      for (const id of await deps.listGenerated(userId)) {\n" +
+      "        if (companions.length >= REGISTRY_MAX_ENTRIES) break\n" +
+      "        if (typeof id !== 'string' || !PACK_ID_PATTERN.test(id) || known.has(id)) continue\n" +
+      "        known.add(id)\n" +
+      "        generatedCount++\n" +
+      "        const displayName = generatedCount === 1 ? 'My avatar' : `My avatar ${generatedCount}`\n" +
+      "        companions.push({ id, displayName, packBaseUrl: `${PACK_ROUTE_BASE}/${id}` })\n" +
+      "      }\n" +
+      "    } catch {\n" +
+      "      // The owner's registered Step A companions remain available when Spawn is down.\n" +
+      "    }\n" +
+      "  }\n" +
+      "  return new Response(JSON.stringify({ companions }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })\n",
+      "  if (userId === null) return refuse()\n" +
+      "  const companions = companionsFor(registryFromEnv(deps.env), userId)\n" +
+      "  return new Response(JSON.stringify({ companions }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })\n",
+    ],
+    [
+      "  const entry = registryFromEnv(deps.env).find(candidate => candidate.id === packId)\n" +
+      "  if (!entry) {\n" +
+      "    if (!deps.mintGenerated) return refuse()\n" +
+      "    try {\n" +
+      "      const minted = await deps.mintGenerated(userId, packId, path)\n" +
+      "      const now = Date.now()\n" +
+      "      if (!minted || !Number.isFinite(minted.expiresAt) || minted.expiresAt <= now || minted.expiresAt > now + GENERATED_LINK_TTL_MS) return refuse()\n" +
+      "      const link = redirectTarget(minted.url, deps.env, packId, path, true)\n" +
+      "      if (link === null) return refuse()\n" +
+      "      return new Response(null, { status: 302, headers: { Location: link, 'Cache-Control': 'private, no-store', Vary: 'Cookie', 'Referrer-Policy': 'no-referrer' } })\n" +
+      "    } catch {\n" +
+      "      return refuse()\n" +
+      "    }\n" +
+      "  }\n" +
+      "  if (entry.erased || entry.owner.userId !== userId) return refuse()\n" +
+      "  const ttlSeconds = linkTtl(deps.env)\n",
+      "  const entry = registryFromEnv(deps.env).find(candidate => candidate.id === packId)\n" +
+      "  if (!entry || entry.erased || entry.owner.userId !== userId) return refuse()\n" +
+      "  const ttlSeconds = linkTtl(deps.env)\n",
+    ],
+  ],
+  "lib/server/avatar-spawn-proxy.ts": [
+    [
+      "const ALLOWED_USER_ID_PATTERN = /^[A-Za-z0-9_.@:-]{1,200}$/\n" +
+      "const MAX_GENERATED_PACKS = 20\n" +
+      "\n",
+      "const ALLOWED_USER_ID_PATTERN = /^[A-Za-z0-9_.@:-]{1,200}$/\n" +
+      "\n",
+    ],
+    [
+      "\n" +
+      "function isAllowedSpawnUser(env: Env, userId: string): boolean {\n" +
+      "  const allowed = parseAllowedUsers(env[SPAWN_ALLOWED_USERS_VAR])\n" +
+      "  return allowed.size === 1 && allowed.has(userId) && IDENTIFIER_PATTERN.test(userId)\n" +
+      "}\n" +
+      "\n" +
+      "export function studioGeneratedAvatarPacksOn(env: Env): boolean {\n" +
+      "  return studioAvatarSpawnLiveServerOn(env)\n" +
+      "    && env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'\n" +
+      "    && env.NEXT_PUBLIC_STUDIO_MY_COMPANIONS === 'true'\n" +
+      "    && env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN === 'true'\n" +
+      "    && env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE === 'true'\n" +
+      "}\n" +
+      "\n" +
+      "export function resolveUpstreamConfig(env: Env): UpstreamConfig | null {\n",
+      "\n" +
+      "export function resolveUpstreamConfig(env: Env): UpstreamConfig | null {\n",
+    ],
+    [
+      "\n" +
+      "type GeneratedPackDeps = Pick<SpawnProxyDeps, 'env' | 'fetch'>\n" +
+      "\n" +
+      "async function generatedPackRequest(\n" +
+      "  userId: string,\n" +
+      "  deps: GeneratedPackDeps,\n" +
+      "  path: string,\n" +
+      "  init: { method: 'GET' | 'POST'; body?: string },\n" +
+      "): Promise<unknown> {\n" +
+      "  if (!studioGeneratedAvatarPacksOn(deps.env) || !isAllowedSpawnUser(deps.env, userId)) return null\n" +
+      "  const config = resolveUpstreamConfig(deps.env)\n" +
+      "  if (!config) return null\n" +
+      "\n" +
+      "  try {\n" +
+      "    const response = await deps.fetch(config.baseUrl + path, {\n" +
+      "      ...init,\n" +
+      "      headers: { ...upstreamHeaders(config, userId), ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }) },\n" +
+      "      cache: 'no-store',\n" +
+      "      redirect: 'error',\n" +
+      "      signal: AbortSignal.timeout(3000),\n" +
+      "    })\n" +
+      "    return response.ok ? await response.json() : null\n" +
+      "  } catch {\n" +
+      "    return null\n" +
+      "  }\n" +
+      "}\n" +
+      "\n" +
+      "export async function listGeneratedSpawnPacks(userId: string, deps: GeneratedPackDeps): Promise<string[]> {\n" +
+      "  const payload = (await generatedPackRequest(userId, deps, '/v1/packs', { method: 'GET' })) as { packs?: unknown } | null\n" +
+      "  if (!Array.isArray(payload?.packs)) return []\n" +
+      "\n" +
+      "  const ids = new Set<string>()\n" +
+      "  for (const pack of payload.packs) {\n" +
+      "    if (ids.size >= MAX_GENERATED_PACKS) break\n" +
+      "    if (typeof pack?.packId === 'string' && PACK_ID_PATTERN.test(pack.packId)) ids.add(pack.packId)\n" +
+      "  }\n" +
+      "  return [...ids]\n" +
+      "}\n" +
+      "\n" +
+      "export async function mintGeneratedSpawnPack(\n" +
+      "  userId: string,\n" +
+      "  packId: string,\n" +
+      "  path: string,\n" +
+      "  deps: GeneratedPackDeps,\n" +
+      "): Promise<{ url: string; expiresAt: number } | null> {\n" +
+      "  if (!PACK_ID_PATTERN.test(packId)) return null\n" +
+      "  const payload = (await generatedPackRequest(userId, deps, `/v1/packs/${packId}/mint`, {\n" +
+      "    method: 'POST',\n" +
+      "    body: JSON.stringify({ path }),\n" +
+      "  })) as { url?: unknown; expiresAt?: unknown } | null\n" +
+      "  if (typeof payload?.url !== 'string' || typeof payload.expiresAt !== 'string' || !TZ_ISO_PATTERN.test(payload.expiresAt)) return null\n" +
+      "  const expiresAt = Date.parse(payload.expiresAt)\n" +
+      "  return Number.isFinite(expiresAt) ? { url: payload.url, expiresAt } : null\n" +
+      "}\n" +
+      "\n" +
+      "async function sessionUserId(deps: SpawnProxyDeps): Promise<string | null> {\n",
+      "\n" +
+      "async function sessionUserId(deps: SpawnProxyDeps): Promise<string | null> {\n",
+    ],
+    [
+      "  if (userId === null) return refuse()\n" +
+      "  if (!isAllowedSpawnUser(deps.env, userId)) return refuse()\n" +
+      "\n",
+      "  if (userId === null) return refuse()\n" +
+      "  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])\n" +
+      "  if (!allowed.has(userId)) return refuse()\n" +
+      "\n",
+    ],
+    [
+      "  if (userId === null) return refuse()\n" +
+      "  if (!isAllowedSpawnUser(deps.env, userId)) return refuse()\n" +
+      "  if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()\n",
+      "  if (userId === null) return refuse()\n" +
+      "  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])\n" +
+      "  if (!allowed.has(userId)) return refuse()\n" +
+      "  if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()\n",
+    ],
+    [
+      "  if (userId === null) return refuse()\n" +
+      "  if (!isAllowedSpawnUser(deps.env, userId)) return refuse()\n" +
+      "  if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()\n",
+      "  if (userId === null) return refuse()\n" +
+      "  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])\n" +
+      "  if (!allowed.has(userId)) return refuse()\n" +
+      "  if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()\n",
+    ],
+    [
+      "  if (userId === null) return refuse()\n" +
+      "  if (!isAllowedSpawnUser(deps.env, userId)) return refuse()\n" +
+      "  if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()\n",
+      "  if (userId === null) return refuse()\n" +
+      "  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])\n" +
+      "  if (!allowed.has(userId)) return refuse()\n" +
+      "  if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()\n",
+    ],
+  ],
+}
 
 const CANCEL_REVERSE_HUNKS = {
   "components/studio-avatar-spawn/steps.tsx": [
@@ -502,7 +767,11 @@ export function stripAvatarSpawnLive(rel, text) {
     return reg
   }
   if (rel === '.env.example') return text.replace('\n' + AVATAR_SPAWN_LIVE_ENV_BLOCK, '')
-  const hunks = [...(CANCEL_REVERSE_HUNKS[rel] ?? []), ...(REVERSE_HUNKS[rel] ?? [])]
+  const hunks = [
+    ...(PACKS_REVERSE_HUNKS[rel] ?? []),
+    ...(CANCEL_REVERSE_HUNKS[rel] ?? []),
+    ...(REVERSE_HUNKS[rel] ?? []),
+  ]
   let out = text
   for (const [now, before] of hunks) {
     const at = out.indexOf(now)
