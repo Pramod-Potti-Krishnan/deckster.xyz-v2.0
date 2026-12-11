@@ -9,6 +9,7 @@ import {
   isStudioServerDuplicateDeckEnabled,
   mintDuplicateAdoptEntitlement,
 } from '@/lib/studio-duplicate-deck-server'
+import { isStudioDeckBindingsWriteEnabled, upsertDeckBinding } from '@/lib/studio-deck-bindings' // ROW5-SERVER-AUTH
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -176,6 +177,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
               currentStatus: { copiedFrom },
             },
           })
+          if (isStudioDeckBindingsWriteEnabled()) { // ROW5-SERVER-AUTH
+            await upsertDeckBinding(tx, { // ROW5-SERVER-AUTH
+              sessionId, // ROW5-SERVER-AUTH
+              userId, // ROW5-SERVER-AUTH
+              slot, // ROW5-SERVER-AUTH
+              presentationId, // ROW5-SERVER-AUTH
+              source: 'duplicate', // ROW5-SERVER-AUTH
+            }) // ROW5-SERVER-AUTH
+          } // ROW5-SERVER-AUTH
           return tx.chatSession.findFirst({
             where: { id: sessionId, userId },
             select: COPY_SESSION_SELECT,

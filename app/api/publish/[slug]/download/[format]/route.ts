@@ -4,6 +4,7 @@ import { cookies } from 'next/headers';
 import { prisma } from '@/lib/prisma';
 import { unlockCookieName, verifyUnlockCookie } from '@/lib/publish/passcode';
 import { withExportViewOnly } from '@/lib/export-view-only';
+import { mintSupabaseAccessToken } from '@/lib/downloads-access-token'; // ROW5-SERVER-AUTH
 
 // Service origins are resolved per-request by lib/publish/service-urls, which
 // refuses to fall back to the production services from a non-production
@@ -118,11 +119,19 @@ export async function GET(
           }
     );
 
+    const downloadsAuthHeaders: Record<string, string> = {}; // ROW5-SERVER-AUTH
+    if (process.env.STUDIO_PUBLISH_DOWNLOADS_AUTH_V1_ENABLED === 'true') { // ROW5-SERVER-AUTH
+      const secret = process.env.SUPABASE_JWT_SECRET?.trim() || ''; // ROW5-SERVER-AUTH
+      const minted = secret && deck.userId ? mintSupabaseAccessToken({ secret, sub: deck.userId }) : null; // ROW5-SERVER-AUTH
+      if (minted?.token) downloadsAuthHeaders.Authorization = `Bearer ${minted.token}`; // ROW5-SERVER-AUTH
+    } // ROW5-SERVER-AUTH
+
     const upstream = await fetch(`${getDownloadServiceUrl()}${meta.path}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Accept: meta.contentType,
+        ...downloadsAuthHeaders, // ROW5-SERVER-AUTH
       },
       body: JSON.stringify(payload),
     });
