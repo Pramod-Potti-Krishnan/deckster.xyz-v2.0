@@ -430,11 +430,34 @@ await check('6a. Wiring: all browser Layout fetch sites wired with right scopes;
 })
 
 await check('6b. Strip, registry, .env.example, and server-side fence', () => {
-  // Strip restores every modified file byte-for-byte to BASE_COMMIT
+  const stripPeers = (rel, text) => {
+    const out = registry.LATER_STRIPS
+      .filter((s) => s !== stripStudioRow5BrowserTicket)
+      .reduce((acc, s) => s(rel, acc) ?? acc, text)
+    if (rel === '.env.example') {
+      // Remove all registered env blocks EXCEPT our own so peer PRs stacked after #677 (#681, #671, #678, ...) strip cleanly
+      let envOut = out
+      for (const regBlock of registry.LATER_ENV_BLOCKS) {
+        if (regBlock === STUDIO_ROW5_BROWSER_TICKET_ENV_BLOCK) continue
+        const block = String(regBlock).replace(/^\n+/, '').replace(/\n+$/, '')
+        if (!block) continue
+        const at = envOut.indexOf(block)
+        if (at === -1) continue
+        const before = envOut.slice(0, at), after = envOut.slice(at + block.length)
+        if (/^\n*$/.test(after)) envOut = before.endsWith('\n\n') ? before.slice(0, -1) : before
+        else if (after.startsWith('\n\n')) envOut = before + after.slice(2)
+        else envOut = before + after.slice(1)
+      }
+      return envOut
+    }
+    return out
+  }
+
+  // Strip restores every modified file byte-for-byte to BASE_COMMIT (stack-tolerant across later peer PRs)
   for (const rel of Object.keys(STUDIO_ROW5_BROWSER_TICKET_REVERSE_HUNKS)) {
-    const now = read(rel)
+    const now = stripPeers(rel, read(rel))
     const stripped = stripStudioRow5BrowserTicket(rel, now)
-    const base = git('show', `${STUDIO_ROW5_BROWSER_TICKET_BASE_COMMIT}:${rel}`)
+    const base = stripPeers(rel, git('show', `${STUDIO_ROW5_BROWSER_TICKET_BASE_COMMIT}:${rel}`))
     assert.equal(stripped, base, `${rel}: strip restores base byte-for-byte`)
     assert.equal(stripStudioRow5BrowserTicket(rel, stripped), stripped, `${rel}: strip is idempotent`)
     assert.notEqual(now, base, `${rel}: file actually has changes to strip`)
@@ -442,17 +465,19 @@ await check('6b. Strip, registry, .env.example, and server-side fence', () => {
   assert.equal(stripStudioRow5BrowserTicket('lib/untouched.ts', 'hello'), 'hello')
   assert.equal(stripStudioRow5BrowserTicket('app/builder/page.tsx', null), null)
 
-  // .env.example
+  // .env.example (stack-tolerant)
   const envNow = read('.env.example')
-  const envBase = git('show', `${STUDIO_ROW5_BROWSER_TICKET_BASE_COMMIT}:.env.example`)
-  assert.equal(stripStudioRow5BrowserTicket('.env.example', envNow), envBase, '.env.example restores to base byte-for-byte')
+  const envPeersNow = stripPeers('.env.example', envNow)
+  const envPeersBase = stripPeers('.env.example', git('show', `${STUDIO_ROW5_BROWSER_TICKET_BASE_COMMIT}:.env.example`))
+  assert.equal(stripStudioRow5BrowserTicket('.env.example', envPeersNow), envPeersBase, '.env.example restores to base byte-for-byte')
   assert.equal((envNow.match(/^NEXT_PUBLIC_STUDIO_LAYOUT_API_TICKET_ENABLED="false"$/gm) || []).length, 1, '.env.example documents flag as "false" once')
   assert.deepEqual(STUDIO_ROW5_BROWSER_TICKET_FLAGS, [FLAG])
 
-  // Registry
+  // Registry (stack-tolerant)
   const regNow = read('scripts/studio-later-changes.mjs')
-  const regBase = git('show', `${STUDIO_ROW5_BROWSER_TICKET_BASE_COMMIT}:scripts/studio-later-changes.mjs`)
-  assert.equal(stripStudioRow5BrowserTicket('scripts/studio-later-changes.mjs', regNow), regBase, 'registry restores to base byte-for-byte')
+  const regPeersNow = stripPeers('scripts/studio-later-changes.mjs', regNow)
+  const regPeersBase = stripPeers('scripts/studio-later-changes.mjs', git('show', `${STUDIO_ROW5_BROWSER_TICKET_BASE_COMMIT}:scripts/studio-later-changes.mjs`))
+  assert.equal(stripStudioRow5BrowserTicket('scripts/studio-later-changes.mjs', regPeersNow), regPeersBase, 'registry restores to base byte-for-byte')
   assert.equal((regNow.match(/studio-row5-browser-ticket-strip\.mjs/g) || []).length, 3, 'registry has exactly 3 lines')
   assert.equal(STUDIO_ROW5_BROWSER_TICKET_REGISTRY_LINES.length, 3)
   assert.ok(registry.LATER_STRIPS.includes(stripStudioRow5BrowserTicket), 'strip registered in LATER_STRIPS')
