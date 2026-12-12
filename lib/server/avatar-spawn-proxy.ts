@@ -31,6 +31,7 @@ const IDENTIFIER_PATTERN = /^[A-Za-z0-9_.@-]{1,128}$/
 const VISIBLE_ASCII_PATTERN = /^[\x21-\x7e]+$/
 const TZ_ISO_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/
 const ALLOWED_USER_ID_PATTERN = /^[A-Za-z0-9_.@:-]{1,200}$/
+const MAX_GENERATED_PACKS = 100
 
 export interface SpawnProxyDeps {
   env: Env
@@ -110,6 +111,19 @@ export function parseAllowedUsers(raw: unknown): Set<string> {
   return out
 }
 
+function isAllowedSpawnUser(env: Env, userId: string): boolean {
+  const allowed = parseAllowedUsers(env[SPAWN_ALLOWED_USERS_VAR])
+  return allowed.size === 1 && allowed.has(userId) && IDENTIFIER_PATTERN.test(userId)
+}
+
+export function studioGeneratedAvatarPacksOn(env: Env): boolean {
+  return studioAvatarSpawnLiveServerOn(env)
+    && env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+    && env.NEXT_PUBLIC_STUDIO_MY_COMPANIONS === 'true'
+    && env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN === 'true'
+    && env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE === 'true'
+}
+
 export function resolveUpstreamConfig(env: Env): UpstreamConfig | null {
   const rawUrl = typeof env[SPAWN_SERVICE_URL_VAR] === 'string' ? env[SPAWN_SERVICE_URL_VAR].trim() : ''
   const rawKey = typeof env[SPAWN_APP_KEY_VAR] === 'string' ? env[SPAWN_APP_KEY_VAR].trim() : ''
@@ -138,6 +152,63 @@ function upstreamHeaders(config: UpstreamConfig, userId: string): Record<string,
   }
 }
 
+type GeneratedPackDeps = Pick<SpawnProxyDeps, 'env' | 'fetch'>
+
+async function generatedPackRequest(
+  userId: string,
+  deps: GeneratedPackDeps,
+  path: string,
+  init: { method: 'GET' | 'POST'; body?: string },
+): Promise<unknown> {
+  if (!studioGeneratedAvatarPacksOn(deps.env) || !isAllowedSpawnUser(deps.env, userId)) return null
+  const config = resolveUpstreamConfig(deps.env)
+  if (!config) return null
+
+  try {
+    const response = await deps.fetch(config.baseUrl + path, {
+      ...init,
+      headers: { ...upstreamHeaders(config, userId), ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(3000),
+    })
+    return response.ok ? await response.json() : null
+  } catch {
+    return null
+  }
+}
+
+export async function listGeneratedSpawnPacks(
+  userId: string,
+  deps: GeneratedPackDeps,
+): Promise<{ ids: string[]; complete: boolean } | null> {
+  const payload = (await generatedPackRequest(userId, deps, '/v1/packs', { method: 'GET' })) as { packs?: unknown } | null
+  if (!Array.isArray(payload?.packs) || payload.packs.length > MAX_GENERATED_PACKS) return null
+
+  const ids = new Set<string>()
+  for (const pack of payload.packs) {
+    if (typeof pack?.packId !== 'string' || !PACK_ID_PATTERN.test(pack.packId)) return null
+    ids.add(pack.packId)
+  }
+  return { ids: [...ids], complete: payload.packs.length < MAX_GENERATED_PACKS }
+}
+
+export async function mintGeneratedSpawnPack(
+  userId: string,
+  packId: string,
+  path: string,
+  deps: GeneratedPackDeps,
+): Promise<{ url: string; expiresAt: number } | null> {
+  if (!PACK_ID_PATTERN.test(packId)) return null
+  const payload = (await generatedPackRequest(userId, deps, `/v1/packs/${packId}/mint`, {
+    method: 'POST',
+    body: JSON.stringify({ path }),
+  })) as { url?: unknown; expiresAt?: unknown } | null
+  if (typeof payload?.url !== 'string' || typeof payload.expiresAt !== 'string' || !TZ_ISO_PATTERN.test(payload.expiresAt)) return null
+  const expiresAt = Date.parse(payload.expiresAt)
+  return Number.isFinite(expiresAt) ? { url: payload.url, expiresAt } : null
+}
+
 async function sessionUserId(deps: SpawnProxyDeps): Promise<string | null> {
   try {
     const id = await deps.userId()
@@ -145,6 +216,16 @@ async function sessionUserId(deps: SpawnProxyDeps): Promise<string | null> {
   } catch {
     return null
   }
+}
+
+function validConsentTime(value: unknown): value is string {
+  if (typeof value !== 'string' || !TZ_ISO_PATTERN.test(value) || !Number.isFinite(Date.parse(value))) return false
+  // Date.parse can roll an invalid day or 24:00 into the following date.
+  // Check the written calendar date independently of its timezone offset.
+  const day = value.slice(0, 10)
+  if (day.startsWith('0000-') || Number(value.slice(11, 13)) > 23) return false
+  const midnight = Date.parse(day + 'T00:00:00Z')
+  return Number.isFinite(midnight) && new Date(midnight).toISOString().slice(0, 10) === day
 }
 
 function validateLiveConsent(raw: unknown): { version: string; acceptedAt: string; items: string[] } | null {
@@ -157,9 +238,14 @@ function validateLiveConsent(raw: unknown): { version: string; acceptedAt: strin
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
   const obj = parsed as Record<string, unknown>
+  // The consent schema has just three fields and no nested objects. Count
+  // field separators outside JSON strings to catch repeated keys (including
+  // escaped spellings) that JSON.parse otherwise silently collapses.
+  const separators = raw.replace(/"(?:[^"\\]|\\.)*"/g, '').match(/:/g)
+  if (separators?.length !== 3 || Object.keys(obj).length !== 3) return null
   if (obj.version !== LIVE_CONSENT_VERSION) return null
-  if (typeof obj.acceptedAt !== 'string' || !TZ_ISO_PATTERN.test(obj.acceptedAt) || Number.isNaN(Date.parse(obj.acceptedAt))) return null
-  if (!Array.isArray(obj.items) || !obj.items.every(item => typeof item === 'string')) return null
+  if (!validConsentTime(obj.acceptedAt)) return null
+  if (!Array.isArray(obj.items) || obj.items.length !== REQUIRED_CONSENT_ITEMS.length) return null
   if (!REQUIRED_CONSENT_ITEMS.every(req => (obj.items as string[]).includes(req))) return null
   return { version: LIVE_CONSENT_VERSION, acceptedAt: obj.acceptedAt, items: [...REQUIRED_CONSENT_ITEMS] }
 }
@@ -178,14 +264,22 @@ function safePreviewUrl(raw: unknown): string | null {
   return null
 }
 
-function mapUpstreamStatus(raw: unknown): ProxySpawnStatus | null {
+const JOB_STATES = new Set(['intake', 'master', 'awaiting_pick', 'body', 'face', 'pictures_done', 'pack', 'ready', 'failed', 'refused'])
+const REFUSALS = new Set(['under_18_unconfirmed', 'public_figure', 'not_a_photo', 'quality'])
+const FAILURES = new Set([
+  'cancelled', 'cap_reached', 'intake_error', 'intake_unconfigured', 'lost_reply_unconfirmed', 'draw_failed',
+  'pack_command_unconfigured', 'pack_command_failed', 'pack_invalid', 'gate_failed', 'gate_incomplete',
+  'gate_error', 'gate_command_unconfigured', 'pack_upload_failed', 'erase_pending',
+])
+
+function mapUpstreamStatus(raw: unknown, expectedId: string): ProxySpawnStatus | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const obj = raw as Record<string, unknown>
-  if (typeof obj.id !== 'string' || !JOB_ID_PATTERN.test(obj.id)) return null
-  if (typeof obj.status !== 'string' || obj.status.length === 0 || obj.status.length > 32) return null
+  if (obj.id !== expectedId || !JOB_ID_PATTERN.test(expectedId)) return null
+  if (typeof obj.status !== 'string' || !JOB_STATES.has(obj.status)) return null
   const progress = typeof obj.progress === 'number' && Number.isFinite(obj.progress) ? Math.max(0, Math.min(157, Math.floor(obj.progress))) : 0
   const candidates: Array<{ id: string; previewUrl: string }> = []
-  if (Array.isArray(obj.candidates)) {
+  if (obj.status === 'awaiting_pick' && Array.isArray(obj.candidates)) {
     for (const item of obj.candidates) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue
       const c = item as Record<string, unknown>
@@ -203,18 +297,16 @@ function mapUpstreamStatus(raw: unknown): ProxySpawnStatus | null {
     packBaseUrl = `${PACK_ROUTE_BASE}/${rawPackId}`
   }
   let refusal: { code: string; message: string } | null = null
-  if (obj.refusal && typeof obj.refusal === 'object' && !Array.isArray(obj.refusal)) {
-    const r = obj.refusal as Record<string, unknown>
-    if (typeof r.code === 'string' && r.code.length > 0 && typeof r.message === 'string') {
-      refusal = { code: r.code, message: r.message }
-    }
+  // Only stable codes cross into Studio. The UI owns the human-readable copy.
+  if (obj.status === 'refused') {
+    const code = (obj.refusal as { code?: unknown } | null)?.code
+    if (typeof code !== 'string' || !REFUSALS.has(code)) return null
+    refusal = { code, message: 'Upload declined' }
   }
   let failure: { code: string } | null = null
-  if (obj.failure && typeof obj.failure === 'object' && !Array.isArray(obj.failure)) {
-    const f = obj.failure as Record<string, unknown>
-    if (typeof f.code === 'string' && f.code.length > 0) {
-      failure = { code: f.code }
-    }
+  if (obj.status === 'failed') {
+    const code = (obj.failure as { code?: unknown } | null)?.code
+    failure = { code: typeof code === 'string' && FAILURES.has(code) ? code : 'spawn_failed' }
   }
   return { id: obj.id, status: obj.status, progress, candidates, packId, packBaseUrl, refusal, failure }
 }
@@ -230,8 +322,7 @@ export async function handleCreateSpawn(request: Request, deps: SpawnProxyDeps):
   if (request.method.toUpperCase() !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405)
   const userId = await sessionUserId(deps)
   if (userId === null) return refuse()
-  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])
-  if (!allowed.has(userId)) return refuse()
+  if (!isAllowedSpawnUser(deps.env, userId)) return refuse()
 
   let form: FormData
   try {
@@ -240,6 +331,14 @@ export async function handleCreateSpawn(request: Request, deps: SpawnProxyDeps):
     return jsonResponse({ error: 'Invalid intake request' }, 422)
   }
 
+  // Reject ambiguous form parts before rebuilding the server-owned upload.
+  // Caller-supplied text attribution is ignored, as before.
+  if (form.getAll('consent').length !== 1 || form.has('photo[]')) {
+    return jsonResponse({ error: 'Invalid intake request' }, 422)
+  }
+  for (const [key, value] of form.entries()) {
+    if (key !== 'photo' && typeof value !== 'string') return jsonResponse({ error: 'One photo is required' }, 422)
+  }
   const consent = validateLiveConsent(form.get('consent'))
   if (consent === null) return jsonResponse({ error: 'Invalid or incomplete consent' }, 422)
 
@@ -274,6 +373,8 @@ export async function handleCreateSpawn(request: Request, deps: SpawnProxyDeps):
   try {
     upstream = await deps.fetch(`${config.baseUrl}/v1/spawns`, {
       method: 'POST',
+      cache: 'no-store',
+      redirect: 'error',
       headers: upstreamHeaders(config, userId),
       body: outbound,
     })
@@ -282,13 +383,14 @@ export async function handleCreateSpawn(request: Request, deps: SpawnProxyDeps):
   }
 
   if (upstream.status === 404 || upstream.status === 401) return refuse()
+  if (upstream.status === 409) return jsonResponse({ error: 'Avatar creation already in progress' }, 409)
   if (upstream.status === 413) return jsonResponse({ error: 'Photo too large' }, 413)
   if (upstream.status === 422) return jsonResponse({ error: 'Invalid intake request' }, 422)
-  if (!upstream.ok) return unavailable()
+  if (upstream.status !== 202) return unavailable()
 
   try {
     const data = (await upstream.json()) as Record<string, unknown>
-    if (typeof data?.id !== 'string' || !JOB_ID_PATTERN.test(data.id) || typeof data?.status !== 'string') {
+    if (typeof data?.id !== 'string' || !JOB_ID_PATTERN.test(data.id) || data.status !== 'intake') {
       return unavailable()
     }
     return jsonResponse({ id: data.id, status: data.status }, 202)
@@ -302,8 +404,7 @@ export async function handleGetSpawn(request: Request, jobId: string, deps: Spaw
   if (request.method.toUpperCase() !== 'GET') return jsonResponse({ error: 'Method not allowed' }, 405)
   const userId = await sessionUserId(deps)
   if (userId === null) return refuse()
-  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])
-  if (!allowed.has(userId)) return refuse()
+  if (!isAllowedSpawnUser(deps.env, userId)) return refuse()
   if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()
 
   const config = resolveUpstreamConfig(deps.env)
@@ -313,6 +414,8 @@ export async function handleGetSpawn(request: Request, jobId: string, deps: Spaw
   try {
     upstream = await deps.fetch(`${config.baseUrl}/v1/spawns/${encodeURIComponent(jobId)}`, {
       method: 'GET',
+      cache: 'no-store',
+      redirect: 'error',
       headers: upstreamHeaders(config, userId),
     })
   } catch {
@@ -320,10 +423,10 @@ export async function handleGetSpawn(request: Request, jobId: string, deps: Spaw
   }
 
   if (upstream.status === 404 || upstream.status === 401) return refuse()
-  if (!upstream.ok) return unavailable()
+  if (upstream.status !== 200) return unavailable()
 
   try {
-    const mapped = mapUpstreamStatus(await upstream.json())
+    const mapped = mapUpstreamStatus(await upstream.json(), jobId)
     return mapped === null ? unavailable() : jsonResponse(mapped, 200)
   } catch {
     return unavailable()
@@ -335,8 +438,7 @@ export async function handlePickSpawn(request: Request, jobId: string, deps: Spa
   if (request.method.toUpperCase() !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405)
   const userId = await sessionUserId(deps)
   if (userId === null) return refuse()
-  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])
-  if (!allowed.has(userId)) return refuse()
+  if (!isAllowedSpawnUser(deps.env, userId)) return refuse()
   if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()
 
   let candidate: string
@@ -357,6 +459,8 @@ export async function handlePickSpawn(request: Request, jobId: string, deps: Spa
   try {
     upstream = await deps.fetch(`${config.baseUrl}/v1/spawns/${encodeURIComponent(jobId)}/pick`, {
       method: 'POST',
+      cache: 'no-store',
+      redirect: 'error',
       headers: { ...upstreamHeaders(config, userId), 'Content-Type': 'application/json' },
       body: JSON.stringify({ candidate }),
     })
@@ -367,10 +471,10 @@ export async function handlePickSpawn(request: Request, jobId: string, deps: Spa
   if (upstream.status === 404 || upstream.status === 401) return refuse()
   if (upstream.status === 409) return jsonResponse({ error: 'Invalid job state' }, 409)
   if (upstream.status === 422) return jsonResponse({ error: 'Invalid candidate' }, 422)
-  if (!upstream.ok) return unavailable()
+  if (upstream.status !== 200) return unavailable()
 
   try {
-    const mapped = mapUpstreamStatus(await upstream.json())
+    const mapped = mapUpstreamStatus(await upstream.json(), jobId)
     return mapped === null ? unavailable() : jsonResponse(mapped, 200)
   } catch {
     return unavailable()
@@ -382,8 +486,7 @@ export async function handleCancelSpawn(request: Request, jobId: string, deps: S
   if (request.method.toUpperCase() !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405)
   const userId = await sessionUserId(deps)
   if (userId === null) return refuse()
-  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])
-  if (!allowed.has(userId)) return refuse()
+  if (!isAllowedSpawnUser(deps.env, userId)) return refuse()
   if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()
 
   const config = resolveUpstreamConfig(deps.env)
@@ -393,6 +496,8 @@ export async function handleCancelSpawn(request: Request, jobId: string, deps: S
   try {
     upstream = await deps.fetch(`${config.baseUrl}/v1/spawns/${encodeURIComponent(jobId)}/cancel`, {
       method: 'POST',
+      cache: 'no-store',
+      redirect: 'error',
       headers: upstreamHeaders(config, userId),
     })
   } catch {
@@ -401,14 +506,27 @@ export async function handleCancelSpawn(request: Request, jobId: string, deps: S
 
   if (upstream.status === 404 || upstream.status === 401) return refuse()
   if (upstream.status === 409) return jsonResponse({ error: 'Invalid job state' }, 409)
-  if (!upstream.ok) return unavailable()
+  if (upstream.status !== 200) return unavailable()
 
   try {
-    const mapped = mapUpstreamStatus(await upstream.json())
+    const mapped = mapUpstreamStatus(await upstream.json(), jobId)
     return mapped === null ? unavailable() : jsonResponse(mapped, 200)
   } catch {
     return unavailable()
   }
+}
+
+function eraseResult(id: string, raw: unknown, byPack: boolean): Response {
+  const receipt = raw as { erased?: unknown; spawns?: unknown; packs?: unknown; files?: unknown } | null
+  if (typeof receipt?.erased !== 'boolean' || ![receipt.spawns, receipt.packs, receipt.files].every(
+    count => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0,
+  )) return unavailable()
+  if (receipt.erased) {
+    if (receipt.spawns !== 1 || !(receipt.packs === 1 || (!byPack && receipt.packs === 0))) return unavailable()
+  } else if (receipt.spawns !== 0 || receipt.packs !== 0 || receipt.files !== 0) {
+    return unavailable()
+  }
+  return jsonResponse({ id, erased: receipt.erased }, 200)
 }
 
 /** Owner Erase Exception: requires live flag + valid signed-in session userId, NOT allow-list membership. */
@@ -426,6 +544,8 @@ export async function handleDeleteSpawn(request: Request, jobId: string, deps: S
   try {
     upstream = await deps.fetch(`${config.baseUrl}/v1/spawns/${encodeURIComponent(jobId)}`, {
       method: 'DELETE',
+      cache: 'no-store',
+      redirect: 'error',
       headers: upstreamHeaders(config, userId),
     })
   } catch {
@@ -433,11 +553,38 @@ export async function handleDeleteSpawn(request: Request, jobId: string, deps: S
   }
 
   if (upstream.status === 404 || upstream.status === 401) return refuse()
-  if (!upstream.ok) return unavailable()
+  if (upstream.status !== 200) return unavailable()
 
   try {
-    const data = (await upstream.json()) as Record<string, unknown>
-    return jsonResponse({ id: jobId, erased: Boolean(data?.erased) }, 200)
+    return eraseResult(jobId, await upstream.json(), false)
+  } catch {
+    return unavailable()
+  }
+}
+
+/** Like job erasure, pack erasure remains available to its owner after removal from the creation allowlist. */
+export async function handleDeleteGeneratedPack(
+  request: Request,
+  packId: string,
+  deps: SpawnProxyDeps & { isRegistered: (id: string) => boolean },
+): Promise<Response> {
+  if (!studioAvatarSpawnLiveServerOn(deps.env)) return refuse()
+  if (request.method.toUpperCase() !== 'DELETE' || typeof packId !== 'string' || !PACK_ID_PATTERN.test(packId)) return refuse()
+  const ownerId = await sessionUserId(deps)
+  if (ownerId === null || deps.isRegistered(packId)) return refuse()
+
+  const config = resolveUpstreamConfig(deps.env)
+  if (!config) return unavailable()
+  try {
+    const upstream = await deps.fetch(`${config.baseUrl}/v1/packs/${packId}`, {
+      method: 'DELETE',
+      headers: upstreamHeaders(config, ownerId),
+      cache: 'no-store',
+      redirect: 'error',
+    })
+    if (upstream.status === 404 || upstream.status === 401) return refuse()
+    if (upstream.status !== 200) return unavailable()
+    return eraseResult(packId, await upstream.json(), true)
   } catch {
     return unavailable()
   }

@@ -43,7 +43,14 @@ import { stripMyCompanions, MY_COMPANIONS_FILES } from './studio-my-companions-s
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
 { const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(root, file) : ''; return typeof out === 'string' && MY_COMPANIONS_FILES.includes(rel) ? stripMyCompanions(rel, out) : out } } // LATER-CHANGES: registry read (MY-COMPANIONS): every read of a file the My companions change marks (the companions page) is dev's text for this proof
-const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
+// Restore the mock route in reverse order. The creation gate changed the owner-list marker.
+import { readFileSync as readOriginal } from 'node:fs'
+import { stripAvatarSpawnLive } from './studio-avatar-spawn-live-strip.mjs'
+const read = rel => {
+  const file = path.join(root, rel)
+  if (rel !== PAGE) return fs.readFileSync(file, 'utf8')
+  return stripMyCompanions(rel, stripAvatarSpawnLive(rel, readOriginal(file, 'utf8')))
+}
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 })
 const baseText = rel => git('show', `${BASE_COMMIT}:${rel}`)
 const sha = text => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16)
@@ -922,9 +929,9 @@ const BEHAVIOUR = [
   ['photo kept: the page calls pickMaster itself (no discard)', APP, 'setJob(await pickAndDiscard(client, hold(), job.id, selectedId))', 'setJob(await client.pickMaster(job.id, selectedId))', 'container'],
   ['photo kept: a refused job keeps it', APP, "if (next.stage === 'refused') { hold().discard(); setPreviewUrl(null); setHasFile(false) }", "if (next.stage === 'refused') { setPreviewUrl(null); setHasFile(false) }", 'container'],
   ['photo kept: leaving the page keeps it', APP, 'useEffect(() => () => holdRef.current?.discard(), [])', 'useEffect(() => () => undefined, [])', 'container'],
-  ['photo kept: cancel keeps it', APP, '  const reset = () => {\n    hold().discard()\n', '  const reset = () => {\n', 'container'],
+  ['photo kept: cancel keeps it', APP, '    discardPhoto()\n    photoSubmitted.current = false', '    photoSubmitted.current = false', 'container'],
   ['photo kept: discard() does not revoke the preview', LIB, 'if (url && this.urls) { try { this.urls.revokeObjectURL(url) } catch { /* nothing to release */ } }', '', 'hold'],
-  ['photo: the page reads it with a FileReader', APP, 'onFile={file => { setPreviewUrl(hold().hold(file)); setHasFile(true) }}', 'onFile={file => { new FileReader().readAsDataURL(file); setPreviewUrl(hold().hold(file)); setHasFile(true) }}', 'leaks'],
+  ['photo: the page reads it with a FileReader', APP, 'setPreviewUrl(hold().hold(file))', 'new FileReader().readAsDataURL(file); setPreviewUrl(hold().hold(file))', 'leaks'],
   ['photo: the page writes to localStorage', APP, '  const refresh = () =>', "  const stash = () => localStorage.setItem('p', String(previewUrl))\n  const refresh = () =>", 'leaks'],
   ['no network: the page fetches', APP, '    const timer = setInterval(() => {', "    void fetch('/api/studio/companions')\n    const timer = setInterval(() => {", 'leaks'],
   ['logs: the client logs the photo', LIB, '    const size = Number(file?.size), type', '    console.log(file)\n    const size = Number(file?.size), type', 'leaks'],
