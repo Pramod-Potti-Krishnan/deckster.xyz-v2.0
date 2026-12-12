@@ -15,6 +15,10 @@ export function studioAvatarSpawnOn(env: Record<string, string | undefined>): bo
   return env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && env[STUDIO_AVATAR_SPAWN_FLAG] === 'true'
 }
 
+export const STUDIO_AVATAR_SPAWN_LIVE_FLAG = 'NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE' // AV-B3
+export function studioAvatarSpawnLiveOn(env: Record<string, string | undefined>): boolean { return studioAvatarSpawnOn(env) && env[STUDIO_AVATAR_SPAWN_LIVE_FLAG] === 'true' } // AV-B3
+export const STUDIO_AVATAR_SPAWN_LIVE_ENABLED = STUDIO_AVATAR_SPAWN_ENABLED && ((typeof process !== 'undefined' && process && (process as unknown as Record<string, Record<string, string | undefined> | undefined>)['env']?.[STUDIO_AVATAR_SPAWN_LIVE_FLAG]) === 'true') // AV-B3
+
 // ---- types (spec section 2: the user-scoped registry entry; section 3: the job) ----------------------------------------------------------------------
 
 export interface CompanionOwner { app: string; tenantId: string; userId: string }
@@ -76,6 +80,13 @@ export const CONSENT_ITEMS: ReadonlyArray<{ id: string; text: string }> = [
   { id: 'adult', text: 'I am 18 or older.' },
   { id: 'own_face', text: 'This is my own face, or I have the permission of the adult in the photo.' },
 ]
+export const CONSENT_VERSION_LIVE = 'placeholder-2' // AV-B3
+export const CONSENT_ITEMS_LIVE: ReadonlyArray<{ id: string; text: string }> = [ // AV-B3
+  { id: 'photo_use', text: 'I understand what happens to my photo: it is sent once to our image provider to draw my cartoon. Deckster deletes its copy when I pick my look. The image provider may keep the photo for up to 30 days to check for abuse, and then deletes it. It is not used to train models.' }, // AV-B3
+  { id: 'cartoon_result', text: 'I understand that the result is a cartoon of me, not a photo.' }, // AV-B3
+  { id: 'adult', text: 'I am 18 or older.' }, // AV-B3
+  { id: 'own_face', text: 'This is my own face, or I have the permission of the adult in the photo.' }, // AV-B3
+] // AV-B3
 
 /** True only when every one of the four items is ticked. */
 export function allConsentTicked(ticked: readonly string[]): boolean {
@@ -83,11 +94,11 @@ export function allConsentTicked(ticked: readonly string[]): boolean {
 }
 
 /** The record to store on the job (version and time, plus the item ids), or null while any item is unticked: there is no way to a job without it. */
-export function buildConsentRecord(ticked: readonly string[], now: number | Date): ConsentRecord | null {
+export function buildConsentRecord(ticked: readonly string[], now: number | Date, version: string = CONSENT_VERSION): ConsentRecord | null { // AV-B3
   if (!allConsentTicked(ticked)) return null
   const at = new Date(now)
   if (Number.isNaN(at.getTime())) return null
-  return { version: CONSENT_VERSION, acceptedAt: at.toISOString(), items: CONSENT_ITEMS.map(item => item.id) }
+  return { version, acceptedAt: at.toISOString(), items: CONSENT_ITEMS.map(item => item.id) } // AV-B3
 }
 
 /** A consent record the service would accept: a version, a real time, and all four items. */
