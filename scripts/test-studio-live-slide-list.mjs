@@ -15,10 +15,51 @@ import vm from 'node:vm'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import {
+  LATER_CHANGE_FILES,
+  LATER_ENV_BLOCKS,
+  LATER_STRIPS,
+  stripLaterEnvBlocks,
+} from './studio-later-changes.mjs'
+import {
+  STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT,
+  STUDIO_LIVE_SLIDE_COUNT_SYNC_ENV_BLOCK,
+  STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES,
+  stripStudioLiveSlideCountSync,
+} from './studio-live-slide-count-sync-strip.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
+
+function peelLaterPeers(rel, text) {
+  const at = LATER_STRIPS.indexOf(stripStudioLiveSlideCountSync)
+  const later = at === -1 ? [] : LATER_STRIPS.slice(at + 1).reverse()
+  return later.reduce((out, strip) => {
+    const next = typeof strip === 'function' ? strip(rel, out) : out
+    return typeof next === 'string' ? next : out
+  }, text)
+}
+
+function peelLaterEnvBlocks(text) {
+  const at = LATER_ENV_BLOCKS.indexOf(STUDIO_LIVE_SLIDE_COUNT_SYNC_ENV_BLOCK)
+  const later = at === -1 ? [] : LATER_ENV_BLOCKS.slice(at + 1).reverse()
+  const lineStart = (s, i) => i === 0 || s[i - 1] === '\n'
+  const lineEnd = (s, i) => i === s.length || s[i] === '\n'
+  let out = text
+  for (const registered of later) {
+    const block = String(registered).replace(/^\n+/, '').replace(/\n+$/, '')
+    if (block === '') continue
+    let idx = out.indexOf(block)
+    while (idx !== -1 && !(lineStart(out, idx) && lineEnd(out, idx + block.length))) idx = out.indexOf(block, idx + 1)
+    if (idx === -1) continue
+    const before = out.slice(0, idx), after = out.slice(idx + block.length)
+    if (/^\n*$/.test(after)) out = before.endsWith('\n\n') ? before.slice(0, -1) : before
+    else if (after.startsWith('\n\n')) out = before + after.slice(2)
+    else out = before + after.slice(1)
+  }
+  return out
+}
 
 const LIB_REL = 'lib/studio-live-slide-list.ts'
 const PAGE_REL = 'app/builder/page.tsx'
@@ -160,7 +201,7 @@ await check('4a. Real wiring: pure insertions in app/builder/page.tsx, import-fr
   assert.equal((libText.match(/process\.env\.NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED/g) || []).length, 2, 'literal env read in constant + helper default')
   assert.deepEqual([...libText.matchAll(/^import\s+/gm)], [], 'lib is import-free')
 
-  const pageText = read(PAGE_REL)
+  const pageText = peelLaterPeers(PAGE_REL, read(PAGE_REL))
   assert.ok(!pageText.includes(FLAG), 'page does not read env directly')
   assert.equal((pageText.match(/LIVE-SLIDE-COUNT-SYNC/g) || []).length, 5, 'page has 1 import + 4 pure-insertion wiring lines')
   assert.match(pageText, /import \{ STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED, buildLiveMentionSlides, resolveLiveSlideCount \} from '@\/lib\/studio-live-slide-list' \/\/ LIVE-SLIDE-COUNT-SYNC/)
@@ -171,20 +212,22 @@ await check('4a. Real wiring: pure insertions in app/builder/page.tsx, import-fr
   const chatCmdsSpreadIdx = pageText.indexOf('{...((chatCommandsOn ? { mentionSlides: undefined, studioChatCommands: chatCommandsPage }')
   assert.ok(baseMentionIdx > 0 && liveMentionIdx > baseMentionIdx && chatCmdsSpreadIdx > liveMentionIdx, 'mentionSlides live override sits between base mentionSlides and chatCommandsOn spread')
 
-  // Verify 100% pure insertions vs origin/uat
-  const basePage = git('show', `origin/uat:${PAGE_REL}`)
+  // Verify 100% pure insertions vs BASE_COMMIT (after peeling registered later peers)
+  const basePage = git('show', `${STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT}:${PAGE_REL}`)
   let cursor = 0
   for (const line of basePage.split('\n')) {
     const idx = pageText.indexOf(line, cursor)
-    assert.ok(idx >= 0, 'app/builder/page.tsx preserves every origin/uat base line in order')
+    assert.ok(idx >= 0, 'app/builder/page.tsx preserves every base line in order')
     cursor = idx + line.length
   }
 
-  // Strict file fence vs origin/uat
+  // Strict file fence vs origin/uat (tolerant of registered later peers in LATER_CHANGE_FILES)
   const diffFiles = new Set([
     ...git('diff', '--name-only', 'origin/uat').split('\n').filter(Boolean),
     ...git('ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean),
   ])
+  const registeredLaterFiles = new Set(LATER_CHANGE_FILES)
+  const unregisteredDiffFiles = new Set([...diffFiles].filter(f => !registeredLaterFiles.has(f)))
   const allowed = new Set([
     LIB_REL,
     PAGE_REL,
@@ -193,7 +236,7 @@ await check('4a. Real wiring: pure insertions in app/builder/page.tsx, import-fr
     'scripts/studio-live-slide-count-sync-strip.mjs',
     'scripts/test-studio-live-slide-list.mjs',
   ])
-  for (const f of diffFiles) {
+  for (const f of unregisteredDiffFiles) {
     assert.ok(allowed.has(f), `file fence violated: unexpected touched file ${f}`)
   }
   for (const forbidden of [
@@ -202,7 +245,7 @@ await check('4a. Real wiring: pure insertions in app/builder/page.tsx, import-fr
     'prisma/schema.prisma',
     'package.json',
   ]) {
-    assert.ok(!diffFiles.has(forbidden), `forbidden file untouched: ${forbidden}`)
+    assert.ok(!unregisteredDiffFiles.has(forbidden), `forbidden file untouched: ${forbidden}`)
   }
 })
 
@@ -350,14 +393,6 @@ for (const [name, from, to] of MUTANTS) {
 
 // 6. Strip identity against BASE_COMMIT (772fa8acce50c060644210b643c82baa25ee41be)
 await check('6. Strip restores modified files byte-for-byte to BASE_COMMIT and is idempotent', async () => {
-  const {
-    STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT,
-    STUDIO_LIVE_SLIDE_COUNT_SYNC_ENV_BLOCK,
-    STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES,
-    stripStudioLiveSlideCountSync,
-  } = await import('./studio-live-slide-count-sync-strip.mjs')
-  const { stripLaterEnvBlocks } = await import('./studio-later-changes.mjs')
-
   assert.equal(STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT, '772fa8acce50c060644210b643c82baa25ee41be')
   assert.ok(STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES.includes('app/builder/page.tsx'))
   assert.ok(STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES.includes('.env.example'))
@@ -368,17 +403,19 @@ await check('6. Strip restores modified files byte-for-byte to BASE_COMMIT and i
 
   for (const rel of ['app/builder/page.tsx', 'scripts/studio-later-changes.mjs']) {
     const current = read(rel)
-    const stripped = stripStudioLiveSlideCountSync(rel, current)
+    const peeled = peelLaterPeers(rel, current)
+    const stripped = stripStudioLiveSlideCountSync(rel, peeled)
     const base = gitShow(rel)
     assert.equal(stripped, base, `${rel} must restore byte-for-byte to ${STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT}`)
     assert.equal(stripStudioLiveSlideCountSync(rel, stripped), stripped, `${rel} strip must be idempotent`)
   }
 
   const envCurrent = read('.env.example')
+  const envPeeled = peelLaterEnvBlocks(envCurrent)
   const envBase = gitShow('.env.example')
   const block = STUDIO_LIVE_SLIDE_COUNT_SYNC_ENV_BLOCK.trim()
-  assert.ok(envCurrent.endsWith('\n' + block + '\n') || envCurrent.endsWith('\n' + block), '.env.example ends with #678 block')
-  const envRestored = envCurrent.replace('\n\n' + block, '')
+  assert.ok(envPeeled.endsWith('\n' + block + '\n') || envPeeled.endsWith('\n' + block), '.env.example ends with #678 block (after peeling later peers)')
+  const envRestored = envPeeled.replace('\n\n' + block, '')
   assert.equal(envRestored, envBase, '.env.example restores byte-for-byte to BASE_COMMIT without #678 block')
   assert.ok(!stripLaterEnvBlocks('.env.example', envCurrent).includes('NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED'))
 })
