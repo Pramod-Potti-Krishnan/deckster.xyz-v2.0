@@ -28,10 +28,9 @@ import {
   stripStudioRow5BrowserTicket,
 } from './studio-row5-browser-ticket-strip.mjs'
 import * as registry from './studio-later-changes.mjs'
-import { stripStudioChatGfmFormatUx } from './studio-chat-gfm-format-ux-strip.mjs' // CHAT-GFM-FORMAT-UX
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = rel => stripStudioChatGfmFormatUx(rel, fs.readFileSync(path.join(root, rel), 'utf8')) // CHAT-GFM-FORMAT-UX
+const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
 
 const LIB_REL = 'lib/studio-layout-api-ticket.ts'
@@ -431,9 +430,18 @@ await check('6a. Wiring: all browser Layout fetch sites wired with right scopes;
 })
 
 await check('6b. Strip, registry, .env.example, and server-side fence', () => {
-  // Strip restores every modified file byte-for-byte to BASE_COMMIT
+  const peelLaterPeers = (rel, text) => {
+    const at = registry.LATER_STRIPS.indexOf(stripStudioRow5BrowserTicket)
+    const later = at === -1 ? [] : registry.LATER_STRIPS.slice(at + 1).reverse()
+    return later.reduce((out, strip) => {
+      const next = typeof strip === 'function' ? strip(rel, out) : out
+      return typeof next === 'string' ? next : out
+    }, text)
+  }
+
+  // Strip restores every modified file byte-for-byte to BASE_COMMIT (after peeling later registered peers)
   for (const rel of Object.keys(STUDIO_ROW5_BROWSER_TICKET_REVERSE_HUNKS)) {
-    const now = read(rel)
+    const now = peelLaterPeers(rel, read(rel))
     const stripped = stripStudioRow5BrowserTicket(rel, now)
     const base = git('show', `${STUDIO_ROW5_BROWSER_TICKET_BASE_COMMIT}:${rel}`)
     assert.equal(stripped, base, `${rel}: strip restores base byte-for-byte`)
@@ -446,14 +454,14 @@ await check('6b. Strip, registry, .env.example, and server-side fence', () => {
   // .env.example
   const envNow = read('.env.example')
   const envBase = git('show', `${STUDIO_ROW5_BROWSER_TICKET_BASE_COMMIT}:.env.example`)
-  assert.equal(stripStudioRow5BrowserTicket('.env.example', envNow), envBase, '.env.example restores to base byte-for-byte')
+  assert.equal(stripStudioRow5BrowserTicket('.env.example', peelLaterPeers('.env.example', envNow)), envBase, '.env.example restores to base byte-for-byte')
   assert.equal((envNow.match(/^NEXT_PUBLIC_STUDIO_LAYOUT_API_TICKET_ENABLED="false"$/gm) || []).length, 1, '.env.example documents flag as "false" once')
   assert.deepEqual(STUDIO_ROW5_BROWSER_TICKET_FLAGS, [FLAG])
 
   // Registry
   const regNow = read('scripts/studio-later-changes.mjs')
   const regBase = git('show', `${STUDIO_ROW5_BROWSER_TICKET_BASE_COMMIT}:scripts/studio-later-changes.mjs`)
-  assert.equal(stripStudioRow5BrowserTicket('scripts/studio-later-changes.mjs', regNow), regBase, 'registry restores to base byte-for-byte')
+  assert.equal(stripStudioRow5BrowserTicket('scripts/studio-later-changes.mjs', peelLaterPeers('scripts/studio-later-changes.mjs', regNow)), regBase, 'registry restores to base byte-for-byte')
   assert.equal((regNow.match(/studio-row5-browser-ticket-strip\.mjs/g) || []).length, 3, 'registry has exactly 3 lines')
   assert.equal(STUDIO_ROW5_BROWSER_TICKET_REGISTRY_LINES.length, 3)
   assert.ok(registry.LATER_STRIPS.includes(stripStudioRow5BrowserTicket), 'strip registered in LATER_STRIPS')

@@ -1118,7 +1118,15 @@ await check("12. Strip-to-base byte-identity, idempotency, registry registration
     assert.ok(fs.existsSync(path.join(root, rel)), `${rel} exists`)
   }
 
-  // Every modified file restores byte-for-byte to M358
+  // Every modified file in Card 4's scope restores byte-for-byte to M358 after peeling later registered peers
+  const peelLaterPeers = (rel, text) => {
+    const at = LATER_STRIPS.indexOf(stripStudioCard4FirmLogo)
+    const later = at === -1 ? [] : LATER_STRIPS.slice(at + 1).reverse()
+    return later.reduce((out, strip) => {
+      const next = typeof strip === "function" ? strip(rel, out) : out
+      return typeof next === "string" ? next : out
+    }, text)
+  }
   const TAUGHT_PROOFS = new Set([
     "scripts/test-studio-p2-profile-page.mjs",
     "scripts/test-atlas-details-harness.mjs",
@@ -1128,10 +1136,10 @@ await check("12. Strip-to-base byte-identity, idempotency, registry registration
   const modified = git("diff", "--name-only", "--diff-filter=M", STUDIO_CARD4_FIRM_LOGO_BASE_COMMIT)
     .trim()
     .split("\n")
-    .filter(Boolean)
-  assert.equal(modified.length, 19, "exact 19 modified files")
+    .filter((rel) => Boolean(rel) && STUDIO_CARD4_FIRM_LOGO_SCOPE_FILES.has(rel))
+  assert.equal(modified.length, 19, "exact 19 modified files in Card 4 scope")
   for (const rel of modified) {
-    const cur = read(rel)
+    const cur = peelLaterPeers(rel, read(rel))
     const base = git("show", `${STUDIO_CARD4_FIRM_LOGO_BASE_COMMIT}:${rel}`)
     const stripped = stripStudioCard4FirmLogo(rel, cur)
     assert.equal(stripped, base, `${rel}: strip restores base byte-for-byte`)
@@ -1139,13 +1147,13 @@ await check("12. Strip-to-base byte-identity, idempotency, registry registration
     if (TAUGHT_PROOFS.has(rel)) {
       assert.equal(stripLaterChanges(rel, stripped), stripLaterChanges(rel, base), `${rel}: taught proof stripped first then registry matches base`)
     } else {
-      assert.equal(stripLaterChanges(rel, cur), stripLaterChanges(rel, base), `${rel}: stripLaterChanges matches base`)
+      assert.equal(stripLaterChanges(rel, read(rel)), stripLaterChanges(rel, base), `${rel}: stripLaterChanges matches base`)
     }
   }
 
-  // .env.example tail check
+  // .env.example block check (stack-tolerant when later PRs append blocks)
   const envText = read(".env.example")
-  assert.ok(envText.endsWith("\n" + STUDIO_CARD4_FIRM_LOGO_ENV_BLOCK), ".env.example ends cleanly with Card 4 env block")
+  assert.ok(envText.includes("\n" + STUDIO_CARD4_FIRM_LOGO_ENV_BLOCK), ".env.example includes Card 4 env block")
   assert.ok(envText.includes('STUDIO_FIRM_LOGO_UPLOAD_ENABLED="false"'))
   assert.ok(envText.includes('NEXT_PUBLIC_STUDIO_FIRM_LOGO_UPLOAD_ENABLED="false"'))
   assert.ok(envText.includes('DECKSTER_LOGO_STORAGE_ORIGIN=""'))

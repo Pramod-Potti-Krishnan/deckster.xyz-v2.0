@@ -1,7 +1,7 @@
 // Pure zero-I/O strip for OWNER-G Director Chat GFM + 320px Format Inspector Narrow UX (default-OFF).
-// Restores every modified file byte-for-byte to origin/uat base 0db0c6ec2bad0dcec9233631abd97af67e69af42.
+// Restores every modified file byte-for-byte to origin/uat base 3cdcaf7e81b583e2e4eb9ef2369520656c09efc7.
 
-export const STUDIO_CHAT_GFM_FORMAT_UX_BASE_COMMIT = '0db0c6ec2bad0dcec9233631abd97af67e69af42'
+export const STUDIO_CHAT_GFM_FORMAT_UX_BASE_COMMIT = '3cdcaf7e81b583e2e4eb9ef2369520656c09efc7'
 
 export const STUDIO_CHAT_GFM_FORMAT_UX_FLAGS = [
   'NEXT_PUBLIC_STUDIO_CHAT_GFM_ENABLED',
@@ -33,8 +33,6 @@ export const STUDIO_CHAT_GFM_FORMAT_UX_SCOPE_FILES = [
   'scripts/test-studio-arrange.mjs',
   'scripts/test-studio-chat-gfm-and-format-ux.mjs',
   'scripts/test-studio-chat-undo-v2.mjs',
-  'scripts/test-studio-kg-consent-me-twins.mjs',
-  'scripts/test-studio-row5-browser-ticket.mjs',
 ]
 
 export const STUDIO_CHAT_GFM_FORMAT_UX_REVERSE_HUNKS = {
@@ -126,26 +124,6 @@ export const STUDIO_CHAT_GFM_FORMAT_UX_REVERSE_HUNKS = {
     [
       "    welcomeTrimStrip.stripWelcomeTrim = ((orig, gfm) => (rel, text) => orig(rel, gfm.stripStudioChatGfmFormatUx(rel, text)))(welcomeTrimStrip.stripWelcomeTrim, await import('./studio-chat-gfm-format-ux-strip.mjs')) // CHAT-GFM-FORMAT-UX\n",
       '',
-    ],
-  ],
-  'scripts/test-studio-row5-browser-ticket.mjs': [
-    [
-      "import { stripStudioChatGfmFormatUx } from './studio-chat-gfm-format-ux-strip.mjs' // CHAT-GFM-FORMAT-UX\n",
-      '',
-    ],
-    [
-      "const read = rel => stripStudioChatGfmFormatUx(rel, fs.readFileSync(path.join(root, rel), 'utf8')) // CHAT-GFM-FORMAT-UX\n",
-      "const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')\n",
-    ],
-  ],
-  'scripts/test-studio-kg-consent-me-twins.mjs': [
-    [
-      "import { stripStudioChatGfmFormatUx } from './studio-chat-gfm-format-ux-strip.mjs' // CHAT-GFM-FORMAT-UX\n",
-      '',
-    ],
-    [
-      "  return stripStudioChatGfmFormatUx(rel, readFileSync(new URL('../' + rel, import.meta.url), 'utf8')) // CHAT-GFM-FORMAT-UX\n",
-      "  return readFileSync(new URL('../' + rel, import.meta.url), 'utf8')\n",
     ],
   ],
 }

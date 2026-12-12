@@ -21,8 +21,7 @@ import {
   KG_CONSENT_ME_TWINS_SERVER_FLAG,
   stripKgConsentMeTwins,
 } from './studio-kg-consent-me-twins-strip.mjs'
-import { stripLaterChanges } from './studio-later-changes.mjs'
-import { stripStudioChatGfmFormatUx } from './studio-chat-gfm-format-ux-strip.mjs' // CHAT-GFM-FORMAT-UX
+import { LATER_STRIPS, stripLaterChanges } from './studio-later-changes.mjs'
 
 const require = createRequire(import.meta.url)
 const ts = require('typescript')
@@ -51,7 +50,7 @@ function git(...args) {
 }
 
 function readRel(rel) {
-  return stripStudioChatGfmFormatUx(rel, readFileSync(new URL('../' + rel, import.meta.url), 'utf8')) // CHAT-GFM-FORMAT-UX
+  return readFileSync(new URL('../' + rel, import.meta.url), 'utf8')
 }
 
 function world({
@@ -202,11 +201,19 @@ test('CA-29 strip restores every edited file byte-for-byte, ENV_BLOCK ends with 
   assert.ok(KG_CONSENT_ME_TWINS_SCOPE_FILES.size === 16, 'exact 16-file amended fence')
 
   // The shared files also contain the already-landed UAT wallet settings and strip registration.
+  const peelLaterPeers = (rel, text) => {
+    const at = LATER_STRIPS.indexOf(stripKgConsentMeTwins)
+    const later = at === -1 ? [] : LATER_STRIPS.slice(at + 1).reverse()
+    return later.reduce((out, strip) => {
+      const next = typeof strip === 'function' ? strip(rel, out) : out
+      return typeof next === 'string' ? next : out
+    }, text)
+  }
   const fileBases = Object.keys(KG_CONSENT_ME_TWINS_REVERSE_HUNKS).map(rel => [rel, BASE])
   fileBases.push(['.env.example', SHARED_FILES_BASE], ['scripts/studio-later-changes.mjs', SHARED_FILES_BASE])
   for (const [rel, base] of fileBases) {
     const baseText = git('show', `${base}:${rel}`)
-    const stripped = stripKgConsentMeTwins(rel, readRel(rel))
+    const stripped = stripKgConsentMeTwins(rel, peelLaterPeers(rel, readRel(rel)))
     assert.equal(stripped, baseText, `own strip restores ${rel} to ${base}`)
   }
 
