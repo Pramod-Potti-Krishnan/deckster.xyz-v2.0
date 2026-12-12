@@ -1,7 +1,7 @@
 // Pure zero-I/O strip for OWNER-G CA2-064 Doc D T2 Template-Upload Custody Sender Seam (default-OFF).
-// Restores every modified file byte-for-byte to origin/uat base 0db0c6ec2bad0dcec9233631abd97af67e69af42.
+// Restores every modified file byte-for-byte to origin/uat base d6ea813686565c5dbdcb3003e98bd56e9a2de06c.
 
-export const STUDIO_TEMPLATE_UPLOAD_INTENT_BASE_COMMIT = '0db0c6ec2bad0dcec9233631abd97af67e69af42'
+export const STUDIO_TEMPLATE_UPLOAD_INTENT_BASE_COMMIT = 'd6ea813686565c5dbdcb3003e98bd56e9a2de06c'
 
 export const STUDIO_TEMPLATE_UPLOAD_INTENT_FLAGS = [
   'NEXT_PUBLIC_STUDIO_TEMPLATE_UPLOAD_INTENT_ENABLED',
@@ -28,8 +28,6 @@ export const STUDIO_TEMPLATE_UPLOAD_INTENT_SCOPE_FILES = [
   'lib/studio-template-upload-intent.ts',
   'scripts/studio-later-changes.mjs',
   'scripts/studio-template-upload-intent-strip.mjs',
-  'scripts/test-studio-kg-consent-me-twins.mjs',
-  'scripts/test-studio-row5-browser-ticket.mjs',
   'scripts/test-studio-template-upload-intent.mjs',
 ]
 
@@ -68,26 +66,6 @@ export const STUDIO_TEMPLATE_UPLOAD_INTENT_REVERSE_HUNKS = {
     [
       "        if (process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_UPLOAD_INTENT_ENABLED === 'true' && !checkpoint.sessionCreated) { const dbSession = await createSession(newSessionId, `Template: ${file.name}`); if (!live()) return; if (!dbSession) throw new Error('Failed to create a new builder session'); checkpoint.sessionCreated = true } // CA2-064-TEMPLATE-UPLOAD-INTENT\n",
       '',
-    ],
-  ],
-  'scripts/test-studio-row5-browser-ticket.mjs': [
-    [
-      "import { stripStudioTemplateUploadIntent } from './studio-template-upload-intent-strip.mjs' // CA2-064-TEMPLATE-UPLOAD-INTENT\n",
-      '',
-    ],
-    [
-      "const read = rel => stripStudioTemplateUploadIntent(rel, fs.readFileSync(path.join(root, rel), 'utf8')) // CA2-064-TEMPLATE-UPLOAD-INTENT\n",
-      "const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')\n",
-    ],
-  ],
-  'scripts/test-studio-kg-consent-me-twins.mjs': [
-    [
-      "import { stripStudioTemplateUploadIntent } from './studio-template-upload-intent-strip.mjs' // CA2-064-TEMPLATE-UPLOAD-INTENT\n",
-      '',
-    ],
-    [
-      "  return stripStudioTemplateUploadIntent(rel, readFileSync(new URL('../' + rel, import.meta.url), 'utf8')) // CA2-064-TEMPLATE-UPLOAD-INTENT\n",
-      "  return readFileSync(new URL('../' + rel, import.meta.url), 'utf8')\n",
     ],
   ],
 }
