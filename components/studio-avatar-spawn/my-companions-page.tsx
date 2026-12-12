@@ -4,7 +4,8 @@
 // LIST ONLY: the signed-in owner's own companions from GET /api/avatar/companions (the server decides who the owner is), each with its portrait (its pack's portrait-512.webp through the pack route, Felix's when that does not
 // load: the mock's CompanionThumb, reused) and its name. No Pick, no Create, no Delete, no file input: there is nothing real to upload to until Step B. The look is the mock list's (studio-avatar-spawn.css, unchanged).
 // No console call; the only request is the lib's (lib/studio-my-companions.ts loadMyCompanions), made in the browser after the first render.
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useAuth } from '@/hooks/use-auth'
 import { STUDIO_MY_COMPANIONS_ENABLED, loadMyCompanions, type MyCompanion, type MyCompanionsFetch } from '@/lib/studio-my-companions'
 import { CompanionThumb } from './steps'
 import './studio-avatar-spawn.css'
@@ -42,16 +43,26 @@ export function MyCompanionsList({ view }: { view: MyCompanionsView }) {
   )
 }
 
-/** The owner's list, asked for once after the first render. `fetchFn` is the browser's fetch unless a test hands in its own. */
+/** Ask for the list once per authenticated account. `fetchFn` is the browser's fetch unless a test hands in its own. */
 function MyCompanionsLoader({ fetchFn }: { fetchFn?: MyCompanionsFetch }) {
-  const [view, setView] = useState<MyCompanionsView>({ state: 'loading' })
+  const { user, isLoading, isAuthenticated } = useAuth()
+  const account = !isLoading && isAuthenticated && typeof user?.id === 'string' && user.id.trim() ? user.id : null
+  // Hide the prior list during render, before effect cleanup. A return to
+  // the same account after a switch must still wait for its own fresh list.
+  const session = useMemo(() => account === null ? null : Symbol(), [account])
+  const [result, setResult] = useState<{ session: symbol; view: MyCompanionsView } | null>(null)
   useEffect(() => {
+    setResult(null)
+    if (session === null) return
     let live = true
     const get = fetchFn ?? (typeof window !== 'undefined' && typeof window.fetch === 'function' ? window.fetch.bind(window) : null)
-    void loadMyCompanions(get).then(list => { if (live) setView(list ? { state: 'ready', entries: list } : { state: 'error' }) })
+    void loadMyCompanions(get).then(list => {
+      if (live) setResult({ session, view: list ? { state: 'ready', entries: list } : { state: 'error' } })
+    })
     return () => { live = false }
-  }, [fetchFn])
-  return <MyCompanionsList view={view} />
+  }, [session, fetchFn])
+  if (session === null && !isLoading) return <MyCompanionsList view={{ state: 'error' }} />
+  return <MyCompanionsList view={result?.session === session ? result.view : { state: 'loading' }} />
 }
 
 export function MyCompanionsPage({ fetchFn }: { fetchFn?: MyCompanionsFetch }) {
