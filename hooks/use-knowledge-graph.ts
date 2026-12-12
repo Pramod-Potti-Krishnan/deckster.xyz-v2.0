@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react
 import { useSession } from 'next-auth/react'
 import { useSubscription } from './use-subscription'
 import { isKgEntitled } from '@/lib/kg-entitlement'
+import { CURRENT_KG_CONSENT_VERSION, evaluateKgConsentState, getCurrentKgConsentPolicy, isStudioKgConsentV2Enabled } from '@/lib/kg-consent-policy' // KG-CONSENT-ME-TWINS
 
 interface KgSettings {
   user_id: string
@@ -11,6 +12,8 @@ interface KgSettings {
   consent_at: string | null
   created_at: string | null
   updated_at: string | null
+  current_consent_version?: string | null // KG-CONSENT-ME-TWINS
+  reconsent_required?: boolean | null // KG-CONSENT-ME-TWINS
   /** Set by the proxy when the KG backend is unreachable / not activated. */
   service_unavailable?: boolean
   /** Readiness probe result forwarded by the settings proxy. */
@@ -39,6 +42,8 @@ interface PurgeResult {
   nodes_deleted: number
   edges_deleted: number
   evidence_deleted: number
+  identifiers_erased?: number | null // KG-CONSENT-ME-TWINS
+  limit_note?: string | null // KG-CONSENT-ME-TWINS
 }
 
 function usePaidKnowledgeGraph(enabled: boolean) {
@@ -186,7 +191,7 @@ function usePaidKnowledgeGraph(enabled: boolean) {
     }
   }, [])
 
-  const subscribe = useCallback(async (): Promise<boolean> => {
+  const subscribe = useCallback(async (consentVersion?: string): Promise<boolean> => { // KG-CONSENT-ME-TWINS
     if (!paidMountedRef.current || !enabled || !userId || paidContextRef.current.lifetime !== paidLifetime) return false
     settingsAbortRef.current?.abort()
     settingsGenerationRef.current += 1
@@ -200,8 +205,10 @@ function usePaidKnowledgeGraph(enabled: boolean) {
       mutationGenerationRef.current === generation &&
       currentEntitlementKeyRef.current === requestKey && paidContextRef.current.lifetime === paidLifetime
     try {
+      const consentV2 = isStudioKgConsentV2Enabled() // KG-CONSENT-ME-TWINS
       const resp = await fetch('/api/knowledge-graph/subscribe', {
         method: 'POST',
+        ...(consentV2 ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ consent_version: consentVersion ?? CURRENT_KG_CONSENT_VERSION }) } : {}), // KG-CONSENT-ME-TWINS
         signal: controller.signal,
       })
       if (resp.ok) {
@@ -341,7 +348,11 @@ function usePaidKnowledgeGraph(enabled: boolean) {
 
   const accessResolved = resolvedEntitlementKey === entitlementKey && resolvedPaidLifetime === paidLifetime
   const currentSettings = accessResolved ? settings : null
+  const consentV2 = isStudioKgConsentV2Enabled() // KG-CONSENT-ME-TWINS
+  const consentEval = consentV2 ? evaluateKgConsentState(currentSettings) : null // KG-CONSENT-ME-TWINS
   const isSubscribed = !!(currentSettings?.subscribed && currentSettings?.cross_session_enabled)
+  const reconsentRequired = Boolean(consentEval?.reconsentRequired) // KG-CONSENT-ME-TWINS
+  const currentConsentPolicy = consentV2 ? getCurrentKgConsentPolicy() : null // KG-CONSENT-ME-TWINS
   const accessLoading =
     sessionStatus === 'loading' ||
     subscriptionLoading ||
@@ -353,6 +364,8 @@ function usePaidKnowledgeGraph(enabled: boolean) {
     isPremium: isEntitled,
     isEntitled,
     isSubscribed,
+    reconsentRequired, // KG-CONSENT-ME-TWINS
+    currentConsentPolicy, // KG-CONSENT-ME-TWINS
     serviceAvailable: accessResolved ? serviceAvailable : true,
     isLoading: accessLoading,
     error: accessResolved ? error : null,
@@ -509,7 +522,7 @@ function useKnowledgeManagement(enabled: boolean, paid: ReturnType<typeof usePai
     }
   }, [])
 
-  const mutate = useCallback(async (action: 'subscribe' | 'unsubscribe' | 'purge'): Promise<KgSettings | PurgeResult | null> => {
+  const mutate = useCallback(async (action: 'subscribe' | 'unsubscribe' | 'purge', consentVersion?: string): Promise<KgSettings | PurgeResult | null> => { // KG-CONSENT-ME-TWINS
     const live = liveRef.current
     if (!mountedRef.current || !enabled || !authenticated || live.owner !== owner || live.lifetime !== lifetime ||
       live.actionLifetime !== actionLifetime || !live.managementReady || readBusyRef.current || mutationBusyRef.current ||
@@ -525,7 +538,8 @@ function useKnowledgeManagement(enabled: boolean, paid: ReturnType<typeof usePai
     let receipt: KgSettings | PurgeResult | null = null
     try {
       dispatchedRef.current = { owner, action }
-      const response = await fetch(`/api/knowledge-graph/${action}`, { method: action === 'purge' ? 'DELETE' : 'POST', signal: controller.signal })
+      const sendVersion = action === 'subscribe' && isStudioKgConsentV2Enabled() // KG-CONSENT-ME-TWINS
+      const response = await fetch(`/api/knowledge-graph/${action}`, { method: action === 'purge' ? 'DELETE' : 'POST', ...(sendVersion ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ consent_version: consentVersion ?? CURRENT_KG_CONSENT_VERSION }) } : {}), signal: controller.signal }) // KG-CONSENT-ME-TWINS
       if (!isCurrent()) return null
       const body = await response.json().catch(() => null)
       if (!isCurrent()) return null
@@ -561,12 +575,15 @@ function useKnowledgeManagement(enabled: boolean, paid: ReturnType<typeof usePai
     return receipt
   }, [enabled, authenticated, owner, lifetime, actionLifetime, readSettings])
 
-  const subscribe = useCallback(async () => Boolean(await mutate('subscribe')), [mutate])
+  const subscribe = useCallback(async (consentVersion?: string) => Boolean(await mutate('subscribe', consentVersion)), [mutate]) // KG-CONSENT-ME-TWINS
   const unsubscribe = useCallback(async () => Boolean(await mutate('unsubscribe')), [mutate])
   const purge = useCallback(async (): Promise<PurgeResult | null> => {
     const receipt = await mutate('purge')
     return receipt && 'nodes_deleted' in receipt ? receipt : null
   }, [mutate])
+
+  const consentV2 = isStudioKgConsentV2Enabled() // KG-CONSENT-ME-TWINS
+  const mgmtConsentEval = consentV2 ? evaluateKgConsentState(currentRecord?.verified ? currentRecord.settings : null) : null // KG-CONSENT-ME-TWINS
 
   return {
     settings: currentRecord?.settings || null,
@@ -574,6 +591,8 @@ function useKnowledgeManagement(enabled: boolean, paid: ReturnType<typeof usePai
     serviceAvailable: !!currentRecord?.verified,
     error: currentRecord?.error || null,
     isSubscribed: !!(currentRecord?.verified && currentRecord.settings?.subscribed && currentRecord.settings.cross_session_enabled),
+    reconsentRequired: Boolean(mgmtConsentEval?.reconsentRequired), // KG-CONSENT-ME-TWINS
+    currentConsentPolicy: consentV2 ? getCurrentKgConsentPolicy() : null, // KG-CONSENT-ME-TWINS
     isLoading: paid.sessionStatus === 'loading' || (enabled && authenticated && (!currentRecord || currentReadLoading && !currentRecord.settings)),
     settingsRefreshing: !!currentReadLoading,
     isMutating: !!currentMutation?.pending,

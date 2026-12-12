@@ -11,9 +11,11 @@ import { Separator } from "@/components/ui/separator"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Brain, Trash2, AlertTriangle, Lock, ArrowLeft, RefreshCw } from "lucide-react"
 import Link from "next/link"
+import { CURRENT_KG_CONSENT_VERSION, formatPurgeReceiptMessage, getCurrentKgConsentPolicy, isStudioKgConsentV2Enabled } from "@/lib/kg-consent-policy" // KG-CONSENT-ME-TWINS
 
 export const dynamic = "force-dynamic"
 const STUDIO_SHELL = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === "true"
+const CONSENT_V2 = typeof isStudioKgConsentV2Enabled === "function" && isStudioKgConsentV2Enabled() // KG-CONSENT-ME-TWINS
 type KnowledgeGraphAccess = ReturnType<typeof useKnowledgeGraph>
 
 function recordedDate(value: string | null | undefined) {
@@ -35,6 +37,8 @@ function KnowledgeGraphSettingsForAccount({ kg }: { kg: KnowledgeGraphAccess }) 
   const [purgeLoading, setPurgeLoading] = useState(false)
   const [purgeUnconfirmed, setPurgeUnconfirmed] = useState(false)
   const [operationNotice, setOperationNotice] = useState<string | null>(null)
+  const [policyAccepted, setPolicyAccepted] = useState(false) // KG-CONSENT-ME-TWINS
+  const consentPolicy = CONSENT_V2 ? (kg.currentConsentPolicy ?? getCurrentKgConsentPolicy()) : null // KG-CONSENT-ME-TWINS
   const actionGenerationRef = useRef(0)
   const mutationBusyRef = useRef(false)
   const confirmationRef = useRef<string | null>(null)
@@ -53,7 +57,9 @@ function KnowledgeGraphSettingsForAccount({ kg }: { kg: KnowledgeGraphAccess }) 
   const isCurrent = () => mountedRef.current && liveRef.current.authenticated && liveRef.current.ownerLifetime === ownerLifetime
   const canStart = () => isCurrent() && liveRef.current.ready && !mutationBusyRef.current && !kg.isMutating && !kg.settingsRefreshing
   const recordVerified = !!(kg.settings && kg.capability.available && kg.serviceAvailable)
+  const reconsentRequired = Boolean(CONSENT_V2 && recordVerified && kg.reconsentRequired) // KG-CONSENT-ME-TWINS
   const consentEnabled = !!(recordVerified && kg.settings?.cross_session_enabled)
+  const consentActive = consentEnabled && !reconsentRequired // KG-CONSENT-ME-TWINS
 
   useLayoutEffect(() => {
     if (retiredLifetimeRef.current === ownerLifetime) return
@@ -68,6 +74,7 @@ function KnowledgeGraphSettingsForAccount({ kg }: { kg: KnowledgeGraphAccess }) 
     setToggleLoading(false)
     setPurgeLoading(false)
     setPurgeUnconfirmed(interruptedRef.current)
+    setPolicyAccepted(false) // KG-CONSENT-ME-TWINS
     setOperationNotice(interruptedRef.current ? "A previous management request is unconfirmed after access changed. Already dispatched work may have completed. Check the current settings before deciding whether to send another request." : null)
   }, [ownerLifetime])
   useLayoutEffect(() => {
@@ -87,7 +94,7 @@ function KnowledgeGraphSettingsForAccount({ kg }: { kg: KnowledgeGraphAccess }) 
   const busy = toggleLoading || purgeLoading || kg.isMutating || kg.settingsRefreshing
   const retrySettings = () => { if (!isCurrent() || mutationBusyRef.current || kg.isMutating) return; void kg.refetch() }
   const toggleConsent = async (checked: boolean) => {
-    if (!canStart() || confirmationRef.current || (checked && !liveRef.current.canEnable)) return
+    if (!canStart() || confirmationRef.current || (checked && !liveRef.current.canEnable) || (checked && CONSENT_V2 && !policyAccepted)) return // KG-CONSENT-ME-TWINS
     mutationBusyRef.current = true
     interruptedRef.current = false
     const generation = ++actionGenerationRef.current
@@ -96,8 +103,9 @@ function KnowledgeGraphSettingsForAccount({ kg }: { kg: KnowledgeGraphAccess }) 
     setPurgeResult(null)
     setPurgeUnconfirmed(false)
     try {
-      const confirmed = checked ? await kg.subscribe() : await kg.unsubscribe()
+      const confirmed = checked ? await kg.subscribe(CONSENT_V2 ? (consentPolicy?.version ?? CURRENT_KG_CONSENT_VERSION) : undefined) : await kg.unsubscribe() // KG-CONSENT-ME-TWINS
       if (!isCurrent() || actionGenerationRef.current !== generation) return
+      if (confirmed && checked && CONSENT_V2) setPolicyAccepted(false) // KG-CONSENT-ME-TWINS
       setOperationNotice(confirmed ? checked ? "Across-deck consent enabled and checked against the current record." : "Across-deck consent paused and checked against the current record. Retained Knowledge Graph data was not requested for deletion." : "The consent change was not confirmed. Already dispatched work may have completed. Retry settings to review the current record before trying again.")
     } catch {
       if (isCurrent() && actionGenerationRef.current === generation) setOperationNotice("The consent change was not confirmed. Check the current settings before trying again.")
@@ -123,7 +131,7 @@ function KnowledgeGraphSettingsForAccount({ kg }: { kg: KnowledgeGraphAccess }) 
         confirmationRef.current = null
         returnFocusRef.current = true
         setShowPurgeConfirm(false)
-        setPurgeResult(`Deletion receipt acknowledged: ${result.nodes_deleted} entities, ${result.edges_deleted} relations, and ${result.evidence_deleted} evidence items removed. Settings record removed: ${result.settings_deleted ? "yes" : "no"}. This receipt does not describe uploaded files or presentations.`)
+        setPurgeResult(CONSENT_V2 ? formatPurgeReceiptMessage(result) : `Deletion receipt acknowledged: ${result.nodes_deleted} entities, ${result.edges_deleted} relations, and ${result.evidence_deleted} evidence items removed. Settings record removed: ${result.settings_deleted ? "yes" : "no"}. This receipt does not describe uploaded files or presentations.`) // KG-CONSENT-ME-TWINS
       } else setPurgeUnconfirmed(true)
     } catch {
       if (isCurrent() && actionGenerationRef.current === generation) setPurgeUnconfirmed(true)
@@ -152,18 +160,20 @@ function KnowledgeGraphSettingsForAccount({ kg }: { kg: KnowledgeGraphAccess }) 
       </section>
       <div data-studio-knowledge-settings-consent={STUDIO_SHELL ? "true" : undefined} className="flex items-center justify-between">
         <div className="space-y-0.5"><Label htmlFor="knowledge-graph-subscription">Across-deck Knowledge consent</Label><p id="knowledge-graph-subscription-help" className="text-sm text-muted-foreground">Pause existing consent to stop engagement while retaining graph data. Enabling or resuming requires verified paid eligibility.</p></div>
-        <Switch id="knowledge-graph-subscription" aria-label="Across-deck Knowledge consent" aria-describedby="knowledge-graph-subscription-help" aria-busy={toggleLoading} checked={consentEnabled} disabled={busy || confirmationVisible || !kg.managementReady || (!consentEnabled && (kg.isEntitlementLoading || !kg.isEntitled))} onCheckedChange={toggleConsent} />
+        <Switch id="knowledge-graph-subscription" aria-label="Across-deck Knowledge consent" aria-describedby="knowledge-graph-subscription-help" aria-busy={toggleLoading} checked={CONSENT_V2 ? consentActive : consentEnabled} disabled={busy || confirmationVisible || !kg.managementReady || (!(CONSENT_V2 ? consentActive : consentEnabled) && (kg.isEntitlementLoading || !kg.isEntitled || (CONSENT_V2 && !policyAccepted)))} onCheckedChange={toggleConsent} /> {/* KG-CONSENT-ME-TWINS */}
       </div>
+      {CONSENT_V2 && reconsentRequired && consentPolicy && <Alert data-studio-knowledge-settings-reconsent="true" className="border-amber-300 dark:border-amber-800"><AlertTriangle className="h-4 w-4 text-amber-600" /><AlertDescription className="space-y-3"><p><strong>Consent update required ({consentPolicy.version}):</strong> {consentPolicy.retainedUnusedNotice}</p><div className="flex flex-wrap gap-2"><Button size="sm" disabled={busy || confirmationVisible || !kg.managementReady || !kg.isEntitled || kg.isEntitlementLoading || !policyAccepted} onClick={() => void toggleConsent(true)}>Accept {consentPolicy.version} and resume</Button><Button size="sm" variant="outline" disabled={busy || confirmationVisible || !kg.managementReady} onClick={() => void toggleConsent(false)}>Pause instead</Button></div></AlertDescription></Alert>} {/* KG-CONSENT-ME-TWINS */}
+      {CONSENT_V2 && consentPolicy && (!consentActive) && <section data-studio-knowledge-settings-policy="true" aria-label="Knowledge Graph consent policy" className="space-y-2 rounded-lg border p-4 text-sm"><div className="flex items-center justify-between gap-2"><strong>{consentPolicy.title}</strong><span data-studio-knowledge-settings-policy-version={consentPolicy.version} className="rounded border px-2 py-0.5 font-mono text-xs">{consentPolicy.version}</span></div><p className="text-muted-foreground">{consentPolicy.summary}</p><ul className="list-disc space-y-1 pl-5 text-muted-foreground">{consentPolicy.disclosures.map((line, i) => <li key={i}>{line}</li>)}</ul><label htmlFor="knowledge-graph-consent-ack" className="flex items-start gap-2 pt-1"><input id="knowledge-graph-consent-ack" type="checkbox" checked={policyAccepted} disabled={busy || !kg.managementReady} onChange={(e) => setPolicyAccepted(e.target.checked)} className="mt-1" /><span>I have read and accept the Knowledge Graph consent policy version {consentPolicy.version}.</span></label></section>} {/* KG-CONSENT-ME-TWINS */}
       {kg.error && <p data-studio-knowledge-settings-error={STUDIO_SHELL ? "true" : undefined} role="alert" className="text-sm text-red-600">{kg.error}</p>}
       {currentPresentation && operationNotice && <p data-studio-knowledge-settings-notice="true" role="status" className="text-sm">{operationNotice}</p>}
       {currentPresentation && purgeResult && <p data-studio-knowledge-settings-result={STUDIO_SHELL ? "true" : undefined} role="status" className="text-sm text-green-600">{purgeResult}</p>}
       {recordVerified && kg.settings && <details data-studio-knowledge-settings-record="true"><summary>Recorded consent details</summary><dl><dt>Subscription record</dt><dd>{kg.settings.subscribed ? "Enabled" : "Disabled"}</dd><dt>Across decks</dt><dd>{kg.settings.cross_session_enabled ? "Enabled" : "Disabled"}</dd><dt>Consent version</dt><dd>{kg.settings.consent_version || "Not recorded"}</dd><dt>Consent recorded</dt><dd>{recordedDate(kg.settings.consent_at)}</dd><dt>Last updated</dt><dd>{recordedDate(kg.settings.updated_at)}</dd></dl><p className="px-3 pb-3 text-xs">These settings do not report the contents or size of retained graph data.</p></details>}
       <Separator />
       {!confirmationVisible ? <div data-studio-knowledge-settings-delete={STUDIO_SHELL ? "true" : undefined} className="flex items-center justify-between rounded-lg border border-red-200 p-4 dark:border-red-900/50">
-        <div className="flex items-center gap-3"><Trash2 className="h-5 w-5 text-red-500" /><div><p className="font-medium text-red-700 dark:text-red-400">Delete retained Knowledge Graph data</p><p className="text-sm text-muted-foreground">This requests deletion of graph records, not uploaded files or presentations. Availability does not establish how much data is retained.</p></div></div>
+        <div className="flex items-center gap-3"><Trash2 className="h-5 w-5 text-red-500" /><div><p className="font-medium text-red-700 dark:text-red-400">Delete retained Knowledge Graph data</p><p className="text-sm text-muted-foreground">{CONSENT_V2 && consentPolicy ? consentPolicy.eraseScopeNotice : "This requests deletion of graph records, not uploaded files or presentations. Availability does not establish how much data is retained."}</p></div></div> {/* KG-CONSENT-ME-TWINS */}
         <Button ref={deleteButtonRef} data-studio-knowledge-settings-outline={STUDIO_SHELL ? "true" : undefined} variant="outline" className="text-red-600 hover:bg-red-50 hover:text-red-700" disabled={busy || !kg.managementReady} onClick={() => { if (!canStart()) return; confirmationRef.current = ownerLifetime; setPurgeUnconfirmed(false); setPurgeResult(null); setShowPurgeConfirm(true) }}>Delete</Button>
       </div> : <Alert data-studio-knowledge-settings-confirm={STUDIO_SHELL ? "true" : undefined} className="border-red-200 dark:border-red-900/50"><AlertTriangle className="h-4 w-4 text-red-600" /><AlertDescription className="space-y-4">
-        <p>This requests deletion of your retained Knowledge Graph entities, relations, evidence, and settings. Deletion cannot be undone once the service performs it. Uploaded files and presentations are not included in this request.</p>
+        <p>{CONSENT_V2 && consentPolicy ? `${consentPolicy.eraseScopeNotice} Deletion cannot be undone once the service performs it.` : "This requests deletion of your retained Knowledge Graph entities, relations, evidence, and settings. Deletion cannot be undone once the service performs it. Uploaded files and presentations are not included in this request."}</p> {/* KG-CONSENT-ME-TWINS */}
         {purgeLoading && <p role="status">Waiting for the deletion receipt. Do not change consent while this request is pending.</p>}
         {purgeUnconfirmed && <p role="alert">Deletion was not confirmed. Already dispatched work may have completed. Retry settings to check the current record before deciding whether to send another request.</p>}
         <div data-studio-knowledge-settings-actions={STUDIO_SHELL ? "true" : undefined} className="flex gap-2"><Button variant="destructive" size="sm" disabled={busy || !kg.managementReady} aria-busy={purgeLoading} onClick={deleteKnowledge}>{purgeLoading ? "Deleting…" : "Delete Knowledge data"}</Button><Button ref={cancelButtonRef} data-studio-knowledge-settings-outline={STUDIO_SHELL ? "true" : undefined} variant="outline" size="sm" disabled={purgeLoading || kg.isMutating} onClick={() => { if (!isCurrent() || mutationBusyRef.current) return; confirmationRef.current = null; returnFocusRef.current = true; setPurgeUnconfirmed(false); setShowPurgeConfirm(false) }}>Cancel</Button></div>
