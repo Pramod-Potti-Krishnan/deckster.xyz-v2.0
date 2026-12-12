@@ -192,8 +192,6 @@ await check('4a. Real wiring: pure insertions in app/builder/page.tsx, import-fr
     'scripts/studio-later-changes.mjs',
     'scripts/studio-live-slide-count-sync-strip.mjs',
     'scripts/test-studio-live-slide-list.mjs',
-    'scripts/test-studio-kg-consent-me-twins.mjs',
-    'scripts/test-studio-row5-browser-ticket.mjs',
   ])
   for (const f of diffFiles) {
     assert.ok(allowed.has(f), `file fence violated: unexpected touched file ${f}`)
@@ -350,7 +348,7 @@ for (const [name, from, to] of MUTANTS) {
   })
 }
 
-// 6. Strip identity against BASE_COMMIT (0db0c6ec2bad0dcec9233631abd97af67e69af42)
+// 6. Strip identity against BASE_COMMIT (772fa8acce50c060644210b643c82baa25ee41be)
 await check('6. Strip restores modified files byte-for-byte to BASE_COMMIT and is idempotent', async () => {
   const {
     STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT,
@@ -360,7 +358,7 @@ await check('6. Strip restores modified files byte-for-byte to BASE_COMMIT and i
   } = await import('./studio-live-slide-count-sync-strip.mjs')
   const { stripLaterEnvBlocks } = await import('./studio-later-changes.mjs')
 
-  assert.equal(STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT, '0db0c6ec2bad0dcec9233631abd97af67e69af42')
+  assert.equal(STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT, '772fa8acce50c060644210b643c82baa25ee41be')
   assert.ok(STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES.includes('app/builder/page.tsx'))
   assert.ok(STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES.includes('.env.example'))
   assert.ok(STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES.includes('scripts/studio-later-changes.mjs'))
@@ -368,7 +366,7 @@ await check('6. Strip restores modified files byte-for-byte to BASE_COMMIT and i
 
   const gitShow = rel => execFileSync('git', ['show', `${STUDIO_LIVE_SLIDE_COUNT_SYNC_BASE_COMMIT}:${rel}`], { cwd: root, encoding: 'utf8' })
 
-  for (const rel of ['app/builder/page.tsx', 'scripts/studio-later-changes.mjs', 'scripts/test-studio-kg-consent-me-twins.mjs']) {
+  for (const rel of ['app/builder/page.tsx', 'scripts/studio-later-changes.mjs']) {
     const current = read(rel)
     const stripped = stripStudioLiveSlideCountSync(rel, current)
     const base = gitShow(rel)

@@ -153,6 +153,8 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-row5-browser-ticket-strip.mjs')).STUDIO_ROW5_BROWSER_TICKET_SCOPE_FILES, // LATER-CHANGE: OWNER-G, Row 5 browser-side Layout REST API viewer-ticket auth (NEXT_PUBLIC_STUDIO_LAYOUT_API_TICKET_ENABLED)
   ...(await import('./studio-uat-monthly-cap-strip.mjs')).STUDIO_UAT_MONTHLY_CAP_SCOPE_FILES, // LATER-CHANGE: OWNER-G, UAT-only monthly wallet cap override (STUDIO_UAT_MONTHLY_CAP_CENTS)
   ...(await import('./studio-kg-consent-me-twins-strip.mjs')).KG_CONSENT_ME_TWINS_SCOPE_FILES, // LATER-CHANGE: L7 (LEAD-KG-AGCL), KG Studio /me write twins and versioned consent UI (STUDIO_KG_CONSENT_ME_TWINS_V1_ENABLED / NEXT_PUBLIC_STUDIO_KG_CONSENT_V2_ENABLED)
+  ...(await import('./studio-peel-later-peers-tests-strip.mjs')).STUDIO_PEEL_LATER_PEERS_TESTS_SCOPE_FILES, // LATER-CHANGE: OWNER-G, test-only later-peer peel fixes for card4/theme-auto/row5-browser-ticket proofs
+  ...(await import('./studio-chat-gfm-format-ux-strip.mjs')).STUDIO_CHAT_GFM_FORMAT_UX_SCOPE_FILES, // LATER-CHANGE: OWNER-G, Director chat GFM rendering and 320px Format inspector narrow-pane UX (NEXT_PUBLIC_STUDIO_CHAT_GFM_ENABLED / NEXT_PUBLIC_STUDIO_FORMAT_NARROW_UX_ENABLED)
   ...(await import('./studio-live-slide-count-sync-strip.mjs')).STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES, // LATER-CHANGE: OWNER-G, live slide count sync for @ mentions and chat element directives (NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED)
   // one line per later change, above this comment
 ])
@@ -254,6 +256,7 @@ export const LATER_ENV_BLOCKS = [
   (await import('./studio-row5-browser-ticket-strip.mjs')).STUDIO_ROW5_BROWSER_TICKET_ENV_BLOCK, // LATER-CHANGE: OWNER-G, Row 5 browser-side Layout REST API viewer-ticket auth (NEXT_PUBLIC_STUDIO_LAYOUT_API_TICKET_ENABLED)
   (await import('./studio-uat-monthly-cap-strip.mjs')).STUDIO_UAT_MONTHLY_CAP_ENV_BLOCK, // LATER-CHANGE: OWNER-G, UAT-only monthly wallet cap override (STUDIO_UAT_MONTHLY_CAP_CENTS)
   (await import('./studio-kg-consent-me-twins-strip.mjs')).KG_CONSENT_ME_TWINS_ENV_BLOCK, // LATER-CHANGE: L7 (LEAD-KG-AGCL), KG Studio /me write twins and versioned consent UI (STUDIO_KG_CONSENT_ME_TWINS_V1_ENABLED / NEXT_PUBLIC_STUDIO_KG_CONSENT_V2_ENABLED)
+  (await import('./studio-chat-gfm-format-ux-strip.mjs')).STUDIO_CHAT_GFM_FORMAT_UX_ENV_BLOCK, // LATER-CHANGE: OWNER-G, Director chat GFM rendering and 320px Format inspector narrow-pane UX (NEXT_PUBLIC_STUDIO_CHAT_GFM_ENABLED / NEXT_PUBLIC_STUDIO_FORMAT_NARROW_UX_ENABLED)
   (await import('./studio-live-slide-count-sync-strip.mjs')).STUDIO_LIVE_SLIDE_COUNT_SYNC_ENV_BLOCK, // LATER-CHANGE: OWNER-G, live slide count sync for @ mentions and chat element directives (NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED)
   // one line per later change, above this comment
 ]
@@ -384,6 +387,8 @@ export const LATER_STRIPS = [
   (await import('./studio-row5-browser-ticket-strip.mjs')).stripStudioRow5BrowserTicket, // LATER-CHANGE: OWNER-G, Row 5 browser-side Layout REST API viewer-ticket auth (NEXT_PUBLIC_STUDIO_LAYOUT_API_TICKET_ENABLED)
   (await import('./studio-uat-monthly-cap-strip.mjs')).stripStudioUatMonthlyCap, // LATER-CHANGE: OWNER-G, UAT-only monthly wallet cap override (STUDIO_UAT_MONTHLY_CAP_CENTS)
   (await import('./studio-kg-consent-me-twins-strip.mjs')).stripKgConsentMeTwins, // LATER-CHANGE: L7 (LEAD-KG-AGCL), KG Studio /me write twins and versioned consent UI (STUDIO_KG_CONSENT_ME_TWINS_V1_ENABLED / NEXT_PUBLIC_STUDIO_KG_CONSENT_V2_ENABLED)
+  (await import('./studio-peel-later-peers-tests-strip.mjs')).stripStudioPeelLaterPeersTests, // LATER-CHANGE: OWNER-G, test-only later-peer peel fixes for card4/theme-auto/row5-browser-ticket proofs
+  (await import('./studio-chat-gfm-format-ux-strip.mjs')).stripStudioChatGfmFormatUx, // LATER-CHANGE: OWNER-G, Director chat GFM rendering and 320px Format inspector narrow-pane UX (NEXT_PUBLIC_STUDIO_CHAT_GFM_ENABLED / NEXT_PUBLIC_STUDIO_FORMAT_NARROW_UX_ENABLED)
   (await import('./studio-live-slide-count-sync-strip.mjs')).stripStudioLiveSlideCountSync, // LATER-CHANGE: OWNER-G, live slide count sync for @ mentions and chat element directives (NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED)
   // one line per later change, above this comment
 ]
