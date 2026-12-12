@@ -157,6 +157,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-chat-gfm-format-ux-strip.mjs')).STUDIO_CHAT_GFM_FORMAT_UX_SCOPE_FILES, // LATER-CHANGE: OWNER-G, Director chat GFM rendering and 320px Format inspector narrow-pane UX (NEXT_PUBLIC_STUDIO_CHAT_GFM_ENABLED / NEXT_PUBLIC_STUDIO_FORMAT_NARROW_UX_ENABLED)
   ...(await import('./studio-live-slide-count-sync-strip.mjs')).STUDIO_LIVE_SLIDE_COUNT_SYNC_SCOPE_FILES, // LATER-CHANGE: OWNER-G, live slide count sync for @ mentions and chat element directives (NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED)
   ...(await import('./studio-template-upload-intent-strip.mjs')).STUDIO_TEMPLATE_UPLOAD_INTENT_SCOPE_FILES, // LATER-CHANGE: OWNER-G, CA2-064 Doc D T2 template-upload custody sender seam (NEXT_PUBLIC_STUDIO_TEMPLATE_UPLOAD_INTENT_ENABLED)
+  ...(await import('./studio-avatar-spawn-live-strip.mjs')).AVATAR_SPAWN_LIVE_SCOPE_FILES, // LATER-CHANGE: PLATFORM (LEAD-AVATAR-GM), AV-B3 Studio W5 Step B live spawn proxy & HttpSpawnClient (STUDIO_AVATAR_SPAWN_LIVE_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE)
   // one line per later change, above this comment
 ])
 
@@ -260,6 +261,7 @@ export const LATER_ENV_BLOCKS = [
   (await import('./studio-chat-gfm-format-ux-strip.mjs')).STUDIO_CHAT_GFM_FORMAT_UX_ENV_BLOCK, // LATER-CHANGE: OWNER-G, Director chat GFM rendering and 320px Format inspector narrow-pane UX (NEXT_PUBLIC_STUDIO_CHAT_GFM_ENABLED / NEXT_PUBLIC_STUDIO_FORMAT_NARROW_UX_ENABLED)
   (await import('./studio-live-slide-count-sync-strip.mjs')).STUDIO_LIVE_SLIDE_COUNT_SYNC_ENV_BLOCK, // LATER-CHANGE: OWNER-G, live slide count sync for @ mentions and chat element directives (NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED)
   (await import('./studio-template-upload-intent-strip.mjs')).STUDIO_TEMPLATE_UPLOAD_INTENT_ENV_BLOCK, // LATER-CHANGE: OWNER-G, CA2-064 Doc D T2 template-upload custody sender seam (NEXT_PUBLIC_STUDIO_TEMPLATE_UPLOAD_INTENT_ENABLED)
+  (await import('./studio-avatar-spawn-live-strip.mjs')).AVATAR_SPAWN_LIVE_ENV_BLOCK, // LATER-CHANGE: PLATFORM (LEAD-AVATAR-GM), AV-B3 Studio W5 Step B live spawn proxy & HttpSpawnClient (STUDIO_AVATAR_SPAWN_LIVE_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE)
   // one line per later change, above this comment
 ]
 
@@ -393,6 +395,7 @@ export const LATER_STRIPS = [
   (await import('./studio-chat-gfm-format-ux-strip.mjs')).stripStudioChatGfmFormatUx, // LATER-CHANGE: OWNER-G, Director chat GFM rendering and 320px Format inspector narrow-pane UX (NEXT_PUBLIC_STUDIO_CHAT_GFM_ENABLED / NEXT_PUBLIC_STUDIO_FORMAT_NARROW_UX_ENABLED)
   (await import('./studio-live-slide-count-sync-strip.mjs')).stripStudioLiveSlideCountSync, // LATER-CHANGE: OWNER-G, live slide count sync for @ mentions and chat element directives (NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED)
   (await import('./studio-template-upload-intent-strip.mjs')).stripStudioTemplateUploadIntent, // LATER-CHANGE: OWNER-G, CA2-064 Doc D T2 template-upload custody sender seam (NEXT_PUBLIC_STUDIO_TEMPLATE_UPLOAD_INTENT_ENABLED)
+  (await import('./studio-avatar-spawn-live-strip.mjs')).stripAvatarSpawnLive, // LATER-CHANGE: PLATFORM (LEAD-AVATAR-GM), AV-B3 Studio W5 Step B live spawn proxy & HttpSpawnClient (STUDIO_AVATAR_SPAWN_LIVE_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE)
   // one line per later change, above this comment
 ]
 

@@ -1,0 +1,470 @@
+// AV-B3 (Studio W5 Step B, LEAD-AVATAR-GM): offline unit + mutant proof for the server spawn proxy
+// (lib/server/avatar-spawn-proxy.ts + app/api/avatar/spawn/**), HttpSpawnClient (lib/studio-avatar-spawn-http.ts),
+// placeholder-2 consent (PK P1 30-day OpenAI wording), allow-list of one, and CA-29 strip/hygiene invariants.
+// Strictly $0 offline: global fetch throws unless explicitly injected; zero network, zero paid calls, zero PK likeness.
+import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import ts from 'typescript'
+import {
+  AVATAR_SPAWN_LIVE_ENV_BLOCK,
+  AVATAR_SPAWN_LIVE_SCOPE_FILES,
+  stripAvatarSpawnLive,
+} from './studio-avatar-spawn-live-strip.mjs'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'avatar-spawn-live-'))
+
+// Fail closed if anything accidentally touches global fetch.
+globalThis.fetch = () => { throw new Error('network is forbidden in offline proof') }
+
+// Synthetic 1x1 PNG bytes in memory only.
+const PIXEL_PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a1ZkAAAAASUVORK5CYII=', 'base64')
+const NOW_ISO = '2026-12-02T12:00:00.000Z'
+const USER_A = 'owner-alpha'
+const USER_B = 'owner-beta'
+const PACK_ID = 'u-' + 'a'.repeat(26)
+const JOB_ID = 'job_live_001'
+const APP_KEY = 'synthetic-spawn-app-key-' + crypto.randomBytes(6).toString('hex')
+const UPSTREAM_URL = 'https://spawn.example.invalid'
+
+const CONSENT_P2 = {
+  version: 'placeholder-2',
+  acceptedAt: NOW_ISO,
+  items: ['photo_use', 'cartoon_result', 'adult', 'own_face'],
+}
+const CONSENT_P1 = { ...CONSENT_P2, version: 'placeholder-1' }
+
+const ENV_ON = {
+  STUDIO_AVATAR_SPAWN_LIVE_ENABLED: 'true',
+  AVATAR_SPAWN_ALLOWED_USERS: JSON.stringify([USER_A]),
+  AVATAR_SPAWN_SERVICE_URL: UPSTREAM_URL,
+  AVATAR_SPAWN_APP: 'deckster',
+  AVATAR_SPAWN_APP_KEY: APP_KEY,
+  AVATAR_SPAWN_TENANT: 'deckster',
+}
+
+let seq = 0
+async function loadTs(source, replace = {}) {
+  let js = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  for (const [from, to] of Object.entries(replace)) {
+    js = js.split(`'${from}'`).join(`'${to}'`).split(`"${from}"`).join(`"${to}"`)
+  }
+  const file = path.join(tmp, `mod-${seq++}.mjs`)
+  fs.writeFileSync(file, js)
+  return { mod: await import(pathToFileURL(file).href), url: pathToFileURL(file).href }
+}
+
+const PROXY_REL = 'lib/server/avatar-spawn-proxy.ts'
+const LIB_REL = 'lib/studio-avatar-spawn.ts'
+const HTTP_REL = 'lib/studio-avatar-spawn-http.ts'
+const APP_REL = 'components/studio-avatar-spawn/studio-avatar-spawn-app.tsx'
+const ROUTES = [
+  'app/api/avatar/spawn/route.ts',
+  'app/api/avatar/spawn/[id]/route.ts',
+  'app/api/avatar/spawn/[id]/pick/route.ts',
+  'app/api/avatar/spawn/[id]/cancel/route.ts',
+]
+
+const SRC = {
+  proxy: read(PROXY_REL),
+  lib: read(LIB_REL),
+  http: read(HTTP_REL),
+  app: read(APP_REL),
+}
+
+function makeCreateRequest({ consent = JSON.stringify(CONSENT_P2), photoBytes = PIXEL_PNG, photoType = 'image/png', extraOwner = null } = {}) {
+  const form = new FormData()
+  if (consent !== null) form.set('consent', consent)
+  if (photoBytes !== null) form.set('photo', new Blob([photoBytes], { type: photoType }), 'private-local-name.png')
+  if (extraOwner !== null) form.set('owner', JSON.stringify(extraOwner))
+  return new Request('http://studio.test/api/avatar/spawn', { method: 'POST', body: form })
+}
+
+let passed = 0
+const failed = []
+async function check(label, fn) {
+  try {
+    await fn()
+    passed++
+    console.log(`PASS ${label}`)
+  } catch (err) {
+    failed.push(label)
+    console.error(`FAIL ${label}: ${err?.message ?? err}`)
+  }
+}
+
+class SwapError extends Error {}
+function swap(text, from, to) {
+  if (text.split(from).length !== 2) throw new SwapError(`expected 1 occurrence of ${JSON.stringify(from.slice(0, 70))}, found ${text.split(from).length - 1}`)
+  return text.replace(from, () => to)
+}
+
+async function runProxySuite(proxySource = SRC.proxy) {
+  const { mod: proxy } = await loadTs(proxySource)
+
+  // 1. Dark mode: uniform 404 on EVERY handler BEFORE calling userId() or fetch().
+  for (const val of [undefined, '', 'false', 'TRUE', '1', ' true']) {
+    const darkEnv = { ...ENV_ON, STUDIO_AVATAR_SPAWN_LIVE_ENABLED: val }
+    let userCalled = 0
+    let fetchCalled = 0
+    const deps = {
+      env: darkEnv,
+      userId: async () => { userCalled++; return USER_A },
+      fetch: async () => { fetchCalled++; throw new Error('must not fetch when dark') },
+    }
+    const baseline = proxy.refuse()
+    const baseBody = await baseline.text()
+    for (const res of [
+      await proxy.handleCreateSpawn(makeCreateRequest(), deps),
+      await proxy.handleGetSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}`), JOB_ID, deps),
+      await proxy.handlePickSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}/pick`, { method: 'POST', body: JSON.stringify({ candidate: 'c1' }) }), JOB_ID, deps),
+      await proxy.handleCancelSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}/cancel`, { method: 'POST' }), JOB_ID, deps),
+      await proxy.handleDeleteSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}`, { method: 'DELETE' }), JOB_ID, deps),
+      proxy.handleMethodNotAllowed(darkEnv),
+    ]) {
+      assert.equal(res.status, 404, `dark flag ${JSON.stringify(val)} must return 404`)
+      assert.equal(await res.text(), baseBody, 'dark 404 body must be uniform')
+    }
+    assert.equal(userCalled, 0, 'dark mode must never call userId()')
+    assert.equal(fetchCalled, 0, 'dark mode must never call fetch()')
+  }
+
+  // 2. Allow-list of one: unauthenticated, empty, malformed, and non-allowlisted users get uniform 404 on create/get/pick/cancel.
+  const baseline404 = await proxy.refuse().text()
+  const deniedCases = [
+    { label: 'signed-out', env: ENV_ON, uid: null },
+    { label: 'empty-allowlist', env: { ...ENV_ON, AVATAR_SPAWN_ALLOWED_USERS: '' }, uid: USER_A },
+    { label: 'empty-json-allowlist', env: { ...ENV_ON, AVATAR_SPAWN_ALLOWED_USERS: '[]' }, uid: USER_A },
+    { label: 'malformed-json-allowlist', env: { ...ENV_ON, AVATAR_SPAWN_ALLOWED_USERS: '["owner-alpha"' }, uid: USER_A },
+    { label: 'non-allowlisted-user', env: ENV_ON, uid: USER_B },
+  ]
+  for (const tc of deniedCases) {
+    let fetchCalled = 0
+    const deps = {
+      env: tc.env,
+      userId: async () => tc.uid,
+      fetch: async () => { fetchCalled++; throw new Error('must not fetch for denied caller') },
+    }
+    for (const res of [
+      await proxy.handleCreateSpawn(makeCreateRequest(), deps),
+      await proxy.handleGetSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}`), JOB_ID, deps),
+      await proxy.handlePickSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}/pick`, { method: 'POST', body: JSON.stringify({ candidate: 'c1' }) }), JOB_ID, deps),
+      await proxy.handleCancelSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}/cancel`, { method: 'POST' }), JOB_ID, deps),
+    ]) {
+      assert.equal(res.status, 404, `${tc.label} must return 404`)
+      assert.equal(await res.text(), baseline404, `${tc.label} must return uniform 404`)
+    }
+    assert.equal(fetchCalled, 0, `${tc.label} must never call upstream`)
+  }
+
+  // 3. Owner Erase Exception: signed-in user NOT on allow-list can still DELETE /api/avatar/spawn/[id].
+  {
+    const seen = []
+    const deps = {
+      env: { ...ENV_ON, AVATAR_SPAWN_ALLOWED_USERS: '' },
+      userId: async () => USER_B,
+      fetch: async (url, init) => {
+        seen.push({ url, headers: init.headers, method: init.method })
+        return new Response(JSON.stringify({ erased: true, spawns: 1, packs: 1, files: 3 }), { status: 200 })
+      },
+    }
+    const del = await proxy.handleDeleteSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}`, { method: 'DELETE' }), JOB_ID, deps)
+    assert.equal(del.status, 200, 'signed-in owner erase succeeds even when allow-list is empty')
+    assert.deepEqual(await del.json(), { id: JOB_ID, erased: true })
+    assert.equal(seen.length, 1)
+    assert.equal(seen[0].headers['X-Spawn-User'], USER_B)
+  }
+
+  // 4. Consent & photo validation: placeholder-1, missing items, bad MIME, oversized >10MiB rejected before upstream.
+  {
+    let fetchCalled = 0
+    const deps = {
+      env: ENV_ON,
+      userId: async () => USER_A,
+      fetch: async () => { fetchCalled++; throw new Error('must not call upstream on invalid intake') },
+    }
+    assert.equal((await proxy.handleCreateSpawn(makeCreateRequest({ consent: JSON.stringify(CONSENT_P1) }), deps)).status, 422, 'placeholder-1 rejected with 422')
+    assert.equal((await proxy.handleCreateSpawn(makeCreateRequest({ consent: JSON.stringify({ ...CONSENT_P2, items: ['photo_use', 'adult'] }) }), deps)).status, 422, 'missing consent items rejected with 422')
+    assert.equal((await proxy.handleCreateSpawn(makeCreateRequest({ photoType: 'image/gif' }), deps)).status, 422, 'bad MIME rejected with 422')
+    assert.equal((await proxy.handleCreateSpawn(makeCreateRequest({ photoBytes: Buffer.alloc(10 * 1024 * 1024 + 1) }), deps)).status, 413, '>10MiB rejected with 413')
+    assert.equal(fetchCalled, 0, 'invalid intake must make 0 upstream calls')
+  }
+
+  // 5. Valid create forwards exact W4 headers, ignores spoofed browser owner, sends server-derived owner & placeholder-2 consent.
+  {
+    const seen = []
+    const deps = {
+      env: ENV_ON,
+      userId: async () => USER_A,
+      fetch: async (url, init) => {
+        const body = init.body
+        seen.push({
+          url,
+          method: init.method,
+          headers: init.headers,
+          owner: JSON.parse(body.get('owner')),
+          consent: JSON.parse(body.get('consent')),
+          photoName: body.get('photo').name,
+        })
+        return new Response(JSON.stringify({ id: JOB_ID, status: 'intake' }), { status: 202 })
+      },
+    }
+    const req = makeCreateRequest({ extraOwner: { app: 'spoof', tenantId: 'spoof', userId: USER_B } })
+    const res = await proxy.handleCreateSpawn(req, deps)
+    assert.equal(res.status, 202)
+    assert.deepEqual(await res.json(), { id: JOB_ID, status: 'intake' })
+    assert.equal(seen.length, 1)
+    assert.equal(seen[0].url, `${UPSTREAM_URL}/v1/spawns`)
+    assert.deepEqual(seen[0].headers, {
+      'X-Spawn-App': 'deckster',
+      'X-Spawn-App-Key': APP_KEY,
+      'X-Spawn-Tenant': 'deckster',
+      'X-Spawn-User': USER_A,
+    })
+    assert.deepEqual(seen[0].owner, { app: 'deckster', tenantId: 'deckster', userId: USER_A }, 'server session owner overrides spoofed browser owner')
+    assert.equal(seen[0].consent.version, 'placeholder-2')
+    assert.equal(seen[0].photoName, 'upload.png', 'local filename stripped')
+  }
+
+  // 6. GET status maps pack_id -> same-origin /api/avatar/pack/<packId> ONLY when ready; never forwards raw bucket URL.
+  {
+    const deps = {
+      env: ENV_ON,
+      userId: async () => USER_A,
+      fetch: async () => new Response(JSON.stringify({
+        id: JOB_ID,
+        status: 'ready',
+        progress: 157,
+        pack_id: PACK_ID,
+        packBaseUrl: 'https://raw-bucket.supabase.invalid/avatar-packs/' + PACK_ID,
+        candidates: [],
+      }), { status: 200 }),
+    }
+    const res = await proxy.handleGetSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}`), JOB_ID, deps)
+    assert.equal(res.status, 200)
+    const body = await res.json()
+    assert.equal(body.packId, PACK_ID)
+    assert.equal(body.packBaseUrl, `/api/avatar/pack/${PACK_ID}`, 'must map ready pack_id to same-origin /api/avatar/pack/<id>')
+    assert.ok(!JSON.stringify(body).includes('supabase.invalid'), 'raw bucket URL never forwarded')
+  }
+
+  // 7. Missing upstream config fails closed with 503 and NEVER leaks appKey or service URL.
+  {
+    const badEnv = { ...ENV_ON, AVATAR_SPAWN_SERVICE_URL: '' }
+    const deps = {
+      env: badEnv,
+      userId: async () => USER_A,
+      fetch: async () => { throw new Error('must not call fetch when unconfigured') },
+    }
+    const res = await proxy.handleGetSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}`), JOB_ID, deps)
+    assert.equal(res.status, 503)
+    const text = await res.text()
+    assert.ok(!text.includes(APP_KEY), '503 body must never leak AVATAR_SPAWN_APP_KEY')
+    assert.ok(!text.includes(UPSTREAM_URL), '503 body must never leak service URL')
+  }
+
+  // 8. Disallowed HTTP method returns 405 when enabled.
+  assert.equal(proxy.handleMethodNotAllowed(ENV_ON).status, 405)
+}
+
+async function runHttpClientSuite(httpSource = SRC.http) {
+  const { mod: lib, url: libUrl } = await loadTs(SRC.lib)
+  const { mod: httpMod } = await loadTs(httpSource, { './studio-avatar-spawn': libUrl })
+
+  // Consent placeholder-2 constants & verbatim PK P1 wording check.
+  assert.equal(lib.CONSENT_VERSION, 'placeholder-1')
+  assert.equal(lib.CONSENT_VERSION_LIVE, 'placeholder-2')
+  const photoUseLive = lib.CONSENT_ITEMS_LIVE.find(i => i.id === 'photo_use')
+  assert.equal(
+    photoUseLive?.text,
+    'I understand what happens to my photo: it is sent once to our image provider to draw my cartoon. Deckster deletes its copy when I pick my look. The image provider may keep the photo for up to 30 days to check for abuse, and then deletes it. It is not used to train models.',
+  )
+  const recP1 = lib.buildConsentRecord(['photo_use', 'cartoon_result', 'adult', 'own_face'], Date.parse(NOW_ISO))
+  const recP2 = lib.buildConsentRecord(['photo_use', 'cartoon_result', 'adult', 'own_face'], Date.parse(NOW_ISO), lib.CONSENT_VERSION_LIVE)
+  assert.equal(recP1.version, 'placeholder-1')
+  assert.equal(recP2.version, 'placeholder-2')
+
+  // Full HttpSpawnClient offline lifecycle via injected fake fetch.
+  const calls = []
+  let pollStep = 0
+  const pollResponses = [
+    { id: JOB_ID, status: 'intake', progress: 0, candidates: [] },
+    { id: JOB_ID, status: 'master', progress: 0, candidates: [] },
+    {
+      id: JOB_ID,
+      status: 'awaiting_pick',
+      progress: 0,
+      candidates: [
+        { id: 'm1', previewUrl: '/api/avatar/spawn/preview/m1' },
+        { id: 'm2', previewUrl: '/api/avatar/spawn/preview/m2' },
+        { id: 'm3', previewUrl: '/api/avatar/spawn/preview/m3' },
+      ],
+    },
+    { id: JOB_ID, status: 'body', progress: 78, candidates: [] },
+    { id: JOB_ID, status: 'ready', progress: 157, packId: PACK_ID, packBaseUrl: `/api/avatar/pack/${PACK_ID}`, candidates: [] },
+  ]
+
+  const fakeFetch = async (url, init = {}) => {
+    calls.push({ url, method: init.method || 'GET', body: init.body })
+    if (url === '/api/avatar/spawn' && init.method === 'POST') {
+      return new Response(JSON.stringify({ id: JOB_ID, status: 'intake' }), { status: 202 })
+    }
+    if (url === `/api/avatar/spawn/${JOB_ID}` && (init.method || 'GET') === 'GET') {
+      const payload = pollResponses[Math.min(pollStep++, pollResponses.length - 1)]
+      return new Response(JSON.stringify(payload), { status: 200 })
+    }
+    if (url === `/api/avatar/spawn/${JOB_ID}/pick` && init.method === 'POST') {
+      return new Response(JSON.stringify({ id: JOB_ID, status: 'body', progress: 0, candidates: [] }), { status: 200 })
+    }
+    if (url === `/api/avatar/spawn/${JOB_ID}` && init.method === 'DELETE') {
+      return new Response(JSON.stringify({ id: JOB_ID, erased: true }), { status: 200 })
+    }
+    if (url === '/api/avatar/companions') {
+      return new Response(JSON.stringify({ companions: [{ id: PACK_ID, displayName: 'PK', packBaseUrl: `/api/avatar/pack/${PACK_ID}` }] }), { status: 200 })
+    }
+    return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 })
+  }
+
+  const memStore = new Map()
+  const fakeStorage = {
+    getItem: k => (memStore.has(k) ? memStore.get(k) : null),
+    setItem: (k, v) => { memStore.set(k, String(v)) },
+  }
+  const client = new httpMod.HttpSpawnClient({ userId: USER_A, fetch: fakeFetch, storage: fakeStorage, now: () => Date.parse(NOW_ISO) })
+
+  // Rejects placeholder-1 on createJob.
+  await assert.rejects(() => client.createJob(recP1), /consent_version_unsupported/)
+
+  const pending = await client.createJob(recP2)
+  assert.equal(pending.stage, 'upload')
+  const submitted = await client.submitPhoto(pending.id, new Blob([PIXEL_PNG], { type: 'image/png' }))
+  assert.equal(submitted.id, JOB_ID)
+  assert.equal(submitted.stage, 'intake')
+
+  assert.equal((await client.getJob(JOB_ID)).stage, 'intake')
+  assert.equal((await client.getJob(JOB_ID)).stage, 'masters')
+  const pickJob = await client.getJob(JOB_ID)
+  assert.equal(pickJob.stage, 'pick')
+  assert.equal(pickJob.candidates.length, 3)
+  assert.equal(pickJob.candidates[0].label, 'Option 1')
+
+  const afterPick = await client.pickMaster(JOB_ID, 'm2')
+  assert.equal(afterPick.stage, 'building')
+  assert.equal((await client.getJob(JOB_ID)).stage, 'building')
+
+  const ready = await client.getJob(JOB_ID)
+  assert.equal(ready.stage, 'ready')
+  assert.equal(ready.packId, PACK_ID)
+  assert.equal(ready.packBaseUrl, `/api/avatar/pack/${PACK_ID}`)
+
+  // saveDisplayName MUST NOT send displayName to the spawn service (0 network calls).
+  const callsBeforeName = calls.length
+  const saved = await client.saveDisplayName(JOB_ID, 'My Clay Pal')
+  assert.equal(saved.displayName, 'My Clay Pal')
+  assert.equal(calls.length, callsBeforeName, 'saveDisplayName must never send displayName to spawn service')
+
+  // listPacks merges server /api/avatar/companions with local display name.
+  const listed = await client.listPacks()
+  assert.equal(listed.length, 1)
+  assert.equal(listed[0].displayName, 'My Clay Pal')
+  assert.equal(listed[0].packBaseUrl, `/api/avatar/pack/${PACK_ID}`)
+
+  // deletePack calls DELETE /api/avatar/spawn/{jobId} and returns { erased: true }.
+  const receipt = await client.deletePack(PACK_ID)
+  assert.deepEqual(receipt, { id: PACK_ID, erased: true })
+
+  // Refusal maps cleanly and never loops; failure throws cleanly.
+  const refusedClient = new httpMod.HttpSpawnClient({
+    userId: USER_A,
+    storage: null,
+    fetch: async () => new Response(JSON.stringify({ id: 'j-ref', status: 'refused', progress: 0, refusal: { code: 'quality', message: 'Low quality' } }), { status: 200 }),
+  })
+  const refusedJob = await refusedClient.getJob('j-ref')
+  assert.equal(refusedJob.stage, 'refused')
+  assert.equal(refusedJob.refusal, 'quality')
+
+  const failedClient = new httpMod.HttpSpawnClient({
+    userId: USER_A,
+    storage: null,
+    fetch: async () => new Response(JSON.stringify({ id: 'j-fail', status: 'failed', progress: 0, failure: { code: 'cap_reached' } }), { status: 200 }),
+  })
+  await assert.rejects(() => failedClient.getJob('j-fail'), /cap_reached/)
+}
+
+await check('Server spawn proxy dark mode, allow-list of one, owner erase, consent placeholder-2, W4 headers, packBaseUrl mapping, 503 fail-closed', () => runProxySuite())
+await check('HttpSpawnClient offline lifecycle, placeholder-2 wording, local displayName isolation, refusal/failure handling', () => runHttpClientSuite())
+await check('Zero console.* calls, zero browser-side server-secret references, clean strip & env block', () => {
+  const stripComments = text => text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\/.*$/gm, '$1')
+  for (const rel of [PROXY_REL, LIB_REL, HTTP_REL, APP_REL, ...ROUTES]) {
+    assert.doesNotMatch(stripComments(read(rel)), /\bconsole\b/, `${rel} must have zero console calls`)
+  }
+  for (const rel of [LIB_REL, HTTP_REL, APP_REL]) {
+    assert.doesNotMatch(read(rel), /AVATAR_SPAWN_APP_KEY|AVATAR_SPAWN_SERVICE_URL|AVATAR_SPAWN_ALLOWED_USERS|SUPABASE_SERVICE_ROLE_KEY/, `${rel} must not name server secrets`)
+  }
+  assert.ok(read('.env.example').includes(AVATAR_SPAWN_LIVE_ENV_BLOCK.trim()), '.env.example contains exact AV-B3 block')
+  assert.ok(
+    read(APP_REL).includes('Create your own companion from a photo. Deckster deletes its copy when you pick your look, cancel, or are refused (and after 24 hours if abandoned); our image provider may keep the photo for up to 30 days for abuse checks.'),
+    'live intro copy matches placeholder-2 consent and W4 24h/cancel/refusal deletion truth (T2-670-1)',
+  )
+  // Strip idempotency check.
+  for (const rel of [LIB_REL, APP_REL, 'scripts/studio-later-changes.mjs']) {
+    const once = stripAvatarSpawnLive(rel, read(rel))
+    const twice = stripAvatarSpawnLive(rel, once)
+    assert.equal(once, twice, `stripAvatarSpawnLive must be idempotent on ${rel}`)
+  }
+  assert.equal(AVATAR_SPAWN_LIVE_SCOPE_FILES.size, 12, 'exact 12-file fence')
+})
+
+// ---- In-memory mutants (8 mutants, all MUST fail) ----
+let caught = 0
+const missed = []
+async function mutant(label, fn) {
+  try {
+    await fn()
+    missed.push(label)
+    console.error(`MISSED mutant: ${label}`)
+  } catch (err) {
+    if (err instanceof SwapError || err?.code !== 'ERR_ASSERTION') {
+      missed.push(label)
+      console.error(`MISSED mutant (non-assertion): ${label}: ${err?.message ?? err}`)
+    } else {
+      caught++
+      console.log(`CAUGHT mutant: ${label}`)
+    }
+  }
+}
+
+await mutant('1. accepting placeholder-1 consent', () =>
+  runProxySuite(swap(SRC.proxy, 'if (obj.version !== LIVE_CONSENT_VERSION) return null', "if (obj.version !== LIVE_CONSENT_VERSION && obj.version !== 'placeholder-1') return null")))
+
+await mutant('2. bypassing allow-list when empty', () =>
+  runProxySuite(swap(SRC.proxy, '  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])\n  if (!allowed.has(userId)) return refuse()\n\n  let form: FormData', '  const allowed = parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR])\n  if (allowed.size > 0 && !allowed.has(userId)) return refuse()\n\n  let form: FormData')))
+
+await mutant('3. trusting client-supplied owner.userId', () =>
+  runProxySuite(swap(SRC.proxy, "outbound.set('owner', JSON.stringify({ app: config.app, tenantId: config.tenantId, userId }))", "outbound.set('owner', typeof form.get('owner') === 'string' ? String(form.get('owner')) : JSON.stringify({ app: config.app, tenantId: config.tenantId, userId }))")))
+
+await mutant('4. exposing /api/avatar/spawn when flag OFF', () =>
+  runProxySuite(swap(SRC.proxy, 'export async function handleCreateSpawn(request: Request, deps: SpawnProxyDeps): Promise<Response> {\n  if (!studioAvatarSpawnLiveServerOn(deps.env)) return refuse()', 'export async function handleCreateSpawn(request: Request, deps: SpawnProxyDeps): Promise<Response> {')))
+
+await mutant('5. leaking AVATAR_SPAWN_APP_KEY in 503 body', () =>
+  runProxySuite(swap(SRC.proxy, "  if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()\n\n  const config = resolveUpstreamConfig(deps.env)\n  if (config === null) return unavailable()\n\n  let upstream: Response\n  try {\n    upstream = await deps.fetch(`${config.baseUrl}/v1/spawns/${encodeURIComponent(jobId)}`, {\n      method: 'GET',", "  if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()\n\n  const config = resolveUpstreamConfig(deps.env)\n  if (config === null) return jsonResponse({ error: 'missing ' + (deps.env[SPAWN_APP_KEY_VAR] || '') }, 503)\n\n  let upstream: Response\n  try {\n    upstream = await deps.fetch(`${config.baseUrl}/v1/spawns/${encodeURIComponent(jobId)}`, {\n      method: 'GET',")))
+
+await mutant('6. sending displayName to spawn service in saveDisplayName', () =>
+  runHttpClientSuite(swap(SRC.http, "this.saveLocalEntries(at >= 0 ? entries.map((e, i) => (i === at ? entry : e)) : [...entries, entry])", "await this.fetchImpl('/api/avatar/spawn/name', { method: 'POST', body: JSON.stringify({ displayName: name }) }); this.saveLocalEntries(at >= 0 ? entries.map((e, i) => (i === at ? entry : e)) : [...entries, entry])")))
+
+await mutant('7. blocking owner erase when removed from allow-list', () =>
+  runProxySuite(swap(SRC.proxy, 'export async function handleDeleteSpawn(request: Request, jobId: string, deps: SpawnProxyDeps): Promise<Response> {\n  if (!studioAvatarSpawnLiveServerOn(deps.env)) return refuse()\n  if (request.method.toUpperCase() !== \'DELETE\') return jsonResponse({ error: \'Method not allowed\' }, 405)\n  const userId = await sessionUserId(deps)\n  if (userId === null) return refuse()', 'export async function handleDeleteSpawn(request: Request, jobId: string, deps: SpawnProxyDeps): Promise<Response> {\n  if (!studioAvatarSpawnLiveServerOn(deps.env)) return refuse()\n  if (request.method.toUpperCase() !== \'DELETE\') return jsonResponse({ error: \'Method not allowed\' }, 405)\n  const userId = await sessionUserId(deps)\n  if (userId === null || !parseAllowedUsers(deps.env[SPAWN_ALLOWED_USERS_VAR]).has(userId)) return refuse()')))
+
+await mutant('8. forwarding raw upstream bucket URL instead of same-origin /api/avatar/pack/<id>', () =>
+  runProxySuite(swap(SRC.proxy, 'packBaseUrl = `${PACK_ROUTE_BASE}/${rawPackId}`', "packBaseUrl = typeof obj.packBaseUrl === 'string' ? obj.packBaseUrl : `${PACK_ROUTE_BASE}/${rawPackId}`")))
+
+fs.rmSync(tmp, { recursive: true, force: true })
+console.log(`\n${passed} passed, ${failed.length} failed; mutants ${caught} caught, ${missed.length} missed`)
+if (failed.length > 0 || missed.length > 0) process.exit(1)
