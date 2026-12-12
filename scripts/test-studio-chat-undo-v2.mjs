@@ -344,6 +344,7 @@ async function suite() {
     const mod = await stripFile()
     assert.deepEqual([...mod.CHAT_UNDO_V2_FILES], [LIST]); assert.equal(mod.BASE_COMMIT, REGISTRY_V2)
     const welcomeTrimStrip = ((own, welcomeTrim) => ({ stripWelcomeTrim: (rel, text) => welcomeTrim.stripWelcomeTrim(rel, own.stripStrawmanChat(rel, text)) }))(await import('./studio-strawman-chat-strip.mjs'), await import('./studio-welcome-trim-strip.mjs')) // LATER-CHANGES: registry read (STRAWMAN-CHAT): the strip of the change stacked after the welcome trim, so its marked lines in the message list come out before the welcome trim's strip runs on the next line (this callback's own binding, so the next line stays the welcome trim's, byte for byte)
+    welcomeTrimStrip.stripWelcomeTrim = ((orig, gfm) => (rel, text) => orig(rel, gfm.stripStudioChatGfmFormatUx(rel, text)))(welcomeTrimStrip.stripWelcomeTrim, await import('./studio-chat-gfm-format-ux-strip.mjs')) // CHAT-GFM-FORMAT-UX
     const head = welcomeTrimStrip.stripWelcomeTrim(LIST, read(LIST)) // LATER-CHANGES: registry read (STUDIO-WELCOME-TRIM)
     assert.equal(mod.stripChatUndoV2(LIST, chatClean.stripChatClean(LIST, order.stripChatCleanOrder(LIST, head) /* LATER-CHANGES: registry read (CHAT-CLEAN-ORDER) */)), baseOf(LIST), 'stripped is the base\'s file') // LATER-CHANGES: registry read (CHAT-CLEAN): chat clean's marked lines in the message list come out first
     for (const [added, original] of mod.CHAT_UNDO_V2_CHANGES[LIST]) {
