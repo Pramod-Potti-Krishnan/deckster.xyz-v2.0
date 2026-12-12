@@ -525,8 +525,10 @@ await check('the call hook: flag off (every way) nothing is asked for and the st
 // ============================================================================================================================================
 console.log('E. the page')
 const NO_CONTROLS = /<button|<input|type="file"|<form|<select|<textarea|>\s*(Pick|Picked|Create my avatar|Delete|Delete companion|Save companion)\s*</
+const signedIn = id => ({ user: { id }, isAuthenticated: true, isLoading: false })
 async function pageChecks(texts = {}) {
-  const viewOf = env => makeHost({ env, texts }).load(VIEW)
+  const auth = { useAuth: () => signedIn('user-a') }
+  const viewOf = env => makeHost({ env, texts, stubs: { '@/hooks/use-auth': auth } }).load(VIEW)
   const view = viewOf(MINE_ON)
   const html = v => renderToStaticMarkup(React.createElement(view.MyCompanionsList, { view: v }))
   const wrapped = markup => /^(<link rel="preload" as="image"[^>]*>)*<main class="mx-auto max-w-2xl p-6" data-testid="studio-my-companions-page"><h1 class="text-2xl font-semibold">My companions<\/h1><div data-studio-avatar-spawn="true"><section class="sas-card"/.test(markup) && markup.endsWith('</section></div></main>') // (react-dom's own image preload hint may come first)
@@ -577,7 +579,7 @@ async function pageChecks(texts = {}) {
   const viewSrc = code(texts[VIEW] ?? read(VIEW))
   assert.doesNotMatch(viewSrc, /\bconsole\b|\bfetch\(|localStorage|sessionStorage|\/api\/avatar|<button|<input|<form/, 'the page component: no console, no request of its own, no storage, no route named, no control')
   // -- the route's flag matrix
-  const stubs = { 'next/navigation': { notFound() { throw new Error('NEXT_NOT_FOUND') } }, '@/hooks/use-auth': { useAuth: () => ({ user: { id: 'user-a' } }) } }
+  const stubs = { 'next/navigation': { notFound() { throw new Error('NEXT_NOT_FOUND') } }, '@/hooks/use-auth': auth }
   const route = (env, t = texts) => renderToStaticMarkup(React.createElement(makeHost({ env, texts: t, stubs }).load(PAGE).default))
   for (const env of [{}, { [SHELL]: 'true' }, { [FLAG]: 'true' }, { [SPAWN_FLAG]: 'true', [FLAG]: 'true' }, { [SHELL]: 'true', [FLAG]: '1' }, { [SHELL]: 'TRUE', [FLAG]: 'true', [SPAWN_FLAG]: 'true' }, { [SHELL]: 'true', [FLAG]: 'false', [SPAWN_FLAG]: 'false' }]) {
     assert.throws(() => route(env), /NEXT_NOT_FOUND/, `${JSON.stringify(env)}: 404`)
@@ -597,6 +599,97 @@ async function pageChecks(texts = {}) {
   assert.equal((texts[PAGE] ?? read(PAGE)).split('\n')[0], '"use client"'); assert.equal((texts[VIEW] ?? read(VIEW)).split('\n')[0], "'use client'")
 }
 await check('the page: list only (no button, input, file, Pick, Create or Delete); loading / one entry (thumb through the pack route, Felix when it fails) / empty / error; the container drives them from one GET; flag off it is nothing; the route: off 404, the upload mock alone the base page, mine (alone or with the mock) the list', () => pageChecks())
+
+
+// Keep a single route mounted. Observe each commit before passive effects can
+// hide a stale row with a second render. No real identity, media or requests.
+async function mountedAccountChecks(transition, delayed) {
+  let session = signedIn('user-a')
+  const stubs = {
+    'next/navigation': { notFound() { throw new Error('NEXT_NOT_FOUND') } },
+    '@/hooks/use-auth': { useAuth: () => session },
+  }
+  const Page = makeHost({ env: MINE_ON, stubs }).load(PAGE).default
+  const pending = []
+  const request = fakeFetch(() => new Promise(resolve => pending.push(resolve)))
+  const previous = globalThis.window
+  const node = new Root()
+  let tree, allowed = null
+  Object.defineProperty(node, 'tree', {
+    get: () => tree,
+    set(next) {
+      tree = next
+      if (!next) return
+      const markup = renderToStaticMarkup(toElements(next))
+      for (const [id, label] of [[U1, 'Earlier'], [U2, 'Second'], [U3, 'Current']]) {
+        if (allowed !== id) assert.ok(!markup.includes(id) && !markup.includes(label), 'a stale account row was painted')
+      }
+    },
+  })
+  const render = (next, expectedCalls, visible = null) => {
+    session = next
+    allowed = visible
+    node.setElement(React.createElement(Page))
+    node.flush()
+    assert.equal(request.calls.length, expectedCalls, 'one request per authenticated account transition')
+  }
+  const answer = async (index, id, label, visible = null) => {
+    allowed = visible
+    pending[index](jsonAnswer({ companions: [entry(id, label)] }))
+    for (let i = 0; i < 8; i++) { await macro(); node.flush() }
+    const markup = renderToStaticMarkup(toElements(node.tree))
+    if (visible) assert.ok(markup.includes(visible), 'current account row missing')
+    else assert.ok(!markup.includes('data-sas-companion='), 'a late reply repopulated an inactive account')
+  }
+  globalThis.window = { fetch: request }
+  try {
+    const loading = { ...signedIn('user-a'), isLoading: true }
+    const signedOut = { user: null, isAuthenticated: false, isLoading: false }
+    if (transition === 'initial') {
+      render(loading, 0)
+      render(signedOut, 0)
+      render({ ...signedIn('user-a'), isAuthenticated: false }, 0)
+      render(signedIn('user-a'), 1)
+      await answer(0, U1, 'Earlier', U1)
+      return
+    }
+    render(session, 1)
+    render(signedIn('user-a'), 1)
+    if (!delayed) {
+      await answer(0, U1, 'Earlier', U1)
+      render(signedIn('user-a'), 1, U1)
+    }
+    if (transition === 'loading' || transition === 'sign-out') {
+      render(transition === 'loading' ? loading : signedOut, 1)
+      if (delayed) await answer(0, U1, 'Earlier')
+      render(signedIn('user-a'), 2)
+      await answer(1, U3, 'Current', U3)
+      return
+    }
+    render(signedIn('user-b'), 2)
+    if (transition === 'switch') {
+      await answer(1, U2, 'Second', U2)
+      if (delayed) await answer(0, U1, 'Earlier', U2)
+      render(signedIn('user-b'), 2, U2)
+      return
+    }
+    render(signedIn('user-a'), 3)
+    if (delayed) await answer(0, U1, 'Earlier')
+    await answer(2, U3, 'Current', U3)
+    await answer(1, U2, 'Second', U3)
+    render(signedIn('user-a'), 3, U3)
+  } finally {
+    node.unmount()
+    if (previous === undefined) delete globalThis.window
+    else globalThis.window = previous
+  }
+}
+await check('page: wait for an authenticated account before fetching', () => mountedAccountChecks('initial', false))
+for (const transition of ['switch', 'sign-out', 'loading', 'switch-back']) {
+  for (const delayed of [false, true]) {
+    await check(`page: mounted ${transition} with a ${delayed ? 'pending' : 'settled'} first list`, () => mountedAccountChecks(transition, delayed))
+  }
+}
 
 await check('flag off, hashed: every output the flag-off runs produced (the lib\'s strings and catalogs, the stage\'s markup, the hook\'s props and writes, the page) hashes to the base\'s', () => {
   const hash = list => crypto.createHash('sha256').update(list.join('\n\u0000')).digest('hex')
