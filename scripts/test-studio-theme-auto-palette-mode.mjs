@@ -411,10 +411,18 @@ check("2. Strip, registry, .env.example & scope checks", () => {
     assert.ok(LATER_CHANGE_FILES.has(rel), `${rel} in LATER_CHANGE_FILES`)
     assert.ok(fs.existsSync(path.join(root, rel)), `${rel} exists`)
   }
+  const peelLaterPeers = (rel, text) => {
+    const at = LATER_STRIPS.indexOf(stripStudioThemeAutoPaletteMode)
+    const later = at === -1 ? [] : LATER_STRIPS.slice(at + 1).reverse()
+    return later.reduce((out, strip) => {
+      const next = typeof strip === "function" ? strip(rel, out) : out
+      return typeof next === "string" ? next : out
+    }, text)
+  }
   const TAUGHT_PROOFS = new Set(["scripts/test-studio-theme-dark-toggle.mjs"])
   const modified = [PAGE, RESTORE, ".env.example", "scripts/studio-later-changes.mjs", ...TAUGHT_PROOFS]
   for (const rel of modified) {
-    const cur = read(rel)
+    const cur = peelLaterPeers(rel, read(rel))
     const base = git("show", `${STUDIO_THEME_AUTO_PALETTE_MODE_BASE_COMMIT}:${rel}`)
     const stripped = stripStudioThemeAutoPaletteMode(rel, cur)
     assert.equal(stripped, base, `${rel}: strip restores base byte-for-byte`)
@@ -422,11 +430,11 @@ check("2. Strip, registry, .env.example & scope checks", () => {
     if (TAUGHT_PROOFS.has(rel)) {
       assert.equal(stripLaterChanges(rel, stripped), stripLaterChanges(rel, base), `${rel}: taught proof matches base`)
     } else {
-      assert.equal(stripLaterChanges(rel, cur), stripLaterChanges(rel, base), `${rel}: stripLaterChanges matches base`)
+      assert.equal(stripLaterChanges(rel, read(rel)), stripLaterChanges(rel, base), `${rel}: stripLaterChanges matches base`)
     }
   }
   const envText = read(".env.example")
-  assert.ok(envText.endsWith("\n" + STUDIO_THEME_AUTO_PALETTE_MODE_ENV_BLOCK), ".env.example ends with flag block")
+  assert.ok(envText.includes("\n" + STUDIO_THEME_AUTO_PALETTE_MODE_ENV_BLOCK), ".env.example includes flag block")
   assert.ok(envText.includes(`${FLAG}="false"`))
 })
 
