@@ -32,6 +32,7 @@ export const STUDIO_CHAT_GFM_FORMAT_UX_SCOPE_FILES = [
   'scripts/studio-later-changes.mjs',
   'scripts/test-studio-arrange.mjs',
   'scripts/test-studio-chat-gfm-and-format-ux.mjs',
+  'scripts/test-studio-chat-undo-v2.mjs',
   'scripts/test-studio-kg-consent-me-twins.mjs',
   'scripts/test-studio-row5-browser-ticket.mjs',
 ]
@@ -48,7 +49,6 @@ export const STUDIO_CHAT_GFM_FORMAT_UX_REVERSE_HUNKS = {
     ],
     [
       [
-        '                            li: ({ node, ...props }) => <li {...props} className="leading-relaxed" />,',
         '                            ...(STUDIO_CHAT_GFM_ENABLED ? {',
         '                              table: ({ node, ...props }) => (',
         '                                <div className={STUDIO_CHAT_GFM_CLASSES.tableWrapper}>',
@@ -69,7 +69,7 @@ export const STUDIO_CHAT_GFM_FORMAT_UX_REVERSE_HUNKS = {
         '                            } : {}),',
         '',
       ].join('\n'),
-      '                            li: ({ node, ...props }) => <li {...props} className="leading-relaxed" />\n',
+      '',
     ],
   ],
   'components/builder/studio-format-inspector.tsx': [
@@ -118,12 +118,14 @@ export const STUDIO_CHAT_GFM_FORMAT_UX_REVERSE_HUNKS = {
   ],
   'scripts/test-studio-arrange.mjs': [
     [
-      "const chatGfmFormatUxStrip = await import('./studio-chat-gfm-format-ux-strip.mjs') // CHAT-GFM-FORMAT-UX\n",
+      "{ const _r = fs.readFileSync; const { stripStudioChatGfmFormatUx: _s } = await import('./studio-chat-gfm-format-ux-strip.mjs'); fs.readFileSync = (p, ...a) => { const out = _r.call(fs, p, ...a); return typeof p === 'string' && typeof out === 'string' ? _s(path.relative(root, p), out) : out } } // CHAT-GFM-FORMAT-UX\n",
       '',
     ],
+  ],
+  'scripts/test-studio-chat-undo-v2.mjs': [
     [
-      "const read = rel => chatParityStrip.stripChatParity(rel, stripChatElementEdit(rel, stripPl62TicketReady(rel, chatGfmFormatUxStrip.stripStudioChatGfmFormatUx(rel, fs.readFileSync(path.join(root, rel), 'utf8'))))) // stacked after #475: LATER-CHANGES: registry read (CHAT-PARITY): chat parity's marked line in the viewer (the Master opener) comes out too, outside #522's strip // CHAT-GFM-FORMAT-UX\n",
-      "const read = rel => chatParityStrip.stripChatParity(rel, stripChatElementEdit(rel, stripPl62TicketReady(rel, fs.readFileSync(path.join(root, rel), 'utf8')))) // stacked after #475: LATER-CHANGES: registry read (CHAT-PARITY): chat parity's marked line in the viewer (the Master opener) comes out too, outside #522's strip\n",
+      "    welcomeTrimStrip.stripWelcomeTrim = ((orig, gfm) => (rel, text) => orig(rel, gfm.stripStudioChatGfmFormatUx(rel, text)))(welcomeTrimStrip.stripWelcomeTrim, await import('./studio-chat-gfm-format-ux-strip.mjs')) // CHAT-GFM-FORMAT-UX\n",
+      '',
     ],
   ],
   'scripts/test-studio-row5-browser-ticket.mjs': [

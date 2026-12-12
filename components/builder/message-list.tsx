@@ -930,7 +930,6 @@ export function MessageList({
                             p: ({ node, ...props }) => <p {...props} className="leading-relaxed mb-1 last:mb-0" />,
                             strong: ({ node, ...props }) => <strong {...props} className="font-semibold text-gray-900 dark:text-slate-100" />,
                             ul: ({ node, ...props }) => <ul {...props} className="list-disc pl-4 mb-1 space-y-0.5" />,
-                            li: ({ node, ...props }) => <li {...props} className="leading-relaxed" />,
                             ...(STUDIO_CHAT_GFM_ENABLED ? {
                               table: ({ node, ...props }) => (
                                 <div className={STUDIO_CHAT_GFM_CLASSES.tableWrapper}>
@@ -949,6 +948,7 @@ export function MessageList({
                               ),
                               blockquote: ({ node, ...props }) => <blockquote {...props} className={STUDIO_CHAT_GFM_CLASSES.blockquote} />,
                             } : {}),
+                            li: ({ node, ...props }) => <li {...props} className="leading-relaxed" />
                           }}
                         >
                           {chatMsg.payload.text}
