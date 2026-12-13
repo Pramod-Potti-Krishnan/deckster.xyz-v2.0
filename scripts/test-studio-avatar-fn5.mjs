@@ -1171,6 +1171,15 @@ try {
     assert.equal(envOnce, stripLaterChanges('.env.example', envBase), '.env.example: stripLaterChanges(current) must match stripped d417a867 byte-for-byte')
     assert.equal(envTwice, envOnce, '.env.example: stripLaterChanges must be idempotent')
     assert.equal(envCur.endsWith(`\n\n${AVATAR_COMP2_ENV_BLOCK}`), true, '.env.example must end with blank line + AVATAR_COMP2_ENV_BLOCK')
+    const envDirect = stripAvatarComp2('.env.example', envCur)
+    assert.equal(envDirect, envBase, '.env.example: stripAvatarComp2(current) must equal d417a867 byte-for-byte')
+    assert.equal(stripAvatarComp2('.env.example', envDirect), envDirect, '.env.example: stripAvatarComp2 must be idempotent')
+
+    const regBase = execFileSync('git', ['show', 'd417a867:scripts/studio-later-changes.mjs'], { cwd: ROOT, encoding: 'utf8' })
+    const regCur = fs.readFileSync(path.join(ROOT, 'scripts/studio-later-changes.mjs'), 'utf8')
+    const regDirect = stripAvatarComp2('scripts/studio-later-changes.mjs', regCur)
+    assert.equal(regDirect, regBase, 'scripts/studio-later-changes.mjs: stripAvatarComp2(current) must equal d417a867 byte-for-byte')
+    assert.equal(stripAvatarComp2('scripts/studio-later-changes.mjs', regDirect), regDirect, 'scripts/studio-later-changes.mjs: stripAvatarComp2 must be idempotent')
   })
 
   // ===========================================================================================

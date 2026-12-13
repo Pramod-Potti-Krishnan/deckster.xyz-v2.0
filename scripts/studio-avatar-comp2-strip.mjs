@@ -19,6 +19,12 @@ export const AVATAR_COMP2_ENV_BLOCK =
   '# On: GET /api/avatar/companions resolves primary_companion_id (stock felix/bob/maya or live owned pack, else felix) and PATCH persists it in the HMAC-SHA256 HttpOnly owner-bound cookie.\n' +
   'NEXT_PUBLIC_STUDIO_AVATAR_PRIMARY_COMPANION_ENABLED="false"\n'
 
+export const AVATAR_COMP2_REGISTRY_LINES = [
+  "  ...(await import('./studio-avatar-comp2-strip.mjs')).AVATAR_COMP2_SCOPE_FILES, // LATER-CHANGE: OWNER-F, CA2-228 F-N5 COMP-2 primary companion contract and /api/avatar/companions persistence (NEXT_PUBLIC_STUDIO_AVATAR_PRIMARY_COMPANION_ENABLED)\n",
+  "  (await import('./studio-avatar-comp2-strip.mjs')).AVATAR_COMP2_ENV_BLOCK, // LATER-CHANGE: OWNER-F, CA2-228 F-N5 COMP-2 primary companion contract and /api/avatar/companions persistence (NEXT_PUBLIC_STUDIO_AVATAR_PRIMARY_COMPANION_ENABLED)\n",
+  "  (await import('./studio-avatar-comp2-strip.mjs')).stripAvatarComp2, // LATER-CHANGE: OWNER-F, CA2-228 F-N5 COMP-2 primary companion contract and /api/avatar/companions persistence (NEXT_PUBLIC_STUDIO_AVATAR_PRIMARY_COMPANION_ENABLED)\n",
+]
+
 const FILE_HUNKS = {
   'app/api/avatar/companions/route.ts': [
     [
@@ -77,7 +83,20 @@ const FILE_HUNKS = {
 }
 
 export function stripAvatarComp2(rel, text) {
-  if (typeof text !== 'string' || !Object.prototype.hasOwnProperty.call(FILE_HUNKS, rel)) return text
+  if (typeof text !== 'string') return text
+  if (rel === 'scripts/studio-later-changes.mjs') {
+    let reg = text
+    for (const line of AVATAR_COMP2_REGISTRY_LINES) {
+      const at = reg.indexOf(line)
+      if (at >= 0) reg = reg.slice(0, at) + reg.slice(at + line.length)
+    }
+    return stripAvatarFn1Fn4(rel, reg)
+  }
+  if (rel === '.env.example') {
+    const out = text.replace('\n' + AVATAR_COMP2_ENV_BLOCK, '')
+    return stripAvatarFn1Fn4(rel, out)
+  }
+  if (!Object.prototype.hasOwnProperty.call(FILE_HUNKS, rel)) return text
   let out = text
   for (const [needle, repl] of FILE_HUNKS[rel]) {
     if (out.includes(needle)) out = out.replace(needle, repl)
