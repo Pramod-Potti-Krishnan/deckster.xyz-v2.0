@@ -277,6 +277,9 @@ function simulateUtterance(lipMod, spec, { useSignal = true } = {}) {
   let mem = lipMod.NATURAL_LIP_REST
   const timeline = []
   let changes = 0
+  const changeTimes = []
+  let prevOpenChangedAtMs = null
+  let minOpenHoldMs = Infinity
   let silentFrames = 0
   let silentClosedFrames = 0
   const shapesSeen = new Set()
@@ -286,6 +289,7 @@ function simulateUtterance(lipMod, spec, { useSignal = true } = {}) {
     if (tMs > durationMs) break
     setTimeMs(tMs)
     const level = signal.getAmplitudeAt(tMs)
+    const prevMouth = mem.mouth
     const step = lipMod.stepNaturalLipSync(
       {
         speaking: true,
@@ -297,7 +301,15 @@ function simulateUtterance(lipMod, spec, { useSignal = true } = {}) {
       mem,
     )
     mem = step.memory
-    if (step.changed) changes++
+    if (step.changed) {
+      changes++
+      changeTimes.push(tMs)
+      if (prevMouth !== 'closed' && step.sample.mouth !== 'closed' && prevOpenChangedAtMs !== null) {
+        const hold = tMs - prevOpenChangedAtMs
+        if (hold < minOpenHoldMs) minOpenHoldMs = hold
+      }
+      prevOpenChangedAtMs = step.sample.mouth === 'closed' ? null : tMs
+    }
     shapesSeen.add(step.sample.mouth)
     timeline.push({ tMs, mouth: step.sample.mouth, mix: step.sample.mouthMix, amp: level })
 
@@ -310,6 +322,16 @@ function simulateUtterance(lipMod, spec, { useSignal = true } = {}) {
 
   const silentClosedRatio = silentFrames > 0 ? silentClosedFrames / silentFrames : 1
   const changesPerSec = changes / (durationMs / 1000)
+
+  // Max mouth changes in any 1.0 s sliding window (AV-G2.2 <= 6)
+  let maxChangesIn1sWindow = 0
+  for (let i = 0; i < changeTimes.length; i++) {
+    let count = 0
+    for (let j = i; j < changeTimes.length && changeTimes[j] < changeTimes[i] + 1000; j++) {
+      count++
+    }
+    if (count > maxChangesIn1sWindow) maxChangesIn1sWindow = count
+  }
 
   // Measure onset & offset latencies for every burst
   const onsetLatenciesMs = []
@@ -342,6 +364,8 @@ function simulateUtterance(lipMod, spec, { useSignal = true } = {}) {
     silentClosedRatio,
     changes,
     changesPerSec,
+    maxChangesIn1sWindow,
+    minOpenHoldMs,
     maxOnsetMs,
     maxOffsetMs,
     shapesSeen: [...shapesSeen],
@@ -383,15 +407,37 @@ function verifyLipUtterances(lipMod, { strictTarget = true } = {}) {
     )
     if (strictTarget) {
       assert.ok(
-        m.changesPerSec <= 8.7,
-        `${spec.name}: changesPerSec ${m.changesPerSec.toFixed(2)} > 8.7 target`,
+        m.changesPerSec <= 5.0,
+        `${spec.name}: changesPerSec ${m.changesPerSec.toFixed(2)} > 5.0 (AV-G2.2)`,
+      )
+      assert.ok(
+        m.maxChangesIn1sWindow <= 6,
+        `${spec.name}: maxChangesIn1sWindow ${m.maxChangesIn1sWindow} > 6 (AV-G2.2)`,
+      )
+      assert.ok(
+        m.minOpenHoldMs >= 100,
+        `${spec.name}: minOpenHoldMs ${m.minOpenHoldMs.toFixed(1)} ms < 100 ms (AV-G2.2)`,
       )
     }
     assert.ok(m.changesPerSec >= 1.5, `${spec.name}: mouth too static (${m.changesPerSec.toFixed(2)} changes/s)`)
     assert.ok(m.shapesSeen.length >= 4, `${spec.name}: expected >= 4 distinct mouth shapes, got ${m.shapesSeen.join(',')}`)
+    assert.ok(m.shapesSeen.includes('closed'), `${spec.name}: missing closed shape`)
+    assert.ok(m.shapesSeen.includes('slight'), `${spec.name}: missing slight shape`)
+    assert.ok(
+      m.shapesSeen.includes('ah') || m.shapesSeen.includes('ee'),
+      `${spec.name}: missing ah/ee shape`,
+    )
+    assert.ok(
+      m.shapesSeen.includes('oh') || m.shapesSeen.includes('oo'),
+      `${spec.name}: missing oh/oo shape`,
+    )
     assert.ok(m.maxOnsetMs <= 80, `${spec.name}: maxOnsetMs ${m.maxOnsetMs.toFixed(1)} > 80 ms`)
     assert.ok(m.maxOffsetMs <= 80, `${spec.name}: maxOffsetMs ${m.maxOffsetMs.toFixed(1)} > 80 ms`)
     metrics.push({ name: spec.name, ...m })
+  }
+  const meanRate = metrics.reduce((acc, m) => acc + m.changesPerSec, 0) / metrics.length
+  if (strictTarget) {
+    assert.ok(meanRate <= 5.0, `mean mouth change rate ${meanRate.toFixed(2)}/s > 5.0/s (AV-G2.2)`)
   }
   return metrics
 }
@@ -462,7 +508,7 @@ function verifyGestureFlags(gestMod) {
 }
 
 function verifyPoseBlending(gestMod) {
-  assert.ok(gestMod.GESTURE_EASE_MS >= 200, `GESTURE_EASE_MS (${gestMod.GESTURE_EASE_MS}) < 200`)
+  assert.ok(gestMod.GESTURE_EASE_MS >= 250 && gestMod.GESTURE_EASE_MS <= 400, `GESTURE_EASE_MS (${gestMod.GESTURE_EASE_MS}) outside AV-G3.4 [250..400] ms`)
   let state = gestMod.INITIAL_POSE_BLEND_STATE
   // Initial frame
   let res = gestMod.stepPoseBlend(state, 'idle_0', 0)
@@ -474,10 +520,10 @@ function verifyPoseBlending(gestMod) {
   const sequence = [
     { startMs: 100, target: 'lean_in', easeMs: undefined },
     { startMs: 700, target: 'nod_peak', easeMs: 50 }, // must clamp to >= 200 ms!
-    { startMs: 1300, target: 'idle_0', easeMs: 260 },
+    { startMs: 1300, target: 'idle_0', easeMs: 340 },
   ]
 
-  let maxDeltaDefault = 0
+  let maxDeltaDefault60Hz = 0
   const transitionSpansMs = []
 
   for (const stepSpec of sequence) {
@@ -505,8 +551,8 @@ function verifyPoseBlending(gestMod) {
       const targetPrev = prevOpacities.get(stepSpec.target) ?? 0
       const delta = Math.abs(targetNow - targetPrev)
       assert.ok(delta < 0.25, `single-frame jump detected: delta=${delta.toFixed(4)} at t=${t}`)
-      if (stepSpec.easeMs === undefined || stepSpec.easeMs >= 260) {
-        if (delta > maxDeltaDefault) maxDeltaDefault = delta
+      if (stepSpec.easeMs === undefined || stepSpec.easeMs >= 340) {
+        if (delta > maxDeltaDefault60Hz) maxDeltaDefault60Hz = delta
       }
       prevOpacities = currMap
     }
@@ -518,16 +564,36 @@ function verifyPoseBlending(gestMod) {
   }
 
   assert.ok(
-    maxDeltaDefault < 0.12,
-    `default ease max single 16.67ms frame delta ${maxDeltaDefault.toFixed(4)} >= 0.12`,
+    maxDeltaDefault60Hz < 0.12,
+    `default ease max single 60Hz (16.67ms) frame delta ${maxDeltaDefault60Hz.toFixed(4)} >= 0.12`,
+  )
+
+  // AV-G3.4: 30 Hz (33.33 ms step) max opacity step must be <= 0.15
+  const FRAME_30HZ_MS = 1000 / 30
+  let s30 = gestMod.stepPoseBlend(gestMod.INITIAL_POSE_BLEND_STATE, 'idle_0', 0).state
+  let prevTarget30 = 0
+  let maxDelta30Hz = 0
+  for (let t = 100; t <= 600; t += FRAME_30HZ_MS) {
+    const r30 = gestMod.stepPoseBlend(s30, 'nod_peak', t)
+    s30 = r30.state
+    const sum30 = r30.frames.reduce((acc, f) => acc + f.opacity, 0)
+    assert.ok(Math.abs(sum30 - 1.0) < 1e-12, `30Hz opacity sum ${sum30} !== 1.0 at t=${t}`)
+    const targetNow = r30.frames.find(f => f.id === 'nod_peak')?.opacity ?? 0
+    const delta30 = Math.abs(targetNow - prevTarget30)
+    if (delta30 > maxDelta30Hz) maxDelta30Hz = delta30
+    prevTarget30 = targetNow
+  }
+  assert.ok(
+    maxDelta30Hz <= 0.15,
+    `30Hz (33.33ms) max single-frame opacity step ${maxDelta30Hz.toFixed(4)} > 0.15 (AV-G3.4)`,
   )
 
   // Reduced-motion instant snap
-  const instant = gestMod.stepPoseBlend(state, 'celebrate', 2500, 260, { instant: true })
+  const instant = gestMod.stepPoseBlend(state, 'celebrate', 2500, 340, { instant: true })
   assert.equal(instant.transitioning, false)
   assert.deepEqual(plain(instant.frames), [{ id: 'celebrate', opacity: 1 }])
 
-  return { maxDeltaDefault, transitionSpansMs }
+  return { maxDeltaDefault60Hz, maxDelta30Hz, transitionSpansMs }
 }
 
 function verifyGestureCooldown(gestMod) {
@@ -621,14 +687,17 @@ check('A2. Flags default OFF and require exact "true" (F-N2 + F-N3)', () => {
 })
 
 let utteranceMetrics = []
-check('B1. F-N2 quantitative speech alignment across 3 realistic utterances (G-N2 signal)', () => {
+check('B1. F-N2 quantitative speech alignment across 3 realistic utterances (G-N2 signal + AV-G2.2)', () => {
   utteranceMetrics = verifyLipUtterances(lipMod, { strictTarget: true })
+  const meanRate = utteranceMetrics.reduce((acc, m) => acc + m.changesPerSec, 0) / utteranceMetrics.length
   for (const m of utteranceMetrics) {
     console.log(
       `   [metric] ${m.name}: silentClosed=${(m.silentClosedRatio * 100).toFixed(2)}% (${m.silentClosedFrames}/${m.silentFrames}), ` +
-      `rate=${m.changesPerSec.toFixed(2)}/s, maxOnset=${m.maxOnsetMs.toFixed(1)}ms, maxOffset=${m.maxOffsetMs.toFixed(1)}ms, shapes=[${m.shapesSeen.join(',')}]`,
+      `rate=${m.changesPerSec.toFixed(2)}/s, max1sWin=${m.maxChangesIn1sWindow}, minOpenHold=${m.minOpenHoldMs.toFixed(1)}ms, ` +
+      `maxOnset=${m.maxOnsetMs.toFixed(1)}ms, maxOffset=${m.maxOffsetMs.toFixed(1)}ms, shapes=[${m.shapesSeen.join(',')}]`,
     )
   }
+  console.log(`   [metric] F-N2 3-utterance mean rate=${meanRate.toFixed(2)}/s (AV-G2.2 <= 5.0/s)`)
 })
 
 check('B2. F-N2 intra-word 20 ms consonant dip stays open without slamming shut', () => {
@@ -678,13 +747,21 @@ check('B5. F-N2 naturalTalkFrameIndex maps all 8 mouth shapes cleanly across fra
   assert.equal(lipMod.naturalTalkFrameIndex(mk('ah'), 5), 4)
 })
 
-check('C1. F-N3 cubicSmoothstep boundary, clamping, and monotonicity', () => {
+check('C1. F-N3 cubicSmoothstep boundary, clamping, monotonicity, and AV-G3.3 25/50/75% curve bands', () => {
   assert.equal(gestMod.cubicSmoothstep(-1), 0)
   assert.equal(gestMod.cubicSmoothstep(0), 0)
   assert.equal(gestMod.cubicSmoothstep(0.5), 0.5)
   assert.equal(gestMod.cubicSmoothstep(1), 1)
   assert.equal(gestMod.cubicSmoothstep(2), 1)
   assert.equal(gestMod.cubicSmoothstep(Number.NaN), 0)
+  // AV-G3.3 easing curve checkpoints
+  const q25 = gestMod.cubicSmoothstep(0.25)
+  const q50 = gestMod.cubicSmoothstep(0.50)
+  const q75 = gestMod.cubicSmoothstep(0.75)
+  assert.ok(q25 >= 0.08 && q25 <= 0.22, `cubicSmoothstep(0.25)=${q25} outside [0.08..0.22]`)
+  assert.ok(q50 >= 0.45 && q50 <= 0.55, `cubicSmoothstep(0.50)=${q50} outside [0.45..0.55]`)
+  assert.ok(q75 >= 0.78 && q75 <= 0.92, `cubicSmoothstep(0.75)=${q75} outside [0.78..0.92]`)
+  console.log(`   [metric] F-N3 cubicSmoothstep: 25%=${q25.toFixed(5)}, 50%=${q50.toFixed(5)}, 75%=${q75.toFixed(5)}`)
   let prev = 0
   for (let i = 0; i <= 100; i++) {
     const v = gestMod.cubicSmoothstep(i / 100)
@@ -694,11 +771,11 @@ check('C1. F-N3 cubicSmoothstep boundary, clamping, and monotonicity', () => {
 })
 
 let poseMetrics = null
-check('C2. F-N3 pose crossfade >= 200 ms (260 ms default), zero single-frame jumps (< 0.12 delta), opacity sum === 1.0', () => {
+check('C2. F-N3 pose crossfade >= 200 ms (340 ms default, AV-G3.4 250-400ms), 30Hz step <= 0.15, 60Hz < 0.12, opacity sum === 1.0', () => {
   poseMetrics = verifyPoseBlending(gestMod)
   console.log(
     `   [metric] F-N3 pose blend: spans=[${poseMetrics.transitionSpansMs.map(s => `${s.toFixed(1)}ms`).join(', ')}], ` +
-    `maxSingleFrameDelta=${poseMetrics.maxDeltaDefault.toFixed(4)} (< 0.12)`,
+    `max60HzDelta=${poseMetrics.maxDeltaDefault60Hz.toFixed(4)} (< 0.12), max30HzDelta=${poseMetrics.maxDelta30Hz.toFixed(4)} (<= 0.15)`,
   )
 })
 
@@ -784,7 +861,7 @@ expectMutantCaught(
   'D6. Mutant caught: F-N3 ease duration < 200 ms (50 ms) fails span & delta checks',
   GESTURE_FILE,
   src => src.replace('const MIN_GESTURE_EASE_MS = 200', 'const MIN_GESTURE_EASE_MS = 50')
-    .replace('export const GESTURE_EASE_MS = 260', 'export const GESTURE_EASE_MS = 50'),
+    .replace('export const GESTURE_EASE_MS = 340', 'export const GESTURE_EASE_MS = 50'),
   mod => verifyPoseBlending(mod),
 )
 

@@ -66,8 +66,8 @@ export const LIP_OPEN_THRESHOLD = 0.045
 export const LIP_CLOSE_THRESHOLD = 0.030
 /** Closes quickly in speech pauses so >= 95% of silent frames stay strictly "closed". */
 export const LIP_SILENCE_CLOSE_MS = 35
-/** Minimum hold for open-to-open transitions -> <= 8.7 changes/s (guarantees <= 10 changes/s). */
-export const LIP_MIN_HOLD_MS = 115
+/** Minimum hold for open-to-open transitions -> <= 5.7/s peak, <= 5.0/s mean, <= 6 in any 1.0 s window (AV-G2.2). */
+export const LIP_MIN_HOLD_MS = 175
 /** Smooth crossfade window between mouth patches (ms). */
 export const LIP_FADE_MS = 75
 /** Tiny anti-chatter guard from open before silence-closing (ms). */

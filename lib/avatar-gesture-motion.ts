@@ -18,8 +18,8 @@ export function avatarSmoothGesturesOn(env: Readonly<Record<string, string | und
 
 /** Minimum enforced pose transition duration (CA2-228 >= 200 ms). */
 const MIN_GESTURE_EASE_MS = 200
-/** Default smooth pose crossfade duration (>= 200 ms; keeps 60 fps per-frame delta < 0.10). */
-export const GESTURE_EASE_MS = 260
+/** Default smooth pose crossfade duration (AV-G3.4 250-400 ms; keeps 30 Hz max step <= 0.15 and 60 Hz < 0.08). */
+export const GESTURE_EASE_MS = 340
 
 /** Minimum hard cooldown floor (CA2-228 <= 1 gesture start per 2 s). */
 const MIN_GESTURE_COOLDOWN_MS = 2000
