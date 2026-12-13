@@ -87,6 +87,144 @@ export const AVATAR_SPAWN_LIVE_REGISTRY_LINES = [
   "  (await import('./studio-avatar-spawn-live-strip.mjs')).stripAvatarSpawnLive, // LATER-CHANGE: PLATFORM (LEAD-AVATAR-GM), AV-B3 Studio W5 Step B live spawn proxy & HttpSpawnClient (STUDIO_AVATAR_SPAWN_LIVE_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE)\n",
 ]
 
+const FN1_COEXIST_REVERSE_HUNKS = {
+  "app/api/avatar/companions/route.ts": [
+    [
+      "} from '@/lib/server/avatar-pack-access'\n" +
+      "import { listGeneratedSpawnPacks } from '@/lib/server/avatar-spawn-proxy'\n",
+      "} from '@/lib/server/avatar-pack-access'\n",
+    ],
+    [
+      "    profileStore: cookieProfileStore(request),\n" +
+      "    listGenerated: userId => listGeneratedSpawnPacks(userId, { env: process.env, fetch: globalThis.fetch }),\n" +
+      "    confirmErased: () => request.headers.get('X-Avatar-Confirm-Erase'),\n" +
+      "  })\n",
+      "    profileStore: cookieProfileStore(request),\n" +
+      "  })\n",
+    ],
+  ],
+  "lib/server/avatar-pack-access.ts": [
+    [
+      "  profileStore?: PresenterProfileStore\n" +
+      "  listGenerated?: (userId: string) => Promise<{ ids: readonly string[]; complete: boolean } | null>\n" +
+      "  confirmErased?: () => string | null\n" +
+      "}\n",
+      "  profileStore?: PresenterProfileStore\n" +
+      "}\n",
+    ],
+    [
+      "  if (!profileOn) {\n" +
+      "    if (!isReadMethod(request)) return refuse()\n" +
+      "    const userId = await sessionUserId(deps)\n" +
+      "    if (userId === null) return refuse()\n" +
+      "    const registry = registryFromEnv(deps.env)\n" +
+      "    const companions = companionsFor(registry, userId)\n" +
+      "    const requested = deps.confirmErased?.()\n" +
+      "    const confirmId = typeof requested === 'string' && PACK_ID_PATTERN.test(requested) ? requested : null\n" +
+      "    let generatedRead: 'current' | 'present' | 'absent' | null = null\n" +
+      "    if (deps.listGenerated && (companions.length < REGISTRY_MAX_ENTRIES || confirmId !== null)) {\n" +
+      "      try {\n" +
+      "        const known = new Set(registry.map(entry => entry.id))\n" +
+      "        let generatedCount = 0\n" +
+      "        const generated = await deps.listGenerated(userId)\n" +
+      "        if (generated) {\n" +
+      "          // Test membership against the unprojected list. A full transport page cannot prove absence.\n" +
+      "          if (confirmId === null) generatedRead = 'current'\n" +
+      "          else if (generated.ids.includes(confirmId)) generatedRead = 'present'\n" +
+      "          else if (generated.complete) generatedRead = 'absent'\n" +
+      "        }\n" +
+      "        for (const id of generated?.ids ?? []) {\n" +
+      "          if (companions.length >= REGISTRY_MAX_ENTRIES) break\n" +
+      "          if (typeof id !== 'string' || !PACK_ID_PATTERN.test(id) || known.has(id)) continue\n" +
+      "          known.add(id)\n" +
+      "          generatedCount++\n" +
+      "          const displayName = generatedCount === 1 ? 'My avatar' : `My avatar ${generatedCount}`\n" +
+      "          companions.push({ id, displayName, packBaseUrl: `${PACK_ROUTE_BASE}/${id}` })\n" +
+      "        }\n" +
+      "      } catch {\n" +
+      "        // The owner's registered Step A companions remain available when Spawn is down.\n" +
+      "      }\n" +
+      "    }\n" +
+      "    const response = new Response(JSON.stringify({ companions }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })\n" +
+      "    if (generatedRead) response.headers.set('X-Avatar-Generated-Packs', generatedRead)\n" +
+      "    return response\n" +
+      "  }\n",
+      "  if (!profileOn) {\n" +
+      "    if (!isReadMethod(request)) return refuse()\n" +
+      "    const userId = await sessionUserId(deps)\n" +
+      "    if (userId === null) return refuse()\n" +
+      "    const companions = companionsFor(registryFromEnv(deps.env), userId)\n" +
+      "    return new Response(JSON.stringify({ companions }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })\n" +
+      "  }\n",
+    ],
+    [
+      "  if (isReadMethod(request)) {\n" +
+      "    const defaultProfile = stored.default_profile ?? neutralProfile()\n" +
+      "    const registry = registryFromEnv(deps.env)\n" +
+      "    const companions: CompanionView[] = registry\n" +
+      "      .filter(entry => !entry.erased && entry.owner.userId === userId)\n" +
+      "      .map(entry => ({\n" +
+      "        id: entry.id,\n" +
+      "        displayName: entry.displayName,\n" +
+      "        packBaseUrl: entry.packBaseUrl,\n" +
+      "        presenter_profile: ownPackProfile(stored.by_pack, entry.id) ?? entry.presenter_profile ?? stored.default_profile ?? neutralProfile(),\n" +
+      "      }))\n" +
+      "    const requested = deps.confirmErased?.()\n" +
+      "    const confirmId = typeof requested === 'string' && PACK_ID_PATTERN.test(requested) ? requested : null\n" +
+      "    let generatedRead: 'current' | 'present' | 'absent' | null = null\n" +
+      "    if (deps.listGenerated && (companions.length < REGISTRY_MAX_ENTRIES || confirmId !== null)) {\n" +
+      "      try {\n" +
+      "        const known = new Set(registry.map(entry => entry.id))\n" +
+      "        let generatedCount = 0\n" +
+      "        const generated = await deps.listGenerated(userId)\n" +
+      "        if (generated) {\n" +
+      "          if (confirmId === null) generatedRead = 'current'\n" +
+      "          else if (generated.ids.includes(confirmId)) generatedRead = 'present'\n" +
+      "          else if (generated.complete) generatedRead = 'absent'\n" +
+      "        }\n" +
+      "        for (const id of generated?.ids ?? []) {\n" +
+      "          if (companions.length >= REGISTRY_MAX_ENTRIES) break\n" +
+      "          if (typeof id !== 'string' || !PACK_ID_PATTERN.test(id) || known.has(id)) continue\n" +
+      "          known.add(id)\n" +
+      "          generatedCount++\n" +
+      "          const displayName = generatedCount === 1 ? 'My avatar' : `My avatar ${generatedCount}`\n" +
+      "          companions.push({\n" +
+      "            id,\n" +
+      "            displayName,\n" +
+      "            packBaseUrl: `${PACK_ROUTE_BASE}/${id}`,\n" +
+      "            presenter_profile: ownPackProfile(stored.by_pack, id) ?? stored.default_profile ?? neutralProfile(),\n" +
+      "          })\n" +
+      "        }\n" +
+      "      } catch {\n" +
+      "        // The owner's registered Step A companions remain available when Spawn is down.\n" +
+      "      }\n" +
+      "    }\n" +
+      "    const response = new Response(JSON.stringify({ companions, default_presenter_profile: defaultProfile }), {\n" +
+      "      status: 200,\n" +
+      "      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },\n" +
+      "    })\n" +
+      "    if (generatedRead) response.headers.set('X-Avatar-Generated-Packs', generatedRead)\n" +
+      "    return response\n" +
+      "  }\n",
+      "  if (isReadMethod(request)) {\n" +
+      "    const defaultProfile = stored.default_profile ?? neutralProfile()\n" +
+      "    const companions: CompanionView[] = registryFromEnv(deps.env)\n" +
+      "      .filter(entry => !entry.erased && entry.owner.userId === userId)\n" +
+      "      .map(entry => ({\n" +
+      "        id: entry.id,\n" +
+      "        displayName: entry.displayName,\n" +
+      "        packBaseUrl: entry.packBaseUrl,\n" +
+      "        presenter_profile: ownPackProfile(stored.by_pack, entry.id) ?? entry.presenter_profile ?? stored.default_profile ?? neutralProfile(),\n" +
+      "      }))\n" +
+      "    return new Response(JSON.stringify({ companions, default_presenter_profile: defaultProfile }), {\n" +
+      "      status: 200,\n" +
+      "      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },\n" +
+      "    })\n" +
+      "  }\n",
+    ],
+  ],
+}
+
 const ERASE_MEMBERSHIP_REVERSE_HUNKS = {
   "app/api/avatar/companions/route.ts": [
     [
@@ -1165,6 +1303,7 @@ export function stripAvatarSpawnLive(rel, text) {
   }
   if (rel === '.env.example') return text.replace('\n' + AVATAR_SPAWN_LIVE_ENV_BLOCK, '')
   const hunks = [
+    ...(FN1_COEXIST_REVERSE_HUNKS[rel] ?? []),
     ...(ERASE_MEMBERSHIP_REVERSE_HUNKS[rel] ?? []),
     ...(ERASE_REVERSE_HUNKS[rel] ?? []),
     ...(PACKS_REVERSE_HUNKS[rel] ?? []),
