@@ -603,7 +603,7 @@ await check('4. AV-G9.1 hygiene (0 forbidden terms/providers/counts/live-TTS) & 
 // 5. Stack-tolerant strip identity, registry, .env.example & strict ownership fence
 // ============================================================================
 await check('5. Strip restores modified files byte-for-byte to BASE_COMMIT, registry/env valid, F-owned & #686 files untouched', () => {
-  assert.equal(STUDIO_PROFILE_COMPANIONS_BASE_COMMIT, 'd417a86745043cc247600c74d4957f0391eea128')
+  assert.equal(STUDIO_PROFILE_COMPANIONS_BASE_COMMIT, 'e7ceb00e1285000356c3e488c740e3697de2d9fb')
   assert.deepEqual(STUDIO_PROFILE_COMPANIONS_FLAGS, [FLAG])
   assert.equal(STUDIO_PROFILE_COMPANIONS_REGISTRY_LINES.length, 3)
   assert.ok(LATER_STRIPS.includes(stripStudioProfileCompanions))

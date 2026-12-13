@@ -1,8 +1,8 @@
 // OWNER-G (CA2-231 / COMP-2, AV-G5 + AV-G9): Profile page Companions grid, primary selection, and /studio/companions redirect.
 // Default-OFF (NEXT_PUBLIC_STUDIO_PROFILE_COMPANIONS_ENABLED === "true").
-// Plain Node, zero disk or git I/O: restores every modified file byte-for-byte to origin/uat (d417a86745043cc247600c74d4957f0391eea128).
+// Plain Node, zero disk or git I/O: restores every modified file byte-for-byte to origin/uat (e7ceb00e1285000356c3e488c740e3697de2d9fb).
 
-export const STUDIO_PROFILE_COMPANIONS_BASE_COMMIT = "d417a86745043cc247600c74d4957f0391eea128"
+export const STUDIO_PROFILE_COMPANIONS_BASE_COMMIT = "e7ceb00e1285000356c3e488c740e3697de2d9fb"
 export const STUDIO_PROFILE_COMPANIONS_FLAGS = [
   "NEXT_PUBLIC_STUDIO_PROFILE_COMPANIONS_ENABLED",
 ]
