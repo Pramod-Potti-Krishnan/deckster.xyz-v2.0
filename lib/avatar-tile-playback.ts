@@ -23,7 +23,7 @@ export function avatarTilePlaybackOn(
 }
 
 // ---------------------------------------------------------------------------
-// AV-G10: Floating tile bounds (16:9) & corner/chip constants
+// AV-G10 / AV-G10.6: Floating tile bounds (16:9) & corner/chip constants
 // ---------------------------------------------------------------------------
 
 export interface TileSize {
@@ -31,22 +31,94 @@ export interface TileSize {
   readonly height: number
 }
 
-export const TILE_DEFAULT_SIZE: Readonly<TileSize> = Object.freeze({ width: 320, height: 180 })
-export const TILE_MIN_SIZE: Readonly<TileSize> = Object.freeze({ width: 200, height: 112 })
+export interface TileBoundsForSlide {
+  readonly defaultSize: TileSize
+  readonly minSize: TileSize
+  readonly maxSize: TileSize
+}
+
+/** AV-G10.6 slide-width ratios: default 12.5%, min 8.3%, max 25% of painted slide width. */
+export const TILE_DEFAULT_WIDTH_RATIO = 0.125
+export const TILE_MIN_WIDTH_RATIO = 0.083
+export const TILE_MAX_WIDTH_RATIO = 0.25
+
+/** Reference 1920x1080 floating tile anchors (16:9). */
+export const TILE_DEFAULT_SIZE: Readonly<TileSize> = Object.freeze({ width: 240, height: 135 })
+export const TILE_MIN_SIZE: Readonly<TileSize> = Object.freeze({ width: 160, height: 90 })
 export const TILE_MAX_SIZE: Readonly<TileSize> = Object.freeze({ width: 480, height: 270 })
 export const TILE_CORNER_MARGIN_PX = 24
 export const TILE_CHIP_MAX_SIZE: Readonly<TileSize> = Object.freeze({ width: 220, height: 56 })
 
 /** Upper sanity bound for raw drag/storage dimensions before treating input as corrupted. */
 const MAX_SANE_INPUT_DIMENSION = 4096
+/** Upper sanity bound for painted slide width in pixels before falling back to 1920x1080 anchors. */
+const MAX_SANE_SLIDE_WIDTH = 16384
+
+function derive16By9Height(width: number): number {
+  return Math.max(1, Math.round((width * 9) / 16))
+}
 
 /**
- * Clamps floating tile width to [200, 480] and derives a clean 16:9 height in [112, 270].
- * Falls back to 320x180 for missing, NaN, non-finite, zero/negative, or absurdly huge inputs.
+ * Computes exact 16:9 default (12.5%), min (>= 8.3%), and max (<= 25%) tile bounds for a
+ * given painted slide width (AV-G10.6). Falls back cleanly to TILE_DEFAULT_SIZE / TILE_MIN_SIZE /
+ * TILE_MAX_SIZE on invalid, non-finite, non-positive, or absurdly huge slide widths.
  */
-export function clampTileSize(input: { width: number; height: number } | null | undefined): TileSize {
+export function computeTileBoundsForSlide(slideWidthPx: number): TileBoundsForSlide {
+  if (
+    typeof slideWidthPx !== 'number' ||
+    !Number.isFinite(slideWidthPx) ||
+    slideWidthPx <= 0 ||
+    slideWidthPx > MAX_SANE_SLIDE_WIDTH
+  ) {
+    return {
+      defaultSize: { width: TILE_DEFAULT_SIZE.width, height: TILE_DEFAULT_SIZE.height },
+      minSize: { width: TILE_MIN_SIZE.width, height: TILE_MIN_SIZE.height },
+      maxSize: { width: TILE_MAX_SIZE.width, height: TILE_MAX_SIZE.height },
+    }
+  }
+
+  const minWidth = Math.max(1, Math.ceil(slideWidthPx * TILE_MIN_WIDTH_RATIO))
+  const maxWidth = Math.max(minWidth, Math.floor(slideWidthPx * TILE_MAX_WIDTH_RATIO))
+  const defaultWidth = Math.max(
+    minWidth,
+    Math.min(maxWidth, Math.round(slideWidthPx * TILE_DEFAULT_WIDTH_RATIO)),
+  )
+
+  return {
+    defaultSize: { width: defaultWidth, height: derive16By9Height(defaultWidth) },
+    minSize: { width: minWidth, height: derive16By9Height(minWidth) },
+    maxSize: { width: maxWidth, height: derive16By9Height(maxWidth) },
+  }
+}
+
+/**
+ * Returns the AV-G10.6 first-show default tile size (12.5% of painted slide width at 16:9),
+ * falling back to TILE_DEFAULT_SIZE (240x135) on invalid inputs.
+ */
+export function computeDefaultTileSizeForSlide(slideWidthPx: number): TileSize {
+  return computeTileBoundsForSlide(slideWidthPx).defaultSize
+}
+
+/**
+ * Clamps floating tile width to [min, max] (default [160, 480] or slide-derived [8.3%, 25%])
+ * and derives a clean 16:9 height. Falls back to defaultSize (240x135 when slideWidthPx is
+ * omitted) for missing, NaN, non-finite, zero/negative, or absurdly huge inputs.
+ */
+export function clampTileSize(
+  input: { width: number; height: number } | null | undefined,
+  slideWidthPx?: number,
+): TileSize {
+  const bounds: TileBoundsForSlide =
+    slideWidthPx === undefined
+      ? {
+          defaultSize: TILE_DEFAULT_SIZE,
+          minSize: TILE_MIN_SIZE,
+          maxSize: TILE_MAX_SIZE,
+        }
+      : computeTileBoundsForSlide(slideWidthPx)
+
   if (!input || typeof input !== 'object') {
-    return { width: TILE_DEFAULT_SIZE.width, height: TILE_DEFAULT_SIZE.height }
+    return { width: bounds.defaultSize.width, height: bounds.defaultSize.height }
   }
   const rawW = input.width
   const rawH = input.height
@@ -60,13 +132,12 @@ export function clampTileSize(input: { width: number; height: number } | null | 
     rawW > MAX_SANE_INPUT_DIMENSION ||
     rawH > MAX_SANE_INPUT_DIMENSION
   ) {
-    return { width: TILE_DEFAULT_SIZE.width, height: TILE_DEFAULT_SIZE.height }
+    return { width: bounds.defaultSize.width, height: bounds.defaultSize.height }
   }
 
-  const width = Math.max(TILE_MIN_SIZE.width, Math.min(TILE_MAX_SIZE.width, Math.round(rawW)))
-  const rawDerivedHeight =
-    width === TILE_MIN_SIZE.width ? TILE_MIN_SIZE.height : Math.round((width * 9) / 16)
-  const height = Math.max(TILE_MIN_SIZE.height, Math.min(TILE_MAX_SIZE.height, rawDerivedHeight))
+  const width = Math.max(bounds.minSize.width, Math.min(bounds.maxSize.width, Math.round(rawW)))
+  const rawDerivedHeight = derive16By9Height(width)
+  const height = Math.max(bounds.minSize.height, Math.min(bounds.maxSize.height, rawDerivedHeight))
   return { width, height }
 }
 
@@ -110,14 +181,17 @@ export interface TileSettingGeometry {
 }
 
 /**
- * Computes seated clay desk framing geometry for any valid floating tile size (200x112..480x270).
+ * Computes seated clay desk framing geometry for any valid floating tile size (160x90..480x270).
  * - deskTopY sits at ~78% of height (within 70..80%)
  * - deskVisibleHeight >= 8% of height
  * - figureBottomY extends below deskTopY so the chest crop stays hidden behind the desk
  * - shoulderMarginX >= 8% of width on each side
  */
-export function computeTileSettingGeometry(size: { width: number; height: number }): TileSettingGeometry {
-  const { width, height } = clampTileSize(size)
+export function computeTileSettingGeometry(
+  size: { width: number; height: number },
+  slideWidthPx?: number,
+): TileSettingGeometry {
+  const { width, height } = clampTileSize(size, slideWidthPx)
   const deskTopY = Math.round(height * 0.78)
   const deskVisibleHeight = height - deskTopY
   const figureBottomY = deskTopY + Math.max(2, Math.round(height * 0.04))

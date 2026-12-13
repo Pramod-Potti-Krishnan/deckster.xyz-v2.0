@@ -319,8 +319,12 @@ function verifyTileFlagGate(sourceText) {
 }
 
 function verifyTileBoundsAndClamping(mod) {
-  assert.deepEqual({ ...mod.TILE_DEFAULT_SIZE }, { width: 320, height: 180 })
-  assert.deepEqual({ ...mod.TILE_MIN_SIZE }, { width: 200, height: 112 })
+  assert.equal(mod.TILE_DEFAULT_WIDTH_RATIO, 0.125)
+  assert.equal(mod.TILE_MIN_WIDTH_RATIO, 0.083)
+  assert.equal(mod.TILE_MAX_WIDTH_RATIO, 0.25)
+
+  assert.deepEqual({ ...mod.TILE_DEFAULT_SIZE }, { width: 240, height: 135 })
+  assert.deepEqual({ ...mod.TILE_MIN_SIZE }, { width: 160, height: 90 })
   assert.deepEqual({ ...mod.TILE_MAX_SIZE }, { width: 480, height: 270 })
   assert.equal(mod.TILE_CORNER_MARGIN_PX, 24)
   assert.deepEqual({ ...mod.TILE_CHIP_MAX_SIZE }, { width: 220, height: 56 })
@@ -329,45 +333,90 @@ function verifyTileBoundsAndClamping(mod) {
   assert.ok(Object.isFrozen(mod.TILE_MAX_SIZE), 'TILE_MAX_SIZE must be frozen')
   assert.ok(Object.isFrozen(mod.TILE_CHIP_MAX_SIZE), 'TILE_CHIP_MAX_SIZE must be frozen')
 
-  // Exact anchor sizes
-  assert.deepEqual(plain(mod.clampTileSize({ width: 200, height: 112 })), { width: 200, height: 112 })
-  assert.deepEqual(plain(mod.clampTileSize({ width: 320, height: 180 })), { width: 320, height: 180 })
+  // AV-G10.6 slide-width bounds across viewports (12.5% ±0.5 pts default, >= 8.3% min, <= 25% max)
+  const expectedBySlide = [
+    { slideW: 1920, def: { width: 240, height: 135 }, min: { width: 160, height: 90 }, max: { width: 480, height: 270 } },
+    { slideW: 1440, def: { width: 180, height: 101 }, min: { width: 120, height: 68 }, max: { width: 360, height: 203 } },
+    { slideW: 1280, def: { width: 160, height: 90 }, min: { width: 107, height: 60 }, max: { width: 320, height: 180 } },
+    { slideW: 1024, def: { width: 128, height: 72 }, min: { width: 85, height: 48 }, max: { width: 256, height: 144 } },
+  ]
+  for (const { slideW, def, min, max } of expectedBySlide) {
+    const b = plain(mod.computeTileBoundsForSlide(slideW))
+    assert.deepEqual(b.defaultSize, def, `AV-G10.6 defaultSize mismatch at slideWidth=${slideW}`)
+    assert.deepEqual(b.minSize, min, `AV-G10.6 minSize mismatch at slideWidth=${slideW}`)
+    assert.deepEqual(b.maxSize, max, `AV-G10.6 maxSize mismatch at slideWidth=${slideW}`)
+    assert.deepEqual(plain(mod.computeDefaultTileSizeForSlide(slideW)), def)
+
+    const defRatio = b.defaultSize.width / slideW
+    const minRatio = b.minSize.width / slideW
+    const maxRatio = b.maxSize.width / slideW
+    assert.ok(
+      Math.abs(defRatio - 0.125) <= 0.005,
+      `default width ratio ${(defRatio * 100).toFixed(2)}% outside 12.5% ±0.5 pts at ${slideW}`,
+    )
+    assert.ok(minRatio >= 0.083, `min width ratio ${(minRatio * 100).toFixed(2)}% < 8.3% at ${slideW}`)
+    assert.ok(maxRatio <= 0.25, `max width ratio ${(maxRatio * 100).toFixed(2)}% > 25% at ${slideW}`)
+    for (const s of [b.defaultSize, b.minSize, b.maxSize]) {
+      const ar = s.width / s.height
+      assert.ok(Math.abs(ar - 16 / 9) <= 0.03, `16:9 ratio drift at ${slideW}: ${s.width}x${s.height}`)
+    }
+  }
+
+  // Invalid slideWidthPx falls back cleanly to 1920x1080 anchors
+  for (const badSlideW of [NaN, 0, -1920, Infinity, -Infinity, 1e9, null, undefined]) {
+    assert.deepEqual(plain(mod.computeTileBoundsForSlide(badSlideW)), {
+      defaultSize: { width: 240, height: 135 },
+      minSize: { width: 160, height: 90 },
+      maxSize: { width: 480, height: 270 },
+    })
+    assert.deepEqual(plain(mod.computeDefaultTileSizeForSlide(badSlideW)), { width: 240, height: 135 })
+  }
+
+  // Exact anchor sizes (omitted slideWidthPx -> [160x90..480x270], default 240x135)
+  assert.deepEqual(plain(mod.clampTileSize({ width: 160, height: 90 })), { width: 160, height: 90 })
+  assert.deepEqual(plain(mod.clampTileSize({ width: 240, height: 135 })), { width: 240, height: 135 })
   assert.deepEqual(plain(mod.clampTileSize({ width: 480, height: 270 })), { width: 480, height: 270 })
 
   // Clamping below min & above max (sane drag overshoot)
-  assert.deepEqual(plain(mod.clampTileSize({ width: 100, height: 60 })), { width: 200, height: 112 })
-  assert.deepEqual(plain(mod.clampTileSize({ width: 199, height: 112 })), { width: 200, height: 112 })
+  assert.deepEqual(plain(mod.clampTileSize({ width: 100, height: 60 })), { width: 160, height: 90 })
+  assert.deepEqual(plain(mod.clampTileSize({ width: 159, height: 90 })), { width: 160, height: 90 })
   assert.deepEqual(plain(mod.clampTileSize({ width: 520, height: 300 })), { width: 480, height: 270 })
   assert.deepEqual(plain(mod.clampTileSize({ width: 1920, height: 1080 })), { width: 480, height: 270 })
 
-  // Unsafe inputs -> fallback 320x180
+  // Optional slideWidthPx clamping
+  assert.deepEqual(plain(mod.clampTileSize({ width: 50, height: 30 }, 1440)), { width: 120, height: 68 })
+  assert.deepEqual(plain(mod.clampTileSize({ width: 420, height: 240 }, 1440)), { width: 360, height: 203 })
+  assert.deepEqual(plain(mod.clampTileSize({ width: NaN, height: 100 }, 1440)), { width: 180, height: 101 })
+  assert.deepEqual(plain(mod.clampTileSize(null, 1280)), { width: 160, height: 90 })
+
+  // Unsafe inputs -> fallback 240x135
   const unsafeInputs = [
     null,
     undefined,
-    { width: NaN, height: 180 },
-    { width: 320, height: NaN },
-    { width: -10, height: 180 },
-    { width: 320, height: -5 },
-    { width: 0, height: 180 },
-    { width: 320, height: 0 },
-    { width: Infinity, height: 180 },
-    { width: 320, height: -Infinity },
+    { width: NaN, height: 135 },
+    { width: 240, height: NaN },
+    { width: -10, height: 135 },
+    { width: 240, height: -5 },
+    { width: 0, height: 135 },
+    { width: 240, height: 0 },
+    { width: Infinity, height: 135 },
+    { width: 240, height: -Infinity },
     { width: 1e9, height: 1e9 },
-    { width: 320, height: 1e7 },
+    { width: 240, height: 1e7 },
   ]
   for (const bad of unsafeInputs) {
     assert.deepEqual(
       plain(mod.clampTileSize(bad)),
-      { width: 320, height: 180 },
-      `unsafe input ${JSON.stringify(bad)} must fall back to 320x180`,
+      { width: 240, height: 135 },
+      `unsafe input ${JSON.stringify(bad)} must fall back to 240x135`,
     )
   }
 
-  // Quantitative sweep across every integer width 200..480: exact 16:9 within <= 1% and within bounds
-  for (let w = 200; w <= 480; w++) {
+  // Quantitative sweep across every integer width 160..480: exact 16:9 within <= 1.2% and within bounds
+  for (let w = 160; w <= 480; w++) {
     const out = mod.clampTileSize({ width: w, height: 999 })
     assert.equal(out.width, w, `width ${w} must remain ${w}`)
-    assert.ok(out.height >= 112 && out.height <= 270, `height ${out.height} out of [112, 270]`)
+    assert.ok(out.height >= 90 && out.height <= 270, `height ${out.height} out of [90, 270]`)
     const ratio = out.width / out.height
     assert.ok(
       Math.abs(ratio - 16 / 9) <= 0.02,
@@ -385,20 +434,21 @@ function verifyTileBoundsAndClamping(mod) {
 
 function verifyTileSettingGeometry(mod) {
   const sizes = [
+    { width: 160, height: 90 },
     { width: 200, height: 112 },
-    { width: 256, height: 144 },
+    { width: 240, height: 135 },
     { width: 320, height: 180 },
     { width: 400, height: 225 },
     { width: 480, height: 270 },
   ]
-  for (let w = 200; w <= 480; w += 4) {
+  for (let w = 160; w <= 480; w += 4) {
     sizes.push({ width: w, height: Math.round((w * 9) / 16) })
   }
 
   for (const s of sizes) {
     const g = mod.computeTileSettingGeometry(s)
-    assert.ok(g.width >= 200 && g.width <= 480)
-    assert.ok(g.height >= 112 && g.height <= 270)
+    assert.ok(g.width >= 160 && g.width <= 480)
+    assert.ok(g.height >= 90 && g.height <= 270)
 
     const deskRatio = g.deskTopY / g.height
     assert.ok(
@@ -430,10 +480,19 @@ function verifyTileSettingGeometry(mod) {
     assert.equal(g.figureMaxWidth, g.width - 2 * g.shoulderMarginX)
   }
 
-  // Bad input safely falls back to 320x180 geometry
+  // Small viewport (1024px slide -> 128x72 default) also maintains AV-G4.1 framing
+  const smallViewportGeo = mod.computeTileSettingGeometry({ width: 128, height: 72 }, 1024)
+  assert.equal(smallViewportGeo.width, 128)
+  assert.equal(smallViewportGeo.height, 72)
+  assert.ok(smallViewportGeo.deskTopY / smallViewportGeo.height >= 0.7 && smallViewportGeo.deskTopY / smallViewportGeo.height <= 0.8)
+  assert.ok(smallViewportGeo.deskVisibleHeight / smallViewportGeo.height >= 0.08)
+  assert.ok(smallViewportGeo.figureBottomY > smallViewportGeo.deskTopY && smallViewportGeo.figureBottomY < smallViewportGeo.height)
+  assert.ok(smallViewportGeo.shoulderMarginX / smallViewportGeo.width >= 0.08)
+
+  // Bad input safely falls back to 240x135 geometry
   const fallbackGeo = mod.computeTileSettingGeometry({ width: NaN, height: -10 })
-  assert.equal(fallbackGeo.width, 320)
-  assert.equal(fallbackGeo.height, 180)
+  assert.equal(fallbackGeo.width, 240)
+  assert.equal(fallbackGeo.height, 135)
 }
 
 function verifyDockGestureFilter(mod) {
@@ -1374,7 +1433,7 @@ await check('1.4 COMP-3 server access + route static hygiene (zero console/Prism
 await check('2.1 COMP-3 default-OFF flag gate (exact "true" + V4 shell)', () => {
   verifyTileFlagGate(TILE_SOURCE)
 })
-await check('2.2 AV-G10 tile bounds, 16:9 clamping sweep (200..480), NaN/neg/huge fallback, chip <= 220x56', () => {
+await check('2.2 AV-G10 / AV-G10.6 tile bounds (240x135, 160x90..480x270), slide ratios (12.5%/8.3%/25%), chip <= 220x56', () => {
   verifyTileBoundsAndClamping(tileMod)
 })
 await check('2.3 AV-G4.1 & AV-G10.5 seated clay desk framing geometry across all valid tile sizes', () => {
@@ -1433,8 +1492,8 @@ await mutant('M02 COMP-3 TILE_MAX_SIZE width inflated beyond 480', () => {
 await mutant('M03 COMP-3 clampTileSize skips huge-dimension fallback', () => {
   const mutated = swapOnce(
     TILE_SOURCE,
-    '    rawW > MAX_SANE_INPUT_DIMENSION ||\n    rawH > MAX_SANE_INPUT_DIMENSION\n  ) {\n    return { width: TILE_DEFAULT_SIZE.width, height: TILE_DEFAULT_SIZE.height }',
-    '    false\n  ) {\n    return { width: TILE_DEFAULT_SIZE.width, height: TILE_DEFAULT_SIZE.height }',
+    '    rawW > MAX_SANE_INPUT_DIMENSION ||\n    rawH > MAX_SANE_INPUT_DIMENSION\n  ) {\n    return { width: bounds.defaultSize.width, height: bounds.defaultSize.height }',
+    '    false\n  ) {\n    return { width: bounds.defaultSize.width, height: bounds.defaultSize.height }',
   )
   verifyTileBoundsAndClamping(loadBareModule(mutated, TILE_REL, {}))
 })
@@ -1669,6 +1728,42 @@ await mutant('M28 CF-S8 stripAvatarComp34 skips stripping .env.example', () => {
   )
   const mod = loadBareModule(mutated, 'studio-avatar-comp34-strip.ts', {})
   verifyStripAndEnvRestore(stripModule.AVATAR_COMP34_ENV_BLOCK, mod.stripAvatarComp34)
+})
+
+await mutant('M29 AV-G10.6 TILE_DEFAULT_SIZE reverted to old 320x180', () => {
+  const mutated = swapOnce(
+    TILE_SOURCE,
+    'export const TILE_DEFAULT_SIZE: Readonly<TileSize> = Object.freeze({ width: 240, height: 135 })',
+    'export const TILE_DEFAULT_SIZE: Readonly<TileSize> = Object.freeze({ width: 320, height: 180 })',
+  )
+  verifyTileBoundsAndClamping(loadBareModule(mutated, TILE_REL, {}))
+})
+
+await mutant('M30 AV-G10.6 TILE_MIN_SIZE reverted to old 200x112', () => {
+  const mutated = swapOnce(
+    TILE_SOURCE,
+    'export const TILE_MIN_SIZE: Readonly<TileSize> = Object.freeze({ width: 160, height: 90 })',
+    'export const TILE_MIN_SIZE: Readonly<TileSize> = Object.freeze({ width: 200, height: 112 })',
+  )
+  verifyTileBoundsAndClamping(loadBareModule(mutated, TILE_REL, {}))
+})
+
+await mutant('M31 AV-G10.6 TILE_DEFAULT_WIDTH_RATIO inflated from 0.125 to 0.167', () => {
+  const mutated = swapOnce(
+    TILE_SOURCE,
+    'export const TILE_DEFAULT_WIDTH_RATIO = 0.125',
+    'export const TILE_DEFAULT_WIDTH_RATIO = 0.167',
+  )
+  verifyTileBoundsAndClamping(loadBareModule(mutated, TILE_REL, {}))
+})
+
+await mutant('M32 AV-G10.6 TILE_MAX_WIDTH_RATIO inflated above 0.25', () => {
+  const mutated = swapOnce(
+    TILE_SOURCE,
+    'export const TILE_MAX_WIDTH_RATIO = 0.25',
+    'export const TILE_MAX_WIDTH_RATIO = 0.3',
+  )
+  verifyTileBoundsAndClamping(loadBareModule(mutated, TILE_REL, {}))
 })
 
 // ---- Summary --------------------------------------------------------------------------------
