@@ -7,6 +7,7 @@
 //   node scripts/test-studio-avatar-fn5.mjs
 
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -1121,6 +1122,55 @@ try {
     assert.equal((clientCode.match(/process\.env/g) ?? []).length, 2, 'lib/studio-my-companions.ts must have exact 2 process.env reads')
     assert.equal(/\bconsole\b/.test(clientCode), false, 'client lib zero console.*')
     await assertClientHelperSuite(RAW_CLIENT)
+  })
+
+  await check('9.1 CF-S8 COMP-2 strip byte-exact restore to d417a867 and idempotency', async () => {
+    const stripSrc = fs.readFileSync(path.join(ROOT, 'scripts/studio-avatar-comp2-strip.mjs'), 'utf8')
+    assert.equal(/\bconsole\b/.test(stripComments(stripSrc)), false, 'strip module zero console.*')
+    assert.equal(/\b(node:fs|node:child_process|readFileSync|execSync|execFileSync)\b/.test(stripComments(stripSrc)), false, 'strip module zero disk/git reads')
+
+    const { stripLaterChanges } = await import(pathToFileURL(path.join(ROOT, 'scripts/studio-later-changes.mjs')).href)
+    const { stripAvatarComp2, AVATAR_COMP2_SCOPE_FILES, AVATAR_COMP2_ENV_BLOCK } = await import(
+      pathToFileURL(path.join(ROOT, 'scripts/studio-avatar-comp2-strip.mjs')).href
+    )
+
+    assert.equal(stripAvatarComp2('unrelated/file.ts', 'untouched'), 'untouched', 'unrelated file untouched')
+    assert.ok(AVATAR_COMP2_ENV_BLOCK.endsWith('\n'), 'AVATAR_COMP2_ENV_BLOCK ends with trailing newline')
+    for (const expected of [
+      'app/api/avatar/companions/route.ts',
+      'lib/avatar-primary-companion.ts',
+      'lib/server/avatar-pack-access.ts',
+      'lib/studio-my-companions.ts',
+      'scripts/test-studio-avatar-fn5.mjs',
+      'scripts/studio-avatar-comp2-strip.mjs',
+      'scripts/studio-later-changes.mjs',
+      '.env.example',
+    ]) {
+      assert.ok(AVATAR_COMP2_SCOPE_FILES.has(expected), `AVATAR_COMP2_SCOPE_FILES includes ${expected}`)
+    }
+
+    for (const rel of [
+      'app/api/avatar/companions/route.ts',
+      'lib/server/avatar-pack-access.ts',
+      'lib/studio-my-companions.ts',
+    ]) {
+      const base = execFileSync('git', ['show', `d417a867:${rel}`], { cwd: ROOT, encoding: 'utf8' })
+      const current = fs.readFileSync(path.join(ROOT, rel), 'utf8')
+      const once = stripLaterChanges(rel, current)
+      const twice = stripLaterChanges(rel, once)
+      assert.equal(once, base, `${rel}: stripLaterChanges(current) must equal d417a867 byte-for-byte`)
+      assert.equal(twice, once, `${rel}: stripLaterChanges must be idempotent`)
+      assert.equal(stripAvatarComp2(rel, current), base, `${rel}: stripAvatarComp2(current) must equal d417a867`)
+      assert.equal(stripAvatarComp2(rel, base), base, `${rel}: stripAvatarComp2 must be idempotent`)
+    }
+
+    const envBase = execFileSync('git', ['show', 'd417a867:.env.example'], { cwd: ROOT, encoding: 'utf8' })
+    const envCur = fs.readFileSync(path.join(ROOT, '.env.example'), 'utf8')
+    const envOnce = stripLaterChanges('.env.example', envCur)
+    const envTwice = stripLaterChanges('.env.example', envOnce)
+    assert.equal(envOnce, stripLaterChanges('.env.example', envBase), '.env.example: stripLaterChanges(current) must match stripped d417a867 byte-for-byte')
+    assert.equal(envTwice, envOnce, '.env.example: stripLaterChanges must be idempotent')
+    assert.equal(envCur.endsWith(`\n\n${AVATAR_COMP2_ENV_BLOCK}`), true, '.env.example must end with blank line + AVATAR_COMP2_ENV_BLOCK')
   })
 
   // ===========================================================================================
