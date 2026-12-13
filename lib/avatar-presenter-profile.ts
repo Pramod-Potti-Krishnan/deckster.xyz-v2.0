@@ -1,22 +1,20 @@
 // F-N1 (CA2-228): Presenter profile on the companion record (pure, import-free, zero console.*).
 // Strictly default-OFF behind NEXT_PUBLIC_STUDIO_AVATAR_PRESENTER_PROFILE_ENABLED === 'true'
-// (and requiring NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && NEXT_PUBLIC_STUDIO_MY_COMPANIONS === 'true').
+// (paired with the Studio shell and companions route gate in lib/server/avatar-pack-access.ts).
 // Explicit user-owned voice + label metadata only: NEVER inferred from face, image, pixels, or display name.
 
 export const AVATAR_PRESENTER_PROFILE_FLAG = 'NEXT_PUBLIC_STUDIO_AVATAR_PRESENTER_PROFILE_ENABLED'
 
-/** Build-time client flag: all three Next public env literals must be the exact string "true". */
+/** Build-time client flag: shell and presenter-profile env literals must be the exact string "true". */
 export const AVATAR_PRESENTER_PROFILE_ENABLED =
   typeof process !== 'undefined' &&
   process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' &&
-  process.env.NEXT_PUBLIC_STUDIO_MY_COMPANIONS === 'true' &&
   process.env.NEXT_PUBLIC_STUDIO_AVATAR_PRESENTER_PROFILE_ENABLED === 'true'
 
-/** The same check on any environment record: exact "true" for shell, my-companions, and presenter-profile. */
+/** The same check on any environment record: exact "true" for shell and presenter-profile. */
 export function avatarPresenterProfileOn(env: Record<string, string | undefined>): boolean {
   return (
     env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' &&
-    env.NEXT_PUBLIC_STUDIO_MY_COMPANIONS === 'true' &&
     env[AVATAR_PRESENTER_PROFILE_FLAG] === 'true'
   )
 }

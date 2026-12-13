@@ -145,7 +145,6 @@ function sectionA(src) {
     eq(P.avatarPresenterProfileOn({ [SHELL]: 'true', [MINE]: 'true', ...envFlag }), on, `A flag ${JSON.stringify(val)}`)
     eq(loadBare(src.profile, PROFILE_REL, { [SHELL]: 'true', [MINE]: 'true', ...envFlag }).AVATAR_PRESENTER_PROFILE_ENABLED, on, `A build-time flag ${JSON.stringify(val)}`)
     eq(P.avatarPresenterProfileOn({ [SHELL]: val ?? '', [MINE]: 'true', [FN1]: 'true' }), on, `A shell ${JSON.stringify(val)}`)
-    eq(P.avatarPresenterProfileOn({ [SHELL]: 'true', [MINE]: val ?? '', [FN1]: 'true' }), on, `A mine ${JSON.stringify(val)}`)
   }
   eq(P.avatarPresenterProfileOn({}), false, 'A default off')
   eq(loadBare(src.profile, PROFILE_REL, {}).AVATAR_PRESENTER_PROFILE_ENABLED, false, 'A build-time default off')
@@ -687,7 +686,7 @@ try {
   const MUTANTS = [
     // profile lib
     ['profile', "env[AVATAR_PRESENTER_PROFILE_FLAG] === 'true'", "env[AVATAR_PRESENTER_PROFILE_FLAG] !== 'false'"],
-    ['profile', "env.NEXT_PUBLIC_STUDIO_MY_COMPANIONS === 'true' &&", 'true &&'],
+    ['profile', "env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' &&", 'true &&'],
     ['profile', "case 'man':\n    case 'boy':\n      return 'andrew'", "case 'man':\n    case 'boy':\n      return 'alloy'"],
     ['profile', "case 'woman':\n    case 'girl':\n      return 'ava'", "case 'woman':\n    case 'girl':\n      return 'alloy'"],
     ['profile', "voice_id: 'alloy',\n  label: 'neutral'", "voice_id: 'andrew',\n  label: 'man'"],
