@@ -1234,7 +1234,10 @@ async function verifyPlaybackRouteFile(routeSource = ROUTE_SOURCE) {
   }
 }
 
-function verifyStripAndEnvRestore(envBlock = stripModule.AVATAR_COMP34_ENV_BLOCK) {
+function verifyStripAndEnvRestore(
+  envBlock = stripModule.AVATAR_COMP34_ENV_BLOCK,
+  stripFn = stripModule.stripAvatarComp34,
+) {
   const expectedScope = [
     ROUTE_REL,
     TILE_REL,
@@ -1260,10 +1263,15 @@ function verifyStripAndEnvRestore(envBlock = stripModule.AVATAR_COMP34_ENV_BLOCK
     false,
     'env block must never name MY_COMPANIONS',
   )
-  assert.equal(stripModule.stripAvatarComp34('any/file.ts', 'hello'), 'hello')
-  assert.equal(STRIP_SOURCE.includes('import '), false, 'strip module must be plain node with zero imports')
+  assert.equal(stripFn('any/file.ts', 'hello'), 'hello')
+  assert.equal(stripFn(ENV_REL, 42), 42, 'strip must return non-string inputs untouched')
+  assert.equal(
+    /^\s*import\s+/m.test(stripComments(STRIP_SOURCE)),
+    false,
+    'strip module must be plain node with zero import statements',
+  )
 
-  // Verify byte-exact restoration of .env.example to base d417a867 via stripLaterChanges / env block removal
+  // Verify byte-exact restoration of .env.example to base d417a867 via stripAvatarComp34 + stripLaterChanges
   const baseEnv = execFileSync('git', ['show', 'd417a867:.env.example'], {
     cwd: ROOT,
     encoding: 'utf8',
@@ -1273,10 +1281,17 @@ function verifyStripAndEnvRestore(envBlock = stripModule.AVATAR_COMP34_ENV_BLOCK
     `${baseEnv}\n${envBlock}`,
     '.env.example must equal base d417a867 + blank line + AVATAR_COMP34_ENV_BLOCK',
   )
+  const strippedEnvOnce = stripFn(ENV_REL, ENV_SOURCE)
+  const strippedEnvTwice = stripFn(ENV_REL, strippedEnvOnce)
   assert.equal(
-    ENV_SOURCE.replace(`\n${envBlock}`, ''),
+    strippedEnvOnce,
     baseEnv,
-    'removing AVATAR_COMP34_ENV_BLOCK must restore .env.example byte-for-byte to d417a867',
+    'stripAvatarComp34(.env.example) must restore .env.example byte-for-byte to d417a867',
+  )
+  assert.equal(
+    strippedEnvTwice,
+    baseEnv,
+    'stripAvatarComp34(.env.example) must be idempotent',
   )
   assert.ok(
     laterRegistry.LATER_ENV_BLOCKS.includes(stripModule.AVATAR_COMP34_ENV_BLOCK),
@@ -1307,10 +1322,23 @@ function verifyStripAndEnvRestore(envBlock = stripModule.AVATAR_COMP34_ENV_BLOCK
   )
 
   // Verify studio-later-changes.mjs only appended 3 marked OWNER-F tail lines over d417a867
+  // and stripAvatarComp34 restores it byte-for-byte (idempotent)
   const baseRegistry = execFileSync('git', ['show', 'd417a867:scripts/studio-later-changes.mjs'], {
     cwd: ROOT,
     encoding: 'utf8',
   })
+  const strippedRegOnce = stripFn(REGISTRY_REL, REGISTRY_SOURCE)
+  const strippedRegTwice = stripFn(REGISTRY_REL, strippedRegOnce)
+  assert.equal(
+    strippedRegOnce,
+    baseRegistry,
+    'stripAvatarComp34(scripts/studio-later-changes.mjs) must restore registry byte-for-byte to d417a867',
+  )
+  assert.equal(
+    strippedRegTwice,
+    baseRegistry,
+    'stripAvatarComp34(scripts/studio-later-changes.mjs) must be idempotent',
+  )
   const baseLines = baseRegistry.split('\n')
   const nowLines = REGISTRY_SOURCE.split('\n')
   assert.equal(nowLines.length - baseLines.length, 3, 'registry must gain exactly 3 tail lines')
@@ -1621,6 +1649,26 @@ await mutant('M25 COMP-3 route drops force-dynamic export', () => {
 
 await mutant('M26 CF-S8 env block drops trailing newline', () => {
   verifyStripAndEnvRestore(stripModule.AVATAR_COMP34_ENV_BLOCK.replace(/\n$/, ''))
+})
+
+await mutant('M27 CF-S8 stripAvatarComp34 skips stripping scripts/studio-later-changes.mjs', () => {
+  const mutated = swapOnce(
+    STRIP_SOURCE,
+    "  if (rel === 'scripts/studio-later-changes.mjs') {",
+    "  if (false && rel === 'scripts/studio-later-changes.mjs') {",
+  )
+  const mod = loadBareModule(mutated, 'studio-avatar-comp34-strip.ts', {})
+  verifyStripAndEnvRestore(stripModule.AVATAR_COMP34_ENV_BLOCK, mod.stripAvatarComp34)
+})
+
+await mutant('M28 CF-S8 stripAvatarComp34 skips stripping .env.example', () => {
+  const mutated = swapOnce(
+    STRIP_SOURCE,
+    "  if (rel === '.env.example') {",
+    "  if (false && rel === '.env.example') {",
+  )
+  const mod = loadBareModule(mutated, 'studio-avatar-comp34-strip.ts', {})
+  verifyStripAndEnvRestore(stripModule.AVATAR_COMP34_ENV_BLOCK, mod.stripAvatarComp34)
 })
 
 // ---- Summary --------------------------------------------------------------------------------
