@@ -7,6 +7,19 @@ import {
   type ClipLike, type CompanionFraming, type CompanionScene, type FramingRect,
 } from '@/lib/studio-voice-call-ui'
 import { createLayeredPainter, parsedLayeredFace } from './layered-face'
+import { AVATAR_LIP_SYNC_ENABLED, NATURAL_LIP_REST, naturalTalkFrameIndex, stepNaturalLipSync, type NaturalLipMemory, type UtteranceTimingSignal } from '@/lib/avatar-lip-sync' // AVATAR-FN14
+import { AVATAR_SMOOTH_GESTURES_ENABLED, INITIAL_POSE_BLEND_STATE, canStartGesture, nextGestureCooldownMs, stepPoseBlend, type PoseBlendState } from '@/lib/avatar-gesture-motion' // AVATAR-FN14
+import { AVATAR_CLAY_SETTING_ENABLED, computeClaySettingLayout, paintClaySettingBackdrop, paintClaySettingDesk, resolveClaySettingTheme } from '@/lib/avatar-clay-setting' // AVATAR-FN14
+
+/** Read-only M4 motion log entry emitted only when a test observer is attached (AVATAR-GOLD.md M4). */ // AVATAR-FN14
+export interface AvatarMotionLogEntry { // AVATAR-FN14
+  tMs: number // AVATAR-FN14
+  mouth: string // AVATAR-FN14
+  pose: string // AVATAR-FN14
+  secondPose: string | null // AVATAR-FN14
+  fadeAlpha: number // AVATAR-FN14
+  audioTimeMs: number | null // AVATAR-FN14
+} // AVATAR-FN14
 
 /**
  * The companion: one pack from public/companions/<name>/ in the bird layout (motion/manifest.json, and a Face pack beside it for the small disc), drawn on a canvas from the call's scene.
@@ -31,6 +44,10 @@ export interface CompanionPlayerProps {
   reducedMotion: boolean
   /** What is coming out of the speaker now (0..1), read every animation frame. */
   getLevel: () => number
+  /** Optional G-N2 per-utterance audio timing signal (CA2-228). */ // AVATAR-FN14
+  getTimingSignal?: () => UtteranceTimingSignal | null // AVATAR-FN14
+  /** Optional read-only M4 motion log observer for independent tester checks (never shown to users). */ // AVATAR-FN14
+  onMotionFrame?: (entry: AvatarMotionLogEntry) => void // AVATAR-FN14
 }
 
 export interface LoadedPack {
@@ -58,6 +75,10 @@ export interface LayerPaintInput {
   timeSec: number
   /** Reduced motion: the face holds (closed mouth, no blink, no breath). */
   reduced?: boolean
+  timingSignal?: UtteranceTimingSignal | null // AVATAR-FN14
+  skipBreathRedraw?: boolean // AVATAR-FN14
+  headAlpha?: number // AVATAR-FN14
+  offsetY?: number // AVATAR-FN14
 }
 export type LayerPainter = (input: LayerPaintInput) => void
 /**
@@ -142,14 +163,14 @@ class FrameStore {
   }
 }
 
-export function CompanionPlayer({ pack, scene, dance, framing, tight = false, size, maxWidth, reducedMotion, getLevel }: CompanionPlayerProps) {
+export function CompanionPlayer({ pack, scene, dance, framing, tight = false, size, maxWidth, reducedMotion, getLevel, getTimingSignal, onMotionFrame }: CompanionPlayerProps) { // AVATAR-FN14
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [loaded, setLoaded] = useState<LoadedPack | null | undefined>(undefined)
   const [drawn, setDrawn] = useState(false)
   const [noPortrait, setNoPortrait] = useState<string | null>(null) // the pack whose portrait could not be shown
-  const live = useRef({ scene, dance, reducedMotion, getLevel })
-  live.current = { scene, dance, reducedMotion, getLevel }
+  const live = useRef({ scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame }) // AVATAR-FN14
+  live.current = { scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame } // AVATAR-FN14
   const rect: FramingRect | null = loaded ? framingRect(loaded.manifest, framing, { tight }) : null
   const box = framedBox(framing, size, rect, maxWidth)
   const width = box.width, height = box.height
@@ -184,18 +205,62 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     let shownId: string | null = null
     let shownClip = ''
     let stopped = false
+    let naturalTalkMemory: NaturalLipMemory = NATURAL_LIP_REST // AVATAR-FN14
+    let blendState: PoseBlendState = INITIAL_POSE_BLEND_STATE // AVATAR-FN14
+    let lastGestureStartMs: number | null = null // AVATAR-FN14
+    const useClaySetting = AVATAR_CLAY_SETTING_ENABLED && framing !== 'disc' // AVATAR-FN14
+    const readSignal = (): UtteranceTimingSignal | null => { // AVATAR-FN14
+      const direct = live.current.getTimingSignal?.() ?? null // AVATAR-FN14
+      if (direct) return direct // AVATAR-FN14
+      const g = globalThis as unknown as { __decksterGetUtteranceTimingSignal?: () => UtteranceTimingSignal | null } // AVATAR-FN14
+      return typeof g.__decksterGetUtteranceTimingSignal === 'function' ? g.__decksterGetUtteranceTimingSignal() : null // AVATAR-FN14
+    } // AVATAR-FN14
     const ask = (name: CompanionScene) => { for (const clip of clipsForScene(name)) store.ensureClip(clip); store.ensureClip('idle_breathe') }
     ask(currentScene)
-    const draw = (id: string): boolean => {
+    const draw = (id: string, now = performance.now()): boolean => { // AVATAR-FN14
+      const primaryId = store.has(id) ? id : loaded.manifest.neutral // AVATAR-FN14
       const bitmap = store.get(id) ?? store.get(loaded.manifest.neutral)
       if (!bitmap) return false
       // One scale for x and y, centred: the video framing is contained (letterboxed), the disc is covered (cut, never stretched) (lib: framingPlan).
-      const b = bitmap.width / loaded.manifest.size.width
       const plan = framingPlan(framing, rect, loaded.manifest.size, canvas.width, canvas.height)
-      context.clearRect(0, 0, canvas.width, canvas.height)
-      if (plan.src.sw > 0 && plan.src.sh > 0) context.drawImage(bitmap, plan.src.sx * b, plan.src.sy * b, plan.src.sw * b, plan.src.sh * b, plan.dst.x, plan.dst.y, plan.dst.w, plan.dst.h)
+      const signal = AVATAR_LIP_SYNC_ENABLED ? readSignal() : null // AVATAR-FN14
+      const clayTheme = useClaySetting ? resolveClaySettingTheme(typeof document !== 'undefined' ? document : null) : null // AVATAR-FN14
+      const clayLayout = useClaySetting ? computeClaySettingLayout(canvas.width, canvas.height) : null // AVATAR-FN14
+      const figureOffsetY = clayLayout ? Math.max(0, clayLayout.figureBottomY - (plan.dst.y + plan.dst.h)) : 0 // AVATAR-FN14
+      if (useClaySetting && clayTheme) { // AVATAR-FN14
+        paintClaySettingBackdrop(context, canvas.width, canvas.height, clayTheme) // AVATAR-FN14
+        if (rootRef.current) rootRef.current.dataset.avatarClaySetting = clayTheme // AVATAR-FN14
+      } else { // AVATAR-FN14
+        context.clearRect(0, 0, canvas.width, canvas.height)
+      } // AVATAR-FN14
+      let secondPose: string | null = null // AVATAR-FN14
+      let fadeAlpha = 1 // AVATAR-FN14
+      if (AVATAR_SMOOTH_GESTURES_ENABLED) { // AVATAR-FN14
+        const stepped = stepPoseBlend(blendState, primaryId, now, undefined, { instant: live.current.reducedMotion }) // AVATAR-FN14
+        blendState = stepped.state // AVATAR-FN14
+        const layers = stepped.frames // AVATAR-FN14
+        if (layers.length > 1) { secondPose = layers[1]!.id; fadeAlpha = layers[1]!.opacity } // AVATAR-FN14
+        for (const layer of layers) { // AVATAR-FN14
+          const bmp = store.get(layer.id) ?? bitmap // AVATAR-FN14
+          const lb = bmp.width / loaded.manifest.size.width // AVATAR-FN14
+          context.save() // AVATAR-FN14
+          context.globalAlpha = layer.opacity // AVATAR-FN14
+          if (plan.src.sw > 0 && plan.src.sh > 0) context.drawImage(bmp, plan.src.sx * lb, plan.src.sy * lb, plan.src.sw * lb, plan.src.sh * lb, plan.dst.x, plan.dst.y + figureOffsetY, plan.dst.w, plan.dst.h) // AVATAR-FN14
+          context.restore() // AVATAR-FN14
+          painter?.({ context, canvas, pack: loaded, frame: store.has(layer.id) ? layer.id : loaded.manifest.neutral, bitmap: bmp, rect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (now - sceneStart) / 1000, reduced: live.current.reducedMotion, timingSignal: signal, skipBreathRedraw: true, headAlpha: layer.opacity, offsetY: figureOffsetY }) // AVATAR-FN14
+        } // AVATAR-FN14
+      } else { // AVATAR-FN14
+        const b = bitmap.width / loaded.manifest.size.width
+        if (plan.src.sw > 0 && plan.src.sh > 0) context.drawImage(bitmap, plan.src.sx * b, plan.src.sy * b, plan.src.sw * b, plan.src.sh * b, plan.dst.x, plan.dst.y + figureOffsetY, plan.dst.w, plan.dst.h) // AVATAR-FN14
+        painter?.({ context, canvas, pack: loaded, frame: primaryId, bitmap, rect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (now - sceneStart) / 1000, reduced: live.current.reducedMotion, timingSignal: signal, skipBreathRedraw: useClaySetting, offsetY: figureOffsetY }) // AVATAR-FN14
+      } // AVATAR-FN14
+      if (useClaySetting && clayTheme) { // AVATAR-FN14
+        paintClaySettingDesk(context, canvas.width, canvas.height, clayTheme) // AVATAR-FN14
+      } // AVATAR-FN14
       shownId = id
-      painter?.({ context, canvas, pack: loaded, frame: store.has(id) ? id : loaded.manifest.neutral, bitmap, rect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (performance.now() - sceneStart) / 1000, reduced: live.current.reducedMotion })
+      if (live.current.onMotionFrame) { // AVATAR-FN14
+        live.current.onMotionFrame({ tMs: now, mouth: canvas.dataset.faceMouth ?? 'closed', pose: primaryId, secondPose, fadeAlpha, audioTimeMs: signal?.active ? signal.getAudioTimeMs() : null }) // AVATAR-FN14
+      } // AVATAR-FN14
       return true
     }
     const pick = (now: number): { id: string; clip: string } => {
@@ -222,16 +287,32 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       if (pose.mode === 'talk') {
         // an emphasis now and then while it speaks (the mouth is still for the moment it takes)
         if (plan.accent) {
-          if (nextAccent === null) nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random())
-          else if (now >= nextAccent) { overlay = { clip: plan.accent.clip, reverse: plan.accent.reverse, start: now }; nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random()) }
+          if (AVATAR_SMOOTH_GESTURES_ENABLED) { // AVATAR-FN14
+            if (nextAccent === null) nextAccent = now + nextGestureCooldownMs(plan.accent.everyMs[0], Math.random()) // AVATAR-FN14
+            else if (now >= nextAccent && canStartGesture(lastGestureStartMs, now)) { overlay = { clip: plan.accent.clip, reverse: plan.accent.reverse, start: now }; lastGestureStartMs = now; nextAccent = now + nextGestureCooldownMs(plan.accent.everyMs[0], Math.random()) } // AVATAR-FN14
+          } else { // AVATAR-FN14
+            if (nextAccent === null) nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random())
+            else if (now >= nextAccent) { overlay = { clip: plan.accent.clip, reverse: plan.accent.reverse, start: now }; nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random()) }
+          } // AVATAR-FN14
         }
+        if (AVATAR_LIP_SYNC_ENABLED) { // AVATAR-FN14
+          const natural = stepNaturalLipSync({ speaking: true, reduced: false, nowMs: now, level: live.current.getLevel(), signal: readSignal() }, naturalTalkMemory) // AVATAR-FN14
+          naturalTalkMemory = natural.memory // AVATAR-FN14
+          const index = naturalTalkFrameIndex(natural.sample, clip.frames.length) // AVATAR-FN14
+          return { id: clip.frames[Math.min(index, clip.frames.length - 1)]!, clip: clipName(pose.clip) } // AVATAR-FN14
+        } // AVATAR-FN14
         const index = mouthShapeIndex(live.current.getLevel(), (now - sceneStart) / 1000, clip.fps)
         return { id: clip.frames[Math.min(index, clip.frames.length - 1)]!, clip: clipName(pose.clip) }
       }
       if (pose.resting) {
         if (plan.accent) {
-          if (nextAccent === null) nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random())
-          else if (now >= nextAccent) { overlay = { clip: plan.accent.clip, reverse: plan.accent.reverse, start: now }; nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random()) }
+          if (AVATAR_SMOOTH_GESTURES_ENABLED) { // AVATAR-FN14
+            if (nextAccent === null) nextAccent = now + nextGestureCooldownMs(plan.accent.everyMs[0], Math.random()) // AVATAR-FN14
+            else if (now >= nextAccent && canStartGesture(lastGestureStartMs, now)) { overlay = { clip: plan.accent.clip, reverse: plan.accent.reverse, start: now }; lastGestureStartMs = now; nextAccent = now + nextGestureCooldownMs(plan.accent.everyMs[0], Math.random()) } // AVATAR-FN14
+          } else { // AVATAR-FN14
+            if (nextAccent === null) nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random())
+            else if (now >= nextAccent) { overlay = { clip: plan.accent.clip, reverse: plan.accent.reverse, start: now }; nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random()) }
+          } // AVATAR-FN14
         }
         if (plan.blink) {
           if (nextBlink === null) nextBlink = now + nextDelayMs(BLINK_EVERY_MS, Math.random())
@@ -242,8 +323,9 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     }
     const paint = (now: number) => {
       const next = pick(now)
-      if (next.id !== shownId || !store.has(next.id) || painter) {
-        if (store.has(next.id) ? draw(next.id) : (shownId === null ? draw(loaded.manifest.neutral) : false)) {
+      const transitioning = AVATAR_SMOOTH_GESTURES_ENABLED && blendState.toId !== null && (blendState.toId !== next.id || blendState.fromId !== null) // AVATAR-FN14
+      if (next.id !== shownId || !store.has(next.id) || painter || transitioning) { // AVATAR-FN14
+        if (store.has(next.id) ? draw(next.id, now) : (shownId === null ? draw(loaded.manifest.neutral, now) : false)) { // AVATAR-FN14
           setDrawn(true)
         }
       }
@@ -256,10 +338,10 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     }
     store.onLoad = () => { if (live.current.reducedMotion) paint(performance.now()) }
     store.ensure(loaded.manifest.neutral)
-    if (live.current.reducedMotion) paint(performance.now())
+    if (live.current.reducedMotion && !AVATAR_LIP_SYNC_ENABLED) paint(performance.now()) // AVATAR-FN14
     else raf = requestAnimationFrame(loop)
     // A scene change in reduced motion paints its still at once (there is no loop to notice it).
-    const watch = live.current.reducedMotion ? window.setInterval(() => paint(performance.now()), 200) : 0
+    const watch = live.current.reducedMotion && !AVATAR_LIP_SYNC_ENABLED ? window.setInterval(() => paint(performance.now()), 200) : 0 // AVATAR-FN14
     return () => {
       stopped = true
       cancelAnimationFrame(raf)
