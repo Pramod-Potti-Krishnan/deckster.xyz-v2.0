@@ -515,6 +515,25 @@ function meanLuminance(buf, width, height, yStart = 0, yEnd = height) {
   return count > 0 ? sum / count : 0
 }
 
+function regionLuminanceStats(buf, width, xStart, xEnd, yStart, yEnd) {
+  let sum = 0
+  let sumSq = 0
+  let count = 0
+  for (let y = yStart; y < yEnd; y++) {
+    for (let x = xStart; x < xEnd; x++) {
+      const idx = (y * width + x) * 4
+      const lum = 0.2126 * buf[idx] + 0.7152 * buf[idx + 1] + 0.0722 * buf[idx + 2]
+      sum += lum
+      sumSq += lum * lum
+      count++
+    }
+  }
+  if (count === 0) return { mean: 0, stdDev: 0, pixels: 0 }
+  const mean = sum / count
+  const variance = Math.max(0, sumSq / count - mean * mean)
+  return { mean, stdDev: Math.sqrt(variance), pixels: count }
+}
+
 function maxChroma(buf) {
   let peak = 0
   for (let i = 0; i < buf.length; i += 4) {
@@ -682,9 +701,23 @@ function verifyLayoutGeometry(mod) {
     const a = mod.computeClaySettingLayout(w, h)
     const b = mod.computeClaySettingLayout(w, h)
     assert.deepEqual(a, b, `layout must be deterministic for ${w}x${h}`)
-    assert.equal(a.deskTopY, Math.round(h * 0.84), `deskTopY formula for ${w}x${h}`)
+    assert.equal(a.deskTopY, Math.round(h * 0.78), `deskTopY AV-G4.1 formula for ${w}x${h}`)
+    const deskTopRatio = a.deskTopY / h
+    const visibleDeskRatio = a.deskHeight / h
+    assert.ok(
+      deskTopRatio >= 0.7 && deskTopRatio <= 0.8,
+      `AV-G4.1 deskTopY ratio must be within 70-80% (got ${(deskTopRatio * 100).toFixed(1)}%)`,
+    )
+    assert.ok(
+      visibleDeskRatio >= 0.08,
+      `AV-G4.1 visible desk height must be >= 8% (got ${(visibleDeskRatio * 100).toFixed(1)}%)`,
+    )
     assert.equal(a.deskLipHeight, Math.max(4, Math.round(h * 0.025)), `deskLipHeight formula for ${w}x${h}`)
-    assert.equal(a.figureBottomY, a.deskTopY + Math.round(h * 0.03), `figureBottomY formula for ${w}x${h}`)
+    assert.equal(
+      a.figureBottomY,
+      a.deskTopY + Math.max(2, Math.round(h * 0.04)),
+      `figureBottomY AV-G4.1 formula for ${w}x${h}`,
+    )
     assert.ok(a.figureBottomY > a.deskTopY, `figureBottomY (${a.figureBottomY}) must tuck behind deskTopY (${a.deskTopY})`)
     assert.equal(a.wallSplitY, Math.round(h * 0.72), `wallSplitY formula for ${w}x${h}`)
     assert.ok(a.wallSplitY < a.deskTopY, 'wallSplitY must sit above deskTopY')
@@ -796,6 +829,34 @@ function verifyLightDarkLuminance(mod, width = 320, height = 240) {
   }
 }
 
+function verifyHeadHaloCalmness(mod, width = 320, height = 240) {
+  const xStart = Math.round(width * 0.25)
+  const xEnd = Math.round(width * 0.75)
+  const yStart = Math.round(height * 0.06)
+  const yEnd = Math.round(height * 0.55)
+
+  const lightBackdrop = renderScene(mod, { width, height, theme: 'light', includeDesk: false })
+  const darkBackdrop = renderScene(mod, { width, height, theme: 'dark', includeDesk: false })
+
+  const lightHalo = regionLuminanceStats(lightBackdrop, width, xStart, xEnd, yStart, yEnd)
+  const darkHalo = regionLuminanceStats(darkBackdrop, width, xStart, xEnd, yStart, yEnd)
+
+  assert.ok(
+    lightHalo.stdDev <= 8.0,
+    `AV-G4.6 light head-halo luminance stdDev must be <= 8.0 (got ${lightHalo.stdDev.toFixed(3)})`,
+  )
+  assert.ok(
+    darkHalo.stdDev <= 8.0,
+    `AV-G4.6 dark head-halo luminance stdDev must be <= 8.0 (got ${darkHalo.stdDev.toFixed(3)})`,
+  )
+
+  return {
+    region: { xStart, xEnd, yStart, yEnd, pixels: lightHalo.pixels },
+    lightStdDev: Number(lightHalo.stdDev.toFixed(3)),
+    darkStdDev: Number(darkHalo.stdDev.toFixed(3)),
+  }
+}
+
 // ---- execute real suite ---------------------------------------------------------------------
 
 const mod = loadClaySetting(RAW_SOURCE, {})
@@ -886,7 +947,11 @@ check('12. Canvas 2D state restoration and zero/negative dimension safety', () =
   assert.equal(nonZero, 0, 'invalid dimensions must leave canvas untouched')
 })
 
-// ---- mutant tests (9 targeted regressions) --------------------------------------------------
+check('13. AV-G4.6 calm upper-center head-halo backdrop luminance std dev <= 8.0 (light + dark)', () => {
+  metrics.headHalo = verifyHeadHaloCalmness(mod, 320, 240)
+})
+
+// ---- mutant tests (10 targeted regressions) -------------------------------------------------
 
 mutant('M1: backdrop introduces 1-pixel frame-to-frame shimmer (breaks 0 pixel diff)', () => {
   const mutated = swapOnce(
@@ -971,6 +1036,16 @@ mutant('M9: static purity catches console.log or Math.random leak', () => {
     '  console.log(Math.random()); if (env === null) return false',
   )
   verifyStaticHygiene(mutated)
+})
+
+mutant('M10: AV-G4.6 busy high-contrast stripe in head-halo region breaks stdDev <= 8.0', () => {
+  const mutated = swapOnce(
+    RAW_SOURCE,
+    '    ctx.fillStyle = vig\n    ctx.fillRect(0, 0, w, h)',
+    '    ctx.fillStyle = vig\n    ctx.fillRect(0, 0, w, h)\n    ctx.fillStyle = "#111111"\n    ctx.fillRect(Math.round(w * 0.35), Math.round(h * 0.15), Math.round(w * 0.3), Math.round(h * 0.12))',
+  )
+  const m = loadClaySetting(mutated, {})
+  verifyHeadHaloCalmness(m, 160, 120)
 })
 
 // ---- summary --------------------------------------------------------------------------------

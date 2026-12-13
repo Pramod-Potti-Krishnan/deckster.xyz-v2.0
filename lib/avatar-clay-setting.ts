@@ -118,17 +118,18 @@ export interface ClaySettingLayout {
 
 /**
  * Deterministic studio framing geometry for any canvas (width, height).
- * The lower 16% forms the seated desk foreground, and figureBottomY extends slightly
- * behind deskTopY so the seated mid-chest figure tucks naturally behind the table edge.
+ * The lower 22% forms the seated desk foreground (deskTopY at 78% of frame height, per AV-G4.1),
+ * and figureBottomY extends cleanly behind deskTopY so the seated mid-chest figure tucks
+ * naturally behind the table edge.
  */
 export function computeClaySettingLayout(width: number, height: number): ClaySettingLayout {
   const safeW = Number.isFinite(width) && width > 0 ? Math.round(width) : 0
   const safeH = Number.isFinite(height) && height > 0 ? Math.round(height) : 0
 
-  const deskTopY = Math.round(safeH * 0.84)
+  const deskTopY = Math.round(safeH * 0.78)
   const deskHeight = Math.max(0, safeH - deskTopY)
   const deskLipHeight = Math.max(4, Math.round(safeH * 0.025))
-  const tuck = safeH > 0 ? Math.max(1, Math.round(safeH * 0.03)) : 0
+  const tuck = safeH > 0 ? Math.max(2, Math.round(safeH * 0.04)) : 0
   const figureBottomY = deskTopY + tuck
   const wallSplitY = Math.round(safeH * 0.72)
 
