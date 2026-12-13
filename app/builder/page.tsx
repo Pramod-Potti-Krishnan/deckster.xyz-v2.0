@@ -822,9 +822,23 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     if (!selection) {
       // Nothing stored: show Auto, send nothing.
       setActiveBuildThemeProfile(null)
+      if (process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true') { // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+        setBuildThemeSelection(current => (current.mode === 'auto' && (current.palette_mode === 'light' || current.palette_mode === 'dark') && Object.keys(current).every(k => k === 'mode' || k === 'palette_mode' || k === 'font_family' || k === 'font_family_heading') ? current : (current.mode === 'auto' && Object.keys(current).length === 1 ? current : { mode: 'auto' }))) // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+        return step.consumed // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+      } // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
       setBuildThemeSelection(current => (current.mode === 'auto' && Object.keys(current).length === 1 ? current : { mode: 'auto' }))
       return step.consumed
     }
+    if (process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true') { // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+      const preserved = restoredAdoptedSelection(restore, buildThemeSelectionRef.current) // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+      if (preserved && preserved !== selection && preserved.mode === 'auto' && (preserved.palette_mode === 'light' || preserved.palette_mode === 'dark')) { // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+        setActiveBuildThemeProfile(current => (buildThemeProfileMatchesSelection(current, preserved) ? current : null)) // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+        setBuildThemeSelection(preserved) // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+        const keptSync = restoredThemeSync(restore, preserved) // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+        if (keptSync) { clearThemeSyncTimeout(); latestThemeSyncRequestRef.current = keptSync.requestId; latestThemeSyncKeyRef.current = `${keptSync.presentationId}:${keptSync.themeFingerprint}`; commitThemeSync(keptSync) } // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+        return step.consumed // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+      } // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+    } // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
     setActiveBuildThemeProfile(current => (buildThemeProfileMatchesSelection(current, selection) ? current : null))
     setBuildThemeSelection(selection)
     const sync = restoredThemeSync(restore, selection)
@@ -2092,6 +2106,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     skipBuilderOptionsPersistRef.current = builderOptionsScope
     setActiveTemplate(stored.activeTemplate)
     setBuildThemeSelection(stored.buildThemeSelection)
+    if (process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true') buildThemeSelectionRef.current = stored.buildThemeSelection // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
     setActiveBuildThemeProfile(stored.activeBuildThemeProfile)
     builderOptionsRestoredSessionRef.current = builderOptionsScope
 
