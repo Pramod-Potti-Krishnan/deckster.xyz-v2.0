@@ -15,6 +15,8 @@ import Link from "next/link"
 import "@/components/settings/studio-p2-account.css"
 import { StudioProfilePage } from "@/components/settings/studio-p2-profile-page"
 import { FirmLogoUploadField } from "@/components/settings/firm-logo-upload-field" // CARD4-FIRM-LOGO
+import { ProfileCompanionsSection } from "@/components/settings/profile-companions-section" // PROFILE-COMPANIONS
+import { STUDIO_PROFILE_COMPANIONS_ENABLED } from "@/lib/studio-profile-companions" // PROFILE-COMPANIONS
 
 // Force dynamic rendering to prevent build-time errors
 export const dynamic = "force-dynamic"
@@ -268,6 +270,7 @@ function LegacyProfileSettingsPage() {
           </>
         )}
 
+        {STUDIO_PROFILE_COMPANIONS_ENABLED && (<><ProfileCompanionsSection variant="legacy" /><Separator /></>)} {/* PROFILE-COMPANIONS */}
         {/* Subscription is owned by /billing — link out instead of duplicating */}
         <div data-studio-settings-profile-plan={STUDIO_SHELL ? "true" : undefined} className="flex items-center justify-between">
           <div>
