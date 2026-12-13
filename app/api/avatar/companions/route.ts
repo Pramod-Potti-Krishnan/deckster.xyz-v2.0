@@ -1,11 +1,104 @@
-// AVATAR-W5 Step A (A-1): GET /api/avatar/companions, the signed-in user's own companions (no upload). Thin: the owner comes from the SERVER session here (this route does its own check; middleware does not match /api/avatar),
-// and lib/server/avatar-pack-access.ts decides everything (NEXT_PUBLIC_STUDIO_MY_COMPANIONS off, signed out -> the one 404, before the session is even read when the flag is off).
+// AVATAR-W5 Step A (A-1) + F-N1 (CA2-228): GET & PATCH /api/avatar/companions, the signed-in user's own companions and optional presenter profiles.
+// Thin route: the owner comes from the SERVER session here (middleware does not match /api/avatar),
+// and lib/server/avatar-pack-access.ts decides everything (flags off, signed out -> the one 404).
+// Presenter profile overrides are stored in an HMAC-SHA256 signed HttpOnly owner-bound cookie (never logged).
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth-options'
-import { handleCompanions } from '@/lib/server/avatar-pack-access'
+import {
+  handleCompanions,
+  sanitizeStoredProfiles,
+  type PresenterProfileStore,
+  type RequestLike,
+  type StoredPresenterProfiles,
+} from '@/lib/server/avatar-pack-access'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
+
+const COOKIE_NAME = 'deckster_avatar_profiles'
+const COOKIE_DOMAIN = 'deckster-avatar-profiles-v1:'
+const COOKIE_MAX_AGE = 31536000
+const COOKIE_MAX_CHARS = 3800
+const COOKIE_TOKEN_RE = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/
+
+function readCookieValue(request: RequestLike, name: string): string | null {
+  const headers = request.headers
+  const raw =
+    headers && typeof (headers as { get?: unknown }).get === 'function'
+      ? (headers as { get(k: string): string | null }).get('cookie')
+      : headers && typeof headers === 'object'
+        ? ((headers as Record<string, string | undefined>).cookie ?? (headers as Record<string, string | undefined>).Cookie ?? null)
+        : null
+  if (typeof raw !== 'string' || raw.length === 0) return null
+  const prefix = `${name}=`
+  for (const part of raw.split(';')) {
+    const trimmed = part.trim()
+    if (trimmed.startsWith(prefix)) {
+      return trimmed.slice(prefix.length)
+    }
+  }
+  return null
+}
+
+function hmacDigest(key: string, payloadPart: string): Buffer {
+  return createHmac('sha256', key).update(COOKIE_DOMAIN).update(payloadPart).digest()
+}
+
+function verifyCookieToken(token: string, userId: string, key: string): StoredPresenterProfiles | null {
+  if (token.length === 0 || token.length > COOKIE_MAX_CHARS || !COOKIE_TOKEN_RE.test(token)) return null
+  const dot = token.indexOf('.')
+  if (dot <= 0 || dot !== token.lastIndexOf('.')) return null
+  const payloadPart = token.slice(0, dot)
+  const sigPart = token.slice(dot + 1)
+  const expected = hmacDigest(key, payloadPart)
+  const provided = Buffer.from(sigPart, 'base64url')
+  if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) return null
+  if (provided.toString('base64url') !== sigPart) return null
+  try {
+    const decoded = JSON.parse(Buffer.from(payloadPart, 'base64url').toString('utf8')) as unknown
+    if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) return null
+    const record = decoded as { v?: unknown; uid?: unknown; d?: unknown; p?: unknown }
+    if (record.v !== 1 || typeof record.uid !== 'string' || record.uid !== userId) return null
+    return sanitizeStoredProfiles({ default_profile: record.d, by_pack: record.p })
+  } catch {
+    return null
+  }
+}
+
+function buildCookieHeader(userId: string, state: StoredPresenterProfiles, key: string, secure: boolean): string {
+  const clean = sanitizeStoredProfiles(state)
+  const payload: { v: 1; uid: string; d?: StoredPresenterProfiles['default_profile']; p?: StoredPresenterProfiles['by_pack'] } = {
+    v: 1,
+    uid: userId,
+  }
+  if (clean.default_profile) payload.d = clean.default_profile
+  if (Object.keys(clean.by_pack).length > 0) payload.p = clean.by_pack
+  const payloadPart = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
+  const sigPart = hmacDigest(key, payloadPart).toString('base64url')
+  const token = `${payloadPart}.${sigPart}`
+  if (token.length > COOKIE_MAX_CHARS) throw new Error('Profile cookie exceeds size limit')
+  const attrs = `${COOKIE_NAME}=${token}; HttpOnly; SameSite=Lax; Path=/api/avatar; Max-Age=${COOKIE_MAX_AGE}`
+  return secure ? `${attrs}; Secure` : attrs
+}
+
+function cookieProfileStore(request: Request): PresenterProfileStore {
+  return {
+    async read(userId, req) {
+      const key = process.env.NEXTAUTH_SECRET
+      if (typeof key !== 'string' || key.length === 0) return null
+      const token = readCookieValue(req, COOKIE_NAME)
+      if (token === null) return null
+      return verifyCookieToken(token, userId, key)
+    },
+    async write(userId, state) {
+      const key = process.env.NEXTAUTH_SECRET
+      if (typeof key !== 'string' || key.length === 0) throw new Error('Signing key unavailable')
+      const secure = process.env.NODE_ENV === 'production' || (typeof request.url === 'string' && request.url.startsWith('https://'))
+      return buildCookieHeader(userId, state, key, secure)
+    },
+  }
+}
 
 export async function GET(request: Request) {
   return handleCompanions(request, {
@@ -15,6 +108,7 @@ export async function GET(request: Request) {
       const user = session?.user as { id?: unknown } | undefined
       return typeof user?.id === 'string' && user.id ? user.id : null
     },
+    profileStore: cookieProfileStore(request),
   })
 }
 
