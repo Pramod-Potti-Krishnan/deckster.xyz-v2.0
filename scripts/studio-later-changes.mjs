@@ -160,6 +160,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-avatar-spawn-live-strip.mjs')).AVATAR_SPAWN_LIVE_SCOPE_FILES, // LATER-CHANGE: PLATFORM (LEAD-AVATAR-GM), AV-B3 Studio W5 Step B live spawn proxy & HttpSpawnClient (STUDIO_AVATAR_SPAWN_LIVE_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE)
   ...(await import('./studio-my-companions-session-strip.mjs')).MY_COMPANIONS_SESSION_SCOPE_FILES, // LATER-CHANGE: OWNER-F, My companions account transitions (NEXT_PUBLIC_STUDIO_MY_COMPANIONS)
   ...(await import('./studio-avatar-fn1-fn4-strip.mjs')).AVATAR_FN1_FN4_SCOPE_FILES, // LATER-CHANGE: OWNER-F, CA2-228 F-N1..F-N4 presenter profile, lip sync, smooth gestures, steady clay setting (NEXT_PUBLIC_STUDIO_AVATAR_PRESENTER_PROFILE_ENABLED / _LIP_SYNC_ENABLED / _SMOOTH_GESTURES_ENABLED / _CLAY_SETTING_ENABLED)
+  ...(await import('./studio-set-vercel-uat-var-strip.mjs')).STUDIO_SET_VERCEL_UAT_VAR_SCOPE_FILES, // LATER-CHANGE: OWNER-G, G-VAR-1 self-service UAT-only Vercel env var workflow (CA2-259)
   // one line per later change, above this comment
 ])
 
@@ -400,6 +401,7 @@ export const LATER_STRIPS = [
   (await import('./studio-template-upload-intent-strip.mjs')).stripStudioTemplateUploadIntent, // LATER-CHANGE: OWNER-G, CA2-064 Doc D T2 template-upload custody sender seam (NEXT_PUBLIC_STUDIO_TEMPLATE_UPLOAD_INTENT_ENABLED)
   (await import('./studio-avatar-spawn-live-strip.mjs')).stripAvatarSpawnLive, // LATER-CHANGE: PLATFORM (LEAD-AVATAR-GM), AV-B3 Studio W5 Step B live spawn proxy & HttpSpawnClient (STUDIO_AVATAR_SPAWN_LIVE_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE)
   (await import('./studio-avatar-fn1-fn4-strip.mjs')).stripAvatarFn1Fn4, // LATER-CHANGE: OWNER-F, CA2-228 F-N1..F-N4 presenter profile, lip sync, smooth gestures, steady clay setting (NEXT_PUBLIC_STUDIO_AVATAR_PRESENTER_PROFILE_ENABLED / _LIP_SYNC_ENABLED / _SMOOTH_GESTURES_ENABLED / _CLAY_SETTING_ENABLED)
+  (await import('./studio-set-vercel-uat-var-strip.mjs')).stripStudioSetVercelUatVar, // LATER-CHANGE: OWNER-G, G-VAR-1 self-service UAT-only Vercel env var workflow (CA2-259)
   // one line per later change, above this comment
 ]
 

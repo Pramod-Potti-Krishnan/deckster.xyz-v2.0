@@ -16,6 +16,12 @@ import {
   validateInputs,
   verifyUatVersion,
 } from './set-vercel-uat-var.mjs'
+import {
+  STUDIO_SET_VERCEL_UAT_VAR_BASE_COMMIT,
+  STUDIO_SET_VERCEL_UAT_VAR_SCOPE_FILES,
+  stripStudioSetVercelUatVar,
+} from './studio-set-vercel-uat-var-strip.mjs'
+import { LATER_CHANGE_FILES, LATER_STRIPS, stripLaterChanges } from './studio-later-changes.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -368,12 +374,25 @@ await check('2. Helper unit proof (CA2-259 non-uat ref, prod project guards, sec
   await runCoreSuite({ runSetVercelUatVar, validateInputs, verifyUatVersion })
 })
 
-await check('3. Zero existing files touched (app/, components/, lib/, .env.example, prisma/, package.json, scripts/studio-later-changes.mjs all untouched)', () => {
-  const modified = git('diff', '--name-only', BASE_COMMIT).split('\n').filter(Boolean)
-  const allowed = new Set([WORKFLOW_REL, HELPER_REL, 'scripts/test-studio-set-vercel-uat-var.mjs'])
+await check('3. Zero app/config files touched (app/, components/, hooks/, lib/, .env.example, prisma/, package.json untouched) & stack-tolerant strip byte-identity', () => {
+  const modified = git('diff', '--name-only', STUDIO_SET_VERCEL_UAT_VAR_BASE_COMMIT).split('\n').filter(Boolean)
+  const allowed = new Set(STUDIO_SET_VERCEL_UAT_VAR_SCOPE_FILES)
   for (const rel of modified) {
     assert.ok(allowed.has(rel), `unexpected modified file outside G-VAR-1 scope: ${rel}`)
+    assert.ok(LATER_CHANGE_FILES.has(rel), `${rel} missing from LATER_CHANGE_FILES`)
   }
+  const idx = LATER_STRIPS.indexOf(stripStudioSetVercelUatVar)
+  assert.ok(idx >= 0, 'strip registered in LATER_STRIPS')
+  const peelPeers = (rel, text) => LATER_STRIPS.slice(idx + 1).reduceRight((out, s) => s(rel, out) ?? out, text)
+  const curReg = peelPeers('scripts/studio-later-changes.mjs', read('scripts/studio-later-changes.mjs'))
+  const baseReg = peelPeers('scripts/studio-later-changes.mjs', git('show', `${STUDIO_SET_VERCEL_UAT_VAR_BASE_COMMIT}:scripts/studio-later-changes.mjs`))
+  const stripped = stripStudioSetVercelUatVar('scripts/studio-later-changes.mjs', curReg)
+  assert.equal(stripped, baseReg, 'scripts/studio-later-changes.mjs strip restores byte-for-byte to base')
+  assert.equal(stripStudioSetVercelUatVar('scripts/studio-later-changes.mjs', stripped), baseReg, 'strip is idempotent')
+  assert.equal(
+    stripLaterChanges('scripts/studio-later-changes.mjs', read('scripts/studio-later-changes.mjs')),
+    stripLaterChanges('scripts/studio-later-changes.mjs', git('show', `${STUDIO_SET_VERCEL_UAT_VAR_BASE_COMMIT}:scripts/studio-later-changes.mjs`)),
+  )
   const secretRe = /\b(sk_live_|sk_test_|eyJhbGciOi[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|sb_secret_)\b/
   assert.equal(secretRe.test(workflowSrc), false, 'no hardcoded secret in workflow')
   assert.equal(secretRe.test(helperSrc), false, 'no hardcoded secret in helper')
