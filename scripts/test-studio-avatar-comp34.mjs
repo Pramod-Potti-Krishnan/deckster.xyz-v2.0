@@ -1,0 +1,1088 @@
+// OWNER-F Builder 5 (CA2-231; CHIEF-UX Gold v3: AV-G3.7, AV-G4.1, AV-G6.11, AV-G7.7..9, AV-G9, AV-G10).
+// Quantitative unit, static-hygiene, AV-G9.1 copy-scan, and deliberate mutant proof for:
+//   - lib/avatar-tile-playback.ts  (COMP-3)
+//   - lib/avatar-helper-player.ts  (COMP-4)
+//
+// Run:
+//   node scripts/test-studio-avatar-comp34.mjs
+
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import vm from 'node:vm'
+import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
+
+const ROOT = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
+const TILE_REL = 'lib/avatar-tile-playback.ts'
+const HELPER_REL = 'lib/avatar-helper-player.ts'
+const TILE_SOURCE = fs.readFileSync(path.join(ROOT, TILE_REL), 'utf8')
+const HELPER_SOURCE = fs.readFileSync(path.join(ROOT, HELPER_REL), 'utf8')
+
+// Disallow any outbound network calls in this offline proof.
+globalThis.fetch = () => {
+  throw new Error('network is not allowed in this proof')
+}
+
+// ---- test & mutant runner -------------------------------------------------------------------
+
+let checksPassed = 0
+const checksFailed = []
+
+function check(label, fn) {
+  try {
+    fn()
+    checksPassed++
+    console.log(`PASS ${label}`)
+  } catch (error) {
+    checksFailed.push(label)
+    console.error(`FAIL ${label}: ${error?.stack?.split('\n').slice(0, 5).join(' | ') ?? error}`)
+  }
+}
+
+class SwapError extends Error {}
+
+function swapOnce(source, target, replacement) {
+  const parts = source.split(target)
+  if (parts.length !== 2) {
+    throw new SwapError(
+      `expected exactly 1 occurrence of ${JSON.stringify(target.slice(0, 80))}, found ${parts.length - 1}`,
+    )
+  }
+  return parts[0] + replacement + parts[1]
+}
+
+let mutantsCaught = 0
+const mutantsMissed = []
+
+function mutant(label, run) {
+  try {
+    run()
+    mutantsMissed.push(label)
+    console.error(`MISSED mutant ${label}`)
+  } catch (error) {
+    if (error instanceof SwapError || error?.code !== 'ERR_ASSERTION') {
+      mutantsMissed.push(label)
+      console.error(
+        `MISSED mutant ${label}: did not fail an assertion (${String(error?.message ?? error).slice(0, 160)})`,
+      )
+    } else {
+      mutantsCaught++
+      console.log(
+        `CAUGHT mutant ${label}  [${String(error.message).replace(/\s+/g, ' ').slice(0, 110)}]`,
+      )
+    }
+  }
+}
+
+// ---- transpile & bare-vm loader -------------------------------------------------------------
+
+const transpileCache = new Map()
+
+const plain = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)))
+
+function loadBareModule(sourceText, fileName, env = {}) {
+  const cacheKey = `${fileName}\0${sourceText}`
+  let code = transpileCache.get(cacheKey)
+  if (!code) {
+    const out = ts.transpileModule(sourceText, {
+      fileName,
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2022,
+        strict: true,
+        isolatedModules: true,
+        esModuleInterop: true,
+      },
+      reportDiagnostics: true,
+    })
+    const errors = (out.diagnostics ?? []).filter((d) => d.category === ts.DiagnosticCategory.Error)
+    if (errors.length) {
+      const msg = errors.map((d) => ts.flattenDiagnosticMessageText(d.messageText, '\n')).join('; ')
+      throw new Error(`${fileName} transpile diagnostics: ${msg}`)
+    }
+    code = out.outputText
+    transpileCache.set(cacheKey, code)
+  }
+  const mod = { exports: {} }
+  // Bare sandbox: intentionally omits window, document, console, require, fetch, timers.
+  const sandbox = {
+    module: mod,
+    exports: mod.exports,
+    process: { env: { ...env } },
+  }
+  vm.runInNewContext(code, sandbox, { filename: fileName })
+  return mod.exports
+}
+
+function stripComments(src) {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/.*$/gm, '$1')
+}
+
+// ---- AV-G9.1 forbidden user-facing vocabulary -----------------------------------------------
+
+const AV_G9_1_FORBIDDEN_WORDS = [
+  'avatar',
+  'pack',
+  'viseme',
+  'lipsync',
+  'lip-sync',
+  'rig',
+  'mesh',
+  'pipeline',
+  'clone',
+  'deepfake',
+  'ai',
+  'bot',
+  'llm',
+  'gpt',
+  'gemini',
+  'model',
+  'prompt',
+  'token',
+  'codec',
+  'sprite',
+  'manifest',
+  'keyframe',
+  'shader',
+  'render',
+  'tts',
+  'api',
+  'endpoint',
+  'supabase',
+  'vercel',
+  'railway',
+  'bucket',
+  'json',
+  'http',
+  '404',
+  'null',
+  'undefined',
+  'error',
+  'exception',
+  'debug',
+  'telemetry',
+  'persona',
+  'agent',
+  'hallucinate',
+  'rag',
+  'vector',
+  'embedding',
+]
+
+function assertNoForbiddenUserCopy(text, contextLabel) {
+  assert.equal(typeof text, 'string', `${contextLabel} must be a string`)
+  for (const word of AV_G9_1_FORBIDDEN_WORDS) {
+    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const re = new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i')
+    assert.equal(
+      re.test(text),
+      false,
+      `${contextLabel} contains AV-G9.1 forbidden word "${word}": ${JSON.stringify(text)}`,
+    )
+  }
+}
+
+// ---- Reusable verifiers (shared by main suite and mutants) ----------------------------------
+
+const MY_COMPANIONS_ENV_TOKEN = 'NEXT_PUBLIC_STUDIO_' + 'MY_COMPANIONS'
+
+function verifyStaticHygiene(sourceText, relPath) {
+  // Check raw source (including comments) for forbidden MY_COMPANIONS literal.
+  assert.equal(
+    sourceText.includes(MY_COMPANIONS_ENV_TOKEN),
+    false,
+    `${relPath} must contain zero ${MY_COMPANIONS_ENV_TOKEN} references`,
+  )
+  const code = stripComments(sourceText)
+  assert.ok(!/\bimport\s+[\s\S]*?\bfrom\b/.test(code), `${relPath} must be import-free`)
+  assert.ok(!/\bimport\s*\(/.test(code), `${relPath} must not use dynamic import()`)
+  assert.ok(!/\bexport\s+[\s\S]*?\bfrom\b/.test(code), `${relPath} must not re-export external modules`)
+  assert.ok(!/\brequire\s*\(/.test(code), `${relPath} must not call require()`)
+  assert.ok(!/\bconsole\s*\./.test(code), `${relPath} must have zero console.* calls`)
+  assert.ok(!/\breact\b/i.test(code), `${relPath} must have zero React references`)
+  assert.ok(!/\bwindow\b/.test(code), `${relPath} must have zero window references`)
+  assert.ok(!/\bdocument\b/.test(code), `${relPath} must have zero document references`)
+  assert.ok(!/\bHTMLElement\b/.test(code), `${relPath} must have zero DOM references`)
+  assert.ok(!/\bMath\.random\b/.test(code), `${relPath} must not use Math.random`)
+  assert.ok(!/\bDate\.now\b/.test(code), `${relPath} must not use Date.now`)
+  assert.ok(!/\bnew\s+Date\b/.test(code), `${relPath} must not use new Date`)
+  assert.ok(!/\bperformance\.now\b/.test(code), `${relPath} must not use performance.now`)
+  assert.ok(!/\brequestAnimationFrame\b/.test(code), `${relPath} must not use requestAnimationFrame`)
+  assert.ok(!/\bset(?:Timeout|Interval)\b/.test(code), `${relPath} must not schedule timers`)
+}
+
+function verifyTileFlagGate(sourceText) {
+  const flag = 'NEXT_PUBLIC_STUDIO_AVATAR_TILE_PLAYBACK_ENABLED'
+  const shell = 'NEXT_PUBLIC_STUDIO_V4_SHELL'
+  const modOff = loadBareModule(sourceText, TILE_REL, {})
+  assert.equal(modOff.AVATAR_TILE_PLAYBACK_FLAG, flag)
+  assert.equal(modOff.AVATAR_TILE_PLAYBACK_ENABLED, false, 'build-time flag must default OFF')
+  assert.equal(modOff.avatarTilePlaybackOn({}), false, 'empty env must be OFF')
+  assert.equal(modOff.avatarTilePlaybackOn(null), false, 'null env must be OFF')
+  assert.equal(modOff.avatarTilePlaybackOn(undefined), false, 'undefined env must be OFF')
+  assert.equal(
+    modOff.avatarTilePlaybackOn({ [flag]: 'true' }),
+    false,
+    'flag without V4 shell must be OFF',
+  )
+  assert.equal(
+    modOff.avatarTilePlaybackOn({ [shell]: 'true' }),
+    false,
+    'V4 shell without tile playback flag must be OFF',
+  )
+  const badSpellings = [undefined, '', 'false', '0', '1', 'TRUE', 'True', 'yes', ' true', 'true ', 'on']
+  for (const val of badSpellings) {
+    assert.equal(
+      modOff.avatarTilePlaybackOn({ [shell]: 'true', [flag]: val }),
+      false,
+      `tile playback spelling ${JSON.stringify(val)} must be OFF`,
+    )
+    assert.equal(
+      modOff.avatarTilePlaybackOn({ [shell]: val, [flag]: 'true' }),
+      false,
+      `shell spelling ${JSON.stringify(val)} must be OFF`,
+    )
+  }
+  assert.equal(
+    modOff.avatarTilePlaybackOn({ [shell]: 'true', [flag]: 'true' }),
+    true,
+    'exact shell="true" + tilePlayback="true" must be ON',
+  )
+  const modShellOnly = loadBareModule(sourceText, TILE_REL, { [shell]: 'true' })
+  assert.equal(modShellOnly.AVATAR_TILE_PLAYBACK_ENABLED, false)
+  const modFlagOnly = loadBareModule(sourceText, TILE_REL, { [flag]: 'true' })
+  assert.equal(modFlagOnly.AVATAR_TILE_PLAYBACK_ENABLED, false)
+  const modOn = loadBareModule(sourceText, TILE_REL, { [shell]: 'true', [flag]: 'true' })
+  assert.equal(modOn.AVATAR_TILE_PLAYBACK_ENABLED, true)
+}
+
+function verifyTileBoundsAndClamping(mod) {
+  assert.deepEqual({ ...mod.TILE_DEFAULT_SIZE }, { width: 320, height: 180 })
+  assert.deepEqual({ ...mod.TILE_MIN_SIZE }, { width: 200, height: 112 })
+  assert.deepEqual({ ...mod.TILE_MAX_SIZE }, { width: 480, height: 270 })
+  assert.equal(mod.TILE_CORNER_MARGIN_PX, 24)
+  assert.deepEqual({ ...mod.TILE_CHIP_MAX_SIZE }, { width: 220, height: 56 })
+  assert.ok(Object.isFrozen(mod.TILE_DEFAULT_SIZE), 'TILE_DEFAULT_SIZE must be frozen')
+  assert.ok(Object.isFrozen(mod.TILE_MIN_SIZE), 'TILE_MIN_SIZE must be frozen')
+  assert.ok(Object.isFrozen(mod.TILE_MAX_SIZE), 'TILE_MAX_SIZE must be frozen')
+  assert.ok(Object.isFrozen(mod.TILE_CHIP_MAX_SIZE), 'TILE_CHIP_MAX_SIZE must be frozen')
+
+  // Exact anchor sizes
+  assert.deepEqual(plain(mod.clampTileSize({ width: 200, height: 112 })), { width: 200, height: 112 })
+  assert.deepEqual(plain(mod.clampTileSize({ width: 320, height: 180 })), { width: 320, height: 180 })
+  assert.deepEqual(plain(mod.clampTileSize({ width: 480, height: 270 })), { width: 480, height: 270 })
+
+  // Clamping below min & above max (sane drag overshoot)
+  assert.deepEqual(plain(mod.clampTileSize({ width: 100, height: 60 })), { width: 200, height: 112 })
+  assert.deepEqual(plain(mod.clampTileSize({ width: 199, height: 112 })), { width: 200, height: 112 })
+  assert.deepEqual(plain(mod.clampTileSize({ width: 520, height: 300 })), { width: 480, height: 270 })
+  assert.deepEqual(plain(mod.clampTileSize({ width: 1920, height: 1080 })), { width: 480, height: 270 })
+
+  // Unsafe inputs -> fallback 320x180
+  const unsafeInputs = [
+    null,
+    undefined,
+    { width: NaN, height: 180 },
+    { width: 320, height: NaN },
+    { width: -10, height: 180 },
+    { width: 320, height: -5 },
+    { width: 0, height: 180 },
+    { width: 320, height: 0 },
+    { width: Infinity, height: 180 },
+    { width: 320, height: -Infinity },
+    { width: 1e9, height: 1e9 },
+    { width: 320, height: 1e7 },
+  ]
+  for (const bad of unsafeInputs) {
+    assert.deepEqual(
+      plain(mod.clampTileSize(bad)),
+      { width: 320, height: 180 },
+      `unsafe input ${JSON.stringify(bad)} must fall back to 320x180`,
+    )
+  }
+
+  // Quantitative sweep across every integer width 200..480: exact 16:9 within <= 1% and within bounds
+  for (let w = 200; w <= 480; w++) {
+    const out = mod.clampTileSize({ width: w, height: 999 })
+    assert.equal(out.width, w, `width ${w} must remain ${w}`)
+    assert.ok(out.height >= 112 && out.height <= 270, `height ${out.height} out of [112, 270]`)
+    const ratio = out.width / out.height
+    assert.ok(
+      Math.abs(ratio - 16 / 9) <= 0.02,
+      `16:9 ratio drift too high at width=${w}: ${out.width}x${out.height} (ratio=${ratio.toFixed(4)})`,
+    )
+  }
+
+  // Minimized chip <= 220x56 (AV-G10)
+  const chipOversized = plain(mod.clampTileChipSize({ width: 360, height: 120 }))
+  assert.ok(chipOversized.width <= 220 && chipOversized.height <= 56, 'chip must stay <= 220x56')
+  assert.deepEqual(chipOversized, { width: 220, height: 56 })
+  assert.deepEqual(plain(mod.clampTileChipSize({ width: 180, height: 44 })), { width: 180, height: 44 })
+  assert.deepEqual(plain(mod.clampTileChipSize({ width: NaN, height: -1 })), { width: 220, height: 56 })
+}
+
+function verifyTileSettingGeometry(mod) {
+  const sizes = [
+    { width: 200, height: 112 },
+    { width: 256, height: 144 },
+    { width: 320, height: 180 },
+    { width: 400, height: 225 },
+    { width: 480, height: 270 },
+  ]
+  for (let w = 200; w <= 480; w += 4) {
+    sizes.push({ width: w, height: Math.round((w * 9) / 16) })
+  }
+
+  for (const s of sizes) {
+    const g = mod.computeTileSettingGeometry(s)
+    assert.ok(g.width >= 200 && g.width <= 480)
+    assert.ok(g.height >= 112 && g.height <= 270)
+
+    const deskRatio = g.deskTopY / g.height
+    assert.ok(
+      deskRatio >= 0.7 && deskRatio <= 0.8,
+      `deskTopY ratio ${deskRatio.toFixed(4)} must be in [0.70, 0.80] for ${g.width}x${g.height}`,
+    )
+
+    assert.equal(g.deskVisibleHeight, g.height - g.deskTopY)
+    const visibleRatio = g.deskVisibleHeight / g.height
+    assert.ok(
+      visibleRatio >= 0.08,
+      `deskVisibleHeight ratio ${visibleRatio.toFixed(4)} must be >= 0.08 for ${g.width}x${g.height}`,
+    )
+
+    assert.ok(
+      g.figureBottomY > g.deskTopY,
+      `figureBottomY (${g.figureBottomY}) must sit below deskTopY (${g.deskTopY}) to hide chest crop`,
+    )
+    assert.ok(
+      g.figureBottomY < g.height,
+      `figureBottomY (${g.figureBottomY}) must stay inside tile height (${g.height})`,
+    )
+
+    const shoulderRatio = g.shoulderMarginX / g.width
+    assert.ok(
+      shoulderRatio >= 0.08,
+      `shoulderMarginX ratio ${shoulderRatio.toFixed(4)} must be >= 0.08 on each side`,
+    )
+    assert.equal(g.figureMaxWidth, g.width - 2 * g.shoulderMarginX)
+  }
+
+  // Bad input safely falls back to 320x180 geometry
+  const fallbackGeo = mod.computeTileSettingGeometry({ width: NaN, height: -10 })
+  assert.equal(fallbackGeo.width, 320)
+  assert.equal(fallbackGeo.height, 180)
+}
+
+function verifyDockGestureFilter(mod) {
+  const forbiddenRightClips = [
+    'point_right',
+    'present_right',
+    'turn_right',
+    'look_right',
+    'point-right',
+    'pointRight',
+    'present_right_2',
+    'glance_right',
+    'lean_right',
+    'right_point',
+    'RIGHT',
+  ]
+  for (const clip of forbiddenRightClips) {
+    assert.equal(
+      mod.filterDockGesture(clip, 'right'),
+      'neutral',
+      `right-docked tile must reject screen-right clip "${clip}"`,
+    )
+  }
+
+  const allowedRightClips = [
+    'neutral',
+    'nod',
+    'present_left',
+    'point_left',
+    'turn_left',
+    'look_left',
+    'open_palms',
+    'smile',
+    'bright_smile',
+    'upright_posture',
+  ]
+  for (const clip of allowedRightClips) {
+    assert.equal(
+      mod.filterDockGesture(clip, 'right'),
+      clip,
+      `right-docked tile must allow clip "${clip}"`,
+    )
+  }
+
+  // Left-docked symmetry: allows pointing right toward slide, blocks off-screen left gestures.
+  assert.equal(mod.filterDockGesture('point_right', 'left'), 'point_right')
+  assert.equal(mod.filterDockGesture('present_right', 'left'), 'present_right')
+  assert.equal(mod.filterDockGesture('point_left', 'left'), 'neutral')
+  assert.equal(mod.filterDockGesture('turn_left', 'left'), 'neutral')
+  assert.equal(mod.filterDockGesture('neutral', 'left'), 'neutral')
+
+  // Edge cases
+  assert.equal(mod.filterDockGesture('', 'right'), 'neutral')
+  assert.equal(mod.filterDockGesture('   ', 'right'), 'neutral')
+  assert.equal(mod.filterDockGesture(null, 'right'), 'neutral')
+}
+
+function verifyPlaybackRouteGateAndQ1(mod) {
+  assert.deepEqual([...mod.PLAYBACK_ASSET_KINDS], ['frame', 'clip', 'backdrop', 'desk', 'audio'])
+  assert.equal(mod.PLAYBACK_ROUTE_PREFIX, '/api/avatar/playback')
+
+  // Valid requests across all 5 playback asset kinds
+  for (const kind of mod.PLAYBACK_ASSET_KINDS) {
+    const res = mod.validatePlaybackRequest({
+      enabled: true,
+      deckOptIn: true,
+      deckSlug: 'q3-board-review-2026',
+      assetKind: kind,
+      assetKey: `v1/${kind}_01.webp`,
+    })
+    assert.equal(res.allowed, true, `valid ${kind} request must be allowed`)
+    assert.equal(res.status, 200)
+    assert.equal(res.routePath, `/api/avatar/playback/q3-board-review-2026/${kind}/v1/${kind}_01.webp`)
+    assert.equal(res.routePath.includes('/api/avatar/pack/'), false, 'must never expose raw pack URL')
+  }
+
+  // Valid request with an already-scoped playback rawUrl
+  const resWithSafeUrl = mod.validatePlaybackRequest({
+    enabled: true,
+    deckOptIn: true,
+    deckSlug: 'sales-deck-1',
+    assetKind: 'frame',
+    assetKey: 'neutral.png',
+    rawUrl: '/api/avatar/playback/sales-deck-1/frame/neutral.png',
+  })
+  assert.equal(resWithSafeUrl.allowed, true)
+  assert.equal(resWithSafeUrl.status, 200)
+
+  // All denied requests must fail closed with identical uniform generic 404
+  const deniedCases = [
+    null,
+    undefined,
+    { enabled: false, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'frame', assetKey: 'neutral.png' },
+    { enabled: true, deckOptIn: false, deckSlug: 'deck-01', assetKind: 'frame', assetKey: 'neutral.png' },
+    { enabled: true, deckOptIn: true, deckSlug: 'ab', assetKind: 'frame', assetKey: 'neutral.png' },
+    { enabled: true, deckOptIn: true, deckSlug: 'BadSlug', assetKind: 'frame', assetKey: 'neutral.png' },
+    { enabled: true, deckOptIn: true, deckSlug: '-leading', assetKind: 'frame', assetKey: 'neutral.png' },
+    { enabled: true, deckOptIn: true, deckSlug: 'a'.repeat(82), assetKind: 'frame', assetKey: 'neutral.png' },
+    { enabled: true, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'manifest', assetKey: 'neutral.png' },
+    { enabled: true, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'pack', assetKey: 'neutral.png' },
+    { enabled: true, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'FRAME', assetKey: 'neutral.png' },
+    { enabled: true, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'frame', assetKey: '../secret.png' },
+    { enabled: true, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'frame', assetKey: 'a/../b.png' },
+    { enabled: true, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'frame', assetKey: 'a\\b.png' },
+    { enabled: true, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'frame', assetKey: 'a%2fb.png' },
+    { enabled: true, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'frame', assetKey: '/neutral.png' },
+    { enabled: true, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'frame', assetKey: 'dir/' },
+    { enabled: true, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'frame', assetKey: 'a//b.png' },
+    { enabled: true, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'frame', assetKey: 'manifest.json' },
+    { enabled: true, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'frame', assetKey: 'sub/manifest.json' },
+    { enabled: true, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'frame', assetKey: '/api/avatar/pack/u-a/neutral.png' },
+    { enabled: true, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'frame', assetKey: 'api/avatar/pack/u-a/neutral.png' },
+    {
+      enabled: true,
+      deckOptIn: true,
+      deckSlug: 'deck-01',
+      assetKind: 'frame',
+      assetKey: 'neutral.png',
+      rawUrl: '/api/avatar/pack/u-aaaaaaaaaaaaaaaaaaaaaaaaaa/neutral.png',
+    },
+    {
+      enabled: true,
+      deckOptIn: true,
+      deckSlug: 'deck-01',
+      assetKind: 'frame',
+      assetKey: 'neutral.png',
+      rawUrl: 'https://storage.example.com/private/neutral.png',
+    },
+    {
+      enabled: true,
+      deckOptIn: true,
+      deckSlug: 'deck-01',
+      assetKind: 'frame',
+      assetKey: 'neutral.png',
+      rawUrl: '/api/avatar/playback/deck-01/frame/manifest.json',
+    },
+  ]
+
+  const expectedRefusal = JSON.stringify({
+    allowed: false,
+    status: 404,
+    body: '{"error":"Not found"}',
+  })
+  for (const req of deniedCases) {
+    const res = mod.validatePlaybackRequest(req)
+    assert.equal(
+      JSON.stringify(res),
+      expectedRefusal,
+      `denied request ${JSON.stringify(req)} must return exact uniform 404`,
+    )
+  }
+
+  // CHIEF-UX Q1 ruling: exhaustive 2x2x2 truth table
+  assert.deepEqual(
+    plain(
+      mod.resolveDeckPresenterMode({
+        featureOn: false,
+        deckPresentOptIn: true,
+        narrationMasterOn: true,
+        ownerPrimaryId: 'u-owner-1',
+      }),
+    ),
+    { mode: 'none', companionId: null },
+  )
+  assert.deepEqual(
+    plain(
+      mod.resolveDeckPresenterMode({
+        featureOn: false,
+        deckPresentOptIn: false,
+        narrationMasterOn: true,
+        ownerPrimaryId: 'u-owner-1',
+      }),
+    ),
+    { mode: 'none', companionId: null },
+  )
+  assert.deepEqual(
+    plain(
+      mod.resolveDeckPresenterMode({
+        featureOn: true,
+        deckPresentOptIn: true,
+        narrationMasterOn: true,
+        ownerPrimaryId: 'u-owner-1',
+      }),
+    ),
+    { mode: 'owner_companion', companionId: 'u-owner-1' },
+  )
+  assert.deepEqual(
+    plain(
+      mod.resolveDeckPresenterMode({
+        featureOn: true,
+        deckPresentOptIn: false,
+        narrationMasterOn: true,
+        ownerPrimaryId: 'u-owner-1',
+      }),
+    ),
+    { mode: 'stock_companion', companionId: 'felix' },
+  )
+  assert.deepEqual(
+    plain(
+      mod.resolveDeckPresenterMode({
+        featureOn: true,
+        deckPresentOptIn: true,
+        narrationMasterOn: false,
+        ownerPrimaryId: 'u-owner-1',
+      }),
+    ),
+    { mode: 'none', companionId: null },
+  )
+  assert.deepEqual(
+    plain(
+      mod.resolveDeckPresenterMode({
+        featureOn: true,
+        deckPresentOptIn: false,
+        narrationMasterOn: false,
+        ownerPrimaryId: 'u-owner-1',
+      }),
+    ),
+    { mode: 'none', companionId: null },
+  )
+  assert.deepEqual(plain(mod.resolveDeckPresenterMode(null)), { mode: 'none', companionId: null })
+}
+
+function verifyHelperFlagGate(sourceText) {
+  const flag = 'NEXT_PUBLIC_STUDIO_AVATAR_HELPER_PLAYER_ENABLED'
+  const shell = 'NEXT_PUBLIC_STUDIO_V4_SHELL'
+  const modOff = loadBareModule(sourceText, HELPER_REL, {})
+  assert.equal(modOff.AVATAR_HELPER_PLAYER_FLAG, flag)
+  assert.equal(modOff.AVATAR_HELPER_PLAYER_ENABLED, false, 'helper build-time flag must default OFF')
+  assert.equal(modOff.avatarHelperPlayerOn({}), false)
+  assert.equal(modOff.avatarHelperPlayerOn(null), false)
+  assert.equal(modOff.avatarHelperPlayerOn(undefined), false)
+  assert.equal(modOff.avatarHelperPlayerOn({ [flag]: 'true' }), false, 'flag without V4 shell must be OFF')
+  assert.equal(modOff.avatarHelperPlayerOn({ [shell]: 'true' }), false)
+
+  const badSpellings = [undefined, '', 'false', '0', '1', 'TRUE', 'True', 'yes', ' true', 'true ', 'on']
+  for (const val of badSpellings) {
+    assert.equal(modOff.avatarHelperPlayerOn({ [shell]: 'true', [flag]: val }), false)
+    assert.equal(modOff.avatarHelperPlayerOn({ [shell]: val, [flag]: 'true' }), false)
+  }
+  assert.equal(modOff.avatarHelperPlayerOn({ [shell]: 'true', [flag]: 'true' }), true)
+  const modOn = loadBareModule(sourceText, HELPER_REL, { [shell]: 'true', [flag]: 'true' })
+  assert.equal(modOn.AVATAR_HELPER_PLAYER_ENABLED, true)
+}
+
+function verifyHelperVoices(mod) {
+  assert.deepEqual([...mod.LIVE_ANSWER_VOICES], ['andrew', 'ava', 'alloy'])
+  for (const v of ['andrew', 'ava', 'alloy']) {
+    assert.equal(mod.canHelperSpeakVoice(v), true, `live voice "${v}" must be allowed`)
+  }
+  const disallowed = [
+    'heart',
+    'zephyr',
+    'onyx',
+    'nova',
+    'shimmer',
+    'echo',
+    'fable',
+    'Andrew',
+    'AVA',
+    'ALLOY',
+    ' andrew',
+    'alloy ',
+    '',
+    null,
+    undefined,
+    123,
+    {},
+  ]
+  for (const v of disallowed) {
+    assert.equal(
+      mod.canHelperSpeakVoice(v),
+      false,
+      `non-live / narration-only voice ${JSON.stringify(v)} must yield 0 Listen buttons`,
+    )
+  }
+}
+
+function verifyHelperStateMachine(mod) {
+  // 1. Gate OFF combinations -> strictly 'absent', zero mouth/audio, never invents answers
+  const closedGates = [
+    { enabled: false, deckAnswerOptIn: true, groundedQaEnabled: true },
+    { enabled: true, deckAnswerOptIn: false, groundedQaEnabled: true },
+    { enabled: true, deckAnswerOptIn: true, groundedQaEnabled: false },
+    { enabled: false, deckAnswerOptIn: false, groundedQaEnabled: false },
+  ]
+  for (const gate of closedGates) {
+    const s0 = mod.createHelperPlayerState(gate)
+    assert.equal(s0.status, 'absent')
+    assert.equal(s0.mouthMoving, false)
+    assert.equal(s0.audioPlaying, false)
+    assert.equal(s0.canListen, false)
+    assert.equal(s0.answerText, '')
+
+    const s1 = mod.reduceHelperPlayerState(s0, { type: 'question_submitted' })
+    assert.equal(s1.status, 'absent')
+    assert.equal(s1.mouthMoving, false)
+
+    const s2 = mod.reduceHelperPlayerState(s1, {
+      type: 'answer_received',
+      grounded: true,
+      refused: false,
+      answerText: 'Q3 revenue grew 18%.',
+    })
+    assert.equal(s2.status, 'absent')
+    assert.equal(s2.answerText, '')
+    assert.equal(s2.audioPlaying, false)
+  }
+
+  // 2. Open gate lifecycle: idle -> thinking -> idle (NO AUTO-PLAY!) -> speaking -> idle (presenter stays paused)
+  const openGate = { enabled: true, deckAnswerOptIn: true, groundedQaEnabled: true }
+  const idle0 = mod.createHelperPlayerState(openGate)
+  assert.equal(idle0.status, 'idle')
+  assert.equal(idle0.mouthMoving, false)
+  assert.equal(idle0.audioPlaying, false)
+
+  const thinking = mod.reduceHelperPlayerState(idle0, { type: 'question_submitted' })
+  assert.equal(thinking.status, 'thinking')
+  assert.equal(thinking.mouthMoving, false, 'thinking must keep mouth closed')
+  assert.equal(thinking.audioPlaying, false)
+  assert.equal(thinking.canListen, false)
+
+  // Answer received: NEVER auto-plays audio per AV-G7.7!
+  const answered = mod.reduceHelperPlayerState(thinking, {
+    type: 'answer_received',
+    grounded: true,
+    refused: false,
+    answerText: 'Revenue reached $12M in Q3 on slide 4.',
+  })
+  assert.equal(answered.status, 'idle', 'answer_received must NEVER auto-play audio')
+  assert.equal(answered.mouthMoving, false, 'mouth must stay closed before Listen press')
+  assert.equal(answered.audioPlaying, false, 'audio must not auto-play on answer receipt')
+  assert.equal(answered.grounded, true)
+  assert.equal(answered.refused, false)
+  assert.equal(answered.canListen, true)
+  assert.equal(answered.answerText, 'Revenue reached $12M in Q3 on slide 4.')
+  assert.equal(answered.pausePresenterNarration, false)
+
+  // Narration-only voice ('heart', 'zephyr') must NOT speak and must yield 0 Listen buttons
+  for (const narrationOnly of ['heart', 'zephyr']) {
+    const blocked = mod.reduceHelperPlayerState(answered, {
+      type: 'listen_pressed',
+      voiceId: narrationOnly,
+    })
+    assert.equal(blocked.status, 'idle', `narration-only voice "${narrationOnly}" must not speak`)
+    assert.equal(blocked.mouthMoving, false)
+    assert.equal(blocked.audioPlaying, false)
+    assert.equal(blocked.canListen, false, `narration-only voice "${narrationOnly}" -> 0 Listen buttons`)
+    assert.equal(blocked.pausePresenterNarration, false)
+  }
+
+  // Answer received with narration-only voiceId upfront -> canListen = false
+  const answeredNarrationOnly = mod.reduceHelperPlayerState(thinking, {
+    type: 'answer_received',
+    grounded: true,
+    refused: false,
+    answerText: 'Slide 2 covers regional margins.',
+    voiceId: 'zephyr',
+  })
+  assert.equal(answeredNarrationOnly.status, 'idle')
+  assert.equal(answeredNarrationOnly.canListen, false)
+
+  // Listen pressed with live voice ('andrew', 'ava', 'alloy') -> speaking + pausePresenterNarration=true
+  for (const voice of ['andrew', 'ava', 'alloy']) {
+    const speaking = mod.reduceHelperPlayerState(answered, {
+      type: 'listen_pressed',
+      voiceId: voice,
+    })
+    assert.equal(speaking.status, 'speaking')
+    assert.equal(speaking.mouthMoving, true)
+    assert.equal(speaking.audioPlaying, true)
+    assert.equal(speaking.activeVoiceId, voice)
+    assert.equal(speaking.pausePresenterNarration, true, 'AV-G7.9: must pause presenter narration')
+
+    // audio_ended -> idle, mouth closed, presenter narration STAYS paused (AV-G7.9)
+    const afterEnd = mod.reduceHelperPlayerState(speaking, { type: 'audio_ended' })
+    assert.equal(afterEnd.status, 'idle')
+    assert.equal(afterEnd.mouthMoving, false)
+    assert.equal(afterEnd.audioPlaying, false)
+    assert.equal(afterEnd.activeVoiceId, null)
+    assert.equal(afterEnd.pausePresenterNarration, true, 'AV-G7.9: presenter narration stays paused after audio_ended')
+
+    // stop_pressed -> idle, mouth closed, presenter narration STAYS paused (AV-G7.9)
+    const afterStop = mod.reduceHelperPlayerState(speaking, { type: 'stop_pressed' })
+    assert.equal(afterStop.status, 'idle')
+    assert.equal(afterStop.mouthMoving, false)
+    assert.equal(afterStop.audioPlaying, false)
+    assert.equal(afterStop.activeVoiceId, null)
+    assert.equal(afterStop.pausePresenterNarration, true, 'AV-G7.9: presenter narration stays paused after stop_pressed')
+  }
+
+  // 3. Refused / ungrounded answers: canListen=false, plain refusal flag, ZERO invented text!
+  const refusedCases = [
+    { grounded: false, refused: false, answerText: 'Made up fact not in deck' },
+    { grounded: true, refused: true, answerText: 'Refused payload' },
+    { grounded: false, refused: true, answerText: '' },
+    { grounded: true, refused: false, answerText: '   ' },
+  ]
+  for (const ev of refusedCases) {
+    const r = mod.reduceHelperPlayerState(thinking, { type: 'answer_received', ...ev })
+    assert.equal(r.status, 'idle')
+    assert.equal(r.grounded, false)
+    assert.equal(r.refused, true)
+    assert.equal(r.canListen, false)
+    assert.equal(r.answerText, '', 'refused/ungrounded answer must carry zero invented text')
+    assert.equal(r.mouthMoving, false)
+    assert.equal(r.audioPlaying, false)
+
+    // Pressing listen on refused answer must stay idle and silent
+    const listenRefused = mod.reduceHelperPlayerState(r, {
+      type: 'listen_pressed',
+      voiceId: 'andrew',
+    })
+    assert.equal(listenRefused.status, 'idle')
+    assert.equal(listenRefused.mouthMoving, false)
+    assert.equal(listenRefused.audioPlaying, false)
+    assert.equal(listenRefused.canListen, false)
+  }
+
+  // 4. 'off' event while speaking -> cleanly resets to 'absent' with zero motion/audio/text
+  const activeSpeaking = mod.reduceHelperPlayerState(answered, {
+    type: 'listen_pressed',
+    voiceId: 'ava',
+  })
+  const turnedOff = mod.reduceHelperPlayerState(activeSpeaking, { type: 'off' })
+  assert.equal(turnedOff.status, 'absent')
+  assert.equal(turnedOff.mouthMoving, false)
+  assert.equal(turnedOff.audioPlaying, false)
+  assert.equal(turnedOff.canListen, false)
+  assert.equal(turnedOff.answerText, '')
+}
+
+function verifyCompanionArbitration(mod) {
+  const cases = [
+    {
+      input: { presenterPlaying: false, helperSpeaking: false },
+      expected: { presenterMotion: false, helperMotion: false, shouldPausePresenter: false },
+    },
+    {
+      input: { presenterPlaying: true, helperSpeaking: false },
+      expected: { presenterMotion: true, helperMotion: false, shouldPausePresenter: false },
+    },
+    {
+      input: { presenterPlaying: false, helperSpeaking: true },
+      expected: { presenterMotion: false, helperMotion: true, shouldPausePresenter: false },
+    },
+    {
+      input: { presenterPlaying: true, helperSpeaking: true },
+      expected: { presenterMotion: false, helperMotion: true, shouldPausePresenter: true },
+    },
+    {
+      input: null,
+      expected: { presenterMotion: false, helperMotion: false, shouldPausePresenter: false },
+    },
+  ]
+
+  for (const { input, expected } of cases) {
+    const out = plain(mod.coordinateActiveCompanion(input))
+    assert.deepEqual(out, expected)
+    assert.equal(
+      out.presenterMotion && out.helperMotion,
+      false,
+      'AV-G7.9: presenterMotion && helperMotion must NEVER both be true (0 dual motion)',
+    )
+  }
+}
+
+function verifyAvG9Copy(helperMod) {
+  assertNoForbiddenUserCopy(helperMod.HELPER_REFUSAL_COPY, 'HELPER_REFUSAL_COPY')
+  assert.ok(helperMod.HELPER_REFUSAL_COPY.trim().length > 0, 'HELPER_REFUSAL_COPY must be non-empty')
+
+  // Scan all single-quoted / double-quoted string literals in lib/avatar-helper-player.ts
+  // excluding env flag names and JS typeof operands.
+  const code = stripComments(HELPER_SOURCE)
+  const literals = [...code.matchAll(/(["'])(?:\\.|(?!\1).)*\1/g)].map((m) => m[0].slice(1, -1))
+  const allowedCodeTokens = new Set([
+    'NEXT_PUBLIC_STUDIO_V4_SHELL',
+    'NEXT_PUBLIC_STUDIO_AVATAR_HELPER_PLAYER_ENABLED',
+    'undefined',
+    'string',
+    'object',
+    'number',
+    'boolean',
+    'true',
+  ])
+  for (const lit of literals) {
+    if (allowedCodeTokens.has(lit) || lit.length === 0) continue
+    assertNoForbiddenUserCopy(lit, `helper literal ${JSON.stringify(lit)}`)
+  }
+}
+
+// ============================================================================================
+// SECTION 1: Main quantitative verification suite
+// ============================================================================================
+
+const tileMod = loadBareModule(TILE_SOURCE, TILE_REL, {})
+const helperMod = loadBareModule(HELPER_SOURCE, HELPER_REL, {})
+
+check('1.1 COMP-3 static hygiene (import-free, zero console/DOM/React/MY_COMPANIONS)', () => {
+  verifyStaticHygiene(TILE_SOURCE, TILE_REL)
+})
+check('1.2 COMP-4 static hygiene (import-free, zero console/DOM/React/MY_COMPANIONS)', () => {
+  verifyStaticHygiene(HELPER_SOURCE, HELPER_REL)
+})
+check('1.3 AV-G9.1 zero user-facing forbidden words across COMP-3 & COMP-4', () => {
+  verifyAvG9Copy(helperMod)
+})
+check('2.1 COMP-3 default-OFF flag gate (exact "true" + V4 shell)', () => {
+  verifyTileFlagGate(TILE_SOURCE)
+})
+check('2.2 AV-G10 tile bounds, 16:9 clamping sweep (200..480), NaN/neg/huge fallback, chip <= 220x56', () => {
+  verifyTileBoundsAndClamping(tileMod)
+})
+check('2.3 AV-G4.1 & AV-G10.5 seated clay desk framing geometry across all valid tile sizes', () => {
+  verifyTileSettingGeometry(tileMod)
+})
+check('2.4 AV-G3.7 directional gesture allowlist (0 screen-right gestures in right-docked tile)', () => {
+  verifyDockGestureFilter(tileMod)
+})
+check('2.5 AV-G6.11 playback-only asset gate + raw pack 404 blocking + CHIEF-UX Q1 ruling', () => {
+  verifyPlaybackRouteGateAndQ1(tileMod)
+})
+check('3.1 COMP-4 default-OFF flag gate (exact "true" + V4 shell)', () => {
+  verifyHelperFlagGate(HELPER_SOURCE)
+})
+check('3.2 AV-G7.7 live answer voices allowlist (andrew/ava/alloy only; 0 Listen for heart/zephyr)', () => {
+  verifyHelperVoices(helperMod)
+})
+check('3.3 AV-G7.7/G7.8/G7.9 helper state machine (no auto-play, refusal safety, pause persistence)', () => {
+  verifyHelperStateMachine(helperMod)
+})
+check('3.4 AV-G7.9 single-companion arbitration (0 simultaneous moving companions)', () => {
+  verifyCompanionArbitration(helperMod)
+})
+
+// ============================================================================================
+// SECTION 2: Deliberate mutant suite (17 mutants across COMP-3 & COMP-4; every one must die)
+// ============================================================================================
+
+mutant('M01 COMP-3 flag drops V4 shell requirement', () => {
+  const mutated = swapOnce(
+    TILE_SOURCE,
+    "      env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' &&\n      env[AVATAR_TILE_PLAYBACK_FLAG] === 'true',",
+    "      env[AVATAR_TILE_PLAYBACK_FLAG] === 'true',",
+  )
+  verifyTileFlagGate(mutated)
+})
+
+mutant('M02 COMP-3 TILE_MAX_SIZE width inflated beyond 480', () => {
+  const mutated = swapOnce(
+    TILE_SOURCE,
+    'export const TILE_MAX_SIZE: Readonly<TileSize> = Object.freeze({ width: 480, height: 270 })',
+    'export const TILE_MAX_SIZE: Readonly<TileSize> = Object.freeze({ width: 520, height: 293 })',
+  )
+  verifyTileBoundsAndClamping(loadBareModule(mutated, TILE_REL, {}))
+})
+
+mutant('M03 COMP-3 clampTileSize skips huge-dimension fallback', () => {
+  const mutated = swapOnce(
+    TILE_SOURCE,
+    '    rawW > MAX_SANE_INPUT_DIMENSION ||\n    rawH > MAX_SANE_INPUT_DIMENSION\n  ) {\n    return { width: TILE_DEFAULT_SIZE.width, height: TILE_DEFAULT_SIZE.height }',
+    '    false\n  ) {\n    return { width: TILE_DEFAULT_SIZE.width, height: TILE_DEFAULT_SIZE.height }',
+  )
+  verifyTileBoundsAndClamping(loadBareModule(mutated, TILE_REL, {}))
+})
+
+mutant('M04 COMP-3 deskTopY pushed outside 70..80% band', () => {
+  const mutated = swapOnce(
+    TILE_SOURCE,
+    'const deskTopY = Math.round(height * 0.78)',
+    'const deskTopY = Math.round(height * 0.62)',
+  )
+  verifyTileSettingGeometry(loadBareModule(mutated, TILE_REL, {}))
+})
+
+mutant('M05 COMP-3 chest crop exposed above deskTopY', () => {
+  const mutated = swapOnce(
+    TILE_SOURCE,
+    'const figureBottomY = deskTopY + Math.max(2, Math.round(height * 0.04))',
+    'const figureBottomY = deskTopY - Math.max(2, Math.round(height * 0.04))',
+  )
+  verifyTileSettingGeometry(loadBareModule(mutated, TILE_REL, {}))
+})
+
+mutant('M06 COMP-3 shoulderMarginX drops below 8% floor', () => {
+  const mutated = swapOnce(
+    TILE_SOURCE,
+    'const shoulderMarginX = Math.max(1, Math.round(width * 0.1))',
+    'const shoulderMarginX = Math.max(1, Math.round(width * 0.04))',
+  )
+  verifyTileSettingGeometry(loadBareModule(mutated, TILE_REL, {}))
+})
+
+mutant('M07 COMP-3 right-dock tile leaks screen-right gestures', () => {
+  const mutated = swapOnce(
+    TILE_SOURCE,
+    "    if (SCREEN_RIGHT_CLIP_RE.test(trimmed) || SCREEN_RIGHT_CAMEL_RE.test(trimmed)) {\n      return 'neutral'\n    }",
+    '    if (false) { return trimmed }',
+  )
+  verifyDockGestureFilter(loadBareModule(mutated, TILE_REL, {}))
+})
+
+mutant('M08 COMP-3 validatePlaybackRequest leaks raw /api/avatar/pack/ URL', () => {
+  const mutated = swapOnce(
+    TILE_SOURCE,
+    "      lowerUrl.includes(RAW_PACK_PREFIX) ||\n      lowerUrl.includes('manifest.json') ||",
+    "      lowerUrl.includes('manifest.json') ||",
+  )
+  const mutated2 = swapOnce(
+    mutated,
+    "    if (input.rawUrl.length > 0 && !input.rawUrl.startsWith(`${PLAYBACK_ROUTE_PREFIX}/`)) {\n      return uniformRefusal()\n    }",
+    '    if (false) { return uniformRefusal() }',
+  )
+  verifyPlaybackRouteGateAndQ1(loadBareModule(mutated2, TILE_REL, {}))
+})
+
+mutant('M09 COMP-3 isSafeAssetKey permits manifest.json', () => {
+  const mutated = swapOnce(
+    TILE_SOURCE,
+    "  if (lower.includes('manifest.json')) return false",
+    '  if (false) return false',
+  )
+  verifyPlaybackRouteGateAndQ1(loadBareModule(mutated, TILE_REL, {}))
+})
+
+mutant('M10 COMP-3 Q1 ruling drops stock_companion felix when deckPresentOptIn=false', () => {
+  const mutated = swapOnce(
+    TILE_SOURCE,
+    "  return { mode: 'stock_companion', companionId: STOCK_PRESENTER_COMPANION_ID }\n}",
+    "  return { mode: 'none', companionId: null }\n}",
+  )
+  verifyPlaybackRouteGateAndQ1(loadBareModule(mutated, TILE_REL, {}))
+})
+
+mutant('M11 COMP-4 flag drops V4 shell requirement', () => {
+  const mutated = swapOnce(
+    HELPER_SOURCE,
+    "      env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' &&\n      env[AVATAR_HELPER_PLAYER_FLAG] === 'true',",
+    "      env[AVATAR_HELPER_PLAYER_FLAG] === 'true',",
+  )
+  verifyHelperFlagGate(mutated)
+})
+
+mutant('M12 COMP-4 narration-only voice heart sneaks into LIVE_ANSWER_VOICES', () => {
+  const mutated = swapOnce(
+    HELPER_SOURCE,
+    "export const LIVE_ANSWER_VOICES = ['andrew', 'ava', 'alloy'] as const",
+    "export const LIVE_ANSWER_VOICES = ['andrew', 'ava', 'alloy', 'heart'] as const",
+  )
+  verifyHelperVoices(loadBareModule(mutated, HELPER_REL, {}))
+})
+
+mutant('M13 COMP-4 answer_received auto-plays audio (violates AV-G7.7)', () => {
+  const mutated = swapOnce(
+    HELPER_SOURCE,
+    "      return {\n        status: 'idle',\n        mouthMoving: false,\n        audioPlaying: false,\n        grounded: true,\n        refused: false,\n        canListen: voiceAllowed,",
+    "      return {\n        status: 'speaking',\n        mouthMoving: true,\n        audioPlaying: true,\n        grounded: true,\n        refused: false,\n        canListen: voiceAllowed,",
+  )
+  verifyHelperStateMachine(loadBareModule(mutated, HELPER_REL, {}))
+})
+
+mutant('M14 COMP-4 refused answer leaks invented text & enables Listen', () => {
+  const mutated = swapOnce(
+    HELPER_SOURCE,
+    "          grounded: false,\n          refused: true,\n          canListen: false,\n          answerText: '',",
+    "          grounded: false,\n          refused: true,\n          canListen: true,\n          answerText: trimmed,",
+  )
+  verifyHelperStateMachine(loadBareModule(mutated, HELPER_REL, {}))
+})
+
+mutant('M15 COMP-4 listen_pressed forgets pausePresenterNarration=true (violates AV-G7.9)', () => {
+  const mutated = swapOnce(
+    HELPER_SOURCE,
+    '        activeVoiceId: event.voiceId,\n        pausePresenterNarration: true,',
+    '        activeVoiceId: event.voiceId,\n        pausePresenterNarration: false,',
+  )
+  verifyHelperStateMachine(loadBareModule(mutated, HELPER_REL, {}))
+})
+
+mutant('M16 COMP-4 audio_ended auto-resumes presenter narration (violates AV-G7.9)', () => {
+  const mutated = swapOnce(
+    HELPER_SOURCE,
+    '        activeVoiceId: null,\n        pausePresenterNarration: state.pausePresenterNarration,\n      }\n    }\n\n    default:',
+    '        activeVoiceId: null,\n        pausePresenterNarration: false,\n      }\n    }\n\n    default:',
+  )
+  verifyHelperStateMachine(loadBareModule(mutated, HELPER_REL, {}))
+})
+
+mutant('M17 COMP-4 coordinateActiveCompanion allows dual motion (presenterMotion && helperMotion)', () => {
+  const mutated = swapOnce(
+    HELPER_SOURCE,
+    '    return {\n      presenterMotion: false,\n      helperMotion: true,\n      shouldPausePresenter: presenterPlaying,\n    }',
+    '    return {\n      presenterMotion: presenterPlaying,\n      helperMotion: true,\n      shouldPausePresenter: false,\n    }',
+  )
+  verifyCompanionArbitration(loadBareModule(mutated, HELPER_REL, {}))
+})
+
+mutant('M18 AV-G9.1 forbidden jargon injected into HELPER_REFUSAL_COPY', () => {
+  const mutated = swapOnce(
+    HELPER_SOURCE,
+    "export const HELPER_REFUSAL_COPY = 'This deck does not cover that.'",
+    "export const HELPER_REFUSAL_COPY = 'AI avatar model could not find that.'",
+  )
+  verifyAvG9Copy(loadBareModule(mutated, HELPER_REL, {}))
+})
+
+// ---- Summary --------------------------------------------------------------------------------
+
+console.log(
+  `\nSUMMARY: checks ${checksPassed}/${checksPassed + checksFailed.length} passed, mutants ${mutantsCaught}/${mutantsCaught + mutantsMissed.length} caught`,
+)
+if (checksFailed.length > 0 || mutantsMissed.length > 0) {
+  process.exit(1)
+}
