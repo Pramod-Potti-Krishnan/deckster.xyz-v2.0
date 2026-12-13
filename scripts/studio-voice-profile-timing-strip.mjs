@@ -1,7 +1,7 @@
 // Pure zero-I/O strip for OWNER-G CA2-228 G-N1 (Companion Voice Profile) + G-N2 (Utterance Timing Signal) (default-OFF).
-// Restores every modified file byte-for-byte to origin/uat base d417a86745043cc247600c74d4957f0391eea128.
+// Restores every modified file byte-for-byte to origin/uat base e7ceb00e1285000356c3e488c740e3697de2d9fb.
 
-export const STUDIO_VOICE_PROFILE_TIMING_BASE_COMMIT = 'd417a86745043cc247600c74d4957f0391eea128'
+export const STUDIO_VOICE_PROFILE_TIMING_BASE_COMMIT = 'e7ceb00e1285000356c3e488c740e3697de2d9fb'
 
 export const STUDIO_VOICE_PROFILE_TIMING_FLAGS = [
   'NEXT_PUBLIC_STUDIO_VOICE_PRESENTER_PROFILE_ENABLED',
