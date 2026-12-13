@@ -7,6 +7,8 @@ import type { VoiceAction } from '@/lib/studio-voice-call-ui'
 import { STUDIO_VOICE_CALL_BUTTONS, STUDIO_VOICE_CALL_UI_ENABLED, STUDIO_VOICE_COMPANION, companionChoices, isTalkKey, nextCompanion, readCompanionChoice, spaceBelongsToTarget, voiceCallBus, disarmVoiceTurn, writeCompanionChoice, type VoiceCallComposerProps } from '@/lib/studio-voice-call-ui'
 import { COMPANION_STORAGE_KEY, companionChoicesWithMine } from '@/lib/studio-voice-call-ui' // MY-COMPANIONS
 import { STUDIO_MY_COMPANIONS_ENABLED, myCompanionNames, reachableCompanions, rememberMyCompanion, type MyCompanion } from '@/lib/studio-my-companions' // MY-COMPANIONS
+import { STUDIO_VOICE_PRESENTER_PROFILE_ENABLED, VOICE_PROFILE_CHOICES, isValidStockVoiceId, readCompanionPresenterProfile, readStoredCompanionVoice, resolveCompanionVoiceId, setVoiceStageProfileBinding, writeStoredCompanionVoice, type StockVoiceId } from '@/lib/studio-voice-presenter-profile' // VOICE-PRESENTER-PROFILE
+import { STUDIO_VOICE_TIMING_SIGNAL_ENABLED } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
 
 export interface UseStudioVoiceCallOptions {
   /** The Studio shell (the call needs the flag too, read here). Off: nothing is loaded, listened to, timed or asked for. */
@@ -53,6 +55,12 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
   const [mine, setMine] = useState<readonly MyCompanion[]>(NO_COMPANIONS) // MY-COMPANIONS: the owner's own companions whose pack answers (NEXT_PUBLIC_STUDIO_MY_COMPANIONS)
   const choices = mine.length ? companionChoicesWithMine(STUDIO_VOICE_COMPANION, mine.map(entry => entry.id)) : CHOICES // MY-COMPANIONS: the cast, then the owner's own; none: CHOICES itself
   const names = mine.length ? myCompanionNames(mine) : undefined // MY-COMPANIONS: what the owner's own go by (none: the stage's own words)
+  const [voiceOverrides, setVoiceOverrides] = useState<Readonly<Record<string, StockVoiceId>>>({}) // VOICE-PRESENTER-PROFILE
+  const activeCompanionEntry = STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? mine.find(entry => entry.id === companion) : undefined // VOICE-PRESENTER-PROFILE
+  const resolvedVoiceId = resolveCompanionVoiceId({ enabled: STUDIO_VOICE_PRESENTER_PROFILE_ENABLED, companionId: companion, companionPresenterProfile: readCompanionPresenterProfile(activeCompanionEntry), userPickedVoiceId: STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? (voiceOverrides[companion] ?? readStoredCompanionVoice(deviceStorage(), companion)) : null }) // VOICE-PRESENTER-PROFILE
+  const voiceIdRef = useRef<string | undefined>(resolvedVoiceId) // VOICE-PRESENTER-PROFILE
+  voiceIdRef.current = resolvedVoiceId // VOICE-PRESENTER-PROFILE
+  const onSelectVoice = (nextVoice: string) => { if (!STUDIO_VOICE_PRESENTER_PROFILE_ENABLED || !isValidStockVoiceId(nextVoice)) return; writeStoredCompanionVoice(deviceStorage(), companion, nextVoice); voiceIdRef.current = nextVoice; setVoiceOverrides(prev => ({ ...prev, [companion]: nextVoice })) } // VOICE-PRESENTER-PROFILE
 
   useEffect(() => {
     if (!enabled) return
@@ -60,7 +68,7 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
     let made: VoiceCallController | null = null
     void Promise.all([import('@/lib/studio-voice-call-controller'), import('@/lib/studio-voice-call-browser'), import('@/components/builder/voice-call/voice-call-stage')]).then(([core, browser, stage]) => {
       if (cancelled) return
-      made = new core.VoiceCallController({ env: browser.browserVoiceEnv(), port: browser.browserVoicePort(), sendTurn: text => live.current.sendTurn(text), sendAction: (action, messageId, answerKey) => live.current.sendAction(action, messageId, answerKey), isConnected: () => live.current.connected })
+      made = new core.VoiceCallController({ env: browser.browserVoiceEnv(), port: browser.browserVoicePort(), sendTurn: text => live.current.sendTurn(text), sendAction: (action, messageId, answerKey) => live.current.sendAction(action, messageId, answerKey), isConnected: () => live.current.connected, ...(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? { getVoiceId: () => voiceIdRef.current } : {}) }) // VOICE-PRESENTER-PROFILE
       voiceCallBus.frame = made.onFrame
       voiceCallBus.sent = made.onSent
       setStage(() => stage.VoiceCallStage)
@@ -91,6 +99,11 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
     }) // MY-COMPANIONS
     return () => { cancelled = true } // MY-COMPANIONS
   }, [enabled]) // MY-COMPANIONS
+  useEffect(() => { // VOICE-PRESENTER-PROFILE
+    if (!enabled || !STUDIO_VOICE_PRESENTER_PROFILE_ENABLED || !resolvedVoiceId) { setVoiceStageProfileBinding(null); return } // VOICE-PRESENTER-PROFILE
+    setVoiceStageProfileBinding({ companionId: companion, voiceId: resolvedVoiceId, voiceChoices: VOICE_PROFILE_CHOICES, onSelectVoice: (nextVoice: string) => { if (!isValidStockVoiceId(nextVoice)) return; writeStoredCompanionVoice(deviceStorage(), companion, nextVoice); voiceIdRef.current = nextVoice; setVoiceOverrides(prev => ({ ...prev, [companion]: nextVoice })) } }) // VOICE-PRESENTER-PROFILE
+    return () => { setVoiceStageProfileBinding(null) } // VOICE-PRESENTER-PROFILE
+  }, [enabled, companion, resolvedVoiceId]) // VOICE-PRESENTER-PROFILE
 
   const snapshot: VoiceCallSnapshot | null = useSyncExternalStore(
     controller ? controller.subscribe : noopSubscribe,
@@ -139,6 +152,8 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
         onChooseCompanion: () => { const next = nextCompanion(companion, choices); writeCompanionChoice(deviceStorage(), next, STUDIO_VOICE_COMPANION); rememberMyCompanion(deviceStorage(), COMPANION_STORAGE_KEY, next, mine); setCompanion(next) }, // MY-COMPANIONS: round the cast and the owner's own; the cast's write refuses a user pack, which is remembered by its own
         onTalkPress: () => controller.talkPress(), onTalkRelease: () => controller.talkRelease(), onStop: () => controller.stop(), onMute: muted => controller.setMuted(muted), onEnd: () => controller.endCall(),
         onRetry: () => { void controller.startCall(controller.getSnapshot().mode) }, onDismissNotice: () => controller.dismissNotice(),
+        ...(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED && resolvedVoiceId ? { voiceId: resolvedVoiceId, voiceChoices: VOICE_PROFILE_CHOICES, onSelectVoice } : {}), // VOICE-PRESENTER-PROFILE
+        ...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED ? { getTimingSignal: controller.getTimingSignal } : {}), // VOICE-TIMING-SIGNAL
       })
       : null,
     composerProps: { active: snapshot.active || snapshot.starting, busy: snapshot.starting, disabled: false, onStart: mode => { void controller.startCall(mode) }, buttons: STUDIO_VOICE_CALL_BUTTONS },

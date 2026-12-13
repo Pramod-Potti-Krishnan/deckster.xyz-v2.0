@@ -4,6 +4,7 @@ import { pickRecorderMime, rmsByteTimeDomain } from '@/lib/studio/voice'
 import { createVoiceRouterPort, type VoiceRouterPort } from '@/lib/studio-voice-call-router'
 import { VOICE_WAV_RATE, encodeWavPcm16, mixToMono, resampleLinear } from '@/lib/studio-voice-call-ui'
 import type { VoiceCallEnv, VoiceMic, VoicePlayer, VoiceRecording } from '@/lib/studio-voice-call-controller'
+import { DEFAULT_TIMING_SAMPLE_INTERVAL_MS, STUDIO_VOICE_TIMING_SIGNAL_ENABLED, createUtteranceTimingSignal, extractAmplitudeEnvelope, mixChannelsToMono, publishUtteranceTimingSignal, type UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
 
 type AudioContextCtor = typeof AudioContext
 
@@ -109,6 +110,41 @@ function createPlayer(): VoicePlayer {
   let analyser: AnalyserNode | null = null
   let bytes: Uint8Array | null = null
   let url: string | null = null
+  let timingSignalState: UtteranceTimingSignal | null = null // VOICE-TIMING-SIGNAL
+  let timingActive = false // VOICE-TIMING-SIGNAL
+  let timingPlayToken = 0 // VOICE-TIMING-SIGNAL
+  let timingUtteranceSeq = 0 // VOICE-TIMING-SIGNAL
+  const readLevel = () => { if (!analyser || !bytes) return 0; analyser.getByteTimeDomainData(bytes as Uint8Array<ArrayBuffer>); return rmsByteTimeDomain(bytes) } // VOICE-TIMING-SIGNAL
+  const clearTimingSignal = () => { if (!STUDIO_VOICE_TIMING_SIGNAL_ENABLED) return; timingPlayToken++; timingActive = false; if (timingSignalState) { timingSignalState = null; publishUtteranceTimingSignal(null) } } // VOICE-TIMING-SIGNAL
+  const startTimingSignal = (blob: Blob, el: HTMLAudioElement) => { // VOICE-TIMING-SIGNAL
+    if (!STUDIO_VOICE_TIMING_SIGNAL_ENABLED) return // VOICE-TIMING-SIGNAL
+    const token = ++timingPlayToken // VOICE-TIMING-SIGNAL
+    const utteranceId = `utt-${++timingUtteranceSeq}` // VOICE-TIMING-SIGNAL
+    timingActive = false // VOICE-TIMING-SIGNAL
+    const readAudioTimeMs = () => (Number.isFinite(el.currentTime) && el.currentTime >= 0 ? el.currentTime * 1000 : 0) // VOICE-TIMING-SIGNAL
+    const isSignalActive = () => timingActive && timingPlayToken === token // VOICE-TIMING-SIGNAL
+    timingSignalState = createUtteranceTimingSignal({ utteranceId, frames: [], durationMs: 0, sampleIntervalMs: DEFAULT_TIMING_SAMPLE_INTERVAL_MS, getAudioTimeMs: readAudioTimeMs, fallbackLevel: readLevel, isActive: isSignalActive }) // VOICE-TIMING-SIGNAL
+    const decode = async () => { // VOICE-TIMING-SIGNAL
+      const Ctx = audioContextCtor() // VOICE-TIMING-SIGNAL
+      const decoder = audioContext ?? (Ctx ? new Ctx() : null) // VOICE-TIMING-SIGNAL
+      if (!decoder || typeof blob.arrayBuffer !== 'function') return // VOICE-TIMING-SIGNAL
+      try { // VOICE-TIMING-SIGNAL
+        const ab = await blob.arrayBuffer() // VOICE-TIMING-SIGNAL
+        if (token !== timingPlayToken) return // VOICE-TIMING-SIGNAL
+        const decoded = await decoder.decodeAudioData(ab.slice(0)) // VOICE-TIMING-SIGNAL
+        if (token !== timingPlayToken) return // VOICE-TIMING-SIGNAL
+        const channels: Float32Array[] = [] // VOICE-TIMING-SIGNAL
+        for (let i = 0; i < decoded.numberOfChannels; i++) channels.push(decoded.getChannelData(i)) // VOICE-TIMING-SIGNAL
+        const env = extractAmplitudeEnvelope(mixChannelsToMono(channels), decoded.sampleRate, DEFAULT_TIMING_SAMPLE_INTERVAL_MS) // VOICE-TIMING-SIGNAL
+        if (token !== timingPlayToken) return // VOICE-TIMING-SIGNAL
+        timingSignalState = createUtteranceTimingSignal({ utteranceId, frames: env.frames, durationMs: env.durationMs, sampleIntervalMs: env.sampleIntervalMs, getAudioTimeMs: readAudioTimeMs, fallbackLevel: readLevel, isActive: isSignalActive }) // VOICE-TIMING-SIGNAL
+        if (timingActive) publishUtteranceTimingSignal(timingSignalState) // VOICE-TIMING-SIGNAL
+      } catch { /* best-effort decode; fallbackLevel remains active without stalling playback */ } finally { // VOICE-TIMING-SIGNAL
+        if (!audioContext) void decoder.close().catch(() => {}) // VOICE-TIMING-SIGNAL
+      } // VOICE-TIMING-SIGNAL
+    } // VOICE-TIMING-SIGNAL
+    void decode() // VOICE-TIMING-SIGNAL
+  } // VOICE-TIMING-SIGNAL
   const release = () => { if (url) { URL.revokeObjectURL(url); url = null } }
   const element = (): HTMLAudioElement => {
     if (audio) return audio
@@ -139,14 +175,16 @@ function createPlayer(): VoicePlayer {
       const el = element()
       release()
       url = URL.createObjectURL(blob)
-      const done = (fn: () => void) => () => { el.onplaying = el.onended = el.onerror = null; release(); fn() }
-      el.onplaying = () => { el.onplaying = null; hooks.onStart() }
+      startTimingSignal(blob, el) // VOICE-TIMING-SIGNAL
+      const done = (fn: () => void) => () => { el.onplaying = el.onended = el.onerror = null; clearTimingSignal(); release(); fn() } // VOICE-TIMING-SIGNAL
+      el.onplaying = () => { el.onplaying = null; if (STUDIO_VOICE_TIMING_SIGNAL_ENABLED) { timingActive = true; if (timingSignalState) publishUtteranceTimingSignal(timingSignalState) }; hooks.onStart() } // VOICE-TIMING-SIGNAL
       el.onended = done(hooks.onEnd)
       el.onerror = done(hooks.onError)
       el.src = url
-      void el.play().catch(() => { el.onplaying = el.onended = el.onerror = null; release(); hooks.onError() })
+      void el.play().catch(() => { el.onplaying = el.onended = el.onerror = null; clearTimingSignal(); release(); hooks.onError() }) // VOICE-TIMING-SIGNAL
     },
     stop() {
+      clearTimingSignal() // VOICE-TIMING-SIGNAL
       if (!audio) return
       audio.onplaying = audio.onended = audio.onerror = null
       audio.pause()
@@ -159,6 +197,9 @@ function createPlayer(): VoicePlayer {
       analyser.getByteTimeDomainData(bytes as Uint8Array<ArrayBuffer>)
       return rmsByteTimeDomain(bytes)
     },
+    timingSignal() { // VOICE-TIMING-SIGNAL
+      return STUDIO_VOICE_TIMING_SIGNAL_ENABLED ? timingSignalState : null // VOICE-TIMING-SIGNAL
+    }, // VOICE-TIMING-SIGNAL
   }
 }
 

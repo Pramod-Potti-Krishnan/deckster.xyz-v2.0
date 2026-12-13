@@ -33,7 +33,7 @@ export interface VoiceRouterPort {
   /** Words in a recording (a WAV). An empty text is an answer ("no words"), not an error. `costUsd` is null when the answer did not say. */
   transcribe(audio: Blob, opts?: { signal?: AbortSignal }): Promise<{ text: string; costUsd: number | null }>
   /** One sentence as audio. */
-  speak(text: string, opts?: { signal?: AbortSignal }): Promise<{ audio: Blob; costUsd: number | null }>
+  speak(text: string, opts?: { signal?: AbortSignal; voice?: string }): Promise<{ audio: Blob; costUsd: number | null }> // VOICE-PRESENTER-PROFILE
 }
 
 type FetchLike = (input: string, init?: { method?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal; credentials?: string }) => Promise<{ ok: boolean; status: number; headers?: { get(name: string): string | null }; json(): Promise<unknown>; blob(): Promise<Blob> }>
@@ -72,7 +72,7 @@ export function createVoiceRouterPort(fetchImpl: FetchLike, FormDataCtor: new ()
     async speak(text, opts) {
       try {
         const response = await fetchImpl(VOICE_ROUTER_ENDPOINTS.speak, {
-          method: 'POST', body: JSON.stringify({ text, label: VOICE_ROUTER_LABELS.tts }), headers: { 'Content-Type': 'application/json' }, signal: opts?.signal, credentials: 'same-origin',
+          method: 'POST', body: JSON.stringify(typeof opts?.voice === 'string' && opts.voice ? { text, label: VOICE_ROUTER_LABELS.tts, voice: opts.voice } : { text, label: VOICE_ROUTER_LABELS.tts }), headers: { 'Content-Type': 'application/json' }, signal: opts?.signal, credentials: 'same-origin', // VOICE-PRESENTER-PROFILE
         })
         if (!response.ok) throw new VoiceRouterError(routerErrorKind(response.status), `Speech answered ${response.status}`)
         return { audio: await response.blob(), costUsd: costFromHeader(response.headers?.get(VOICE_COST_HEADER)) }
