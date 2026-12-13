@@ -276,7 +276,8 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       const primaryId = store.has(id) ? id : loaded.manifest.neutral // AVATAR-FN14
       const bitmap = store.get(id) ?? store.get(loaded.manifest.neutral) // AVATAR-FN14
       if (!bitmap) return false // AVATAR-FN14
-      const plan = framingPlan(framing, rect, loaded.manifest.size, canvas.width, canvas.height) // AVATAR-FN14
+      const manifestSize = loaded.manifest.size // AVATAR-FN14
+      const plan = framingPlan(framing, rect, manifestSize, canvas.width, canvas.height) // AVATAR-FN14
       const signal = AVATAR_LIP_SYNC_ENABLED ? readSignal() : null // AVATAR-FN14
       const clayTheme = useClaySetting ? resolveClaySettingTheme(typeof document !== 'undefined' ? document : null) : null // AVATAR-FN14
       const clayLayout = useClaySetting ? computeClaySettingLayout(canvas.width, canvas.height) : null // AVATAR-FN14
