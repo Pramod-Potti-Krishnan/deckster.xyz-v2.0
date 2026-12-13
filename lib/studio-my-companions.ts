@@ -31,8 +31,13 @@ export function packRootUrl(pack: string): string {
   return isUserPackId(pack) ? `${PACK_ROUTE_BASE}/${pack}` : `/companions/${pack}`
 }
 
+/** Presenter profile metadata attached to a companion when F-N1 is enabled. */
+export type CompanionPresenterLabel = 'man' | 'woman' | 'boy' | 'girl' | 'neutral'
+export type CompanionPresenterVoiceId = 'andrew' | 'ava' | 'alloy'
+export interface CompanionPresenterProfile { voice_id: CompanionPresenterVoiceId; label: CompanionPresenterLabel }
+
 /** One of the owner's companions, as the list route gives it. */
-export interface MyCompanion { id: string; displayName: string; packBaseUrl: string }
+export interface MyCompanion { id: string; displayName: string; packBaseUrl: string; presenter_profile?: CompanionPresenterProfile }
 
 /** The name as the owner chose it, tidied (control characters out, spaces collapsed), or null when nothing usable is left or it is longer than 40 (lib/studio-avatar-spawn.ts cleanDisplayName, the same rule). */
 export function cleanCompanionName(raw: unknown): string | null {
@@ -42,6 +47,38 @@ export function cleanCompanionName(raw: unknown): string | null {
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+const hasOwn = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key)
+const PRESENTER_LABELS: readonly CompanionPresenterLabel[] = ['man', 'woman', 'boy', 'girl', 'neutral']
+const PRESENTER_VOICES: readonly CompanionPresenterVoiceId[] = ['andrew', 'ava', 'alloy']
+
+function defaultVoiceForCompanionLabel(label: CompanionPresenterLabel): CompanionPresenterVoiceId {
+  if (label === 'man' || label === 'boy') return 'andrew'
+  if (label === 'woman' || label === 'girl') return 'ava'
+  return 'alloy'
+}
+
+/** Strict parser for an optional `{ voice_id, label }` presenter profile from the server. */
+function parseCompanionPresenterProfile(raw: unknown): CompanionPresenterProfile | null {
+  if (!isRecord(raw) || !hasOwn(raw, 'label') || !hasOwn(raw, 'voice_id')) return null
+  const label = raw.label
+  const voiceId = raw.voice_id
+  if (typeof label !== 'string' || !(PRESENTER_LABELS as readonly string[]).includes(label)) return null
+  if (typeof voiceId !== 'string' || !(PRESENTER_VOICES as readonly string[]).includes(voiceId)) return null
+  return { voice_id: voiceId as CompanionPresenterVoiceId, label: label as CompanionPresenterLabel }
+}
+
+/** Strict parser for `{ label, voice_id? }` input sent to PATCH /api/avatar/companions. */
+function parseProfilePatchInput(raw: unknown): CompanionPresenterProfile | null {
+  if (!isRecord(raw) || !hasOwn(raw, 'label')) return null
+  const label = raw.label
+  if (typeof label !== 'string' || !(PRESENTER_LABELS as readonly string[]).includes(label)) return null
+  if (!hasOwn(raw, 'voice_id') || raw.voice_id === undefined) {
+    return { voice_id: defaultVoiceForCompanionLabel(label as CompanionPresenterLabel), label: label as CompanionPresenterLabel }
+  }
+  const voiceId = raw.voice_id
+  if (typeof voiceId !== 'string' || !(PRESENTER_VOICES as readonly string[]).includes(voiceId)) return null
+  return { voice_id: voiceId as CompanionPresenterVoiceId, label: label as CompanionPresenterLabel }
+}
 
 /** The list route's body read strictly, or null when it is not that shape at all (no object, no `companions` array). */
 function companionsOf(json: unknown): MyCompanion[] | null {
@@ -54,7 +91,9 @@ function companionsOf(json: unknown): MyCompanion[] | null {
     if (!isUserPackId(id) || out.some(entry => entry.id === id)) continue
     const name = cleanCompanionName(displayName)
     if (name === null || packBaseUrl !== `${PACK_ROUTE_BASE}/${id}`) continue
-    out.push({ id, displayName: name, packBaseUrl })
+    const profile = hasOwn(item, 'presenter_profile') ? parseCompanionPresenterProfile(item.presenter_profile) : null
+    if (profile !== null) out.push({ id, displayName: name, packBaseUrl, presenter_profile: profile })
+    else out.push({ id, displayName: name, packBaseUrl })
   }
   return out
 }
@@ -132,5 +171,70 @@ export function rememberMyCompanion(storage: { setItem(key: string, value: strin
     return true
   } catch {
     return false
+  }
+}
+
+export type SavePresenterProfileFetch = (
+  input: string,
+  init?: { method?: 'PATCH'; credentials?: 'same-origin'; cache?: 'no-store'; headers?: Record<string, string>; body?: string },
+) => Promise<MyCompanionsResponse>
+
+export type SavePresenterProfileInput =
+  | { id: string; presenter_profile: { label: CompanionPresenterLabel; voice_id?: CompanionPresenterVoiceId } }
+  | { default_presenter_profile: { label: CompanionPresenterLabel; voice_id?: CompanionPresenterVoiceId } }
+
+export interface SavePresenterProfileResult {
+  ok: boolean
+  status: number
+  presenter_profile?: CompanionPresenterProfile
+  default_presenter_profile?: CompanionPresenterProfile
+}
+
+/** Saves an owner's companion presenter profile or default presenter profile via PATCH /api/avatar/companions. Never throws. */
+export async function saveCompanionPresenterProfile(
+  fetchFn: SavePresenterProfileFetch | null | undefined,
+  input: SavePresenterProfileInput | null | undefined,
+): Promise<SavePresenterProfileResult> {
+  try {
+    if (typeof fetchFn !== 'function' || !isRecord(input)) return { ok: false, status: 0 }
+    const isCompanionPatch = hasOwn(input, 'id') || hasOwn(input, 'presenter_profile')
+    const isDefaultPatch = hasOwn(input, 'default_presenter_profile')
+    if (isCompanionPatch === isDefaultPatch) return { ok: false, status: 0 }
+    let payload: Record<string, unknown>
+    if (isCompanionPatch) {
+      if (!('id' in input) || !isUserPackId(input.id)) return { ok: false, status: 0 }
+      const parsed = parseProfilePatchInput(input.presenter_profile)
+      if (parsed === null) return { ok: false, status: 0 }
+      payload = { id: input.id, presenter_profile: parsed }
+    } else {
+      if (!('default_presenter_profile' in input)) return { ok: false, status: 0 }
+      const parsed = parseProfilePatchInput(input.default_presenter_profile)
+      if (parsed === null) return { ok: false, status: 0 }
+      payload = { default_presenter_profile: parsed }
+    }
+    const response = await fetchFn(COMPANIONS_ROUTE, {
+      method: 'PATCH',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const status = response && typeof response.status === 'number' ? response.status : 0
+    if (status !== 200) return { ok: false, status }
+    const json = await response.json()
+    if (!isRecord(json)) return { ok: false, status }
+    if (isCompanionPatch) {
+      const fromTop = hasOwn(json, 'presenter_profile') ? parseCompanionPresenterProfile(json.presenter_profile) : null
+      const fromCompanion = isRecord(json.companion) && hasOwn(json.companion, 'presenter_profile') ? parseCompanionPresenterProfile(json.companion.presenter_profile) : null
+      const saved = fromTop ?? fromCompanion
+      if (saved === null) return { ok: false, status }
+      const def = hasOwn(json, 'default_presenter_profile') ? parseCompanionPresenterProfile(json.default_presenter_profile) : null
+      return def !== null ? { ok: true, status, presenter_profile: saved, default_presenter_profile: def } : { ok: true, status, presenter_profile: saved }
+    }
+    const savedDefault = hasOwn(json, 'default_presenter_profile') ? parseCompanionPresenterProfile(json.default_presenter_profile) : null
+    if (savedDefault === null) return { ok: false, status }
+    return { ok: true, status, default_presenter_profile: savedDefault }
+  } catch {
+    return { ok: false, status: 0 }
   }
 }
