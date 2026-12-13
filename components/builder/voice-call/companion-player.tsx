@@ -218,6 +218,60 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     } // AVATAR-FN14
     const ask = (name: CompanionScene) => { for (const clip of clipsForScene(name)) store.ensureClip(clip); store.ensureClip('idle_breathe') }
     ask(currentScene)
+    const draw = (id: string): boolean => {
+      const bitmap = store.get(id) ?? store.get(loaded.manifest.neutral)
+      if (!bitmap) return false
+      // One scale for x and y, centred: the video framing is contained (letterboxed), the disc is covered (cut, never stretched) (lib: framingPlan).
+      const b = bitmap.width / loaded.manifest.size.width
+      const plan = framingPlan(framing, rect, loaded.manifest.size, canvas.width, canvas.height)
+      context.clearRect(0, 0, canvas.width, canvas.height)
+      if (plan.src.sw > 0 && plan.src.sh > 0) context.drawImage(bitmap, plan.src.sx * b, plan.src.sy * b, plan.src.sw * b, plan.src.sh * b, plan.dst.x, plan.dst.y, plan.dst.w, plan.dst.h)
+      shownId = id
+      painter?.({ context, canvas, pack: loaded, frame: store.has(id) ? id : loaded.manifest.neutral, bitmap, rect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (performance.now() - sceneStart) / 1000, reduced: live.current.reducedMotion })
+      return true
+    }
+    const pick = (now: number): { id: string; clip: string } => {
+      const { scene: wanted, dance: dancing, reducedMotion: reduced } = live.current
+      if (wanted !== currentScene) {
+        currentScene = wanted; sceneStart = now; overlay = null; nextAccent = null; nextBlink = null
+        ask(wanted)
+      }
+      const plan = scenePlan(currentScene, { dance: dancing })
+      if (reduced) {
+        const still = clipOf(plan.still.clip)
+        return { id: still.frames[stillFrameIndex(plan, still)]!, clip: clipName(plan.still.clip) }
+      }
+      if (overlay) {
+        const clip = clipOf(overlay.clip), elapsed = (now - overlay.start) / 1000
+        if (elapsed < clipDurationSec(clip)) {
+          const index = stepFrameIndex(clip, 'once', elapsed)
+          return { id: clip.frames[overlay.reverse ? clip.frames.length - 1 - index : index]!, clip: clipName(overlay.clip) }
+        }
+        overlay = null
+      }
+      const pose = planPoseAt(plan, clipOf, (now - sceneStart) / 1000)
+      const clip = clipOf(pose.clip)
+      if (pose.mode === 'talk') {
+        // an emphasis now and then while it speaks (the mouth is still for the moment it takes)
+        if (plan.accent) {
+          if (nextAccent === null) nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random())
+          else if (now >= nextAccent) { overlay = { clip: plan.accent.clip, reverse: plan.accent.reverse, start: now }; nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random()) }
+        }
+        const index = mouthShapeIndex(live.current.getLevel(), (now - sceneStart) / 1000, clip.fps)
+        return { id: clip.frames[Math.min(index, clip.frames.length - 1)]!, clip: clipName(pose.clip) }
+      }
+      if (pose.resting) {
+        if (plan.accent) {
+          if (nextAccent === null) nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random())
+          else if (now >= nextAccent) { overlay = { clip: plan.accent.clip, reverse: plan.accent.reverse, start: now }; nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random()) }
+        }
+        if (plan.blink) {
+          if (nextBlink === null) nextBlink = now + nextDelayMs(BLINK_EVERY_MS, Math.random())
+          else if (now >= nextBlink && !overlay) { overlay = { clip: 'blink', reverse: false, start: now }; nextBlink = now + nextDelayMs(BLINK_EVERY_MS, Math.random()) }
+        }
+      }
+      return { id: clip.frames[pose.index] ?? loaded.manifest.neutral, clip: clipName(pose.clip) }
+    }
     const drawEnhanced = (id: string, now: number): boolean => { // AVATAR-FN14
       const primaryId = store.has(id) ? id : loaded.manifest.neutral // AVATAR-FN14
       const bitmap = store.get(id) ?? store.get(loaded.manifest.neutral) // AVATAR-FN14
@@ -310,60 +364,6 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       } // AVATAR-FN14
       if (rootRef.current && next.clip !== shownClip) { shownClip = next.clip; rootRef.current.dataset.companionClip = next.clip } // AVATAR-FN14
     } // AVATAR-FN14
-    const draw = (id: string): boolean => {
-      const bitmap = store.get(id) ?? store.get(loaded.manifest.neutral)
-      if (!bitmap) return false
-      // One scale for x and y, centred: the video framing is contained (letterboxed), the disc is covered (cut, never stretched) (lib: framingPlan).
-      const b = bitmap.width / loaded.manifest.size.width
-      const plan = framingPlan(framing, rect, loaded.manifest.size, canvas.width, canvas.height)
-      context.clearRect(0, 0, canvas.width, canvas.height)
-      if (plan.src.sw > 0 && plan.src.sh > 0) context.drawImage(bitmap, plan.src.sx * b, plan.src.sy * b, plan.src.sw * b, plan.src.sh * b, plan.dst.x, plan.dst.y, plan.dst.w, plan.dst.h)
-      shownId = id
-      painter?.({ context, canvas, pack: loaded, frame: store.has(id) ? id : loaded.manifest.neutral, bitmap, rect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (performance.now() - sceneStart) / 1000, reduced: live.current.reducedMotion })
-      return true
-    }
-    const pick = (now: number): { id: string; clip: string } => {
-      const { scene: wanted, dance: dancing, reducedMotion: reduced } = live.current
-      if (wanted !== currentScene) {
-        currentScene = wanted; sceneStart = now; overlay = null; nextAccent = null; nextBlink = null
-        ask(wanted)
-      }
-      const plan = scenePlan(currentScene, { dance: dancing })
-      if (reduced) {
-        const still = clipOf(plan.still.clip)
-        return { id: still.frames[stillFrameIndex(plan, still)]!, clip: clipName(plan.still.clip) }
-      }
-      if (overlay) {
-        const clip = clipOf(overlay.clip), elapsed = (now - overlay.start) / 1000
-        if (elapsed < clipDurationSec(clip)) {
-          const index = stepFrameIndex(clip, 'once', elapsed)
-          return { id: clip.frames[overlay.reverse ? clip.frames.length - 1 - index : index]!, clip: clipName(overlay.clip) }
-        }
-        overlay = null
-      }
-      const pose = planPoseAt(plan, clipOf, (now - sceneStart) / 1000)
-      const clip = clipOf(pose.clip)
-      if (pose.mode === 'talk') {
-        // an emphasis now and then while it speaks (the mouth is still for the moment it takes)
-        if (plan.accent) {
-          if (nextAccent === null) nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random())
-          else if (now >= nextAccent) { overlay = { clip: plan.accent.clip, reverse: plan.accent.reverse, start: now }; nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random()) }
-        }
-        const index = mouthShapeIndex(live.current.getLevel(), (now - sceneStart) / 1000, clip.fps)
-        return { id: clip.frames[Math.min(index, clip.frames.length - 1)]!, clip: clipName(pose.clip) }
-      }
-      if (pose.resting) {
-        if (plan.accent) {
-          if (nextAccent === null) nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random())
-          else if (now >= nextAccent) { overlay = { clip: plan.accent.clip, reverse: plan.accent.reverse, start: now }; nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random()) }
-        }
-        if (plan.blink) {
-          if (nextBlink === null) nextBlink = now + nextDelayMs(BLINK_EVERY_MS, Math.random())
-          else if (now >= nextBlink && !overlay) { overlay = { clip: 'blink', reverse: false, start: now }; nextBlink = now + nextDelayMs(BLINK_EVERY_MS, Math.random()) }
-        }
-      }
-      return { id: clip.frames[pose.index] ?? loaded.manifest.neutral, clip: clipName(pose.clip) }
-    }
     const paint = (now: number) => {
       if (avatarEnhanced) { paintEnhanced(now); return } // AVATAR-FN14
       const next = pick(now)
