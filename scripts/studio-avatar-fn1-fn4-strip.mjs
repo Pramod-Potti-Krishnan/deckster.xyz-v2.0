@@ -22,6 +22,12 @@ export const AVATAR_FN1_FN4_SCOPE_FILES = new Set([
 
 export const AVATAR_FN1_FN4_ENV_BLOCK = "# STUDIO AVATAR CA2-228 F-N1..F-N4 (OWNER-F: presenter profile, natural lip sync, smooth gestures, steady clay setting). All four flags take the exact string \"true\" and default OFF.\n# Off: /api/avatar/companions, companion-player.tsx, and layered-face.ts stay byte-identical to baseline.\n# On: F-N1 adds owner-chosen presenter_profile (never face-derived) on /api/avatar/companions; F-N2 drives lips from G-N2 timing signal at human pace; F-N3 eases pose changes >=340ms with >=3.2s cooldown and 0 rest drift; F-N4 paints a static clay desk/table setting (0 rest background pixel diff, light and dark).\nNEXT_PUBLIC_STUDIO_AVATAR_PRESENTER_PROFILE_ENABLED=\"false\"\nNEXT_PUBLIC_STUDIO_AVATAR_LIP_SYNC_ENABLED=\"false\"\nNEXT_PUBLIC_STUDIO_AVATAR_SMOOTH_GESTURES_ENABLED=\"false\"\nNEXT_PUBLIC_STUDIO_AVATAR_CLAY_SETTING_ENABLED=\"false\"\n"
 
+export const AVATAR_FN1_FN4_REGISTRY_LINES = [
+  "  ...(await import('./studio-avatar-fn1-fn4-strip.mjs')).AVATAR_FN1_FN4_SCOPE_FILES, // LATER-CHANGE: OWNER-F, CA2-228 F-N1..F-N4 presenter profile, lip sync, smooth gestures, steady clay setting (NEXT_PUBLIC_STUDIO_AVATAR_PRESENTER_PROFILE_ENABLED / _LIP_SYNC_ENABLED / _SMOOTH_GESTURES_ENABLED / _CLAY_SETTING_ENABLED)\n",
+  "  (await import('./studio-avatar-fn1-fn4-strip.mjs')).AVATAR_FN1_FN4_ENV_BLOCK, // LATER-CHANGE: OWNER-F, CA2-228 F-N1..F-N4 presenter profile, lip sync, smooth gestures, steady clay setting (NEXT_PUBLIC_STUDIO_AVATAR_PRESENTER_PROFILE_ENABLED / _LIP_SYNC_ENABLED / _SMOOTH_GESTURES_ENABLED / _CLAY_SETTING_ENABLED)\n",
+  "  (await import('./studio-avatar-fn1-fn4-strip.mjs')).stripAvatarFn1Fn4, // LATER-CHANGE: OWNER-F, CA2-228 F-N1..F-N4 presenter profile, lip sync, smooth gestures, steady clay setting (NEXT_PUBLIC_STUDIO_AVATAR_PRESENTER_PROFILE_ENABLED / _LIP_SYNC_ENABLED / _SMOOTH_GESTURES_ENABLED / _CLAY_SETTING_ENABLED)\n",
+]
+
 const FILE_HUNKS = {
   "app/api/avatar/companions/route.ts": [
     [
@@ -136,7 +142,17 @@ const FILE_HUNKS = {
 }
 
 export function stripAvatarFn1Fn4(rel, text) {
-  if (typeof text !== "string" || !Object.prototype.hasOwnProperty.call(FILE_HUNKS, rel)) return text
+  if (typeof text !== "string") return text
+  if (rel === "scripts/studio-later-changes.mjs") {
+    let reg = text
+    for (const line of AVATAR_FN1_FN4_REGISTRY_LINES) {
+      const at = reg.indexOf(line)
+      if (at >= 0) reg = reg.slice(0, at) + reg.slice(at + line.length)
+    }
+    return reg
+  }
+  if (rel === ".env.example") return text.replace("\n" + AVATAR_FN1_FN4_ENV_BLOCK, "")
+  if (!Object.prototype.hasOwnProperty.call(FILE_HUNKS, rel)) return text
   let out = text
   for (const [needle, repl] of FILE_HUNKS[rel]) {
     if (out.includes(needle)) out = out.replace(needle, repl)
