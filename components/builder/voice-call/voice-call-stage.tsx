@@ -11,8 +11,11 @@ import {
   VOICE_PHONE_MEDIA, companionName, nextCompanion, ringLevel, sceneFileFrom, sceneUrl, talkLabel, videoCharacterPx,
   type VideoFraming,
 } from '@/lib/studio-voice-call-ui'
+import { STUDIO_VOICE_PRESENTER_PROFILE_ENABLED, getVoiceStageProfileBinding, subscribeVoiceStageProfileBinding, type VoiceProfileChoice } from '@/lib/studio-voice-presenter-profile' // VOICE-PRESENTER-PROFILE
+import type { UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
 import { myCompanionName, packRootUrl } from '@/lib/studio-my-companions' // MY-COMPANIONS
 const castCompanionName = companionName // MY-COMPANIONS: the cast's own words for a character (the stage's companionName below adds the display names of the owner's own companions)
+const noopVoiceProfileSubscribe = () => () => {} // VOICE-PRESENTER-PROFILE
 
 export interface VoiceCallStageProps {
   snapshot: VoiceCallSnapshot
@@ -32,6 +35,10 @@ export interface VoiceCallStageProps {
   onEnd: () => void
   onRetry: () => void
   onDismissNotice: () => void
+  voiceId?: string // VOICE-PRESENTER-PROFILE
+  voiceChoices?: readonly VoiceProfileChoice[] // VOICE-PRESENTER-PROFILE
+  onSelectVoice?: (voiceId: string) => void // VOICE-PRESENTER-PROFILE
+  getTimingSignal?: () => UtteranceTimingSignal | null // VOICE-TIMING-SIGNAL
 }
 
 function usePhone(): boolean {
@@ -123,6 +130,7 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
   const [collapsed, setCollapsed] = useState(false)
   const art = useSceneArt(pack, live && mode === 'video')
   useLevelVariable(ringRef, getLevel, live && !snapshot.reducedMotion && (snapshot.holding || snapshot.scene === 'speaking'))
+  const voiceProfile = React.useSyncExternalStore(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? subscribeVoiceStageProfileBinding : noopVoiceProfileSubscribe, () => (STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? getVoiceStageProfileBinding() : null), () => (STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? getVoiceStageProfileBinding() : null)) // VOICE-PRESENTER-PROFILE
 
   useEffect(() => {
     const element = rootRef.current
@@ -182,6 +190,11 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
                 <Repeat aria-hidden className="h-3.5 w-3.5" />{name}
                 {choices.length > 2 ? <span className="studio-voice-pack-dots" aria-hidden>{choices.map(choice => <i key={choice} data-choice={choice} data-on={choice === pack ? 'true' : 'false'} />)}</span> : null}
               </button>
+            ) : null}
+            {STUDIO_VOICE_PRESENTER_PROFILE_ENABLED && voiceProfile && voiceProfile.voiceChoices.length > 0 ? ( // VOICE-PRESENTER-PROFILE
+              <select className="studio-voice-pack" data-studio-voice-profile-select="true" aria-label="Companion voice" value={voiceProfile.voiceId} onChange={event => voiceProfile.onSelectVoice(event.target.value)}>
+                {voiceProfile.voiceChoices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
+              </select>
             ) : null}
             <button type="button" className="studio-voice-icon" disabled={!controls.stop} onClick={onStop} aria-label="Stop" title="Stop">
               <Square aria-hidden className="h-3.5 w-3.5 fill-current" />
