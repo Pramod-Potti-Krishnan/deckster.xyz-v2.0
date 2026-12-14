@@ -8,8 +8,11 @@ import { useAvatarCreationAccess } from "@/components/studio-avatar-spawn/creati
 import { StudioAvatarSpawnApp } from "@/components/studio-avatar-spawn/studio-avatar-spawn-app"
 import { STUDIO_MY_COMPANIONS_ENABLED } from "@/lib/studio-my-companions" // MY-COMPANIONS
 import { MyCompanionsPage } from "@/components/studio-avatar-spawn/my-companions-page" // MY-COMPANIONS
+import { redirect } from "next/navigation" // PROFILE-COMPANIONS
+const STUDIO_PROFILE_COMPANIONS_ENABLED = process.env.NEXT_PUBLIC_STUDIO_PROFILE_COMPANIONS_ENABLED === "true" // PROFILE-COMPANIONS
 
 export default function StudioCompanionsPage() {
+  if (STUDIO_PROFILE_COMPANIONS_ENABLED) redirect("/settings/profile#companions") // PROFILE-COMPANIONS
   // MY-COMPANIONS: The owner list remains the landing view. Live creation has a separate entry from that list.
   if (STUDIO_MY_COMPANIONS_ENABLED) return <MyCompanionsPage /> // MY-COMPANIONS
   if (!STUDIO_AVATAR_SPAWN_ENABLED) notFound()
