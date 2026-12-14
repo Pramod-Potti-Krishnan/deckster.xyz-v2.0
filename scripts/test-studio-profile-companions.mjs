@@ -331,7 +331,7 @@ async function runLibSuite(source = read(LIB_REL)) {
   assert.equal(profCalls.length, 1)
   assert.deepEqual(JSON.parse(profCalls[0].init.body), {
     id: U_OWNED,
-    presenter_profile: { presenter_type: 'man', voice_id: 'andrew', pace: 'brisk', display_name: 'Alex' },
+    presenter_profile: { label: 'man', voice_id: 'andrew' },
   })
 }
 

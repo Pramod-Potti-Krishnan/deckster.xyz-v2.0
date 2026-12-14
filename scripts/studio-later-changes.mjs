@@ -167,6 +167,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-avatar-comp34-strip.mjs')).AVATAR_COMP34_SCOPE_FILES, // LATER-CHANGE: OWNER-F, COMP-3/COMP-4 floating tile playback route and helper player (NEXT_PUBLIC_STUDIO_AVATAR_TILE_PLAYBACK_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_HELPER_PLAYER_ENABLED)
   ...(await import('./studio-live-slide-count-viewer-sync-strip.mjs')).STUDIO_LIVE_SLIDE_COUNT_VIEWER_SYNC_SCOPE_FILES, // LATER-CHANGE: OWNER-G, sync PresentationViewer manual slide CRUD and settled inventory counts to live slide count (NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED)
   ...(await import('./studio-theme-auto-palette-mode-reload-strip.mjs')).STUDIO_THEME_AUTO_PALETTE_MODE_RELOAD_SCOPE_FILES, // LATER-CHANGE: OWNER-G, preserve Auto palette_mode across Director reload-restore paths (NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED; no .env.example block)
+  ...(await import('./studio-comp12-voice-timing-wiring-strip.mjs')).STUDIO_COMP12_VOICE_TIMING_WIRING_SCOPE_FILES, // LATER-CHANGE: OWNER-G, COMP-1/COMP-2 presenter_profile wire contract, stock voice defaults and 10ms timing signal forwarding to CompanionPlayer (existing COMP-1/COMP-2 flags; no .env.example block)
   // one line per later change, above this comment
 ])
 
@@ -418,6 +419,7 @@ export const LATER_STRIPS = [
   (await import('./studio-avatar-comp34-strip.mjs')).stripAvatarComp34, // LATER-CHANGE: OWNER-F, COMP-3/COMP-4 floating tile playback route and helper player (NEXT_PUBLIC_STUDIO_AVATAR_TILE_PLAYBACK_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_HELPER_PLAYER_ENABLED)
   (await import('./studio-live-slide-count-viewer-sync-strip.mjs')).stripStudioLiveSlideCountViewerSync, // LATER-CHANGE: OWNER-G, sync PresentationViewer manual slide CRUD and settled inventory counts to live slide count (NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED)
   (await import('./studio-theme-auto-palette-mode-reload-strip.mjs')).stripStudioThemeAutoPaletteModeReload, // LATER-CHANGE: OWNER-G, preserve Auto palette_mode across Director reload-restore paths (NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED; no .env.example block)
+  (await import('./studio-comp12-voice-timing-wiring-strip.mjs')).stripStudioComp12VoiceTimingWiring, // LATER-CHANGE: OWNER-G, COMP-1/COMP-2 presenter_profile wire contract, stock voice defaults and 10ms timing signal forwarding to CompanionPlayer (existing COMP-1/COMP-2 flags; no .env.example block)
   // one line per later change, above this comment
 ]
 

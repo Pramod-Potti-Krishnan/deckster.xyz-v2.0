@@ -243,8 +243,12 @@ async function runCoreBehavior(overrides = {}) {
     'andrew',
     'owner default wins over fallback',
   )
-  // Zero image/face/name-derived voice guessing
-  for (const name of ['felix', 'bob', 'maya', 'u-male-beard', 'u-female-photo', 'dr-sarah', 'mr-john']) {
+  // Stock companion catalog defaults (felix -> andrew, bob -> alloy, maya -> ava)
+  assert.equal(profileOn.resolveCompanionVoiceId({ companionId: 'felix' }), 'andrew', 'stock felix -> andrew')
+  assert.equal(profileOn.resolveCompanionVoiceId({ companionId: 'bob' }), 'alloy', 'stock bob -> alloy')
+  assert.equal(profileOn.resolveCompanionVoiceId({ companionId: 'maya' }), 'ava', 'stock maya -> ava')
+  // Zero image/face/name-derived voice guessing for non-stock companions
+  for (const name of ['u-male-beard', 'u-female-photo', 'dr-sarah', 'mr-john']) {
     assert.equal(
       profileOn.resolveCompanionVoiceId({ companionId: name }),
       'ava',
@@ -690,7 +694,7 @@ const MUTANTS = [
     name: 'M5: resolveCompanionVoiceId guesses voice from companion name',
     file: PROFILE_LIB,
     from: 'return DEFAULT_STOCK_VOICE_ID',
-    to: "return input.companionId === 'bob' ? 'andrew' : DEFAULT_STOCK_VOICE_ID",
+    to: "return input.companionId === 'mr-john' ? 'andrew' : DEFAULT_STOCK_VOICE_ID",
   },
   {
     name: 'M6: isValidStockVoiceId accepts arbitrary strings',
