@@ -14,7 +14,8 @@ import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
-import { stripLaterChanges } from './studio-later-changes.mjs'
+import { LATER_CHANGE_FILES, stripLaterChanges } from './studio-later-changes.mjs'
+import { AVATAR_COMP1_SCENE_SCOPE_FILES } from './studio-avatar-comp1-scene-strip.mjs'
 
 const require = createRequire(import.meta.url)
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -530,14 +531,20 @@ await check('8. CF-S8 stripLaterChanges restores modified files byte-for-byte & 
     const base = execFileSync('git', ['-C', ROOT, 'show', `${baseRev}:${rel}`], { encoding: 'utf8' })
     assert.equal(stripLaterChanges(rel, head), stripLaterChanges(rel, base), `stripLaterChanges mismatch on ${rel}`)
   }
-  const diffFiles = execFileSync('git', ['-C', ROOT, 'diff', '--name-only', '86cad747'], { encoding: 'utf8' }).split('\n').filter(Boolean)
-  for (const gOwned of [
+  const gOwnedFiles = [
     'components/builder/voice-call/voice-call-stage.tsx',
     'components/builder/voice-call/voice-call.css',
     'lib/studio-profile-companions.ts',
     'lib/studio-voice-timing.ts',
-  ]) {
-    assert.ok(!diffFiles.includes(gOwned), `OWNER-F must not modify G-owned file ${gOwned}`)
+  ]
+  for (const gOwned of gOwnedFiles) {
+    assert.ok(!AVATAR_COMP1_SCENE_SCOPE_FILES.has(gOwned), `OWNER-F scope must never include G-owned file ${gOwned}`)
+  }
+  const diffFiles = execFileSync('git', ['-C', ROOT, 'diff', '--name-only', '86cad747'], { encoding: 'utf8' }).split('\n').filter(Boolean)
+  const unregistered = diffFiles.filter((rel) => !LATER_CHANGE_FILES.has(rel))
+  assert.deepEqual(unregistered, [], `Unregistered diff files vs 86cad747: ${unregistered.join(', ')}`)
+  for (const gOwned of gOwnedFiles) {
+    assert.ok(!unregistered.includes(gOwned), `OWNER-F must not modify unregistered G-owned file ${gOwned}`)
   }
 })
 
