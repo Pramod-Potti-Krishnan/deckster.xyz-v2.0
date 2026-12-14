@@ -1330,22 +1330,48 @@ function verifyStripAndEnvRestore(
     'strip module must be plain node with zero import statements',
   )
 
-  // Verify byte-exact restoration of .env.example to base e72acea7 via stripAvatarComp34 + stripLaterChanges
-  const baseEnv = execFileSync('git', ['show', 'e72acea7:.env.example'], {
+  const peelLaterPeers = (rel, text) => {
+    const at = laterRegistry.LATER_STRIPS.indexOf(stripModule.stripAvatarComp34)
+    const later = at === -1 ? [] : laterRegistry.LATER_STRIPS.slice(at + 1).reverse()
+    return later.reduce((out, fn) => {
+      const next = typeof fn === 'function' ? fn(rel, out) : out
+      return typeof next === 'string' ? next : out
+    }, text)
+  }
+  const peelLaterEnvBlocks = (text) => {
+    const at = laterRegistry.LATER_ENV_BLOCKS.indexOf(stripModule.AVATAR_COMP34_ENV_BLOCK)
+    const later = at === -1 ? [] : laterRegistry.LATER_ENV_BLOCKS.slice(at + 1).reverse()
+    let out = text
+    for (const reg of later) {
+      const block = String(reg).replace(/^\n+/, '').replace(/\n+$/, '')
+      if (!block) continue
+      const idx = out.indexOf(block)
+      if (idx === -1) continue
+      const before = out.slice(0, idx), after = out.slice(idx + block.length)
+      if (/^\n*$/.test(after)) out = before.endsWith('\n\n') ? before.slice(0, -1) : before
+      else if (after.startsWith('\n\n')) out = before + after.slice(2)
+      else out = before + after.slice(1)
+    }
+    return out
+  }
+
+  // Verify byte-exact restoration of .env.example to base be881a84 via stripAvatarComp34 + stripLaterChanges (stack-safe for later peers)
+  const baseEnv = execFileSync('git', ['show', 'be881a84:.env.example'], {
     cwd: ROOT,
     encoding: 'utf8',
   })
+  const peeledEnvSource = peelLaterEnvBlocks(ENV_SOURCE)
   assert.equal(
-    ENV_SOURCE,
+    peeledEnvSource,
     `${baseEnv}\n${envBlock}`,
-    '.env.example must equal base e72acea7 + blank line + AVATAR_COMP34_ENV_BLOCK',
+    '.env.example (peeled of later peers) must equal base be881a84 + blank line + AVATAR_COMP34_ENV_BLOCK',
   )
-  const strippedEnvOnce = stripFn(ENV_REL, ENV_SOURCE)
+  const strippedEnvOnce = stripFn(ENV_REL, peeledEnvSource)
   const strippedEnvTwice = stripFn(ENV_REL, strippedEnvOnce)
   assert.equal(
     strippedEnvOnce,
     baseEnv,
-    'stripAvatarComp34(.env.example) must restore .env.example byte-for-byte to e72acea7',
+    'stripAvatarComp34(.env.example) must restore .env.example byte-for-byte to be881a84',
   )
   assert.equal(
     strippedEnvTwice,
@@ -1380,18 +1406,19 @@ function verifyStripAndEnvRestore(
     'stripLaterChanges must remove COMP-4 flag from .env.example',
   )
 
-  // Verify studio-later-changes.mjs only appended 3 marked OWNER-F tail lines over e72acea7
-  // and stripAvatarComp34 restores it byte-for-byte (idempotent)
-  const baseRegistry = execFileSync('git', ['show', 'e72acea7:scripts/studio-later-changes.mjs'], {
+  // Verify studio-later-changes.mjs only appended 3 marked OWNER-F tail lines over be881a84
+  // and stripAvatarComp34 restores it byte-for-byte (idempotent, stack-safe for later peers)
+  const baseRegistry = execFileSync('git', ['show', 'be881a84:scripts/studio-later-changes.mjs'], {
     cwd: ROOT,
     encoding: 'utf8',
   })
-  const strippedRegOnce = stripFn(REGISTRY_REL, REGISTRY_SOURCE)
+  const peeledRegistrySource = peelLaterPeers(REGISTRY_REL, REGISTRY_SOURCE)
+  const strippedRegOnce = stripFn(REGISTRY_REL, peeledRegistrySource)
   const strippedRegTwice = stripFn(REGISTRY_REL, strippedRegOnce)
   assert.equal(
     strippedRegOnce,
     baseRegistry,
-    'stripAvatarComp34(scripts/studio-later-changes.mjs) must restore registry byte-for-byte to e72acea7',
+    'stripAvatarComp34(scripts/studio-later-changes.mjs) must restore registry byte-for-byte to be881a84',
   )
   assert.equal(
     strippedRegTwice,
@@ -1399,8 +1426,8 @@ function verifyStripAndEnvRestore(
     'stripAvatarComp34(scripts/studio-later-changes.mjs) must be idempotent',
   )
   const baseLines = baseRegistry.split('\n')
-  const nowLines = REGISTRY_SOURCE.split('\n')
-  assert.equal(nowLines.length - baseLines.length, 3, 'registry must gain exactly 3 tail lines')
+  const nowLines = peeledRegistrySource.split('\n')
+  assert.equal(nowLines.length - baseLines.length, 3, 'registry (peeled of later peers) must gain exactly 3 tail lines')
   const addedRegistryLines = nowLines.filter((line) => !baseLines.includes(line))
   assert.equal(addedRegistryLines.length, 3)
   for (const line of addedRegistryLines) {
@@ -1463,7 +1490,7 @@ await check('3.3 AV-G7.7/G7.8/G7.9 helper state machine (no auto-play, refusal s
 await check('3.4 AV-G7.9 single-companion arbitration (0 simultaneous moving companions)', () => {
   verifyCompanionArbitration(helperMod)
 })
-await check('4.1 CF-S8 strip + registry + byte-exact .env.example restoration to e72acea7', () => {
+await check('4.1 CF-S8 strip + registry + byte-exact .env.example restoration to be881a84', () => {
   verifyStripAndEnvRestore()
 })
 
