@@ -58,9 +58,9 @@ function verifyCookieToken(token: string, userId: string, key: string): StoredPr
   try {
     const decoded = JSON.parse(Buffer.from(payloadPart, 'base64url').toString('utf8')) as unknown
     if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) return null
-    const record = decoded as { v?: unknown; uid?: unknown; d?: unknown; p?: unknown }
+    const record = decoded as { v?: unknown; uid?: unknown; d?: unknown; p?: unknown; c?: unknown }
     if (record.v !== 1 || typeof record.uid !== 'string' || record.uid !== userId) return null
-    return sanitizeStoredProfiles({ default_profile: record.d, by_pack: record.p })
+    return sanitizeStoredProfiles({ default_profile: record.d, by_pack: record.p, primary_companion_id: record.c })
   } catch {
     return null
   }
@@ -68,12 +68,19 @@ function verifyCookieToken(token: string, userId: string, key: string): StoredPr
 
 function buildCookieHeader(userId: string, state: StoredPresenterProfiles, key: string, secure: boolean): string {
   const clean = sanitizeStoredProfiles(state)
-  const payload: { v: 1; uid: string; d?: StoredPresenterProfiles['default_profile']; p?: StoredPresenterProfiles['by_pack'] } = {
+  const payload: {
+    v: 1
+    uid: string
+    d?: StoredPresenterProfiles['default_profile']
+    p?: StoredPresenterProfiles['by_pack']
+    c?: StoredPresenterProfiles['primary_companion_id']
+  } = {
     v: 1,
     uid: userId,
   }
   if (clean.default_profile) payload.d = clean.default_profile
   if (Object.keys(clean.by_pack).length > 0) payload.p = clean.by_pack
+  if (clean.primary_companion_id) payload.c = clean.primary_companion_id
   const payloadPart = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url')
   const sigPart = hmacDigest(key, payloadPart).toString('base64url')
   const token = `${payloadPart}.${sigPart}`
