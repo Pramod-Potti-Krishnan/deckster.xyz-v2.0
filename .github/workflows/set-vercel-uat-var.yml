@@ -1,0 +1,114 @@
+name: Set Vercel UAT Env Var
+
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: "Env var name (^[A-Z][A-Z0-9_]{1,127}$). Non-secret values only (switches, URLs, names). Secrets stay PK's."
+        required: true
+        type: string
+      value:
+        description: "Env var value (required for set; ignored for remove). Non-secret values only (switches, URLs, names). Secrets stay PK's."
+        required: false
+        default: ""
+        type: string
+      target:
+        description: "Vercel target environment on deckster-xyz-uat only"
+        required: true
+        type: choice
+        default: production
+        options:
+          - production
+          - preview
+      action:
+        description: "Operation to perform on deckster-xyz-uat"
+        required: false
+        type: choice
+        default: set
+        options:
+          - set
+          - remove
+
+concurrency:
+  group: frontend-uat
+  cancel-in-progress: false
+
+jobs:
+  set-and-deploy-uat:
+    name: Update UAT Env Var and Redeploy deckster-xyz-uat
+    if: ${{ github.ref == 'refs/heads/uat' }}
+    runs-on: ubuntu-latest
+    environment: uat
+    permissions:
+      contents: read
+    env:
+      VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ vars.VERCEL_UAT_PROJECT_ID }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Mask values and verify UAT branch and project guard
+        shell: bash
+        env:
+          VAR_VALUE: ${{ inputs.value }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_UAT_PROJECT_ID: ${{ vars.VERCEL_UAT_PROJECT_ID }}
+          VERCEL_PROD_PROJECT_ID: ${{ vars.VERCEL_PROD_PROJECT_ID }}
+        run: |
+          set +x
+          set -euo pipefail
+          if [ -n "${VAR_VALUE:-}" ]; then
+            echo "::add-mask::${VAR_VALUE}"
+          fi
+          if [ -n "${VERCEL_TOKEN:-}" ]; then
+            echo "::add-mask::${VERCEL_TOKEN}"
+          fi
+          if [ "${GITHUB_REF:-}" != "refs/heads/uat" ]; then
+            echo "ERROR: Refused non-uat ref (${GITHUB_REF:-unset}); must be refs/heads/uat." >&2
+            exit 1
+          fi
+          if [ -z "${VERCEL_ORG_ID:-}" ] || [ -z "${VERCEL_UAT_PROJECT_ID:-}" ]; then
+            echo "ERROR: VERCEL_ORG_ID and VERCEL_UAT_PROJECT_ID must be non-empty." >&2
+            exit 1
+          fi
+          if [ -n "${VERCEL_PROD_PROJECT_ID:-}" ] && [ "${VERCEL_UAT_PROJECT_ID}" = "${VERCEL_PROD_PROJECT_ID}" ]; then
+            echo "ERROR: VERCEL_UAT_PROJECT_ID matches VERCEL_PROD_PROJECT_ID; refusing to touch production." >&2
+            exit 1
+          fi
+          if [ "${VERCEL_UAT_PROJECT_ID}" = "deckster-xyz-v2-0" ]; then
+            echo "ERROR: Refused production project name deckster-xyz-v2-0." >&2
+            exit 1
+          fi
+          echo "Verified refs/heads/uat and non-production project id guard."
+
+      - name: Update Vercel UAT env var via REST API
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          VAR_ACTION: ${{ inputs.action }}
+          VAR_NAME: ${{ inputs.name }}
+          VAR_VALUE: ${{ inputs.value }}
+          VAR_TARGET: ${{ inputs.target }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          VERCEL_UAT_PROJECT_ID: ${{ vars.VERCEL_UAT_PROJECT_ID }}
+          VERCEL_PROD_PROJECT_ID: ${{ vars.VERCEL_PROD_PROJECT_ID }}
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: node scripts/set-vercel-uat-var.mjs
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Install Vercel CLI
+        run: pnpm dlx vercel@54.21.1 --version
+
+      - name: Pull Vercel UAT environment
+        run: pnpm dlx vercel@54.21.1 pull --yes --environment=production --token="${{ secrets.VERCEL_TOKEN }}"
+
+      - name: Build Vercel UAT
+        run: pnpm dlx vercel@54.21.1 build --prod --token="${{ secrets.VERCEL_TOKEN }}"
+
+      - name: Deploy Vercel UAT
+        run: pnpm dlx vercel@54.21.1 deploy --prebuilt --prod --token="${{ secrets.VERCEL_TOKEN }}"
+
+      - name: Verify UAT /api/version build_sha
+        run: node scripts/set-vercel-uat-var.mjs --verify-version
