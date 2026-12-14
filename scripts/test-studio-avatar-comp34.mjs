@@ -1330,22 +1330,22 @@ function verifyStripAndEnvRestore(
     'strip module must be plain node with zero import statements',
   )
 
-  // Verify byte-exact restoration of .env.example to base c521f7f6 via stripAvatarComp34 + stripLaterChanges
-  const baseEnv = execFileSync('git', ['show', 'c521f7f6:.env.example'], {
+  // Verify byte-exact restoration of .env.example to base e72acea7 via stripAvatarComp34 + stripLaterChanges
+  const baseEnv = execFileSync('git', ['show', 'e72acea7:.env.example'], {
     cwd: ROOT,
     encoding: 'utf8',
   })
   assert.equal(
     ENV_SOURCE,
     `${baseEnv}\n${envBlock}`,
-    '.env.example must equal base c521f7f6 + blank line + AVATAR_COMP34_ENV_BLOCK',
+    '.env.example must equal base e72acea7 + blank line + AVATAR_COMP34_ENV_BLOCK',
   )
   const strippedEnvOnce = stripFn(ENV_REL, ENV_SOURCE)
   const strippedEnvTwice = stripFn(ENV_REL, strippedEnvOnce)
   assert.equal(
     strippedEnvOnce,
     baseEnv,
-    'stripAvatarComp34(.env.example) must restore .env.example byte-for-byte to c521f7f6',
+    'stripAvatarComp34(.env.example) must restore .env.example byte-for-byte to e72acea7',
   )
   assert.equal(
     strippedEnvTwice,
@@ -1380,9 +1380,9 @@ function verifyStripAndEnvRestore(
     'stripLaterChanges must remove COMP-4 flag from .env.example',
   )
 
-  // Verify studio-later-changes.mjs only appended 3 marked OWNER-F tail lines over c521f7f6
+  // Verify studio-later-changes.mjs only appended 3 marked OWNER-F tail lines over e72acea7
   // and stripAvatarComp34 restores it byte-for-byte (idempotent)
-  const baseRegistry = execFileSync('git', ['show', 'c521f7f6:scripts/studio-later-changes.mjs'], {
+  const baseRegistry = execFileSync('git', ['show', 'e72acea7:scripts/studio-later-changes.mjs'], {
     cwd: ROOT,
     encoding: 'utf8',
   })
@@ -1391,7 +1391,7 @@ function verifyStripAndEnvRestore(
   assert.equal(
     strippedRegOnce,
     baseRegistry,
-    'stripAvatarComp34(scripts/studio-later-changes.mjs) must restore registry byte-for-byte to c521f7f6',
+    'stripAvatarComp34(scripts/studio-later-changes.mjs) must restore registry byte-for-byte to e72acea7',
   )
   assert.equal(
     strippedRegTwice,
@@ -1463,7 +1463,7 @@ await check('3.3 AV-G7.7/G7.8/G7.9 helper state machine (no auto-play, refusal s
 await check('3.4 AV-G7.9 single-companion arbitration (0 simultaneous moving companions)', () => {
   verifyCompanionArbitration(helperMod)
 })
-await check('4.1 CF-S8 strip + registry + byte-exact .env.example restoration to c521f7f6', () => {
+await check('4.1 CF-S8 strip + registry + byte-exact .env.example restoration to e72acea7', () => {
   verifyStripAndEnvRestore()
 })
 
