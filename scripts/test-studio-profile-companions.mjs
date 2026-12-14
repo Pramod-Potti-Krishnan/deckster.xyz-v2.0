@@ -544,10 +544,12 @@ async function runRedirectSuite(texts = {}) {
     return { redirected, notFoundHit, html, thrown }
   }
 
-  // Flag OFF -> baseline behavior untouched (no redirect)
-  const off404 = runPage({})
-  assert.equal(off404.notFoundHit, true)
-  assert.deepEqual(off404.redirected, [])
+  // Flag OFF (including loose spellings) -> baseline behavior untouched (no redirect)
+  for (const env of [{}, { [FLAG]: 'false' }, { [FLAG]: '1' }, { [FLAG]: 'TRUE' }]) {
+    const off404 = runPage(env)
+    assert.equal(off404.notFoundHit, true, `env=${JSON.stringify(env)} must call notFound()`)
+    assert.deepEqual(off404.redirected, [])
+  }
 
   const offMyCompanions = runPage({ NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', NEXT_PUBLIC_STUDIO_MY_COMPANIONS: 'true' })
   assert.deepEqual(offMyCompanions.redirected, [])
@@ -593,8 +595,10 @@ function runHygieneSuite(libSrc = read(LIB_REL), sectionSrc = read(SECTION_REL))
   assert.deepEqual([...libSrc.matchAll(/^import\s+/gm)], [], `${LIB_REL} must stay import-free`)
   assert.ok(!sectionSrc.includes(FLAG), `${SECTION_REL} reads flag via lib, not literal process.env`)
   assert.ok(!read(STUDIO_PROFILE_REL).includes(FLAG), `${STUDIO_PROFILE_REL} reads flag via lib`)
-  assert.ok(!read(LEGACY_PROFILE_REL).includes(FLAG), `${LEGACY_PROFILE_REL} reads flag via lib`)
-  assert.ok(!read(COMPANIONS_PAGE_REL).includes(FLAG), `${COMPANIONS_PAGE_REL} reads flag via lib`)
+  assert.ok(read(LEGACY_PROFILE_REL).includes(`process.env.${FLAG} === "true"`), `${LEGACY_PROFILE_REL} reads exact === "true" inline (compat with test-studio-p2-account)`)
+  assert.ok(!read(LEGACY_PROFILE_REL).includes('@/lib/studio-profile-companions'), `${LEGACY_PROFILE_REL} avoids extra @/lib import`)
+  assert.ok(read(COMPANIONS_PAGE_REL).includes(`process.env.${FLAG} === "true"`), `${COMPANIONS_PAGE_REL} reads exact === "true" inline (compat with test-studio-avatar-spawn)`)
+  assert.ok(!read(COMPANIONS_PAGE_REL).includes('@/lib/studio-profile-companions'), `${COMPANIONS_PAGE_REL} avoids extra @/lib import`)
 }
 
 await check('4. AV-G9.1 hygiene (0 forbidden terms/providers/counts/live-TTS) & UXV-2 freeze (0 Build-your-own controls)', () => runHygieneSuite())
@@ -679,7 +683,7 @@ const MUTANTS = [
   ['M10: UI ignores flag OFF and renders section', () => runUiSuite({ [SECTION_REL]: mutateOnce(sectionSrc, 'if (!STUDIO_PROFILE_COMPANIONS_ENABLED) return null', 'if (false) return null', 'M10') })],
   ['M11: UI drops account-switch privacy guard (leaks prior user companion)', () => runUiSuite({ [SECTION_REL]: mutateOnce(sectionSrc, 'sessionToken !== null && accountState?.session === sessionToken\n      ? accountState.ownedCompanions\n      : []', 'accountState ? accountState.ownedCompanions : []', 'M11') })],
   ['M12: UI shows Make primary button on primary card too', () => runUiSuite({ [SECTION_REL]: mutateOnce(sectionSrc, '{!card.isPrimary && (', '{true && (', 'M12') })],
-  ['M13: /studio/companions redirect dropped when flag ON', () => runRedirectSuite({ [COMPANIONS_PAGE_REL]: mutateOnce(pageSrc, 'if (STUDIO_PROFILE_COMPANIONS_ENABLED) redirect(PROFILE_COMPANIONS_REDIRECT_HREF) // PROFILE-COMPANIONS', '// redirect removed', 'M13') })],
+  ['M13: /studio/companions redirect dropped when flag ON', () => runRedirectSuite({ [COMPANIONS_PAGE_REL]: mutateOnce(pageSrc, 'if (STUDIO_PROFILE_COMPANIONS_ENABLED) redirect("/settings/profile#companions") // PROFILE-COMPANIONS', '// redirect removed', 'M13') })],
   ['M14: AV-G9.1 violation — leaks "pose" or "thumbnail" in UI copy', () => runHygieneSuite(libSrc, mutateOnce(sectionSrc, 'Choose one primary companion used as your default in calls and presentations.', 'Choose one primary companion thumbnail and pose set.', 'M14'))],
 ]
 

@@ -8,10 +8,10 @@ import { StudioAvatarSpawnApp } from "@/components/studio-avatar-spawn/studio-av
 import { STUDIO_MY_COMPANIONS_ENABLED } from "@/lib/studio-my-companions" // MY-COMPANIONS
 import { MyCompanionsPage } from "@/components/studio-avatar-spawn/my-companions-page" // MY-COMPANIONS
 import { redirect } from "next/navigation" // PROFILE-COMPANIONS
-import { PROFILE_COMPANIONS_REDIRECT_HREF, STUDIO_PROFILE_COMPANIONS_ENABLED } from "@/lib/studio-profile-companions" // PROFILE-COMPANIONS
+const STUDIO_PROFILE_COMPANIONS_ENABLED = process.env.NEXT_PUBLIC_STUDIO_PROFILE_COMPANIONS_ENABLED === "true" // PROFILE-COMPANIONS
 
 export default function StudioCompanionsPage() {
-  if (STUDIO_PROFILE_COMPANIONS_ENABLED) redirect(PROFILE_COMPANIONS_REDIRECT_HREF) // PROFILE-COMPANIONS
+  if (STUDIO_PROFILE_COMPANIONS_ENABLED) redirect("/settings/profile#companions") // PROFILE-COMPANIONS
   // MY-COMPANIONS (NEXT_PUBLIC_STUDIO_MY_COMPANIONS): the owner's own companions, list only. It wins over the upload mock even when that flag is on too: until Step B's real client there is nothing real to upload to.
   if (STUDIO_MY_COMPANIONS_ENABLED) return <MyCompanionsPage /> // MY-COMPANIONS
   if (!STUDIO_AVATAR_SPAWN_ENABLED) notFound()
