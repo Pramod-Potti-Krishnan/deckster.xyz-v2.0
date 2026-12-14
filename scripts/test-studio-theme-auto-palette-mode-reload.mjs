@@ -317,7 +317,7 @@ await check('1. All 3 reload-restore paths (OFF parity vs ON preserves Auto pale
 // 2. Strip identity, registry registration & ownership fence
 // ============================================================================
 await check('2. Strip restores all modified files byte-for-byte to BASE_COMMIT, registry registered, F-owned files untouched', () => {
-  assert.equal(STUDIO_THEME_AUTO_PALETTE_MODE_RELOAD_BASE_COMMIT, 'e7ceb00e1285000356c3e488c740e3697de2d9fb')
+  assert.equal(STUDIO_THEME_AUTO_PALETTE_MODE_RELOAD_BASE_COMMIT, 'e72acea7bd637fb9e362b8da0c39428f764982e6')
   assert.equal(STUDIO_THEME_AUTO_PALETTE_MODE_RELOAD_REGISTRY_LINES.length, 2)
   assert.ok(LATER_STRIPS.includes(stripStudioThemeAutoPaletteModeReload))
   for (const rel of STUDIO_THEME_AUTO_PALETTE_MODE_RELOAD_SCOPE_FILES) {
