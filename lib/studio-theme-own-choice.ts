@@ -83,6 +83,9 @@ function isAutoSelection(selection: BuildThemeSelection | null | undefined): boo
 /** Exactly Director's default for Auto: the corporate_light preset and nothing else (a font choice on Auto rides along, nothing more). */
 export function isDirectorAutoDefault(selection: BuildThemeSelection | null | undefined): boolean {
   if (!selection || selection.mode !== 'preset' || selection.preset_id !== DIRECTOR_AUTO_DEFAULT_PRESET_ID) return false
+  if (typeof process !== 'undefined' && process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true') { // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+    return Object.keys(selection).every(key => key === 'mode' || key === 'preset_id' || (FONT_KEYS as readonly string[]).includes(key) || (key === 'palette_mode' && (selection.palette_mode === 'light' || selection.palette_mode === 'dark'))) // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+  } // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
   return Object.keys(selection).every(key => key === 'mode' || key === 'preset_id' || (FONT_KEYS as readonly string[]).includes(key))
 }
 

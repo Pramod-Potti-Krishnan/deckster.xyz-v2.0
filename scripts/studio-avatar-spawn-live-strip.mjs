@@ -113,7 +113,7 @@ const FN1_COEXIST_REVERSE_HUNKS = {
       "}\n",
     ],
     [
-      "  if (!profileOn) {\n" +
+      "  if (!profileOn && !primaryOn) {\n" +
       "    if (!isReadMethod(request)) return refuse()\n" +
       "    const userId = await sessionUserId(deps)\n" +
       "    if (userId === null) return refuse()\n" +
@@ -149,7 +149,7 @@ const FN1_COEXIST_REVERSE_HUNKS = {
       "    if (generatedRead) response.headers.set('X-Avatar-Generated-Packs', generatedRead)\n" +
       "    return response\n" +
       "  }\n",
-      "  if (!profileOn) {\n" +
+      "  if (!profileOn && !primaryOn) {\n" +
       "    if (!isReadMethod(request)) return refuse()\n" +
       "    const userId = await sessionUserId(deps)\n" +
       "    if (userId === null) return refuse()\n" +
@@ -158,17 +158,17 @@ const FN1_COEXIST_REVERSE_HUNKS = {
       "  }\n",
     ],
     [
-      "  if (isReadMethod(request)) {\n" +
-      "    const defaultProfile = stored.default_profile ?? neutralProfile()\n" +
       "    const registry = registryFromEnv(deps.env)\n" +
-      "    const companions: CompanionView[] = registry\n" +
-      "      .filter(entry => !entry.erased && entry.owner.userId === userId)\n" +
-      "      .map(entry => ({\n" +
-      "        id: entry.id,\n" +
-      "        displayName: entry.displayName,\n" +
-      "        packBaseUrl: entry.packBaseUrl,\n" +
-      "        presenter_profile: ownPackProfile(stored.by_pack, entry.id) ?? entry.presenter_profile ?? stored.default_profile ?? neutralProfile(),\n" +
-      "      }))\n" +
+      "    const companions: CompanionView[] = profileOn\n" +
+      "      ? registry\n" +
+      "        .filter(entry => !entry.erased && entry.owner.userId === userId)\n" +
+      "        .map(entry => ({\n" +
+      "          id: entry.id,\n" +
+      "          displayName: entry.displayName,\n" +
+      "          packBaseUrl: entry.packBaseUrl,\n" +
+      "          presenter_profile: ownPackProfile(stored.by_pack, entry.id) ?? entry.presenter_profile ?? stored.default_profile ?? neutralProfile(),\n" +
+      "        }))\n" +
+      "      : companionsFor(registry, userId)\n" +
       "    const requested = deps.confirmErased?.()\n" +
       "    const confirmId = typeof requested === 'string' && PACK_ID_PATTERN.test(requested) ? requested : null\n" +
       "    let generatedRead: 'current' | 'present' | 'absent' | null = null\n" +
@@ -188,39 +188,41 @@ const FN1_COEXIST_REVERSE_HUNKS = {
       "          known.add(id)\n" +
       "          generatedCount++\n" +
       "          const displayName = generatedCount === 1 ? 'My avatar' : `My avatar ${generatedCount}`\n" +
-      "          companions.push({\n" +
-      "            id,\n" +
-      "            displayName,\n" +
-      "            packBaseUrl: `${PACK_ROUTE_BASE}/${id}`,\n" +
-      "            presenter_profile: ownPackProfile(stored.by_pack, id) ?? stored.default_profile ?? neutralProfile(),\n" +
-      "          })\n" +
+      "          companions.push(profileOn\n" +
+      "            ? { id, displayName, packBaseUrl: `${PACK_ROUTE_BASE}/${id}`, presenter_profile: ownPackProfile(stored.by_pack, id) ?? stored.default_profile ?? neutralProfile() }\n" +
+      "            : { id, displayName, packBaseUrl: `${PACK_ROUTE_BASE}/${id}` })\n" +
       "        }\n" +
       "      } catch {\n" +
       "        // The owner's registered Step A companions remain available when Spawn is down.\n" +
       "      }\n" +
       "    }\n" +
-      "    const response = new Response(JSON.stringify({ companions, default_presenter_profile: defaultProfile }), {\n" +
+      "    const payload: Record<string, unknown> = { companions }\n" +
+      "    if (profileOn) payload.default_presenter_profile = stored.default_profile ?? neutralProfile()\n" +
+      "    if (primaryOn) payload.primary_companion_id = resolveLivePrimaryCompanion(stored.primary_companion_id, companions)\n" +
+      "    const response = new Response(JSON.stringify(payload), {\n" +
       "      status: 200,\n" +
       "      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },\n" +
       "    })\n" +
       "    if (generatedRead) response.headers.set('X-Avatar-Generated-Packs', generatedRead)\n" +
-      "    return response\n" +
-      "  }\n",
-      "  if (isReadMethod(request)) {\n" +
-      "    const defaultProfile = stored.default_profile ?? neutralProfile()\n" +
-      "    const companions: CompanionView[] = registryFromEnv(deps.env)\n" +
-      "      .filter(entry => !entry.erased && entry.owner.userId === userId)\n" +
-      "      .map(entry => ({\n" +
-      "        id: entry.id,\n" +
-      "        displayName: entry.displayName,\n" +
-      "        packBaseUrl: entry.packBaseUrl,\n" +
-      "        presenter_profile: ownPackProfile(stored.by_pack, entry.id) ?? entry.presenter_profile ?? stored.default_profile ?? neutralProfile(),\n" +
-      "      }))\n" +
-      "    return new Response(JSON.stringify({ companions, default_presenter_profile: defaultProfile }), {\n" +
+      "    return response\n",
+      "    const registry = registryFromEnv(deps.env)\n" +
+      "    const companions: CompanionView[] = profileOn\n" +
+      "      ? registry\n" +
+      "        .filter(entry => !entry.erased && entry.owner.userId === userId)\n" +
+      "        .map(entry => ({\n" +
+      "          id: entry.id,\n" +
+      "          displayName: entry.displayName,\n" +
+      "          packBaseUrl: entry.packBaseUrl,\n" +
+      "          presenter_profile: ownPackProfile(stored.by_pack, entry.id) ?? entry.presenter_profile ?? stored.default_profile ?? neutralProfile(),\n" +
+      "        }))\n" +
+      "      : companionsFor(registry, userId)\n" +
+      "    const payload: Record<string, unknown> = { companions }\n" +
+      "    if (profileOn) payload.default_presenter_profile = stored.default_profile ?? neutralProfile()\n" +
+      "    if (primaryOn) payload.primary_companion_id = resolveLivePrimaryCompanion(stored.primary_companion_id, companions)\n" +
+      "    return new Response(JSON.stringify(payload), {\n" +
       "      status: 200,\n" +
       "      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },\n" +
-      "    })\n" +
-      "  }\n",
+      "    })\n",
     ],
   ],
 }

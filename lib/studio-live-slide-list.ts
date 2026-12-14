@@ -72,3 +72,41 @@ export function buildLiveMentionSlides(
   }
   return result
 }
+
+export interface ViewerLiveSlideCountOverride { // LIVE-SLIDE-VIEWER-SYNC
+  readonly presentationId: string // LIVE-SLIDE-VIEWER-SYNC
+  readonly count: number // LIVE-SLIDE-VIEWER-SYNC
+} // LIVE-SLIDE-VIEWER-SYNC
+
+/** Validate a PresentationViewer slide-count report before storing it on the page. */ // LIVE-SLIDE-VIEWER-SYNC
+export function normalizeViewerLiveSlideCountReport( // LIVE-SLIDE-VIEWER-SYNC
+  presentationId: string | null | undefined, // LIVE-SLIDE-VIEWER-SYNC
+  count: number | null | undefined, // LIVE-SLIDE-VIEWER-SYNC
+): ViewerLiveSlideCountOverride | null { // LIVE-SLIDE-VIEWER-SYNC
+  const pid = typeof presentationId === 'string' ? presentationId.trim() : '' // LIVE-SLIDE-VIEWER-SYNC
+  const safeCount = normalizePositiveCount(count) // LIVE-SLIDE-VIEWER-SYNC
+  if (!pid || safeCount <= 0) return null // LIVE-SLIDE-VIEWER-SYNC
+  return { presentationId: pid, count: safeCount } // LIVE-SLIDE-VIEWER-SYNC
+} // LIVE-SLIDE-VIEWER-SYNC
+
+/** // LIVE-SLIDE-VIEWER-SYNC
+ * Combine page `effectiveSlideCount` with a presentation-keyed live count reported by PresentationViewer // LIVE-SLIDE-VIEWER-SYNC
+ * (after manual Add Blank Slide, Duplicate, Delete, or settled slide-rail inventory refresh). // LIVE-SLIDE-VIEWER-SYNC
+ * - Flag OFF: returns `baseCount ?? null` unchanged. // LIVE-SLIDE-VIEWER-SYNC
+ * - Flag ON: applies `viewerOverride.count` ONLY when `viewerOverride.presentationId` matches the active // LIVE-SLIDE-VIEWER-SYNC
+ *   `presentationId` (stale callbacks from a previous deck are ignored). // LIVE-SLIDE-VIEWER-SYNC
+ */ // LIVE-SLIDE-VIEWER-SYNC
+export function applyViewerLiveSlideCount( // LIVE-SLIDE-VIEWER-SYNC
+  baseCount: number | null | undefined, // LIVE-SLIDE-VIEWER-SYNC
+  viewerOverride: ViewerLiveSlideCountOverride | null | undefined, // LIVE-SLIDE-VIEWER-SYNC
+  presentationId: string | null | undefined, // LIVE-SLIDE-VIEWER-SYNC
+  enabled: boolean = STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED, // LIVE-SLIDE-VIEWER-SYNC
+): number | null { // LIVE-SLIDE-VIEWER-SYNC
+  if (!enabled) return baseCount ?? null // LIVE-SLIDE-VIEWER-SYNC
+  const pid = typeof presentationId === 'string' ? presentationId.trim() : '' // LIVE-SLIDE-VIEWER-SYNC
+  const safeOverride = viewerOverride ? normalizePositiveCount(viewerOverride.count) : 0 // LIVE-SLIDE-VIEWER-SYNC
+  if (pid && viewerOverride && viewerOverride.presentationId === pid && safeOverride > 0) { // LIVE-SLIDE-VIEWER-SYNC
+    return safeOverride // LIVE-SLIDE-VIEWER-SYNC
+  } // LIVE-SLIDE-VIEWER-SYNC
+  return baseCount ?? null // LIVE-SLIDE-VIEWER-SYNC
+} // LIVE-SLIDE-VIEWER-SYNC

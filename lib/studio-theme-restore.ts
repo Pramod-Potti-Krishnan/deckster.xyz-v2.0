@@ -133,9 +133,12 @@ export function isNeverPickedRestore(payload: ThemeRestorePayload): boolean {
  * for the selection returned here (restoredThemeSync), so a never-picked restore is applied for the Auto fingerprint and the
  * deck-theme effect has nothing to send. `null` when nothing usable is stored (Auto, nothing committed), as before.
  */
-export function restoredAdoptedSelection(payload: ThemeRestorePayload): BuildThemeSelection | null {
+export function restoredAdoptedSelection(payload: ThemeRestorePayload, held?: BuildThemeSelection | null): BuildThemeSelection | null { // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
   const stored = restoredThemeSelection(payload.theme)
   if (!stored) return null
+  if (isNeverPickedRestore(payload) && process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true') { // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+    if (held?.mode === 'auto' && (held.palette_mode === 'light' || held.palette_mode === 'dark')) return { mode: 'auto', palette_mode: held.palette_mode, ...themeFontFields(held) } // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
+  } // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
   return isNeverPickedRestore(payload) ? { mode: 'auto' } : stored
 }
 

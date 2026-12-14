@@ -12,7 +12,6 @@ export const MY_COMPANIONS_SESSION_SCOPE_FILES = new Set([
 const moduleRef = "(await import('./studio-my-companions-session-strip.mjs'))"
 const marker = ' // LATER-CHANGE: OWNER-F, My companions account transitions (NEXT_PUBLIC_STUDIO_MY_COMPANIONS)'
 const rows = [
-  '  ...' + moduleRef + '.MY_COMPANIONS_SESSION_SCOPE_FILES,' + marker,
   '  ' + moduleRef + '.stripMyCompanionsSession,' + marker,
 ]
 

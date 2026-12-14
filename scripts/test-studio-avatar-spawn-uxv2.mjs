@@ -5,7 +5,7 @@
 //   C. AV-G9.3 single-credit cost & G-PAY-1 payment/shortfall/payment-first/single-refund state machine
 //   D. AV-G9.1 forbidden copy scanner & rendered UI copy audit (Uxv2CostConfirmCard, Uxv2GenericProgressCard, Uxv2ReviewCard, Uxv2Flow)
 //   E. Hygiene & privacy (import-free pure lib, zero console.*, zero network, zero NEXT_PUBLIC_STUDIO_MY_COMPANIONS, zero secrets)
-//   F. CF-S8 byte-exact strip + idempotence against e72acea7 & d417a867
+//   F. CF-S8 byte-exact strip + idempotence against 86cad747 & d417a867
 //   G. In-memory mutant suite (>= 16 mutants, all must be killed)
 
 import assert from 'node:assert/strict'
@@ -368,38 +368,69 @@ async function runSuite(src, { includeStripAndGit = true } = {}) {
     const { m: stripMod } = await loadTs(src.strip)
     const stripFn = stripMod.stripAvatarStepbUxv2
 
+    const { stripAvatarComp2 } = await import(
+      pathToFileURL(path.join(root, 'scripts/studio-avatar-comp2-strip.mjs')).href
+    )
+    const peelLaterPeers = (rel, text) => {
+      const at = LATER_STRIPS.indexOf(stripAvatarStepbUxv2)
+      const later = at === -1 ? [] : LATER_STRIPS.slice(at + 1).reverse()
+      return later.reduce((out, fn) => {
+        const next = typeof fn === 'function' ? fn(rel, out) : out
+        return typeof next === 'string' ? next : out
+      }, text)
+    }
+    const peelLaterEnvBlocks = (text) => {
+      const at = LATER_ENV_BLOCKS.indexOf(AVATAR_STEPB_UXV2_ENV_BLOCK)
+      const later = at === -1 ? [] : LATER_ENV_BLOCKS.slice(at + 1).reverse()
+      let out = text
+      for (const reg of later) {
+        const block = String(reg).replace(/^\n+/, '').replace(/\n+$/, '')
+        if (!block) continue
+        const idx = out.indexOf(block)
+        if (idx === -1) continue
+        const before = out.slice(0, idx), after = out.slice(idx + block.length)
+        if (/^\n*$/.test(after)) out = before.endsWith('\n\n') ? before.slice(0, -1) : before
+        else if (after.startsWith('\n\n')) out = before + after.slice(2)
+        else out = before + after.slice(1)
+      }
+      return out
+    }
+
     const envNow = read(ENV_REL)
+    const envPeeled = peelLaterEnvBlocks(envNow)
     ok(envNow.endsWith('\n'), 'F .env.example ends with trailing newline')
     ok(envNow.includes('NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_UXV2_ENABLED="false"\n'), 'F .env.example default OFF')
-    const envUat = git('show', 'e72acea7:.env.example')
-    const envStripped = stripFn(ENV_REL, envNow)
-    eq(envStripped, envUat, 'F stripAvatarStepbUxv2 restores .env.example to exact e72acea7')
+    const envUat = git('show', '86cad747:.env.example')
+    const envStripped = stripFn(ENV_REL, envPeeled)
+    eq(envStripped, envUat, 'F stripAvatarStepbUxv2 restores .env.example to exact 86cad747')
     eq(stripFn(ENV_REL, envStripped), envStripped, 'F stripAvatarStepbUxv2 is idempotent on .env.example')
-    eq(stripLaterChanges(ENV_REL, envNow), stripLaterChanges(ENV_REL, envUat), 'F stripLaterChanges(.env.example) matches e72acea7')
+    eq(stripLaterChanges(ENV_REL, envNow), stripLaterChanges(ENV_REL, envUat), 'F stripLaterChanges(.env.example) matches 86cad747')
 
-    const regNow = read(REGISTRY_REL)
-    const regUat = git('show', 'e72acea7:scripts/studio-later-changes.mjs')
+    const regNow = peelLaterPeers(REGISTRY_REL, read(REGISTRY_REL))
+    const regUat = git('show', '86cad747:scripts/studio-later-changes.mjs')
     const regStepStripped = stripFn(REGISTRY_REL, regNow)
     eq(stripFn(REGISTRY_REL, regStepStripped), regStepStripped, 'F stripAvatarStepbUxv2 is idempotent on registry')
     const regBackToUat = stripMyCompanionsSession(REGISTRY_REL, regStepStripped)
-    // stripMyCompanionsSession removes both its SCOPE_FILES row and its LATER_STRIPS row;
-    // compare after also removing the pre-existing SCOPE_FILES row from regUat so both match byte-exact:
-    eq(regBackToUat, stripMyCompanionsSession(REGISTRY_REL, regUat), 'F registry peels cleanly back to e72acea7')
+    eq(regBackToUat, regUat, 'F registry peels cleanly back to 86cad747')
 
-    const fn1TestNow = read('scripts/test-studio-avatar-fn1.mjs')
-    const fn1TestUat = git('show', 'e72acea7:scripts/test-studio-avatar-fn1.mjs')
-    eq(stripFn('scripts/test-studio-avatar-fn1.mjs', fn1TestNow), fn1TestUat, 'F test-studio-avatar-fn1.mjs peels cleanly to e72acea7')
-    eq(stripFn('scripts/test-studio-avatar-fn1.mjs', fn1TestUat), fn1TestUat, 'F test-studio-avatar-fn1.mjs strip is idempotent')
+    for (const testRel of ['scripts/test-studio-avatar-fn1.mjs', 'scripts/test-studio-avatar-fn5.mjs']) {
+      const tNow = peelLaterPeers(testRel, read(testRel))
+      const tUat = git('show', `86cad747:${testRel}`)
+      eq(stripFn(testRel, tNow), tUat, `F ${testRel} peels cleanly to 86cad747`)
+      eq(stripFn(testRel, tUat), tUat, `F ${testRel} strip is idempotent`)
+    }
 
     for (const rel of ['app/api/avatar/companions/route.ts', 'lib/server/avatar-pack-access.ts']) {
       const cur = read(rel)
-      const uat = git('show', `e72acea7:${rel}`)
+      const peeled = peelLaterPeers(rel, cur)
+      const uat = git('show', `86cad747:${rel}`)
       const base = git('show', `d417a867:${rel}`)
-      const toUat = stripAvatarSpawnLive(rel, cur)
-      eq(toUat, uat, `F ${rel} peels to exact e72acea7`)
+      const toUat = stripAvatarSpawnLive(rel, peeled)
+      eq(toUat, uat, `F ${rel} peels to exact 86cad747`)
       eq(stripAvatarSpawnLive(rel, toUat), toUat, `F ${rel} stripAvatarSpawnLive idempotent`)
-      eq(stripAvatarFn1Fn4(rel, toUat), base, `F ${rel} chains cleanly to exact d417a867`)
-      eq(stripLaterChanges(rel, cur), stripLaterChanges(rel, uat), `F stripLaterChanges(${rel}) matches e72acea7`)
+      eq(stripFn(rel, peeled), uat, `F ${rel} stripAvatarStepbUxv2 peels to exact 86cad747`)
+      eq(stripAvatarComp2(rel, toUat), base, `F ${rel} chains cleanly to exact d417a867`)
+      eq(stripLaterChanges(rel, cur), stripLaterChanges(rel, uat), `F stripLaterChanges(${rel}) matches 86cad747`)
       eq(stripLaterChanges(rel, cur), stripLaterChanges(rel, base), `F stripLaterChanges(${rel}) matches d417a867`)
     }
 

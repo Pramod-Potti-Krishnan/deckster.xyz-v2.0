@@ -238,3 +238,43 @@ export async function saveCompanionPresenterProfile(
     return { ok: false, status: 0 }
   }
 }
+
+const PRIMARY_STOCK_IDS: readonly string[] = ['felix', 'bob', 'maya']
+
+function isPrimaryCompanionChoice(value: unknown): value is string {
+  return typeof value === 'string' && (PRIMARY_STOCK_IDS.includes(value) || isUserPackId(value))
+}
+
+export interface SavePrimaryCompanionResult {
+  ok: boolean
+  status: number
+  primary_companion_id?: string
+}
+
+/** Saves the signed-in user's persistent primary companion via PATCH /api/avatar/companions. Never throws. */
+export async function savePrimaryCompanion(
+  fetchFn: SavePresenterProfileFetch | null | undefined,
+  primaryCompanionId: unknown,
+): Promise<SavePrimaryCompanionResult> {
+  try {
+    if (typeof fetchFn !== 'function' || !isPrimaryCompanionChoice(primaryCompanionId)) {
+      return { ok: false, status: 0 }
+    }
+    const response = await fetchFn(COMPANIONS_ROUTE, {
+      method: 'PATCH',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ primary_companion_id: primaryCompanionId }),
+    })
+    const status = response && typeof response.status === 'number' ? response.status : 0
+    if (status !== 200) return { ok: false, status }
+    const json = await response.json()
+    if (!isRecord(json) || !hasOwn(json, 'primary_companion_id')) return { ok: false, status }
+    const saved = json.primary_companion_id
+    if (!isPrimaryCompanionChoice(saved)) return { ok: false, status }
+    return { ok: true, status, primary_companion_id: saved }
+  } catch {
+    return { ok: false, status: 0 }
+  }
+}
