@@ -15,6 +15,7 @@ import Link from "next/link"
 import "@/components/settings/studio-p2-account.css"
 import { StudioProfilePage } from "@/components/settings/studio-p2-profile-page"
 import { FirmLogoUploadField } from "@/components/settings/firm-logo-upload-field" // CARD4-FIRM-LOGO
+import { ProfileCompanionsSection } from "@/components/settings/profile-companions-section" // PROFILE-COMPANIONS
 
 // Force dynamic rendering to prevent build-time errors
 export const dynamic = "force-dynamic"
@@ -24,6 +25,7 @@ const STUDIO_P2_ACCOUNT = STUDIO_SHELL && process.env.NEXT_PUBLIC_STUDIO_P2_ACCO
 // PASS2 Profile page (NEXT_PUBLIC_STUDIO_P2_PROFILE_PAGE, default off, Studio shell only): the profile card in the shell's tokens with every state spoken. Anything else: the page below, untouched.
 const STUDIO_P2_PROFILE_PAGE = STUDIO_SHELL && process.env.NEXT_PUBLIC_STUDIO_P2_PROFILE_PAGE === "true"
 const FIRM_LOGO_UPLOAD_ENABLED = process.env.NEXT_PUBLIC_STUDIO_FIRM_LOGO_UPLOAD_ENABLED === "true" // CARD4-FIRM-LOGO
+const STUDIO_PROFILE_COMPANIONS_ENABLED = process.env.NEXT_PUBLIC_STUDIO_PROFILE_COMPANIONS_ENABLED === "true" // PROFILE-COMPANIONS
 
 export default function ProfileSettingsPage() {
   return STUDIO_P2_PROFILE_PAGE ? <StudioProfilePage /> : <LegacyProfileSettingsPage />
@@ -268,6 +270,7 @@ function LegacyProfileSettingsPage() {
           </>
         )}
 
+        {STUDIO_PROFILE_COMPANIONS_ENABLED && (<><ProfileCompanionsSection variant="legacy" /><Separator /></>)}{/* PROFILE-COMPANIONS */}
         {/* Subscription is owned by /billing — link out instead of duplicating */}
         <div data-studio-settings-profile-plan={STUDIO_SHELL ? "true" : undefined} className="flex items-center justify-between">
           <div>

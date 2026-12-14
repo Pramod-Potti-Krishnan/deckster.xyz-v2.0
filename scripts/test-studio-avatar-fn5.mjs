@@ -1171,18 +1171,15 @@ try {
     assert.equal(envOnce, stripLaterChanges('.env.example', envBase), '.env.example: stripLaterChanges(current) must match stripped d417a867 byte-for-byte')
     assert.equal(envTwice, envOnce, '.env.example: stripLaterChanges must be idempotent')
     assert.equal(envCur.endsWith(`\n\n${AVATAR_COMP2_ENV_BLOCK}`), true, '.env.example must end with blank line + AVATAR_COMP2_ENV_BLOCK')
-    const { stripAvatarFn1Fn4 } = await import(
-      pathToFileURL(path.join(ROOT, 'scripts/studio-avatar-fn1-fn4-strip.mjs')).href
-    )
-    const envUat = execFileSync('git', ['show', 'c521f7f6:.env.example'], { cwd: ROOT, encoding: 'utf8' })
+    const envUat = execFileSync('git', ['show', 'e72acea7:.env.example'], { cwd: ROOT, encoding: 'utf8' })
     const envDirect = stripAvatarComp2('.env.example', envCur)
-    assert.equal(envDirect, stripAvatarFn1Fn4('.env.example', envUat), '.env.example: stripAvatarComp2(current) must match stripped c521f7f6 byte-for-byte')
+    assert.equal(envDirect, envUat, '.env.example: stripAvatarComp2(current) must match e72acea7 byte-for-byte')
     assert.equal(stripAvatarComp2('.env.example', envDirect), envDirect, '.env.example: stripAvatarComp2 must be idempotent')
 
-    const regUat = execFileSync('git', ['show', 'c521f7f6:scripts/studio-later-changes.mjs'], { cwd: ROOT, encoding: 'utf8' })
+    const regUat = execFileSync('git', ['show', 'e72acea7:scripts/studio-later-changes.mjs'], { cwd: ROOT, encoding: 'utf8' })
     const regCur = fs.readFileSync(path.join(ROOT, 'scripts/studio-later-changes.mjs'), 'utf8')
     const regDirect = stripAvatarComp2('scripts/studio-later-changes.mjs', regCur)
-    assert.equal(regDirect, stripAvatarFn1Fn4('scripts/studio-later-changes.mjs', regUat), 'scripts/studio-later-changes.mjs: stripAvatarComp2(current) must match stripped c521f7f6 byte-for-byte')
+    assert.equal(regDirect, regUat, 'scripts/studio-later-changes.mjs: stripAvatarComp2(current) must match e72acea7 byte-for-byte')
     assert.equal(stripAvatarComp2('scripts/studio-later-changes.mjs', regDirect), regDirect, 'scripts/studio-later-changes.mjs: stripAvatarComp2 must be idempotent')
   })
 

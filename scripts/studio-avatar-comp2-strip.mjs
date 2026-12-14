@@ -90,11 +90,10 @@ export function stripAvatarComp2(rel, text) {
       const at = reg.indexOf(line)
       if (at >= 0) reg = reg.slice(0, at) + reg.slice(at + line.length)
     }
-    return stripAvatarFn1Fn4(rel, reg)
+    return reg
   }
   if (rel === '.env.example') {
-    const out = text.replace('\n' + AVATAR_COMP2_ENV_BLOCK, '')
-    return stripAvatarFn1Fn4(rel, out)
+    return text.replace('\n' + AVATAR_COMP2_ENV_BLOCK, '')
   }
   if (!Object.prototype.hasOwnProperty.call(FILE_HUNKS, rel)) return text
   let out = text
