@@ -81,6 +81,7 @@ import { createDeckMutationCountSettler } from '@/lib/studio-deck-mutation-dedup
 import { fetchSlideInventory } from '@/lib/slide-rail-identity'
 import { createSettledRowCountWriter } from '@/lib/studio-deck-sync-truth' // DECK-SYNC-TRUTH (NEXT_PUBLIC_STUDIO_DECK_SYNC_TRUTH, default off): after a chat change to a settled deck the session row takes the deck's real slide count
 import { STUDIO_DECK_CHANGED_NOTICE_ENABLED, reportDeckChange, themeAnnounceDecision } from '@/lib/studio-deck-changed-notice'
+import { getViewerDeckState, onViewerDeckState } from '@/lib/studio-deck-changed-notice' // LIVE-SLIDE-VIEWER-SYNC
 import { useDeckChangedNotice } from '@/hooks/use-deck-changed-notice'
 import { StudioDeckChangedNotice } from '@/components/builder/studio-deck-changed-notice'
 import { TextBoxFormatting, type RefineElementRequest, type SlideComposeViewerApi, type StudioIntroductionSafety, type StudioComposeSelectionContext, type StudioElementGenerationLease, type StudioPartialNativeReadback } from '@/components/presentation-viewer'
@@ -3404,8 +3405,11 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const [viewerLiveSlideCount, setViewerLiveSlideCount] = useState<ViewerLiveSlideCountOverride | null>(null) // LIVE-SLIDE-VIEWER-SYNC
   const liveSyncedSlideCount = applyViewerLiveSlideCount(effectiveSlideCount, viewerLiveSlideCount, effectivePresentationId) // LIVE-SLIDE-VIEWER-SYNC
   const handleViewerLiveSlideCountChange = useCallback((pid: string, count: number) => { if (!STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED) return; const next = normalizeViewerLiveSlideCountReport(pid, count); if (!next) return; setViewerLiveSlideCount(prev => (prev && prev.presentationId === next.presentationId && prev.count === next.count ? prev : next)) }, []) // LIVE-SLIDE-VIEWER-SYNC
+  const refreshViewerLiveSlideCountFromInventory = useCallback((pid: string) => { if (!STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED || !pid || LAYOUT_URL_CONFIG_ERROR) return; void fetchSlideInventory({ baseUrl: getLayoutServiceUrl(), presentationId: pid, fetchImpl: layoutApiFetchFor(pid, 'view') }).then(res => { if (res.kind === 'ok' && res.inventory.slideCount > 0) handleViewerLiveSlideCountChange(pid, res.inventory.slideCount) }).catch(() => {}) }, [handleViewerLiveSlideCountChange]) // LIVE-SLIDE-VIEWER-SYNC
+  const handleThumbnailInvalidatedWithLiveCount = useCallback((pid: string) => { invalidateThumbnailUrls(pid); if (STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED && !STUDIO_DECK_CHANGED_NOTICE_ENABLED) refreshViewerLiveSlideCountFromInventory(pid) }, [invalidateThumbnailUrls, refreshViewerLiveSlideCountFromInventory]) // LIVE-SLIDE-VIEWER-SYNC
   const viewerLiveSlideCountSessionRef = useRef<string | null>(currentSessionId ?? null) // LIVE-SLIDE-VIEWER-SYNC
-  useEffect(() => { const nextSession = currentSessionId ?? null; const sessionChanged = viewerLiveSlideCountSessionRef.current !== nextSession; viewerLiveSlideCountSessionRef.current = nextSession; setViewerLiveSlideCount(prev => (!sessionChanged && prev && effectivePresentationId && prev.presentationId === effectivePresentationId ? prev : null)) }, [effectivePresentationId, currentSessionId]) // LIVE-SLIDE-VIEWER-SYNC
+  useEffect(() => { const nextSession = currentSessionId ?? null; const sessionChanged = viewerLiveSlideCountSessionRef.current !== nextSession; viewerLiveSlideCountSessionRef.current = nextSession; setViewerLiveSlideCount(prev => (!sessionChanged && prev && effectivePresentationId && prev.presentationId === effectivePresentationId ? prev : null)); if (!STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED || !effectivePresentationId) return; const state = getViewerDeckState(); if (state.presentationId === effectivePresentationId && state.slideCount) handleViewerLiveSlideCountChange(state.presentationId, state.slideCount); else if (!STUDIO_DECK_CHANGED_NOTICE_ENABLED) refreshViewerLiveSlideCountFromInventory(effectivePresentationId) }, [effectivePresentationId, currentSessionId, handleViewerLiveSlideCountChange, refreshViewerLiveSlideCountFromInventory]) // LIVE-SLIDE-VIEWER-SYNC
+  useEffect(() => { if (!STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED) return; const syncFromViewer = () => { const state = getViewerDeckState(); if (state.presentationId && state.slideCount) handleViewerLiveSlideCountChange(state.presentationId, state.slideCount) }; syncFromViewer(); return onViewerDeckState(syncFromViewer) }, [handleViewerLiveSlideCountChange]) // LIVE-SLIDE-VIEWER-SYNC
   const effectivePresentationUrl = useMemo(
     () => {
       const fillingId = studioShell ? studioPartialTargetId : buildNarration.buildPresentationId
@@ -8300,7 +8304,6 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
             presentationUrl={effectivePresentationUrl}
             presentationId={effectivePresentationId}
             slideCount={effectiveSlideCount}
-            onLiveSlideCountChange={STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED ? handleViewerLiveSlideCountChange : undefined} // LIVE-SLIDE-VIEWER-SYNC
             slideStructure={effectiveSlideStructure}
             strawmanPreviewUrl={strawmanPreviewUrl}
             finalPresentationUrl={finalPresentationUrl}
@@ -8558,6 +8561,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                 : {}
             }
             onThumbnailInvalidated={studioShell ? invalidateThumbnailUrls : undefined}
+            {...((STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED && studioShell ? { onThumbnailInvalidated: handleThumbnailInvalidatedWithLiveCount } : {}) as { onThumbnailInvalidated?: (presentationId: string) => void })} // LIVE-SLIDE-VIEWER-SYNC
             onThumbnailMutationCapture={studioShell ? captureThumbnailMutation : undefined}
             studioOwnerUserId={studioShell ? authScopeUserId : undefined}
             templateCurrentSlideIndex={templateSourceSlideIndex}

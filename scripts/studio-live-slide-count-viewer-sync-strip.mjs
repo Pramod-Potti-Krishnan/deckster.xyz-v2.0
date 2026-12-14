@@ -1,8 +1,8 @@
 // Pure zero-I/O strip for OWNER-G #678 follow-up: PresentationViewer manual CRUD & inventory -> live slide count sync.
 // Reuses existing default-OFF flag NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED (no new .env.example block).
-// Restores every modified file byte-for-byte to origin/uat base e72acea7bd637fb9e362b8da0c39428f764982e6.
+// Restores every modified file byte-for-byte to origin/uat base be881a848abde25828d20166391e918b2a28c157.
 
-export const STUDIO_LIVE_SLIDE_COUNT_VIEWER_SYNC_BASE_COMMIT = 'e72acea7bd637fb9e362b8da0c39428f764982e6'
+export const STUDIO_LIVE_SLIDE_COUNT_VIEWER_SYNC_BASE_COMMIT = 'be881a848abde25828d20166391e918b2a28c157'
 
 export const STUDIO_LIVE_SLIDE_COUNT_VIEWER_SYNC_FLAGS = [
   'NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED',
@@ -15,8 +15,6 @@ export const STUDIO_LIVE_SLIDE_COUNT_VIEWER_SYNC_REGISTRY_LINES = [
 
 export const STUDIO_LIVE_SLIDE_COUNT_VIEWER_SYNC_SCOPE_FILES = [
   'app/builder/page.tsx',
-  'components/builder/presentation-area.tsx',
-  'components/presentation-viewer.tsx',
   'lib/studio-live-slide-list.ts',
   'scripts/studio-later-changes.mjs',
   'scripts/studio-live-slide-count-viewer-sync-strip.mjs',
@@ -40,11 +38,7 @@ export function stripStudioLiveSlideCountViewerSync(rel, text) {
     }
     return out
   }
-  if (
-    rel === 'app/builder/page.tsx' ||
-    rel === 'components/builder/presentation-area.tsx' ||
-    rel === 'components/presentation-viewer.tsx'
-  ) {
+  if (rel === 'app/builder/page.tsx') {
     return text.replace(MARKED_LINE_RE, '')
   }
   if (rel === 'lib/studio-live-slide-list.ts') {

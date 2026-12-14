@@ -137,66 +137,88 @@ function runCoreLibChecks(libSrc) {
   assert.equal(libOn.applyViewerLiveSlideCount(3, { presentationId: 'p1', count: -1 }, 'p1'), 3, 'negative override ignored')
 }
 
-function runWiringChecks({ viewerSrc, areaSrc, pageSrc }) {
-  // PresentationViewer wiring
-  assert.ok(
-    viewerSrc.includes('onLiveSlideCountChange?: (presentationId: string, count: number) => void // LIVE-SLIDE-VIEWER-SYNC'),
-    'PresentationViewerProps exposes onLiveSlideCountChange',
-  )
-  assert.ok(
-    viewerSrc.includes('onLiveSlideCountChange, // LIVE-SLIDE-VIEWER-SYNC'),
-    'PresentationViewer destructures onLiveSlideCountChange',
-  )
-  assert.ok(
-    viewerSrc.includes('if (!STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED || !pid || !Number.isFinite(count) || count <= 0) return; onLiveSlideCountChangeRef.current?.(pid, Math.floor(count))'),
-    'PresentationViewer gates reportLiveSlideCount behind STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED',
-  )
-  // All CRUD + settled inventory + settled poll paths fire reportLiveSlideCount
-  assert.ok(
-    viewerSrc.includes('commit(setTotalSlides, newTotal)\n        reportLiveSlideCount(expectedOwner.presentationId ?? presentationId, newTotal) // LIVE-SLIDE-VIEWER-SYNC'),
-    'handleAddSlide reports live slide count',
-  )
-  assert.ok(
-    viewerSrc.includes('mutation.commit(setTotalSlides, newTotal)\n        if (mutation.isCurrent()) reportLiveSlideCount((studioShell ? slideMutationOwnerRef.current.presentationId : presentationId) ?? presentationId, newTotal) // LIVE-SLIDE-VIEWER-SYNC'),
-    'handleDuplicateSlide reports live slide count',
-  )
-  assert.ok(
-    viewerSrc.includes('mutation.commit(setTotalSlides, remainingCount)\n      if (mutation.isCurrent()) reportLiveSlideCount((studioShell ? slideMutationOwnerRef.current.presentationId : presentationId) ?? presentationId, remainingCount) // LIVE-SLIDE-VIEWER-SYNC'),
-    'handleConfirmDelete reports live slide count',
-  )
-  assert.ok(
-    viewerSrc.includes('reportLiveSlideCount(presentationId, railIdentityRows.length)'),
-    'settled slide-rail inventory refresh reports live slide count',
-  )
-  assert.ok(
-    viewerSrc.includes('reportLiveSlideCount(presentationId, polledLiveCount)'),
-    'settled viewer poll reports live slide count',
-  )
+const NOTICE_REL = 'lib/studio-deck-changed-notice.ts'
 
-  // PresentationArea wiring
-  assert.ok(
-    areaSrc.includes('onLiveSlideCountChange?: (presentationId: string, count: number) => void // LIVE-SLIDE-VIEWER-SYNC'),
-    'PresentationAreaProps declares onLiveSlideCountChange',
+function loadTsModule(src, fileName, env = {}) {
+  const { outputText } = ts.transpileModule(src, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    fileName,
+  })
+  const mod = { exports: {} }
+  vm.runInNewContext(
+    outputText,
+    { exports: mod.exports, module: mod, process: { env: { ...env } }, Math, Number, String, Object, Array, Set, Map, Date, RegExp, Error, console },
+    { filename: fileName },
   )
-  assert.equal(
-    (areaSrc.match(/onLiveSlideCountChange=\{onLiveSlideCountChange\}/g) ?? []).length,
-    1,
-    'PresentationArea threads onLiveSlideCountChange to PresentationViewer exactly once',
+  return mod.exports
+}
+
+function runViewerBusBridgeChecks(libSrc, noticeSrc) {
+  const libOn = loadLib(libSrc, { [FLAG]: 'true' })
+  const noticeOn = loadTsModule(noticeSrc, NOTICE_REL, { NEXT_PUBLIC_STUDIO_DECK_CHANGED_NOTICE: 'true' })
+  let override = null
+  const unsub = noticeOn.onViewerDeckState(() => {
+    const state = noticeOn.getViewerDeckState()
+    const next = libOn.normalizeViewerLiveSlideCountReport(state.presentationId, state.slideCount)
+    if (next) override = next
+  })
+  try {
+    // Initial deck load: 3 slides
+    noticeOn.reportViewerDeckState({ presentationId: 'p1', slideCount: 3, unsaved: false })
+    assert.equal(libOn.applyViewerLiveSlideCount(3, override, 'p1'), 3)
+    // Manual Add Blank Slide in PresentationViewer: totalSlides 3 -> 4
+    noticeOn.reportViewerDeckState({ presentationId: 'p1', slideCount: 4, unsaved: false })
+    assert.equal(libOn.applyViewerLiveSlideCount(3, override, 'p1'), 4)
+    assert.equal(libOn.buildLiveMentionSlides(makeOutline(['A', 'B', 'C']), libOn.applyViewerLiveSlideCount(3, override, 'p1'), true).length, 4)
+    // Manual Duplicate Slide: totalSlides 4 -> 5
+    noticeOn.reportViewerDeckState({ presentationId: 'p1', slideCount: 5, unsaved: false })
+    assert.equal(libOn.applyViewerLiveSlideCount(3, override, 'p1'), 5)
+    // Manual Delete Slide: totalSlides 5 -> 2
+    noticeOn.reportViewerDeckState({ presentationId: 'p1', slideCount: 2, unsaved: false })
+    assert.equal(libOn.applyViewerLiveSlideCount(3, override, 'p1'), 2)
+    // Stale override for p1 is ignored when active deck switches to p2
+    assert.equal(libOn.applyViewerLiveSlideCount(6, override, 'p2'), 6)
+  } finally {
+    unsub()
+  }
+}
+
+function runWiringChecks({ viewerSrc, pageSrc }) {
+  // PresentationViewer ALREADY publishes live totalSlides via reportViewerDeckState (0 edits to viewer!)
+  assert.ok(
+    viewerSrc.includes("reportViewerDeckState({ presentationId: presentationId ?? null, slideCount: iframeReady && totalSlides > 0 ? totalSlides : null, unsaved: saveStatus !== 'saved' })"),
+    'PresentationViewer publishes live totalSlides via reportViewerDeckState',
   )
 
   // app/builder/page.tsx wiring
+  assert.ok(
+    pageSrc.includes("import { getViewerDeckState, onViewerDeckState } from '@/lib/studio-deck-changed-notice' // LIVE-SLIDE-VIEWER-SYNC"),
+    'builder imports getViewerDeckState and onViewerDeckState',
+  )
   assert.ok(
     pageSrc.includes('const liveSyncedSlideCount = applyViewerLiveSlideCount(effectiveSlideCount, viewerLiveSlideCount, effectivePresentationId) // LIVE-SLIDE-VIEWER-SYNC'),
     'builder computes liveSyncedSlideCount via applyViewerLiveSlideCount',
   )
   assert.ok(
+    pageSrc.includes('useEffect(() => { if (!STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED) return; const syncFromViewer = () => { const state = getViewerDeckState(); if (state.presentationId && state.slideCount) handleViewerLiveSlideCountChange(state.presentationId, state.slideCount) }; syncFromViewer(); return onViewerDeckState(syncFromViewer) }, [handleViewerLiveSlideCountChange]) // LIVE-SLIDE-VIEWER-SYNC'),
+    'builder subscribes to onViewerDeckState ONLY when STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED is true',
+  )
+  assert.ok(
+    pageSrc.includes('const refreshViewerLiveSlideCountFromInventory = useCallback((pid: string) => { if (!STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED || !pid || LAYOUT_URL_CONFIG_ERROR) return; void fetchSlideInventory({ baseUrl: getLayoutServiceUrl(), presentationId: pid, fetchImpl: layoutApiFetchFor(pid, \'view\') })'),
+    'builder provides fail-soft fetchSlideInventory fallback for environments with deck-changed-notice OFF',
+  )
+  assert.ok(
+    pageSrc.includes('const handleThumbnailInvalidatedWithLiveCount = useCallback((pid: string) => { invalidateThumbnailUrls(pid); if (STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED && !STUDIO_DECK_CHANGED_NOTICE_ENABLED) refreshViewerLiveSlideCountFromInventory(pid) }'),
+    'builder refreshes live slide count on manual CRUD thumbnail invalidation when deck-changed-notice is OFF',
+  )
+  assert.ok(
+    pageSrc.includes('{...((STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED && studioShell ? { onThumbnailInvalidated: handleThumbnailInvalidatedWithLiveCount } : {}) as { onThumbnailInvalidated?: (presentationId: string) => void })} // LIVE-SLIDE-VIEWER-SYNC'),
+    'builder overrides onThumbnailInvalidated ONLY when STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED is true',
+  )
+  assert.ok(
     pageSrc.includes('const sessionChanged = viewerLiveSlideCountSessionRef.current !== nextSession') &&
       pageSrc.includes('prev.presentationId === effectivePresentationId ? prev : null'),
     'builder resets viewerLiveSlideCount on session or presentation change',
-  )
-  assert.ok(
-    pageSrc.includes('onLiveSlideCountChange={STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED ? handleViewerLiveSlideCountChange : undefined} // LIVE-SLIDE-VIEWER-SYNC'),
-    'builder passes onLiveSlideCountChange ONLY when STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED is true',
   )
   assert.ok(
     pageSrc.includes('if (STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED && chatCommandsPage && liveSyncedSlideCount !== effectiveSlideCount) { const liveSlides = buildLiveMentionSlides(chatCommandsSlides, liveSyncedSlideCount, true)'),
@@ -228,16 +250,17 @@ async function check(name, fn) {
 }
 
 const libSrc = read(LIB_REL)
+const noticeSrc = read(NOTICE_REL)
 const viewerSrc = read(VIEWER_REL)
-const areaSrc = read(AREA_REL)
 const pageSrc = read(PAGE_REL)
 
-await check('1. Pure lib behavior: OFF parity, Add Blank (3->4), Duplicate (4->5), Delete (5->4->3->2), stale presentationId ignored, invalid reports rejected', () => {
+await check('1. Pure lib behavior & viewer-state bus bridge: OFF parity, Add Blank (3->4), Duplicate (4->5), Delete (5->4->3->2), stale presentationId ignored, invalid reports rejected', () => {
   runCoreLibChecks(libSrc)
+  runViewerBusBridgeChecks(libSrc, noticeSrc)
 })
 
-await check('2. Real wiring across PresentationViewer, PresentationArea, and app/builder/page.tsx (CRUD + inventory + poll + session reset + flag OFF guard)', () => {
-  runWiringChecks({ viewerSrc, areaSrc, pageSrc })
+await check('2. Real wiring across PresentationViewer (reportViewerDeckState, 0 edits) and app/builder/page.tsx (onViewerDeckState + inventory fallback + session reset + flag OFF guard)', () => {
+  runWiringChecks({ viewerSrc, pageSrc })
 })
 
 await check('3. Strip restores every modified file byte-for-byte to origin/uat base (stack-tolerant) and is idempotent; stripLaterChanges agrees', () => {
@@ -264,9 +287,11 @@ await check('3. Strip restores every modified file byte-for-byte to origin/uat b
   assert.ok(LATER_STRIPS.includes(stripStudioLiveSlideCountViewerSync))
 })
 
-await check('4. Strict file fence (F-owned files, .env.example, schema, package/lockfiles untouched) & key-scan clean', () => {
+await check('4. Stack-safe file fence (viewer, presentation-area, F-owned files, .env.example, schema, package/lockfiles untouched) & key-scan clean', () => {
   const base = STUDIO_LIVE_SLIDE_COUNT_VIEWER_SYNC_BASE_COMMIT
   for (const rel of [
+    VIEWER_REL,
+    AREA_REL,
     '.env.example',
     'components/builder/voice-call/companion-player.tsx',
     'components/builder/voice-call/layered-face.ts',
@@ -284,7 +309,7 @@ await check('4. Strict file fence (F-owned files, .env.example, schema, package/
   }
   assert.equal(/^\s*import\s/m.test(libSrc), false, 'lib/studio-live-slide-list.ts remains import-free')
   const secretRe = /\b(sk_live_|sk_test_|eyJhbGciOi[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|sb_secret_)\b/
-  const scanned = git('diff', base, '--', LIB_REL, VIEWER_REL, AREA_REL, PAGE_REL)
+  const scanned = git('diff', base, '--', LIB_REL, PAGE_REL)
   assert.equal(secretRe.test(scanned), false, 'hardcoded secret detected')
 })
 
@@ -297,14 +322,14 @@ const LIB_MUTANTS = [
 ]
 
 const WIRING_MUTANTS = [
-  ['M6: handleAddSlide omits reportLiveSlideCount', 'reportLiveSlideCount(expectedOwner.presentationId ?? presentationId, newTotal) // LIVE-SLIDE-VIEWER-SYNC', '', 'viewer'],
-  ['M7: handleDuplicateSlide omits reportLiveSlideCount', 'if (mutation.isCurrent()) reportLiveSlideCount((studioShell ? slideMutationOwnerRef.current.presentationId : presentationId) ?? presentationId, newTotal) // LIVE-SLIDE-VIEWER-SYNC', '', 'viewer'],
-  ['M8: handleConfirmDelete omits reportLiveSlideCount', 'if (mutation.isCurrent()) reportLiveSlideCount((studioShell ? slideMutationOwnerRef.current.presentationId : presentationId) ?? presentationId, remainingCount) // LIVE-SLIDE-VIEWER-SYNC', '', 'viewer'],
-  ['M9: settled slide-rail inventory omits reportLiveSlideCount', 'reportLiveSlideCount(presentationId, railIdentityRows.length)', '', 'viewer'],
-  ['M10: PresentationArea drops onLiveSlideCountChange forwarding', 'onLiveSlideCountChange={onLiveSlideCountChange} // LIVE-SLIDE-VIEWER-SYNC', '', 'area'],
-  ['M11: builder passes onLiveSlideCountChange unconditionally (even flag OFF)', 'onLiveSlideCountChange={STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED ? handleViewerLiveSlideCountChange : undefined} // LIVE-SLIDE-VIEWER-SYNC', 'onLiveSlideCountChange={handleViewerLiveSlideCountChange} // LIVE-SLIDE-VIEWER-SYNC', 'page'],
-  ['M12: builder omits chatCommandsPage liveSyncedSlideCount update', 'if (STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED && chatCommandsPage && liveSyncedSlideCount !== effectiveSlideCount) { const liveSlides = buildLiveMentionSlides(chatCommandsSlides, liveSyncedSlideCount, true); chatCommandsPage.slides = liveSlides; chatCommandsPage.currentSlide = liveSlides.length ? Math.min(Math.max(currentSlideIndex + 1, 1), liveSlides.length) : null } // LIVE-SLIDE-VIEWER-SYNC', '', 'page'],
-  ['M13: builder omits session/presentation reset effect', 'const sessionChanged = viewerLiveSlideCountSessionRef.current !== nextSession', 'const sessionChanged = false', 'page'],
+  ['M6: PresentationViewer drops reportViewerDeckState slideCount emission', "reportViewerDeckState({ presentationId: presentationId ?? null, slideCount: iframeReady && totalSlides > 0 ? totalSlides : null, unsaved: saveStatus !== 'saved' })", 'reportViewerDeckState(null)', 'viewer'],
+  ['M7: builder drops onViewerDeckState subscription', 'useEffect(() => { if (!STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED) return; const syncFromViewer = () => { const state = getViewerDeckState(); if (state.presentationId && state.slideCount) handleViewerLiveSlideCountChange(state.presentationId, state.slideCount) }; syncFromViewer(); return onViewerDeckState(syncFromViewer) }, [handleViewerLiveSlideCountChange]) // LIVE-SLIDE-VIEWER-SYNC', '', 'page'],
+  ['M8: builder subscribes to onViewerDeckState even when flag OFF', 'useEffect(() => { if (!STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED) return; const syncFromViewer = () => {', 'useEffect(() => { const syncFromViewer = () => {', 'page'],
+  ['M9: builder drops fetchSlideInventory fallback', 'const refreshViewerLiveSlideCountFromInventory = useCallback((pid: string) => { if (!STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED || !pid || LAYOUT_URL_CONFIG_ERROR) return; void fetchSlideInventory({ baseUrl: getLayoutServiceUrl(), presentationId: pid, fetchImpl: layoutApiFetchFor(pid, \'view\') }).then(res => { if (res.kind === \'ok\' && res.inventory.slideCount > 0) handleViewerLiveSlideCountChange(pid, res.inventory.slideCount) }).catch(() => {}) }, [handleViewerLiveSlideCountChange]) // LIVE-SLIDE-VIEWER-SYNC', '', 'page'],
+  ['M10: builder overrides onThumbnailInvalidated unconditionally (even flag OFF)', '{...((STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED && studioShell ? { onThumbnailInvalidated: handleThumbnailInvalidatedWithLiveCount } : {}) as { onThumbnailInvalidated?: (presentationId: string) => void })} // LIVE-SLIDE-VIEWER-SYNC', 'onThumbnailInvalidated={handleThumbnailInvalidatedWithLiveCount} // LIVE-SLIDE-VIEWER-SYNC', 'page'],
+  ['M11: builder omits chatCommandsPage liveSyncedSlideCount update', 'if (STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED && chatCommandsPage && liveSyncedSlideCount !== effectiveSlideCount) { const liveSlides = buildLiveMentionSlides(chatCommandsSlides, liveSyncedSlideCount, true); chatCommandsPage.slides = liveSlides; chatCommandsPage.currentSlide = liveSlides.length ? Math.min(Math.max(currentSlideIndex + 1, 1), liveSlides.length) : null } // LIVE-SLIDE-VIEWER-SYNC', '', 'page'],
+  ['M12: builder omits session/presentation reset effect', 'const sessionChanged = viewerLiveSlideCountSessionRef.current !== nextSession', 'const sessionChanged = false', 'page'],
+  ['M13: builder omits elementAdd / elementRefine liveSyncedSlideCount runners', 'if (STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED && liveSyncedSlideCount !== effectiveSlideCount && elementRefineDirectiveRunnerRef.current)', 'if (false)', 'page'],
 ]
 
 let caught = 0
@@ -323,11 +348,10 @@ for (const [name, from, to] of LIB_MUTANTS) {
 }
 
 for (const [name, from, to, target] of WIRING_MUTANTS) {
-  const srcMap = { viewer: viewerSrc, area: areaSrc, page: pageSrc }
+  const srcMap = { viewer: viewerSrc, page: pageSrc }
   assert.ok(srcMap[target].includes(from), `wiring mutant anchor missing: ${name}`)
   const mutated = {
     viewerSrc: target === 'viewer' ? viewerSrc.replace(from, to) : viewerSrc,
-    areaSrc: target === 'area' ? areaSrc.replace(from, to) : areaSrc,
     pageSrc: target === 'page' ? pageSrc.replace(from, to) : pageSrc,
   }
   let failed = false

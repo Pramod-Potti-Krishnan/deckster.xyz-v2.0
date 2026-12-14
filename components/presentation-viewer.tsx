@@ -84,7 +84,6 @@ import { isDeckSaveRefused, reportDeckSaveRefused } from '@/lib/studio-deck-save
 import { STUDIO_SLIDE_RAIL_V2, SLIDE_RAIL_V2_DEFAULT_WIDTH } from '@/lib/studio-slide-rail-v2'
 import { STUDIO_TOP_BAR_V2_ENABLED, publishStudioDeckSaveState } from '@/lib/studio-top-bar-v2'
 import { STUDIO_THEME_BLANK_NOTE_ENABLED, themeBlankNote } from '@/lib/studio-theme-blank-note'
-import { STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED } from '@/lib/studio-live-slide-list' // LIVE-SLIDE-VIEWER-SYNC
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
@@ -307,7 +306,6 @@ interface PresentationViewerProps {
   showControls?: boolean
   downloadControls?: React.ReactNode
   onSlideChange?: (slideNumber: number) => void
-  onLiveSlideCountChange?: (presentationId: string, count: number) => void // LIVE-SLIDE-VIEWER-SYNC
   studioPartialArtifact?: boolean
   onStudioPartialNativeReadback?: (readback: StudioPartialNativeReadback) => void
   onThumbnailInvalidated?: (presentationId: string) => void
@@ -675,7 +673,6 @@ export function PresentationViewer({
   showControls = true,
   downloadControls,
   onSlideChange,
-  onLiveSlideCountChange, // LIVE-SLIDE-VIEWER-SYNC
   studioPartialArtifact = false,
   onStudioPartialNativeReadback,
   onThumbnailInvalidated,
@@ -845,9 +842,6 @@ export function PresentationViewer({
   const diagramStateTimersRef = useRef<Map<string, number>>(new Map())
   const pendingDiagramStatesRef = useRef<Map<string, DiagramRendererStateUpdate>>(new Map())
   const onSlideChangeRef = useRef(onSlideChange)
-  const onLiveSlideCountChangeRef = useRef(onLiveSlideCountChange) // LIVE-SLIDE-VIEWER-SYNC
-  onLiveSlideCountChangeRef.current = onLiveSlideCountChange // LIVE-SLIDE-VIEWER-SYNC
-  const reportLiveSlideCount = useCallback((pid: string | null | undefined, count: number) => { if (!STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED || !pid || !Number.isFinite(count) || count <= 0) return; onLiveSlideCountChangeRef.current?.(pid, Math.floor(count)) }, []) // LIVE-SLIDE-VIEWER-SYNC
   const onEditModeChangeRef = useRef(onEditModeChange) // INSERT-PERSIST: read at call time so the element-command callback keeps its identity
   onEditModeChangeRef.current = onEditModeChange // INSERT-PERSIST
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved')
@@ -1511,7 +1505,6 @@ export function PresentationViewer({
     refreshSignals: [totalSlides, railThumbnailFrames],
   })
   slideRailRefreshRef.current = refreshSlideRail
-  useEffect(() => { if (!STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED || !presentationId || !railIdentityRows || railIdentityRows.length <= 0 || isGenerating || studioPartialArtifact) return; reportLiveSlideCount(presentationId, railIdentityRows.length) }, [presentationId, railIdentityRows, isGenerating, studioPartialArtifact, reportLiveSlideCount]) // LIVE-SLIDE-VIEWER-SYNC
   // S-03 (flag NEXT_PUBLIC_STUDIO_DECK_MUTATION_REFRESH_ENABLED): a Director deck_mutation for this deck re-reads the inventory at once.
   useEffect(() => {
     if (!STUDIO_DECK_MUTATION_REFRESH_ENABLED || !presentationId) return
@@ -1894,7 +1887,6 @@ export function PresentationViewer({
           }
           const deckSyncSettled = STUDIO_DECK_SYNC_TRUTH_ENABLED ? syncTruthSettledTotals({ data, resolvedVisualTotal, building: deckSyncBuildingRef.current || hasComposeJobs }) : null // DECK-SYNC-TRUTH: after the base's floored totals above, a settled deck takes the viewer's own count (every tick, so a restored count comes down at the first poll)
           if (deckSyncSettled) { setTotalSlides(prev => prev === deckSyncSettled.total ? prev : deckSyncSettled.total); setVisualTotalSlides(prev => prev === deckSyncSettled.visualTotal ? prev : deckSyncSettled.visualTotal) } // DECK-SYNC-TRUTH
-          if (STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED && presentationId && !studioPartialArtifact && selectionIsCurrent()) { const polledLiveCount = deckSyncSettled ? deckSyncSettled.total : total; if (polledLiveCount > 0) reportLiveSlideCount(presentationId, polledLiveCount) } // LIVE-SLIDE-VIEWER-SYNC
 
           // Reset failure count on success
           setPollingFailureCount(prev => prev === 0 ? prev : 0)
@@ -2298,7 +2290,6 @@ export function PresentationViewer({
         }
         if (!isCurrentSlideMutation()) { reportRetiredAdd(); return }
         commit(setTotalSlides, newTotal)
-        reportLiveSlideCount(expectedOwner.presentationId ?? presentationId, newTotal) // LIVE-SLIDE-VIEWER-SYNC
         slideRailRefreshRef.current() // F8/S-03: re-read the slide inventory after the Add ack
         if (STUDIO_SLIDE_COUNT_SYNC_ENABLED) {
           commit(setVisualTotalSlides, visualTotalAfterCommit({
@@ -2432,7 +2423,6 @@ export function PresentationViewer({
         const newTotal = result.slide_count ?? result.data?.slideCount ?? totalSlides + 1
 
         mutation.commit(setTotalSlides, newTotal)
-        if (mutation.isCurrent()) reportLiveSlideCount((studioShell ? slideMutationOwnerRef.current.presentationId : presentationId) ?? presentationId, newTotal) // LIVE-SLIDE-VIEWER-SYNC
         if (STUDIO_SLIDE_COUNT_SYNC_ENABLED) {
           mutation.commit(setVisualTotalSlides, visualTotalAfterCommit({
             totalBefore: slideTotalsRef.current.total, visualBefore: slideTotalsRef.current.visual, totalAfter: newTotal,
@@ -2557,7 +2547,6 @@ export function PresentationViewer({
       const remainingCount = result.remaining_slide_count || (totalSlides - deletedCount)
 
       mutation.commit(setTotalSlides, remainingCount)
-      if (mutation.isCurrent()) reportLiveSlideCount((studioShell ? slideMutationOwnerRef.current.presentationId : presentationId) ?? presentationId, remainingCount) // LIVE-SLIDE-VIEWER-SYNC
       if (STUDIO_SLIDE_COUNT_SYNC_ENABLED) {
         mutation.commit(setVisualTotalSlides, visualTotalAfterCommit({
           totalBefore: slideTotalsRef.current.total, visualBefore: slideTotalsRef.current.visual, totalAfter: remainingCount,
@@ -3208,7 +3197,6 @@ export function PresentationViewer({
         setTotalSlides(newTotal) // SLIDE-OPS-VIA-VIEWER
         if (STUDIO_SLIDE_COUNT_SYNC_ENABLED) setVisualTotalSlides(visualTotalAfterCommit({ totalBefore: slideTotalsRef.current.total, visualBefore: slideTotalsRef.current.visual, totalAfter: newTotal })) // SLIDE-OPS-VIA-VIEWER
         setSlidesModifiedByCrud(true) // SLIDE-OPS-VIA-VIEWER
-        reportLiveSlideCount((studioShell ? slideMutationOwnerRef.current.presentationId : presentationId) ?? presentationId, newTotal) // LIVE-SLIDE-VIEWER-SYNC
       } // SLIDE-OPS-VIA-VIEWER
       return result // SLIDE-OPS-VIA-VIEWER
     } // SLIDE-OPS-VIA-VIEWER

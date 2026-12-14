@@ -89,7 +89,6 @@ export interface PresentationAreaProps {
   currentStage: number
   currentSlideIndex: number
   onSlideChange: (slideNum: number) => void
-  onLiveSlideCountChange?: (presentationId: string, count: number) => void // LIVE-SLIDE-VIEWER-SYNC
   currentStatus: any
   isGeneratingFinal: boolean
   isGeneratingStrawman: boolean
@@ -221,7 +220,6 @@ export function PresentationArea({
   currentStage,
   currentSlideIndex,
   onSlideChange,
-  onLiveSlideCountChange, // LIVE-SLIDE-VIEWER-SYNC
   currentStatus,
   isGeneratingFinal,
   isGeneratingStrawman,
@@ -429,7 +427,6 @@ export function PresentationArea({
             presentationUrl={presentationUrl}
             presentationId={presentationId}
             slideCount={slideCount}
-            onLiveSlideCountChange={onLiveSlideCountChange} // LIVE-SLIDE-VIEWER-SYNC
             completedBuildSnapshot={
               buildNarrationEnabled && !templateModeOn && buildNarration?.phase === 'complete'
               && buildNarration.buildId && buildNarration.buildPresentationId === presentationId
