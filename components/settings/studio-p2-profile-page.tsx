@@ -22,6 +22,8 @@ import { FirmLogoUploadField } from "@/components/settings/firm-logo-upload-fiel
 
 const FIRM_LOGO_UPLOAD_ENABLED = process.env.NEXT_PUBLIC_STUDIO_FIRM_LOGO_UPLOAD_ENABLED === "true" // CARD4-FIRM-LOGO
 
+import { ProfileCompanionsSection } from "@/components/settings/profile-companions-section" // PROFILE-COMPANIONS
+import { STUDIO_PROFILE_COMPANIONS_ENABLED } from "@/lib/studio-profile-companions" // PROFILE-COMPANIONS
 // PASS2 Profile page (NEXT_PUBLIC_STUDIO_P2_PROFILE_PAGE, default off, Studio shell only): /settings/profile in the shell's tokens, with every state spoken: loading, signed out,
 // a name or photo that could not be saved, and the saved confirmation. The same three things as before (display name, account photo, the way to Billing); no new action.
 export function StudioProfilePage() {
@@ -183,6 +185,7 @@ export function StudioProfilePage() {
           <small>{W.emailNote}</small>
         </div>
         {FIRM_LOGO_UPLOAD_ENABLED && <FirmLogoUploadField variant="studio" />}
+        {STUDIO_PROFILE_COMPANIONS_ENABLED && <ProfileCompanionsSection variant="studio" />} {/* PROFILE-COMPANIONS */}
         <div data-studio-p2-profile-plan="true">
           <div>
             <strong>{W.planTitle}</strong>

@@ -1,8 +1,8 @@
 // Pure zero-I/O strip for OWNER-G #678 follow-up: PresentationViewer manual CRUD & inventory -> live slide count sync.
 // Reuses existing default-OFF flag NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED (no new .env.example block).
-// Restores every modified file byte-for-byte to origin/uat base e7ceb00e1285000356c3e488c740e3697de2d9fb.
+// Restores every modified file byte-for-byte to origin/uat base e72acea7bd637fb9e362b8da0c39428f764982e6.
 
-export const STUDIO_LIVE_SLIDE_COUNT_VIEWER_SYNC_BASE_COMMIT = 'e7ceb00e1285000356c3e488c740e3697de2d9fb'
+export const STUDIO_LIVE_SLIDE_COUNT_VIEWER_SYNC_BASE_COMMIT = 'e72acea7bd637fb9e362b8da0c39428f764982e6'
 
 export const STUDIO_LIVE_SLIDE_COUNT_VIEWER_SYNC_FLAGS = [
   'NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED',
