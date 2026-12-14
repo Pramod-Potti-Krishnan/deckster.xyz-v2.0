@@ -640,14 +640,14 @@ await check('5. Strip restores modified files byte-for-byte to BASE_COMMIT, regi
   assert.equal((envNow.match(/^NEXT_PUBLIC_STUDIO_PROFILE_COMPANIONS_ENABLED="false"$/gm) || []).length, 1)
   assert.ok(!stripLaterEnvBlocks('.env.example', envNow).includes(FLAG))
 
-  // Strict ownership fence: 0 edits to F-owned files, #686 voice-call files, schema, or package files
+  // Strict ownership fence (stack-safe): #688's own scope and any unregistered diff must never touch F-owned files, #686 voice-call files, schema, or package files (later registered peers in LATER_CHANGE_FILES own their own files).
   const diffFiles = new Set([
     ...git('diff', '--name-only', STUDIO_PROFILE_COMPANIONS_BASE_COMMIT).split('\n').filter(Boolean),
     ...git('ls-files', '--others', '--exclude-standard').split('\n').filter(Boolean),
   ])
   const unregisteredDiff = [...diffFiles].filter(f => !LATER_CHANGE_FILES.has(f))
   assert.deepEqual(unregisteredDiff, [], `unexpected unregistered touched files: ${unregisteredDiff.join(', ')}`)
-  for (const f of diffFiles) {
+  for (const f of new Set([...STUDIO_PROFILE_COMPANIONS_SCOPE_FILES, ...unregisteredDiff])) {
     assert.ok(!f.startsWith('app/api/avatar/'), `must not touch F-owned ${f}`)
     assert.ok(!f.startsWith('components/studio-avatar-spawn/'), `must not touch F-owned ${f}`)
     assert.ok(!f.startsWith('components/builder/voice-call/'), `must not touch voice-call ${f}`)
