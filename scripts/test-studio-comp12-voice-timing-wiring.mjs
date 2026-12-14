@@ -468,9 +468,26 @@ function runFullBleedCssSuite(cssSrc = read(CSS_REL)) {
   assert.ok(block.includes('.dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-end'), 'dark mode high-contrast end/mute icon override (>=4.5:1)')
 }
 
-function stripPeers(rel, text) {
+const baseLaterChangesSrc = git('show', `${STUDIO_COMP12_VOICE_TIMING_WIRING_BASE_COMMIT}:scripts/studio-later-changes.mjs`)
+const baseStripsStart = baseLaterChangesSrc.indexOf('export const LATER_STRIPS = [')
+const baseStripsEnd = baseLaterChangesSrc.indexOf('// one line per later change, above this comment', baseStripsStart)
+const BASE_STRIP_COUNT = (baseLaterChangesSrc.slice(baseStripsStart, baseStripsEnd).match(/await import\(/g) ?? []).length
+
+function stripPeersAfter(rel, text) {
   const idx = LATER_STRIPS.indexOf(stripStudioComp12VoiceTimingWiring)
   return idx === -1 ? text : LATER_STRIPS.slice(idx + 1).reduceRight((out, s) => s(rel, out) ?? out, text)
+}
+
+function stripPeersBetweenBaseAndSelf(rel, text) {
+  const idx = LATER_STRIPS.indexOf(stripStudioComp12VoiceTimingWiring)
+  if (idx <= BASE_STRIP_COUNT) return text
+  return LATER_STRIPS.slice(BASE_STRIP_COUNT, idx).reduceRight((out, s) => s(rel, out) ?? out, text)
+}
+
+function stripAllPeersSinceBase(rel, text) {
+  const idx = LATER_STRIPS.indexOf(stripStudioComp12VoiceTimingWiring)
+  const peers = LATER_STRIPS.slice(BASE_STRIP_COUNT).filter((_s, offset) => BASE_STRIP_COUNT + offset !== idx)
+  return peers.reduceRight((out, s) => s(rel, out) ?? out, text)
 }
 
 let passed = 0
@@ -506,11 +523,12 @@ await check('7. Stack-safe strip identity, registry registration, and strict own
     assert.ok(rel !== 'lib/studio-my-companions.ts', `must not touch F-owned ${rel}`)
     assert.ok(rel !== 'lib/server/avatar-pack-access.ts', `must not touch F-owned ${rel}`)
     if (newFiles.has(rel)) continue
-    const cur = stripPeers(rel, read(rel))
-    const orig = stripPeers(rel, git('show', `${base}:${rel}`))
+    const cur = stripPeersAfter(rel, read(rel))
     const stripped = stripStudioComp12VoiceTimingWiring(rel, cur)
-    assert.equal(stripped, orig, `${rel} strip restores base byte-for-byte`)
-    assert.equal(stripStudioComp12VoiceTimingWiring(rel, stripped), orig, `${rel} strip is idempotent`)
+    assert.equal(stripStudioComp12VoiceTimingWiring(rel, stripped), stripped, `${rel} strip is idempotent`)
+    const restored = stripPeersBetweenBaseAndSelf(rel, stripped)
+    const orig = stripPeersBetweenBaseAndSelf(rel, git('show', `${base}:${rel}`))
+    assert.equal(restored, orig, `${rel} strip restores base byte-for-byte`)
     assert.equal(stripLaterChanges(rel, read(rel)), stripLaterChanges(rel, git('show', `${base}:${rel}`)), `${rel} stripLaterChanges parity`)
   }
   for (const fOwned of [
@@ -523,7 +541,7 @@ await check('7. Stack-safe strip identity, registry registration, and strict own
     'prisma/schema.prisma',
     'package.json',
   ]) {
-    assert.equal(stripPeers(fOwned, read(fOwned)), stripPeers(fOwned, git('show', `${base}:${fOwned}`)), `${fOwned} untouched`)
+    assert.equal(stripAllPeersSinceBase(fOwned, read(fOwned)), stripAllPeersSinceBase(fOwned, git('show', `${base}:${fOwned}`)), `${fOwned} untouched`)
   }
 })
 
