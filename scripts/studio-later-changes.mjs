@@ -163,6 +163,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-voice-profile-timing-strip.mjs')).STUDIO_VOICE_PROFILE_TIMING_SCOPE_FILES, // LATER-CHANGE: OWNER-G, CA2-228 G-N1 companion voice profile selection and G-N2 utterance timing signal (NEXT_PUBLIC_STUDIO_VOICE_PRESENTER_PROFILE_ENABLED / NEXT_PUBLIC_STUDIO_VOICE_TIMING_SIGNAL_ENABLED)
   ...(await import('./studio-profile-companions-strip.mjs')).STUDIO_PROFILE_COMPANIONS_SCOPE_FILES, // LATER-CHANGE: OWNER-G, CA2-231 COMP-2 profile page companions grid, primary selection and /studio/companions redirect (NEXT_PUBLIC_STUDIO_PROFILE_COMPANIONS_ENABLED)
   ...(await import('./studio-set-vercel-uat-var-strip.mjs')).STUDIO_SET_VERCEL_UAT_VAR_SCOPE_FILES, // LATER-CHANGE: OWNER-G, G-VAR-1 self-service UAT-only Vercel env var workflow (CA2-259)
+  ...(await import('./studio-avatar-comp2-strip.mjs')).AVATAR_COMP2_SCOPE_FILES, // LATER-CHANGE: OWNER-F, CA2-228 F-N5 COMP-2 primary companion contract and /api/avatar/companions persistence (NEXT_PUBLIC_STUDIO_AVATAR_PRIMARY_COMPANION_ENABLED)
   // one line per later change, above this comment
 ])
 
@@ -270,6 +271,7 @@ export const LATER_ENV_BLOCKS = [
   (await import('./studio-avatar-fn1-fn4-strip.mjs')).AVATAR_FN1_FN4_ENV_BLOCK, // LATER-CHANGE: OWNER-F, CA2-228 F-N1..F-N4 presenter profile, lip sync, smooth gestures, steady clay setting (NEXT_PUBLIC_STUDIO_AVATAR_PRESENTER_PROFILE_ENABLED / _LIP_SYNC_ENABLED / _SMOOTH_GESTURES_ENABLED / _CLAY_SETTING_ENABLED)
   (await import('./studio-voice-profile-timing-strip.mjs')).STUDIO_VOICE_PROFILE_TIMING_ENV_BLOCK, // LATER-CHANGE: OWNER-G, CA2-228 G-N1 companion voice profile selection and G-N2 utterance timing signal (NEXT_PUBLIC_STUDIO_VOICE_PRESENTER_PROFILE_ENABLED / NEXT_PUBLIC_STUDIO_VOICE_TIMING_SIGNAL_ENABLED)
   (await import('./studio-profile-companions-strip.mjs')).STUDIO_PROFILE_COMPANIONS_ENV_BLOCK, // LATER-CHANGE: OWNER-G, CA2-231 COMP-2 profile page companions grid, primary selection and /studio/companions redirect (NEXT_PUBLIC_STUDIO_PROFILE_COMPANIONS_ENABLED)
+  (await import('./studio-avatar-comp2-strip.mjs')).AVATAR_COMP2_ENV_BLOCK, // LATER-CHANGE: OWNER-F, CA2-228 F-N5 COMP-2 primary companion contract and /api/avatar/companions persistence (NEXT_PUBLIC_STUDIO_AVATAR_PRIMARY_COMPANION_ENABLED)
   // one line per later change, above this comment
 ]
 
@@ -408,6 +410,7 @@ export const LATER_STRIPS = [
   (await import('./studio-voice-profile-timing-strip.mjs')).stripStudioVoiceProfileTiming, // LATER-CHANGE: OWNER-G, CA2-228 G-N1 companion voice profile selection and G-N2 utterance timing signal (NEXT_PUBLIC_STUDIO_VOICE_PRESENTER_PROFILE_ENABLED / NEXT_PUBLIC_STUDIO_VOICE_TIMING_SIGNAL_ENABLED)
   (await import('./studio-profile-companions-strip.mjs')).stripStudioProfileCompanions, // LATER-CHANGE: OWNER-G, CA2-231 COMP-2 profile page companions grid, primary selection and /studio/companions redirect (NEXT_PUBLIC_STUDIO_PROFILE_COMPANIONS_ENABLED)
   (await import('./studio-set-vercel-uat-var-strip.mjs')).stripStudioSetVercelUatVar, // LATER-CHANGE: OWNER-G, G-VAR-1 self-service UAT-only Vercel env var workflow (CA2-259)
+  (await import('./studio-avatar-comp2-strip.mjs')).stripAvatarComp2, // LATER-CHANGE: OWNER-F, CA2-228 F-N5 COMP-2 primary companion contract and /api/avatar/companions persistence (NEXT_PUBLIC_STUDIO_AVATAR_PRIMARY_COMPANION_ENABLED)
   // one line per later change, above this comment
 ]
 

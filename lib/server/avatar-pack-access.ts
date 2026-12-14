@@ -21,6 +21,10 @@ export const MY_COMPANIONS_FLAG = 'NEXT_PUBLIC_STUDIO_MY_COMPANIONS'
 export const STUDIO_SHELL_FLAG = 'NEXT_PUBLIC_STUDIO_V4_SHELL'
 /** F-N1 presenter profile flag (default-off; requires shell + my-companions + this flag all exact "true"). */
 export const PRESENTER_PROFILE_FLAG = ['NEXT_PUBLIC_STUDIO', 'AVATAR_PRESENTER_PROFILE', 'ENABLED'].join('_')
+/** F-N5 primary companion flag (default-off; requires shell + my-companions + this flag all exact "true", independent of F-N1). */
+export const PRIMARY_COMPANION_FLAG = ['NEXT_PUBLIC_STUDIO', 'AVATAR_PRIMARY_COMPANION', 'ENABLED'].join('_')
+export const STOCK_COMPANION_IDS: readonly string[] = Object.freeze(['felix', 'bob', 'maya'])
+export const DEFAULT_PRIMARY_COMPANION_ID = 'felix'
 export const REGISTRY_VAR = 'AVATAR_COMPANIONS_REGISTRY'
 export const REGISTRY_MAX_ENTRIES = 20
 export const REGISTRY_MAX_CHARS = 100_000
@@ -34,7 +38,7 @@ export const PROFILE_BODY_MAX = 4096
 export type PresenterLabel = 'man' | 'woman' | 'boy' | 'girl' | 'neutral'
 export type PresenterVoiceId = 'andrew' | 'ava' | 'alloy'
 export interface PresenterProfile { voice_id: PresenterVoiceId; label: PresenterLabel }
-export interface StoredPresenterProfiles { default_profile?: PresenterProfile; by_pack: Record<string, PresenterProfile> }
+export interface StoredPresenterProfiles { default_profile?: PresenterProfile; by_pack: Record<string, PresenterProfile>; primary_companion_id?: string }
 export interface PresenterProfileStore {
   read(userId: string, request: RequestLike): Promise<StoredPresenterProfiles | null>
   write(userId: string, state: StoredPresenterProfiles): Promise<string | null>
@@ -152,6 +156,27 @@ export function presenterProfileOn(env: Env): boolean {
   return studioMyCompanionsOn(env) && env[PRESENTER_PROFILE_FLAG] === 'true'
 }
 
+/** F-N5 primary companion flag: shell + my-companions + primary-companion, each exact "true" (independent of F-N1). */
+export function primaryCompanionOn(env: Env): boolean {
+  return studioMyCompanionsOn(env) && env[PRIMARY_COMPANION_FLAG] === 'true'
+}
+
+function isStockCompanionId(value: unknown): value is string {
+  return typeof value === 'string' && STOCK_COMPANION_IDS.includes(value)
+}
+
+function isValidPrimaryCompanionId(value: unknown): value is string {
+  return isStockCompanionId(value) || (typeof value === 'string' && PACK_ID_PATTERN.test(value))
+}
+
+function resolveLivePrimaryCompanion(storedPrimary: unknown, ownedLive: readonly { id: string }[]): string {
+  if (isStockCompanionId(storedPrimary)) return storedPrimary
+  if (typeof storedPrimary === 'string' && PACK_ID_PATTERN.test(storedPrimary) && ownedLive.some(entry => entry.id === storedPrimary)) {
+    return storedPrimary
+  }
+  return DEFAULT_PRIMARY_COMPANION_ID
+}
+
 // ---- presenter profile rules (inline; file is import-free) ----
 const PROFILE_LABELS: readonly PresenterLabel[] = ['man', 'woman', 'boy', 'girl', 'neutral']
 const PROFILE_VOICES: readonly PresenterVoiceId[] = ['andrew', 'ava', 'alloy']
@@ -193,7 +218,12 @@ export function sanitizeStoredProfiles(raw: unknown): StoredPresenterProfiles {
       kept++
     }
   }
-  return def !== null ? { default_profile: def, by_pack: byPack } : { by_pack: byPack }
+  const primary = ownKey(record, 'primary_companion_id') && isValidPrimaryCompanionId(record.primary_companion_id)
+    ? record.primary_companion_id
+    : undefined
+  const out: StoredPresenterProfiles = def !== null ? { default_profile: def, by_pack: byPack } : { by_pack: byPack }
+  if (primary !== undefined) out.primary_companion_id = primary
+  return out
 }
 
 function ownPackProfile(map: Record<string, PresenterProfile>, packId: string): PresenterProfile | null {
@@ -296,6 +326,10 @@ function badProfile(): Response {
   return new Response(JSON.stringify({ error: 'Invalid presenter profile' }), { status: 400, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })
 }
 
+function badPrimary(): Response {
+  return new Response(JSON.stringify({ error: 'Invalid primary companion' }), { status: 400, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })
+}
+
 async function readStoredProfiles(store: PresenterProfileStore | undefined, userId: string, request: RequestLike): Promise<StoredPresenterProfiles> {
   if (!store || typeof store.read !== 'function') return { by_pack: {} }
   try {
@@ -332,11 +366,12 @@ function profileResponse(body: unknown, setCookie: string | null): Response {
   return new Response(JSON.stringify(body), { status: 200, headers })
 }
 
-/** GET /api/avatar/companions -> 200 `{ companions: [{ id, displayName, packBaseUrl }] }`: only this user's own live entries, `Cache-Control: private, no-store`. When F-N1 flag is on, resolves `presenter_profile` and accepts owner-only `PATCH`. Anything else is the one 404. */
+/** GET /api/avatar/companions -> 200 `{ companions: [{ id, displayName, packBaseUrl }] }`: only this user's own live entries, `Cache-Control: private, no-store`. When F-N1 or F-N5 flag is on, resolves `presenter_profile` and/or `primary_companion_id` and accepts owner-only `PATCH`. Anything else is the one 404. */
 export async function handleCompanions(request: RequestLike, deps: AccessDeps): Promise<Response> {
   if (!studioMyCompanionsOn(deps.env)) return refuse()
   const profileOn = deps.env[PRESENTER_PROFILE_FLAG] === 'true'
-  if (!profileOn) {
+  const primaryOn = deps.env[PRIMARY_COMPANION_FLAG] === 'true'
+  if (!profileOn && !primaryOn) {
     if (!isReadMethod(request)) return refuse()
     const userId = await sessionUserId(deps)
     if (userId === null) return refuse()
@@ -349,25 +384,54 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
   if (userId === null) return refuse()
   const stored = await readStoredProfiles(deps.profileStore, userId, request)
   if (isReadMethod(request)) {
-    const defaultProfile = stored.default_profile ?? neutralProfile()
-    const companions: CompanionView[] = registryFromEnv(deps.env)
-      .filter(entry => !entry.erased && entry.owner.userId === userId)
-      .map(entry => ({
-        id: entry.id,
-        displayName: entry.displayName,
-        packBaseUrl: entry.packBaseUrl,
-        presenter_profile: ownPackProfile(stored.by_pack, entry.id) ?? entry.presenter_profile ?? stored.default_profile ?? neutralProfile(),
-      }))
-    return new Response(JSON.stringify({ companions, default_presenter_profile: defaultProfile }), {
+    const registry = registryFromEnv(deps.env)
+    const companions: CompanionView[] = profileOn
+      ? registry
+        .filter(entry => !entry.erased && entry.owner.userId === userId)
+        .map(entry => ({
+          id: entry.id,
+          displayName: entry.displayName,
+          packBaseUrl: entry.packBaseUrl,
+          presenter_profile: ownPackProfile(stored.by_pack, entry.id) ?? entry.presenter_profile ?? stored.default_profile ?? neutralProfile(),
+        }))
+      : companionsFor(registry, userId)
+    const payload: Record<string, unknown> = { companions }
+    if (profileOn) payload.default_presenter_profile = stored.default_profile ?? neutralProfile()
+    if (primaryOn) payload.primary_companion_id = resolveLivePrimaryCompanion(stored.primary_companion_id, companions)
+    return new Response(JSON.stringify(payload), {
       status: 200,
       headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
     })
   }
   const body = await readPatchBody(request)
-  if (body === null) return badProfile()
+  if (body === null) return profileOn ? badProfile() : badPrimary()
+  const hasPrimary = ownKey(body, 'primary_companion_id')
   const hasId = ownKey(body, 'id')
   const hasProfile = ownKey(body, 'presenter_profile')
   const hasDefault = ownKey(body, 'default_presenter_profile')
+  if (hasPrimary) {
+    if (!primaryOn) return badProfile()
+    if (hasId || hasProfile || hasDefault) return badPrimary()
+    const candidate = body.primary_companion_id
+    if (!isStockCompanionId(candidate)) {
+      if (typeof candidate !== 'string' || !PACK_ID_PATTERN.test(candidate)) return badPrimary()
+      const ownedPrimary = registryFromEnv(deps.env).find(entry => entry.id === candidate)
+      if (!ownedPrimary || ownedPrimary.erased || ownedPrimary.owner.userId !== userId) return refuse()
+    }
+    const nextState: StoredPresenterProfiles = stored.default_profile
+      ? { default_profile: stored.default_profile, by_pack: { ...stored.by_pack }, primary_companion_id: candidate }
+      : { by_pack: { ...stored.by_pack }, primary_companion_id: candidate }
+    let setCookie: string | null = null
+    if (deps.profileStore && typeof deps.profileStore.write === 'function') {
+      try {
+        setCookie = await deps.profileStore.write(userId, nextState)
+      } catch {
+        return new Response(JSON.stringify({ error: 'Could not save primary companion' }), { status: 500, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })
+      }
+    }
+    return profileResponse({ primary_companion_id: candidate }, setCookie)
+  }
+  if (!profileOn) return badPrimary()
   if ((hasId || hasProfile) && hasDefault) return badProfile()
   if (hasId || hasProfile) {
     if (!hasId || !hasProfile) return badProfile()
@@ -385,6 +449,7 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
       count++
     }
     const nextState: StoredPresenterProfiles = stored.default_profile ? { default_profile: stored.default_profile, by_pack: nextByPack } : { by_pack: nextByPack }
+    if (stored.primary_companion_id) nextState.primary_companion_id = stored.primary_companion_id
     let setCookie: string | null = null
     if (deps.profileStore && typeof deps.profileStore.write === 'function') {
       try {
@@ -406,6 +471,7 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
     const parsedDefault = parsePresenterProfile(body.default_presenter_profile)
     if (parsedDefault === null) return badProfile()
     const nextState: StoredPresenterProfiles = { default_profile: parsedDefault, by_pack: { ...stored.by_pack } }
+    if (stored.primary_companion_id) nextState.primary_companion_id = stored.primary_companion_id
     let setCookie: string | null = null
     if (deps.profileStore && typeof deps.profileStore.write === 'function') {
       try {
