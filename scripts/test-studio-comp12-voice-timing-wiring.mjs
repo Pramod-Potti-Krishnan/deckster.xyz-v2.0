@@ -34,6 +34,7 @@ const PROFILE_COMP_REL = 'lib/studio-profile-companions.ts'
 const VOICE_PROFILE_REL = 'lib/studio-voice-presenter-profile.ts'
 const VOICE_TIMING_REL = 'lib/studio-voice-timing.ts'
 const STAGE_REL = 'components/builder/voice-call/voice-call-stage.tsx'
+const CSS_REL = 'components/builder/voice-call/voice-call.css'
 const PACK_ACCESS_REL = 'lib/server/avatar-pack-access.ts'
 const U_OWNED = 'u-abcdefghijklmnopqrstuvwxyz'
 
@@ -358,6 +359,115 @@ function runBug2GlobalBusSuite(timingSrc = read(VOICE_TIMING_REL)) {
   assert.equal(onCtx.sandbox.__decksterGetUtteranceTimingSignal(), null, 'global fallback returns null after clear')
 }
 
+function runFullBleedStageSuite(stageSrc = read(STAGE_REL)) {
+  const icons = new Proxy({}, { get: (_t, key) => () => React.createElement('span', { 'data-icon': String(key) }) })
+  const loadStageMod = (env, capturedProps) => {
+    const profileMod = loadBare(read(VOICE_PROFILE_REL), VOICE_PROFILE_REL, { env }).exports
+    const timingMod = loadBare(read(VOICE_TIMING_REL), VOICE_TIMING_REL, { env }).exports
+    const uiMod = loadBare(read('lib/studio-voice-call-ui.ts'), 'lib/studio-voice-call-ui.ts', { env }).exports
+    const myMod = loadBare(read('lib/studio-my-companions.ts'), 'lib/studio-my-companions.ts', { env }).exports
+    return loadBare(stageSrc, STAGE_REL, {
+      env,
+      stubs: {
+        react: React,
+        'react/jsx-runtime': jsxRuntime,
+        'react-dom': { createPortal: child => child },
+        'lucide-react': icons,
+        './voice-call.css': {},
+        './companion-player': {
+          CompanionPlayer: props => {
+            capturedProps.push(props)
+            return React.createElement('div', { 'data-player-framing': props.framing })
+          },
+        },
+        '@/lib/studio-voice-call-ui': uiMod,
+        '@/lib/studio-voice-presenter-profile': profileMod,
+        '@/lib/studio-voice-timing': timingMod,
+        '@/lib/studio-my-companions': myMod,
+      },
+    }).exports
+  }
+
+  const baseProps = mode => ({
+    snapshot: makeStageSnapshot(mode),
+    pack: 'felix',
+    choices: ['felix', 'bob'],
+    onChooseCompanion: () => {},
+    getLevel: () => 0.2,
+    onTalkPress: () => {},
+    onTalkRelease: () => {},
+    onStop: () => {},
+    onMute: () => {},
+    onEnd: () => {},
+    onRetry: () => {},
+    onDismissNotice: () => {},
+  })
+
+  // Flag OFF: zero full-bleed attribute and zero panelWidth/panelHeight/centerOffsetRatio props
+  for (const mode of ['video', 'audio']) {
+    const seen = []
+    const mod = loadStageMod({}, seen)
+    const html = renderToStaticMarkup(React.createElement(mod.VoiceCallStage, baseProps(mode)))
+    assert.equal(html.includes('data-studio-voice-fullbleed'), false, `OFF ${mode}: must not emit data-studio-voice-fullbleed`)
+    assert.equal(seen.length, 1)
+    assert.equal('panelWidth' in seen[0], false, `OFF ${mode}: must not forward panelWidth`)
+    assert.equal('panelHeight' in seen[0], false, `OFF ${mode}: must not forward panelHeight`)
+    assert.equal('centerOffsetRatio' in seen[0], false, `OFF ${mode}: must not forward centerOffsetRatio`)
+  }
+
+  // Flag ON + video: emits data-studio-voice-fullbleed="true" and forwards panelWidth, panelHeight, centerOffsetRatio
+  {
+    const seen = []
+    const mod = loadStageMod({ NEXT_PUBLIC_STUDIO_AVATAR_CLAY_SETTING_ENABLED: 'true' }, seen)
+    const html = renderToStaticMarkup(React.createElement(mod.VoiceCallStage, baseProps('video')))
+    assert.equal(html.includes('data-studio-voice-fullbleed="true"'), true, 'ON video: emits data-studio-voice-fullbleed="true"')
+    assert.equal(seen.length, 1)
+    assert.equal(typeof seen[0].panelWidth, 'number', 'ON video: forwards numeric panelWidth')
+    assert.equal(typeof seen[0].panelHeight, 'number', 'ON video: forwards numeric panelHeight')
+    assert.equal(typeof seen[0].centerOffsetRatio, 'number', 'ON video: forwards numeric centerOffsetRatio')
+    assert.equal(seen[0].centerOffsetRatio, 0, 'ON video: bottom-docked transcript keeps horizontal centerOffsetRatio === 0')
+    // AV-G9: no pose/method/rig reveals in rendered markup
+    assert.equal(/\b(clay|viseme|layered-face|puppet|rig)\b/i.test(html), false, 'AV-G9: no pose/method reveals in stage markup')
+    // Pure centerOffsetRatio helper checks
+    assert.equal(mod.fullBleedCenterOffsetRatio({ phone: true, transcriptOpen: true, transcriptSide: 'right' }), 0)
+    assert.equal(mod.fullBleedCenterOffsetRatio({ phone: false, transcriptOpen: false, transcriptSide: 'right' }), 0)
+    assert.equal(mod.fullBleedCenterOffsetRatio({ phone: false, transcriptOpen: true, transcriptSide: 'bottom' }), 0)
+    assert.equal(mod.fullBleedCenterOffsetRatio({ phone: false, transcriptOpen: true, transcriptSide: 'right' }), -0.08)
+    assert.equal(mod.fullBleedCenterOffsetRatio({ phone: false, transcriptOpen: true, transcriptSide: 'left' }), 0.08)
+  }
+
+  // Flag ON + audio disc: stays untouched (no fullbleed attribute, no fullbleed props)
+  {
+    const seen = []
+    const mod = loadStageMod({ NEXT_PUBLIC_STUDIO_AVATAR_CLAY_SETTING_ENABLED: 'true' }, seen)
+    const html = renderToStaticMarkup(React.createElement(mod.VoiceCallStage, baseProps('audio')))
+    assert.equal(html.includes('data-studio-voice-fullbleed'), false, 'ON audio: disc mode must not emit data-studio-voice-fullbleed')
+    assert.equal(seen.length, 1)
+    assert.equal('panelWidth' in seen[0], false, 'ON audio: disc mode must not receive panelWidth')
+    assert.equal('panelHeight' in seen[0], false, 'ON audio: disc mode must not receive panelHeight')
+    assert.equal('centerOffsetRatio' in seen[0], false, 'ON audio: disc mode must not receive centerOffsetRatio')
+  }
+}
+
+function runFullBleedCssSuite(cssSrc = read(CSS_REL)) {
+  const fullBleedLines = cssSrc.split('\n').filter(line => line.includes('[data-studio-voice-fullbleed="true"]'))
+  assert.ok(fullBleedLines.length >= 12, 'voice-call.css defines scoped full-bleed rules')
+  assert.equal(/object-fit:\s*(fill|cover)/.test(cssSrc), false, 'voice-call.css must never use object-fit cover/fill')
+  for (const line of fullBleedLines) {
+    const sel = line.slice(0, line.indexOf('{'))
+    for (const part of sel.split(',')) {
+      assert.ok(part.includes('[data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"]'), `every selector part keyed to stage+fullbleed: ${part}`)
+    }
+  }
+  const block = fullBleedLines.join('\n')
+  assert.ok(block.includes('.studio-voice-figure { align-items: stretch; justify-content: stretch; padding: 0; }'), 'removes 92px bottom padding for full-bleed figure')
+  assert.ok(block.includes('.studio-voice-actor { width: 100%; height: 100%; filter: none; border-radius: 0; box-shadow: none; }'), 'removes drop-shadow and inner box on actor')
+  assert.ok(block.includes('.studio-voice-companion { width: 100% !important; height: 100% !important; max-width: none !important; border-radius: 0; box-shadow: none; }'), 'companion fills canvas edge-to-edge')
+  assert.ok(/\.studio-voice-canvas::before \{[^}]*pointer-events: none;[^}]*linear-gradient\(/.test(block), 'top translucent gradient scrim with pointer-events: none')
+  assert.ok(/\.studio-voice-canvas::after \{[^}]*pointer-events: none;[^}]*linear-gradient\(/.test(block), 'bottom translucent gradient scrim with pointer-events: none')
+  assert.ok(block.includes('.dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-end'), 'dark mode high-contrast end/mute icon override (>=4.5:1)')
+}
+
 function stripPeers(rel, text) {
   const idx = LATER_STRIPS.indexOf(stripStudioComp12VoiceTimingWiring)
   return idx === -1 ? text : LATER_STRIPS.slice(idx + 1).reduceRight((out, s) => s(rel, out) ?? out, text)
@@ -374,11 +484,13 @@ await check('1. Bug 1 round-trip against real handleCompanions: PATCH HTTP 200, 
 await check('2. Bug 1b voice resolution: stock catalog defaults (felix->andrew, bob->alloy, maya->ava), private presenter_profile, OFF=undefined, zero name guessing', () => runBug1bVoiceResolveSuite())
 await check('3. Bug 2 VoiceCallStage: forwards getTimingSignal to BOTH video & audio disc CompanionPlayer when ON, omits when OFF', () => runBug2StageForwardingSuite())
 await check('4. Bug 2 global bus fallback: publishUtteranceTimingSignal wires globalThis.__decksterGetUtteranceTimingSignal when ON, 0 global writes when OFF', () => runBug2GlobalBusSuite())
+await check('5. Full-bleed companion call stage: gated on NEXT_PUBLIC_STUDIO_AVATAR_CLAY_SETTING_ENABLED, forwards panelWidth/panelHeight/centerOffsetRatio in video mode only, audio disc untouched, AV-G9 clean', () => runFullBleedStageSuite())
+await check('6. Full-bleed companion call CSS: strictly scoped to [data-studio-voice-fullbleed="true"], removes frame/shadow/padding, adds top/bottom pointer-events:none scrims & light/dark >=4.5:1 contrast', () => runFullBleedCssSuite())
 
-await check('5. Stack-safe strip identity, registry registration, and strict ownership fence (0 F-owned files touched)', () => {
+await check('7. Stack-safe strip identity, registry registration, and strict ownership fence (0 F-owned files touched)', () => {
   const base = STUDIO_COMP12_VOICE_TIMING_WIRING_BASE_COMMIT
   assert.equal(base, '86cad747bf7b4c0736067e703d7b2043d60bdd2f')
-  assert.equal(STUDIO_COMP12_VOICE_TIMING_WIRING_FLAGS.length, 3)
+  assert.equal(STUDIO_COMP12_VOICE_TIMING_WIRING_FLAGS.length, 4)
   assert.equal(STUDIO_COMP12_VOICE_TIMING_WIRING_REGISTRY_LINES.length, 2)
   assert.ok(LATER_STRIPS.includes(stripStudioComp12VoiceTimingWiring))
   const newFiles = new Set([
@@ -388,6 +500,7 @@ await check('5. Stack-safe strip identity, registry registration, and strict own
   for (const rel of STUDIO_COMP12_VOICE_TIMING_WIRING_SCOPE_FILES) {
     assert.ok(LATER_CHANGE_FILES.has(rel), `${rel} registered in LATER_CHANGE_FILES`)
     assert.ok(!rel.startsWith('app/api/avatar/'), `must not touch F-owned ${rel}`)
+    assert.ok(!rel.startsWith('lib/avatar-'), `must not touch F-owned ${rel}`)
     assert.ok(rel !== 'components/builder/voice-call/companion-player.tsx', `must not touch F-owned ${rel}`)
     assert.ok(rel !== 'components/builder/voice-call/layered-face.ts', `must not touch F-owned ${rel}`)
     assert.ok(rel !== 'lib/studio-my-companions.ts', `must not touch F-owned ${rel}`)
@@ -419,6 +532,7 @@ const profileCompSrc = read(PROFILE_COMP_REL)
 const voiceProfileSrc = read(VOICE_PROFILE_REL)
 const timingSrc = read(VOICE_TIMING_REL)
 const stageSrc = read(STAGE_REL)
+const cssSrc = read(CSS_REL)
 
 const mutateOnce = (src, from, to, name) => {
   assert.equal(src.split(from).length - 1, 1, `mutant anchor (${name}) must appear once`)
@@ -432,11 +546,16 @@ const MUTANTS = [
   ['M4: saveCompanionPresenterProfile allows disabled boy write', () => runBug1RoundTripSuite(mutateOnce(profileCompSrc, 'if (!profile || !isPresenterType(profile.presenterType) || !isProfileVoiceId(profile.voiceId)) { // COMP12-VOICE-TIMING-WIRING', 'if (false) {', 'M4'))],
   ['M5: resolveCompanionVoiceId drops stock catalog default for felix', () => runBug1bVoiceResolveSuite(mutateOnce(voiceProfileSrc, "felix: 'andrew', // COMP12-VOICE-TIMING-WIRING", "felix: 'ava',", 'M5'))],
   ['M6: resolveCompanionVoiceId drops stock catalog default for bob', () => runBug1bVoiceResolveSuite(mutateOnce(voiceProfileSrc, "bob: 'alloy', // COMP12-VOICE-TIMING-WIRING", "bob: 'ava',", 'M6'))],
-  ['M7: VoiceCallStage omits getTimingSignal on video CompanionPlayer', () => runBug2StageForwardingSuite(mutateOnce(stageSrc, 'maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} />', 'maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} />', 'M7'))],
+  ['M7: VoiceCallStage omits getTimingSignal on video CompanionPlayer', () => runBug2StageForwardingSuite(mutateOnce(stageSrc, 'maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {}) /* COMP12-VOICE-TIMING-WIRING */} />', 'maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {}) /* COMP12-VOICE-TIMING-WIRING */} />', 'M7'))],
   ['M8: VoiceCallStage omits getTimingSignal on audio disc CompanionPlayer', () => runBug2StageForwardingSuite(mutateOnce(stageSrc, 'framing="disc" size={discPx} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} />', 'framing="disc" size={discPx} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} />', 'M8'))],
   ['M9: VoiceCallStage forwards getTimingSignal even when flag OFF', () => runBug2StageForwardingSuite(mutateOnce(stageSrc, 'STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}', 'getTimingSignal ? { getTimingSignal } : {}', 'M9'))],
   ['M10: publishUtteranceTimingSignal skips globalThis.__decksterGetUtteranceTimingSignal', () => runBug2GlobalBusSuite(mutateOnce(timingSrc, "if (STUDIO_VOICE_TIMING_SIGNAL_ENABLED && typeof globalThis !== 'undefined') { // COMP12-VOICE-TIMING-WIRING", 'if (false) {', 'M10'))],
   ['M11: publishUtteranceTimingSignal writes globalThis.__decksterGetUtteranceTimingSignal even when flag OFF', () => runBug2GlobalBusSuite(mutateOnce(timingSrc, "if (STUDIO_VOICE_TIMING_SIGNAL_ENABLED && typeof globalThis !== 'undefined') { // COMP12-VOICE-TIMING-WIRING", "if (typeof globalThis !== 'undefined') {", 'M11'))],
+  ['M12: VoiceCallStage omits data-studio-voice-fullbleed when AVATAR_CLAY_SETTING_ENABLED is ON', () => runFullBleedStageSuite(mutateOnce(stageSrc, "{...(fullBleedVideo ? { 'data-studio-voice-fullbleed': 'true' } : {}) /* COMP12-VOICE-TIMING-WIRING */}", '', 'M12'))],
+  ['M13: VoiceCallStage enables fullBleedVideo even when AVATAR_CLAY_SETTING_ENABLED is OFF', () => runFullBleedStageSuite(mutateOnce(stageSrc, "const fullBleedVideo = AVATAR_CLAY_SETTING_ENABLED && mode === 'video' // COMP12-VOICE-TIMING-WIRING", "const fullBleedVideo = mode === 'video'", 'M13'))],
+  ['M14: VoiceCallStage omits panelWidth/panelHeight/centerOffsetRatio on video CompanionPlayer', () => runFullBleedStageSuite(mutateOnce(stageSrc, '{...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {}) /* COMP12-VOICE-TIMING-WIRING */}', '', 'M14'))],
+  ['M15: voice-call.css drops padding: 0 on full-bleed figure', () => runFullBleedCssSuite(mutateOnce(cssSrc, '.studio-voice-figure { align-items: stretch; justify-content: stretch; padding: 0; }', '.studio-voice-figure { align-items: flex-end; padding-bottom: 92px; }', 'M15'))],
+  ['M16: voice-call.css drops pointer-events: none on top scrim', () => runFullBleedCssSuite(mutateOnce(cssSrc, 'height: 96px; pointer-events: none; background: linear-gradient(', 'height: 96px; background: linear-gradient(', 'M16'))],
 ]
 
 for (const [name, fn] of MUTANTS) {

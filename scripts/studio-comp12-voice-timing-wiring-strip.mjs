@@ -9,6 +9,7 @@ export const STUDIO_COMP12_VOICE_TIMING_WIRING_FLAGS = [
   'NEXT_PUBLIC_STUDIO_PROFILE_COMPANIONS_ENABLED',
   'NEXT_PUBLIC_STUDIO_VOICE_PRESENTER_PROFILE_ENABLED',
   'NEXT_PUBLIC_STUDIO_VOICE_TIMING_SIGNAL_ENABLED',
+  'NEXT_PUBLIC_STUDIO_AVATAR_CLAY_SETTING_ENABLED',
 ]
 
 export const STUDIO_COMP12_VOICE_TIMING_WIRING_REGISTRY_LINES = [
@@ -18,6 +19,7 @@ export const STUDIO_COMP12_VOICE_TIMING_WIRING_REGISTRY_LINES = [
 
 export const STUDIO_COMP12_VOICE_TIMING_WIRING_SCOPE_FILES = [
   'components/builder/voice-call/voice-call-stage.tsx',
+  'components/builder/voice-call/voice-call.css',
   'lib/studio-profile-companions.ts',
   'lib/studio-voice-presenter-profile.ts',
   'lib/studio-voice-timing.ts',
@@ -31,7 +33,19 @@ export const STUDIO_COMP12_VOICE_TIMING_WIRING_SCOPE_FILES = [
 const REVERSE_HUNKS = {
   'components/builder/voice-call/voice-call-stage.tsx': [
     [
-      "import { STUDIO_VOICE_TIMING_SIGNAL_ENABLED } from '@/lib/studio-voice-timing' // COMP12-VOICE-TIMING-WIRING\n",
+      [
+        "import { STUDIO_VOICE_TIMING_SIGNAL_ENABLED } from '@/lib/studio-voice-timing' // COMP12-VOICE-TIMING-WIRING",
+        "const AVATAR_CLAY_SETTING_ENABLED = process.env.NEXT_PUBLIC_STUDIO_AVATAR_CLAY_SETTING_ENABLED === 'true' // COMP12-VOICE-TIMING-WIRING",
+        'type FullBleedCompanionPlayerProps = React.ComponentProps<typeof CompanionPlayer> & { panelWidth?: number; panelHeight?: number; centerOffsetRatio?: number } // COMP12-VOICE-TIMING-WIRING',
+        'const StageCompanionPlayer = CompanionPlayer as React.ComponentType<FullBleedCompanionPlayerProps> // COMP12-VOICE-TIMING-WIRING',
+        "export function fullBleedCenterOffsetRatio(opts: { phone: boolean; transcriptOpen: boolean; transcriptSide?: 'left' | 'right' | 'bottom' }): number { // COMP12-VOICE-TIMING-WIRING",
+        '  if (opts.phone || !opts.transcriptOpen) return 0 // COMP12-VOICE-TIMING-WIRING',
+        "  if (opts.transcriptSide === 'right') return -0.08 // COMP12-VOICE-TIMING-WIRING",
+        "  if (opts.transcriptSide === 'left') return 0.08 // COMP12-VOICE-TIMING-WIRING",
+        '  return 0 // COMP12-VOICE-TIMING-WIRING',
+        '} // COMP12-VOICE-TIMING-WIRING',
+        '',
+      ].join('\n'),
       '',
     ],
     [
@@ -39,12 +53,81 @@ const REVERSE_HUNKS = {
       '',
     ],
     [
-      '              <CompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} />\n',
+      '  const canvasRef = useRef<HTMLDivElement | null>(null) // COMP12-VOICE-TIMING-WIRING\n  const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 }) // COMP12-VOICE-TIMING-WIRING\n',
+      '',
+    ],
+    [
+      [
+        '',
+        '  useEffect(() => { // COMP12-VOICE-TIMING-WIRING',
+        '    if (!AVATAR_CLAY_SETTING_ENABLED || !live) return // COMP12-VOICE-TIMING-WIRING',
+        '    const canvas = canvasRef.current // COMP12-VOICE-TIMING-WIRING',
+        '    if (!canvas) return // COMP12-VOICE-TIMING-WIRING',
+        '    const readCanvas = () => { // COMP12-VOICE-TIMING-WIRING',
+        '      const nextW = canvas.clientWidth // COMP12-VOICE-TIMING-WIRING',
+        '      const nextH = canvas.clientHeight // COMP12-VOICE-TIMING-WIRING',
+        '      setCanvasSize(prev => (prev.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH })) // COMP12-VOICE-TIMING-WIRING',
+        '    } // COMP12-VOICE-TIMING-WIRING',
+        '    readCanvas() // COMP12-VOICE-TIMING-WIRING',
+        "    if (typeof ResizeObserver === 'undefined') return // COMP12-VOICE-TIMING-WIRING",
+        '    const watchCanvas = new ResizeObserver(readCanvas) // COMP12-VOICE-TIMING-WIRING',
+        '    watchCanvas.observe(canvas) // COMP12-VOICE-TIMING-WIRING',
+        '    return () => watchCanvas.disconnect() // COMP12-VOICE-TIMING-WIRING',
+        '  }, [live, mode, collapsed]) // COMP12-VOICE-TIMING-WIRING',
+        '',
+      ].join('\n'),
+      '',
+    ],
+    [
+      [
+        "  const fullBleedVideo = AVATAR_CLAY_SETTING_ENABLED && mode === 'video' // COMP12-VOICE-TIMING-WIRING",
+        '  const panelWidth = canvasSize.width > 0 ? canvasSize.width : stageWidth // COMP12-VOICE-TIMING-WIRING',
+        '  const panelHeight = canvasSize.height > 0 ? canvasSize.height : height // COMP12-VOICE-TIMING-WIRING',
+        "  const centerOffsetRatio = fullBleedCenterOffsetRatio({ phone, transcriptOpen: !collapsed, transcriptSide: 'bottom' }) // COMP12-VOICE-TIMING-WIRING",
+        '',
+      ].join('\n'),
+      '',
+    ],
+    [
+      "      {...(fullBleedVideo ? { 'data-studio-voice-fullbleed': 'true' } : {}) /* COMP12-VOICE-TIMING-WIRING */}\n",
+      '',
+    ],
+    [
+      '      <div ref={AVATAR_CLAY_SETTING_ENABLED ? canvasRef : undefined} className="studio-voice-canvas">\n',
+      '      <div className="studio-voice-canvas">\n',
+    ],
+    [
+      '              <StageCompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {}) /* COMP12-VOICE-TIMING-WIRING */} />\n',
       '              <CompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} />\n',
     ],
     [
       '                <CompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing="disc" size={discPx} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} />\n',
       '                <CompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing="disc" size={discPx} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} />\n',
+    ],
+  ],
+  'components/builder/voice-call/voice-call.css': [
+    [
+      [
+        '',
+        '',
+        '/* COMP12-FULLBLEED (NEXT_PUBLIC_STUDIO_AVATAR_CLAY_SETTING_ENABLED): edge-to-edge full-panel companion scene with translucent top/bottom scrims and >=4.5:1 overlay contrast in light and dark */',
+        '[data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-canvas { overflow: hidden; }',
+        '[data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-figure { align-items: stretch; justify-content: stretch; padding: 0; }',
+        '[data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-actor { width: 100%; height: 100%; filter: none; border-radius: 0; box-shadow: none; }',
+        '[data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-companion { width: 100% !important; height: 100% !important; max-width: none !important; border-radius: 0; box-shadow: none; }',
+        '[data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-companion canvas { width: 100%; height: 100%; border-radius: 0; box-shadow: none; }',
+        '[data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-canvas::before { content: ""; position: absolute; z-index: 2; top: 0; left: 0; right: 0; height: 96px; pointer-events: none; background: linear-gradient(180deg, rgb(15 23 42 / 0.42) 0%, rgb(15 23 42 / 0.16) 58%, transparent 100%); }',
+        '[data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-canvas::after { content: ""; position: absolute; z-index: 2; left: 0; right: 0; bottom: 0; height: 136px; pointer-events: none; background: linear-gradient(0deg, rgb(15 23 42 / 0.52) 0%, rgb(15 23 42 / 0.22) 55%, transparent 100%); }',
+        '[data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-top { z-index: 4; }',
+        '[data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-lines { z-index: 3; }',
+        '[data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-talk-row, [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-framing { z-index: 4; }',
+        '[data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-chip, [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-icon, [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-pack, [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-lines p { background: color-mix(in srgb, var(--ss-panel, #ffffff) 92%, transparent); color: var(--ss-text, #0f172a); border: 1px solid color-mix(in srgb, var(--ss-line, #cbd5e1) 88%, transparent); box-shadow: 0 2px 10px rgb(15 23 42 / 0.14); }',
+        '[data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-hint, [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-progress { color: var(--ss-text, #0f172a); }',
+        '.dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-chip, .dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-icon, .dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-pack, .dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-lines p { background: color-mix(in srgb, var(--ss-panel, #0f172a) 90%, #020617); color: var(--ss-text, #f8fafc); border-color: rgb(255 255 255 / 0.22); box-shadow: 0 2px 12px rgb(0 0 0 / 0.36); }',
+        '.dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-hint, .dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-progress { color: var(--ss-text, #f8fafc); }',
+        '.dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-end, .dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-icon[aria-pressed="true"] { color: #fca5a5; }',
+      ].join('\n'),
+      '',
     ],
   ],
   'lib/studio-profile-companions.ts': [
