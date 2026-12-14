@@ -15,6 +15,8 @@ import {
 } from '@/lib/studio-voice-call-ui'
 import { VoiceRouterError, type VoiceRouterPort } from '@/lib/studio-voice-call-router'
 import { askAnswerKey } from '@/lib/director-ask-identity'
+import { voiceTtsCacheKey } from '@/lib/studio-voice-presenter-profile' // VOICE-PRESENTER-PROFILE
+import type { UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
 
 export interface VoiceRecording {
   /** Stop and return what was heard: the audio, how long, and the loudest the microphone got (0..1). */
@@ -37,6 +39,8 @@ export interface VoicePlayer {
   prime?(): void
   /** What is coming out now, 0..1 (the mouth). */
   level(): number
+  /** Current utterance timing/amplitude signal when NEXT_PUBLIC_STUDIO_VOICE_TIMING_SIGNAL_ENABLED is on. */ // VOICE-TIMING-SIGNAL
+  timingSignal?(): UtteranceTimingSignal | null // VOICE-TIMING-SIGNAL
 }
 export interface VoiceCallEnv {
   secureContext(): boolean
@@ -94,6 +98,8 @@ export interface VoiceCallOptions {
   sendAction(action: VoiceAction, messageId: string, answerKey: string): Promise<unknown> | unknown
   /** The socket is open (the talk button is off while it is not). */
   isConnected(): boolean
+  /** Selected stock voice id when NEXT_PUBLIC_STUDIO_VOICE_PRESENTER_PROFILE_ENABLED is on. */ // VOICE-PRESENTER-PROFILE
+  getVoiceId?: () => string | undefined // VOICE-PRESENTER-PROFILE
 }
 
 /** How long a reply may take with no frame at all before the turn is given up (a build keeps sending frames, so a long build does not hit it). */
@@ -122,6 +128,7 @@ export class VoiceCallController {
   private readonly sendTurn: VoiceCallOptions['sendTurn']
   private readonly sendAction: VoiceCallOptions['sendAction']
   private readonly isConnected: () => boolean
+  private readonly getVoiceId?: () => string | undefined // VOICE-PRESENTER-PROFILE
   private readonly player: VoicePlayer
   private readonly listeners = new Set<() => void>()
   private cs: CallState = initialCallState()
@@ -180,6 +187,7 @@ export class VoiceCallController {
     this.sendTurn = options.sendTurn
     this.sendAction = options.sendAction
     this.isConnected = options.isConnected
+    this.getVoiceId = options.getVoiceId // VOICE-PRESENTER-PROFILE
     this.player = this.env.createPlayer()
     this.snapshot = this.build()
   }
@@ -198,6 +206,9 @@ export class VoiceCallController {
 
   /** What is coming out of the speaker now, or, while you talk, what the microphone hears (0..1): read every animation frame by the character's mouth and the level ring. It is not in the snapshot: it changes sixty times a second. */
   getLevel = (): number => (this.speakingNow ? this.player.level() : this.holding && this.mic?.level ? this.mic.level() : 0)
+
+  /** Current utterance timing signal while speaking, or null when idle or flag off. */ // VOICE-TIMING-SIGNAL
+  getTimingSignal = (): UtteranceTimingSignal | null => (this.speakingNow && this.player.timingSignal ? this.player.timingSignal() : null) // VOICE-TIMING-SIGNAL
 
   private scene(): CompanionScene {
     // A turn whose reply has arrived (or that Director opened itself) and whose first line is still being fetched is not "thinking": its beat (present, sorry, concerned ...) shows until the voice starts.
@@ -554,11 +565,14 @@ export class VoiceCallController {
   // ---------------------------------------------------------------------------------------------------- speech out
 
   private enqueue(text: string, kind: SpeechItem['kind'], turn: number, phased: boolean): void {
-    const cached = kind === 'filler' ? this.fillerCache.get(text) : undefined
+    const voice = this.getVoiceId?.() // VOICE-PRESENTER-PROFILE
+    const cacheKey = voiceTtsCacheKey(text, voice) // VOICE-PRESENTER-PROFILE
+    const cached = kind === 'filler' ? this.fillerCache.get(cacheKey) : undefined // VOICE-PRESENTER-PROFILE
     const ctl = (this.speechCtl ??= new AbortController())
-    const audio = cached ? Promise.resolve<Blob | null>(cached) : this.port.speak(text, { signal: ctl.signal }).then(spoken => {
+    const speakOpts = voice ? { signal: ctl.signal, voice } : { signal: ctl.signal } // VOICE-PRESENTER-PROFILE
+    const audio = cached ? Promise.resolve<Blob | null>(cached) : this.port.speak(text, speakOpts).then(spoken => { // VOICE-PRESENTER-PROFILE
       this.meter.add(spoken.costUsd)
-      if (kind === 'filler') this.fillerCache.set(text, spoken.audio)
+      if (kind === 'filler') this.fillerCache.set(cacheKey, spoken.audio) // VOICE-PRESENTER-PROFILE
       return spoken.audio
     }, (error: unknown) => {
       if (error instanceof VoiceRouterError && error.kind === 'aborted') return null
@@ -690,7 +704,7 @@ export class VoiceCallController {
       const filler = shouldPlayFiller({ elapsedMs: now - awaiting.transcribedAt, replyTextArrived: awaiting.replyTextArrived, audioStarted: this.speakingNow, alreadyUsed: awaiting.fillerUsed, reducedMotion: this.env.reducedMotion(), speechOff: this.speechOff })
       if (filler.play) {
         awaiting.fillerUsed = true
-        const phrase = pickFiller('calm', { turn: awaiting.turn, last: this.lastFiller, isCached: p => this.fillerCache.has(p) })
+        const phrase = pickFiller('calm', { turn: awaiting.turn, last: this.lastFiller, isCached: p => this.fillerCache.has(voiceTtsCacheKey(p, this.getVoiceId?.())) }) // VOICE-PRESENTER-PROFILE
         this.lastFiller = phrase
         this.enqueue(phrase, 'filler', awaiting.turn, false)
         this.pump()

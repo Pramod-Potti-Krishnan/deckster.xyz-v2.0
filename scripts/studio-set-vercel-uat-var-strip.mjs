@@ -1,7 +1,7 @@
 // Pure zero-I/O strip for OWNER-G G-VAR-1 (CA2-259): self-service UAT-only Vercel env var workflow.
-// Zero app/config files touched; restores scripts/studio-later-changes.mjs byte-for-byte to e7ceb00e1285000356c3e488c740e3697de2d9fb.
+// Zero app/config files touched; restores scripts/studio-later-changes.mjs byte-for-byte to e72acea7bd637fb9e362b8da0c39428f764982e6.
 
-export const STUDIO_SET_VERCEL_UAT_VAR_BASE_COMMIT = 'e7ceb00e1285000356c3e488c740e3697de2d9fb'
+export const STUDIO_SET_VERCEL_UAT_VAR_BASE_COMMIT = 'e72acea7bd637fb9e362b8da0c39428f764982e6'
 
 export const STUDIO_SET_VERCEL_UAT_VAR_REGISTRY_LINES = [
   "  ...(await import('./studio-set-vercel-uat-var-strip.mjs')).STUDIO_SET_VERCEL_UAT_VAR_SCOPE_FILES, // LATER-CHANGE: OWNER-G, G-VAR-1 self-service UAT-only Vercel env var workflow (CA2-259)",
