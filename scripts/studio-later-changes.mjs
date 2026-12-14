@@ -165,6 +165,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-set-vercel-uat-var-strip.mjs')).STUDIO_SET_VERCEL_UAT_VAR_SCOPE_FILES, // LATER-CHANGE: OWNER-G, G-VAR-1 self-service UAT-only Vercel env var workflow (CA2-259)
   ...(await import('./studio-avatar-comp2-strip.mjs')).AVATAR_COMP2_SCOPE_FILES, // LATER-CHANGE: OWNER-F, CA2-228 F-N5 COMP-2 primary companion contract and /api/avatar/companions persistence (NEXT_PUBLIC_STUDIO_AVATAR_PRIMARY_COMPANION_ENABLED)
   ...(await import('./studio-avatar-comp34-strip.mjs')).AVATAR_COMP34_SCOPE_FILES, // LATER-CHANGE: OWNER-F, COMP-3/COMP-4 floating tile playback route and helper player (NEXT_PUBLIC_STUDIO_AVATAR_TILE_PLAYBACK_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_HELPER_PLAYER_ENABLED)
+  ...(await import('./studio-live-slide-count-viewer-sync-strip.mjs')).STUDIO_LIVE_SLIDE_COUNT_VIEWER_SYNC_SCOPE_FILES, // LATER-CHANGE: OWNER-G, sync PresentationViewer manual slide CRUD and settled inventory counts to live slide count (NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED)
   // one line per later change, above this comment
 ])
 
@@ -414,6 +415,7 @@ export const LATER_STRIPS = [
   (await import('./studio-set-vercel-uat-var-strip.mjs')).stripStudioSetVercelUatVar, // LATER-CHANGE: OWNER-G, G-VAR-1 self-service UAT-only Vercel env var workflow (CA2-259)
   (await import('./studio-avatar-comp2-strip.mjs')).stripAvatarComp2, // LATER-CHANGE: OWNER-F, CA2-228 F-N5 COMP-2 primary companion contract and /api/avatar/companions persistence (NEXT_PUBLIC_STUDIO_AVATAR_PRIMARY_COMPANION_ENABLED)
   (await import('./studio-avatar-comp34-strip.mjs')).stripAvatarComp34, // LATER-CHANGE: OWNER-F, COMP-3/COMP-4 floating tile playback route and helper player (NEXT_PUBLIC_STUDIO_AVATAR_TILE_PLAYBACK_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_HELPER_PLAYER_ENABLED)
+  (await import('./studio-live-slide-count-viewer-sync-strip.mjs')).stripStudioLiveSlideCountViewerSync, // LATER-CHANGE: OWNER-G, sync PresentationViewer manual slide CRUD and settled inventory counts to live slide count (NEXT_PUBLIC_STUDIO_LIVE_SLIDE_COUNT_SYNC_ENABLED)
   // one line per later change, above this comment
 ]
 
