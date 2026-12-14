@@ -197,8 +197,9 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
   const avatarEnhancedFlag = AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED // AVATAR-COMP1-SCENE
   const fullBleedPanel = AVATAR_CLAY_SETTING_ENABLED && framing !== 'disc' && typeof panelWidth === 'number' && panelWidth > 0 && typeof panelHeight === 'number' && panelHeight > 0 // AVATAR-COMP1-SCENE
   const rect: FramingRect | null = loaded ? framingRect(loaded.manifest, framing, { tight }) : null
-  const box = fullBleedPanel ? { width: Math.round(panelWidth!), height: Math.round(panelHeight!) } : framedBox(framing, size, rect, maxWidth) // AVATAR-COMP1-SCENE
-  const width = box.width, height = box.height
+  const box = framedBox(framing, size, rect, maxWidth)
+  const width = fullBleedPanel ? Math.round(panelWidth!) : box.width // AVATAR-COMP1-SCENE
+  const height = fullBleedPanel ? Math.round(panelHeight!) : box.height // AVATAR-COMP1-SCENE
   const live = useRef({ scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio }) // AVATAR-COMP1-SCENE
   live.current = { scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio } // AVATAR-COMP1-SCENE
   const repaintRef = useRef<(() => void) | null>(null) // AVATAR-COMP1-SCENE
@@ -271,17 +272,17 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       void Promise.all([store.preloadAll(), facePreload]).then(() => { if (!stopped && rootRef.current) rootRef.current.dataset.avatarPreloadReady = 'true' }) // AVATAR-COMP1-SCENE
     } // AVATAR-COMP1-SCENE
     const draw = (id: string): boolean => {
-      const activeRect = live.current.rect // AVATAR-COMP1-SCENE
-      if (!activeRect) return false // AVATAR-COMP1-SCENE
+      const rect = live.current.rect // AVATAR-COMP1-SCENE
+      if (!rect) return false // AVATAR-COMP1-SCENE
       const bitmap = store.get(id) ?? store.get(loaded.manifest.neutral)
       if (!bitmap) return false
       // One scale for x and y, centred: the video framing is contained (letterboxed), the disc is covered (cut, never stretched) (lib: framingPlan).
       const b = bitmap.width / loaded.manifest.size.width
-      const plan = framingPlan(framing, activeRect, loaded.manifest.size, canvas.width, canvas.height)
+      const plan = framingPlan(framing, rect, loaded.manifest.size, canvas.width, canvas.height)
       context.clearRect(0, 0, canvas.width, canvas.height)
       if (plan.src.sw > 0 && plan.src.sh > 0) context.drawImage(bitmap, plan.src.sx * b, plan.src.sy * b, plan.src.sw * b, plan.src.sh * b, plan.dst.x, plan.dst.y, plan.dst.w, plan.dst.h)
       shownId = id
-      painter?.({ context, canvas, pack: loaded, frame: store.has(id) ? id : loaded.manifest.neutral, bitmap, rect: activeRect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (performance.now() - sceneStart) / 1000, reduced: live.current.reducedMotion })
+      painter?.({ context, canvas, pack: loaded, frame: store.has(id) ? id : loaded.manifest.neutral, bitmap, rect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (performance.now() - sceneStart) / 1000, reduced: live.current.reducedMotion })
       return true
     }
     const pick = (now: number): { id: string; clip: string } => {
