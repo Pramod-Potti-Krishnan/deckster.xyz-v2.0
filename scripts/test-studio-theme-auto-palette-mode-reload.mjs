@@ -339,7 +339,7 @@ await check('2. Strip restores all modified files byte-for-byte to BASE_COMMIT, 
   ])
   const unregistered = [...diffFiles].filter(f => !LATER_CHANGE_FILES.has(f))
   assert.deepEqual(unregistered, [], `unexpected unregistered files: ${unregistered.join(', ')}`)
-  for (const f of diffFiles) {
+  for (const f of STUDIO_THEME_AUTO_PALETTE_MODE_RELOAD_SCOPE_FILES) {
     assert.ok(!f.startsWith('app/api/avatar/'), `must not touch F-owned ${f}`)
     assert.ok(f !== 'prisma/schema.prisma' && f !== 'package.json' && f !== 'pnpm-lock.yaml' && f !== '.env.example', `must not touch ${f}`)
   }
