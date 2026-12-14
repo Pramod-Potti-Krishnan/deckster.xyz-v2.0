@@ -1129,10 +1129,36 @@ try {
     assert.equal(/\bconsole\b/.test(stripComments(stripSrc)), false, 'strip module zero console.*')
     assert.equal(/\b(node:fs|node:child_process|readFileSync|execSync|execFileSync)\b/.test(stripComments(stripSrc)), false, 'strip module zero disk/git reads')
 
-    const { stripLaterChanges } = await import(pathToFileURL(path.join(ROOT, 'scripts/studio-later-changes.mjs')).href)
+    const { stripLaterChanges, LATER_STRIPS, LATER_ENV_BLOCKS } = await import(
+      pathToFileURL(path.join(ROOT, 'scripts/studio-later-changes.mjs')).href
+    )
     const { stripAvatarComp2, AVATAR_COMP2_SCOPE_FILES, AVATAR_COMP2_ENV_BLOCK } = await import(
       pathToFileURL(path.join(ROOT, 'scripts/studio-avatar-comp2-strip.mjs')).href
     )
+    const peelLaterPeers = (rel, text) => {
+      const at = LATER_STRIPS.indexOf(stripAvatarComp2)
+      const later = at === -1 ? [] : LATER_STRIPS.slice(at + 1).reverse()
+      return later.reduce((out, fn) => {
+        const next = typeof fn === 'function' ? fn(rel, out) : out
+        return typeof next === 'string' ? next : out
+      }, text)
+    }
+    const peelLaterEnvBlocks = (text) => {
+      const at = LATER_ENV_BLOCKS.indexOf(AVATAR_COMP2_ENV_BLOCK)
+      const later = at === -1 ? [] : LATER_ENV_BLOCKS.slice(at + 1).reverse()
+      let out = text
+      for (const reg of later) {
+        const block = String(reg).replace(/^\n+/, '').replace(/\n+$/, '')
+        if (!block) continue
+        const idx = out.indexOf(block)
+        if (idx === -1) continue
+        const before = out.slice(0, idx), after = out.slice(idx + block.length)
+        if (/^\n*$/.test(after)) out = before.endsWith('\n\n') ? before.slice(0, -1) : before
+        else if (after.startsWith('\n\n')) out = before + after.slice(2)
+        else out = before + after.slice(1)
+      }
+      return out
+    }
 
     assert.equal(stripAvatarComp2('unrelated/file.ts', 'untouched'), 'untouched', 'unrelated file untouched')
     assert.ok(AVATAR_COMP2_ENV_BLOCK.endsWith('\n'), 'AVATAR_COMP2_ENV_BLOCK ends with trailing newline')
@@ -1156,30 +1182,33 @@ try {
     ]) {
       const base = execFileSync('git', ['show', `d417a867:${rel}`], { cwd: ROOT, encoding: 'utf8' })
       const current = fs.readFileSync(path.join(ROOT, rel), 'utf8')
+      const peeled = peelLaterPeers(rel, current)
       const once = stripLaterChanges(rel, current)
       const twice = stripLaterChanges(rel, once)
       assert.equal(once, base, `${rel}: stripLaterChanges(current) must equal d417a867 byte-for-byte`)
       assert.equal(twice, once, `${rel}: stripLaterChanges must be idempotent`)
-      assert.equal(stripAvatarComp2(rel, current), base, `${rel}: stripAvatarComp2(current) must equal d417a867`)
+      assert.equal(stripAvatarComp2(rel, peeled), base, `${rel}: stripAvatarComp2(peeled) must equal d417a867`)
       assert.equal(stripAvatarComp2(rel, base), base, `${rel}: stripAvatarComp2 must be idempotent`)
     }
 
     const envBase = execFileSync('git', ['show', 'd417a867:.env.example'], { cwd: ROOT, encoding: 'utf8' })
     const envCur = fs.readFileSync(path.join(ROOT, '.env.example'), 'utf8')
+    const envPeeled = peelLaterEnvBlocks(envCur)
     const envOnce = stripLaterChanges('.env.example', envCur)
     const envTwice = stripLaterChanges('.env.example', envOnce)
     assert.equal(envOnce, stripLaterChanges('.env.example', envBase), '.env.example: stripLaterChanges(current) must match stripped d417a867 byte-for-byte')
     assert.equal(envTwice, envOnce, '.env.example: stripLaterChanges must be idempotent')
-    assert.equal(envCur.endsWith(`\n\n${AVATAR_COMP2_ENV_BLOCK}`), true, '.env.example must end with blank line + AVATAR_COMP2_ENV_BLOCK')
+    assert.equal(envPeeled.endsWith(`\n\n${AVATAR_COMP2_ENV_BLOCK}`), true, '.env.example (peeled of later peers) must end with blank line + AVATAR_COMP2_ENV_BLOCK')
     const envUat = execFileSync('git', ['show', '5b354f9d:.env.example'], { cwd: ROOT, encoding: 'utf8' })
-    const envDirect = stripAvatarComp2('.env.example', envCur)
-    assert.equal(envDirect, envUat, '.env.example: stripAvatarComp2(current) must match 5b354f9d byte-for-byte')
+    const envDirect = stripAvatarComp2('.env.example', envPeeled)
+    assert.equal(envDirect, envUat, '.env.example: stripAvatarComp2(peeled) must match 5b354f9d byte-for-byte')
     assert.equal(stripAvatarComp2('.env.example', envDirect), envDirect, '.env.example: stripAvatarComp2 must be idempotent')
 
     const regUat = execFileSync('git', ['show', '5b354f9d:scripts/studio-later-changes.mjs'], { cwd: ROOT, encoding: 'utf8' })
     const regCur = fs.readFileSync(path.join(ROOT, 'scripts/studio-later-changes.mjs'), 'utf8')
-    const regDirect = stripAvatarComp2('scripts/studio-later-changes.mjs', regCur)
-    assert.equal(regDirect, regUat, 'scripts/studio-later-changes.mjs: stripAvatarComp2(current) must match 5b354f9d byte-for-byte')
+    const regPeeled = peelLaterPeers('scripts/studio-later-changes.mjs', regCur)
+    const regDirect = stripAvatarComp2('scripts/studio-later-changes.mjs', regPeeled)
+    assert.equal(regDirect, regUat, 'scripts/studio-later-changes.mjs: stripAvatarComp2(peeled) must match 5b354f9d byte-for-byte')
     assert.equal(stripAvatarComp2('scripts/studio-later-changes.mjs', regDirect), regDirect, 'scripts/studio-later-changes.mjs: stripAvatarComp2 must be idempotent')
   })
 
