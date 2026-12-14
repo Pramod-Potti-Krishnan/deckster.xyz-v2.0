@@ -50,7 +50,7 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
   const images = new Map<string, CanvasImageSource>()
   const asked = new Set<string>()
   const pendingLoads: Promise<void>[] = [] // AVATAR-COMP1-SCENE
-  const ask = (src: string) => { if (asked.has(src)) return; asked.add(src); pendingLoads.push(load(`${pack.base}${src}`).then(image => { images.set(src, image) }, () => { /* that piece stays undrawn: the body under it shows */ })) } // AVATAR-COMP1-SCENE
+  const ask = (src: string) => { if (asked.has(src)) return; asked.add(src); let done = () => {}; pendingLoads.push(new Promise<void>(r => { done = r })); void load(`${pack.base}${src}`).then(image => { images.set(src, image); done() }, () => { /* that piece stays undrawn: the body under it shows */ done() }) } // AVATAR-COMP1-SCENE
   // Every piece for every angle, up front: they are small patches, and a missing one only leaves the body showing.
   for (const kind of ['mouth', 'eyes', 'brows'] as const) for (const angle of face.angles) for (const src of Object.values(face.pieces[kind][angle] ?? {})) if (src) ask(src)
   const readyPromise = Promise.all(pendingLoads).then(() => undefined) // AVATAR-COMP1-SCENE
