@@ -1,8 +1,8 @@
 // OWNER-G (PR #675 reload-restore follow-up): preserve Auto palette_mode ("light" | "dark") across
 // all 3 Director theme_sync { status: "restored" } paths when NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === "true".
-// Plain Node, zero disk or git I/O: restores every modified file byte-for-byte to origin/uat (88bc91f8947fabd44dd79b80126e3078d928e195).
+// Plain Node, zero disk or git I/O: restores every modified file byte-for-byte to origin/uat (c3ffacd8edb0aa54f5ea39288ff604cf7ab67de5).
 
-export const STUDIO_THEME_AUTO_PALETTE_MODE_RELOAD_BASE_COMMIT = "88bc91f8947fabd44dd79b80126e3078d928e195"
+export const STUDIO_THEME_AUTO_PALETTE_MODE_RELOAD_BASE_COMMIT = "c3ffacd8edb0aa54f5ea39288ff604cf7ab67de5"
 export const STUDIO_THEME_AUTO_PALETTE_MODE_RELOAD_FLAGS = [
   "NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED",
 ]
