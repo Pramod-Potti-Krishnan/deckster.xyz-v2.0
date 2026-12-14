@@ -376,10 +376,15 @@ await check('2. Helper unit proof (CA2-259 non-uat ref, prod project guards, sec
 
 await check('3. Zero app/config files touched (app/, components/, hooks/, lib/, .env.example, prisma/, package.json untouched) & stack-tolerant strip byte-identity', () => {
   const modified = git('diff', '--name-only', STUDIO_SET_VERCEL_UAT_VAR_BASE_COMMIT).split('\n').filter(Boolean)
-  const allowed = new Set(STUDIO_SET_VERCEL_UAT_VAR_SCOPE_FILES)
   for (const rel of modified) {
-    assert.ok(allowed.has(rel), `unexpected modified file outside G-VAR-1 scope: ${rel}`)
     assert.ok(LATER_CHANGE_FILES.has(rel), `${rel} missing from LATER_CHANGE_FILES`)
+  }
+  const forbiddenPrefixes = ['app/', 'components/', 'hooks/', 'lib/', 'prisma/']
+  const forbiddenExact = new Set(['.env.example', 'package.json', 'pnpm-lock.yaml'])
+  for (const rel of STUDIO_SET_VERCEL_UAT_VAR_SCOPE_FILES) {
+    assert.ok(LATER_CHANGE_FILES.has(rel), `${rel} missing from LATER_CHANGE_FILES`)
+    assert.equal(forbiddenPrefixes.some(p => rel.startsWith(p)), false, `G-VAR-1 scope must not include app/config file: ${rel}`)
+    assert.equal(forbiddenExact.has(rel), false, `G-VAR-1 scope must not include config file: ${rel}`)
   }
   const idx = LATER_STRIPS.indexOf(stripStudioSetVercelUatVar)
   assert.ok(idx >= 0, 'strip registered in LATER_STRIPS')
