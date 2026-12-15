@@ -5,7 +5,7 @@
 //   C. AV-G9.3 single-credit cost & G-PAY-1 payment/shortfall/payment-first/single-refund state machine
 //   D. AV-G9.1 forbidden copy scanner & rendered UI copy audit (Uxv2CostConfirmCard, Uxv2GenericProgressCard, Uxv2ReviewCard, Uxv2Flow)
 //   E. Hygiene & privacy (import-free pure lib, zero console.*, zero network, zero NEXT_PUBLIC_STUDIO_MY_COMPANIONS, zero secrets)
-//   F. CF-S8 byte-exact strip + idempotence against 86cad747 & d417a867
+//   F. CF-S8 byte-exact strip + idempotence against 403c5a32 & d417a867
 //   G. In-memory mutant suite (>= 16 mutants, all must be killed)
 
 import assert from 'node:assert/strict'
@@ -400,37 +400,37 @@ async function runSuite(src, { includeStripAndGit = true } = {}) {
     const envPeeled = peelLaterEnvBlocks(envNow)
     ok(envNow.endsWith('\n'), 'F .env.example ends with trailing newline')
     ok(envNow.includes('NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_UXV2_ENABLED="false"\n'), 'F .env.example default OFF')
-    const envUat = git('show', '86cad747:.env.example')
+    const envUat = git('show', '403c5a32:.env.example')
     const envStripped = stripFn(ENV_REL, envPeeled)
-    eq(envStripped, envUat, 'F stripAvatarStepbUxv2 restores .env.example to exact 86cad747')
+    eq(envStripped, envUat, 'F stripAvatarStepbUxv2 restores .env.example to exact 403c5a32')
     eq(stripFn(ENV_REL, envStripped), envStripped, 'F stripAvatarStepbUxv2 is idempotent on .env.example')
-    eq(stripLaterChanges(ENV_REL, envNow), stripLaterChanges(ENV_REL, envUat), 'F stripLaterChanges(.env.example) matches 86cad747')
+    eq(stripLaterChanges(ENV_REL, envNow), stripLaterChanges(ENV_REL, envUat), 'F stripLaterChanges(.env.example) matches 403c5a32')
 
     const regNow = peelLaterPeers(REGISTRY_REL, read(REGISTRY_REL))
-    const regUat = git('show', '86cad747:scripts/studio-later-changes.mjs')
+    const regUat = git('show', '403c5a32:scripts/studio-later-changes.mjs')
     const regStepStripped = stripFn(REGISTRY_REL, regNow)
     eq(stripFn(REGISTRY_REL, regStepStripped), regStepStripped, 'F stripAvatarStepbUxv2 is idempotent on registry')
     const regBackToUat = stripMyCompanionsSession(REGISTRY_REL, regStepStripped)
-    eq(regBackToUat, regUat, 'F registry peels cleanly back to 86cad747')
+    eq(regBackToUat, regUat, 'F registry peels cleanly back to 403c5a32')
 
     for (const testRel of ['scripts/test-studio-avatar-fn1.mjs', 'scripts/test-studio-avatar-fn5.mjs']) {
       const tNow = peelLaterPeers(testRel, read(testRel))
-      const tUat = git('show', `86cad747:${testRel}`)
-      eq(stripFn(testRel, tNow), tUat, `F ${testRel} peels cleanly to 86cad747`)
+      const tUat = git('show', `403c5a32:${testRel}`)
+      eq(stripFn(testRel, tNow), tUat, `F ${testRel} peels cleanly to 403c5a32`)
       eq(stripFn(testRel, tUat), tUat, `F ${testRel} strip is idempotent`)
     }
 
     for (const rel of ['app/api/avatar/companions/route.ts', 'lib/server/avatar-pack-access.ts']) {
       const cur = read(rel)
       const peeled = peelLaterPeers(rel, cur)
-      const uat = git('show', `86cad747:${rel}`)
+      const uat = git('show', `403c5a32:${rel}`)
       const base = git('show', `d417a867:${rel}`)
       const toUat = stripAvatarSpawnLive(rel, peeled)
-      eq(toUat, uat, `F ${rel} peels to exact 86cad747`)
+      eq(toUat, uat, `F ${rel} peels to exact 403c5a32`)
       eq(stripAvatarSpawnLive(rel, toUat), toUat, `F ${rel} stripAvatarSpawnLive idempotent`)
-      eq(stripFn(rel, peeled), uat, `F ${rel} stripAvatarStepbUxv2 peels to exact 86cad747`)
+      eq(stripFn(rel, peeled), uat, `F ${rel} stripAvatarStepbUxv2 peels to exact 403c5a32`)
       eq(stripAvatarComp2(rel, toUat), base, `F ${rel} chains cleanly to exact d417a867`)
-      eq(stripLaterChanges(rel, cur), stripLaterChanges(rel, uat), `F stripLaterChanges(${rel}) matches 86cad747`)
+      eq(stripLaterChanges(rel, cur), stripLaterChanges(rel, uat), `F stripLaterChanges(${rel}) matches 403c5a32`)
       eq(stripLaterChanges(rel, cur), stripLaterChanges(rel, base), `F stripLaterChanges(${rel}) matches d417a867`)
     }
 
