@@ -12,6 +12,7 @@ import {
   type RequestLike,
   type StoredPresenterProfiles,
 } from '@/lib/server/avatar-pack-access'
+import { listGeneratedSpawnPacks } from '@/lib/server/avatar-spawn-proxy'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -116,6 +117,8 @@ export async function GET(request: Request) {
       return typeof user?.id === 'string' && user.id ? user.id : null
     },
     profileStore: cookieProfileStore(request),
+    listGenerated: userId => listGeneratedSpawnPacks(userId, { env: process.env, fetch: globalThis.fetch }),
+    confirmErased: () => request.headers.get('X-Avatar-Confirm-Erase'),
   })
 }
 

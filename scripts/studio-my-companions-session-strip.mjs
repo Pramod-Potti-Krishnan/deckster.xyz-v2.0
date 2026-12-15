@@ -6,3 +6,20 @@ export const MY_COMPANIONS_SESSION_SCOPE_FILES = new Set([
   'scripts/studio-my-companions-session-strip.mjs',
   'scripts/studio-later-changes.mjs',
 ])
+
+// Older slide-list proofs reconstruct the registry via LATER_STRIPS.
+// Remove only these complete rows. Preserve other owners' rows and any drift.
+const moduleRef = "(await import('./studio-my-companions-session-strip.mjs'))"
+const marker = ' // LATER-CHANGE: OWNER-F, My companions account transitions (NEXT_PUBLIC_STUDIO_MY_COMPANIONS)'
+const rows = [
+  '  ' + moduleRef + '.stripMyCompanionsSession,' + marker,
+]
+
+export function stripMyCompanionsSession(rel, text) {
+  if (rel !== 'scripts/studio-later-changes.mjs' || typeof text !== 'string') return text
+  for (const row of rows) {
+    const line = '\n' + row + '\n'
+    if (text.indexOf(line) === text.lastIndexOf(line)) text = text.replace(line, '\n')
+  }
+  return text
+}

@@ -55,10 +55,13 @@ export interface AccessDeps {
   userId: () => Promise<string | null>
   /** Optional owner-bound presenter profile store (used only when the presenter profile flag is on). */
   profileStore?: PresenterProfileStore
+  listGenerated?: (userId: string) => Promise<{ ids: readonly string[]; complete: boolean } | null>
+  confirmErased?: () => string | null
 }
 export interface PackDeps extends AccessDeps {
   /** The minter, or a function that builds it from the environment (called only once the caller is known to own the pack, so a signer is never built for anyone else). */
   minter: PackLinkMinter | ((env: Env) => PackLinkMinter)
+  mintGenerated?: (userId: string, packId: string, path: string) => Promise<{ url: string; expiresAt: number } | null>
 }
 /** Minimal request shape needed by the handlers. */
 export type RequestLike = {
@@ -81,6 +84,8 @@ const SUPABASE_URL_VAR = 'NEXT_PUBLIC_SUPABASE_URL'
 const DEV_STAND_IN_VAR = 'AVATAR_PACK_DEV_STANDIN'
 /** What Supabase's createSignedUrl returns: `<project url>/storage/v1/object/sign/<bucket>/<packId>/<path>?token=...`. */
 const SIGN_PREFIX = '/storage/v1/object/sign/'
+const GENERATED_SIGN_PREFIX = SIGN_PREFIX + 'avatar-packs/'
+const GENERATED_LINK_TTL_MS = 300_000
 /** The dev stand-in's whole link: Maya's committed pack under public/, this same origin. */
 const DEV_STAND_IN_PATH = '/companions/maya/'
 
@@ -129,9 +134,9 @@ function devStandInOn(env: Env): boolean {
  *      no "%", no "//", no "..", no dot-segment (the raw path equals the cleaned one), printable ASCII, 2048 characters at most; or
  *  (b) only while the dev stand-in is on, exactly `/companions/maya/<path>`.
  *  Anything else (another origin or scheme or port, a lookalike host, another pack or file, a path on this site outside (b), a protocol-relative link, an unset or unusable NEXT_PUBLIC_SUPABASE_URL) is null, which is the one 404. */
-function redirectTarget(link: unknown, env: Env, packId: string, path: string): string | null {
+function redirectTarget(link: unknown, env: Env, packId: string, path: string, generated = false): string | null {
   if (typeof link !== 'string' || link.length === 0 || link.length > 2048 || !/^[\x21-\x7e]+$/.test(link)) return null
-  if (!link.startsWith('https://')) return devStandInOn(env) && link === `${DEV_STAND_IN_PATH}${path}` ? link : null
+  if (!link.startsWith('https://')) return !generated && devStandInOn(env) && link === `${DEV_STAND_IN_PATH}${path}` ? link : null
   const origin = storageOrigin(env)
   if (origin === null) return null
   const parts = /^https:\/\/[^/?#]*(\/[^?#]*)(?:\?[^#]*)?$/.exec(link)
@@ -141,7 +146,10 @@ function redirectTarget(link: unknown, env: Env, packId: string, path: string): 
   if (parsed.origin !== origin || parsed.username || parsed.password) return null
   const rawPath = parts[1]
   if (rawPath !== parsed.pathname || rawPath.includes('%') || rawPath.includes('//') || rawPath.includes('..')) return null
-  if (!rawPath.startsWith(SIGN_PREFIX) || !rawPath.endsWith(`/${packId}/${path}`)) return null
+  if (generated) {
+    const tokens = parsed.searchParams.getAll('token')
+    if (rawPath !== `${GENERATED_SIGN_PREFIX}${packId}/${path}` || tokens.length !== 1 || !tokens[0]) return null
+  } else if (!rawPath.startsWith(SIGN_PREFIX) || !rawPath.endsWith(`/${packId}/${path}`)) return null
   return link
 }
 
@@ -375,8 +383,37 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
     if (!isReadMethod(request)) return refuse()
     const userId = await sessionUserId(deps)
     if (userId === null) return refuse()
-    const companions = companionsFor(registryFromEnv(deps.env), userId)
-    return new Response(JSON.stringify({ companions }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })
+    const registry = registryFromEnv(deps.env)
+    const companions = companionsFor(registry, userId)
+    const requested = deps.confirmErased?.()
+    const confirmId = typeof requested === 'string' && PACK_ID_PATTERN.test(requested) ? requested : null
+    let generatedRead: 'current' | 'present' | 'absent' | null = null
+    if (deps.listGenerated && (companions.length < REGISTRY_MAX_ENTRIES || confirmId !== null)) {
+      try {
+        const known = new Set(registry.map(entry => entry.id))
+        let generatedCount = 0
+        const generated = await deps.listGenerated(userId)
+        if (generated) {
+          // Test membership against the unprojected list. A full transport page cannot prove absence.
+          if (confirmId === null) generatedRead = 'current'
+          else if (generated.ids.includes(confirmId)) generatedRead = 'present'
+          else if (generated.complete) generatedRead = 'absent'
+        }
+        for (const id of generated?.ids ?? []) {
+          if (companions.length >= REGISTRY_MAX_ENTRIES) break
+          if (typeof id !== 'string' || !PACK_ID_PATTERN.test(id) || known.has(id)) continue
+          known.add(id)
+          generatedCount++
+          const displayName = generatedCount === 1 ? 'My avatar' : `My avatar ${generatedCount}`
+          companions.push({ id, displayName, packBaseUrl: `${PACK_ROUTE_BASE}/${id}` })
+        }
+      } catch {
+        // The owner's registered Step A companions remain available when Spawn is down.
+      }
+    }
+    const response = new Response(JSON.stringify({ companions }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })
+    if (generatedRead) response.headers.set('X-Avatar-Generated-Packs', generatedRead)
+    return response
   }
   const method = typeof request?.method === 'string' ? request.method.toUpperCase() : ''
   if (!isReadMethod(request) && method !== 'PATCH') return refuse()
@@ -395,13 +432,42 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
           presenter_profile: ownPackProfile(stored.by_pack, entry.id) ?? entry.presenter_profile ?? stored.default_profile ?? neutralProfile(),
         }))
       : companionsFor(registry, userId)
+    const requested = deps.confirmErased?.()
+    const confirmId = typeof requested === 'string' && PACK_ID_PATTERN.test(requested) ? requested : null
+    let generatedRead: 'current' | 'present' | 'absent' | null = null
+    if (deps.listGenerated && (companions.length < REGISTRY_MAX_ENTRIES || confirmId !== null)) {
+      try {
+        const known = new Set(registry.map(entry => entry.id))
+        let generatedCount = 0
+        const generated = await deps.listGenerated(userId)
+        if (generated) {
+          if (confirmId === null) generatedRead = 'current'
+          else if (generated.ids.includes(confirmId)) generatedRead = 'present'
+          else if (generated.complete) generatedRead = 'absent'
+        }
+        for (const id of generated?.ids ?? []) {
+          if (companions.length >= REGISTRY_MAX_ENTRIES) break
+          if (typeof id !== 'string' || !PACK_ID_PATTERN.test(id) || known.has(id)) continue
+          known.add(id)
+          generatedCount++
+          const displayName = generatedCount === 1 ? 'My avatar' : `My avatar ${generatedCount}`
+          companions.push(profileOn
+            ? { id, displayName, packBaseUrl: `${PACK_ROUTE_BASE}/${id}`, presenter_profile: ownPackProfile(stored.by_pack, id) ?? stored.default_profile ?? neutralProfile() }
+            : { id, displayName, packBaseUrl: `${PACK_ROUTE_BASE}/${id}` })
+        }
+      } catch {
+        // The owner's registered Step A companions remain available when Spawn is down.
+      }
+    }
     const payload: Record<string, unknown> = { companions }
     if (profileOn) payload.default_presenter_profile = stored.default_profile ?? neutralProfile()
     if (primaryOn) payload.primary_companion_id = resolveLivePrimaryCompanion(stored.primary_companion_id, companions)
-    return new Response(JSON.stringify(payload), {
+    const response = new Response(JSON.stringify(payload), {
       status: 200,
       headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
     })
+    if (generatedRead) response.headers.set('X-Avatar-Generated-Packs', generatedRead)
+    return response
   }
   const body = await readPatchBody(request)
   if (body === null) return profileOn ? badProfile() : badPrimary()
@@ -498,7 +564,20 @@ export async function handlePack(request: RequestLike, packId: string, segments:
   const userId = await sessionUserId(deps)
   if (userId === null) return refuse()
   const entry = registryFromEnv(deps.env).find(candidate => candidate.id === packId)
-  if (!entry || entry.erased || entry.owner.userId !== userId) return refuse()
+  if (!entry) {
+    if (!deps.mintGenerated) return refuse()
+    try {
+      const minted = await deps.mintGenerated(userId, packId, path)
+      const now = Date.now()
+      if (!minted || !Number.isFinite(minted.expiresAt) || minted.expiresAt <= now || minted.expiresAt > now + GENERATED_LINK_TTL_MS) return refuse()
+      const link = redirectTarget(minted.url, deps.env, packId, path, true)
+      if (link === null) return refuse()
+      return new Response(null, { status: 302, headers: { Location: link, 'Cache-Control': 'private, no-store', Vary: 'Cookie', 'Referrer-Policy': 'no-referrer' } })
+    } catch {
+      return refuse()
+    }
+  }
+  if (entry.erased || entry.owner.userId !== userId) return refuse()
   const ttlSeconds = linkTtl(deps.env)
   let link: string | null = null
   try {

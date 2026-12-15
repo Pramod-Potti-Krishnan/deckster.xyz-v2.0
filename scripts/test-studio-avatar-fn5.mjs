@@ -221,10 +221,12 @@ async function loadCompanionsRoute(accessSource = RAW_ACCESS, routeSource = RAW_
   const nextAuthPath = path.join(tmpDir, `next-auth-${id}.mjs`)
   const authOptionsPath = path.join(tmpDir, `auth-options-${id}.mjs`)
   const accessPath = path.join(tmpDir, `access-${id}.mjs`)
+  const spawnProxyPath = path.join(tmpDir, `spawn-proxy-${id}.mjs`)
   const routePath = path.join(tmpDir, `route-${id}.mjs`)
 
   fs.writeFileSync(nextAuthPath, 'export async function getServerSession() { return globalThis.__fn5Session ?? null }\n')
   fs.writeFileSync(authOptionsPath, 'export const authOptions = {}\n')
+  fs.writeFileSync(spawnProxyPath, 'export async function listGeneratedSpawnPacks() { return null }\n')
   fs.writeFileSync(accessPath, transpileTs(accessSource, ACCESS_REL, ts.ModuleKind.ESNext))
 
   let routeJs = transpileTs(routeSource, ROUTE_REL, ts.ModuleKind.ESNext)
@@ -232,6 +234,7 @@ async function loadCompanionsRoute(accessSource = RAW_ACCESS, routeSource = RAW_
     'next-auth': pathToFileURL(nextAuthPath).href,
     '@/lib/auth-options': pathToFileURL(authOptionsPath).href,
     '@/lib/server/avatar-pack-access': pathToFileURL(accessPath).href,
+    '@/lib/server/avatar-spawn-proxy': pathToFileURL(spawnProxyPath).href,
   }
   for (const [spec, target] of Object.entries(replacements)) {
     routeJs = routeJs.replaceAll(`'${spec}'`, `'${target}'`).replaceAll(`"${spec}"`, `"${target}"`)

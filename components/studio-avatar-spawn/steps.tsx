@@ -45,19 +45,19 @@ export function ConsentStep({ ticked, onToggle, onContinue, onCancel, busy }: { 
   )
 }
 
-export function UploadStep({ previewUrl, hasFile, onFile, onContinue, onCancel, busy }: { previewUrl: string | null; hasFile: boolean; onFile: (file: File) => void; onContinue: () => void; onCancel: () => void; busy?: boolean }) {
+export function UploadStep({ previewUrl, hasFile, onFile, onContinue, onCancel, busy, live = false, submissionUnconfirmed = false }: { previewUrl: string | null; hasFile: boolean; onFile: (file: File) => void; onContinue: () => void; onCancel: () => void; busy?: boolean; live?: boolean; submissionUnconfirmed?: boolean }) {
   return (
     <section className="sas-card" data-sas-step="upload" aria-labelledby="sas-upload-title">
       <h2 id="sas-upload-title">Add a photo</h2>
-      <p className="sas-note" data-sas-part="privacy">Your photo stays in this tab. It is not saved, logged or sent anywhere.</p>
+      <p className="sas-note" data-sas-part="privacy">{live ? 'Choose Make my avatar to send your photo for creation.' : 'Your photo stays in this tab. It is not saved, logged or sent anywhere.'}</p>
       <div className="sas-field">
         <label htmlFor="sas-photo">A clear photo of your own face</label>
-        <input id="sas-photo" type="file" accept="image/jpeg,image/png,image/heic,image/heif" onChange={event => { const file = event.target.files?.[0]; if (file) onFile(file) }} />
+        <input id="sas-photo" type="file" accept={live ? 'image/jpeg,image/png,image/webp' : 'image/jpeg,image/png,image/heic,image/heif'} disabled={submissionUnconfirmed} onChange={event => { const file = event.target.files?.[0]; if (file) onFile(file) }} />
       </div>
       {previewUrl ? <img className="sas-preview" src={previewUrl} alt="Preview of your photo" /> : null}
       <div className="sas-actions">
-        <button type="button" className="sas-primary" disabled={!hasFile || !!busy} onClick={onContinue}>Make my avatar</button>
-        <button type="button" className="sas-secondary" onClick={onCancel}>Cancel</button>
+        <button type="button" className="sas-primary" disabled={!hasFile || !!busy || submissionUnconfirmed} onClick={onContinue}>Make my avatar</button>
+        <button type="button" className="sas-secondary" disabled={submissionUnconfirmed} onClick={onCancel}>Cancel</button>
       </div>
     </section>
   )
@@ -65,7 +65,7 @@ export function UploadStep({ previewUrl, hasFile, onFile, onContinue, onCancel, 
 
 const WAITING: readonly SpawnStage[] = SPAWN_STAGES.filter(stage => stage !== 'consent' && stage !== 'upload')
 
-export function ProgressStep({ job }: { job: Pick<SpawnJob, 'stage' | 'progress'> }) {
+export function ProgressStep({ job, onCancel, busy }: { job: Pick<SpawnJob, 'stage' | 'progress'>; onCancel?: () => void; busy?: boolean }) {
   const at = WAITING.indexOf(job.stage as SpawnStage)
   return (
     <section className="sas-card" data-sas-step="progress" aria-labelledby="sas-progress-title" aria-busy="true">
@@ -76,15 +76,16 @@ export function ProgressStep({ job }: { job: Pick<SpawnJob, 'stage' | 'progress'
           <li key={stage} data-done={index < at ? 'true' : undefined} aria-current={index === at ? 'step' : undefined}>{STAGE_WORDS[stage]}</li>
         ))}
       </ol>
+      {onCancel ? <button type="button" className="sas-secondary" disabled={busy} onClick={onCancel}>Cancel</button> : null}
     </section>
   )
 }
 
-export function MastersStep({ candidates, selectedId, onSelect, onPick, busy }: { candidates: readonly SpawnCandidate[]; selectedId: string | null; onSelect: (id: string) => void; onPick: () => void; busy?: boolean }) {
+export function MastersStep({ candidates, selectedId, onSelect, onPick, busy, live = false, onCancel }: { candidates: readonly SpawnCandidate[]; selectedId: string | null; onSelect: (id: string) => void; onPick: () => void; busy?: boolean; live?: boolean; onCancel?: () => void }) {
   return (
     <section className="sas-card" data-sas-step="pick" aria-labelledby="sas-pick-title">
       <h2 id="sas-pick-title">Choose your look</h2>
-      <p className="sas-note" data-sas-part="placeholder-looks">These four looks are placeholders from our existing cast. The real service will draw them from your photo.</p>
+      {!live ? <p className="sas-note" data-sas-part="placeholder-looks">These four looks are placeholders from our existing cast. The real service will draw them from your photo.</p> : null}
       <fieldset className="sas-picks">
         <legend>Pick the one that is you</legend>
         {candidates.map(candidate => (
@@ -94,9 +95,10 @@ export function MastersStep({ candidates, selectedId, onSelect, onPick, busy }: 
           </label>
         ))}
       </fieldset>
-      <p className="sas-note">When you pick, your photo is let go of for good.</p>
+      {!live ? <p className="sas-note">When you pick, your photo is let go of for good.</p> : null}
       <div className="sas-actions">
         <button type="button" className="sas-primary" disabled={selectedId === null || !!busy} onClick={onPick}>That&apos;s me</button>
+        {onCancel ? <button type="button" className="sas-secondary" disabled={busy} onClick={onCancel}>Cancel</button> : null}
       </div>
     </section>
   )

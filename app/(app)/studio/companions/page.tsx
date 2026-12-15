@@ -4,6 +4,7 @@
 import { notFound } from "next/navigation"
 import { useAuth } from "@/hooks/use-auth"
 import { STUDIO_AVATAR_SPAWN_ENABLED } from "@/lib/studio-avatar-spawn"
+import { useAvatarCreationAccess } from "@/components/studio-avatar-spawn/creation-access-context"
 import { StudioAvatarSpawnApp } from "@/components/studio-avatar-spawn/studio-avatar-spawn-app"
 import { STUDIO_MY_COMPANIONS_ENABLED } from "@/lib/studio-my-companions" // MY-COMPANIONS
 import { MyCompanionsPage } from "@/components/studio-avatar-spawn/my-companions-page" // MY-COMPANIONS
@@ -12,7 +13,7 @@ const STUDIO_PROFILE_COMPANIONS_ENABLED = process.env.NEXT_PUBLIC_STUDIO_PROFILE
 
 export default function StudioCompanionsPage() {
   if (STUDIO_PROFILE_COMPANIONS_ENABLED) redirect("/settings/profile#companions") // PROFILE-COMPANIONS
-  // MY-COMPANIONS (NEXT_PUBLIC_STUDIO_MY_COMPANIONS): the owner's own companions, list only. It wins over the upload mock even when that flag is on too: until Step B's real client there is nothing real to upload to.
+  // MY-COMPANIONS: The owner list remains the landing view. Live creation has a separate entry from that list.
   if (STUDIO_MY_COMPANIONS_ENABLED) return <MyCompanionsPage /> // MY-COMPANIONS
   if (!STUDIO_AVATAR_SPAWN_ENABLED) notFound()
   return <CompanionsBody />
@@ -20,5 +21,7 @@ export default function StudioCompanionsPage() {
 
 function CompanionsBody() {
   const { user } = useAuth()
+  const canCreate = useAvatarCreationAccess()
+  if (process.env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE === "true" && !canCreate) notFound()
   return <StudioAvatarSpawnApp userId={user?.id ?? null} />
 }

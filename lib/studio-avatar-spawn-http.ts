@@ -235,20 +235,21 @@ export class HttpSpawnClient implements SpawnClient {
     return this.trackJob(mapProxyStatusToSpawnJob(await res.json()))
   }
 
-  async cancelJob(jobId: string): Promise<SpawnJob | null> {
+  async cancelJob(jobId: string): Promise<boolean> {
     const res = await this.fetchImpl(`${this.baseUrl}/api/avatar/spawn/${encodeURIComponent(jobId)}/cancel`, {
       method: 'POST',
     })
-    if (res.status === 404) return null
+    if (res.status === 404) return false
     if (!res.ok) throw new Error(`spawn_cancel_failed_${res.status}`)
     try {
-      return mapProxyStatusToSpawnJob(await res.json())
+      const receipt = (await res.json()) as { id?: unknown; status?: unknown; failure?: { code?: unknown } } | null
+      return receipt?.id === jobId && receipt.status === 'failed' && receipt.failure?.code === 'cancelled'
     } catch {
-      return null
+      return false
     }
   }
 
-  async listPacks(): Promise<StoredCompanionEntry[]> {
+  async listPacks({ confirmErased }: { confirmErased?: string } = {}): Promise<StoredCompanionEntry[]> {
     const local = this.localEntries()
     const byId = new Map<string, StoredCompanionEntry>()
     for (const entry of local) byId.set(entry.id, { ...entry, owner: { ...entry.owner } })
@@ -257,9 +258,17 @@ export class HttpSpawnClient implements SpawnClient {
       const res = await this.fetchImpl(`${this.baseUrl}/api/avatar/companions`, {
         method: 'GET',
         cache: 'no-store',
+        ...(confirmErased === undefined ? {} : { headers: { 'X-Avatar-Confirm-Erase': confirmErased } }),
       })
+      if (!res.ok && confirmErased !== undefined) throw new Error('spawn_erase_unconfirmed')
       if (res.ok) {
         const data = (await res.json()) as { companions?: unknown }
+        if (confirmErased !== undefined) {
+          if (res.headers.get('X-Avatar-Generated-Packs') !== 'absent' || !Array.isArray(data?.companions) ||
+              data.companions.some(entry => entry?.id === confirmErased)) throw new Error('spawn_erase_unconfirmed')
+          this.forgetErased(confirmErased)
+          byId.delete(confirmErased)
+        }
         if (Array.isArray(data?.companions)) {
           for (const item of data.companions) {
             if (!item || typeof item !== 'object' || Array.isArray(item)) continue
@@ -279,31 +288,32 @@ export class HttpSpawnClient implements SpawnClient {
           }
         }
       }
-    } catch {
+    } catch (error) {
+      if (confirmErased !== undefined) throw error
       // Keep local entries when companions listing is unavailable.
     }
 
     return [...byId.values()]
   }
 
+  private forgetErased(id: string, jobId = this.jobIdByPackId.get(id)): void {
+    const entries = this.localEntries()
+    const kept = entries.filter(entry => entry.id !== id && (jobId === undefined || this.jobIdByPackId.get(entry.id) !== jobId))
+    if (kept.length !== entries.length) this.saveLocalEntries(kept)
+    this.jobIdByPackId.delete(id)
+    if (jobId !== undefined) this.readyJobs.delete(jobId)
+  }
+
   async deletePack(packIdOrJobId: string): Promise<EraseReceipt> {
-    const targetId = this.jobIdByPackId.get(packIdOrJobId) ?? packIdOrJobId
-    const res = await this.fetchImpl(`${this.baseUrl}/api/avatar/spawn/${encodeURIComponent(targetId)}`, {
-      method: 'DELETE',
-    })
-    if (res.status === 404) {
-      return { id: packIdOrJobId, erased: false }
-    }
+    const pack = PACK_ID_PATTERN.test(packIdOrJobId)
+    const path = (pack ? '/packs/' : '/') + encodeURIComponent(packIdOrJobId)
+    const res = await this.fetchImpl(`${this.baseUrl}/api/avatar/spawn${path}`, { method: 'DELETE' })
+    if (res.status === 404) return { id: packIdOrJobId, erased: false }
     if (!res.ok) throw new Error(`spawn_delete_failed_${res.status}`)
-    const data = (await res.json()) as { erased?: unknown }
-    const erased = Boolean(data?.erased)
-    if (erased) {
-      const entries = this.localEntries()
-      const kept = entries.filter(e => e.id !== packIdOrJobId && this.jobIdByPackId.get(e.id) !== targetId)
-      if (kept.length !== entries.length) this.saveLocalEntries(kept)
-      this.jobIdByPackId.delete(packIdOrJobId)
-      this.readyJobs.delete(targetId)
-    }
+
+    const data = (await res.json()) as { id?: unknown; erased?: unknown } | null
+    const erased = data?.id === packIdOrJobId && data.erased === true
+    if (erased && !pack) this.forgetErased(packIdOrJobId, packIdOrJobId)
     return { id: packIdOrJobId, erased }
   }
 

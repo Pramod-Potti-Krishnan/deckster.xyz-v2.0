@@ -417,10 +417,12 @@ async function sectionC(src, accessUrl) {
   try {
     const nextAuth = stubFile('next-auth.mjs', 'export async function getServerSession() { return globalThis.__fn1Session ?? null }')
     const authOptions = stubFile('auth-options.mjs', 'export const authOptions = {}')
+    const spawnProxy = stubFile('avatar-spawn-proxy.mjs', 'export async function listGeneratedSpawnPacks() { return null }')
     const { m: route } = await loadEsm(src.route, {
       'next-auth': nextAuth,
       '@/lib/auth-options': authOptions,
       '@/lib/server/avatar-pack-access': accessUrl,
+      '@/lib/server/avatar-spawn-proxy': spawnProxy,
     })
 
     // Flag OFF: PATCH -> exact 404, GET -> baseline with no Set-Cookie
