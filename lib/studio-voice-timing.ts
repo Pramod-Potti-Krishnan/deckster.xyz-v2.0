@@ -189,6 +189,9 @@ const timingListeners = new Set<UtteranceTimingListener>()
 
 export function publishUtteranceTimingSignal(signal: UtteranceTimingSignal | null): void {
   activeTimingSignal = signal
+  if (STUDIO_VOICE_TIMING_SIGNAL_ENABLED && typeof globalThis !== 'undefined') { // COMP12-VOICE-TIMING-WIRING
+    ;(globalThis as unknown as { __decksterGetUtteranceTimingSignal?: () => UtteranceTimingSignal | null }).__decksterGetUtteranceTimingSignal = getActiveUtteranceTimingSignal // COMP12-VOICE-TIMING-WIRING
+  } // COMP12-VOICE-TIMING-WIRING
   for (const listener of [...timingListeners]) listener(signal)
 }
 

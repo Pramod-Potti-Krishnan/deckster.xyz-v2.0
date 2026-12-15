@@ -175,13 +175,22 @@ function cleanDisplayName(value: unknown, maxLen = 40): string | null {
   return cleaned.length >= 1 && cleaned.length <= maxLen ? cleaned : null
 }
 
+const VOICE_PROFILE_STORAGE_PREFIX = 'deckster:studio:voice-profile:v1:' // COMP12-VOICE-TIMING-WIRING
+
+function normalizeServerPresenterType(raw: unknown): PresenterType | null { // COMP12-VOICE-TIMING-WIRING
+  if (raw === 'man' || raw === 'woman' || raw === 'neutral') return raw // COMP12-VOICE-TIMING-WIRING
+  if (raw === 'boy') return 'man' // COMP12-VOICE-TIMING-WIRING
+  if (raw === 'girl') return 'woman' // COMP12-VOICE-TIMING-WIRING
+  return null // COMP12-VOICE-TIMING-WIRING
+} // COMP12-VOICE-TIMING-WIRING
+
 export function sanitizePresenterProfile(raw: unknown): CompanionPresenterProfile | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const rec = raw as Record<string, unknown>
-  const rawType = rec.presenter_type ?? rec.presenterType
+  const rawType = normalizeServerPresenterType(rec.label ?? rec.presenter_type ?? rec.presenterType) // COMP12-VOICE-TIMING-WIRING
   const rawVoice = rec.voice_id ?? rec.voiceId
   const rawPace = rec.pace ?? rec.speaking_pace ?? 'normal'
-  if (!isPresenterType(rawType) || !isProfileVoiceId(rawVoice)) return null
+  if (!rawType || !isProfileVoiceId(rawVoice)) return null // COMP12-VOICE-TIMING-WIRING
   const pace: PresenterPace = isPresenterPace(rawPace) ? rawPace : 'normal'
   const name = cleanDisplayName(rec.display_name ?? rec.displayName, PROFILE_DISPLAY_NAME_MAX)
   return name
@@ -396,6 +405,9 @@ export async function saveCompanionPresenterProfile(
   if (!isUserCompanionId(companionId)) {
     return { ok: false, error: 'Only private companions can edit presenter settings.' }
   }
+  if (!profile || !isPresenterType(profile.presenterType) || !isProfileVoiceId(profile.voiceId)) { // COMP12-VOICE-TIMING-WIRING
+    return { ok: false, error: 'Choose both a presenter type and a voice before saving.' } // COMP12-VOICE-TIMING-WIRING
+  } // COMP12-VOICE-TIMING-WIRING
   const clean = sanitizePresenterProfile(profile)
   if (!clean) {
     return { ok: false, error: 'Choose both a presenter type and a voice before saving.' }
@@ -409,12 +421,10 @@ export async function saveCompanionPresenterProfile(
     return { ok: false, error: 'Could not save presenter settings. Please try again.' }
   }
 
-  const wireProfile: Record<string, string> = {
-    presenter_type: clean.presenterType,
-    voice_id: clean.voiceId,
-    pace: clean.pace,
-  }
-  if (clean.displayName) wireProfile.display_name = clean.displayName
+  const wireProfile: { label: PresenterType; voice_id: ProfileVoiceId } = { // COMP12-VOICE-TIMING-WIRING
+    label: clean.presenterType, // COMP12-VOICE-TIMING-WIRING
+    voice_id: clean.voiceId, // COMP12-VOICE-TIMING-WIRING
+  } // COMP12-VOICE-TIMING-WIRING
 
   try {
     const res = await fn(COMPANIONS_API_PATH, {
@@ -426,6 +436,7 @@ export async function saveCompanionPresenterProfile(
     if (!res || !res.ok) {
       return { ok: false, error: 'Could not save presenter settings. Please try again.' }
     }
+    try { (globalThis as { localStorage?: { removeItem?: (key: string) => void } }).localStorage?.removeItem?.(`${VOICE_PROFILE_STORAGE_PREFIX}${companionId}`) } catch {} // COMP12-VOICE-TIMING-WIRING
     return { ok: true, profile: clean }
   } catch {
     return { ok: false, error: 'Could not save presenter settings. Please try again.' }
