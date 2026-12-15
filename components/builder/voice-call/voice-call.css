@@ -170,3 +170,16 @@ form:has(+ [data-studio-voice-call="buttons"][data-voice-buttons="c"]) [data-stu
 .dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-chip, .dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-icon, .dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-pack, .dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-lines p { background: color-mix(in srgb, var(--ss-panel, #0f172a) 90%, #020617); color: var(--ss-text, #f8fafc); border-color: rgb(255 255 255 / 0.22); box-shadow: 0 2px 12px rgb(0 0 0 / 0.36); }
 .dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-hint, .dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-progress { color: var(--ss-text, #f8fafc); }
 .dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-end, .dark [data-studio-voice-call="stage"][data-studio-voice-fullbleed="true"] .studio-voice-icon[aria-pressed="true"] { color: #fca5a5; }
+
+/* VOICE-BAR-END-CALL-FIT: keep End call fully visible on 420px and narrower call columns when the voice picker is present (tighten + graceful wrap, 0px horizontal overflow; unchanged when voice picker is absent) */
+[data-studio-voice-call="stage"] .studio-voice-top:has([data-studio-voice-profile-select="true"]) { flex-wrap: wrap; row-gap: 6px; column-gap: 6px; padding: 10px 10px; box-sizing: border-box; max-width: 100%; }
+[data-studio-voice-call="stage"] .studio-voice-top:has([data-studio-voice-profile-select="true"]) .studio-voice-tools { flex: 1 1 auto; min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
+[data-studio-voice-call="stage"] .studio-voice-top:has([data-studio-voice-profile-select="true"]) .studio-voice-chip { padding: 3px 9px 3px 7px; font-size: 12px; }
+[data-studio-voice-call="stage"] .studio-voice-top:has([data-studio-voice-profile-select="true"]) .studio-voice-pack { height: 32px; padding: 0 8px; gap: 4px; font-size: 12px; min-width: 0; max-width: 100%; box-sizing: border-box; }
+[data-studio-voice-call="stage"] .studio-voice-top:has([data-studio-voice-profile-select="true"]) [data-studio-voice-character] { max-width: 124px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-studio-voice-call="stage"] .studio-voice-top:has([data-studio-voice-profile-select="true"]) [data-studio-voice-profile-select="true"] { max-width: 96px; padding: 0 6px; }
+[data-studio-voice-call="stage"] .studio-voice-top:has([data-studio-voice-profile-select="true"]) .studio-voice-icon { width: 32px; height: 32px; flex: 0 0 auto; }
+@media (max-width: 767px) {
+  [data-studio-voice-call="stage"] .studio-voice-top:has([data-studio-voice-profile-select="true"]) .studio-voice-icon { width: 36px; height: 36px; }
+  [data-studio-voice-call="stage"] .studio-voice-top:has([data-studio-voice-profile-select="true"]) .studio-voice-pack { height: 36px; }
+}
