@@ -168,7 +168,7 @@ export const STOCK_COMPANIONS: readonly StockCompanion[] = Object.freeze([
     displayName: 'Bob',
     kind: 'stock',
     packBaseUrl: '/companions/bob',
-    presenter_profile: Object.freeze({ voice_id: 'andrew', label: 'man' }),
+    presenter_profile: Object.freeze({ voice_id: 'alloy', label: 'man' }),
     voiceLabel: 'Male · warm · mid pace',
     canAnswerAloud: true,
   }),

@@ -76,6 +76,7 @@ const APP_REL = 'components/studio-avatar-spawn/studio-avatar-spawn-app.tsx'
 const ROUTES = [
   'app/api/avatar/spawn/route.ts',
   'app/api/avatar/spawn/[id]/route.ts',
+  'app/api/avatar/spawn/[id]/candidates/[candidateId]/route.ts',
   'app/api/avatar/spawn/[id]/pick/route.ts',
   'app/api/avatar/spawn/[id]/cancel/route.ts',
   'app/api/avatar/spawn/packs/[id]/route.ts',
@@ -133,6 +134,7 @@ async function runProxySuite(proxySource = SRC.proxy) {
     for (const res of [
       await proxy.handleCreateSpawn(makeCreateRequest(), deps),
       await proxy.handleGetSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}`), JOB_ID, deps),
+      await proxy.handleGetSpawnCandidate(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}/candidates/m1`), JOB_ID, 'm1', deps),
       await proxy.handlePickSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}/pick`, { method: 'POST', body: JSON.stringify({ candidate: 'c1' }) }), JOB_ID, deps),
       await proxy.handleCancelSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}/cancel`, { method: 'POST' }), JOB_ID, deps),
       await proxy.handleDeleteSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}`, { method: 'DELETE' }), JOB_ID, deps),
@@ -165,6 +167,7 @@ async function runProxySuite(proxySource = SRC.proxy) {
     for (const res of [
       await proxy.handleCreateSpawn(makeCreateRequest(), deps),
       await proxy.handleGetSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}`), JOB_ID, deps),
+      await proxy.handleGetSpawnCandidate(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}/candidates/m1`), JOB_ID, 'm1', deps),
       await proxy.handlePickSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}/pick`, { method: 'POST', body: JSON.stringify({ candidate: 'c1' }) }), JOB_ID, deps),
       await proxy.handleCancelSpawn(new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}/cancel`, { method: 'POST' }), JOB_ID, deps),
     ]) {
@@ -334,6 +337,132 @@ async function runProxySuite(proxySource = SRC.proxy) {
   const busy = await proxy.handleCreateSpawn(makeCreateRequest(), fixture({detail:'private-marker'}, 409))
   assert.equal(busy.status, 409)
   assert.ok(!(await busy.text()).includes('private-marker'))
+
+  // Daily generation cap 429 forwards cleanly with private, no-store and zero upstream detail leakage.
+  const capped = await proxy.handleCreateSpawn(
+    makeCreateRequest(),
+    fixture({ error: 'daily_cap', detail: 'private-cap-marker-account-42' }, 429),
+  )
+  assert.equal(capped.status, 429)
+  assert.equal(capped.headers.get('cache-control'), 'private, no-store')
+  const cappedText = await capped.text()
+  assert.deepEqual(JSON.parse(cappedText), { error: 'Daily generation limit reached' })
+  assert.ok(!cappedText.includes('private-cap-marker'), '429 response must never leak upstream detail')
+
+  // Candidate preview URL rewriting: /v1/spawns/candidates/<id> -> /api/avatar/spawn/<jobId>/candidates/<id>,
+  // while keeping safe relative '/' and 'https://' preview URLs and dropping unsafe URLs.
+  {
+    const awaiting = await read({
+      id: JOB_ID,
+      status: 'awaiting_pick',
+      progress: 40,
+      candidates: [
+        { id: 'm1', previewUrl: '/v1/spawns/candidates/m1' },
+        { id: 'm2', previewUrl: '/v1/spawns/candidates/legacy-alias' },
+        { id: 'm3', previewUrl: '/api/avatar/spawn/preview/m3' },
+        { id: 'm4', previewUrl: 'https://cdn.example.invalid/m4.png' },
+        { id: 'm5', previewUrl: '/v1/spawns/candidates/../secret' },
+        { id: 'm6', previewUrl: 'javascript:alert(1)' },
+        { id: 'm7', previewUrl: '//evil.invalid/m7.png' },
+      ],
+    })
+    assert.equal(awaiting.status, 200)
+    const body = await awaiting.json()
+    assert.deepEqual(body.candidates, [
+      { id: 'm1', previewUrl: `/api/avatar/spawn/${JOB_ID}/candidates/m1` },
+      { id: 'm2', previewUrl: `/api/avatar/spawn/${JOB_ID}/candidates/m2` },
+      { id: 'm3', previewUrl: '/api/avatar/spawn/preview/m3' },
+      { id: 'm4', previewUrl: 'https://cdn.example.invalid/m4.png' },
+    ])
+  }
+
+  // handleGetSpawnCandidate: method check, invalid ids, upstream errors, non-PNG / empty rejection, and happy-path PNG proxy.
+  {
+    // Non-GET when flag ON -> 405
+    const nonGet = await proxy.handleGetSpawnCandidate(
+      new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}/candidates/m1`, { method: 'POST' }),
+      JOB_ID,
+      'm1',
+      { env: ENV_ON, userId: async () => USER_A, fetch: async () => { throw new Error('must not fetch on 405') } },
+    )
+    assert.equal(nonGet.status, 405)
+    assert.equal(nonGet.headers.get('cache-control'), 'private, no-store')
+
+    // Invalid jobId / candidateId -> uniform 404 without calling fetch
+    for (const [badJob, badCand] of [['../bad', 'm1'], ['', 'm1'], [JOB_ID, '../bad'], [JOB_ID, 'a/b'], [JOB_ID, '']]) {
+      let called = 0
+      const res = await proxy.handleGetSpawnCandidate(
+        new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}/candidates/m1`),
+        badJob,
+        badCand,
+        { env: ENV_ON, userId: async () => USER_A, fetch: async () => { called++; throw new Error('must not fetch invalid id') } },
+      )
+      assert.equal(res.status, 404)
+      assert.equal(await res.text(), baseline404)
+      assert.equal(called, 0)
+    }
+
+    // Upstream 404 / 401 -> uniform 404
+    for (const status of [404, 401]) {
+      const res = await proxy.handleGetSpawnCandidate(
+        new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}/candidates/m1`),
+        JOB_ID,
+        'm1',
+        { env: ENV_ON, userId: async () => USER_A, fetch: async () => new Response('nope', { status }) },
+      )
+      assert.equal(res.status, 404)
+      assert.equal(await res.text(), baseline404)
+    }
+
+    // Upstream non-200 / non-PNG content-type / empty body -> 503
+    for (const badResp of [
+      new Response(PIXEL_PNG, { status: 500, headers: { 'Content-Type': 'image/png' } }),
+      new Response(PIXEL_PNG, { status: 200, headers: { 'Content-Type': 'image/jpeg' } }),
+      new Response('<svg/>', { status: 200, headers: { 'Content-Type': 'image/svg+xml' } }),
+      new Response(PIXEL_PNG, { status: 200 }),
+      new Response(new Uint8Array(0), { status: 200, headers: { 'Content-Type': 'image/png' } }),
+    ]) {
+      const res = await proxy.handleGetSpawnCandidate(
+        new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}/candidates/m1`),
+        JOB_ID,
+        'm1',
+        { env: ENV_ON, userId: async () => USER_A, fetch: async () => badResp },
+      )
+      assert.equal(res.status, 503)
+    }
+
+    // Happy path: 200 image/png + private, no-store + nosniff + exact bytes + W4 auth headers
+    const calls = []
+    const okRes = await proxy.handleGetSpawnCandidate(
+      new Request(`http://studio.test/api/avatar/spawn/${JOB_ID}/candidates/m1`),
+      JOB_ID,
+      'm1',
+      {
+        env: ENV_ON,
+        userId: async () => USER_A,
+        fetch: async (url, init) => {
+          calls.push({ url, init })
+          return new Response(PIXEL_PNG, { status: 200, headers: { 'Content-Type': 'Image/PNG; charset=binary' } })
+        },
+      },
+    )
+    assert.equal(okRes.status, 200)
+    assert.equal(okRes.headers.get('content-type'), 'image/png')
+    assert.equal(okRes.headers.get('cache-control'), 'private, no-store')
+    assert.equal(okRes.headers.get('x-content-type-options'), 'nosniff')
+    assert.deepEqual(Buffer.from(await okRes.arrayBuffer()), PIXEL_PNG)
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, `${UPSTREAM_URL}/v1/spawns/${JOB_ID}/candidates/m1`)
+    assert.equal(calls[0].init.method, 'GET')
+    assert.equal(calls[0].init.cache, 'no-store')
+    assert.equal(calls[0].init.redirect, 'error')
+    assert.deepEqual(calls[0].init.headers, {
+      'X-Spawn-App': 'deckster',
+      'X-Spawn-App-Key': APP_KEY,
+      'X-Spawn-Tenant': 'deckster',
+      'X-Spawn-User': USER_A,
+    })
+  }
   for (const field of ['consent','photo[]','extra']) {
     const form = await makeCreateRequest().formData()
     if (field === 'consent') form.append(field, '{}')
@@ -805,6 +934,14 @@ await check('Zero console.* calls, zero browser-side server-secret references, c
   for (const rel of [LIB_REL, HTTP_REL, APP_REL]) {
     assert.doesNotMatch(read(rel), /AVATAR_SPAWN_APP_KEY|AVATAR_SPAWN_SERVICE_URL|AVATAR_SPAWN_ALLOWED_USERS|SUPABASE_SERVICE_ROLE_KEY/, `${rel} must not name server secrets`)
   }
+  assert.ok(
+    read('app/api/avatar/spawn/[id]/candidates/[candidateId]/route.ts').includes('handleGetSpawnCandidate') &&
+    read('app/api/avatar/spawn/[id]/candidates/[candidateId]/route.ts').includes("export const dynamic = 'force-dynamic'") &&
+    read('app/api/avatar/spawn/[id]/candidates/[candidateId]/route.ts').includes("export const runtime = 'nodejs'") &&
+    read('app/api/avatar/spawn/[id]/candidates/[candidateId]/route.ts').includes('getServerSession(authOptions)') &&
+    read('app/api/avatar/spawn/[id]/candidates/[candidateId]/route.ts').includes('handleMethodNotAllowed(process.env)'),
+    'candidate preview route follows exact auth, runtime, and method-not-allowed contract',
+  )
   assert.ok(read('.env.example').includes(AVATAR_SPAWN_LIVE_ENV_BLOCK.trim()), '.env.example contains exact AV-B3 block')
   assert.ok(
     read(APP_REL).includes('Create your own companion from a photo. Deckster deletes its copy when you pick your look, cancel, or are refused (and after 24 hours if abandoned); our image provider may keep the photo for up to 30 days for abuse checks.'),
@@ -915,6 +1052,15 @@ await mutant('10. accepting invalid dates normalized by Date.parse', () =>
 
 await mutant('11. accepting extra consent items', () =>
   runProxySuite(swap(SRC.proxy, ' || obj.items.length !== REQUIRED_CONSENT_ITEMS.length', '')))
+
+await mutant('12. swallowing upstream 429 as 503', () =>
+  runProxySuite(swap(SRC.proxy, "  if (upstream.status === 429) return jsonResponse({ error: 'Daily generation limit reached' }, 429)\n", '')))
+
+await mutant('13. forwarding raw /v1/spawns/candidates/ previewUrl without rewrite', () =>
+  runProxySuite(swap(SRC.proxy, "rawPreview === `/v1/spawns/candidates/${c.id}` || rawPreview.startsWith('/v1/spawns/candidates/')", 'false')))
+
+await mutant('14. accepting non-PNG content-type in handleGetSpawnCandidate', () =>
+  runProxySuite(swap(SRC.proxy, "if (typeof contentType !== 'string' || !contentType.trim().toLowerCase().startsWith('image/png')) {", 'if (false) {')))
 
 fs.rmSync(tmp, { recursive: true, force: true })
 console.log(`\n${passed} passed, ${failed.length} failed; mutants ${caught} caught, ${missed.length} missed`)

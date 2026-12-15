@@ -1013,12 +1013,17 @@ try {
     })
     assert.deepEqual(plain(M.STOCK_COMPANIONS[1]), {
       id: 'bob', displayName: 'Bob', kind: 'stock', packBaseUrl: '/companions/bob',
-      presenter_profile: { voice_id: 'andrew', label: 'man' }, voiceLabel: 'Male · warm · mid pace', canAnswerAloud: true,
+      presenter_profile: { voice_id: 'alloy', label: 'man' }, voiceLabel: 'Male · warm · mid pace', canAnswerAloud: true,
     })
     assert.deepEqual(plain(M.STOCK_COMPANIONS[2]), {
       id: 'maya', displayName: 'Maya', kind: 'stock', packBaseUrl: '/companions/maya',
       presenter_profile: { voice_id: 'ava', label: 'woman' }, voiceLabel: 'Female · bright · mid pace', canAnswerAloud: true,
     })
+    assert.deepEqual(
+      plain(M.STOCK_COMPANIONS.map((s) => [s.id, s.presenter_profile.voice_id])),
+      [['felix', 'andrew'], ['bob', 'alloy'], ['maya', 'ava']],
+      'stock companions must cover all 3 live voices (felix -> andrew, bob -> alloy, maya -> ava)',
+    )
     for (const stock of M.STOCK_COMPANIONS) {
       assert.ok(Object.isFrozen(stock))
       assert.ok(Object.isFrozen(stock.presenter_profile))
