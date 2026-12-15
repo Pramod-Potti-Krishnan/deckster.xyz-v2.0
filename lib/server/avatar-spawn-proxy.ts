@@ -283,8 +283,12 @@ function mapUpstreamStatus(raw: unknown, expectedId: string): ProxySpawnStatus |
     for (const item of obj.candidates) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue
       const c = item as Record<string, unknown>
-      const previewUrl = safePreviewUrl(c.previewUrl)
-      if (typeof c.id === 'string' && CANDIDATE_ID_PATTERN.test(c.id) && previewUrl !== null) {
+      const rawPreview = safePreviewUrl(c.previewUrl)
+      if (typeof c.id === 'string' && CANDIDATE_ID_PATTERN.test(c.id) && rawPreview !== null) {
+        const previewUrl =
+          rawPreview === `/v1/spawns/candidates/${c.id}` || rawPreview.startsWith('/v1/spawns/candidates/')
+            ? `/api/avatar/spawn/${expectedId}/candidates/${encodeURIComponent(c.id)}`
+            : rawPreview
         candidates.push({ id: c.id, previewUrl })
       }
     }
@@ -386,6 +390,7 @@ export async function handleCreateSpawn(request: Request, deps: SpawnProxyDeps):
   if (upstream.status === 409) return jsonResponse({ error: 'Avatar creation already in progress' }, 409)
   if (upstream.status === 413) return jsonResponse({ error: 'Photo too large' }, 413)
   if (upstream.status === 422) return jsonResponse({ error: 'Invalid intake request' }, 422)
+  if (upstream.status === 429) return jsonResponse({ error: 'Daily generation limit reached' }, 429)
   if (upstream.status !== 202) return unavailable()
 
   try {
@@ -431,6 +436,66 @@ export async function handleGetSpawn(request: Request, jobId: string, deps: Spaw
   } catch {
     return unavailable()
   }
+}
+
+export async function handleGetSpawnCandidate(
+  request: Request,
+  jobId: string,
+  candidateId: string,
+  deps: SpawnProxyDeps,
+): Promise<Response> {
+  if (!studioAvatarSpawnLiveServerOn(deps.env)) return refuse()
+  if (request.method.toUpperCase() !== 'GET') return jsonResponse({ error: 'Method not allowed' }, 405)
+  const userId = await sessionUserId(deps)
+  if (userId === null) return refuse()
+  if (!isAllowedSpawnUser(deps.env, userId)) return refuse()
+  if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()
+  if (typeof candidateId !== 'string' || !CANDIDATE_ID_PATTERN.test(candidateId)) return refuse()
+
+  const config = resolveUpstreamConfig(deps.env)
+  if (config === null) return unavailable()
+
+  let upstream: Response
+  try {
+    upstream = await deps.fetch(
+      `${config.baseUrl}/v1/spawns/${encodeURIComponent(jobId)}/candidates/${encodeURIComponent(candidateId)}`,
+      {
+        method: 'GET',
+        cache: 'no-store',
+        redirect: 'error',
+        headers: upstreamHeaders(config, userId),
+      },
+    )
+  } catch {
+    return unavailable()
+  }
+
+  if (upstream.status === 404 || upstream.status === 401) return refuse()
+  if (upstream.status !== 200) return unavailable()
+
+  const contentType = upstream.headers.get('content-type')
+  if (typeof contentType !== 'string' || !contentType.trim().toLowerCase().startsWith('image/png')) {
+    return unavailable()
+  }
+
+  let bytes: ArrayBuffer
+  try {
+    bytes = await upstream.arrayBuffer()
+  } catch {
+    return unavailable()
+  }
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_PHOTO_BYTES) {
+    return unavailable()
+  }
+
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      'Content-Type': 'image/png',
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  })
 }
 
 export async function handlePickSpawn(request: Request, jobId: string, deps: SpawnProxyDeps): Promise<Response> {
