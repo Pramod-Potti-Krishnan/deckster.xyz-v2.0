@@ -13,6 +13,16 @@ import {
 } from '@/lib/studio-voice-call-ui'
 import { STUDIO_VOICE_PRESENTER_PROFILE_ENABLED, getVoiceStageProfileBinding, subscribeVoiceStageProfileBinding, type VoiceProfileChoice } from '@/lib/studio-voice-presenter-profile' // VOICE-PRESENTER-PROFILE
 import type { UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
+import { STUDIO_VOICE_TIMING_SIGNAL_ENABLED } from '@/lib/studio-voice-timing' // COMP12-VOICE-TIMING-WIRING
+const AVATAR_CLAY_SETTING_ENABLED = process.env.NEXT_PUBLIC_STUDIO_AVATAR_CLAY_SETTING_ENABLED === 'true' // COMP12-VOICE-TIMING-WIRING
+type FullBleedCompanionPlayerProps = React.ComponentProps<typeof CompanionPlayer> & { panelWidth?: number; panelHeight?: number; centerOffsetRatio?: number } // COMP12-VOICE-TIMING-WIRING
+const StageCompanionPlayer = CompanionPlayer as React.ComponentType<FullBleedCompanionPlayerProps> // COMP12-VOICE-TIMING-WIRING
+export function fullBleedCenterOffsetRatio(opts: { phone: boolean; transcriptOpen: boolean; transcriptSide?: 'left' | 'right' | 'bottom' }): number { // COMP12-VOICE-TIMING-WIRING
+  if (opts.phone || !opts.transcriptOpen) return 0 // COMP12-VOICE-TIMING-WIRING
+  if (opts.transcriptSide === 'right') return -0.08 // COMP12-VOICE-TIMING-WIRING
+  if (opts.transcriptSide === 'left') return 0.08 // COMP12-VOICE-TIMING-WIRING
+  return 0 // COMP12-VOICE-TIMING-WIRING
+} // COMP12-VOICE-TIMING-WIRING
 import { myCompanionName, packRootUrl } from '@/lib/studio-my-companions' // MY-COMPANIONS
 const castCompanionName = companionName // MY-COMPANIONS: the cast's own words for a character (the stage's companionName below adds the display names of the owner's own companions)
 const noopVoiceProfileSubscribe = () => () => {} // VOICE-PRESENTER-PROFILE
@@ -118,6 +128,8 @@ function useLevelVariable(ref: React.RefObject<HTMLElement | null>, getLevel: ()
  * Without a call (the microphone was refused, or a start failed) it is just the plain-words notice, docked above the composer.
  */
 export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompanion, getLevel, onTalkPress, onTalkRelease, onStop, onMute, onEnd, onRetry, onDismissNotice }: VoiceCallStageProps) { // MY-COMPANIONS: names
+  // eslint-disable-next-line prefer-rest-params -- keep MY-COMPANIONS signature line intact for forward strip commutativity // COMP12-VOICE-TIMING-WIRING
+  const { getTimingSignal } = (arguments[0] ?? {}) as VoiceCallStageProps // COMP12-VOICE-TIMING-WIRING
   const { controls, notice, mode, muted } = snapshot
   const live = snapshot.active || snapshot.starting
   const phone = usePhone()
@@ -125,6 +137,8 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
   const ringRef = useRef<HTMLDivElement | null>(null)
   const [height, setHeight] = useState(0)
   const [stageWidth, setStageWidth] = useState(0)
+  const canvasRef = useRef<HTMLDivElement | null>(null) // COMP12-VOICE-TIMING-WIRING
+  const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 }) // COMP12-VOICE-TIMING-WIRING
   /** The video call's framing: the chest close-up (full head and both hands), or the whole character (the small toggle in the top bar). */
   const [videoFraming, setVideoFraming] = useState<VideoFraming>('chest')
   const [collapsed, setCollapsed] = useState(false)
@@ -142,6 +156,22 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
     watch.observe(element)
     return () => watch.disconnect()
   }, [live])
+
+  useEffect(() => { // COMP12-VOICE-TIMING-WIRING
+    if (!AVATAR_CLAY_SETTING_ENABLED || !live) return // COMP12-VOICE-TIMING-WIRING
+    const canvas = canvasRef.current // COMP12-VOICE-TIMING-WIRING
+    if (!canvas) return // COMP12-VOICE-TIMING-WIRING
+    const readCanvas = () => { // COMP12-VOICE-TIMING-WIRING
+      const nextW = canvas.clientWidth // COMP12-VOICE-TIMING-WIRING
+      const nextH = canvas.clientHeight // COMP12-VOICE-TIMING-WIRING
+      setCanvasSize(prev => (prev.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH })) // COMP12-VOICE-TIMING-WIRING
+    } // COMP12-VOICE-TIMING-WIRING
+    readCanvas() // COMP12-VOICE-TIMING-WIRING
+    if (typeof ResizeObserver === 'undefined') return // COMP12-VOICE-TIMING-WIRING
+    const watchCanvas = new ResizeObserver(readCanvas) // COMP12-VOICE-TIMING-WIRING
+    watchCanvas.observe(canvas) // COMP12-VOICE-TIMING-WIRING
+    return () => watchCanvas.disconnect() // COMP12-VOICE-TIMING-WIRING
+  }, [live, mode, collapsed]) // COMP12-VOICE-TIMING-WIRING
 
   const noticeBlock = notice ? (
     <div className="studio-voice-notice" role="alert" data-studio-voice-notice={notice.kind}>
@@ -165,6 +195,10 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
   const subtitle = collapsed && !snapshot.starting ? snapshot.caption : null
   const discPx = phone ? AUDIO_DISC_PX_PHONE : AUDIO_DISC_PX
   const portalTo = phone ? shellRoot() : null
+  const fullBleedVideo = AVATAR_CLAY_SETTING_ENABLED && mode === 'video' // COMP12-VOICE-TIMING-WIRING
+  const panelWidth = canvasSize.width > 0 ? canvasSize.width : stageWidth // COMP12-VOICE-TIMING-WIRING
+  const panelHeight = canvasSize.height > 0 ? canvasSize.height : height // COMP12-VOICE-TIMING-WIRING
+  const centerOffsetRatio = fullBleedCenterOffsetRatio({ phone, transcriptOpen: !collapsed, transcriptSide: 'bottom' }) // COMP12-VOICE-TIMING-WIRING
   const body = (
     <section
       ref={rootRef}
@@ -178,10 +212,11 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
       data-voice-transcript={collapsed ? 'collapsed' : 'open'}
       data-voice-muted={muted ? 'true' : 'false'}
       data-voice-active={snapshot.active ? 'true' : 'false'}
+      {...(fullBleedVideo ? { 'data-studio-voice-fullbleed': 'true' } : {}) /* COMP12-VOICE-TIMING-WIRING */}
       aria-label={mode === 'video' ? 'Video call' : 'Audio call'}
       style={art ? ({ '--voice-scene-art': `url("${art}")` } as React.CSSProperties) : undefined}
     >
-      <div className="studio-voice-canvas">
+      <div ref={AVATAR_CLAY_SETTING_ENABLED ? canvasRef : undefined} className="studio-voice-canvas">
         <div className="studio-voice-top">
           <span className="studio-voice-chip" data-chip={snapshot.chip} role="status"><i aria-hidden />{snapshot.chip}</span>
           <div className="studio-voice-tools">
@@ -216,13 +251,13 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
         <div className="studio-voice-figure">
           {mode === 'video' ? (
             <div ref={ringRef} className="studio-voice-actor" data-ring={snapshot.scene}>
-              <CompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} />
+              <StageCompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {}) /* COMP12-VOICE-TIMING-WIRING */} />
             </div>
           ) : (
             <div ref={ringRef} className="studio-voice-halo" data-ring={snapshot.scene}>
               <i className="studio-voice-ring" aria-hidden />
               <div className="studio-voice-disc">
-                <CompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing="disc" size={discPx} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} />
+                <CompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing="disc" size={discPx} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} />
               </div>
             </div>
           )}

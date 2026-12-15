@@ -64,12 +64,25 @@ export interface ResolveCompanionVoiceInput {
  * - Flag ON: explicit user pick > companion presenter_profile.voice_id > owner default > 'ava'.
  * Zero image-, face-, or name-derived guessing.
  */
+export const STOCK_COMPANION_DEFAULT_VOICES: Readonly<Record<string, StockVoiceId>> = { // COMP12-VOICE-TIMING-WIRING
+  felix: 'andrew', // COMP12-VOICE-TIMING-WIRING
+  bob: 'alloy', // COMP12-VOICE-TIMING-WIRING
+  maya: 'ava', // COMP12-VOICE-TIMING-WIRING
+} // COMP12-VOICE-TIMING-WIRING
+
+export function stockCompanionDefaultVoiceId(companionId: string | null | undefined): StockVoiceId | null { // COMP12-VOICE-TIMING-WIRING
+  if (typeof companionId !== 'string') return null // COMP12-VOICE-TIMING-WIRING
+  return Object.prototype.hasOwnProperty.call(STOCK_COMPANION_DEFAULT_VOICES, companionId) ? STOCK_COMPANION_DEFAULT_VOICES[companionId]! : null // COMP12-VOICE-TIMING-WIRING
+} // COMP12-VOICE-TIMING-WIRING
+
 export function resolveCompanionVoiceId(input: ResolveCompanionVoiceInput): StockVoiceId | undefined {
   const active = input.enabled !== undefined ? input.enabled : STUDIO_VOICE_PRESENTER_PROFILE_ENABLED
   if (!active) return undefined
   if (isValidStockVoiceId(input.userPickedVoiceId)) return input.userPickedVoiceId
   if (isValidStockVoiceId(input.companionPresenterProfile?.voice_id)) return input.companionPresenterProfile.voice_id
   if (isValidStockVoiceId(input.defaultVoiceId)) return input.defaultVoiceId
+  const stockVoice = stockCompanionDefaultVoiceId(input.companionId) // COMP12-VOICE-TIMING-WIRING
+  if (stockVoice) return stockVoice // COMP12-VOICE-TIMING-WIRING
   return DEFAULT_STOCK_VOICE_ID
 }
 
