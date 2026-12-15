@@ -10,6 +10,7 @@ import { createLayeredPainter, parsedLayeredFace } from './layered-face'
 import { AVATAR_LIP_SYNC_ENABLED, NATURAL_LIP_REST, naturalTalkFrameIndex, stepNaturalLipSync, type NaturalLipMemory, type UtteranceTimingSignal } from '@/lib/avatar-lip-sync' // AVATAR-FN14
 import { AVATAR_SMOOTH_GESTURES_ENABLED, INITIAL_POSE_BLEND_STATE, canStartGesture, nextGestureCooldownMs, stepPoseBlend, type PoseBlendState } from '@/lib/avatar-gesture-motion' // AVATAR-FN14
 import { AVATAR_CLAY_SETTING_ENABLED, computeClaySettingLayout, paintClaySettingBackdrop, paintClaySettingDesk, resolveClaySettingTheme } from '@/lib/avatar-clay-setting' // AVATAR-FN14
+import { collectPackFrameIds, computeSeatedBustPlan, paintCallPanelBackdrop, paintCallPanelDesk, selectDrawableFrameId } from '@/lib/avatar-call-panel-scene' // AVATAR-COMP1-SCENE
 
 /** Read-only M4 motion log entry emitted only when a test observer is attached (AVATAR-GOLD.md M4). */ // AVATAR-FN14
 export interface AvatarMotionLogEntry { // AVATAR-FN14
@@ -48,6 +49,11 @@ export interface CompanionPlayerProps {
   getTimingSignal?: () => UtteranceTimingSignal | null // AVATAR-FN14
   /** Optional read-only M4 motion log observer for independent tester checks (never shown to users). */ // AVATAR-FN14
   onMotionFrame?: (entry: AvatarMotionLogEntry) => void // AVATAR-FN14
+  /** Optional full-panel scene width/height (CSS px) for CHIEF-UX full-bleed call panel layout. */ // AVATAR-COMP1-SCENE
+  panelWidth?: number // AVATAR-COMP1-SCENE
+  panelHeight?: number // AVATAR-COMP1-SCENE
+  /** Optional horizontal center offset ratio (-0.2..0.2) when a side drawer/transcript opens. */ // AVATAR-COMP1-SCENE
+  centerOffsetRatio?: number // AVATAR-COMP1-SCENE
 }
 
 export interface LoadedPack {
@@ -79,6 +85,7 @@ export interface LayerPaintInput {
   skipBreathRedraw?: boolean // AVATAR-FN14
   headAlpha?: number // AVATAR-FN14
   offsetY?: number // AVATAR-FN14
+  drawPlan?: { k: number; ox: number; oy: number; src: { sx: number; sy: number; sw: number; sh: number }; dst: { x: number; y: number; w: number; h: number } } // AVATAR-COMP1-SCENE
 }
 export type LayerPainter = (input: LayerPaintInput) => void
 /**
@@ -131,69 +138,109 @@ class FrameStore {
   private readonly bitmaps = new Map<string, ImageBitmap>()
   private readonly pending = new Set<string>()
   private readonly failed = new Set<string>()
+  private readonly inflight = new Map<string, Promise<void>>() // AVATAR-COMP1-SCENE
   private disposed = false
   onLoad: (() => void) | null = null
   constructor(private readonly pack: LoadedPack, private readonly scale: number) {}
   has(id: string): boolean { return this.bitmaps.has(id) }
   get(id: string): ImageBitmap | undefined { return this.bitmaps.get(id) }
+  loadedCount(): number { return this.bitmaps.size } // AVATAR-COMP1-SCENE
+  totalCount(): number { return Object.keys(this.pack.manifest.frames).length } // AVATAR-COMP1-SCENE
+  preloadAll(): Promise<void> { // AVATAR-COMP1-SCENE
+    const ids = collectPackFrameIds(this.pack.manifest) // AVATAR-COMP1-SCENE
+    const tasks: Promise<void>[] = [] // AVATAR-COMP1-SCENE
+    for (const id of ids) { const p = this.ensureAsync(id); if (p) tasks.push(p) } // AVATAR-COMP1-SCENE
+    return Promise.all(tasks).then(() => undefined) // AVATAR-COMP1-SCENE
+  } // AVATAR-COMP1-SCENE
   ensureClip(name: string): void {
     const clip = this.pack.manifest.clips[this.pack.resolve(name)]
     if (clip) for (const id of clip.frames) this.ensure(id)
   }
   ensure(id: string): void {
+    void this.ensureAsync(id) // AVATAR-COMP1-SCENE
+  }
+  ensureAsync(id: string): Promise<void> | null { // AVATAR-COMP1-SCENE
     const frame = this.pack.manifest.frames[id]
-    if (!frame || this.disposed || this.bitmaps.has(id) || this.pending.has(id) || this.failed.has(id)) return
+    if (!frame || this.disposed || this.bitmaps.has(id) || this.failed.has(id)) return null // AVATAR-COMP1-SCENE
+    const existing = this.inflight.get(id) // AVATAR-COMP1-SCENE
+    if (existing) return existing // AVATAR-COMP1-SCENE
     this.pending.add(id)
     const { size } = this.pack.manifest
-    void fetch(`${this.pack.base}${frame.src}`, { credentials: 'same-origin' }).then(response => response.blob()).then(blob => {
+    const task = fetch(`${this.pack.base}${frame.src}`, { credentials: 'same-origin' }).then(response => { if (!response.ok) throw new Error(`${response.status}`); return response.blob() }).then(blob => { // AVATAR-COMP1-SCENE
       const width = Math.max(32, Math.round(size.width * this.scale)), height = Math.max(32, Math.round(size.height * this.scale))
       return createImageBitmap(blob, { resizeWidth: width, resizeHeight: height, resizeQuality: 'medium' }).catch(() => createImageBitmap(blob))
     }).then(bitmap => {
       this.pending.delete(id)
+      this.inflight.delete(id) // AVATAR-COMP1-SCENE
       if (this.disposed) { bitmap.close(); return }
       this.bitmaps.set(id, bitmap)
       this.onLoad?.()
-    }, () => { this.pending.delete(id); this.failed.add(id) })
+    }, () => { this.pending.delete(id); this.inflight.delete(id); this.failed.add(id) }) // AVATAR-COMP1-SCENE
+    this.inflight.set(id, task) // AVATAR-COMP1-SCENE
+    return task // AVATAR-COMP1-SCENE
   }
   dispose(): void {
     this.disposed = true
     for (const bitmap of this.bitmaps.values()) bitmap.close()
     this.bitmaps.clear()
+    this.inflight.clear() // AVATAR-COMP1-SCENE
     this.onLoad = null
   }
 }
 
-export function CompanionPlayer({ pack, scene, dance, framing, tight = false, size, maxWidth, reducedMotion, getLevel, getTimingSignal, onMotionFrame }: CompanionPlayerProps) { // AVATAR-FN14
+export function CompanionPlayer({ pack, scene, dance, framing, tight = false, size, maxWidth, reducedMotion, getLevel, getTimingSignal, onMotionFrame, panelWidth, panelHeight, centerOffsetRatio }: CompanionPlayerProps) { // AVATAR-COMP1-SCENE
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [loaded, setLoaded] = useState<LoadedPack | null | undefined>(undefined)
   const [drawn, setDrawn] = useState(false)
   const [noPortrait, setNoPortrait] = useState<string | null>(null) // the pack whose portrait could not be shown
-  const live = useRef({ scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame }) // AVATAR-FN14
-  live.current = { scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame } // AVATAR-FN14
+  const avatarEnhancedFlag = AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED // AVATAR-COMP1-SCENE
+  const fullBleedPanel = AVATAR_CLAY_SETTING_ENABLED && framing !== 'disc' && typeof panelWidth === 'number' && panelWidth > 0 && typeof panelHeight === 'number' && panelHeight > 0 // AVATAR-COMP1-SCENE
   const rect: FramingRect | null = loaded ? framingRect(loaded.manifest, framing, { tight }) : null
   const box = framedBox(framing, size, rect, maxWidth)
-  const width = box.width, height = box.height
+  const width = fullBleedPanel ? Math.round(panelWidth!) : box.width // AVATAR-COMP1-SCENE
+  const height = fullBleedPanel ? Math.round(panelHeight!) : box.height // AVATAR-COMP1-SCENE
+  const live = useRef({ scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio }) // AVATAR-COMP1-SCENE
+  live.current = { scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio } // AVATAR-COMP1-SCENE
+  const repaintRef = useRef<(() => void) | null>(null) // AVATAR-COMP1-SCENE
 
   useEffect(() => {
     let cancelled = false
-    setLoaded(undefined)
-    setDrawn(false)
-    void loadPack(pack, framing).then(result => { if (!cancelled) setLoaded(result) })
+    if (!avatarEnhancedFlag) { // AVATAR-COMP1-SCENE
+      setLoaded(undefined)
+      setDrawn(false)
+    } // AVATAR-COMP1-SCENE
+    void loadPack(pack, framing).then(result => {
+      if (cancelled) return
+      setLoaded(result)
+      if (result === null) setDrawn(false) // AVATAR-COMP1-SCENE
+    })
     return () => { cancelled = true }
-  }, [pack, framing])
+  }, [pack, framing, avatarEnhancedFlag]) // AVATAR-COMP1-SCENE
+
+  useEffect(() => { // AVATAR-COMP1-SCENE
+    if (avatarEnhancedFlag) repaintRef.current?.() // AVATAR-COMP1-SCENE
+  }, [avatarEnhancedFlag, width, height, tight, centerOffsetRatio]) // AVATAR-COMP1-SCENE
 
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!loaded || !canvas || !rect) return
+    if (!loaded || !canvas || !live.current.rect) return // AVATAR-COMP1-SCENE
     const dpr = Math.min(2, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1)
-    canvas.width = Math.max(1, Math.round(width * dpr))
-    canvas.height = Math.max(1, Math.round(height * dpr))
+    const syncCanvasSize = (): boolean => { // AVATAR-COMP1-SCENE
+      const targetW = Math.max(1, Math.round(live.current.width * dpr)) // AVATAR-COMP1-SCENE
+      const targetH = Math.max(1, Math.round(live.current.height * dpr)) // AVATAR-COMP1-SCENE
+      if (canvas.width !== targetW || canvas.height !== targetH) { canvas.width = targetW; canvas.height = targetH; return true } // AVATAR-COMP1-SCENE
+      return false // AVATAR-COMP1-SCENE
+    } // AVATAR-COMP1-SCENE
+    syncCanvasSize() // AVATAR-COMP1-SCENE
     const context = canvas.getContext('2d')
     if (!context) return
-    const store = new FrameStore(loaded, Math.min(1, (canvas.width * 1.25) / rect.sw))
+    const avatarEnhanced = AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED // AVATAR-FN14
+    const decodeScale = avatarEnhanced ? Math.min(1, Math.max(0.85, (canvas.width * 1.25) / Math.max(1, live.current.rect.sw))) : Math.min(1, (canvas.width * 1.25) / live.current.rect.sw) // AVATAR-COMP1-SCENE
+    const store = new FrameStore(loaded, decodeScale) // AVATAR-COMP1-SCENE
     const painter = layeredPainterFor(loaded) // null: the compatibility view (the body frames only)
     if (rootRef.current) rootRef.current.dataset.companionFace = painter ? 'layered' : loaded.layered ? 'compat' : 'v1'
+    if (rootRef.current && AVATAR_CLAY_SETTING_ENABLED && framing !== 'disc') rootRef.current.dataset.avatarFullBleed = 'true' // AVATAR-COMP1-SCENE
     const clipOf = (name: string): ClipLike => loaded.manifest.clips[loaded.resolve(name)] ?? loaded.manifest.clips.idle_breathe!
     const clipName = (name: string) => loaded.resolve(name)
     let raf = 0
@@ -203,13 +250,14 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     let nextAccent: number | null = null
     let nextBlink: number | null = null
     let shownId: string | null = null
+    let lastPaintedId: string | null = null // AVATAR-COMP1-SCENE
     let shownClip = ''
     let stopped = false
-    const avatarEnhanced = AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED // AVATAR-FN14
     let naturalTalkMemory: NaturalLipMemory = NATURAL_LIP_REST // AVATAR-FN14
     let blendState: PoseBlendState = INITIAL_POSE_BLEND_STATE // AVATAR-FN14
     let lastGestureStartMs: number | null = null // AVATAR-FN14
     const useClaySetting = AVATAR_CLAY_SETTING_ENABLED && framing !== 'disc' // AVATAR-FN14
+    let scratchCanvas: HTMLCanvasElement | null = null // AVATAR-COMP1-SCENE
     const readSignal = (): UtteranceTimingSignal | null => { // AVATAR-FN14
       const direct = live.current.getTimingSignal?.() ?? null // AVATAR-FN14
       if (direct) return direct // AVATAR-FN14
@@ -218,7 +266,14 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     } // AVATAR-FN14
     const ask = (name: CompanionScene) => { for (const clip of clipsForScene(name)) store.ensureClip(clip); store.ensureClip('idle_breathe') }
     ask(currentScene)
+    if (avatarEnhanced) { // AVATAR-COMP1-SCENE
+      if (rootRef.current) rootRef.current.dataset.avatarPreloadReady = 'false' // AVATAR-COMP1-SCENE
+      const facePreload = (painter as (LayerPainter & { preload?: () => Promise<void> }) | null)?.preload?.() ?? Promise.resolve() // AVATAR-COMP1-SCENE
+      void Promise.all([store.preloadAll(), facePreload]).then(() => { if (!stopped && rootRef.current) rootRef.current.dataset.avatarPreloadReady = 'true' }) // AVATAR-COMP1-SCENE
+    } // AVATAR-COMP1-SCENE
     const draw = (id: string): boolean => {
+      const rect = live.current.rect // AVATAR-COMP1-SCENE
+      if (!rect) return false // AVATAR-COMP1-SCENE
       const bitmap = store.get(id) ?? store.get(loaded.manifest.neutral)
       if (!bitmap) return false
       // One scale for x and y, centred: the video framing is contained (letterboxed), the disc is covered (cut, never stretched) (lib: framingPlan).
@@ -273,17 +328,22 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       return { id: clip.frames[pose.index] ?? loaded.manifest.neutral, clip: clipName(pose.clip) }
     }
     const drawEnhanced = (id: string, now: number): boolean => { // AVATAR-FN14
-      const primaryId = store.has(id) ? id : loaded.manifest.neutral // AVATAR-FN14
-      const bitmap = store.get(id) ?? store.get(loaded.manifest.neutral) // AVATAR-FN14
+      const activeRect = live.current.rect // AVATAR-COMP1-SCENE
+      if (!activeRect) return false // AVATAR-COMP1-SCENE
+      const drawableId = selectDrawableFrameId(id, lastPaintedId, loaded.manifest.neutral, fid => store.has(fid)) // AVATAR-COMP1-SCENE
+      if (!drawableId) return false // AVATAR-COMP1-SCENE
+      const bitmap = store.get(drawableId) // AVATAR-COMP1-SCENE
       if (!bitmap) return false // AVATAR-FN14
       const manifestSize = loaded.manifest.size // AVATAR-FN14
-      const plan = framingPlan(framing, rect, manifestSize, canvas.width, canvas.height) // AVATAR-FN14
       const signal = AVATAR_LIP_SYNC_ENABLED ? readSignal() : null // AVATAR-FN14
       const clayTheme = useClaySetting ? resolveClaySettingTheme(typeof document !== 'undefined' ? document : null) : null // AVATAR-FN14
-      const clayLayout = useClaySetting ? computeClaySettingLayout(canvas.width, canvas.height) : null // AVATAR-FN14
+      const seatedPlan = useClaySetting ? computeSeatedBustPlan(loaded.manifest, canvas.width, canvas.height, { hasLayeredFace: Boolean(painter), centerOffsetRatio: live.current.centerOffsetRatio, framing: framing === 'full' ? 'full' : 'chest' }) : null // AVATAR-COMP1-SCENE
+      const plan = seatedPlan ?? framingPlan(framing, activeRect, manifestSize, canvas.width, canvas.height) // AVATAR-COMP1-SCENE
+      const clayLayout = !seatedPlan && useClaySetting ? computeClaySettingLayout(canvas.width, canvas.height) : null // AVATAR-COMP1-SCENE
       const figureOffsetY = clayLayout ? Math.max(0, clayLayout.figureBottomY - (plan.dst.y + plan.dst.h)) : 0 // AVATAR-FN14
       if (useClaySetting && clayTheme) { // AVATAR-FN14
-        paintClaySettingBackdrop(context, canvas.width, canvas.height, clayTheme) // AVATAR-FN14
+        if (seatedPlan) paintCallPanelBackdrop(context, canvas.width, canvas.height, clayTheme) // AVATAR-COMP1-SCENE
+        else paintClaySettingBackdrop(context, canvas.width, canvas.height, clayTheme) // AVATAR-FN14
         if (rootRef.current) rootRef.current.dataset.avatarClaySetting = clayTheme // AVATAR-FN14
       } else { // AVATAR-FN14
         context.clearRect(0, 0, canvas.width, canvas.height) // AVATAR-FN14
@@ -291,27 +351,60 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       let secondPose: string | null = null // AVATAR-FN14
       let fadeAlpha = 1 // AVATAR-FN14
       if (AVATAR_SMOOTH_GESTURES_ENABLED) { // AVATAR-FN14
-        const stepped = stepPoseBlend(blendState, primaryId, now, undefined, { instant: live.current.reducedMotion }) // AVATAR-FN14
+        const stepped = stepPoseBlend(blendState, drawableId, now, undefined, { instant: live.current.reducedMotion }) // AVATAR-COMP1-SCENE
         blendState = stepped.state // AVATAR-FN14
         const layers = stepped.frames // AVATAR-FN14
         if (layers.length > 1) { secondPose = layers[1]!.id; fadeAlpha = layers[1]!.opacity } // AVATAR-FN14
-        for (const layer of layers) { // AVATAR-FN14
-          const bmp = store.get(layer.id) ?? bitmap // AVATAR-FN14
-          const lb = bmp.width / loaded.manifest.size.width // AVATAR-FN14
-          context.save() // AVATAR-FN14
-          context.globalAlpha = layer.opacity // AVATAR-FN14
-          if (plan.src.sw > 0 && plan.src.sh > 0) context.drawImage(bmp, plan.src.sx * lb, plan.src.sy * lb, plan.src.sw * lb, plan.src.sh * lb, plan.dst.x, plan.dst.y + figureOffsetY, plan.dst.w, plan.dst.h) // AVATAR-FN14
-          context.restore() // AVATAR-FN14
-          painter?.({ context, canvas, pack: loaded, frame: store.has(layer.id) ? layer.id : loaded.manifest.neutral, bitmap: bmp, rect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (now - sceneStart) / 1000, reduced: live.current.reducedMotion, timingSignal: signal, skipBreathRedraw: true, headAlpha: layer.opacity, offsetY: figureOffsetY }) // AVATAR-FN14
-        } // AVATAR-FN14
+        if (layers.length > 1 && typeof document !== 'undefined') { // AVATAR-COMP1-SCENE
+          // Alpha-preserving crossfade on transparent scratch keeps overlapping head/torso 100% opaque (zero background fade-through). // AVATAR-COMP1-SCENE
+          scratchCanvas ??= document.createElement('canvas') // AVATAR-COMP1-SCENE
+          if (scratchCanvas.width !== canvas.width) scratchCanvas.width = canvas.width // AVATAR-COMP1-SCENE
+          if (scratchCanvas.height !== canvas.height) scratchCanvas.height = canvas.height // AVATAR-COMP1-SCENE
+          const sc = scratchCanvas.getContext('2d') // AVATAR-COMP1-SCENE
+          if (sc) { // AVATAR-COMP1-SCENE
+            sc.clearRect(0, 0, scratchCanvas.width, scratchCanvas.height) // AVATAR-COMP1-SCENE
+            layers.forEach((layer, idx) => { // AVATAR-COMP1-SCENE
+              const bmp = store.get(layer.id) ?? bitmap // AVATAR-COMP1-SCENE
+              const lb = bmp.width / loaded.manifest.size.width // AVATAR-COMP1-SCENE
+              sc.save() // AVATAR-COMP1-SCENE
+              sc.globalCompositeOperation = idx === 0 ? 'source-over' : 'lighter' // AVATAR-COMP1-SCENE
+              sc.globalAlpha = layer.opacity // AVATAR-COMP1-SCENE
+              if (plan.src.sw > 0 && plan.src.sh > 0) sc.drawImage(bmp, plan.src.sx * lb, plan.src.sy * lb, plan.src.sw * lb, plan.src.sh * lb, plan.dst.x, plan.dst.y + figureOffsetY, plan.dst.w, plan.dst.h) // AVATAR-COMP1-SCENE
+              sc.restore() // AVATAR-COMP1-SCENE
+            }) // AVATAR-COMP1-SCENE
+            context.drawImage(scratchCanvas, 0, 0) // AVATAR-COMP1-SCENE
+            const dominant = layers[layers.length - 1]!.opacity >= 0.5 ? layers[layers.length - 1]! : layers[0]! // AVATAR-COMP1-SCENE
+            const domBmp = store.get(dominant.id) ?? bitmap // AVATAR-COMP1-SCENE
+            const domFrame = store.has(dominant.id) ? dominant.id : drawableId // AVATAR-COMP1-SCENE
+            painter?.({ context, canvas, pack: loaded, frame: domFrame, bitmap: domBmp, rect: activeRect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (now - sceneStart) / 1000, reduced: live.current.reducedMotion, timingSignal: signal, skipBreathRedraw: true, offsetY: figureOffsetY, drawPlan: seatedPlan ?? undefined }) // AVATAR-COMP1-SCENE
+          } else { // AVATAR-COMP1-SCENE
+            const b = bitmap.width / loaded.manifest.size.width // AVATAR-COMP1-SCENE
+            if (plan.src.sw > 0 && plan.src.sh > 0) context.drawImage(bitmap, plan.src.sx * b, plan.src.sy * b, plan.src.sw * b, plan.src.sh * b, plan.dst.x, plan.dst.y + figureOffsetY, plan.dst.w, plan.dst.h) // AVATAR-COMP1-SCENE
+            painter?.({ context, canvas, pack: loaded, frame: drawableId, bitmap, rect: activeRect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (now - sceneStart) / 1000, reduced: live.current.reducedMotion, timingSignal: signal, skipBreathRedraw: true, offsetY: figureOffsetY, drawPlan: seatedPlan ?? undefined }) // AVATAR-COMP1-SCENE
+          } // AVATAR-COMP1-SCENE
+        } else { // AVATAR-COMP1-SCENE
+          for (const layer of layers) { // AVATAR-FN14
+            const bmp = store.get(layer.id) ?? bitmap // AVATAR-FN14
+            const lb = bmp.width / loaded.manifest.size.width // AVATAR-FN14
+            context.save() // AVATAR-FN14
+            context.globalAlpha = layer.opacity // AVATAR-FN14
+            if (plan.src.sw > 0 && plan.src.sh > 0) context.drawImage(bmp, plan.src.sx * lb, plan.src.sy * lb, plan.src.sw * lb, plan.src.sh * lb, plan.dst.x, plan.dst.y + figureOffsetY, plan.dst.w, plan.dst.h) // AVATAR-FN14
+            context.restore() // AVATAR-FN14
+            painter?.({ context, canvas, pack: loaded, frame: store.has(layer.id) ? layer.id : drawableId, bitmap: bmp, rect: activeRect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (now - sceneStart) / 1000, reduced: live.current.reducedMotion, timingSignal: signal, skipBreathRedraw: true, headAlpha: layer.opacity, offsetY: figureOffsetY, drawPlan: seatedPlan ?? undefined }) // AVATAR-COMP1-SCENE
+          } // AVATAR-FN14
+        } // AVATAR-COMP1-SCENE
       } else { // AVATAR-FN14
         const b = bitmap.width / loaded.manifest.size.width // AVATAR-FN14
         if (plan.src.sw > 0 && plan.src.sh > 0) context.drawImage(bitmap, plan.src.sx * b, plan.src.sy * b, plan.src.sw * b, plan.src.sh * b, plan.dst.x, plan.dst.y + figureOffsetY, plan.dst.w, plan.dst.h) // AVATAR-FN14
-        painter?.({ context, canvas, pack: loaded, frame: primaryId, bitmap, rect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (now - sceneStart) / 1000, reduced: live.current.reducedMotion, timingSignal: signal, skipBreathRedraw: useClaySetting, offsetY: figureOffsetY }) // AVATAR-FN14
+        painter?.({ context, canvas, pack: loaded, frame: drawableId, bitmap, rect: activeRect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (now - sceneStart) / 1000, reduced: live.current.reducedMotion, timingSignal: signal, skipBreathRedraw: useClaySetting, offsetY: figureOffsetY, drawPlan: seatedPlan ?? undefined }) // AVATAR-COMP1-SCENE
       } // AVATAR-FN14
-      if (useClaySetting && clayTheme) paintClaySettingDesk(context, canvas.width, canvas.height, clayTheme) // AVATAR-FN14
-      shownId = id // AVATAR-FN14
-      if (live.current.onMotionFrame) live.current.onMotionFrame({ tMs: now, mouth: canvas.dataset.faceMouth ?? 'closed', pose: primaryId, secondPose, fadeAlpha, audioTimeMs: signal?.active ? signal.getAudioTimeMs() : null }) // AVATAR-FN14
+      if (useClaySetting && clayTheme) { // AVATAR-COMP1-SCENE
+        if (seatedPlan) paintCallPanelDesk(context, canvas.width, canvas.height, clayTheme, seatedPlan.panelCenterX) // AVATAR-COMP1-SCENE
+        else paintClaySettingDesk(context, canvas.width, canvas.height, clayTheme) // AVATAR-FN14
+      } // AVATAR-COMP1-SCENE
+      shownId = drawableId // AVATAR-COMP1-SCENE
+      lastPaintedId = drawableId // AVATAR-COMP1-SCENE
+      if (live.current.onMotionFrame) live.current.onMotionFrame({ tMs: now, mouth: canvas.dataset.faceMouth ?? 'closed', pose: drawableId, secondPose, fadeAlpha, audioTimeMs: signal?.active ? signal.getAudioTimeMs() : null }) // AVATAR-COMP1-SCENE
       return true // AVATAR-FN14
     } // AVATAR-FN14
     const pickEnhanced = (now: number): { id: string; clip: string } => { // AVATAR-FN14
@@ -357,16 +450,21 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       } // AVATAR-FN14
       return { id: clip.frames[pose.index] ?? loaded.manifest.neutral, clip: clipName(pose.clip) } // AVATAR-FN14
     } // AVATAR-FN14
-    const paintEnhanced = (now: number) => { // AVATAR-FN14
+    const paintEnhanced = (now: number, forceRedraw = false) => { // AVATAR-COMP1-SCENE
+      const resized = syncCanvasSize() // AVATAR-COMP1-SCENE
       const next = pickEnhanced(now) // AVATAR-FN14
-      const transitioning = AVATAR_SMOOTH_GESTURES_ENABLED && blendState.toId !== null && (blendState.toId !== next.id || blendState.fromId !== null) // AVATAR-FN14
-      if (next.id !== shownId || !store.has(next.id) || painter || transitioning) { // AVATAR-FN14
-        if (store.has(next.id) ? drawEnhanced(next.id, now) : (shownId === null ? drawEnhanced(loaded.manifest.neutral, now) : false)) setDrawn(true) // AVATAR-FN14
+      const drawableId = selectDrawableFrameId(next.id, lastPaintedId, loaded.manifest.neutral, fid => store.has(fid)) // AVATAR-COMP1-SCENE
+      if (!drawableId) return // AVATAR-COMP1-SCENE
+      const transitioning = AVATAR_SMOOTH_GESTURES_ENABLED && blendState.toId !== null && (blendState.toId !== drawableId || blendState.fromId !== null) // AVATAR-COMP1-SCENE
+      if (forceRedraw || resized || drawableId !== shownId || painter || transitioning) { // AVATAR-COMP1-SCENE
+        if (drawEnhanced(drawableId, now)) setDrawn(true) // AVATAR-COMP1-SCENE
       } // AVATAR-FN14
       if (rootRef.current && next.clip !== shownClip) { shownClip = next.clip; rootRef.current.dataset.companionClip = next.clip } // AVATAR-FN14
     } // AVATAR-FN14
+    repaintRef.current = () => { if (!stopped && avatarEnhanced) paintEnhanced(performance.now(), true) } // AVATAR-COMP1-SCENE
     const paint = (now: number) => {
       if (avatarEnhanced) { paintEnhanced(now); return } // AVATAR-FN14
+      syncCanvasSize() // AVATAR-COMP1-SCENE
       const next = pick(now)
       if (next.id !== shownId || !store.has(next.id) || painter) {
         if (store.has(next.id) ? draw(next.id) : (shownId === null ? draw(loaded.manifest.neutral) : false)) {
@@ -380,7 +478,7 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       if (!document.hidden) paint(now)
       raf = requestAnimationFrame(loop)
     }
-    store.onLoad = () => { if (live.current.reducedMotion) paint(performance.now()) }
+    store.onLoad = () => { if (!stopped && (live.current.reducedMotion || lastPaintedId === null)) paint(performance.now()) } // AVATAR-COMP1-SCENE
     store.ensure(loaded.manifest.neutral)
     if (live.current.reducedMotion && !AVATAR_LIP_SYNC_ENABLED) paint(performance.now()) // AVATAR-FN14
     else raf = requestAnimationFrame(loop)
@@ -388,11 +486,12 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     const watch = live.current.reducedMotion && !AVATAR_LIP_SYNC_ENABLED ? window.setInterval(() => paint(performance.now()), 200) : 0 // AVATAR-FN14
     return () => {
       stopped = true
+      repaintRef.current = null // AVATAR-COMP1-SCENE
       cancelAnimationFrame(raf)
       if (watch) window.clearInterval(watch)
       store.dispose()
     }
-  }, [loaded, framing, tight, size, width, height, reducedMotion]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [loaded, framing, reducedMotion]) // eslint-disable-line react-hooks/exhaustive-deps // AVATAR-COMP1-SCENE
 
   const ready = !!loaded && drawn
   // No usable catalog (missing, or refused by the parser): the portrait, still; the level ring around it (the stage's own in the audio call, the portrait's own in the video call) is what shows the voice. Its own failure: the initials.

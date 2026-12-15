@@ -23,6 +23,7 @@ export interface LayeredPaintInput {
   skipBreathRedraw?: boolean // AVATAR-FN14
   headAlpha?: number // AVATAR-FN14
   offsetY?: number // AVATAR-FN14
+  drawPlan?: { k: number; ox: number; oy: number; src: { sx: number; sy: number; sw: number; sh: number }; dst: { x: number; y: number; w: number; h: number } } // AVATAR-COMP1-SCENE
 }
 export interface LayeredPainterDeps {
   /** Fetches and decodes one piece (pack-relative path). */
@@ -48,9 +49,11 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
   const manifest = { ...pack.manifest, clips: {}, face } as unknown as LayeredManifest
   const images = new Map<string, CanvasImageSource>()
   const asked = new Set<string>()
-  const ask = (src: string) => { if (asked.has(src)) return; asked.add(src); void load(`${pack.base}${src}`).then(image => images.set(src, image), () => { /* that piece stays undrawn: the body under it shows */ }) }
+  const pendingLoads: Promise<void>[] = [] // AVATAR-COMP1-SCENE
+  const ask = (src: string) => { if (asked.has(src)) return; asked.add(src); let done = () => {}; pendingLoads.push(new Promise<void>(r => { done = r })); void load(`${pack.base}${src}`).then(image => { images.set(src, image); done() }, () => { /* that piece stays undrawn: the body under it shows */ done() }) } // AVATAR-COMP1-SCENE
   // Every piece for every angle, up front: they are small patches, and a missing one only leaves the body showing.
   for (const kind of ['mouth', 'eyes', 'brows'] as const) for (const angle of face.angles) for (const src of Object.values(face.pieces[kind][angle] ?? {})) if (src) ask(src)
+  const readyPromise = Promise.all(pendingLoads).then(() => undefined) // AVATAR-COMP1-SCENE
   const born = now()
   let memory: CallMouthMemory = CALL_MOUTH_REST
   let naturalMemory: NaturalLipMemory = NATURAL_LIP_REST // AVATAR-FN14
@@ -106,7 +109,7 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
     if (!plan) return // AVATAR-FN14
     const body = plan.bodies[0]! // AVATAR-FN14
     const { context: ctx, canvas, rect, bitmap } = input // AVATAR-FN14
-    const { k, ox, oy, src, dst } = framingPlan(input.framing ?? 'chest', rect, pack.manifest.size, canvas.width, canvas.height) // AVATAR-FN14
+    const { k, ox, oy, src, dst } = input.drawPlan ?? framingPlan(input.framing ?? 'chest', rect, pack.manifest.size, canvas.width, canvas.height) // AVATAR-COMP1-SCENE
     const b = bitmap.width / pack.manifest.size.width // AVATAR-FN14
     const effectiveBreathY = calmLock ? 0 : plan.breathY // AVATAR-FN14
     const headX = calmLock ? body.head.x - plan.headDrift.x : body.head.x // AVATAR-FN14
@@ -154,5 +157,7 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
     pc.globalCompositeOperation = 'destination-in'; pc.drawImage(mask, 0, 0); pc.globalCompositeOperation = 'source-over'
     ctx.drawImage(patch, r.x, r.y, r.w, r.h)
   }
+  ;(painter as typeof painter & { preload?: () => Promise<void>; isReady?: () => boolean }).preload = () => readyPromise // AVATAR-COMP1-SCENE
+  ;(painter as typeof painter & { preload?: () => Promise<void>; isReady?: () => boolean }).isReady = () => images.size >= asked.size // AVATAR-COMP1-SCENE
   return painter
 }

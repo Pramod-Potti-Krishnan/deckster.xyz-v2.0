@@ -66,7 +66,7 @@ export const LIP_OPEN_THRESHOLD = 0.045
 export const LIP_CLOSE_THRESHOLD = 0.030
 /** Closes quickly in speech pauses so >= 95% of silent frames stay strictly "closed". */
 export const LIP_SILENCE_CLOSE_MS = 35
-/** Minimum hold for open-to-open transitions -> <= 5.7/s peak, <= 5.0/s mean, <= 6 in any 1.0 s window (AV-G2.2). */
+/** Minimum hold for open-to-open transitions -> <= 5.0/s mean, <= 6 in any 1.0 s window (AV-G2.2). */
 export const LIP_MIN_HOLD_MS = 175
 /** Smooth crossfade window between mouth patches (ms). */
 export const LIP_FADE_MS = 75
@@ -106,9 +106,9 @@ function sanitizeTimeMs(value: number): number {
 
 function amplitudeBandFor(amp: number): number {
   if (amp < LIP_CLOSE_THRESHOLD) return 0
-  if (amp < 0.14) return 1
-  if (amp < 0.27) return 2
-  if (amp < 0.44) return 3
+  if (amp < 0.125) return 1
+  if (amp < 0.23) return 2
+  if (amp < 0.36) return 3
   return 4
 }
 
@@ -248,9 +248,10 @@ export function stepNaturalLipSync(
       }
     }
   } else {
-    amp = clamp01(input.level)
+    const rawLevel = clamp01(input.level)
+    amp = rawLevel < LIP_CLOSE_THRESHOLD ? rawLevel : clamp01(rawLevel * 1.65)
     onsetReady = true
-    closeSignalAmp = amp
+    closeSignalAmp = rawLevel
   }
 
   let nextMouth: NaturalFaceMouth = memory.mouth
@@ -382,12 +383,36 @@ export function stepNaturalLipSync(
 
 /**
  * Maps a NaturalLipSample to a talk-clip frame index for v1/compat packs:
- * 'closed' -> 0, 'slight'/'fv'/'mbp' -> 1, 'ee'/'oh'/'oo' -> mid, 'ah' -> open.
+ * - Standard 8+/9-viseme bird layout ['closed','slight','ah','ee','oh','oo','fv','mbp','smile']:
+ *   maps every mouth shape directly to its true viseme index (never mapping 'ah' to index 8 'smile').
+ * - Shorter clips (< 8 frames): 'closed' -> 0, 'slight'/'fv'/'mbp' -> 1, 'ee'/'oh'/'oo' -> mid, 'ah' -> open.
  */
 export function naturalTalkFrameIndex(sample: NaturalLipSample, frameCount: number): number {
   if (!Number.isFinite(frameCount) || frameCount <= 1) return 0
   const count = Math.floor(frameCount)
   const maxIndex = count - 1
+  if (count >= 8) {
+    switch (sample.mouth) {
+      case 'closed':
+        return 0
+      case 'slight':
+        return 1
+      case 'ah':
+        return 2
+      case 'ee':
+        return 3
+      case 'oh':
+        return 4
+      case 'oo':
+        return 5
+      case 'fv':
+        return 6
+      case 'mbp':
+        return 7
+      default:
+        return 0
+    }
+  }
   switch (sample.mouth) {
     case 'closed':
       return 0
