@@ -29,6 +29,8 @@ import {
 } from '@/components/published-qa-panel'
 
 import './studio-published-viewer.css'
+import { STUDIO_COMP4_HELPER_QA_ENABLED } from '@/lib/studio-comp4-helper-qa'
+import { CompanionQaHelper } from '@/components/publish/companion-qa-helper'
 
 const STUDIO_PUBLISHED = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
 
@@ -305,6 +307,17 @@ export function PublishedViewer({
             open={qaOpen}
             onClose={() => setQaOpen(false)}
             onCiteSlide={handleCiteSlide}
+          />
+        )}
+        {STUDIO_COMP4_HELPER_QA_ENABLED && qaAvailable && !isFullscreen && (
+          <CompanionQaHelper
+            slug={slug}
+            groundedQaEnabled={qaEnabled}
+            open={qaOpen}
+            onClose={() => setQaOpen(false)}
+            onCiteSlide={handleCiteSlide}
+            presenterPlaying={presenting}
+            onPausePresenter={() => setPresentingOwner(null)}
           />
         )}
       </div>
