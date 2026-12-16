@@ -4,7 +4,7 @@
 import type { AvatarState } from "../voice/avatar-rig";
 import type { BirdMotionClip, BirdMotionManifest, CompanionState } from "../voice/bird-motion";
 export type { BirdMotionManifest };
-import { isCompanionFace, type CompanionFace, type FaceExpression, type FaceHead, type FaceMouth, type FacePatch, type FaceRecipe, type SpeechTimeline } from "../voice/companion-face";
+import { isCompanionFace, type CompanionFace, type FaceBrow, type FaceExpression, type FaceEye, type FaceHead, type FaceMouth, type FacePatch, type FaceRecipe, type SpeechTimeline } from "../voice/companion-face";
 
 export const COMPANION_GESTURE_EASE = .12;
 export const COMPANION_BREATH_PERIOD = 4.5;
@@ -50,6 +50,10 @@ export interface CompanionCompositionInput {
   /** Explicit cue overrides the latest eligible timeline cue. */
   gesture?: CompanionGesture;
   reduced?: boolean;
+  /** Optional eye override; omitted preserves default expression recipe behavior. */
+  eyeOverride?: FaceEye;
+  /** Optional brow override; omitted preserves default expression recipe behavior. */
+  browOverride?: FaceBrow;
 }
 const clamp = (v: number, low: number, high: number) => Math.max(low, Math.min(high, v));
 const smooth = (v: number) => { const t = clamp(v, 0, 1); return t * t * (3 - 2 * t); };
@@ -135,7 +139,8 @@ export function composeCompanionFace(input: CompanionCompositionInput): Companio
   const reducedFrame = input.reduced && clip && elapsed >= 0 && elapsed < duration ? clip.frames[clip.hold ?? Math.floor(clip.frames.length / 2)]! : held;
   const frames = active ? gestureFrames(held, clip!, elapsed, hold) : [{ frame: reducedFrame, opacity: 1 }];
   const drift = input.reduced ? { x: 0, y: 0 } : companionHeadDrift(life);
-  const r = recipe(face, input), blink = input.reduced ? "open" : companionBlink(life);
+  const baseRecipe = recipe(face, input), blink = input.reduced ? "open" : companionBlink(life);
+  const r = input.eyeOverride || input.browOverride ? { ...baseRecipe, eyes: input.eyeOverride ?? baseRecipe.eyes, brows: input.browOverride ?? baseRecipe.brows } : baseRecipe;
   const eyes = r.eyes === "closed" || blink === "open" ? r.eyes : blink;
   let breathY = input.reduced ? 0 : companionBreathY(life, m.size.height);
   if (active) {
