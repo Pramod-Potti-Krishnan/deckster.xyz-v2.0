@@ -192,6 +192,14 @@ const REVERSE_HUNKS = {
       ""
     ],
     [
+      "  play(audio: Blob, hooks: { onStart(): void; onEnd(): void; onError(): void; text?: string }): void",
+      "  play(audio: Blob, hooks: { onStart(): void; onEnd(): void; onError(): void }): void"
+    ],
+    [
+      "  /** Optional lip-sync pre-warm hook (CA2-327): notified non-blockingly when a spoken sentence Blob resolves. */ // VOICE-CALL-CC\n  prepareSpeech?: (blob: Blob, text: string) => void | Promise<void> // VOICE-CALL-CC\n",
+      ""
+    ],
+    [
       "  activeQuestion?: ActiveCallQuestion | null // VOICE-CALL-CC\n  readingQuestions?: boolean // VOICE-CALL-CC\n",
       ""
     ],
@@ -233,6 +241,14 @@ const REVERSE_HUNKS = {
     ],
     [
       "  private speakCcQuestionPrompt(awaiting: Awaiting | null): void { // VOICE-CALL-CC\n    const sentences = splitSentences(cleanForSpeech(QUESTION_CARD_SHORT_PROMPT)) // VOICE-CALL-CC\n    this.showCaption(QUESTION_CARD_SHORT_PROMPT) // VOICE-CALL-CC\n    if (awaiting && (!sentences.length || this.speechOff)) { // VOICE-CALL-CC\n      this.awaiting = null // VOICE-CALL-CC\n      this.dispatch({ type: 'reply_done', turn: this.cs.turn }) // VOICE-CALL-CC\n      this.dispatch({ type: 'audio_drained', turn: this.cs.turn }) // VOICE-CALL-CC\n      return // VOICE-CALL-CC\n    } // VOICE-CALL-CC\n    if (!sentences.length || this.speechOff) return // VOICE-CALL-CC\n    const turn = this.openSpeechTurn() // VOICE-CALL-CC\n    this.replyLeadUntil = this.env.now() + REPLY_LEAD_MS // VOICE-CALL-CC\n    for (const sentence of sentences) this.enqueue(sentence, 'reply', turn, true) // VOICE-CALL-CC\n    this.awaiting = null // VOICE-CALL-CC\n    this.dispatch({ type: 'reply_done', turn }) // VOICE-CALL-CC\n    this.pump() // VOICE-CALL-CC\n  } // VOICE-CALL-CC\n\n",
+      ""
+    ],
+    [
+      "    if (this.env.prepareSpeech) { // VOICE-CALL-CC\n      void audio.then(blob => { // VOICE-CALL-CC\n        if (!blob) return // VOICE-CALL-CC\n        try { void Promise.resolve(this.env.prepareSpeech?.(blob, text)).catch(() => {}) } catch {} // VOICE-CALL-CC\n      }) // VOICE-CALL-CC\n    } // VOICE-CALL-CC\n",
+      ""
+    ],
+    [
+      "        text: item.text, // VOICE-CALL-CC\n",
       ""
     ],
     [

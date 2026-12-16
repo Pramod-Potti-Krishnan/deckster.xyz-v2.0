@@ -34,7 +34,7 @@ export interface VoiceMic {
   close(): void
 }
 export interface VoicePlayer {
-  play(audio: Blob, hooks: { onStart(): void; onEnd(): void; onError(): void }): void
+  play(audio: Blob, hooks: { onStart(): void; onEnd(): void; onError(): void; text?: string }): void
   stop(): void
   /** Called inside the call button's click: the browser lets audio play from then on (an audio context that is created or resumed outside a user gesture can stay suspended). */
   prime?(): void
@@ -56,6 +56,8 @@ export interface VoiceCallEnv {
   /** The host is the Deckster Mac app (the microphone help names its settings). */
   macApp(): boolean
   mac(): boolean
+  /** Optional lip-sync pre-warm hook (CA2-327): notified non-blockingly when a spoken sentence Blob resolves. */ // VOICE-CALL-CC
+  prepareSpeech?: (blob: Blob, text: string) => void | Promise<void> // VOICE-CALL-CC
 }
 
 export interface VoiceCallNotice extends CallNotice { kind: 'mic' | 'turn'; /** The notice has a "Try again" that starts the call again. */ retry: boolean }
@@ -668,6 +670,12 @@ export class VoiceCallController {
       return null
     })
     this.queue.push({ text, kind, turn, phased, audio })
+    if (this.env.prepareSpeech) { // VOICE-CALL-CC
+      void audio.then(blob => { // VOICE-CALL-CC
+        if (!blob) return // VOICE-CALL-CC
+        try { void Promise.resolve(this.env.prepareSpeech?.(blob, text)).catch(() => {}) } catch {} // VOICE-CALL-CC
+      }) // VOICE-CALL-CC
+    } // VOICE-CALL-CC
   }
 
   private pump(): void {
@@ -679,6 +687,7 @@ export class VoiceCallController {
       if (this.playing !== item || !this.active) return
       if (!blob) { this.playing = null; this.pump(); return }
       this.player.play(blob, {
+        text: item.text, // VOICE-CALL-CC
         onStart: () => {
           if (this.playing !== item) return
           this.speakingNow = true
