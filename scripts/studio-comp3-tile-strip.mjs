@@ -2,7 +2,7 @@
 // CF-S8 reversible strip for COMP-3 Floating Presenter Tile & per-deck opt-in switches.
 // Default-OFF flag: NEXT_PUBLIC_STUDIO_COMP3_FLOATING_TILE_ENABLED.
 
-export const STUDIO_COMP3_TILE_BASE_COMMIT = '2af79b1d072e5ff57aea96dcecdbb1361f7dcbf0'
+export const STUDIO_COMP3_TILE_BASE_COMMIT = '3f8ef0b058a4855491cf936bd0b24a2422c75d4b'
 
 export const STUDIO_COMP3_TILE_SCOPE_FILES = [
   '.env.example',
