@@ -573,13 +573,14 @@ function verifyPlaybackRouteGateAndQ1(mod) {
   const resWithSafeUrl = mod.validatePlaybackRequest({
     enabled: true,
     deckOptIn: true,
-    deckSlug: 'sales-deck-1',
+    deckSlug: 'SalesDeck1',
     assetKind: 'frame',
     assetKey: 'neutral.png',
-    rawUrl: '/api/avatar/playback/sales-deck-1/frame/neutral.png',
+    rawUrl: '/api/avatar/playback/SalesDeck1/frame/neutral.png',
   })
   assert.equal(resWithSafeUrl.allowed, true)
   assert.equal(resWithSafeUrl.status, 200)
+  assert.equal(resWithSafeUrl.deckSlug, 'SalesDeck1')
 
   // All denied requests must fail closed with identical uniform generic 404
   const deniedCases = [
@@ -588,7 +589,7 @@ function verifyPlaybackRouteGateAndQ1(mod) {
     { enabled: false, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'frame', assetKey: 'neutral.png' },
     { enabled: true, deckOptIn: false, deckSlug: 'deck-01', assetKind: 'frame', assetKey: 'neutral.png' },
     { enabled: true, deckOptIn: true, deckSlug: 'ab', assetKind: 'frame', assetKey: 'neutral.png' },
-    { enabled: true, deckOptIn: true, deckSlug: 'BadSlug', assetKind: 'frame', assetKey: 'neutral.png' },
+    { enabled: true, deckOptIn: true, deckSlug: 'Bad_Slug', assetKind: 'frame', assetKey: 'neutral.png' },
     { enabled: true, deckOptIn: true, deckSlug: '-leading', assetKind: 'frame', assetKey: 'neutral.png' },
     { enabled: true, deckOptIn: true, deckSlug: 'a'.repeat(82), assetKind: 'frame', assetKey: 'neutral.png' },
     { enabled: true, deckOptIn: true, deckSlug: 'deck-01', assetKind: 'manifest', assetKey: 'neutral.png' },

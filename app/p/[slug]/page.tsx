@@ -2,6 +2,7 @@ import type { Metadata } from 'next'
 import { cookies } from 'next/headers'
 import { notFound } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
+import { publishedStockCompanionEnabled, resolvePublishedCompanion } from '@/lib/server/published-companion'
 import { unlockCookieName, verifyUnlockCookie } from '@/lib/publish/passcode'
 import { PublishedViewer } from '@/components/published-viewer'
 import { PublishPasscodeGate } from '@/components/publish-passcode-gate'
@@ -87,6 +88,10 @@ export default async function PublishedDeckPage({ params }: PublishedDeckPagePro
     layoutConfigurationError = error.message
   }
 
+  const companion = publishedStockCompanionEnabled()
+    ? await resolvePublishedCompanion(slug, await cookies(), 'answer')
+    : null
+
   return (
     <PublishedViewer
       title={deck.title}
@@ -100,6 +105,7 @@ export default async function PublishedDeckPage({ params }: PublishedDeckPagePro
       ownerName={ownerName}
       qaEnabled={deck.qaEnabled}
       initialFaq={initialFaq}
+      {...(companion ? { companion } : {})}
     />
   )
 }

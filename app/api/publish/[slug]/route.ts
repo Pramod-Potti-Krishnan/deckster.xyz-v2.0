@@ -1,4 +1,5 @@
 import { ServiceUrlConfigError } from '@/lib/service-url'
+import { clearPublishedCompanion } from '@/lib/server/published-companion';
 import { NextRequest, NextResponse } from 'next/server';
 import { after } from 'next/server';
 import { getServerSession } from 'next-auth';
@@ -359,6 +360,8 @@ export async function DELETE(
         { status: 409 }
       );
     }
+
+    await clearPublishedCompanion(prisma, existing.id, true).catch(() => {});
 
     // Snapshot cleanup on the Layout Service — never fail the request. The
     // snapshot that was live when we revoked (current.snapshotPresentationId — a

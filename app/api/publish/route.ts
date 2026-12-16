@@ -20,6 +20,7 @@ import {
 import { isPublishVisibility, serializePublishedDeck } from '@/lib/publish/serialize';
 import { linkOriginOf } from '@/lib/studio-p2-publish';
 import { refreshQaCorpus } from '@/lib/publish/qa-corpus';
+import { clearPublishedCompanion } from '@/lib/server/published-companion';
 import { resolveAuthoritativeSlotPresentationId } from '@/lib/studio-deck-bindings'; // PL-70 B3a
 
 /**
@@ -217,7 +218,7 @@ export async function POST(req: NextRequest) {
       // if nobody else mutated this record since we read `existing`. Without it,
       // a concurrent lifecycle op would clobber the stale-id sweep (losing a
       // failed-delete id) or leave our brand-new snapshot untracked-but-live.
-      const swap = await prisma.publishedDeck.updateMany({
+      const swapArgs = {
         where: { id: existing.id, version: existing.version },
         data: {
           sourcePresentationId: finalPresentationId, // PL-70 B3a (republish)
@@ -234,7 +235,14 @@ export async function POST(req: NextRequest) {
           ...(allowPdf !== undefined ? { allowPdf } : {}),
           ...(allowPptx !== undefined ? { allowPptx } : {}),
         },
-      });
+      };
+      const swap = existing.revokedAt
+        ? await prisma.$transaction(async (tx) => {
+            const result = await tx.publishedDeck.updateMany(swapArgs);
+            if (result.count > 0) await clearPublishedCompanion(tx, existing.id, false);
+            return result;
+          })
+        : await prisma.publishedDeck.updateMany(swapArgs);
       if (swap.count === 0) {
         // Lost the race — someone else mutated the record first. Our just-created
         // snapshot is referenced by nobody, so delete it (orphan cleanup) and ask

@@ -22,7 +22,14 @@ async function respond(request: Request, context: Context): Promise<Response> {
     { deckSlug, assetKind, assetKey },
     {
       env: process.env,
-      resolveDeckGrant: (slug) => resolvePlaybackGrantFromEnv(process.env, slug),
+      resolveDeckGrant: async (slug) => {
+        if (process.env.NEXT_PUBLIC_STUDIO_COMP4_HELPER_QA_ENABLED !== 'true') {
+          return resolvePlaybackGrantFromEnv(process.env, slug)
+        }
+        const { cookies } = await import('next/headers')
+        const { resolvePublishedPortraitGrant } = await import('@/lib/server/published-companion')
+        return resolvePublishedPortraitGrant(slug, await cookies())
+      },
     },
   )
 }

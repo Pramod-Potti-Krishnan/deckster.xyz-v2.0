@@ -29,9 +29,10 @@ import {
 } from '@/components/published-qa-panel'
 import { STUDIO_COMP3_FLOATING_TILE_ENABLED } from '@/lib/studio-comp3-floating-tile'
 import { FloatingPresenterTile } from '@/components/publish/floating-presenter-tile'
+import { AVATAR_TILE_PLAYBACK_ENABLED } from '@/lib/avatar-tile-playback'
 
 import './studio-published-viewer.css'
-import { STUDIO_COMP4_HELPER_QA_ENABLED, shouldUseCompanionQaHelper } from '@/lib/studio-comp4-helper-qa'
+import { STUDIO_COMP4_HELPER_QA_ENABLED, type PublishedCompanion } from '@/lib/studio-comp4-helper-qa'
 
 const STUDIO_PUBLISHED = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
 
@@ -55,6 +56,7 @@ interface PublishedViewerProps {
   qaEnabled: boolean
   /** SSR'd so the FAQ is readable before any JavaScript runs. */
   initialFaq: FaqItemView[]
+  companion?: PublishedCompanion
 }
 
 /**
@@ -76,6 +78,7 @@ export function PublishedViewer({
   ownerName,
   qaEnabled,
   initialFaq,
+  companion,
 }: PublishedViewerProps) {
   const narrationOwnerKey = JSON.stringify([slug, layoutBaseUrl, snapshotPresentationId])
   const narrationOwnerRef = useRef({ key: narrationOwnerKey })
@@ -315,7 +318,7 @@ export function PublishedViewer({
             open={qaOpen}
             onClose={() => setQaOpen(false)}
             onCiteSlide={handleCiteSlide}
-            showStockCompanion={qaOpen && shouldUseCompanionQaHelper(STUDIO_COMP4_HELPER_QA_ENABLED, qaEnabled, slug)}
+            companion={STUDIO_COMP4_HELPER_QA_ENABLED && AVATAR_TILE_PLAYBACK_ENABLED ? companion : undefined}
           />
         )}
       </div>

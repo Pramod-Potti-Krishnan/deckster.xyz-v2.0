@@ -32,6 +32,9 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { PublishQaSettings } from '@/components/publish-qa-settings'
+import { CompanionQaSettings } from '@/components/publish/companion-qa-settings'
+import { AVATAR_TILE_PLAYBACK_ENABLED } from '@/lib/avatar-tile-playback'
+import { STUDIO_COMP4_HELPER_QA_ENABLED } from '@/lib/studio-comp4-helper-qa'
 import { PublishSessionControls } from '@/components/publish-session-controls'
 import {
   PublishWizard,
@@ -53,6 +56,7 @@ import { PublishCompanionOptInSwitches } from '@/components/publish/floating-pre
 import './studio-publish.css'
 
 const STUDIO_PUBLISH = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+const PERSISTED_COMPANION_QA = STUDIO_COMP4_HELPER_QA_ENABLED && AVATAR_TILE_PLAYBACK_ENABLED
 // PASS2-PK-FOUR #1 (NEXT_PUBLIC_STUDIO_TOP_BAR_V2, default off): the Publish trigger carries the mockup's globe icon. Off: as before.
 const STUDIO_TOP_BAR_GLOBE = STUDIO_PUBLISH && STUDIO_TOP_BAR_V2_ENABLED
 
@@ -1060,6 +1064,9 @@ export function PublishDialog({
           'data-studio-viewer-retained': retainedSettingsTab === 'qa' ? 'true' : undefined,
         } : {})}>
         <PublishQaSettings record={record} onRecordChange={setRecord} disabled={busy} />
+        {PERSISTED_COMPANION_QA && open && record.qaEnabled && !record.revokedAt && (
+          <CompanionQaSettings key={record.slug} slug={record.slug} disabled={busy} />
+        )}
       </TabsContent>
       <TabsContent value="voice" className="mt-4 studio-publish-voice">
         <NarrationVoicePicker
