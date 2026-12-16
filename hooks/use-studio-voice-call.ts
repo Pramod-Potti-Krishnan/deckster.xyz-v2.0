@@ -9,6 +9,9 @@ import { COMPANION_STORAGE_KEY, companionChoicesWithMine } from '@/lib/studio-vo
 import { STUDIO_MY_COMPANIONS_ENABLED, myCompanionNames, reachableCompanions, rememberMyCompanion, type MyCompanion } from '@/lib/studio-my-companions' // MY-COMPANIONS
 import { STUDIO_VOICE_PRESENTER_PROFILE_ENABLED, VOICE_PROFILE_CHOICES, isValidStockVoiceId, readCompanionPresenterProfile, readStoredCompanionVoice, resolveCompanionVoiceId, setVoiceStageProfileBinding, writeStoredCompanionVoice, type StockVoiceId } from '@/lib/studio-voice-presenter-profile' // VOICE-PRESENTER-PROFILE
 import { STUDIO_VOICE_TIMING_SIGNAL_ENABLED } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
+import { STUDIO_VOICE_CALL_CC_ENABLED, getVoiceCallAnswerSubmitter, readVoiceCallRoom, writeVoiceCallRoom, type VoiceCallRoom } from '@/lib/studio-voice-call-cc' // VOICE-CALL-CC
+import type { CompanionCallMenuProps } from '@/components/builder/voice-call/companion-call-menu' // VOICE-CALL-CC
+import type { VoiceCallQuestionSheetProps } from '@/components/builder/voice-call/voice-call-question-sheet' // VOICE-CALL-CC
 
 export interface UseStudioVoiceCallOptions {
   /** The Studio shell (the call needs the flag too, read here). Off: nothing is loaded, listened to, timed or asked for. */
@@ -61,6 +64,13 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
   const voiceIdRef = useRef<string | undefined>(resolvedVoiceId) // VOICE-PRESENTER-PROFILE
   voiceIdRef.current = resolvedVoiceId // VOICE-PRESENTER-PROFILE
   const onSelectVoice = (nextVoice: string) => { if (!STUDIO_VOICE_PRESENTER_PROFILE_ENABLED || !isValidStockVoiceId(nextVoice)) return; writeStoredCompanionVoice(deviceStorage(), companion, nextVoice); voiceIdRef.current = nextVoice; setVoiceOverrides(prev => ({ ...prev, [companion]: nextVoice })) } // VOICE-PRESENTER-PROFILE
+  const [ccRoom, setCcRoom] = useState<VoiceCallRoom>(() => (STUDIO_VOICE_CALL_CC_ENABLED ? readVoiceCallRoom(deviceStorage()) : 'studio')) // VOICE-CALL-CC
+  const [ccComponents, setCcComponents] = useState<{ Menu: ComponentType<CompanionCallMenuProps>; QuestionSheet: ComponentType<VoiceCallQuestionSheetProps> } | null>(null) // VOICE-CALL-CC
+  const ccActiveCompanionEntry = STUDIO_VOICE_CALL_CC_ENABLED ? mine.find(entry => entry.id === companion) : undefined // VOICE-CALL-CC
+  const ccResolvedVoiceId = STUDIO_VOICE_CALL_CC_ENABLED ? (resolvedVoiceId ?? resolveCompanionVoiceId({ enabled: true, companionId: companion, companionPresenterProfile: readCompanionPresenterProfile(ccActiveCompanionEntry), userPickedVoiceId: voiceOverrides[companion] ?? readStoredCompanionVoice(deviceStorage(), companion) })) : undefined // VOICE-CALL-CC
+  if (STUDIO_VOICE_CALL_CC_ENABLED) voiceIdRef.current = ccResolvedVoiceId // VOICE-CALL-CC
+  const onSelectRoom = (nextRoom: VoiceCallRoom) => { if (!STUDIO_VOICE_CALL_CC_ENABLED) return; writeVoiceCallRoom(deviceStorage(), nextRoom); setCcRoom(nextRoom) } // VOICE-CALL-CC
+  const onSelectCompanion = (nextPack: string) => { if (!STUDIO_VOICE_CALL_CC_ENABLED || !choices.includes(nextPack)) return; writeCompanionChoice(deviceStorage(), nextPack, STUDIO_VOICE_COMPANION); rememberMyCompanion(deviceStorage(), COMPANION_STORAGE_KEY, nextPack, mine); setCompanion(nextPack) } // VOICE-CALL-CC
 
   useEffect(() => {
     if (!enabled) return
@@ -69,6 +79,7 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
     void Promise.all([import('@/lib/studio-voice-call-controller'), import('@/lib/studio-voice-call-browser'), import('@/components/builder/voice-call/voice-call-stage')]).then(([core, browser, stage]) => {
       if (cancelled) return
       made = new core.VoiceCallController({ env: browser.browserVoiceEnv(), port: browser.browserVoicePort(), sendTurn: text => live.current.sendTurn(text), sendAction: (action, messageId, answerKey) => live.current.sendAction(action, messageId, answerKey), isConnected: () => live.current.connected, ...(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? { getVoiceId: () => voiceIdRef.current } : {}) }) // VOICE-PRESENTER-PROFILE
+      if (STUDIO_VOICE_CALL_CC_ENABLED && !STUDIO_VOICE_PRESENTER_PROFILE_ENABLED) made.setVoiceIdProvider?.(() => voiceIdRef.current) // VOICE-CALL-CC
       voiceCallBus.frame = made.onFrame
       voiceCallBus.sent = made.onSent
       setStage(() => stage.VoiceCallStage)
@@ -104,6 +115,18 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
     setVoiceStageProfileBinding({ companionId: companion, voiceId: resolvedVoiceId, voiceChoices: VOICE_PROFILE_CHOICES, onSelectVoice: (nextVoice: string) => { if (!isValidStockVoiceId(nextVoice)) return; writeStoredCompanionVoice(deviceStorage(), companion, nextVoice); voiceIdRef.current = nextVoice; setVoiceOverrides(prev => ({ ...prev, [companion]: nextVoice })) } }) // VOICE-PRESENTER-PROFILE
     return () => { setVoiceStageProfileBinding(null) } // VOICE-PRESENTER-PROFILE
   }, [enabled, companion, resolvedVoiceId]) // VOICE-PRESENTER-PROFILE
+  useEffect(() => { // VOICE-CALL-CC
+    if (!enabled || !STUDIO_VOICE_CALL_CC_ENABLED) return // VOICE-CALL-CC
+    let cancelled = false // VOICE-CALL-CC
+    void Promise.all([import('@/components/builder/voice-call/companion-call-menu'), import('@/components/builder/voice-call/voice-call-question-sheet')]).then(([menuMod, questionMod]) => { // VOICE-CALL-CC
+      if (!cancelled) setCcComponents({ Menu: menuMod.CompanionCallMenu, QuestionSheet: questionMod.VoiceCallQuestionSheet }) // VOICE-CALL-CC
+    }) // VOICE-CALL-CC
+    return () => { cancelled = true; setCcComponents(null) } // VOICE-CALL-CC
+  }, [enabled]) // VOICE-CALL-CC
+  useEffect(() => { // VOICE-CALL-CC
+    if (!enabled || !STUDIO_VOICE_CALL_CC_ENABLED) return // VOICE-CALL-CC
+    setVoiceStageProfileBinding(null) // VOICE-CALL-CC
+  }, [enabled, companion, resolvedVoiceId]) // VOICE-CALL-CC
 
   const snapshot: VoiceCallSnapshot | null = useSyncExternalStore(
     controller ? controller.subscribe : noopSubscribe,
@@ -154,6 +177,7 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
         onRetry: () => { void controller.startCall(controller.getSnapshot().mode) }, onDismissNotice: () => controller.dismissNotice(),
         ...(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED && resolvedVoiceId ? { voiceId: resolvedVoiceId, voiceChoices: VOICE_PROFILE_CHOICES, onSelectVoice } : {}), // VOICE-PRESENTER-PROFILE
         ...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED ? { getTimingSignal: controller.getTimingSignal } : {}), // VOICE-TIMING-SIGNAL
+        ...(STUDIO_VOICE_CALL_CC_ENABLED ? { cc: { room: ccRoom, onSelectRoom, onSelectCompanion, voiceId: ccResolvedVoiceId ?? 'ava', onSelectVoice: (nextVoice: string) => { if (!isValidStockVoiceId(nextVoice)) return; writeStoredCompanionVoice(deviceStorage(), companion, nextVoice); voiceIdRef.current = nextVoice; setVoiceOverrides(prev => ({ ...prev, [companion]: nextVoice })) }, question: snapshot.activeQuestion ?? null, readingQuestions: Boolean(snapshot.readingQuestions), onReadQuestionsAloud: () => controller.readQuestionSetAloud(), onStopReadingQuestions: () => controller.stopReadingQuestions(), onSubmitAnswers: async (text: string, displayText?: string) => { const submitter = getVoiceCallAnswerSubmitter(); const activeQ = controller.getSnapshot().activeQuestion; controller.stopReadingQuestions(); if (submitter) { const result = await submitter(text, displayText, activeQ?.answerKey); if (result !== false) controller.dismissActiveQuestion() } else { await live.current.sendTurn(text); controller.dismissActiveQuestion() } }, onActionClick: async (action: VoiceAction, messageId: string, answerKey: string) => { controller.stopReadingQuestions(); await live.current.sendAction(action, messageId, answerKey); controller.dismissActiveQuestion() }, MenuComponent: ccComponents?.Menu ?? null, QuestionSheetComponent: ccComponents?.QuestionSheet ?? null } } : {}), // VOICE-CALL-CC
       })
       : null,
     composerProps: { active: snapshot.active || snapshot.starting, busy: snapshot.starting, disabled: false, onStart: mode => { void controller.startCall(mode) }, buttons: STUDIO_VOICE_CALL_BUTTONS },

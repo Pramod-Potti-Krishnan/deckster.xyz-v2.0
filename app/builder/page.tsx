@@ -7049,6 +7049,58 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }, [sendMessageWhenConnected, currentSessionId, wsSessionId, setPendingActionInput, persistence, researchEnabled, webSearchEnabled, extendedGenerationEnabled, knowledgeGraphEnabled, canUseKnowledgeGraph, sessionStoreName, buildSendOptions, activeTemplate, session, toast])
   // VOICE-CALL (P4-20, NEXT_PUBLIC_STUDIO_VOICE_CALL): the docked companion and the composer's call button. With the flag off it loads, listens to, times and asks for nothing. The words of a voice turn go through the ordinary send; a spoken yes to a card is the card's own button (handleActionClick), so the call is set up after both.
   const voiceCall = useStudioVoiceCall({ enabled: studioShell, sendTurn: text => handleSendMessage(undefined, text), sendAction: handleActionClick, sessionKey: currentSessionId || wsSessionId, connected }) // VOICE-CALL
+  const voiceCallAnswerSubmitRef = useRef<((text: string, displayText?: string, answerKey?: string) => Promise<boolean>) | null>(null) // VOICE-CALL-CC
+  voiceCallAnswerSubmitRef.current = async (text: string, displayText?: string, answerKey?: string) => { // VOICE-CALL-CC
+    const origin = { ...questionSubmissionScopeRef.current } // VOICE-CALL-CC
+    const isCurrentSubmission = () => ( // VOICE-CALL-CC
+      questionSubmissionScopeRef.current.active && // VOICE-CALL-CC
+      questionSubmissionScopeRef.current.generation === origin.generation && // VOICE-CALL-CC
+      questionSubmissionScopeRef.current.sessionId === origin.sessionId && // VOICE-CALL-CC
+      questionSubmissionScopeRef.current.userId === origin.userId // VOICE-CALL-CC
+    ) // VOICE-CALL-CC
+    if (!origin.active || origin.sessionId !== (currentSessionId || wsSessionId) || !text.trim() || !preflightDirectorTurn('answers')) return false // VOICE-CALL-CC
+    if (answerKey && session.answeredActionsRef.current.has(answerKey)) return true // VOICE-CALL-CC
+    session.markStudioUserIntent() // VOICE-CALL-CC
+    questionSubmissionPendingRef.current = true // VOICE-CALL-CC
+    try { // VOICE-CALL-CC
+      let success = false // VOICE-CALL-CC
+      try { // VOICE-CALL-CC
+        success = await sendMessageWhenConnected(text, undefined, undefined, { // VOICE-CALL-CC
+          displayText, // VOICE-CALL-CC
+          deepResearch: researchEnabled, // VOICE-CALL-CC
+          webSearch: webSearchEnabled, // VOICE-CALL-CC
+          extendedGeneration: extendedGenerationEnabled, // VOICE-CALL-CC
+          useKnowledgeGraph: showKnowledgeGraphToggle && knowledgeGraphEnabled, // VOICE-CALL-CC
+          fileUpload: !!sessionStoreName, // VOICE-CALL-CC
+          storeName: sessionStoreName, // VOICE-CALL-CC
+          ...(deckIdentity ? { deckIdentity } : {}), // VOICE-CALL-CC
+        }, undefined, isCurrentSubmission) // VOICE-CALL-CC
+      } catch (error) { // VOICE-CALL-CC
+        console.warn('Could not send Director answers:', error) // VOICE-CALL-CC
+      } // VOICE-CALL-CC
+      if (!isCurrentSubmission()) return false // VOICE-CALL-CC
+      if (success !== true) { // VOICE-CALL-CC
+        toast({ title: "Couldn't reach the Director", description: 'Your answers were not sent. They are still in the question card; check your connection and try again.', variant: 'destructive' }) // VOICE-CALL-CC
+        return false // VOICE-CALL-CC
+      } // VOICE-CALL-CC
+      if (answerKey) { const answered = session.answeredActionsRef.current; answered.add(answerKey) } // VOICE-CALL-CC
+      const echo = displayText || text // VOICE-CALL-CC
+      const ts = Date.now() // VOICE-CALL-CC
+      const mid = `user-qa-${ts}` // VOICE-CALL-CC
+      session.setUserMessages(prev => [...prev, { id: mid, text: echo, timestamp: ts }]) // VOICE-CALL-CC
+      if (currentSessionId && persistence) { // VOICE-CALL-CC
+        persistence.queueMessage({ message_id: mid, session_id: currentSessionId, timestamp: new Date(ts).toISOString(), type: 'chat_message', payload: { text: echo } } as unknown as DirectorMessage, echo) // VOICE-CALL-CC
+      } // VOICE-CALL-CC
+      return true // VOICE-CALL-CC
+    } finally { // VOICE-CALL-CC
+      questionSubmissionPendingRef.current = false // VOICE-CALL-CC
+    } // VOICE-CALL-CC
+  } // VOICE-CALL-CC
+  useEffect(() => { // VOICE-CALL-CC
+    if (!STUDIO_VOICE_CALL_CC_ENABLED || !studioShell) return // VOICE-CALL-CC
+    setVoiceCallAnswerSubmitter((text, displayText, answerKey) => voiceCallAnswerSubmitRef.current ? voiceCallAnswerSubmitRef.current(text, displayText, answerKey) : false) // VOICE-CALL-CC
+    return () => { setVoiceCallAnswerSubmitter(null) } // VOICE-CALL-CC
+  }, [studioShell]) // VOICE-CALL-CC
 
   const handleCancelTemplateReuse = useCallback(() => {
     const sent = sendControlMessage('cancel_template_reuse')
@@ -8630,6 +8682,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
 import { useStudioFlowControl } from '@/hooks/use-studio-flow-control' // FLOW-CONTROL
 // VOICE-CALL: placed here too, after the Builder's runners, for the same reason.
 import { useStudioVoiceCall } from '@/hooks/use-studio-voice-call' // VOICE-CALL
+import { STUDIO_VOICE_CALL_CC_ENABLED, setVoiceCallAnswerSubmitter } from '@/lib/studio-voice-call-cc' // VOICE-CALL-CC
 import { STUDIO_CHAT_CLEAN_ENABLED, chatCleanComposerState, chatCleanInstructions, chatCleanRootAttributes } from '@/lib/studio-chat-clean' // CHAT-CLEAN: placed here with the flow import, after the Builder's runners, for the same older proof
 import { flowBus } from '@/lib/studio-flow-control' // CHAT-CLEAN: the one-request hand-over of the resume's instructions (taken by sendBuildControl, whatever the flow flags)
 import { StudioChatCleanBar, useStudioChatCleanNotes } from '@/components/builder/chat/studio-chat-clean' // CHAT-CLEAN
