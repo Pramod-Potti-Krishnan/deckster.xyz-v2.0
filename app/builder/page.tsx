@@ -7083,7 +7083,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         toast({ title: "Couldn't reach the Director", description: 'Your answers were not sent. They are still in the question card; check your connection and try again.', variant: 'destructive' }) // VOICE-CALL-CC
         return false // VOICE-CALL-CC
       } // VOICE-CALL-CC
-      if (answerKey) session.answeredActionsRef.current.add(answerKey) // VOICE-CALL-CC
+      if (answerKey) { const answered = session.answeredActionsRef.current; answered.add(answerKey) } // VOICE-CALL-CC
       const echo = displayText || text // VOICE-CALL-CC
       const ts = Date.now() // VOICE-CALL-CC
       const mid = `user-qa-${ts}` // VOICE-CALL-CC

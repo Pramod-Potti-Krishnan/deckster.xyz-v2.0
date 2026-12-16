@@ -417,14 +417,14 @@ export class VoiceCallController {
   readQuestionSetAloud(text?: string): void { // VOICE-CALL-CC
     if (!STUDIO_VOICE_CALL_CC_ENABLED || !this.active || this.disposed || this.speechOff) return // VOICE-CALL-CC
     const spoken = (typeof text === 'string' && text.trim()) ? text.trim() : (this.activeQuestion ? formatQuestionSetForSpeech(this.activeQuestion.questionSet) : '') // VOICE-CALL-CC
-    const sentences = spoken ? splitSentences(cleanForSpeech(spoken)) : [] // VOICE-CALL-CC
-    if (!sentences.length) return // VOICE-CALL-CC
+    const chunks = spoken ? splitSentences(cleanForSpeech(spoken)) : [] // VOICE-CALL-CC
+    if (!chunks.length) return // VOICE-CALL-CC
     this.stopSpeech() // VOICE-CALL-CC
     this.readingQuestions = true // VOICE-CALL-CC
     this.quietSince = this.env.now() // VOICE-CALL-CC
     const turn = this.openSpeechTurn() // VOICE-CALL-CC
     this.replyLeadUntil = this.env.now() // VOICE-CALL-CC
-    for (const sentence of sentences) this.enqueue(sentence, 'reply', turn, true) // VOICE-CALL-CC
+    for (const chunk of chunks) this.enqueue(chunk, 'reply', turn, true) // VOICE-CALL-CC
     this.dispatch({ type: 'reply_done', turn }) // VOICE-CALL-CC
     this.pump() // VOICE-CALL-CC
     this.emit() // VOICE-CALL-CC
@@ -601,18 +601,18 @@ export class VoiceCallController {
   }
 
   private speakCcQuestionPrompt(awaiting: Awaiting | null): void { // VOICE-CALL-CC
-    const sentences = splitSentences(cleanForSpeech(QUESTION_CARD_SHORT_PROMPT)) // VOICE-CALL-CC
+    const chunks = splitSentences(cleanForSpeech(QUESTION_CARD_SHORT_PROMPT)) // VOICE-CALL-CC
     this.showCaption(QUESTION_CARD_SHORT_PROMPT) // VOICE-CALL-CC
-    if (awaiting && (!sentences.length || this.speechOff)) { // VOICE-CALL-CC
+    if (awaiting && (!chunks.length || this.speechOff)) { // VOICE-CALL-CC
       this.awaiting = null // VOICE-CALL-CC
       this.dispatch({ type: 'reply_done', turn: this.cs.turn }) // VOICE-CALL-CC
       this.dispatch({ type: 'audio_drained', turn: this.cs.turn }) // VOICE-CALL-CC
       return // VOICE-CALL-CC
     } // VOICE-CALL-CC
-    if (!sentences.length || this.speechOff) return // VOICE-CALL-CC
+    if (!chunks.length || this.speechOff) return // VOICE-CALL-CC
     const turn = this.openSpeechTurn() // VOICE-CALL-CC
     this.replyLeadUntil = this.env.now() + REPLY_LEAD_MS // VOICE-CALL-CC
-    for (const sentence of sentences) this.enqueue(sentence, 'reply', turn, true) // VOICE-CALL-CC
+    for (const chunk of chunks) this.enqueue(chunk, 'reply', turn, true) // VOICE-CALL-CC
     this.awaiting = null // VOICE-CALL-CC
     this.dispatch({ type: 'reply_done', turn }) // VOICE-CALL-CC
     this.pump() // VOICE-CALL-CC
