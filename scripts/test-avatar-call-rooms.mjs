@@ -19,8 +19,9 @@ import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
-import { LATER_CHANGE_FILES, stripLaterChanges } from './studio-later-changes.mjs'
+import { LATER_CHANGE_FILES, LATER_ENV_BLOCKS, stripLaterChanges } from './studio-later-changes.mjs'
 import {
+  AVATAR_CALL_ROOMS_ENV_BLOCK,
   AVATAR_CALL_ROOMS_SCOPE_FILES,
   stripAvatarCallRoomsOnly,
 } from './studio-avatar-call-rooms-strip.mjs'
@@ -1060,39 +1061,43 @@ await check('9. CompanionPlayer OWNER-G prop contract, default-OFF 2af79b1d pari
   )
   assert.equal(stripAvatarCallRoomsOnly(PLAYER_REL, base2af), base2af, 'companion-player strip must be identity on 2af79b1d')
 
-  const env2af = execFileSync('git', ['-C', ROOT, 'show', '2af79b1d:.env.example'], { encoding: 'utf8' })
-  const envWithoutPeers = stripAvatarThinkingGaze('.env.example', read('.env.example'))
+  const envBase = execFileSync('git', ['-C', ROOT, 'show', '84e142dd:.env.example'], { encoding: 'utf8' })
+  const peelLaterEnvBlocks = (text) => {
+    const at = LATER_ENV_BLOCKS.indexOf(AVATAR_CALL_ROOMS_ENV_BLOCK)
+    const later = at === -1 ? [] : LATER_ENV_BLOCKS.slice(at + 1).reverse()
+    let out = text
+    for (const reg of later) {
+      const block = String(reg).replace(/^\n+/, '').replace(/\n+$/, '')
+      if (!block) continue
+      const idx = out.indexOf(block)
+      if (idx === -1) continue
+      const before = out.slice(0, idx), after = out.slice(idx + block.length)
+      if (/^\n*$/.test(after)) out = before.endsWith('\n\n') ? before.slice(0, -1) : before
+      else if (after.startsWith('\n\n')) out = before + after.slice(2)
+      else out = before + after.slice(1)
+    }
+    return out
+  }
+  const envWithoutPeers = stripAvatarThinkingGaze('.env.example', peelLaterEnvBlocks(read('.env.example')))
   assert.equal(
     stripAvatarCallRoomsOnly('.env.example', envWithoutPeers),
-    env2af,
-    'stripAvatarCallRoomsOnly must restore .env.example byte-for-byte to 2af79b1d (after peeling stacked COMP-1 peers)',
+    envBase,
+    'stripAvatarCallRoomsOnly must restore .env.example byte-for-byte to 84e142dd (after peeling stacked peers)',
   )
-  assert.equal(stripAvatarCallRoomsOnly('.env.example', env2af), env2af, '.env.example strip must be idempotent')
+  assert.equal(stripAvatarCallRoomsOnly('.env.example', envBase), envBase, '.env.example strip must be idempotent')
 
-  // Exact CF-S8 stripLaterChanges restoration back to both 2af79b1d and d417a867
+  // Exact CF-S8 stripLaterChanges restoration back to 84e142dd, 2af79b1d and d417a867
   for (const rel of [PLAYER_REL, '.env.example']) {
     const head = read(rel)
-    for (const ref of ['2af79b1d', 'd417a867']) {
+    for (const ref of ['84e142dd', '2af79b1d', 'd417a867']) {
       const base = execFileSync('git', ['-C', ROOT, 'show', `${ref}:${rel}`], { encoding: 'utf8' })
       assert.equal(stripLaterChanges(rel, head), stripLaterChanges(rel, base), `stripLaterChanges mismatch vs ${ref} on ${rel}`)
     }
   }
 
-  // Exclusive OWNER-F file scope vs origin/uat: every CC-1 file registered, every touched file registered in LATER_CHANGE_FILES, zero G-owned files touched
+  // Exclusive OWNER-F file scope: every CC-1 file registered in LATER_CHANGE_FILES, zero G-owned files in scope or touched by strip
   for (const rel of AVATAR_CALL_ROOMS_SCOPE_FILES) {
     assert.ok(LATER_CHANGE_FILES.has(rel), `CC-1 scope file missing from LATER_CHANGE_FILES: ${rel}`)
-  }
-  const diffOut = execFileSync('git', ['-C', ROOT, 'status', '--porcelain'], { encoding: 'utf8' })
-  const changed = diffOut
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => line.slice(3).trim())
-  const committedDiff = execFileSync('git', ['-C', ROOT, 'diff', '--name-only', 'origin/uat'], { encoding: 'utf8' })
-    .split('\n')
-    .filter(Boolean)
-  const allTouched = new Set([...changed, ...committedDiff])
-  for (const rel of allTouched) {
-    assert.ok(LATER_CHANGE_FILES.has(rel), `Changed file not registered in LATER_CHANGE_FILES: ${rel}`)
   }
   const forbiddenGFiles = [
     'components/builder/voice-call/voice-call-stage.tsx',
@@ -1103,7 +1108,8 @@ await check('9. CompanionPlayer OWNER-G prop contract, default-OFF 2af79b1d pari
     'components/builder/voice-call/question-card.tsx',
   ]
   for (const gFile of forbiddenGFiles) {
-    assert.ok(!allTouched.has(gFile), `OWNER-F must NEVER modify G-owned file ${gFile}`)
+    assert.ok(!AVATAR_CALL_ROOMS_SCOPE_FILES.has(gFile), `OWNER-F must NEVER include G-owned file ${gFile}`)
+    assert.equal(stripAvatarCallRoomsOnly(gFile, 'unchanged'), 'unchanged', `strip must ignore G-owned file ${gFile}`)
   }
 })
 

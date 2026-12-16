@@ -556,18 +556,18 @@ async function runSuite(overrides = {}, { includeStrip = true } = {}) {
 
     const envNow = read(ENV_REL)
     const envPeeled = peelLaterEnvBlocks(envNow)
-    const envBase = git('show', '2af79b1d:.env.example')
+    const envBase = git('show', '84e142dd:.env.example')
     ok(envNow.endsWith('\n'), '6 .env.example ends with trailing newline')
     ok(envNow.includes(`${FLAG}="false"\n`), '6 .env.example documents flag default OFF')
     const envStripped = stripFn(ENV_REL, envPeeled)
-    eq(envStripped, envBase, '6 strip restores .env.example byte-exact to 2af79b1d')
+    eq(envStripped, envBase, '6 strip restores .env.example byte-exact to 84e142dd')
     eq(stripFn(ENV_REL, envStripped), envStripped, '6 strip idempotent on .env.example')
-    eq(stripLaterChanges(ENV_REL, envNow), stripLaterChanges(ENV_REL, envBase), '6 stripLaterChanges(.env.example) matches 2af79b1d')
+    eq(stripLaterChanges(ENV_REL, envNow), stripLaterChanges(ENV_REL, envBase), '6 stripLaterChanges(.env.example) matches 84e142dd')
 
     const regNow = peelLaterPeers(REGISTRY_REL, read(REGISTRY_REL))
-    const regBase = git('show', '2af79b1d:scripts/studio-later-changes.mjs')
+    const regBase = git('show', '84e142dd:scripts/studio-later-changes.mjs')
     const regStripped = stripFn(REGISTRY_REL, regNow)
-    eq(regStripped, regBase, '6 strip restores studio-later-changes.mjs byte-exact to 2af79b1d')
+    eq(regStripped, regBase, '6 strip restores studio-later-changes.mjs byte-exact to 84e142dd')
     eq(stripFn(REGISTRY_REL, regStripped), regStripped, '6 strip idempotent on studio-later-changes.mjs')
 
     const compNow = read(COMP_REL)
