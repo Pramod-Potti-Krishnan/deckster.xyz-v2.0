@@ -305,7 +305,10 @@ export function PublishedQaPanel({
     >
       <header className="studio-published-qa-header flex h-12 flex-shrink-0 items-center justify-between border-b border-gray-200 px-4 dark:border-slate-700">
         {portrait ? (
-          <CompanionQaHelper portrait={portrait} />
+          <div className="studio-comp4-identity">
+            <CompanionQaHelper portrait={portrait} />
+            <p className="studio-comp4-disclosure">{HELPER_DISCLOSURE_COPY}</p>
+          </div>
         ) : (
           <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
             <MessageCircleQuestion className="h-4 w-4" />
@@ -321,9 +324,6 @@ export function PublishedQaPanel({
           <X className="h-4 w-4" />
         </button>
       </header>
-      {portrait && (
-        <p className="studio-comp4-disclosure">{HELPER_DISCLOSURE_COPY}</p>
-      )}
 
       <div className="studio-published-qa-body min-h-0 flex-1 space-y-6 overflow-y-auto p-4">
         {faq.length > 0 && (

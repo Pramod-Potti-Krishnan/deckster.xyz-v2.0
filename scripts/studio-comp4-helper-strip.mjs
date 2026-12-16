@@ -118,6 +118,12 @@ const PANEL_CHANGES = [
 ]
 
 // Restore the #709 surface before peeling the original COMP-4 change.
+const COMPACT_QA_IDENTITY =
+  "          <div className=\"studio-comp4-identity\">\n" +
+  "            <CompanionQaHelper portrait={portrait} />\n" +
+  "            <p className=\"studio-comp4-disclosure\">{HELPER_DISCLOSURE_COPY}</p>\n" +
+  "          </div>\n"
+
 const STOCK_OPT_IN_CHANGES = {
   "app/api/avatar/playback/[deckSlug]/[assetKind]/[...assetKey]/route.ts": [
     [
@@ -472,6 +478,17 @@ function stripEnvBlock(text) {
 
 export function stripStudioComp4Helper(rel, text) {
   if (typeof text !== 'string') return text
+  if (rel === 'components/published-qa-panel.tsx' && text.includes(COMPACT_QA_IDENTITY)) {
+    text = text
+      .replace(COMPACT_QA_IDENTITY, "          <CompanionQaHelper portrait={portrait} />\n")
+      .replace(
+        '      </header>\n',
+        '      </header>\n' +
+          '      {portrait && (\n' +
+          '        <p className="studio-comp4-disclosure">{HELPER_DISCLOSURE_COPY}</p>\n' +
+          '      )}\n',
+      )
+  }
   if (Object.hasOwn(STOCK_OPT_IN_CHANGES, rel)) {
     text = STOCK_OPT_IN_CHANGES[rel].reduce(
       (out, [change, baseline]) => out.replace(change, baseline),
