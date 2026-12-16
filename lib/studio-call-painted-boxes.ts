@@ -117,11 +117,11 @@ export function chooseStudioCallCorner(
     && visible(rect)) ?? null
 }
 
-/** The chip uses reserved call space and is always outside the painted slide. */
-export function studioCallChipRect(dock: TileRect, slide: TileRect | null): TileRect | null {
+/** The chip uses reserved call space outside the painted slide or its unresolved frame. */
+export function studioCallChipRect(dock: TileRect, occupiedCanvas: TileRect | null): TileRect | null {
   const width = Math.min(dock.width, TILE_CHIP_MAX_SIZE.width)
   const height = TILE_CHIP_MAX_SIZE.height
   if (width < 144 || dock.height < height) return null
   const chip = { x: dock.x + (dock.width - width) / 2, y: dock.y + (dock.height - height) / 2, width, height }
-  return slide && overlapsStudioCallRect(chip, slide) ? null : chip
+  return occupiedCanvas && overlapsStudioCallRect(chip, occupiedCanvas) ? null : chip
 }

@@ -1,7 +1,7 @@
 'use client'
 
 import {
-  createContext, useContext, useEffect, useLayoutEffect, useState, useSyncExternalStore,
+  createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore,
   type ReactNode, type RefObject,
 } from 'react'
 import { createPortal } from 'react-dom'
@@ -22,6 +22,7 @@ export interface StudioCallFrame {
 }
 
 function createCanvas(chatRoot: RefObject<HTMLDivElement | null>) {
+  let mounted: StudioCallFrame | null = null
   let frame: StudioCallFrame | null = null
   const listeners = new Set<() => void>()
 
@@ -34,13 +35,20 @@ function createCanvas(chatRoot: RefObject<HTMLDivElement | null>) {
   return {
     chatRoot,
     getFrame: () => frame,
+    getMountedIframe: () => mounted?.iframe ?? null,
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
     },
     register(next: StudioCallFrame) {
+      mounted = next
       publish(next)
-      return () => { if (frame === next) publish(null) }
+      return () => {
+        if (mounted === next) {
+          mounted = null
+          publish(null)
+        }
+      }
     },
     retire(iframe: HTMLIFrameElement | null) {
       if (frame?.iframe === iframe) publish(null)
@@ -69,6 +77,10 @@ function elementRect(element: Element | null | undefined): TileRect | null {
   if (!element?.isConnected) return null
   const { x, y, width, height } = element.getBoundingClientRect()
   return width > 0 && height > 0 ? { x, y, width, height } : null
+}
+
+function sameBounds(a: TileRect | null, b: TileRect | null): boolean {
+  return a === b || !!(a && b && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height)
 }
 
 function frameAcceptsTile(frame: HTMLIFrameElement, rect: TileRect): boolean {
@@ -157,7 +169,7 @@ const DOCK: Placement = { kind: 'dock' }
 function samePlacement(a: Placement, b: Placement): boolean {
   if (!('rect' in a) || !('rect' in b)) return a.kind === b.kind
   return a.kind === b.kind && (a.kind !== 'chip' || (b.kind === 'chip' && a.canExpand === b.canExpand))
-    && a.rect.x === b.rect.x && a.rect.y === b.rect.y && a.rect.width === b.rect.width && a.rect.height === b.rect.height
+    && sameBounds(a.rect, b.rect)
 }
 
 interface StudioCallTileProps {
@@ -180,6 +192,7 @@ function StudioCallTilePortal({ canvas, name, art, preferDock, children }: Studi
   const [host, setHost] = useState<HTMLDivElement | null>(null)
   const [placement, setPlacement] = useState<Placement>(DOCK)
   const [expandedAt, setExpandedAt] = useState<StudioCallFrame | null | undefined>(undefined)
+  const layoutTransitionsRef = useRef(new Map<Element, Set<string>>())
 
   useLayoutEffect(() => {
     const target = document.createElement('div')
@@ -191,7 +204,8 @@ function StudioCallTilePortal({ canvas, name, art, preferDock, children }: Studi
   useLayoutEffect(() => {
     const figure = dock?.parentElement
     if (!figure) return
-    const iframe = frame?.iframe ?? null
+    // Retiring permission to use a frame does not remove the visible canvas.
+    const iframe = canvas.getMountedIframe()
     const chat = canvas.chatRoot.current
     const layoutElements = new Set<Element>()
     for (const start of [iframe, chat, figure]) {
@@ -199,23 +213,32 @@ function StudioCallTilePortal({ canvas, name, art, preferDock, children }: Studi
         layoutElements.add(node)
       }
     }
-    const layoutTransitions = new Map<Element, Set<string>>()
-    function read() {
+    const layoutTransitions = layoutTransitionsRef.current
+    for (const element of layoutTransitions.keys()) {
+      if (!layoutElements.has(element)) layoutTransitions.delete(element)
+    }
+    let previousBounds: (TileRect | null)[] = []
+    function measure(force: boolean) {
       const figureRect = elementRect(figure)
       const frameRect = elementRect(iframe)
-      const slide = iframe && frameRect ? projectStudioCallSlide(frameRect, iframe.clientWidth, iframe.clientHeight) : null
       const chatRect = elementRect(chat)
+      const bounds = [figureRect, frameRect, chatRect]
+      if (!force && bounds.every((rect, index) => sameBounds(rect, previousBounds[index] ?? null))) return
+      previousBounds = bounds
+      const slide = iframe && frameRect ? projectStudioCallSlide(frameRect, iframe.clientWidth, iframe.clientHeight) : null
+      const occupiedCanvas = slide ?? frameRect
       const tile = !preferDock && layoutTransitions.size === 0 && boxes && slide && frame?.isCurrent() && iframe
         ? chooseStudioCallCorner(slide, boxes, chatRect ? [chatRect] : [], rect => frameAcceptsTile(iframe, rect))
         : null
-      const safeDock = !!figureRect && (!slide || !overlapsStudioCallRect(slide, figureRect))
-      const chip = (!preferDock || !safeDock) && figureRect ? studioCallChipRect(figureRect, slide) : null
+      const safeDock = !!figureRect && (!occupiedCanvas || !overlapsStudioCallRect(occupiedCanvas, figureRect))
+      const chip = (!preferDock || !safeDock) && figureRect ? studioCallChipRect(figureRect, occupiedCanvas) : null
       let next: Placement = safeDock || !figureRect ? DOCK : { kind: 'hidden' }
       if (tile) next = { kind: 'tile', rect: tile }
       else if (chip && (!safeDock || expandedAt !== frame)) next = { kind: 'chip', rect: chip, canExpand: safeDock }
       setPlacement(current => samePlacement(current, next) ? current : next)
     }
 
+    const read = () => measure(true)
     function transition(event: TransitionEvent) {
       if (!(event.target instanceof Element) || !layoutElements.has(event.target)
         || !/^(transform|translate|scale|width|height|inset|top|left|right|bottom|margin|padding|flex|grid)/.test(event.propertyName)) return
@@ -228,6 +251,12 @@ function StudioCallTilePortal({ canvas, name, art, preferDock, children }: Studi
     }
 
     read()
+    // Siblings can move the canvas without changing its own size or styles.
+    // Measure local positions while the call actor is mounted, with no Layout reads.
+    let animationFrame = requestAnimationFrame(function trackPosition() {
+      measure(false)
+      animationFrame = requestAnimationFrame(trackPosition)
+    })
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read)
     const mutation = typeof MutationObserver === 'undefined' ? null : new MutationObserver(read)
     if (iframe) resize?.observe(iframe)
@@ -242,6 +271,7 @@ function StudioCallTilePortal({ canvas, name, art, preferDock, children }: Studi
     document.addEventListener('transitionend', transition)
     document.addEventListener('transitioncancel', transition)
     return () => {
+      cancelAnimationFrame(animationFrame)
       resize?.disconnect()
       mutation?.disconnect()
       window.removeEventListener('resize', read)

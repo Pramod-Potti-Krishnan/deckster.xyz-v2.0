@@ -121,6 +121,10 @@ test('compact chip fits only in measured off-slide call space', () => {
   assert.equal(chip({ ...dock, x: 10 }, slide), null)
   assert.equal(chip({ ...dock, width: 120 }, slide), null)
   assert.equal(chip({ ...dock, height: 55 }, slide), null)
+  const unresolvedFrame = { x: 20, y: 30, width: 160, height: 100 }
+  const narrowDock = { x: 20, y: 30, width: 160, height: 100 }
+  assert.equal(model().projectStudioCallSlide(unresolvedFrame, 160, 100), null)
+  assert.equal(chip(narrowDock, unresolvedFrame), null)
 })
 
 test('the strip restores shared files byte for byte and preserves unrelated lines', () => {
