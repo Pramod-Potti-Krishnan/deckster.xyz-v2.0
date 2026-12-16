@@ -253,6 +253,31 @@ export function snapTileToNearestCorner(
 }
 
 /**
+ * Resolves the active tile corner while strictly respecting `excludedRects` (such as an
+ * open Q&A / helper chat drawer): if the user's dragged `userCorner` would overlap any
+ * excluded rect, it automatically yields to `placementCorner` so the tile NEVER covers chat.
+ */
+export function resolveActiveTileCorner(input: {
+  userCorner: TileCorner | null
+  placementCorner: TileCorner
+  slideRect: TileRect
+  tileSize: TileSize
+  marginPx?: number
+  excludedRects?: readonly TileRect[]
+}): TileCorner {
+  if (!input.userCorner) return input.placementCorner
+  const excluded = input.excludedRects ?? []
+  if (excluded.length === 0) return input.userCorner
+  const rect = cornerRectForSlide(
+    input.slideRect,
+    input.userCorner,
+    clampTileSize(input.tileSize),
+    input.marginPx ?? TILE_CORNER_MARGIN_PX,
+  )
+  return totalOverlapArea(rect, excluded) > 0 ? input.placementCorner : input.userCorner
+}
+
+/**
  * Aspect-locked 16:9 resize clamped to 160x90..480x270 (and never wider than
  * the slide's inner safe area when `slideWidthPx` is provided).
  */

@@ -19,6 +19,7 @@ import {
   readComp3Room,
   readDeckCompanionOptIn,
   resizeTileAspectLocked,
+  resolveActiveTileCorner,
   shouldShowFloatingPresenterTile,
   snapTileToNearestCorner,
   writeDeckCompanionOptIn,
@@ -34,7 +35,7 @@ type CompanionPlayerDynamicProps = {
   pack: string
   scene: 'idle' | 'listening' | 'thinking' | 'speaking'
   dance: boolean
-  framing: 'video' | 'disc'
+  framing: 'disc' | 'chest' | 'full'
   size: number
   maxWidth?: number
   tight?: boolean
@@ -210,7 +211,18 @@ export function FloatingPresenterTile({
     [slideRect, contentRects, tileSize, effectiveExcludedRects],
   )
 
-  const activeCorner: TileCorner = userCorner ?? placement.corner
+  const activeCorner: TileCorner = useMemo(
+    () =>
+      resolveActiveTileCorner({
+        userCorner,
+        placementCorner: placement.corner,
+        slideRect,
+        tileSize,
+        marginPx: TILE_CORNER_MARGIN_PX,
+        excludedRects: effectiveExcludedRects,
+      }),
+    [userCorner, placement.corner, slideRect, tileSize, effectiveExcludedRects],
+  )
   const minimized: boolean = userMinimized !== null ? userMinimized : placement.startMinimized
 
   const chipSize = useMemo(
@@ -359,6 +371,7 @@ export function FloatingPresenterTile({
           onPointerDown={handleDragPointerDown}
           onPointerMove={handleDragPointerMove}
           onPointerUp={handleDragPointerUp}
+          onPointerCancel={handleDragPointerUp}
         >
           <div className="comp3-chip-meta">
             <span className="comp3-chip-name">{companionName}</span>
@@ -381,6 +394,7 @@ export function FloatingPresenterTile({
             onPointerDown={handleDragPointerDown}
             onPointerMove={handleDragPointerMove}
             onPointerUp={handleDragPointerUp}
+            onPointerCancel={handleDragPointerUp}
           >
             <div className="comp3-tile-topbar">
               <span className="comp3-tile-badge" title={`${companionName} — AI presenter`}>
@@ -426,7 +440,7 @@ export function FloatingPresenterTile({
                   pack={companionId}
                   scene={playing ? 'speaking' : 'idle'}
                   dance={false}
-                  framing="video"
+                  framing="chest"
                   size={tileSize.height}
                   maxWidth={tileSize.width}
                   reducedMotion={false}
@@ -455,6 +469,7 @@ export function FloatingPresenterTile({
               onPointerDown={handleResizePointerDown}
               onPointerMove={handleResizePointerMove}
               onPointerUp={handleResizePointerUp}
+              onPointerCancel={handleResizePointerUp}
               aria-label="Resize presenter tile"
               title="Drag to resize"
             >
