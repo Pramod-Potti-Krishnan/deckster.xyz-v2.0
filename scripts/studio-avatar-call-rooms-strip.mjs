@@ -181,6 +181,17 @@ export function stripAvatarCallRoomsOnly(rel, text) {
     }
     return out
   }
+  if (rel === '.env.example') {
+    const withLead = '\n' + AVATAR_CALL_ROOMS_ENV_BLOCK
+    const atLead = text.indexOf(withLead)
+    if (atLead >= 0) return text.slice(0, atLead) + text.slice(atLead + withLead.length)
+    const trimmed = AVATAR_CALL_ROOMS_ENV_BLOCK.replace(/\n+$/, '')
+    for (const needle of [`\n\n${trimmed}`, `${trimmed}\n\n`, AVATAR_CALL_ROOMS_ENV_BLOCK, trimmed]) {
+      const at = text.indexOf(needle)
+      if (at >= 0) return text.slice(0, at) + text.slice(at + needle.length)
+    }
+    return text
+  }
   const hunks = CALL_ROOMS_ONLY_HUNKS[rel]
   if (!hunks) return text
   let out = text

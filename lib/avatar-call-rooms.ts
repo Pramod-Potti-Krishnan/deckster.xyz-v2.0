@@ -38,12 +38,10 @@ export const CALL_ROOM_IDS: readonly CallRoomId[] = Object.freeze([
 
 export const DEFAULT_CALL_ROOM: CallRoomId = 'studio'
 
-/** Normalizes any unknown/omitted room choice to 'studio' (CHIEF-UX Look Rule 2). */
+/** Normalizes any unknown/omitted room choice to 'studio' (CHIEF-UX Look Rule 2). Exact lowercase match only. */
 export function normalizeCallRoom(raw?: unknown): CallRoomId {
-  if (typeof raw !== 'string') return DEFAULT_CALL_ROOM
-  const cleaned = raw.trim().toLowerCase()
-  if (cleaned === 'studio' || cleaned === 'library' || cleaned === 'city' || cleaned === 'plain') {
-    return cleaned
+  if (raw === 'studio' || raw === 'library' || raw === 'city' || raw === 'plain') {
+    return raw
   }
   return DEFAULT_CALL_ROOM
 }

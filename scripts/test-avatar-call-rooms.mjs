@@ -622,14 +622,13 @@ function verifyFlagGate(mod) {
 
 function verifyNormalizationAndTheme(mod) {
   assert.equal(mod.DEFAULT_CALL_ROOM, 'studio')
-  for (const missing of [undefined, null, '', 'invalid', 'beach', 123, {}]) {
-    assert.equal(mod.normalizeCallRoom(missing), 'studio', `unknown ${String(missing)} must default to studio`)
+  for (const missing of [undefined, null, '', 'STUDIO', 'Library', 'city ', ' plain', '../etc', 'invalid', 'beach', 123, {}]) {
+    assert.equal(mod.normalizeCallRoom(missing), 'studio', `unknown/non-exact ${JSON.stringify(missing)} must default to studio`)
   }
   assert.equal(mod.normalizeCallRoom('studio'), 'studio')
   assert.equal(mod.normalizeCallRoom('library'), 'library')
   assert.equal(mod.normalizeCallRoom('city'), 'city')
   assert.equal(mod.normalizeCallRoom('plain'), 'plain')
-  assert.equal(mod.normalizeCallRoom('  Library '), 'library')
 
   const darkDoc = { documentElement: { classList: { contains: (c) => c === 'dark' }, getAttribute: () => null } }
   const darkAttrDoc = { documentElement: { classList: { contains: () => false }, getAttribute: (n) => (n === 'data-theme' ? 'dark' : null) } }
@@ -1011,15 +1010,22 @@ await check('9. CompanionPlayer OWNER-G prop contract, default-OFF 2af79b1d pari
   assert.equal(offHost.load(ROOMS_REL).AVATAR_CALL_ROOMS_ENABLED, false)
   assert.equal(onHost.load(ROOMS_REL).AVATAR_CALL_ROOMS_ENABLED, true)
 
-  // Exact byte-for-byte strip back to 2af79b1d (CALL-ROOMS only)
+  // Exact byte-for-byte strip back to 2af79b1d (CALL-ROOMS only) for companion-player.tsx and .env.example
   const base2af = execFileSync('git', ['-C', ROOT, 'show', `2af79b1d:${PLAYER_REL}`], { encoding: 'utf8' })
   assert.equal(
     stripAvatarCallRoomsOnly(PLAYER_REL, playerSrc),
     base2af,
     'stripAvatarCallRoomsOnly must restore companion-player.tsx byte-for-byte to 2af79b1d',
   )
-  // Idempotent strip
-  assert.equal(stripAvatarCallRoomsOnly(PLAYER_REL, base2af), base2af, 'strip must be idempotent')
+  assert.equal(stripAvatarCallRoomsOnly(PLAYER_REL, base2af), base2af, 'companion-player strip must be idempotent')
+
+  const env2af = execFileSync('git', ['-C', ROOT, 'show', '2af79b1d:.env.example'], { encoding: 'utf8' })
+  assert.equal(
+    stripAvatarCallRoomsOnly('.env.example', read('.env.example')),
+    env2af,
+    'stripAvatarCallRoomsOnly must restore .env.example byte-for-byte to 2af79b1d',
+  )
+  assert.equal(stripAvatarCallRoomsOnly('.env.example', env2af), env2af, '.env.example strip must be idempotent')
 
   // Exact CF-S8 stripLaterChanges restoration back to d417a867
   for (const rel of [PLAYER_REL, '.env.example']) {
