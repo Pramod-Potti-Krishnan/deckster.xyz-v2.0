@@ -2,7 +2,7 @@
 // CF-S8 reversible strip for COMP-4 Companion as Published-Deck Q&A Helper.
 // Default-OFF flag: NEXT_PUBLIC_STUDIO_COMP4_HELPER_QA_ENABLED.
 
-export const STUDIO_COMP4_HELPER_BASE_COMMIT = '2af79b1d072e5ff57aea96dcecdbb1361f7dcbf0'
+export const STUDIO_COMP4_HELPER_BASE_COMMIT = '2b521513053b5d6fd48d151b982f30fd80934f8c'
 
 export const STUDIO_COMP4_HELPER_SCOPE_FILES = [
   '.env.example',

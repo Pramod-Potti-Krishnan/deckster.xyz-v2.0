@@ -41,6 +41,12 @@ export interface QuestionCardProps {
    *  displayText is the compact human echo (UAT 2026-08-30): the transcript
    *  shows "Answers: A · B · C" while the Director consumes the full prose. */
   onSubmitAnswers?: (text: string, displayText?: string) => void
+  onInteract?: () => void // VOICE-CALL-CC
+  headerRight?: React.ReactNode // VOICE-CALL-CC
+  secondaryAction?: React.ReactNode // VOICE-CALL-CC
+  hidePrompt?: boolean // VOICE-CALL-CC
+  hideAlternatives?: boolean // VOICE-CALL-CC
+  hintText?: string // VOICE-CALL-CC
 }
 
 export function QuestionCard({
@@ -52,6 +58,12 @@ export function QuestionCard({
   structuredEnabled = false,
   studio = false,
   onSubmitAnswers,
+  onInteract, // VOICE-CALL-CC
+  headerRight, // VOICE-CALL-CC
+  secondaryAction, // VOICE-CALL-CC
+  hidePrompt = false, // VOICE-CALL-CC
+  hideAlternatives = false, // VOICE-CALL-CC
+  hintText, // VOICE-CALL-CC
 }: QuestionCardProps) {
   const structured = Boolean(
     structuredEnabled && onSubmitAnswers && questionSet && questionSet.questions?.length,
@@ -127,10 +139,13 @@ export function QuestionCard({
           {structured ? "Quick questions" : studio && isOutlineApproval ? "Review your outline" : isPlanApproval ? "Approval needed" : "Your input"}
         </span>
         {studio && structured && questionSet && <span data-studio-director-part="count">{answeredCount} of {questionSet.questions.length} answered</span>}
+        {headerRight ? <div data-studio-director-part="header-right" className="ml-auto">{headerRight}</div> : null}
       </div>
-      <p data-studio-director-part="prompt" className="text-xs text-gray-700 dark:text-slate-200 mb-2 whitespace-pre-wrap">
-        {structured ? (questionSet?.intro || "A few quick questions:") : promptText}
-      </p>
+      {!hidePrompt && (
+        <p data-studio-director-part="prompt" className="text-xs text-gray-700 dark:text-slate-200 mb-2 whitespace-pre-wrap">
+          {structured ? (questionSet?.intro || "A few quick questions:") : promptText}
+        </p>
+      )}
 
       {structured && questionSet && (
         <div data-studio-director-part="questions" className="space-y-3 mb-3">
@@ -150,12 +165,13 @@ export function QuestionCard({
                       data-studio-director-option="suggestion"
                       data-recommended={sug.recommended ? "true" : undefined}
                       aria-pressed={studio ? isSelected && !(freeText[q.id] || "").trim() : undefined}
-                      onClick={() =>
+                      onClick={() => {
+                        onInteract?.()
                         setSelected((prev) => ({
                           ...prev,
                           [q.id]: isSelected ? "" : sug.label,
                         }))
-                      }
+                      }}
                       className={[
                         "text-xs h-auto min-h-7 py-1 px-2.5 rounded-full border transition-colors max-w-full whitespace-normal text-left",
                         isSelected
@@ -180,31 +196,50 @@ export function QuestionCard({
                   data-studio-director-part="free-text"
                   aria-label={studio ? `Your own answer: ${q.text}` : undefined}
                   value={freeText[q.id] || ""}
-                  onChange={(e) =>
+                  onFocus={() => onInteract?.()}
+                  onChange={(e) => {
+                    onInteract?.()
                     setFreeText((prev) => ({ ...prev, [q.id]: e.target.value }))
-                  }
+                  }}
                   placeholder="Or type your own…"
                   className="mt-1.5 w-full text-xs h-7 px-2 rounded border border-gray-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-gray-800 dark:text-slate-100 placeholder:text-gray-400"
                 />
               )}
             </div>
           ))}
-          <Button
-            size="sm"
-            data-studio-director-part="send"
-            onClick={submit}
-            disabled={answeredCount === 0}
-            className="text-xs h-7 max-w-full bg-gray-900 dark:bg-slate-600 hover:bg-gray-800 dark:hover:bg-slate-700"
-          >
-            {studio ? `Send answers${answeredCount > 0 ? ` (${answeredCount}/${questionSet.questions.length})` : ""}` : visibleCount < questionSet.questions.length
-              ? `Send answers (${answeredCount}/${questionSet.questions.length} — more coming as you answer)`
-              : `Send answers${answeredCount > 0 ? ` (${answeredCount}/${questionSet.questions.length})` : ""}`}
-          </Button>
-          {studio && visibleCount < questionSet.questions.length && <p data-studio-director-part="hint">More questions appear as you answer. You can send the answers you have.</p>}
+          {secondaryAction ? (
+            <div data-studio-director-part="submit-row" className="grid grid-cols-2 gap-2">
+              <Button
+                size="sm"
+                data-studio-director-part="send"
+                onClick={submit}
+                disabled={answeredCount === 0}
+                className="text-xs h-auto min-h-9 py-2 max-w-full bg-gray-900 dark:bg-slate-600 hover:bg-gray-800 dark:hover:bg-slate-700"
+              >
+                {studio ? `Send answers${answeredCount > 0 ? ` (${answeredCount}/${questionSet.questions.length})` : ""}` : visibleCount < questionSet.questions.length
+                  ? `Send answers (${answeredCount}/${questionSet.questions.length} — more coming as you answer)`
+                  : `Send answers${answeredCount > 0 ? ` (${answeredCount}/${questionSet.questions.length})` : ""}`}
+              </Button>
+              {secondaryAction}
+            </div>
+          ) : (
+            <Button
+              size="sm"
+              data-studio-director-part="send"
+              onClick={submit}
+              disabled={answeredCount === 0}
+              className="text-xs h-7 max-w-full bg-gray-900 dark:bg-slate-600 hover:bg-gray-800 dark:hover:bg-slate-700"
+            >
+              {studio ? `Send answers${answeredCount > 0 ? ` (${answeredCount}/${questionSet.questions.length})` : ""}` : visibleCount < questionSet.questions.length
+                ? `Send answers (${answeredCount}/${questionSet.questions.length} — more coming as you answer)`
+                : `Send answers${answeredCount > 0 ? ` (${answeredCount}/${questionSet.questions.length})` : ""}`}
+            </Button>
+          )}
+          {studio && (hintText || visibleCount < questionSet.questions.length) && <p data-studio-director-part="hint">{hintText ?? "More questions appear as you answer. You can send the answers you have."}</p>}
         </div>
       )}
 
-      {actions.length > 0 && (
+      {!hideAlternatives && actions.length > 0 && (
         <div data-studio-director-part="actions" className="flex flex-wrap gap-1.5">
           {studio && structured && <p data-studio-director-part="alternatives">Or choose an action</p>}
           {actions.map((action, i) => (
