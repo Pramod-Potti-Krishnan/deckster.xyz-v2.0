@@ -69,8 +69,24 @@ export function isTestStripeKey(key: unknown): boolean {
 }
 
 /**
+ * Returns true if any deployment URL environment variable indicates a UAT host
+ * (e.g. deckster-xyz-uat deployed via `vercel deploy --prebuilt --prod`).
+ */
+export function isUatEnvironmentUrl(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  const candidates = [
+    env.VERCEL_PROJECT_PRODUCTION_URL,
+    env.NEXT_PUBLIC_APP_URL,
+    env.VERCEL_URL,
+  ]
+  return candidates.some((value) => typeof value === 'string' && /uat/i.test(value))
+}
+
+/**
  * Hard-refuses live Stripe keys (sk_live_ / pk_live_ / rk_live_) unless explicitly running in
- * production (VERCEL_ENV === 'production' AND STUDIO_COMPANION_PAYMENT_ALLOW_LIVE === 'true').
+ * non-UAT production (VERCEL_ENV === 'production' AND STUDIO_COMPANION_PAYMENT_ALLOW_LIVE === 'true'
+ * AND none of VERCEL_PROJECT_PRODUCTION_URL / NEXT_PUBLIC_APP_URL / VERCEL_URL contains "uat").
  * On UAT, preview, test, and local dev ONLY test-mode keys (sk_test_) are permitted.
  */
 export function assertSafeStripeKeyForEnvironment(
@@ -81,6 +97,11 @@ export function assertSafeStripeKeyForEnvironment(
     throw new Error('STRIPE_SECRET_KEY is not configured')
   }
   if (isLiveStripeKey(stripeKey)) {
+    if (isUatEnvironmentUrl(env)) {
+      throw new LiveStripeKeyRefusedError(
+        'Live Stripe keys are refused on UAT hosts even when VERCEL_ENV=production; use Stripe test mode (sk_test_).',
+      )
+    }
     const liveExplicitlyAllowed =
       env.VERCEL_ENV === 'production' && env.STUDIO_COMPANION_PAYMENT_ALLOW_LIVE === 'true'
     if (!liveExplicitlyAllowed) {
