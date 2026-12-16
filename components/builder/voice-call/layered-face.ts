@@ -9,6 +9,7 @@ import { callMouth, CALL_MOUTH_REST, composeCompanionFace, parseCompanionFace, s
 import type { BirdMotionManifest } from '@/lib/studio/voice/bird-motion'
 import { framingPlan, type CompanionFraming } from '@/lib/studio-voice-call-ui'
 import { AVATAR_LIP_SYNC_ENABLED, NATURAL_LIP_REST, stepNaturalLipSync, type NaturalLipMemory, type UtteranceTimingSignal } from '@/lib/avatar-lip-sync' // AVATAR-FN14
+import { AVATAR_SPEECH_SHAPES_ENABLED, FALLBACK_SLIGHT_REST, sampleSpeechShapes, stepFallbackSlightMouth, type FallbackSlightMemory } from '@/lib/avatar-speech-shapes' // AVATAR-SPEECH-SHAPES
 import { AVATAR_SMOOTH_GESTURES_ENABLED } from '@/lib/avatar-gesture-motion' // AVATAR-FN14
 import { AVATAR_CLAY_SETTING_ENABLED } from '@/lib/avatar-clay-setting' // AVATAR-FN14
 
@@ -57,9 +58,10 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
   const born = now()
   let memory: CallMouthMemory = CALL_MOUTH_REST
   let naturalMemory: NaturalLipMemory = NATURAL_LIP_REST // AVATAR-FN14
+  let fallbackSlightMemory: FallbackSlightMemory = FALLBACK_SLIGHT_REST // AVATAR-SPEECH-SHAPES
   let patch: HTMLCanvasElement | null = null, mask: HTMLCanvasElement | null = null
   const painter = (input: LayeredPaintInput) => {
-    const enhancedFace = AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || input.skipBreathRedraw === true // AVATAR-FN14
+    const enhancedFace = AVATAR_SPEECH_SHAPES_ENABLED || AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || input.skipBreathRedraw === true // AVATAR-FN14 // AVATAR-SPEECH-SHAPES
     if (!enhancedFace) { // AVATAR-FN14
       const life = (now() - born) / 1000
       const speaking = input.scene === 'speaking'
@@ -95,7 +97,19 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
     const life = (now() - born) / 1000 // AVATAR-FN14
     const speaking = input.scene === 'speaking' // AVATAR-FN14
     let mouthSample: { mouth: import('@/lib/studio/voice/companion-face').FaceMouth; previousMouth?: import('@/lib/studio/voice/companion-face').FaceMouth; mouthMix?: number } // AVATAR-FN14
-    if (AVATAR_LIP_SYNC_ENABLED) { // AVATAR-FN14
+    if (AVATAR_SPEECH_SHAPES_ENABLED) { // AVATAR-SPEECH-SHAPES
+      const sig = input.timingSignal ?? null // AVATAR-SPEECH-SHAPES
+      if (!speaking || input.reduced) { // AVATAR-SPEECH-SHAPES
+        fallbackSlightMemory = FALLBACK_SLIGHT_REST // AVATAR-SPEECH-SHAPES
+        mouthSample = { mouth: 'closed', previousMouth: 'closed', mouthMix: 1 } // AVATAR-SPEECH-SHAPES
+      } else if (sig && sig.active && sig.speechTimeline && !sig.speechTimeline.fallback && sig.speechShapesFallback !== true) { // AVATAR-SPEECH-SHAPES
+        mouthSample = sampleSpeechShapes(sig.speechTimeline, sig.getAudioTimeMs() / 1000, { reduced: input.reduced }) // AVATAR-SPEECH-SHAPES
+      } else { // AVATAR-SPEECH-SHAPES
+        const fb = stepFallbackSlightMouth({ speaking: true, reduced: input.reduced, nowMs: now(), level: input.level, getAmplitudeAt: sig?.active ? (tMs => sig.getAmplitudeAt(tMs)) : undefined, audioTimeMs: sig?.active ? sig.getAudioTimeMs() : undefined }, fallbackSlightMemory) // AVATAR-SPEECH-SHAPES
+        fallbackSlightMemory = fb.memory // AVATAR-SPEECH-SHAPES
+        mouthSample = fb.sample // AVATAR-SPEECH-SHAPES
+      } // AVATAR-SPEECH-SHAPES
+    } else if (AVATAR_LIP_SYNC_ENABLED) { // AVATAR-FN14 // AVATAR-SPEECH-SHAPES
       const natural = stepNaturalLipSync({ speaking, reduced: false, nowMs: now(), level: input.level, signal: input.timingSignal ?? null }, naturalMemory) // AVATAR-FN14
       naturalMemory = natural.memory // AVATAR-FN14
       mouthSample = natural.sample // AVATAR-FN14
@@ -105,7 +119,8 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
       mouthSample = mouth.sample // AVATAR-FN14
     } // AVATAR-FN14
     const calmLock = AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || input.skipBreathRedraw === true // AVATAR-FN14
-    const plan = composeCompanionFace({ manifest, bodyFrame: input.frame, time: input.timeSec, motionTime: life, expression: sceneExpression(input.scene), mouth: mouthSample, reduced: input.reduced && !AVATAR_LIP_SYNC_ENABLED }) // AVATAR-FN14
+    const faceExpr = AVATAR_SPEECH_SHAPES_ENABLED && speaking ? 'neutral' : sceneExpression(input.scene) // AVATAR-SPEECH-SHAPES
+    const plan = composeCompanionFace({ manifest, bodyFrame: input.frame, time: input.timeSec, motionTime: life, expression: faceExpr, mouth: mouthSample, reduced: AVATAR_SPEECH_SHAPES_ENABLED ? Boolean(input.reduced) : input.reduced && !AVATAR_LIP_SYNC_ENABLED }) // AVATAR-FN14 // AVATAR-SPEECH-SHAPES
     if (!plan) return // AVATAR-FN14
     const body = plan.bodies[0]! // AVATAR-FN14
     const { context: ctx, canvas, rect, bitmap } = input // AVATAR-FN14
