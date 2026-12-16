@@ -22,8 +22,19 @@ import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
-import { stripAvatarSpeechShapes, stripAvatarSpeechShapesOwn } from './studio-avatar-speech-shapes-strip.mjs'
-import { stripLaterChanges } from './studio-later-changes.mjs'
+import {
+  AVATAR_SPEECH_SHAPES_BASE_COMMIT,
+  AVATAR_SPEECH_SHAPES_ENV_BLOCK,
+  AVATAR_SPEECH_SHAPES_SCOPE_FILES,
+  stripAvatarSpeechShapes,
+  stripAvatarSpeechShapesOwn,
+} from './studio-avatar-speech-shapes-strip.mjs'
+import {
+  LATER_CHANGE_FILES,
+  LATER_ENV_BLOCKS,
+  LATER_STRIPS,
+  stripLaterChanges,
+} from './studio-later-changes.mjs'
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
 const require = createRequire(import.meta.url)
@@ -346,7 +357,40 @@ await check('A3. Compact CMUdict (126,052 words) + LICENSE notice present and de
   assert.ok(license.includes('Carnegie Mellon University'), 'CMUdict LICENSE notice must be shipped')
 })
 
-await check('A4. CF-S8 byte-exact strip script restores all 6 modified files to origin/uat and preserves stripLaterChanges parity', () => {
+await check('A4. CF-S8 byte-exact strip restores all 6 modified files to 106aa708, peels future peers, and preserves stripLaterChanges parity', () => {
+  const baseCommit = AVATAR_SPEECH_SHAPES_BASE_COMMIT
+  assert.equal(baseCommit, '106aa70819ba771f628a219508b4b26e410bfbdc')
+
+  // Peel any future peer PRs registered AFTER #703 so later stacked PRs (#704/#705/#707...) never trip this test
+  const peelLaterPeers = (rel, text) => {
+    const at = LATER_STRIPS.indexOf(stripAvatarSpeechShapes)
+    assert.ok(at >= 0, 'stripAvatarSpeechShapes must be registered in LATER_STRIPS')
+    return LATER_STRIPS.slice(at + 1).reduceRight((out, fn) => {
+      const next = typeof fn === 'function' ? fn(rel, out) : out
+      return typeof next === 'string' ? next : out
+    }, text)
+  }
+  const peelLaterEnvBlocks = text => {
+    const at = LATER_ENV_BLOCKS.indexOf(AVATAR_SPEECH_SHAPES_ENV_BLOCK)
+    assert.ok(at >= 0, 'AVATAR_SPEECH_SHAPES_ENV_BLOCK must be registered in LATER_ENV_BLOCKS')
+    let out = text
+    for (const reg of LATER_ENV_BLOCKS.slice(at + 1).reverse()) {
+      const block = String(reg).replace(/^\n+/, '').replace(/\n+$/, '')
+      if (!block) continue
+      const idx = out.indexOf(block)
+      if (idx === -1) continue
+      const before = out.slice(0, idx), after = out.slice(idx + block.length)
+      if (/^\n*$/.test(after)) out = before.endsWith('\n\n') ? before.slice(0, -1) : before
+      else if (after.startsWith('\n\n')) out = before + after.slice(2)
+      else out = before + after.slice(1)
+    }
+    return out
+  }
+
+  // Own scope files only (never inspect G-owned files)
+  for (const rel of AVATAR_SPEECH_SHAPES_SCOPE_FILES) {
+    assert.ok(LATER_CHANGE_FILES.has(rel), `${rel} missing from LATER_CHANGE_FILES`)
+  }
   const modified = [
     'lib/avatar-lip-sync.ts',
     'lib/studio-voice-call-browser.ts',
@@ -357,14 +401,15 @@ await check('A4. CF-S8 byte-exact strip script restores all 6 modified files to 
   ]
   for (const rel of modified) {
     const cur = read(rel)
-    const base = execFileSync('git', ['show', `origin/uat:${rel}`], { cwd: root, encoding: 'utf8' })
-    const strippedOwn = stripAvatarSpeechShapesOwn(rel, cur)
-    assert.equal(strippedOwn, base, `stripOwn mismatch on ${rel}`)
-    assert.equal(stripAvatarSpeechShapesOwn(rel, strippedOwn), strippedOwn, `stripOwn not idempotent on ${rel}`)
+    const peeled = rel === '.env.example' ? peelLaterEnvBlocks(cur) : peelLaterPeers(rel, cur)
+    const base = execFileSync('git', ['show', `${baseCommit}:${rel}`], { cwd: root, encoding: 'utf8' })
+    const stripped = stripAvatarSpeechShapes(rel, peeled)
+    assert.equal(stripped, base, `stripAvatarSpeechShapes mismatch vs ${baseCommit} on ${rel}`)
+    assert.equal(stripAvatarSpeechShapes(rel, stripped), stripped, `stripAvatarSpeechShapes not idempotent on ${rel}`)
+    assert.equal(stripAvatarSpeechShapesOwn(rel, peeled), base, `stripAvatarSpeechShapesOwn mismatch on ${rel}`)
     const fullCur = stripLaterChanges(rel, cur)
     const fullBase = stripLaterChanges(rel, base)
     assert.equal(fullCur, fullBase, `stripLaterChanges mismatch on ${rel}`)
-    assert.equal(stripAvatarSpeechShapes(rel, fullCur), fullCur, `strip not idempotent on ${rel}`)
   }
 })
 

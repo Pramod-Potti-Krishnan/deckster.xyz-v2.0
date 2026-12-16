@@ -12,6 +12,8 @@ import { AVATAR_SPEECH_SHAPES_ENABLED, FALLBACK_SLIGHT_REST, sampleSpeechShapes,
 import { AVATAR_SMOOTH_GESTURES_ENABLED, INITIAL_POSE_BLEND_STATE, canStartGesture, nextGestureCooldownMs, stepPoseBlend, type PoseBlendState } from '@/lib/avatar-gesture-motion' // AVATAR-FN14
 import { AVATAR_CLAY_SETTING_ENABLED, computeClaySettingLayout, paintClaySettingBackdrop, paintClaySettingDesk, resolveClaySettingTheme } from '@/lib/avatar-clay-setting' // AVATAR-FN14
 import { collectPackFrameIds, computeSeatedBustPlan, paintCallPanelBackdrop, paintCallPanelDesk, selectDrawableFrameId } from '@/lib/avatar-call-panel-scene' // AVATAR-COMP1-SCENE
+import { AVATAR_THINKING_GAZE_ENABLED, resolveThinkingGaze, resolveV1ThinkingClip } from '@/lib/avatar-thinking-gaze' // AVATAR-THINKING-GAZE
+import { AVATAR_CALL_ROOMS_ENABLED, CallRoomBackdropCache, computeCallRoomBustPlan, normalizeCallRoom, paintCallRoomDesk, resolveCallRoomTheme, type CallRoomId } from '@/lib/avatar-call-rooms' // AVATAR-CALL-ROOMS
 
 /** Read-only M4 motion log entry emitted only when a test observer is attached (AVATAR-GOLD.md M4). */ // AVATAR-FN14
 export interface AvatarMotionLogEntry { // AVATAR-FN14
@@ -55,6 +57,12 @@ export interface CompanionPlayerProps {
   panelHeight?: number // AVATAR-COMP1-SCENE
   /** Optional horizontal center offset ratio (-0.2..0.2) when a side drawer/transcript opens. */ // AVATAR-COMP1-SCENE
   centerOffsetRatio?: number // AVATAR-COMP1-SCENE
+  /** Optional CC-1 call room background ('studio' | 'library' | 'city' | 'plain'; defaults to 'studio' when flag ON). */ // AVATAR-CALL-ROOMS
+  backgroundRoom?: CallRoomId // AVATAR-CALL-ROOMS
+  /** Optional explicit dark-mode override from Studio call stage (falls back to DOM theme detection when omitted). */ // AVATAR-CALL-ROOMS
+  darkTheme?: boolean // AVATAR-CALL-ROOMS
+  /** Optional bottom-sheet open state: raises desk and scales bust so open menus/questions never cover the face. */ // AVATAR-CALL-ROOMS
+  sheetOpen?: boolean // AVATAR-CALL-ROOMS
 }
 
 export interface LoadedPack {
@@ -189,25 +197,26 @@ class FrameStore {
   }
 }
 
-export function CompanionPlayer({ pack, scene, dance, framing, tight = false, size, maxWidth, reducedMotion, getLevel, getTimingSignal, onMotionFrame, panelWidth, panelHeight, centerOffsetRatio }: CompanionPlayerProps) { // AVATAR-COMP1-SCENE
+export function CompanionPlayer({ pack, scene, dance, framing, tight = false, size, maxWidth, reducedMotion, getLevel, getTimingSignal, onMotionFrame, panelWidth, panelHeight, centerOffsetRatio, backgroundRoom, darkTheme, sheetOpen }: CompanionPlayerProps) { // AVATAR-CALL-ROOMS
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [loaded, setLoaded] = useState<LoadedPack | null | undefined>(undefined)
   const [drawn, setDrawn] = useState(false)
   const [noPortrait, setNoPortrait] = useState<string | null>(null) // the pack whose portrait could not be shown
-  const avatarEnhancedFlag = AVATAR_SPEECH_SHAPES_ENABLED || AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED // AVATAR-COMP1-SCENE // AVATAR-SPEECH-SHAPES
-  const fullBleedPanel = AVATAR_CLAY_SETTING_ENABLED && framing !== 'disc' && typeof panelWidth === 'number' && panelWidth > 0 && typeof panelHeight === 'number' && panelHeight > 0 // AVATAR-COMP1-SCENE
+  const avatarEnhancedFlag = AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || AVATAR_CALL_ROOMS_ENABLED // AVATAR-CALL-ROOMS
+  const fullBleedPanel = (AVATAR_CLAY_SETTING_ENABLED || AVATAR_CALL_ROOMS_ENABLED) && framing !== 'disc' && typeof panelWidth === 'number' && panelWidth > 0 && typeof panelHeight === 'number' && panelHeight > 0 // AVATAR-CALL-ROOMS
+  const avatarEnhancedWithSpeech = avatarEnhancedFlag || AVATAR_SPEECH_SHAPES_ENABLED // AVATAR-SPEECH-SHAPES
   const rect: FramingRect | null = loaded ? framingRect(loaded.manifest, framing, { tight }) : null
   const box = framedBox(framing, size, rect, maxWidth)
   const width = fullBleedPanel ? Math.round(panelWidth!) : box.width // AVATAR-COMP1-SCENE
   const height = fullBleedPanel ? Math.round(panelHeight!) : box.height // AVATAR-COMP1-SCENE
-  const live = useRef({ scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio }) // AVATAR-COMP1-SCENE
-  live.current = { scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio } // AVATAR-COMP1-SCENE
+  const live = useRef({ scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio, backgroundRoom, darkTheme, sheetOpen }) // AVATAR-CALL-ROOMS
+  live.current = { scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio, backgroundRoom, darkTheme, sheetOpen } // AVATAR-CALL-ROOMS
   const repaintRef = useRef<(() => void) | null>(null) // AVATAR-COMP1-SCENE
 
   useEffect(() => {
     let cancelled = false
-    if (!avatarEnhancedFlag) { // AVATAR-COMP1-SCENE
+    if (!avatarEnhancedWithSpeech) { // AVATAR-COMP1-SCENE // AVATAR-SPEECH-SHAPES
       setLoaded(undefined)
       setDrawn(false)
     } // AVATAR-COMP1-SCENE
@@ -217,11 +226,15 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       if (result === null) setDrawn(false) // AVATAR-COMP1-SCENE
     })
     return () => { cancelled = true }
-  }, [pack, framing, avatarEnhancedFlag]) // AVATAR-COMP1-SCENE
+  }, [pack, framing, avatarEnhancedWithSpeech]) // AVATAR-COMP1-SCENE // AVATAR-SPEECH-SHAPES
 
   useEffect(() => { // AVATAR-COMP1-SCENE
-    if (avatarEnhancedFlag) repaintRef.current?.() // AVATAR-COMP1-SCENE
-  }, [avatarEnhancedFlag, width, height, tight, centerOffsetRatio]) // AVATAR-COMP1-SCENE
+    if (avatarEnhancedWithSpeech) repaintRef.current?.() // AVATAR-COMP1-SCENE // AVATAR-SPEECH-SHAPES
+  }, [avatarEnhancedWithSpeech, width, height, tight, centerOffsetRatio]) // AVATAR-COMP1-SCENE // AVATAR-SPEECH-SHAPES
+
+  useEffect(() => { // AVATAR-CALL-ROOMS
+    if (AVATAR_CALL_ROOMS_ENABLED) repaintRef.current?.() // AVATAR-CALL-ROOMS
+  }, [backgroundRoom, darkTheme, sheetOpen]) // AVATAR-CALL-ROOMS
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -236,12 +249,13 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     syncCanvasSize() // AVATAR-COMP1-SCENE
     const context = canvas.getContext('2d')
     if (!context) return
-    const avatarEnhanced = AVATAR_SPEECH_SHAPES_ENABLED || AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED // AVATAR-FN14 // AVATAR-SPEECH-SHAPES
-    const decodeScale = avatarEnhanced ? Math.min(1, Math.max(0.85, (canvas.width * 1.25) / Math.max(1, live.current.rect.sw))) : Math.min(1, (canvas.width * 1.25) / live.current.rect.sw) // AVATAR-COMP1-SCENE
+    const avatarEnhanced = AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || AVATAR_CALL_ROOMS_ENABLED // AVATAR-CALL-ROOMS
+    const speechOrEnhanced = avatarEnhanced || AVATAR_SPEECH_SHAPES_ENABLED // AVATAR-SPEECH-SHAPES
+    const decodeScale = speechOrEnhanced ? Math.min(1, Math.max(0.85, (canvas.width * 1.25) / Math.max(1, live.current.rect.sw))) : Math.min(1, (canvas.width * 1.25) / live.current.rect.sw) // AVATAR-COMP1-SCENE // AVATAR-SPEECH-SHAPES
     const store = new FrameStore(loaded, decodeScale) // AVATAR-COMP1-SCENE
     const painter = layeredPainterFor(loaded) // null: the compatibility view (the body frames only)
     if (rootRef.current) rootRef.current.dataset.companionFace = painter ? 'layered' : loaded.layered ? 'compat' : 'v1'
-    if (rootRef.current && AVATAR_CLAY_SETTING_ENABLED && framing !== 'disc') rootRef.current.dataset.avatarFullBleed = 'true' // AVATAR-COMP1-SCENE
+    if (rootRef.current && (AVATAR_CLAY_SETTING_ENABLED || AVATAR_CALL_ROOMS_ENABLED) && framing !== 'disc') rootRef.current.dataset.avatarFullBleed = 'true' // AVATAR-CALL-ROOMS
     const clipOf = (name: string): ClipLike => loaded.manifest.clips[loaded.resolve(name)] ?? loaded.manifest.clips.idle_breathe!
     const clipName = (name: string) => loaded.resolve(name)
     let raf = 0
@@ -262,6 +276,8 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     let blendState: PoseBlendState = INITIAL_POSE_BLEND_STATE // AVATAR-FN14
     let lastGestureStartMs: number | null = null // AVATAR-FN14
     const useClaySetting = AVATAR_CLAY_SETTING_ENABLED && framing !== 'disc' // AVATAR-FN14
+    const useCallRooms = AVATAR_CALL_ROOMS_ENABLED && framing !== 'disc' // AVATAR-CALL-ROOMS
+    const roomBackdropCache = useCallRooms ? new CallRoomBackdropCache() : null // AVATAR-CALL-ROOMS
     let scratchCanvas: HTMLCanvasElement | null = null // AVATAR-COMP1-SCENE
     const readSignal = (): UtteranceTimingSignal | null => { // AVATAR-FN14
       const direct = live.current.getTimingSignal?.() ?? null // AVATAR-FN14
@@ -269,9 +285,9 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       const g = globalThis as unknown as { __decksterGetUtteranceTimingSignal?: () => UtteranceTimingSignal | null } // AVATAR-FN14
       return typeof g.__decksterGetUtteranceTimingSignal === 'function' ? g.__decksterGetUtteranceTimingSignal() : null // AVATAR-FN14
     } // AVATAR-FN14
-    const ask = (name: CompanionScene) => { for (const clip of clipsForScene(name)) store.ensureClip(clip); store.ensureClip('idle_breathe') }
+    const ask = (name: CompanionScene) => { for (const clip of clipsForScene(name)) store.ensureClip(clip); store.ensureClip('idle_breathe'); if (AVATAR_THINKING_GAZE_ENABLED && (name === 'thinking' || name === 'working')) { store.ensureClip('expr_thinking_front'); store.ensureClip('look_up'); store.ensureClip('blink') } } // AVATAR-THINKING-GAZE
     ask(currentScene)
-    if (avatarEnhanced) { // AVATAR-COMP1-SCENE
+    if (speechOrEnhanced) { // AVATAR-COMP1-SCENE // AVATAR-SPEECH-SHAPES
       if (rootRef.current) rootRef.current.dataset.avatarPreloadReady = 'false' // AVATAR-COMP1-SCENE
       const facePreload = (painter as (LayerPainter & { preload?: () => Promise<void> }) | null)?.preload?.() ?? Promise.resolve() // AVATAR-COMP1-SCENE
       void Promise.all([store.preloadAll(), facePreload]).then(() => { if (!stopped && rootRef.current) rootRef.current.dataset.avatarPreloadReady = 'true' }) // AVATAR-COMP1-SCENE
@@ -290,12 +306,48 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       painter?.({ context, canvas, pack: loaded, frame: store.has(id) ? id : loaded.manifest.neutral, bitmap, rect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (performance.now() - sceneStart) / 1000, reduced: live.current.reducedMotion })
       return true
     }
+    const pickV1Thinking = (now: number, reduced: boolean): { id: string; clip: string } | null => { // AVATAR-THINKING-GAZE
+      if (!AVATAR_THINKING_GAZE_ENABLED || painter || currentScene !== 'thinking') return null // AVATAR-THINKING-GAZE
+      const elapsedSec = (now - sceneStart) / 1000 // AVATAR-THINKING-GAZE
+      const gaze = resolveThinkingGaze({ scene: currentScene, timeSec: elapsedSec, reducedMotion: reduced }) // AVATAR-THINKING-GAZE
+      if (!gaze) return null // AVATAR-THINKING-GAZE
+      if (reduced) { // AVATAR-THINKING-GAZE
+        const stillClipName = resolveV1ThinkingClip(loaded.manifest.clips, 0) // AVATAR-THINKING-GAZE
+        const stillClip = clipOf(stillClipName) // AVATAR-THINKING-GAZE
+        const holdIdx = stillClip.hold ?? stillClip.frames.length - 1 // AVATAR-THINKING-GAZE
+        return { id: stillClip.frames[Math.max(0, Math.min(holdIdx, stillClip.frames.length - 1))] ?? loaded.manifest.neutral, clip: clipName(stillClipName) } // AVATAR-THINKING-GAZE
+      } // AVATAR-THINKING-GAZE
+      if (gaze.phase === 'glance_up') { // AVATAR-THINKING-GAZE
+        overlay = null // AVATAR-THINKING-GAZE
+        const glanceClipName = resolveV1ThinkingClip(loaded.manifest.clips, gaze.glanceIndex) // AVATAR-THINKING-GAZE
+        const glanceClip = clipOf(glanceClipName) // AVATAR-THINKING-GAZE
+        const holdIdx = glanceClip.hold ?? glanceClip.frames.length - 1 // AVATAR-THINKING-GAZE
+        return { id: glanceClip.frames[Math.max(0, Math.min(holdIdx, glanceClip.frames.length - 1))] ?? loaded.manifest.neutral, clip: clipName(glanceClipName) } // AVATAR-THINKING-GAZE
+      } // AVATAR-THINKING-GAZE
+      if (overlay) { // AVATAR-THINKING-GAZE
+        const clip = clipOf(overlay.clip), elapsed = (now - overlay.start) / 1000 // AVATAR-THINKING-GAZE
+        if (elapsed < clipDurationSec(clip)) { // AVATAR-THINKING-GAZE
+          const index = stepFrameIndex(clip, 'once', elapsed) // AVATAR-THINKING-GAZE
+          return { id: clip.frames[overlay.reverse ? clip.frames.length - 1 - index : index]!, clip: clipName(overlay.clip) } // AVATAR-THINKING-GAZE
+        } // AVATAR-THINKING-GAZE
+        overlay = null // AVATAR-THINKING-GAZE
+      } // AVATAR-THINKING-GAZE
+      if (gaze.allowBlink) { // AVATAR-THINKING-GAZE
+        if (nextBlink === null) nextBlink = now + nextDelayMs(BLINK_EVERY_MS, Math.random()) // AVATAR-THINKING-GAZE
+        else if (now >= nextBlink && !overlay) { overlay = { clip: 'blink', reverse: false, start: now }; nextBlink = now + nextDelayMs(BLINK_EVERY_MS, Math.random()) } // AVATAR-THINKING-GAZE
+      } // AVATAR-THINKING-GAZE
+      const baseClip = clipOf('idle_breathe') // AVATAR-THINKING-GAZE
+      const idx = stepFrameIndex(baseClip, 'loop', elapsedSec) // AVATAR-THINKING-GAZE
+      return { id: baseClip.frames[idx] ?? loaded.manifest.neutral, clip: clipName('idle_breathe') } // AVATAR-THINKING-GAZE
+    } // AVATAR-THINKING-GAZE
     const pick = (now: number): { id: string; clip: string } => {
       const { scene: wanted, dance: dancing, reducedMotion: reduced } = live.current
       if (wanted !== currentScene) {
         currentScene = wanted; sceneStart = now; overlay = null; nextAccent = null; nextBlink = null
         ask(wanted)
       }
+      const v1Thinking = pickV1Thinking(now, reduced) // AVATAR-THINKING-GAZE
+      if (v1Thinking) return v1Thinking // AVATAR-THINKING-GAZE
       const plan = scenePlan(currentScene, { dance: dancing })
       if (reduced) {
         const still = clipOf(plan.still.clip)
@@ -419,12 +471,23 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       if (!bitmap) return false // AVATAR-FN14
       const manifestSize = loaded.manifest.size // AVATAR-FN14
       const signal = (AVATAR_SPEECH_SHAPES_ENABLED || AVATAR_LIP_SYNC_ENABLED) ? readSignal() : null // AVATAR-FN14 // AVATAR-SPEECH-SHAPES
-      const clayTheme = useClaySetting ? resolveClaySettingTheme(typeof document !== 'undefined' ? document : null) : null // AVATAR-FN14
-      const seatedPlan = useClaySetting ? computeSeatedBustPlan(loaded.manifest, canvas.width, canvas.height, { hasLayeredFace: Boolean(painter), centerOffsetRatio: live.current.centerOffsetRatio, framing: framing === 'full' ? 'full' : 'chest' }) : null // AVATAR-COMP1-SCENE
+      const activeRoom = useCallRooms ? normalizeCallRoom(live.current.backgroundRoom) : null // AVATAR-CALL-ROOMS
+      const roomTheme = useCallRooms ? resolveCallRoomTheme(live.current.darkTheme, typeof document !== 'undefined' ? document : null) : null // AVATAR-CALL-ROOMS
+      const clayTheme = !useCallRooms && useClaySetting ? resolveClaySettingTheme(typeof document !== 'undefined' ? document : null) : null // AVATAR-CALL-ROOMS
+      const roomBustPlan = useCallRooms ? computeCallRoomBustPlan(loaded.manifest, canvas.width, canvas.height, { hasLayeredFace: Boolean(painter), centerOffsetRatio: live.current.centerOffsetRatio, framing: framing === 'full' ? 'full' : 'chest', sheetOpen: Boolean(live.current.sheetOpen) }) : null // AVATAR-CALL-ROOMS
+      const seatedPlan = roomBustPlan ?? (useClaySetting ? computeSeatedBustPlan(loaded.manifest, canvas.width, canvas.height, { hasLayeredFace: Boolean(painter), centerOffsetRatio: live.current.centerOffsetRatio, framing: framing === 'full' ? 'full' : 'chest' }) : null) // AVATAR-CALL-ROOMS
       const plan = seatedPlan ?? framingPlan(framing, activeRect, manifestSize, canvas.width, canvas.height) // AVATAR-COMP1-SCENE
       const clayLayout = !seatedPlan && useClaySetting ? computeClaySettingLayout(canvas.width, canvas.height) : null // AVATAR-COMP1-SCENE
       const figureOffsetY = clayLayout ? Math.max(0, clayLayout.figureBottomY - (plan.dst.y + plan.dst.h)) : 0 // AVATAR-FN14
-      if (useClaySetting && clayTheme) { // AVATAR-FN14
+      if (useCallRooms && activeRoom && roomTheme) { // AVATAR-CALL-ROOMS
+        roomBackdropCache?.draw(context, activeRoom, roomTheme, canvas.width, canvas.height) // AVATAR-CALL-ROOMS
+        if (rootRef.current) { // AVATAR-CALL-ROOMS
+          rootRef.current.dataset.avatarRoom = activeRoom // AVATAR-CALL-ROOMS
+          rootRef.current.dataset.avatarRoomTheme = roomTheme // AVATAR-CALL-ROOMS
+          rootRef.current.dataset.avatarClaySetting = roomTheme // AVATAR-CALL-ROOMS
+          rootRef.current.dataset.avatarSheetOpen = live.current.sheetOpen ? 'true' : 'false' // AVATAR-CALL-ROOMS
+        } // AVATAR-CALL-ROOMS
+      } else if (useClaySetting && clayTheme) { // AVATAR-CALL-ROOMS
         if (seatedPlan) paintCallPanelBackdrop(context, canvas.width, canvas.height, clayTheme) // AVATAR-COMP1-SCENE
         else paintClaySettingBackdrop(context, canvas.width, canvas.height, clayTheme) // AVATAR-FN14
         if (rootRef.current) rootRef.current.dataset.avatarClaySetting = clayTheme // AVATAR-FN14
@@ -479,16 +542,18 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       } else { // AVATAR-FN14
         const b = bitmap.width / loaded.manifest.size.width // AVATAR-FN14
         if (plan.src.sw > 0 && plan.src.sh > 0) context.drawImage(bitmap, plan.src.sx * b, plan.src.sy * b, plan.src.sw * b, plan.src.sh * b, plan.dst.x, plan.dst.y + figureOffsetY, plan.dst.w, plan.dst.h) // AVATAR-FN14
-        painter?.({ context, canvas, pack: loaded, frame: drawableId, bitmap, rect: activeRect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (now - sceneStart) / 1000, reduced: live.current.reducedMotion, timingSignal: signal, skipBreathRedraw: useClaySetting, offsetY: figureOffsetY, drawPlan: seatedPlan ?? undefined }) // AVATAR-COMP1-SCENE
+        painter?.({ context, canvas, pack: loaded, frame: drawableId, bitmap, rect: activeRect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (now - sceneStart) / 1000, reduced: live.current.reducedMotion, timingSignal: signal, skipBreathRedraw: useClaySetting || useCallRooms, offsetY: figureOffsetY, drawPlan: seatedPlan ?? undefined }) // AVATAR-CALL-ROOMS
       } // AVATAR-FN14
+      if (useCallRooms && activeRoom && roomTheme && roomBustPlan) { // AVATAR-CALL-ROOMS
+        paintCallRoomDesk(context, canvas.width, canvas.height, activeRoom, roomTheme, roomBustPlan.deskTopY, roomBustPlan.panelCenterX) // AVATAR-CALL-ROOMS
+      } else if (useClaySetting && clayTheme) { // AVATAR-CALL-ROOMS
+        if (seatedPlan) paintCallPanelDesk(context, canvas.width, canvas.height, clayTheme, seatedPlan.panelCenterX) // AVATAR-COMP1-SCENE
+        else paintClaySettingDesk(context, canvas.width, canvas.height, clayTheme) // AVATAR-FN14
+      } // AVATAR-COMP1-SCENE
       if (AVATAR_SPEECH_SHAPES_ENABLED && !painter && activeV1Mouth) { // AVATAR-SPEECH-SHAPES
         drawV1MouthPatch(plan, figureOffsetY, activeV1Mouth) // AVATAR-SPEECH-SHAPES
         canvas.dataset.faceMouth = activeV1Mouth.mouth // AVATAR-SPEECH-SHAPES
       } // AVATAR-SPEECH-SHAPES
-      if (useClaySetting && clayTheme) { // AVATAR-COMP1-SCENE
-        if (seatedPlan) paintCallPanelDesk(context, canvas.width, canvas.height, clayTheme, seatedPlan.panelCenterX) // AVATAR-COMP1-SCENE
-        else paintClaySettingDesk(context, canvas.width, canvas.height, clayTheme) // AVATAR-FN14
-      } // AVATAR-COMP1-SCENE
       shownId = drawableId // AVATAR-COMP1-SCENE
       lastPaintedId = drawableId // AVATAR-COMP1-SCENE
       if (live.current.onMotionFrame) live.current.onMotionFrame({ tMs: now, mouth: canvas.dataset.faceMouth ?? 'closed', pose: drawableId, secondPose, fadeAlpha, audioTimeMs: signal?.active ? signal.getAudioTimeMs() : null }) // AVATAR-COMP1-SCENE
@@ -498,6 +563,8 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       activeV1Mouth = null // AVATAR-SPEECH-SHAPES
       const { scene: wanted, dance: dancing, reducedMotion: reduced } = live.current // AVATAR-FN14
       if (wanted !== currentScene) { currentScene = wanted; sceneStart = now; overlay = null; nextAccent = null; nextBlink = null; ask(wanted) } // AVATAR-FN14
+      const v1Thinking = pickV1Thinking(now, reduced) // AVATAR-THINKING-GAZE
+      if (v1Thinking) return v1Thinking // AVATAR-THINKING-GAZE
       const plan = scenePlan(currentScene, { dance: dancing }) // AVATAR-FN14
       if (reduced) { const still = clipOf(plan.still.clip); return { id: still.frames[stillFrameIndex(plan, still)]!, clip: clipName(plan.still.clip) } } // AVATAR-FN14
       if (overlay) { const clip = clipOf(overlay.clip), elapsed = (now - overlay.start) / 1000; if (elapsed < clipDurationSec(clip)) { const index = stepFrameIndex(clip, 'once', elapsed); return { id: clip.frames[overlay.reverse ? clip.frames.length - 1 - index : index]!, clip: clipName(overlay.clip) } } overlay = null } // AVATAR-FN14
@@ -571,9 +638,9 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       } // AVATAR-FN14
       if (rootRef.current && next.clip !== shownClip) { shownClip = next.clip; rootRef.current.dataset.companionClip = next.clip } // AVATAR-FN14
     } // AVATAR-FN14
-    repaintRef.current = () => { if (!stopped && avatarEnhanced) paintEnhanced(performance.now(), true) } // AVATAR-COMP1-SCENE
+    repaintRef.current = () => { if (!stopped && speechOrEnhanced) paintEnhanced(performance.now(), true) } // AVATAR-COMP1-SCENE // AVATAR-SPEECH-SHAPES
     const paint = (now: number) => {
-      if (avatarEnhanced) { paintEnhanced(now); return } // AVATAR-FN14
+      if (speechOrEnhanced) { paintEnhanced(now); return } // AVATAR-FN14 // AVATAR-SPEECH-SHAPES
       syncCanvasSize() // AVATAR-COMP1-SCENE
       const next = pick(now)
       if (next.id !== shownId || !store.has(next.id) || painter) {
@@ -599,6 +666,7 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       repaintRef.current = null // AVATAR-COMP1-SCENE
       cancelAnimationFrame(raf)
       if (watch) window.clearInterval(watch)
+      roomBackdropCache?.clear() // AVATAR-CALL-ROOMS
       store.dispose()
     }
   }, [loaded, framing, reducedMotion]) // eslint-disable-line react-hooks/exhaustive-deps // AVATAR-COMP1-SCENE

@@ -12,6 +12,7 @@ import { AVATAR_LIP_SYNC_ENABLED, NATURAL_LIP_REST, stepNaturalLipSync, type Nat
 import { AVATAR_SPEECH_SHAPES_ENABLED, FALLBACK_SLIGHT_REST, sampleSpeechShapes, stepFallbackSlightMouth, type FallbackSlightMemory } from '@/lib/avatar-speech-shapes' // AVATAR-SPEECH-SHAPES
 import { AVATAR_SMOOTH_GESTURES_ENABLED } from '@/lib/avatar-gesture-motion' // AVATAR-FN14
 import { AVATAR_CLAY_SETTING_ENABLED } from '@/lib/avatar-clay-setting' // AVATAR-FN14
+import { AVATAR_THINKING_GAZE_ENABLED, resolveThinkingGaze } from '@/lib/avatar-thinking-gaze' // AVATAR-THINKING-GAZE
 
 export interface LayeredPack { manifest: BirdMotionManifest; base: string; layered: Record<string, unknown> | null }
 export interface LayeredPaintInput {
@@ -67,7 +68,8 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
       const speaking = input.scene === 'speaking'
       const mouth = callMouth({ speaking, level: input.level, audioTime: input.timeSec, reduced: input.reduced }, memory)
       memory = mouth.memory
-      const plan = composeCompanionFace({ manifest, bodyFrame: input.frame, time: input.timeSec, motionTime: life, expression: sceneExpression(input.scene), mouth: mouth.sample, reduced: input.reduced })
+      const thinkingGaze = AVATAR_THINKING_GAZE_ENABLED ? resolveThinkingGaze({ scene: input.scene, timeSec: input.timeSec, reducedMotion: input.reduced }) : null // AVATAR-THINKING-GAZE
+      const plan = composeCompanionFace({ manifest, bodyFrame: input.frame, time: input.timeSec, motionTime: life, expression: sceneExpression(input.scene), mouth: mouth.sample, reduced: input.reduced, ...(thinkingGaze ? { eyeOverride: thinkingGaze.eyes, browOverride: thinkingGaze.brows } : {}) }) // AVATAR-THINKING-GAZE
       if (!plan) return
       const body = plan.bodies[0]!
       const { context: ctx, canvas, rect, bitmap } = input
@@ -120,7 +122,9 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
     } // AVATAR-FN14
     const calmLock = AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || input.skipBreathRedraw === true // AVATAR-FN14
     const faceExpr = AVATAR_SPEECH_SHAPES_ENABLED && speaking ? 'neutral' : sceneExpression(input.scene) // AVATAR-SPEECH-SHAPES
-    const plan = composeCompanionFace({ manifest, bodyFrame: input.frame, time: input.timeSec, motionTime: life, expression: faceExpr, mouth: mouthSample, reduced: AVATAR_SPEECH_SHAPES_ENABLED ? Boolean(input.reduced) : input.reduced && !AVATAR_LIP_SYNC_ENABLED }) // AVATAR-FN14 // AVATAR-SPEECH-SHAPES
+    const speechReduced = AVATAR_SPEECH_SHAPES_ENABLED ? Boolean(input.reduced) : input.reduced && !AVATAR_LIP_SYNC_ENABLED // AVATAR-SPEECH-SHAPES
+    const thinkingGaze = AVATAR_THINKING_GAZE_ENABLED ? resolveThinkingGaze({ scene: input.scene, timeSec: input.timeSec, reducedMotion: input.reduced }) : null // AVATAR-THINKING-GAZE
+    const plan = composeCompanionFace({ manifest, bodyFrame: input.frame, time: input.timeSec, motionTime: life, expression: faceExpr, mouth: mouthSample, reduced: speechReduced || (thinkingGaze !== null && !thinkingGaze.allowBlink), ...(thinkingGaze ? { eyeOverride: thinkingGaze.eyes, browOverride: thinkingGaze.brows } : {}) }) // AVATAR-THINKING-GAZE // AVATAR-SPEECH-SHAPES
     if (!plan) return // AVATAR-FN14
     const body = plan.bodies[0]! // AVATAR-FN14
     const { context: ctx, canvas, rect, bitmap } = input // AVATAR-FN14
