@@ -8,6 +8,7 @@ export const STUDIO_COMP4_HELPER_SCOPE_FILES = [
   '.env.example',
   'components/publish/companion-qa-helper.css',
   'components/publish/companion-qa-helper.tsx',
+  'components/published-qa-panel.tsx',
   'components/published-viewer.tsx',
   'lib/studio-comp4-helper-qa.test.mjs',
   'lib/studio-comp4-helper-qa.ts',
@@ -18,7 +19,7 @@ export const STUDIO_COMP4_HELPER_SCOPE_FILES = [
 export const STUDIO_COMP4_HELPER_ENV_BLOCK = [
   '# STUDIO COMP-4 PUBLISHED-DECK Q&A HELPER (OWNER-G, CA2-231 / AV-G7). Exact "true" enables it; default OFF.',
   '# Off: PublishedViewer Q&A panel renders and behaves identically to baseline with zero companion helper elements or requests.',
-  '# On: mounts CompanionQaHelper beside the published-deck Q&A panel when per-deck helperEnabled opt-in and grounded Q&A are both ON, reusing existing /api/publish/[slug]/ask and lib/avatar-helper-player.ts (live-voice allowlist, no auto-play, refusal copy, slide citation links, presenter narration arbitration).',
+  '# On: adds a stock companion header to the existing Q&A panel on opted-in fixtures. Keep false in UAT until deck opt-in and playback are wired.',
   'NEXT_PUBLIC_STUDIO_COMP4_HELPER_QA_ENABLED="false"',
   '',
 ].join('\n')
@@ -30,44 +31,76 @@ const REGISTRY_LINES = [
 ]
 
 const PUBLISHED_VIEWER_IMPORT_ADD =
-  "import { STUDIO_COMP4_HELPER_QA_ENABLED, shouldUseCompanionQaHelper } from '@/lib/studio-comp4-helper-qa'\n" +
-  "import { CompanionQaHelper } from '@/components/publish/companion-qa-helper'\n"
+  "import { STUDIO_COMP4_HELPER_QA_ENABLED, shouldUseCompanionQaHelper } from '@/lib/studio-comp4-helper-qa'\n"
+const PUBLISHED_VIEWER_QA_PROP = "            showStockCompanion={qaOpen && shouldUseCompanionQaHelper(STUDIO_COMP4_HELPER_QA_ENABLED, qaEnabled, slug)}\n"
 
-const PUBLISHED_VIEWER_QA_WITH_COMP4 =
-  '        {qaAvailable && !isFullscreen && (STUDIO_COMP4_HELPER_QA_ENABLED && shouldUseCompanionQaHelper(STUDIO_COMP4_HELPER_QA_ENABLED, qaEnabled, slug) ? (\n' +
-  '          <CompanionQaHelper\n' +
-  '            slug={slug}\n' +
-  '            groundedQaEnabled={qaEnabled}\n' +
-  '            open={qaOpen}\n' +
-  '            onClose={() => setQaOpen(false)}\n' +
-  '            onCiteSlide={handleCiteSlide}\n' +
-  '            presenterPlaying={presenting}\n' +
-  '            onPausePresenter={() => setPresentingOwner(null)}\n' +
-  '          />\n' +
-  '        ) : (\n' +
-  '          <PublishedQaPanel\n' +
-  '            slug={slug}\n' +
-  '            ownerName={ownerName}\n' +
-  '            initialFaq={initialFaq}\n' +
-  '            qaEnabled={qaEnabled}\n' +
-  '            open={qaOpen}\n' +
-  '            onClose={() => setQaOpen(false)}\n' +
-  '            onCiteSlide={handleCiteSlide}\n' +
-  '          />\n' +
-  '        ))}\n'
-
-const PUBLISHED_VIEWER_QA_BASE =
-  '        {qaAvailable && !isFullscreen && (\n' +
-  '          <PublishedQaPanel\n' +
-  '            slug={slug}\n' +
-  '            ownerName={ownerName}\n' +
-  '            initialFaq={initialFaq}\n' +
-  '            qaEnabled={qaEnabled}\n' +
-  '            open={qaOpen}\n' +
-  '            onClose={() => setQaOpen(false)}\n' +
-  '            onCiteSlide={handleCiteSlide}\n' +
-  '          />\n' +
-  '        )}\n'
+const PANEL_CHANGES = [
+  [
+    "\n" +
+    "import { CompanionQaHelper, STOCK_HELPER_PROMPT } from '@/components/publish/companion-qa-helper'\n" +
+    "import { HELPER_DISCLOSURE_COPY } from '@/lib/studio-comp4-helper-qa'\n" +
+    "\n" +
+    "import './studio-published-viewer.css'",
+    "\n" +
+    "import './studio-published-viewer.css'",
+  ],
+  [
+    "  onCiteSlide: (slideNumber: number) => void\n" +
+    "  showStockCompanion?: boolean\n" +
+    "}\n" +
+    "\n" +
+    "const MAX_QUESTION_LENGTH",
+    "  onCiteSlide: (slideNumber: number) => void\n" +
+    "}\n" +
+    "\n" +
+    "const MAX_QUESTION_LENGTH",
+  ],
+  [
+    "  onCiteSlide,\n" +
+    "  showStockCompanion = false,\n" +
+    "}: PublishedQaPanelProps)",
+    "  onCiteSlide,\n" +
+    "}: PublishedQaPanelProps)",
+  ],
+  [
+    "      data-studio-published-qa={STUDIO_PUBLISHED}\n" +
+    "      data-studio-comp4-helper={showStockCompanion ? 'header' : undefined}\n",
+    "      data-studio-published-qa={STUDIO_PUBLISHED}\n",
+  ],
+  [
+    "        {showStockCompanion ? (\n" +
+    "          <CompanionQaHelper />\n" +
+    "        ) : (\n" +
+    "          <div className=\"flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100\">\n" +
+    "            <MessageCircleQuestion className=\"h-4 w-4\" />\n" +
+    "            <span>Questions</span>\n" +
+    "          </div>\n" +
+    "        )}",
+    "        <div className=\"flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100\">\n" +
+    "          <MessageCircleQuestion className=\"h-4 w-4\" />\n" +
+    "          <span>Questions</span>\n" +
+    "        </div>",
+  ],
+  [
+    "      </header>\n" +
+    "      {showStockCompanion && (\n" +
+    "        <p className=\"studio-comp4-disclosure\">{HELPER_DISCLOSURE_COPY}</p>\n" +
+    "      )}\n" +
+    "\n" +
+    "      <div className=\"studio-published-qa-body",
+    "      </header>\n" +
+    "\n" +
+    "      <div className=\"studio-published-qa-body",
+  ],
+  [
+    "aria-label={showStockCompanion ? STOCK_HELPER_PROMPT : STUDIO_PUBLISHED ? 'Question about this deck' : undefined}",
+    "aria-label={STUDIO_PUBLISHED ? 'Question about this deck' : undefined}",
+  ],
+  [
+    "placeholder={showStockCompanion ? STOCK_HELPER_PROMPT : `Ask about this deck…`}",
+    "placeholder={`Ask about this deck…`}",
+  ],
+]
 
 function stripEnvBlock(text) {
   const block = STUDIO_COMP4_HELPER_ENV_BLOCK.replace(/^\n+/, '').replace(/\n+$/, '')
@@ -88,7 +121,10 @@ export function stripStudioComp4Helper(rel, text) {
   if (rel === 'components/published-viewer.tsx') {
     return text
       .replace(PUBLISHED_VIEWER_IMPORT_ADD, '')
-      .replace(PUBLISHED_VIEWER_QA_WITH_COMP4, PUBLISHED_VIEWER_QA_BASE)
+      .replace(PUBLISHED_VIEWER_QA_PROP, '')
+  }
+  if (rel === 'components/published-qa-panel.tsx') {
+    return PANEL_CHANGES.reduce((out, [change, baseline]) => out.replace(change, baseline), text)
   }
   if (rel === '.env.example') {
     return stripEnvBlock(text)

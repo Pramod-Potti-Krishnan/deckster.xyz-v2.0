@@ -15,6 +15,9 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { readThreads, rememberThread, type ThreadEntry } from '@/lib/publish/qa-threads'
 
+import { CompanionQaHelper, STOCK_HELPER_PROMPT } from '@/components/publish/companion-qa-helper'
+import { HELPER_DISCLOSURE_COPY } from '@/lib/studio-comp4-helper-qa'
+
 import './studio-published-viewer.css'
 
 const STUDIO_PUBLISHED = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
@@ -63,6 +66,7 @@ interface PublishedQaPanelProps {
   onClose: () => void
   /** Jump the deck behind the panel to a cited slide (1-based). */
   onCiteSlide: (slideNumber: number) => void
+  showStockCompanion?: boolean
 }
 
 const MAX_QUESTION_LENGTH = 500
@@ -140,6 +144,7 @@ export function PublishedQaPanel({
   open,
   onClose,
   onCiteSlide,
+  showStockCompanion = false,
 }: PublishedQaPanelProps) {
   const [question, setQuestion] = useState('')
   const [asking, setAsking] = useState(false)
@@ -294,12 +299,17 @@ export function PublishedQaPanel({
       aria-label="Questions and answers"
       data-studio-v4-shell={STUDIO_PUBLISHED}
       data-studio-published-qa={STUDIO_PUBLISHED}
+      data-studio-comp4-helper={showStockCompanion ? 'header' : undefined}
     >
       <header className="studio-published-qa-header flex h-12 flex-shrink-0 items-center justify-between border-b border-gray-200 px-4 dark:border-slate-700">
-        <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
-          <MessageCircleQuestion className="h-4 w-4" />
-          <span>Questions</span>
-        </div>
+        {showStockCompanion ? (
+          <CompanionQaHelper />
+        ) : (
+          <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+            <MessageCircleQuestion className="h-4 w-4" />
+            <span>Questions</span>
+          </div>
+        )}
         <button
           onClick={onClose}
           className="rounded-md p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white"
@@ -309,6 +319,9 @@ export function PublishedQaPanel({
           <X className="h-4 w-4" />
         </button>
       </header>
+      {showStockCompanion && (
+        <p className="studio-comp4-disclosure">{HELPER_DISCLOSURE_COPY}</p>
+      )}
 
       <div className="studio-published-qa-body min-h-0 flex-1 space-y-6 overflow-y-auto p-4">
         {faq.length > 0 && (
@@ -455,9 +468,9 @@ export function PublishedQaPanel({
                 if (canSubmit) handleAsk()
               }
             }}
-            aria-label={STUDIO_PUBLISHED ? 'Question about this deck' : undefined}
+            aria-label={showStockCompanion ? STOCK_HELPER_PROMPT : STUDIO_PUBLISHED ? 'Question about this deck' : undefined}
             rows={2}
-            placeholder={`Ask about this deck…`}
+            placeholder={showStockCompanion ? STOCK_HELPER_PROMPT : `Ask about this deck…`}
             disabled={asking}
             className="w-full resize-none rounded-md border border-gray-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:opacity-60 dark:border-slate-600 dark:bg-slate-900 dark:text-slate-100"
           />

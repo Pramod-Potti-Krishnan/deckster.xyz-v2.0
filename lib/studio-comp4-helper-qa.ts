@@ -93,11 +93,14 @@ export function readDeckHelperOptIn(
 ): boolean {
   const key = typeof deckKey === 'string' ? deckKey.trim() : ''
   if (!key) return false
-  const target = storage !== undefined
-    ? storage
-    : typeof window !== 'undefined' && window?.localStorage
-      ? window.localStorage
-      : null
+  let target = storage
+  if (target === undefined && typeof window !== 'undefined') {
+    try {
+      target = window.localStorage
+    } catch {
+      return false
+    }
+  }
   if (!target) return false
   for (const storageKey of COMP4_DECK_OPT_IN_KEYS) {
     try {
