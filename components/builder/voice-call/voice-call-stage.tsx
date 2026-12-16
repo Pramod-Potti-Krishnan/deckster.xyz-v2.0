@@ -8,8 +8,8 @@ import './voice-call.css'
 import type { VoiceCallSnapshot } from '@/lib/studio-voice-call-controller'
 import {
   AUDIO_DISC_PX, AUDIO_DISC_PX_PHONE, DEFAULT_SCENE_FILE, MUTED_HINT, MUTE_LABEL, TALK_HINT, TALK_LATCHED_HINT, TRANSCRIPT_EMPTY, TRANSCRIPT_HIDE_LABEL, TRANSCRIPT_SHOW_LABEL, TRANSCRIPT_TITLE, UNMUTE_LABEL,
-  VOICE_PHONE_MEDIA, companionName, nextCompanion, ringLevel, sceneFileFrom, sceneUrl, talkLabel, videoCharacterPx,
-  type VideoFraming,
+  VOICE_PHONE_MEDIA, companionName, initialsFor, nextCompanion, portraitUrl, ringLevel, sceneFileFrom, sceneUrl, talkLabel, videoCharacterPx,
+  type VideoFraming, type VoiceAction,
 } from '@/lib/studio-voice-call-ui'
 import { STUDIO_VOICE_PRESENTER_PROFILE_ENABLED, getVoiceStageProfileBinding, subscribeVoiceStageProfileBinding, type VoiceProfileChoice } from '@/lib/studio-voice-presenter-profile' // VOICE-PRESENTER-PROFILE
 import type { UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
@@ -26,6 +26,27 @@ export function fullBleedCenterOffsetRatio(opts: { phone: boolean; transcriptOpe
 import { myCompanionName, packRootUrl } from '@/lib/studio-my-companions' // MY-COMPANIONS
 const castCompanionName = companionName // MY-COMPANIONS: the cast's own words for a character (the stage's companionName below adds the display names of the owner's own companions)
 const noopVoiceProfileSubscribe = () => () => {} // VOICE-PRESENTER-PROFILE
+import type { ActiveCallQuestion, VoiceCallRoom } from '@/lib/studio-voice-call-cc' // VOICE-CALL-CC
+import type { CompanionCallMenuProps } from './companion-call-menu' // VOICE-CALL-CC
+import type { VoiceCallQuestionSheetProps } from './voice-call-question-sheet' // VOICE-CALL-CC
+const STUDIO_VOICE_CALL_CC_ENABLED = process.env.NEXT_PUBLIC_STUDIO_VOICE_CALL_CC_ENABLED === 'true' // VOICE-CALL-CC
+type CcCompanionPlayerProps = FullBleedCompanionPlayerProps & { backgroundRoom?: VoiceCallRoom; darkTheme?: boolean; sheetOpen?: boolean } // VOICE-CALL-CC
+const CcCompanionPlayer = CompanionPlayer as React.ComponentType<CcCompanionPlayerProps> // VOICE-CALL-CC
+export interface VoiceCallStageCcProps { // VOICE-CALL-CC
+  room: VoiceCallRoom // VOICE-CALL-CC
+  onSelectRoom: (room: VoiceCallRoom) => void // VOICE-CALL-CC
+  onSelectCompanion: (packId: string) => void // VOICE-CALL-CC
+  voiceId: string // VOICE-CALL-CC
+  onSelectVoice: (voiceId: string) => void // VOICE-CALL-CC
+  question: ActiveCallQuestion | null // VOICE-CALL-CC
+  readingQuestions: boolean // VOICE-CALL-CC
+  onReadQuestionsAloud: () => void // VOICE-CALL-CC
+  onStopReadingQuestions: () => void // VOICE-CALL-CC
+  onSubmitAnswers: (text: string, displayText?: string) => Promise<void> | void // VOICE-CALL-CC
+  onActionClick: (action: VoiceAction, messageId: string, answerKey: string) => Promise<void> | void // VOICE-CALL-CC
+  MenuComponent: React.ComponentType<CompanionCallMenuProps> | null // VOICE-CALL-CC
+  QuestionSheetComponent: React.ComponentType<VoiceCallQuestionSheetProps> | null // VOICE-CALL-CC
+} // VOICE-CALL-CC
 
 export interface VoiceCallStageProps {
   snapshot: VoiceCallSnapshot
@@ -49,6 +70,7 @@ export interface VoiceCallStageProps {
   voiceChoices?: readonly VoiceProfileChoice[] // VOICE-PRESENTER-PROFILE
   onSelectVoice?: (voiceId: string) => void // VOICE-PRESENTER-PROFILE
   getTimingSignal?: () => UtteranceTimingSignal | null // VOICE-TIMING-SIGNAL
+  cc?: VoiceCallStageCcProps // VOICE-CALL-CC
 }
 
 function usePhone(): boolean {
@@ -130,6 +152,8 @@ function useLevelVariable(ref: React.RefObject<HTMLElement | null>, getLevel: ()
 export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompanion, getLevel, onTalkPress, onTalkRelease, onStop, onMute, onEnd, onRetry, onDismissNotice }: VoiceCallStageProps) { // MY-COMPANIONS: names
   // eslint-disable-next-line prefer-rest-params -- keep MY-COMPANIONS signature line intact for forward strip commutativity // COMP12-VOICE-TIMING-WIRING
   const { getTimingSignal } = (arguments[0] ?? {}) as VoiceCallStageProps // COMP12-VOICE-TIMING-WIRING
+  // eslint-disable-next-line prefer-rest-params -- keep MY-COMPANIONS signature line intact for forward strip commutativity // VOICE-CALL-CC
+  const { cc } = (arguments[0] ?? {}) as VoiceCallStageProps // VOICE-CALL-CC
   const { controls, notice, mode, muted } = snapshot
   const live = snapshot.active || snapshot.starting
   const phone = usePhone()
@@ -142,6 +166,9 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
   /** The video call's framing: the chest close-up (full head and both hands), or the whole character (the small toggle in the top bar). */
   const [videoFraming, setVideoFraming] = useState<VideoFraming>('chest')
   const [collapsed, setCollapsed] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false) // VOICE-CALL-CC
+  const [pillImgFailed, setPillImgFailed] = useState<string | null>(null) // VOICE-CALL-CC
+  const [darkTheme, setDarkTheme] = useState(() => (STUDIO_VOICE_CALL_CC_ENABLED && typeof document !== 'undefined' ? document.documentElement.classList.contains('dark') : false)) // VOICE-CALL-CC
   const art = useSceneArt(pack, live && mode === 'video')
   useLevelVariable(ringRef, getLevel, live && !snapshot.reducedMotion && (snapshot.holding || snapshot.scene === 'speaking'))
   const voiceProfile = React.useSyncExternalStore(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? subscribeVoiceStageProfileBinding : noopVoiceProfileSubscribe, () => (STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? getVoiceStageProfileBinding() : null), () => (STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? getVoiceStageProfileBinding() : null)) // VOICE-PRESENTER-PROFILE
@@ -173,6 +200,20 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
     return () => watchCanvas.disconnect() // COMP12-VOICE-TIMING-WIRING
   }, [live, mode, collapsed]) // COMP12-VOICE-TIMING-WIRING
 
+  useEffect(() => { // VOICE-CALL-CC
+    if (!STUDIO_VOICE_CALL_CC_ENABLED || !live || typeof document === 'undefined') return // VOICE-CALL-CC
+    const syncDark = () => setDarkTheme(document.documentElement.classList.contains('dark')) // VOICE-CALL-CC
+    syncDark() // VOICE-CALL-CC
+    if (typeof MutationObserver === 'undefined') return // VOICE-CALL-CC
+    const obs = new MutationObserver(syncDark) // VOICE-CALL-CC
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] }) // VOICE-CALL-CC
+    return () => obs.disconnect() // VOICE-CALL-CC
+  }, [live]) // VOICE-CALL-CC
+
+  useEffect(() => { // VOICE-CALL-CC
+    if (!live) setMenuOpen(false) // VOICE-CALL-CC
+  }, [live]) // VOICE-CALL-CC
+
   const noticeBlock = notice ? (
     <div className="studio-voice-notice" role="alert" data-studio-voice-notice={notice.kind}>
       <div>
@@ -199,6 +240,10 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
   const panelWidth = canvasSize.width > 0 ? canvasSize.width : stageWidth // COMP12-VOICE-TIMING-WIRING
   const panelHeight = canvasSize.height > 0 ? canvasSize.height : height // COMP12-VOICE-TIMING-WIRING
   const centerOffsetRatio = fullBleedCenterOffsetRatio({ phone, transcriptOpen: !collapsed, transcriptSide: 'bottom' }) // COMP12-VOICE-TIMING-WIRING
+  const ccActive = Boolean(STUDIO_VOICE_CALL_CC_ENABLED && cc) // VOICE-CALL-CC
+  const questionOpen = Boolean(ccActive && cc?.question && !menuOpen) // VOICE-CALL-CC
+  const sheetOpen = Boolean(ccActive && (menuOpen || questionOpen)) // VOICE-CALL-CC
+  const ccSheetKind: 'menu' | 'questions' | 'none' = menuOpen ? 'menu' : questionOpen ? 'questions' : 'none' // VOICE-CALL-CC
   const body = (
     <section
       ref={rootRef}
@@ -213,14 +258,37 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
       data-voice-muted={muted ? 'true' : 'false'}
       data-voice-active={snapshot.active ? 'true' : 'false'}
       {...(fullBleedVideo ? { 'data-studio-voice-fullbleed': 'true' } : {}) /* COMP12-VOICE-TIMING-WIRING */}
+      {...(ccActive && cc ? { 'data-voice-cc': 'true', 'data-voice-room': cc.room, 'data-voice-sheet': ccSheetKind } : {}) /* VOICE-CALL-CC */}
       aria-label={mode === 'video' ? 'Video call' : 'Audio call'}
       style={art ? ({ '--voice-scene-art': `url("${art}")` } as React.CSSProperties) : undefined}
     >
       <div ref={AVATAR_CLAY_SETTING_ENABLED ? canvasRef : undefined} className="studio-voice-canvas">
         <div className="studio-voice-top">
           <span className="studio-voice-chip" data-chip={snapshot.chip} role="status"><i aria-hidden />{snapshot.chip}</span>
+          {ccActive && cc ? (
+            <button
+              type="button"
+              className="studio-voice-cc-pill"
+              data-studio-voice-cc-pill="true"
+              data-open={menuOpen ? 'true' : 'false'}
+              aria-expanded={menuOpen}
+              aria-haspopup="dialog"
+              aria-label={`Companion: ${name}. Change companion, voice, or background`}
+              onClick={() => setMenuOpen(prev => !prev)}
+            >
+              <span className="studio-voice-cc-pill-avatar" aria-hidden="true">
+                {pillImgFailed !== pack ? (
+                  <img src={portraitUrl(pack)} alt="" onError={() => setPillImgFailed(pack)} />
+                ) : (
+                  <span>{initialsFor(name)}</span>
+                )}
+              </span>
+              <span className="studio-voice-cc-pill-name">{name}</span>
+              <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
+          ) : null}
           <div className="studio-voice-tools">
-            {choices.length > 1 ? (
+            {!ccActive && choices.length > 1 ? (
               <button type="button" className="studio-voice-pack" data-studio-voice-character={pack} onClick={onChooseCompanion} aria-label={`Character: ${name}. Switch to ${companionName(nextCompanion(pack, choices))}`} title={`Switch to ${companionName(nextCompanion(pack, choices))}`}>
                 <Repeat aria-hidden className="h-3.5 w-3.5" />{name}
                 {choices.length > 2 ? <span className="studio-voice-pack-dots" aria-hidden>{choices.map(choice => <i key={choice} data-choice={choice} data-on={choice === pack ? 'true' : 'false'} />)}</span> : null}
@@ -243,7 +311,7 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
           </div>
         </div>
         {noticeBlock}
-        {mode === 'video' ? (
+        {mode === 'video' && !sheetOpen ? (
               <button type="button" className="studio-voice-icon studio-voice-framing" data-studio-voice-framing={videoFraming} aria-pressed={videoFraming === 'full'} onClick={() => setVideoFraming(videoFraming === 'full' ? 'chest' : 'full')} aria-label={videoFraming === 'full' ? 'Show close-up' : 'Show full length'} title={videoFraming === 'full' ? 'Close-up' : 'Full length'}>
                 {videoFraming === 'full' ? <Minimize2 aria-hidden className="h-4 w-4" /> : <Maximize2 aria-hidden className="h-4 w-4" />}
               </button>
@@ -251,7 +319,11 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
         <div className="studio-voice-figure">
           {mode === 'video' ? (
             <div ref={ringRef} className="studio-voice-actor" data-ring={snapshot.scene}>
+              {ccActive && cc ? (
+                <CcCompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {})} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {})} backgroundRoom={cc.room} darkTheme={darkTheme} sheetOpen={sheetOpen} />
+              ) : (
               <StageCompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {}) /* COMP12-VOICE-TIMING-WIRING */} />
+              )}
             </div>
           ) : (
             <div ref={ringRef} className="studio-voice-halo" data-ring={snapshot.scene}>
@@ -262,10 +334,17 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
             </div>
           )}
         </div>
+        {!sheetOpen ? (
         <div className="studio-voice-lines">
           {subtitle ? <p className="studio-voice-caption" data-studio-voice-caption="line" aria-live="off">{subtitle}</p> : null}
           {status ? <p className={snapshot.progress && !muted && !snapshot.starting ? 'studio-voice-progress' : 'studio-voice-hint'} data-studio-voice-status={snapshot.progress && !muted && !snapshot.starting ? 'progress' : 'hint'}>{status}</p> : null}
         </div>
+        ) : questionOpen && snapshot.caption ? (
+        <div className="studio-voice-cc-question-caption">
+          <p className="studio-voice-caption" data-studio-voice-caption="line" aria-live="off">{snapshot.caption}</p>
+        </div>
+        ) : null}
+        {!sheetOpen ? (
         <div className="studio-voice-talk-row">
           <button
             type="button"
@@ -286,8 +365,41 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
             <span>{talkLabel({ holding: snapshot.holding, latched: snapshot.latched, muted })}</span>
           </button>
         </div>
+        ) : null}
+        {ccActive && cc && menuOpen && cc.MenuComponent ? (
+          <cc.MenuComponent
+            open={menuOpen}
+            pack={pack}
+            choices={choices}
+            names={names}
+            voiceId={cc.voiceId}
+            room={cc.room}
+            darkTheme={darkTheme}
+            onSelectCompanion={cc.onSelectCompanion}
+            onSelectVoice={cc.onSelectVoice}
+            onSelectRoom={cc.onSelectRoom}
+            onClose={() => setMenuOpen(false)}
+          />
+        ) : null}
+        {ccActive && cc && questionOpen && cc.question && cc.QuestionSheetComponent ? (
+          <cc.QuestionSheetComponent
+            question={cc.question}
+            readingAloud={cc.readingQuestions}
+            holding={snapshot.holding}
+            latched={snapshot.latched}
+            muted={muted}
+            canTalk={controls.talk}
+            onReadAloud={cc.onReadQuestionsAloud}
+            onStopReading={cc.onStopReadingQuestions}
+            onInterruptReading={cc.onStopReadingQuestions}
+            onSubmitAnswers={cc.onSubmitAnswers}
+            onActionClick={cc.onActionClick}
+            onTalkPress={onTalkPress}
+            onTalkRelease={onTalkRelease}
+          />
+        ) : null}
       </div>
-      <Transcript snapshot={snapshot} name={name} collapsed={collapsed} onToggle={() => setCollapsed(value => !value)} />
+      {!sheetOpen ? <Transcript snapshot={snapshot} name={name} collapsed={collapsed} onToggle={() => setCollapsed(value => !value)} /> : null}
     </section>
   )
   return portalTo ? createPortal(body, portalTo) : body

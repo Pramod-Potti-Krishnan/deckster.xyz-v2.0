@@ -17,6 +17,7 @@ import { VoiceRouterError, type VoiceRouterPort } from '@/lib/studio-voice-call-
 import { askAnswerKey } from '@/lib/director-ask-identity'
 import { voiceTtsCacheKey } from '@/lib/studio-voice-presenter-profile' // VOICE-PRESENTER-PROFILE
 import type { UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
+import { QUESTION_CARD_SHORT_PROMPT, STUDIO_VOICE_CALL_CC_ENABLED, extractQuestionSetFromFrame, formatQuestionSetForSpeech, isReadQuestionsAloudCommand, type ActiveCallQuestion } from '@/lib/studio-voice-call-cc' // VOICE-CALL-CC
 
 export interface VoiceRecording {
   /** Stop and return what was heard: the audio, how long, and the loudest the microphone got (0..1). */
@@ -83,6 +84,8 @@ export interface VoiceCallSnapshot {
   /** What was said so far in this call, oldest first (the live transcript). */
   transcript: readonly TranscriptEntry[]
   controls: CallControls
+  activeQuestion?: ActiveCallQuestion | null // VOICE-CALL-CC
+  readingQuestions?: boolean // VOICE-CALL-CC
 }
 
 export interface VoiceCallOptions {
@@ -180,6 +183,8 @@ export class VoiceCallController {
   private quietSince = 0
   /** The buttons of the card Director has open (its action_request), until it moves on or the user answers. */
   private openAction: { messageId: string; timestamp: unknown; actions: VoiceAction[] } | null = null
+  private activeQuestion: ActiveCallQuestion | null = null // VOICE-CALL-CC
+  private readingQuestions = false // VOICE-CALL-CC
 
   constructor(options: VoiceCallOptions) {
     this.env = options.env
@@ -222,6 +227,7 @@ export class VoiceCallController {
       active: this.active, starting: this.starting, phase: this.cs.phase, scene, chip: chipLabel(scene), dance: this.track.dance,
       caption: this.caption, progress: progressCaption(this.status, scene), notice: this.notice, mode: this.mode, muted: this.muted, reducedMotion: this.env.reducedMotion(), holding: this.holding, latched: this.latched, transcript: this.transcript,
       controls: callControls({ active: this.active, starting: this.starting, phase: this.cs.phase, speakingNow: this.speakingNow, connected: this.isConnected(), muted: this.muted }),
+      ...(STUDIO_VOICE_CALL_CC_ENABLED ? { activeQuestion: this.activeQuestion, readingQuestions: this.readingQuestions } : {}), // VOICE-CALL-CC
     }
   }
 
@@ -264,6 +270,8 @@ export class VoiceCallController {
     this.status = null
     this.progressLine = null
     this.openAction = null
+    this.activeQuestion = null // VOICE-CALL-CC
+    this.readingQuestions = false // VOICE-CALL-CC
     this.beatHidden = false
     this.replyLeadUntil = 0
     this.meter = new CallCostMeter()
@@ -297,6 +305,8 @@ export class VoiceCallController {
     this.owedReplies = 0
     this.progressLine = null
     this.openAction = null
+    this.activeQuestion = null // VOICE-CALL-CC
+    this.readingQuestions = false // VOICE-CALL-CC
     this.track = initialDirectorTrack()
     this.emit()
   }
@@ -392,10 +402,53 @@ export class VoiceCallController {
   /** Stop: what Director is saying, and a turn that is still pending (not the build: that has its own Stop). */
   stop(): void {
     if (!this.active) return
+    if (STUDIO_VOICE_CALL_CC_ENABLED) this.readingQuestions = false // VOICE-CALL-CC
     this.dispatch({ type: 'skip' })
     this.awaiting = null
     this.emit()
   }
+
+  /** CC-3: Read the currently open question set aloud on explicit request (never sends a chat message). */ // VOICE-CALL-CC
+  readQuestionSetAloud(text?: string): void { // VOICE-CALL-CC
+    if (!STUDIO_VOICE_CALL_CC_ENABLED || !this.active || this.disposed || this.speechOff) return // VOICE-CALL-CC
+    const spoken = (typeof text === 'string' && text.trim()) ? text.trim() : (this.activeQuestion ? formatQuestionSetForSpeech(this.activeQuestion.questionSet) : '') // VOICE-CALL-CC
+    const sentences = spoken ? splitSentences(cleanForSpeech(spoken)) : [] // VOICE-CALL-CC
+    if (!sentences.length) return // VOICE-CALL-CC
+    this.stopSpeech() // VOICE-CALL-CC
+    this.readingQuestions = true // VOICE-CALL-CC
+    this.quietSince = this.env.now() // VOICE-CALL-CC
+    const turn = this.openSpeechTurn() // VOICE-CALL-CC
+    this.replyLeadUntil = this.env.now() // VOICE-CALL-CC
+    for (const sentence of sentences) this.enqueue(sentence, 'reply', turn, true) // VOICE-CALL-CC
+    this.dispatch({ type: 'reply_done', turn }) // VOICE-CALL-CC
+    this.pump() // VOICE-CALL-CC
+    this.emit() // VOICE-CALL-CC
+  } // VOICE-CALL-CC
+
+  /** CC-3: Interrupt read-aloud speech cleanly when the user clicks an option, types, or presses Stop reading. */ // VOICE-CALL-CC
+  stopReadingQuestions(): void { // VOICE-CALL-CC
+    if (!STUDIO_VOICE_CALL_CC_ENABLED || !this.active) return // VOICE-CALL-CC
+    if (!this.readingQuestions && !this.speakingNow && !this.playing && !this.queue.length) return // VOICE-CALL-CC
+    this.readingQuestions = false // VOICE-CALL-CC
+    this.stopSpeech() // VOICE-CALL-CC
+    if (this.cs.phase === 'speaking' || (this.cs.phase === 'thinking' && !this.awaiting)) this.dispatch({ type: 'skip' }) // VOICE-CALL-CC
+    if (this.activeQuestion) this.caption = QUESTION_CARD_SHORT_PROMPT // VOICE-CALL-CC
+    this.emit() // VOICE-CALL-CC
+  } // VOICE-CALL-CC
+
+  /** CC-3: Close the in-call question sheet after the user submits answers from the card. */ // VOICE-CALL-CC
+  dismissActiveQuestion(): void { // VOICE-CALL-CC
+    if (!STUDIO_VOICE_CALL_CC_ENABLED) return // VOICE-CALL-CC
+    if (!this.activeQuestion && !this.readingQuestions) return // VOICE-CALL-CC
+    this.activeQuestion = null // VOICE-CALL-CC
+    this.openAction = null // VOICE-CALL-CC
+    if (this.readingQuestions) { // VOICE-CALL-CC
+      this.readingQuestions = false // VOICE-CALL-CC
+      this.stopSpeech() // VOICE-CALL-CC
+      if (this.cs.phase === 'speaking') this.dispatch({ type: 'skip' }) // VOICE-CALL-CC
+    } // VOICE-CALL-CC
+    this.emit() // VOICE-CALL-CC
+  } // VOICE-CALL-CC
 
   private beginTurn(turn: number, audio: Blob): void {
     const now = this.env.now()
@@ -422,6 +475,13 @@ export class VoiceCallController {
     this.awaiting.transcribedAt = now
     this.awaiting.lastActivity = now
     this.quietSince = now
+    if (STUDIO_VOICE_CALL_CC_ENABLED && this.activeQuestion && isReadQuestionsAloudCommand(text)) { // VOICE-CALL-CC
+      this.awaiting = null // VOICE-CALL-CC
+      this.dispatch({ type: 'reply_done', turn }) // VOICE-CALL-CC
+      this.dispatch({ type: 'audio_drained', turn }) // VOICE-CALL-CC
+      this.readQuestionSetAloud() // VOICE-CALL-CC
+      return // VOICE-CALL-CC
+    } // VOICE-CALL-CC
     // A card is open and the words are plainly its answer ("yes" to the plan): the card's own button is pressed, as a voice turn. Anything else is a plain voice message.
     const open = this.openAction
     const action = open ? matchSpokenAnswer(text, open.actions) : null
@@ -495,6 +555,8 @@ export class VoiceCallController {
     if ((type === 'chat_message' || type === 'action_request') && this.awaiting) this.awaiting.replyTextArrived = true
     // a card with buttons is open until Director moves on; a new turn of Director's closes it
     if (closesOpenAction(frame)) this.openAction = null
+    if (STUDIO_VOICE_CALL_CC_ENABLED && closesOpenAction(frame)) { this.activeQuestion = null; this.readingQuestions = false } // VOICE-CALL-CC
+    if (STUDIO_VOICE_CALL_CC_ENABLED) { const q = extractQuestionSetFromFrame(frame, askAnswerKey); if (q) { this.activeQuestion = q; this.readingQuestions = false } } // VOICE-CALL-CC
     const buttons = actionsFromFrame(frame)
     if (buttons && typeof id === 'string' && id) this.openAction = { messageId: id, timestamp: (frame as { timestamp?: unknown }).timestamp, actions: buttons }
     if ((type === 'chat_message' && signal?.kind === 'reporting') || (type === 'action_request' && signal?.kind === 'waiting')) this.heardReply(frame)
@@ -510,6 +572,10 @@ export class VoiceCallController {
     this.progressLine = null // a status is only worth saying while the wait goes on: once the reply (or the card) is here, the status it came before is stale, not said after it
     if (!awaiting && this.owedReplies > 0) { this.owedReplies--; return } // the reply to a turn the user cancelled: it is in the chat, it is not said (also when the user is already talking: the debt is paid either way)
     if (this.cs.phase === 'listening') return // the user is talking: the reply is in the chat, and nothing talks over them
+    if (STUDIO_VOICE_CALL_CC_ENABLED && this.activeQuestion && typeof frame === 'object' && frame !== null && (frame as { message_id?: unknown }).message_id === this.activeQuestion.messageId) { // VOICE-CALL-CC
+      this.speakCcQuestionPrompt(awaiting) // VOICE-CALL-CC
+      return // VOICE-CALL-CC
+    } // VOICE-CALL-CC
     const spoken = spokenLineFromFrame(frame)
     const sentences = spoken ? splitSentences(cleanForSpeech(spoken)) : []
     if (spoken && sentences.length) this.showCaption(spoken)
@@ -528,6 +594,24 @@ export class VoiceCallController {
     this.dispatch({ type: 'reply_done', turn })
     this.pump()
   }
+
+  private speakCcQuestionPrompt(awaiting: Awaiting | null): void { // VOICE-CALL-CC
+    const sentences = splitSentences(cleanForSpeech(QUESTION_CARD_SHORT_PROMPT)) // VOICE-CALL-CC
+    this.showCaption(QUESTION_CARD_SHORT_PROMPT) // VOICE-CALL-CC
+    if (awaiting && (!sentences.length || this.speechOff)) { // VOICE-CALL-CC
+      this.awaiting = null // VOICE-CALL-CC
+      this.dispatch({ type: 'reply_done', turn: this.cs.turn }) // VOICE-CALL-CC
+      this.dispatch({ type: 'audio_drained', turn: this.cs.turn }) // VOICE-CALL-CC
+      return // VOICE-CALL-CC
+    } // VOICE-CALL-CC
+    if (!sentences.length || this.speechOff) return // VOICE-CALL-CC
+    const turn = this.openSpeechTurn() // VOICE-CALL-CC
+    this.replyLeadUntil = this.env.now() + REPLY_LEAD_MS // VOICE-CALL-CC
+    for (const sentence of sentences) this.enqueue(sentence, 'reply', turn, true) // VOICE-CALL-CC
+    this.awaiting = null // VOICE-CALL-CC
+    this.dispatch({ type: 'reply_done', turn }) // VOICE-CALL-CC
+    this.pump() // VOICE-CALL-CC
+  } // VOICE-CALL-CC
 
   /** A spoken progress line on a status_update, a build_phase or a deck-scope build_event. The Director sends one for most progress frames; whether it is worth saying is the client's call (Garud's rules, P4-18 section 5): only the newest waits, and it is said when it has been quiet for 4 s and the last one was at least 6 s ago. */
   private heardProgress(line: string): void {
@@ -627,6 +711,7 @@ export class VoiceCallController {
   /** Nothing left to play: the reply's last sentence is done, so the turn is too. */
   private afterSpeech(): void {
     if (this.playing || this.queue.length) return
+    if (STUDIO_VOICE_CALL_CC_ENABLED && this.readingQuestions) { this.readingQuestions = false; if (this.activeQuestion) this.caption = QUESTION_CARD_SHORT_PROMPT } // VOICE-CALL-CC
     if (this.cs.replyDone && (this.cs.phase === 'speaking' || this.cs.phase === 'thinking')) { this.dispatch({ type: 'audio_drained', turn: this.cs.turn }); this.emit() }
   }
 
@@ -696,6 +781,7 @@ export class VoiceCallController {
     if (!this.active || this.disposed) return
     const now = this.env.now()
     if (this.latched && now - this.pressedAt >= LATCH_MAX_MS) { void this.pttUp(); return } // a tap-latched microphone left on is sent after a minute
+    if (STUDIO_VOICE_CALL_CC_ENABLED && this.activeQuestion && !this.speakingNow && !this.playing && now >= this.captionUntil) this.captionUntil = now + CAPTION_HOLD_MS // VOICE-CALL-CC
     if (this.caption && !this.speakingNow && !this.playing && now >= this.captionUntil) this.caption = null
     if (!this.playing && this.queue.length) this.pump()
     const awaiting = this.awaiting
