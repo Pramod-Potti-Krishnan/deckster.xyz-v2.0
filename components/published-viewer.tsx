@@ -27,6 +27,8 @@ import {
   useUnreadThreadCount,
   type FaqItemView,
 } from '@/components/published-qa-panel'
+import { STUDIO_COMP3_FLOATING_TILE_ENABLED } from '@/lib/studio-comp3-floating-tile'
+import { FloatingPresenterTile } from '@/components/publish/floating-presenter-tile'
 
 import './studio-published-viewer.css'
 
@@ -289,6 +291,13 @@ export function PublishedViewer({
                 setPresentingOwner(null)
                 if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
               }}
+            />
+          )}
+          {STUDIO_COMP3_FLOATING_TILE_ENABLED && (
+            <FloatingPresenterTile
+              deckKey={slug}
+              qaOpen={qaOpen}
+              caption={title}
             />
           )}
         </div>

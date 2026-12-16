@@ -1,0 +1,395 @@
+/* OWNER-G (CA2-231 / COMP-3 / AV-G8 & AV-G10):
+ * Floating Presenter Tile & per-deck opt-in switches.
+ * Strictly scoped to [data-studio-comp3-tile] and [data-studio-comp3-opt-in].
+ */
+
+[data-studio-published-viewer="true"] .studio-published-slide:has([data-studio-comp3-tile="root"]) {
+  position: relative;
+}
+
+[data-studio-comp3-tile="root"] {
+  position: absolute;
+  z-index: 30;
+  box-sizing: border-box;
+  user-select: none;
+  touch-action: none;
+  font-family: inherit;
+}
+
+[data-studio-comp3-tile="root"] .comp3-tile-card {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  box-shadow: 0 12px 28px rgba(10, 18, 16, 0.32);
+  background: #ebe6df;
+  display: flex;
+  flex-direction: column;
+}
+
+[data-studio-comp3-tile="root"][data-comp3-theme="dark"] .comp3-tile-card {
+  border-color: rgba(242, 247, 245, 0.22);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.52);
+  background: #1b2426;
+}
+
+/* Room & desk backdrops matching Companion Call rooms (studio, library, city, plain) */
+[data-studio-comp3-tile="root"][data-comp3-room="studio"] .comp3-tile-stage {
+  background: linear-gradient(180deg, #ede5d8 0%, #dfd2be 68%, #c6b49c 68%, #b39f84 100%);
+}
+[data-studio-comp3-tile="root"][data-comp3-room="studio"][data-comp3-theme="dark"] .comp3-tile-stage {
+  background: linear-gradient(180deg, #222a33 0%, #192028 68%, #2e2620 68%, #241d18 100%);
+}
+
+[data-studio-comp3-tile="root"][data-comp3-room="library"] .comp3-tile-stage {
+  background: linear-gradient(180deg, #dfd4c2 0%, #cbb99e 68%, #8e6c4f 68%, #73553b 100%);
+}
+[data-studio-comp3-tile="root"][data-comp3-room="library"][data-comp3-theme="dark"] .comp3-tile-stage {
+  background: linear-gradient(180deg, #271f1a 0%, #1d1714 68%, #3c2a1d 68%, #2b1e15 100%);
+}
+
+[data-studio-comp3-tile="root"][data-comp3-room="city"] .comp3-tile-stage {
+  background: linear-gradient(180deg, #c9d8e5 0%, #dce6ee 68%, #9aa7b3 68%, #7f8d9a 100%);
+}
+[data-studio-comp3-tile="root"][data-comp3-room="city"][data-comp3-theme="dark"] .comp3-tile-stage {
+  background: linear-gradient(180deg, #152130 0%, #1c2c3f 68%, #232d38 68%, #182028 100%);
+}
+
+[data-studio-comp3-tile="root"][data-comp3-room="plain"] .comp3-tile-stage {
+  background: linear-gradient(180deg, #f3f5f4 0%, #e7ece9 68%, #d2dbd6 68%, #c3cfc8 100%);
+}
+[data-studio-comp3-tile="root"][data-comp3-room="plain"][data-comp3-theme="dark"] .comp3-tile-stage {
+  background: linear-gradient(180deg, #1b2425 0%, #151c1d 68%, #222d2e 68%, #1a2324 100%);
+}
+
+[data-studio-comp3-tile="root"] .comp3-tile-stage {
+  position: relative;
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
+  cursor: grab;
+}
+
+[data-studio-comp3-tile="root"] .comp3-tile-stage:active {
+  cursor: grabbing;
+}
+
+[data-studio-comp3-tile="root"] .comp3-tile-player-slot {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  pointer-events: none;
+}
+
+[data-studio-comp3-tile="root"] .comp3-tile-fallback-portrait {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  gap: 4px;
+}
+
+[data-studio-comp3-tile="root"] .comp3-tile-avatar-disc {
+  width: 52px;
+  height: 52px;
+  border-radius: 9999px;
+  background: #172320;
+  color: #ffffff;
+  font-weight: 600;
+  font-size: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+
+[data-studio-comp3-tile="root"] .comp3-tile-topbar {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  z-index: 3;
+}
+
+[data-studio-comp3-tile="root"] .comp3-tile-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  background: #172320;
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+[data-studio-comp3-tile="root"][data-comp3-theme="dark"] .comp3-tile-badge {
+  background: #0d1415;
+  color: #f8faf9;
+}
+
+[data-studio-comp3-tile="root"] .comp3-tile-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+[data-studio-comp3-tile="root"] .comp3-tile-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: #172320;
+  color: #ffffff;
+  cursor: pointer;
+  padding: 0;
+}
+
+[data-studio-comp3-tile="root"][data-comp3-theme="dark"] .comp3-tile-btn {
+  background: #0d1415;
+  color: #f8faf9;
+}
+
+[data-studio-comp3-tile="root"] .comp3-tile-btn:focus-visible,
+[data-studio-comp3-tile="root"] .comp3-chip-expand:focus-visible,
+[data-studio-comp3-tile="root"] .comp3-resize-handle:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+
+[data-studio-comp3-tile="root"] .comp3-tile-caption {
+  position: absolute;
+  left: 8px;
+  right: 26px;
+  bottom: 6px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: #141c1a;
+  color: #f8faf9;
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  z-index: 3;
+}
+
+[data-studio-comp3-tile="root"][data-comp3-theme="dark"] .comp3-tile-caption {
+  background: #0b1011;
+  color: #ffffff;
+}
+
+[data-studio-comp3-tile="root"] .comp3-resize-handle {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: #172320;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: nwse-resize;
+  z-index: 4;
+  padding: 0;
+}
+
+/* Minimized chip (<= 220x56) */
+[data-studio-comp3-tile="root"] .comp3-tile-chip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 100%;
+  max-width: 220px;
+  max-height: 56px;
+  padding: 6px 10px;
+  border-radius: 9999px;
+  background: #ffffff;
+  color: #172320;
+  border: 1px solid #cbd8d2;
+  box-shadow: 0 8px 20px rgba(10, 18, 16, 0.24);
+  cursor: grab;
+}
+
+[data-studio-comp3-tile="root"][data-comp3-theme="dark"] .comp3-tile-chip {
+  background: #162021;
+  color: #f2f7f5;
+  border-color: #3a4c49;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+}
+
+[data-studio-comp3-tile="root"] .comp3-chip-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+[data-studio-comp3-tile="root"] .comp3-chip-name {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-studio-comp3-tile="root"] .comp3-chip-role {
+  font-size: 10px;
+  line-height: 1.25;
+  color: #3f534c;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+[data-studio-comp3-tile="root"][data-comp3-theme="dark"] .comp3-chip-role {
+  color: #b8cac3;
+}
+
+[data-studio-comp3-tile="root"] .comp3-chip-expand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 9999px;
+  border: none;
+  background: #172320;
+  color: #ffffff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+[data-studio-comp3-tile="root"][data-comp3-theme="dark"] .comp3-chip-expand {
+  background: #0d1415;
+  color: #f8faf9;
+}
+
+/* AV-G8 Per-deck opt-in switches inside Publish Dialog */
+[data-studio-comp3-opt-in="section"] {
+  margin-top: 16px;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px solid #d5e1da;
+  background: #ffffff;
+  color: #172320;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dark [data-studio-comp3-opt-in="section"] {
+  border-color: #3a4c49;
+  background: #1b2627;
+  color: #f2f7f5;
+}
+
+[data-studio-comp3-opt-in="section"] .comp3-opt-in-heading {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  margin: 0;
+}
+
+[data-studio-comp3-opt-in="section"] .comp3-opt-in-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+[data-studio-comp3-opt-in="section"] .comp3-opt-in-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+[data-studio-comp3-opt-in="section"] .comp3-opt-in-label {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+[data-studio-comp3-opt-in="section"] .comp3-opt-in-help {
+  font-size: 11px;
+  line-height: 1.4;
+  color: #42554e;
+}
+
+.dark [data-studio-comp3-opt-in="section"] .comp3-opt-in-help {
+  color: #b8cac3;
+}
+
+[data-studio-comp3-opt-in="section"] .comp3-opt-in-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 40px;
+  height: 22px;
+  border-radius: 9999px;
+  border: none;
+  padding: 2px;
+  background: #576862;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease;
+}
+
+[data-studio-comp3-opt-in="section"] .comp3-opt-in-switch[aria-checked="true"] {
+  background: #1f6459;
+}
+
+.dark [data-studio-comp3-opt-in="section"] .comp3-opt-in-switch {
+  background: #4f605b;
+}
+
+.dark [data-studio-comp3-opt-in="section"] .comp3-opt-in-switch[aria-checked="true"] {
+  background: #287a6e;
+}
+
+[data-studio-comp3-opt-in="section"] .comp3-opt-in-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: #ffffff;
+  transform: translateX(0);
+  transition: transform 140ms ease;
+}
+
+[data-studio-comp3-opt-in="section"] .comp3-opt-in-switch[aria-checked="true"] .comp3-opt-in-thumb {
+  transform: translateX(18px);
+}

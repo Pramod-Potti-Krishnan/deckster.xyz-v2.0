@@ -48,6 +48,8 @@ import type { StudioPublishPreviewSource } from '@/lib/studio-publish-preview'
 import { STUDIO_TOP_BAR_V2_ENABLED } from '@/lib/studio-top-bar-v2'
 import { PublishManageDock, PublishPasscodeCounter, PublishPasscodeInput, PublishQuestionsBadge, publishedLink, useP2ManageFacts } from '@/components/publish-p2'
 import { audienceCopy, dialogSubtitle, narrationFact, passcodeShortBy, questionsFact, recordingVerdict, STUDIO_P2_PUBLISH_ENABLED as STUDIO_P2_PUBLISH } from '@/lib/studio-p2-publish'
+import { STUDIO_COMP3_FLOATING_TILE_ENABLED } from '@/lib/studio-comp3-floating-tile'
+import { PublishCompanionOptInSwitches } from '@/components/publish/floating-presenter-tile'
 import './studio-publish.css'
 
 const STUDIO_PUBLISH = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
@@ -1066,6 +1068,12 @@ export function PublishDialog({
           slug={record.slug}
           hasBudget={Boolean(record.narrationBudgetMinutes)}
         />
+        {STUDIO_COMP3_FLOATING_TILE_ENABLED && (
+          <PublishCompanionOptInSwitches
+            deckKey={record.slug || sessionId}
+            disabled={busy}
+          />
+        )}
       </TabsContent>
       {STUDIO_PUBLISH && <TabsContent value="viewer" className="mt-4">
         <StudioPublishViewerSummary record={record} sessionId={sessionId} isLoading={isLoading} loadError={loadError} staleness={staleness} {...(STUDIO_P2_PUBLISH ? { deckPreview } : {})} />
