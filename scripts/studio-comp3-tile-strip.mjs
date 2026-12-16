@@ -14,6 +14,7 @@ export const STUDIO_COMP3_TILE_SCOPE_FILES = [
   'lib/studio-comp3-floating-tile.ts',
   'scripts/studio-comp3-tile-strip.mjs',
   'scripts/studio-later-changes.mjs',
+  'scripts/test-studio-p2-publish.mjs',
 ]
 
 export const STUDIO_COMP3_TILE_ENV_BLOCK = [
@@ -55,6 +56,15 @@ const PUBLISH_DIALOG_JSX_ADD =
   '          />\n' +
   '        )}\n'
 
+const P2_PUBLISH_TEST_IMPORT_ADD =
+  "import { stripStudioComp3Tile } from './studio-comp3-tile-strip.mjs' // LATER-CHANGES: registry read (COMP3-TILE): innermost strip for COMP-3 publish-dialog opt-in switches\n"
+
+const P2_PUBLISH_TEST_READ_NEW =
+  "const read = rel => stripP2Polish(rel, stripVoiceCore(rel, stripPl70StepBB3a(rel, stripStudioComp3Tile(rel, fs.readFileSync(path.join(root, rel), 'utf8'))))) // LATER-CHANGES: registry read (PL-70-STEPB-B3A): innermost, so the older strips see the file as it was before this change"
+
+const P2_PUBLISH_TEST_READ_OLD =
+  "const read = rel => stripP2Polish(rel, stripVoiceCore(rel, stripPl70StepBB3a(rel, fs.readFileSync(path.join(root, rel), 'utf8')))) // LATER-CHANGES: registry read (PL-70-STEPB-B3A): innermost, so the older strips see the file as it was before this change"
+
 function stripEnvBlock(text) {
   const block = STUDIO_COMP3_TILE_ENV_BLOCK.replace(/^\n+/, '').replace(/\n+$/, '')
   const at = text.indexOf(block)
@@ -83,6 +93,11 @@ export function stripStudioComp3Tile(rel, text) {
   }
   if (rel === '.env.example') {
     return stripEnvBlock(text)
+  }
+  if (rel === 'scripts/test-studio-p2-publish.mjs') {
+    return text
+      .replace(P2_PUBLISH_TEST_IMPORT_ADD, '')
+      .replace(P2_PUBLISH_TEST_READ_NEW, P2_PUBLISH_TEST_READ_OLD)
   }
   if (rel === 'scripts/studio-later-changes.mjs') {
     let out = text
