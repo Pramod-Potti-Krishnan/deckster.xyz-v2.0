@@ -133,7 +133,7 @@ export function stripAvatarThinkingGaze(rel, text) {
   for (const [needle, repl] of FILE_HUNKS[rel]) {
     if (out.includes(needle)) out = out.replace(needle, repl)
   }
-  if (out !== text && (rel === 'components/builder/voice-call/companion-player.tsx' || rel === 'components/builder/voice-call/layered-face.ts')) {
+  if (rel === 'components/builder/voice-call/companion-player.tsx' || rel === 'components/builder/voice-call/layered-face.ts') {
     return stripAvatarComp1Scene(rel, out)
   }
   return out

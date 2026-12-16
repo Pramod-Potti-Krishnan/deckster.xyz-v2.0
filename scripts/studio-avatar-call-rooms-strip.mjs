@@ -147,6 +147,10 @@ const RESIDUAL_COMPANION_PLAYER_HUNKS = [
     "  /** What is coming out of the speaker now (0..1), read every animation frame. */\n  getLevel: () => number\n}\n",
   ],
   [
+    "  drawPlan?: { k: number; ox: number; oy: number; src: { sx: number; sy: number; sw: number; sh: number }; dst: { x: number; y: number; w: number; h: number } } // AVATAR-COMP1-SCENE\n",
+    '',
+  ],
+  [
     "  /** Reduced motion: the face holds (closed mouth, no blink, no breath). */\n  reduced?: boolean\n  timingSignal?: UtteranceTimingSignal | null // AVATAR-FN14\n  skipBreathRedraw?: boolean // AVATAR-FN14\n  headAlpha?: number // AVATAR-FN14\n  offsetY?: number // AVATAR-FN14\n}\nexport type LayerPainter = (input: LayerPaintInput) => void",
     "  /** Reduced motion: the face holds (closed mouth, no blink, no breath). */\n  reduced?: boolean\n}\nexport type LayerPainter = (input: LayerPaintInput) => void",
   ],
