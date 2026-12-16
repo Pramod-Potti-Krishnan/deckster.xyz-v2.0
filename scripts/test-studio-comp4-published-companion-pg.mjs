@@ -18,11 +18,16 @@ assert.equal(stat.mode & 0o077, 0)
 assert.ok(fs.statSync(path.join(socket, '.s.PGSQL.54841')).isSocket())
 
 const schema = 'owf_case_' + randomBytes(6).toString('hex')
+const studioRole = schema + '_studio'
+const browserRole = schema + '_browser'
 const database = new URL('postgresql://owf_test@localhost:54841/owf_comp4_contract')
 database.searchParams.set('host', socket)
 database.searchParams.set('schema', schema)
 database.searchParams.set('sslmode', 'disable')
-const prisma = new PrismaClient({ datasourceUrl: database.href })
+const admin = new PrismaClient({ datasourceUrl: database.href })
+const appDatabase = new URL(database)
+appDatabase.username = studioRole
+const prisma = new PrismaClient({ datasourceUrl: appDatabase.href })
 const owner = 'fixture-owner'
 const slug = 'AvQaTest42'
 const tableSql = fs.readFileSync(path.join(root, 'prisma/sql/20261216_published_deck_companions.sql'), 'utf8')
@@ -100,20 +105,30 @@ function put(api, input, etag, origin = baseUrl) {
 }
 
 try {
-  const [connection] = await prisma.$queryRaw`
+  const [connection] = await admin.$queryRaw`
     SELECT current_database() AS db, inet_server_addr() IS NULL AS "localSocket",
       current_user AS role, current_setting('port') AS port
   `
   assert.deepEqual(connection, { db: 'owf_comp4_contract', localSocket: true, role: 'owf_test', port: '54841' })
 
-  psql(`CREATE SCHEMA ${schema}; SET search_path TO ${schema};
+  psql(`CREATE ROLE ${studioRole} LOGIN NOSUPERUSER NOBYPASSRLS;
+    CREATE ROLE ${browserRole} NOLOGIN NOSUPERUSER NOBYPASSRLS;
+    CREATE SCHEMA ${schema} AUTHORIZATION ${studioRole};
+    GRANT USAGE ON SCHEMA ${schema} TO ${browserRole};
+    SET ROLE ${studioRole};
+    SET search_path TO ${schema};
     CREATE TABLE "fe_published_decks" (
       id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL,
       version INTEGER NOT NULL DEFAULT 1, visibility TEXT NOT NULL DEFAULT 'unlisted',
       passcode_hash TEXT, revoked_at TIMESTAMP(3), qa_enabled BOOLEAN NOT NULL DEFAULT true
     );
     INSERT INTO "fe_published_decks" (id, slug, user_id)
-      VALUES ('fixture-id', '${slug}', '${owner}');`)
+      VALUES ('fixture-id', '${slug}', '${owner}'), ('browser-fixture-id', 'BrowserProbe', '${owner}');`)
+  const [applicationRole] = await prisma.$queryRaw`
+    SELECT current_user AS "name", rolsuper AS "superuser", rolbypassrls AS "bypass"
+    FROM pg_roles WHERE rolname = current_user
+  `
+  assert.deepEqual(applicationRole, { name: studioRole, superuser: false, bypass: false })
 
   const fixture = loadFixture()
   const api = fixture.load('app/api/publish/[slug]/companion/route.ts')
@@ -137,7 +152,8 @@ try {
   assert.equal(missing.status, 404)
   assert.deepEqual(await missing.json(), { error: 'Not found' })
 
-  psql('SET search_path TO ' + schema + ';\n' + tableSql)
+  psql(`SET ROLE ${studioRole}; SET search_path TO ${schema};\n${tableSql}
+    GRANT SELECT, INSERT, UPDATE ON "fe_published_deck_companions" TO ${browserRole};`)
   assert.equal(await resolvePublishedCompanion(slug, readCookies, 'answer'), null)
   const defaults = await get()
   assert.deepEqual(await defaults.json(), { answerEnabled: false, presentEnabled: false, companionId: 'felix' })
@@ -154,6 +170,24 @@ try {
     put(api, input, defaults.headers.get('ETag')),
   ])
   assert.deepEqual(racing.map((res) => res.status).sort(), [200, 409])
+  psql(`SET ROLE ${browserRole}; SET search_path TO ${schema};
+    DO $$
+    DECLARE changed INTEGER;
+    BEGIN
+      IF (SELECT count(*) FROM "fe_published_deck_companions") <> 0 THEN
+        RAISE EXCEPTION 'browser role can read companion choices';
+      END IF;
+      BEGIN
+        INSERT INTO "fe_published_deck_companions" ("published_deck_id") VALUES ('browser-fixture-id');
+        RAISE EXCEPTION 'browser role can insert a companion choice';
+      EXCEPTION WHEN insufficient_privilege THEN NULL;
+      END;
+      UPDATE "fe_published_deck_companions" SET "answer_enabled" = false;
+      GET DIAGNOSTICS changed = ROW_COUNT;
+      IF changed <> 0 THEN
+        RAISE EXCEPTION 'browser role can update a companion choice';
+      END IF;
+    END; $$;`)
   const authorized = await resolvePublishedCompanion(slug, readCookies, 'answer')
   assert.deepEqual(JSON.parse(JSON.stringify(authorized)), {
     answer: true, present: false, name: 'Bob', voiceId: 'alloy', kind: 'stock',
@@ -203,6 +237,8 @@ try {
 
   await clearPublishedCompanion(prisma, 'fixture-id', true)
   assert.equal((await prisma.$queryRaw`SELECT count(*) AS count FROM "fe_published_deck_companions"`)[0].count, 1n)
+  fixture.setCookie(unlockCookieValue(generatedSlug, 'rotated-fixture-hash'))
+  assert.equal((await portrait('answer-bob.webp', generatedSlug)).status, 302)
   await prisma.$executeRaw`UPDATE "fe_published_decks" SET revoked_at = CURRENT_TIMESTAMP WHERE slug = ${generatedSlug}`
   assert.equal((await portrait('answer-bob.webp', generatedSlug)).status, 404)
   await prisma.$transaction(async (tx) => {
@@ -211,9 +247,16 @@ try {
   })
   const revived = await api.GET(new Request(nextUrl), nextContext)
   assert.deepEqual(await revived.json(), { answerEnabled: false, presentEnabled: false, companionId: 'felix' })
+  const chosenAgain = await api.PUT(new Request(nextUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Origin: baseUrl, 'If-Match': revived.headers.get('ETag') },
+    body: JSON.stringify(input),
+  }), nextContext)
+  assert.equal(chosenAgain.status, 200)
+  assert.equal((await prisma.$queryRaw`SELECT count(*) AS count FROM "fe_published_deck_companions"`)[0].count, 1n)
   await prisma.$executeRaw`DELETE FROM "fe_published_decks" WHERE slug = ${generatedSlug}`
   assert.equal((await prisma.$queryRaw`SELECT count(*) AS count FROM "fe_published_deck_companions"`)[0].count, 0n)
   console.log('PASS isolated Postgres companion settings, mixed-case playback, denied access, races, opt-out and cascade')
 } finally {
-  await prisma.$disconnect()
+  await Promise.all([prisma.$disconnect(), admin.$disconnect()])
 }
