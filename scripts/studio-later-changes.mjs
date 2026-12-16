@@ -172,6 +172,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-avatar-stepb-uxv2-strip.mjs')).AVATAR_STEPB_UXV2_SCOPE_FILES, // LATER-CHANGE: OWNER-F, CA2-258 Studio Step B UXV-2 / AV-G9 / G-PAY-1 seam (NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_UXV2_ENABLED)
   ...(await import('./studio-avatar-bob-alloy-spawn-429-strip.mjs')).AVATAR_BOB_ALLOY_SPAWN_429_SCOPE_FILES, // LATER-CHANGE: OWNER-F, Bob alloy voice default, spawn 429 cap forwarding, and authenticated candidate preview proxy (no new flag; no .env.example block)
   ...(await import('./studio-voice-bar-end-call-fit-strip.mjs')).STUDIO_VOICE_BAR_END_CALL_FIT_SCOPE_FILES, // LATER-CHANGE: OWNER-G, keep voice call End call button visible on 420px and narrow columns when voice picker is shown (CSS-only; no new flag; no .env.example block)
+  ...(await import('./studio-g-pay-1-strip.mjs')).STUDIO_G_PAY_1_SCOPE_FILES, // LATER-CHANGE: OWNER-G, G-PAY-1 (CA2-258) own-companion generation payment gate, shortfall checkout, exact-once refund and webhook idempotency (NEXT_PUBLIC_STUDIO_COMPANION_PAYMENT_ENABLED / STUDIO_COMPANION_PAYMENT_ENABLED)
   // one line per later change, above this comment
 ])
 
@@ -282,6 +283,7 @@ export const LATER_ENV_BLOCKS = [
   (await import('./studio-avatar-comp2-strip.mjs')).AVATAR_COMP2_ENV_BLOCK, // LATER-CHANGE: OWNER-F, CA2-228 F-N5 COMP-2 primary companion contract and /api/avatar/companions persistence (NEXT_PUBLIC_STUDIO_AVATAR_PRIMARY_COMPANION_ENABLED)
   (await import('./studio-avatar-comp34-strip.mjs')).AVATAR_COMP34_ENV_BLOCK, // LATER-CHANGE: OWNER-F, COMP-3/COMP-4 floating tile playback route and helper player (NEXT_PUBLIC_STUDIO_AVATAR_TILE_PLAYBACK_ENABLED / NEXT_PUBLIC_STUDIO_AVATAR_HELPER_PLAYER_ENABLED)
   (await import('./studio-avatar-stepb-uxv2-strip.mjs')).AVATAR_STEPB_UXV2_ENV_BLOCK, // LATER-CHANGE: OWNER-F, CA2-258 Studio Step B UXV-2 / AV-G9 / G-PAY-1 seam (NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_UXV2_ENABLED)
+  (await import('./studio-g-pay-1-strip.mjs')).STUDIO_G_PAY_1_ENV_BLOCK, // LATER-CHANGE: OWNER-G, G-PAY-1 (CA2-258) own-companion generation payment gate, shortfall checkout, exact-once refund and webhook idempotency (NEXT_PUBLIC_STUDIO_COMPANION_PAYMENT_ENABLED / STUDIO_COMPANION_PAYMENT_ENABLED)
   // one line per later change, above this comment
 ]
 
@@ -430,6 +432,7 @@ export const LATER_STRIPS = [
   (await import('./studio-avatar-stepb-uxv2-strip.mjs')).stripAvatarStepbUxv2, // LATER-CHANGE: OWNER-F, CA2-258 Studio Step B UXV-2 / AV-G9 / G-PAY-1 seam (NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_UXV2_ENABLED)
   (await import('./studio-avatar-bob-alloy-spawn-429-strip.mjs')).stripAvatarBobAlloySpawn429, // LATER-CHANGE: OWNER-F, Bob alloy voice default, spawn 429 cap forwarding, and authenticated candidate preview proxy (no new flag; no .env.example block)
   (await import('./studio-voice-bar-end-call-fit-strip.mjs')).stripStudioVoiceBarEndCallFit, // LATER-CHANGE: OWNER-G, keep voice call End call button visible on 420px and narrow columns when voice picker is shown (CSS-only; no new flag; no .env.example block)
+  (await import('./studio-g-pay-1-strip.mjs')).stripStudioGPay1, // LATER-CHANGE: OWNER-G, G-PAY-1 (CA2-258) own-companion generation payment gate, shortfall checkout, exact-once refund and webhook idempotency (NEXT_PUBLIC_STUDIO_COMPANION_PAYMENT_ENABLED / STUDIO_COMPANION_PAYMENT_ENABLED)
   // one line per later change, above this comment
 ]
 
