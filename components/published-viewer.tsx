@@ -29,7 +29,7 @@ import {
 } from '@/components/published-qa-panel'
 
 import './studio-published-viewer.css'
-import { STUDIO_COMP4_HELPER_QA_ENABLED } from '@/lib/studio-comp4-helper-qa'
+import { STUDIO_COMP4_HELPER_QA_ENABLED, shouldUseCompanionQaHelper } from '@/lib/studio-comp4-helper-qa'
 import { CompanionQaHelper } from '@/components/publish/companion-qa-helper'
 
 const STUDIO_PUBLISHED = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
@@ -298,18 +298,7 @@ export function PublishedViewer({
 
         {/* Hidden in fullscreen: presenting is the one moment the deck should
             own the whole screen. */}
-        {qaAvailable && !isFullscreen && (
-          <PublishedQaPanel
-            slug={slug}
-            ownerName={ownerName}
-            initialFaq={initialFaq}
-            qaEnabled={qaEnabled}
-            open={qaOpen}
-            onClose={() => setQaOpen(false)}
-            onCiteSlide={handleCiteSlide}
-          />
-        )}
-        {STUDIO_COMP4_HELPER_QA_ENABLED && qaAvailable && !isFullscreen && (
+        {qaAvailable && !isFullscreen && (STUDIO_COMP4_HELPER_QA_ENABLED && shouldUseCompanionQaHelper(STUDIO_COMP4_HELPER_QA_ENABLED, qaEnabled, slug) ? (
           <CompanionQaHelper
             slug={slug}
             groundedQaEnabled={qaEnabled}
@@ -319,7 +308,17 @@ export function PublishedViewer({
             presenterPlaying={presenting}
             onPausePresenter={() => setPresentingOwner(null)}
           />
-        )}
+        ) : (
+          <PublishedQaPanel
+            slug={slug}
+            ownerName={ownerName}
+            initialFaq={initialFaq}
+            qaEnabled={qaEnabled}
+            open={qaOpen}
+            onClose={() => setQaOpen(false)}
+            onCiteSlide={handleCiteSlide}
+          />
+        ))}
       </div>
 
       {/* Footer — the viral loop */}

@@ -119,6 +119,19 @@ export function readDeckHelperOptIn(
   return false
 }
 
+export function shouldUseCompanionQaHelper(
+  flagEnabled: boolean,
+  groundedQaEnabled: boolean,
+  deckKey: string | null | undefined,
+  storage?: StorageLike | null,
+): boolean {
+  return (
+    flagEnabled === true &&
+    groundedQaEnabled === true &&
+    readDeckHelperOptIn(storage, deckKey) === true
+  )
+}
+
 /**
  * Studio's existing published-deck grounded Q&A endpoint (AV-G7.6: zero new answering routes).
  */
@@ -244,7 +257,7 @@ export function statusLabelForHelper(status: HelperPlayerStatus): string {
 export function safeCompanionDisplayName(raw: string | null | undefined): string {
   const cleaned = typeof raw === 'string' ? raw.trim() : ''
   if (!cleaned) return 'Felix'
-  if (/[\\/]|\.png$|\.json$|^pack[_-]/i.test(cleaned)) return 'Felix'
+  if (/[\\/]|\.(png|webp|json)$|^pack[_-]|^u-[a-z0-9]{12,}$/i.test(cleaned)) return 'Felix'
   return cleaned.slice(0, 32)
 }
 

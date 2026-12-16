@@ -30,11 +30,11 @@ const REGISTRY_LINES = [
 ]
 
 const PUBLISHED_VIEWER_IMPORT_ADD =
-  "import { STUDIO_COMP4_HELPER_QA_ENABLED } from '@/lib/studio-comp4-helper-qa'\n" +
+  "import { STUDIO_COMP4_HELPER_QA_ENABLED, shouldUseCompanionQaHelper } from '@/lib/studio-comp4-helper-qa'\n" +
   "import { CompanionQaHelper } from '@/components/publish/companion-qa-helper'\n"
 
-const PUBLISHED_VIEWER_JSX_ADD =
-  '        {STUDIO_COMP4_HELPER_QA_ENABLED && qaAvailable && !isFullscreen && (\n' +
+const PUBLISHED_VIEWER_QA_WITH_COMP4 =
+  '        {qaAvailable && !isFullscreen && (STUDIO_COMP4_HELPER_QA_ENABLED && shouldUseCompanionQaHelper(STUDIO_COMP4_HELPER_QA_ENABLED, qaEnabled, slug) ? (\n' +
   '          <CompanionQaHelper\n' +
   '            slug={slug}\n' +
   '            groundedQaEnabled={qaEnabled}\n' +
@@ -43,6 +43,29 @@ const PUBLISHED_VIEWER_JSX_ADD =
   '            onCiteSlide={handleCiteSlide}\n' +
   '            presenterPlaying={presenting}\n' +
   '            onPausePresenter={() => setPresentingOwner(null)}\n' +
+  '          />\n' +
+  '        ) : (\n' +
+  '          <PublishedQaPanel\n' +
+  '            slug={slug}\n' +
+  '            ownerName={ownerName}\n' +
+  '            initialFaq={initialFaq}\n' +
+  '            qaEnabled={qaEnabled}\n' +
+  '            open={qaOpen}\n' +
+  '            onClose={() => setQaOpen(false)}\n' +
+  '            onCiteSlide={handleCiteSlide}\n' +
+  '          />\n' +
+  '        ))}\n'
+
+const PUBLISHED_VIEWER_QA_BASE =
+  '        {qaAvailable && !isFullscreen && (\n' +
+  '          <PublishedQaPanel\n' +
+  '            slug={slug}\n' +
+  '            ownerName={ownerName}\n' +
+  '            initialFaq={initialFaq}\n' +
+  '            qaEnabled={qaEnabled}\n' +
+  '            open={qaOpen}\n' +
+  '            onClose={() => setQaOpen(false)}\n' +
+  '            onCiteSlide={handleCiteSlide}\n' +
   '          />\n' +
   '        )}\n'
 
@@ -65,7 +88,7 @@ export function stripStudioComp4Helper(rel, text) {
   if (rel === 'components/published-viewer.tsx') {
     return text
       .replace(PUBLISHED_VIEWER_IMPORT_ADD, '')
-      .replace(PUBLISHED_VIEWER_JSX_ADD, '')
+      .replace(PUBLISHED_VIEWER_QA_WITH_COMP4, PUBLISHED_VIEWER_QA_BASE)
   }
   if (rel === '.env.example') {
     return stripEnvBlock(text)
