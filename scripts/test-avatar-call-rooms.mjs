@@ -792,9 +792,29 @@ function verifyRestStabilityAndCache(mod, width = 160, height = 208) {
     `studio head zone (stdDev=${centerHead.stdDev.toFixed(2)}) must be quieter than side shelf detail (stdDev=${leftSide.stdDev.toFixed(2)})`,
   )
 
-  // Expanded 16:9 canvas renders 100% opaque with zero blank margins
-  const wideCtx = renderRoom(mod, { room: 'studio', theme: 'light', width: 320, height: 180, includeDesk: true })
+  // Expanded 16:9 canvas renders 100% opaque with zero blank margins and smooth sunbeam fade (no vertical seam at x=420)
+  const wideCtx = renderRoom(mod, { room: 'studio', theme: 'light', width: 320, height: 180, includeDesk: false })
   assert.equal(regionStats(wideCtx.pixels, 320, 0, 320, 0, 180).opaqueRatio, 1, '16:9 expanded render must be 100% opaque')
+  let maxSunStep = 0
+  const sunY0 = Math.round(180 * 0.62)
+  const sunY1 = Math.round(180 * 0.72)
+  const sunX0 = Math.round(320 * 0.58)
+  const sunX1 = Math.round(320 * 0.82)
+  for (let y = sunY0; y < sunY1; y++) {
+    for (let x = sunX0; x < sunX1; x++) {
+      const i0 = (y * 320 + x) * 4
+      const i1 = (y * 320 + x + 1) * 4
+      const l0 = 0.2126 * wideCtx.pixels[i0] + 0.7152 * wideCtx.pixels[i0 + 1] + 0.0722 * wideCtx.pixels[i0 + 2]
+      const l1 = 0.2126 * wideCtx.pixels[i1] + 0.7152 * wideCtx.pixels[i1 + 1] + 0.0722 * wideCtx.pixels[i1 + 2]
+      const step = Math.abs(l1 - l0)
+      if (step > maxSunStep) maxSunStep = step
+    }
+  }
+  assert.ok(
+    maxSunStep <= 4.0,
+    `expanded Studio day sunlight must fade smoothly with zero vertical edge (maxHorizStep=${maxSunStep.toFixed(2)} > 4.0)`,
+  )
+  report.expandedStudioMaxSunStep = Number(maxSunStep.toFixed(2))
 
   return report
 }
@@ -904,13 +924,14 @@ const STOCK_MANIFESTS = ['maya', 'felix', 'bob'].map((name) => ({
 
 function verifySheetOpenFraming(mod) {
   const sizes = [
+    [320, 480],
     [420, 545],
     [640, 545],
     [1280, 720],
   ]
   const summary = {}
   for (const { name, manifest } of STOCK_MANIFESTS) {
-    const hasLayeredFace = Boolean(manifest.face)
+    const hasLayeredFace = Boolean(manifest.face && typeof manifest.face === 'object' && 'heads' in manifest.face)
     for (const [w, h] of sizes) {
       const closed = mod.computeCallRoomBustPlan(manifest, w, h, { hasLayeredFace, sheetOpen: false })
       const open = mod.computeCallRoomBustPlan(manifest, w, h, { hasLayeredFace, sheetOpen: true })
@@ -937,12 +958,28 @@ function verifySheetOpenFraming(mod) {
         closed.figureBottomY > closed.deskTopY,
         `${name} ${w}x${h} closed lower bust must tuck behind default desk`,
       )
+      // CHIEF-UX Bob desk-line polish: Bob's lower tail feathers start at sy=528 (breathe_01) / sy=533 (neutral).
+      // Ensure source y aligned with deskTopY stays <= 524 on BOTH sheetOpen=false and sheetOpen=true across all sizes.
+      if (name === 'bob') {
+        const closedSrcYAtDesk = (closed.deskTopY - closed.oy) / closed.k
+        const openSrcYAtDesk = (open.deskTopY - open.oy) / open.k
+        assert.ok(
+          closedSrcYAtDesk <= 524,
+          `Bob ${w}x${h} closed srcYAtDesk (${closedSrcYAtDesk.toFixed(1)}) must stay <= 524 to hide tail tip (starts sy=528)`,
+        )
+        assert.ok(
+          openSrcYAtDesk <= 524,
+          `Bob ${w}x${h} sheetOpen srcYAtDesk (${openSrcYAtDesk.toFixed(1)}) must stay <= 524 to hide tail tip (starts sy=528)`,
+        )
+      }
       if (w === 420 && h === 545) {
         summary[name] = {
           closedDeskY: closed.deskTopY,
           openDeskY: open.deskTopY,
           openFaceBottomY: Math.round(open.faceBottomApproxY),
           scaleRatio: Number((open.k / closed.k).toFixed(2)),
+          closedSrcYAtDesk: Number(((closed.deskTopY - closed.oy) / closed.k).toFixed(1)),
+          openSrcYAtDesk: Number(((open.deskTopY - open.oy) / open.k).toFixed(1)),
         }
       }
     }
@@ -1171,6 +1208,24 @@ await mutant('M14: static purity catches console.log / Math.random leak', () => 
     '  console.log(Math.random()); if (env === null) return false',
   )
   verifyStaticHygiene(mut)
+})
+
+await mutant('M15: expanded Studio day restores hard vertical sunbeam edge at x=420', () => {
+  const mut = swapOnce(
+    ROOMS_SOURCE,
+    '    drawSoftSunPool(334, 412, 168, 136, 0.22)\n    drawSoftSunPool(532, 410, 152, 128, 0.14)',
+    "    ctx.save(); ctx.globalAlpha = 0.22; ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.moveTo(300, 320); ctx.lineTo(180, 545); ctx.lineTo(420, 545); ctx.lineTo(420, 320); ctx.closePath(); ctx.fill(); ctx.restore()",
+  )
+  verifyRestStabilityAndCache(loadBareRooms(mut, {}), 100, 130)
+})
+
+await mutant('M16: full-body visible fraction 0.74 re-exposes Bob tail sliver above desk line', () => {
+  const mut = swapOnce(
+    ROOMS_SOURCE,
+    'export const CALL_ROOM_FULLBODY_VISIBLE_FRACTION = 0.68',
+    'export const CALL_ROOM_FULLBODY_VISIBLE_FRACTION = 0.74',
+  )
+  verifySheetOpenFraming(loadBareRooms(mut, {}))
 })
 
 // ---- Summary --------------------------------------------------------------------------------

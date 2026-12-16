@@ -102,7 +102,7 @@ export const CALL_ROOM_SHEET_DESK_TOP_RATIO = 300 / 545
 export const CALL_ROOM_SHEET_BUST_SCALE = 0.72
 export const CALL_ROOM_HEAD_TOP_RATIO = 0.1
 export const CALL_ROOM_BUST_VISIBLE_FRACTION = 0.94
-export const CALL_ROOM_FULLBODY_VISIBLE_FRACTION = 0.74
+export const CALL_ROOM_FULLBODY_VISIBLE_FRACTION = 0.68
 export const CALL_ROOM_MAX_CENTER_OFFSET = 0.2
 
 export interface DeskGradientSpec {
@@ -613,10 +613,9 @@ export function computeCallRoomBustPlan(
   if (sheetOpen) {
     const sheetHeadTargetY = Math.round(safeH * 0.095)
     const rawOy = sheetHeadTargetY - bbox.y * k
-    const rawBottom = rawOy + (bbox.y + bbox.height) * k
-    const minTuckBottom = deskTopY + Math.max(2, Math.round(safeH * 0.015))
-    // Keep the figure tucked behind the raised desk if width-constrained while never clipping the top of the head.
-    if (rawBottom < minTuckBottom && safeH > 0) {
+    const rawVisibleBottom = rawOy + (bbox.y + visibleSrcH) * k
+    // Keep the figure's visible crop tucked behind the raised desk (hiding lower tail/legs) while never clipping the head.
+    if (rawVisibleBottom < deskTopY && safeH > 0) {
       const anchoredOy = deskTopY - (bbox.y + visibleSrcH) * k
       const maxTopOy = Math.round(safeH * 0.04) - bbox.y * k
       oy = Math.max(maxTopOy, anchoredOy)
@@ -865,23 +864,28 @@ function drawStudioRoom(ctx: CanvasRenderingContext2D, night: boolean): void {
   drawPlant(ctx, 58, 372, 1.0, leafCols, potCol)
   drawPlant(ctx, -188, 378, 0.92, leafCols, potCol)
 
-  // Warm lamp glow at night / soft sunlit beam by day
+  // Warm lamp glow at night / soft feather-faded sunlight pools by day (zero hard vertical edges on wide stages)
   if (night) {
     drawRadialGlow(ctx, 60, 110, 150, true, 1)
     drawRadialGlow(ctx, 352, 372, 130, true, 0.5)
     drawRadialGlow(ctx, 560, 350, 130, true, 0.4)
   } else {
-    ctx.save()
-    ctx.globalAlpha = 0.22
-    ctx.fillStyle = '#ffffff'
-    ctx.beginPath()
-    ctx.moveTo(300, 320)
-    ctx.lineTo(180, 545)
-    ctx.lineTo(420, 545)
-    ctx.lineTo(420, 320)
-    ctx.closePath()
-    ctx.fill()
-    ctx.restore()
+    const drawSoftSunPool = (cx: number, cy: number, rx: number, ry: number, peakAlpha: number) => {
+      ctx.save()
+      ctx.translate(cx, cy)
+      ctx.scale(1, ry / rx)
+      const g = ctx.createRadialGradient(0, 0, 0, 0, 0, rx)
+      g.addColorStop(0, `rgba(255, 253, 246, ${peakAlpha})`)
+      g.addColorStop(0.5, `rgba(255, 253, 246, ${(peakAlpha * 0.45).toFixed(3)})`)
+      g.addColorStop(1, 'rgba(255, 253, 246, 0)')
+      ctx.fillStyle = g
+      ctx.beginPath()
+      ctx.arc(0, 0, rx, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.restore()
+    }
+    drawSoftSunPool(334, 412, 168, 136, 0.22)
+    drawSoftSunPool(532, 410, 152, 128, 0.14)
   }
 }
 
