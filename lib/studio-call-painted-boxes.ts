@@ -22,6 +22,15 @@ function record(value: unknown): Record<string, unknown> | null {
     : null
 }
 
+export function isStudioSlideShownNotice(value: unknown): boolean {
+  const notice = record(value)
+  return !!notice && Object.keys(notice).length === 4
+    && ['type', 'version', 'slideIndex', 'slideId'].every(key => Object.hasOwn(notice, key))
+    && notice.type === 'deckster:slide-shown' && notice.version === 1
+    && typeof notice.slideIndex === 'number' && Number.isSafeInteger(notice.slideIndex) && notice.slideIndex >= 0
+    && typeof notice.slideId === 'string' && notice.slideId.length > 0 && notice.slideId === notice.slideId.trim()
+}
+
 function readBox(value: unknown): TileRect | null {
   const box = record(value)
   if (!box) return null

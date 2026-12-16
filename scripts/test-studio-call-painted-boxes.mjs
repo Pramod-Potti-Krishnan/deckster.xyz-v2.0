@@ -43,6 +43,24 @@ test('the public flag accepts only exact true', () => {
   assert.equal(model({ NEXT_PUBLIC_STUDIO_COMP3_CALL_TILE_ENABLED: 'true' }).STUDIO_COMP3_CALL_TILE_ENABLED, true)
 })
 
+test('a native slide notice has exactly the four public identity fields', () => {
+  const { isStudioSlideShownNotice: isNotice } = model()
+  const valid = { type: 'deckster:slide-shown', version: 1, slideIndex: 0, slideId: 'synthetic-a' }
+  assert.equal(isNotice(valid), true)
+  assert.equal(isNotice({ ...valid, slideIndex: 2, slideId: 'synthetic-c' }), true)
+  for (const patch of [
+    { type: 'slidechanged' }, { version: '1' }, { version: 2 },
+    { slideIndex: -1 }, { slideIndex: 1.1 }, { slideIndex: '0' }, { slideIndex: Infinity },
+    { slideId: '' }, { slideId: ' synthetic-a ' }, { slideId: null },
+    { boxes: [] }, { requestId: 'fixture-reply' },
+  ]) assert.equal(isNotice({ ...valid, ...patch }), false, JSON.stringify(patch))
+  assert.equal(isNotice({ type: valid.type, version: valid.version, slideIndex: valid.slideIndex }), false)
+  assert.equal(isNotice(Object.assign(Object.create({ slideId: valid.slideId }), {
+    type: valid.type, version: valid.version, slideIndex: valid.slideIndex, boxes: [],
+  })), false)
+  assert.equal(isNotice(null), false)
+})
+
 test('requires literal identity, version, complete in-plane geometry and no more than 200 boxes', () => {
   const { readStudioCallPaintedBoxes: readBoxes } = model()
   const box = { x: 10, y: 20, w: 30, h: 40 }

@@ -10,6 +10,7 @@ import { StudioElementGalleryMenu } from './studio-element-gallery'
 import type { StudioWorkflowRequest } from "@/lib/studio-workflow"
 import { parseStudioNativeSlideOrder, matchStudioNativeAddSlideOrder } from '@/lib/studio-native-slide-order'
 import { useStudioCallCanvas } from '@/components/builder/voice-call/studio-call-tile' // STUDIO-COMP3-CALL-TILE
+import { isStudioSlideShownNotice } from '@/lib/studio-call-painted-boxes' // STUDIO-COMP3-CALL-TILE
 import { planStudioSlideThumbnailMutation, remapStudioSlideThumbnailRows, canAdmitStudioSlideThumbnailMetadata, type StudioSlideThumbnailMutationPlan, type StudioSlideThumbnailCapture } from '@/lib/studio-slide-thumbnail-mutations'
 import { shouldHandleStudioCanvasShortcut } from "@/lib/studio-canvas-shortcuts"
 import { useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from 'react'
@@ -3990,6 +3991,20 @@ export function PresentationViewer({
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
       if (!VIEWER_ORIGIN || LAYOUT_URL_CONFIG_ERROR || !isTrustedLayoutViewerMessage(event, iframeRef.current, VIEWER_ORIGIN)) return
+      // STUDIO-COMP3-CALL-TILE: notice begins
+      if (event.data?.type === 'deckster:slide-shown') {
+        const loaded = studioComposeLoadedFrameRef.current
+        if (studioCallCanvas && isStudioSlideShownNotice(event.data) && loaded
+          && loaded.iframe === iframeRef.current && loaded.nativeWindow === event.source
+          && loaded.revision === studioComposeLoadRevisionRef.current
+          && viewerSrcMatchesApproved(loaded.iframe.src, loaded.source)
+          && viewerSrcMatchesApproved(loaded.source, slideMutationOwnerRef.current.source)) {
+          // A notice retires permission. Only fresh bridge replies can restore it.
+          retireStudioCallFrame()
+        }
+        return
+      }
+      // STUDIO-COMP3-CALL-TILE: notice ends
       const type = event.data?.type
       if (typeof type !== 'string' || !isLayoutViewerEvent(type)) return
 
