@@ -174,6 +174,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-voice-bar-end-call-fit-strip.mjs')).STUDIO_VOICE_BAR_END_CALL_FIT_SCOPE_FILES, // LATER-CHANGE: OWNER-G, keep voice call End call button visible on 420px and narrow columns when voice picker is shown (CSS-only; no new flag; no .env.example block)
   ...(await import('./studio-avatar-thinking-gaze-strip.mjs')).AVATAR_THINKING_GAZE_SCOPE_FILES, // LATER-CHANGE: OWNER-F, COMP-1 third look thinking gaze upward glance rhythm (NEXT_PUBLIC_STUDIO_AVATAR_THINKING_GAZE_ENABLED)
   ...(await import('./studio-avatar-call-rooms-strip.mjs')).AVATAR_CALL_ROOMS_SCOPE_FILES, // LATER-CHANGE: OWNER-F, CC-1 Companion Call Rooms (studio/library/city/plain x day/night, wide cover, sheetOpen bust lift; NEXT_PUBLIC_STUDIO_AVATAR_CALL_ROOMS_ENABLED)
+  ...(await import('./studio-avatar-speech-shapes-strip.mjs')).AVATAR_SPEECH_SHAPES_SCOPE_FILES, // LATER-CHANGE: OWNER-F, CA2-327 COMP-1 speech-shapes lip movement engine and feathered v1 mouth clip (NEXT_PUBLIC_STUDIO_AVATAR_SPEECH_SHAPES_ENABLED)
   // one line per later change, above this comment
 ])
 
@@ -286,6 +287,7 @@ export const LATER_ENV_BLOCKS = [
   (await import('./studio-avatar-stepb-uxv2-strip.mjs')).AVATAR_STEPB_UXV2_ENV_BLOCK, // LATER-CHANGE: OWNER-F, CA2-258 Studio Step B UXV-2 / AV-G9 / G-PAY-1 seam (NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_UXV2_ENABLED)
   (await import('./studio-avatar-thinking-gaze-strip.mjs')).AVATAR_THINKING_GAZE_ENV_BLOCK, // LATER-CHANGE: OWNER-F, COMP-1 third look thinking gaze upward glance rhythm (NEXT_PUBLIC_STUDIO_AVATAR_THINKING_GAZE_ENABLED)
   (await import('./studio-avatar-call-rooms-strip.mjs')).AVATAR_CALL_ROOMS_ENV_BLOCK, // LATER-CHANGE: OWNER-F, CC-1 Companion Call Rooms (studio/library/city/plain x day/night, wide cover, sheetOpen bust lift; NEXT_PUBLIC_STUDIO_AVATAR_CALL_ROOMS_ENABLED)
+  (await import('./studio-avatar-speech-shapes-strip.mjs')).AVATAR_SPEECH_SHAPES_ENV_BLOCK, // LATER-CHANGE: OWNER-F, CA2-327 COMP-1 speech-shapes lip movement engine and feathered v1 mouth clip (NEXT_PUBLIC_STUDIO_AVATAR_SPEECH_SHAPES_ENABLED)
   // one line per later change, above this comment
 ]
 
@@ -436,6 +438,7 @@ export const LATER_STRIPS = [
   (await import('./studio-voice-bar-end-call-fit-strip.mjs')).stripStudioVoiceBarEndCallFit, // LATER-CHANGE: OWNER-G, keep voice call End call button visible on 420px and narrow columns when voice picker is shown (CSS-only; no new flag; no .env.example block)
   (await import('./studio-avatar-thinking-gaze-strip.mjs')).stripAvatarThinkingGaze, // LATER-CHANGE: OWNER-F, COMP-1 third look thinking gaze upward glance rhythm (NEXT_PUBLIC_STUDIO_AVATAR_THINKING_GAZE_ENABLED)
   (await import('./studio-avatar-call-rooms-strip.mjs')).stripAvatarCallRooms, // LATER-CHANGE: OWNER-F, CC-1 Companion Call Rooms (studio/library/city/plain x day/night, wide cover, sheetOpen bust lift; NEXT_PUBLIC_STUDIO_AVATAR_CALL_ROOMS_ENABLED)
+  (await import('./studio-avatar-speech-shapes-strip.mjs')).stripAvatarSpeechShapes, // LATER-CHANGE: OWNER-F, CA2-327 COMP-1 speech-shapes lip movement engine and feathered v1 mouth clip (NEXT_PUBLIC_STUDIO_AVATAR_SPEECH_SHAPES_ENABLED)
   // one line per later change, above this comment
 ]
 

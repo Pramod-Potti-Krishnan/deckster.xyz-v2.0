@@ -8,6 +8,7 @@ import {
 } from '@/lib/studio-voice-call-ui'
 import { createLayeredPainter, parsedLayeredFace } from './layered-face'
 import { AVATAR_LIP_SYNC_ENABLED, NATURAL_LIP_REST, naturalTalkFrameIndex, stepNaturalLipSync, type NaturalLipMemory, type UtteranceTimingSignal } from '@/lib/avatar-lip-sync' // AVATAR-FN14
+import { AVATAR_SPEECH_SHAPES_ENABLED, FALLBACK_SLIGHT_REST, sampleSpeechShapes, stepFallbackSlightMouth, v1MouthEllipseFor, v1SpeechShapeIndex, type FallbackSlightMemory, type SpeechShape, type V1PackCropHint } from '@/lib/avatar-speech-shapes' // AVATAR-SPEECH-SHAPES
 import { AVATAR_SMOOTH_GESTURES_ENABLED, INITIAL_POSE_BLEND_STATE, canStartGesture, nextGestureCooldownMs, stepPoseBlend, type PoseBlendState } from '@/lib/avatar-gesture-motion' // AVATAR-FN14
 import { AVATAR_CLAY_SETTING_ENABLED, computeClaySettingLayout, paintClaySettingBackdrop, paintClaySettingDesk, resolveClaySettingTheme } from '@/lib/avatar-clay-setting' // AVATAR-FN14
 import { collectPackFrameIds, computeSeatedBustPlan, paintCallPanelBackdrop, paintCallPanelDesk, selectDrawableFrameId } from '@/lib/avatar-call-panel-scene' // AVATAR-COMP1-SCENE
@@ -202,7 +203,7 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
   const [loaded, setLoaded] = useState<LoadedPack | null | undefined>(undefined)
   const [drawn, setDrawn] = useState(false)
   const [noPortrait, setNoPortrait] = useState<string | null>(null) // the pack whose portrait could not be shown
-  const avatarEnhancedFlag = AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || AVATAR_CALL_ROOMS_ENABLED // AVATAR-CALL-ROOMS
+  const avatarEnhancedFlag = AVATAR_SPEECH_SHAPES_ENABLED || AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || AVATAR_CALL_ROOMS_ENABLED // AVATAR-CALL-ROOMS // AVATAR-SPEECH-SHAPES
   const fullBleedPanel = (AVATAR_CLAY_SETTING_ENABLED || AVATAR_CALL_ROOMS_ENABLED) && framing !== 'disc' && typeof panelWidth === 'number' && panelWidth > 0 && typeof panelHeight === 'number' && panelHeight > 0 // AVATAR-CALL-ROOMS
   const rect: FramingRect | null = loaded ? framingRect(loaded.manifest, framing, { tight }) : null
   const box = framedBox(framing, size, rect, maxWidth)
@@ -247,7 +248,7 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     syncCanvasSize() // AVATAR-COMP1-SCENE
     const context = canvas.getContext('2d')
     if (!context) return
-    const avatarEnhanced = AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || AVATAR_CALL_ROOMS_ENABLED // AVATAR-CALL-ROOMS
+    const avatarEnhanced = AVATAR_SPEECH_SHAPES_ENABLED || AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || AVATAR_CALL_ROOMS_ENABLED // AVATAR-CALL-ROOMS // AVATAR-SPEECH-SHAPES
     const decodeScale = avatarEnhanced ? Math.min(1, Math.max(0.85, (canvas.width * 1.25) / Math.max(1, live.current.rect.sw))) : Math.min(1, (canvas.width * 1.25) / live.current.rect.sw) // AVATAR-COMP1-SCENE
     const store = new FrameStore(loaded, decodeScale) // AVATAR-COMP1-SCENE
     const painter = layeredPainterFor(loaded) // null: the compatibility view (the body frames only)
@@ -266,6 +267,10 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     let shownClip = ''
     let stopped = false
     let naturalTalkMemory: NaturalLipMemory = NATURAL_LIP_REST // AVATAR-FN14
+    let v1FallbackSlightMemory: FallbackSlightMemory = FALLBACK_SLIGHT_REST // AVATAR-SPEECH-SHAPES
+    let activeV1Mouth: { baseId: string; prevId: string; curId: string; mix: number; mouth: SpeechShape; clipName: string } | null = null // AVATAR-SPEECH-SHAPES
+    let v1MouthPatchCanvas: HTMLCanvasElement | null = null // AVATAR-SPEECH-SHAPES
+    let v1MouthMaskCanvas: HTMLCanvasElement | null = null // AVATAR-SPEECH-SHAPES
     let blendState: PoseBlendState = INITIAL_POSE_BLEND_STATE // AVATAR-FN14
     let lastGestureStartMs: number | null = null // AVATAR-FN14
     const useClaySetting = AVATAR_CLAY_SETTING_ENABLED && framing !== 'disc' // AVATAR-FN14
@@ -377,6 +382,84 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       }
       return { id: clip.frames[pose.index] ?? loaded.manifest.neutral, clip: clipName(pose.clip) }
     }
+    const drawV1MouthPatch = ( // AVATAR-SPEECH-SHAPES
+      plan: { src: { sx: number; sy: number; sw: number; sh: number }; dst: { x: number; y: number; w: number; h: number } }, // AVATAR-SPEECH-SHAPES
+      figureOffsetY: number, // AVATAR-SPEECH-SHAPES
+      mouthState: { baseId: string; prevId: string; curId: string; mix: number; mouth: SpeechShape; clipName: string }, // AVATAR-SPEECH-SHAPES
+    ) => { // AVATAR-SPEECH-SHAPES
+      if (plan.src.sw <= 0 || plan.src.sh <= 0) return // AVATAR-SPEECH-SHAPES
+      const curBmp = store.get(mouthState.curId) ?? store.get(mouthState.baseId) // AVATAR-SPEECH-SHAPES
+      const prevBmp = store.get(mouthState.prevId) ?? curBmp // AVATAR-SPEECH-SHAPES
+      if (!curBmp || !prevBmp) return // AVATAR-SPEECH-SHAPES
+      if (mouthState.curId === mouthState.baseId && mouthState.prevId === mouthState.baseId) return // AVATAR-SPEECH-SHAPES
+      const crop = (loaded.manifest as unknown as { crop?: V1PackCropHint }).crop ?? null // AVATAR-SPEECH-SHAPES
+      const ellipse = v1MouthEllipseFor(pack, mouthState.clipName, loaded.manifest.size, crop) // AVATAR-SPEECH-SHAPES
+      if (!ellipse) return // AVATAR-SPEECH-SHAPES
+      const scaleX = plan.dst.w / plan.src.sw // AVATAR-SPEECH-SHAPES
+      const scaleY = plan.dst.h / plan.src.sh // AVATAR-SPEECH-SHAPES
+      const dx = plan.dst.x + (ellipse.cx - plan.src.sx) * scaleX // AVATAR-SPEECH-SHAPES
+      const dy = plan.dst.y + figureOffsetY + (ellipse.cy - plan.src.sy) * scaleY // AVATAR-SPEECH-SHAPES
+      const rx = ellipse.rx * scaleX // AVATAR-SPEECH-SHAPES
+      const ry = ellipse.ry * scaleY // AVATAR-SPEECH-SHAPES
+      const patchW = Math.max(4, Math.ceil(rx * 2)) // AVATAR-SPEECH-SHAPES
+      const patchH = Math.max(4, Math.ceil(ry * 2)) // AVATAR-SPEECH-SHAPES
+      const srcX = ellipse.cx - ellipse.rx // AVATAR-SPEECH-SHAPES
+      const srcY = ellipse.cy - ellipse.ry // AVATAR-SPEECH-SHAPES
+      const srcW = ellipse.rx * 2 // AVATAR-SPEECH-SHAPES
+      const srcH = ellipse.ry * 2 // AVATAR-SPEECH-SHAPES
+      const mix = mouthState.mix // AVATAR-SPEECH-SHAPES
+      if (typeof document !== 'undefined') { // AVATAR-SPEECH-SHAPES
+        v1MouthPatchCanvas ??= document.createElement('canvas') // AVATAR-SPEECH-SHAPES
+        v1MouthMaskCanvas ??= document.createElement('canvas') // AVATAR-SPEECH-SHAPES
+        if (v1MouthPatchCanvas.width !== patchW) v1MouthPatchCanvas.width = patchW // AVATAR-SPEECH-SHAPES
+        if (v1MouthPatchCanvas.height !== patchH) v1MouthPatchCanvas.height = patchH // AVATAR-SPEECH-SHAPES
+        if (v1MouthMaskCanvas.width !== patchW) v1MouthMaskCanvas.width = patchW // AVATAR-SPEECH-SHAPES
+        if (v1MouthMaskCanvas.height !== patchH) v1MouthMaskCanvas.height = patchH // AVATAR-SPEECH-SHAPES
+        const pc = v1MouthPatchCanvas.getContext('2d') // AVATAR-SPEECH-SHAPES
+        const mc = v1MouthMaskCanvas.getContext('2d') // AVATAR-SPEECH-SHAPES
+        if (pc && mc) { // AVATAR-SPEECH-SHAPES
+          pc.clearRect(0, 0, patchW, patchH) // AVATAR-SPEECH-SHAPES
+          const drawLayer = (bmp: ImageBitmap, alpha: number, op: GlobalCompositeOperation) => { // AVATAR-SPEECH-SHAPES
+            if (alpha <= 0) return // AVATAR-SPEECH-SHAPES
+            const lb = bmp.width / loaded.manifest.size.width // AVATAR-SPEECH-SHAPES
+            pc.globalCompositeOperation = op // AVATAR-SPEECH-SHAPES
+            pc.globalAlpha = alpha // AVATAR-SPEECH-SHAPES
+            pc.drawImage(bmp, srcX * lb, srcY * lb, srcW * lb, srcH * lb, 0, 0, patchW, patchH) // AVATAR-SPEECH-SHAPES
+          } // AVATAR-SPEECH-SHAPES
+          if (mouthState.prevId !== mouthState.curId && mix < 1) { // AVATAR-SPEECH-SHAPES
+            drawLayer(prevBmp, 1 - mix, 'source-over') // AVATAR-SPEECH-SHAPES
+            drawLayer(curBmp, mix, 'lighter') // AVATAR-SPEECH-SHAPES
+          } else { // AVATAR-SPEECH-SHAPES
+            drawLayer(curBmp, 1, 'source-over') // AVATAR-SPEECH-SHAPES
+          } // AVATAR-SPEECH-SHAPES
+          pc.globalAlpha = 1 // AVATAR-SPEECH-SHAPES
+          // Soft elliptical feather mask: fades ONLY the mouth area, leaving ears & outer head 100% neutral (DESIGN.md §3). // AVATAR-SPEECH-SHAPES
+          mc.globalCompositeOperation = 'source-over' // AVATAR-SPEECH-SHAPES
+          mc.clearRect(0, 0, patchW, patchH) // AVATAR-SPEECH-SHAPES
+          mc.save() // AVATAR-SPEECH-SHAPES
+          mc.translate(patchW / 2, patchH / 2) // AVATAR-SPEECH-SHAPES
+          mc.scale(patchW / 2, patchH / 2) // AVATAR-SPEECH-SHAPES
+          const g = mc.createRadialGradient(0, 0, 0.68, 0, 0, 1) // AVATAR-SPEECH-SHAPES
+          g.addColorStop(0, 'rgba(255,255,255,1)') // AVATAR-SPEECH-SHAPES
+          g.addColorStop(1, 'rgba(255,255,255,0)') // AVATAR-SPEECH-SHAPES
+          mc.fillStyle = g // AVATAR-SPEECH-SHAPES
+          mc.fillRect(-1, -1, 2, 2) // AVATAR-SPEECH-SHAPES
+          mc.restore() // AVATAR-SPEECH-SHAPES
+          pc.globalCompositeOperation = 'destination-in' // AVATAR-SPEECH-SHAPES
+          pc.drawImage(v1MouthMaskCanvas, 0, 0) // AVATAR-SPEECH-SHAPES
+          pc.globalCompositeOperation = 'source-over' // AVATAR-SPEECH-SHAPES
+          context.drawImage(v1MouthPatchCanvas, dx - rx, dy - ry, rx * 2, ry * 2) // AVATAR-SPEECH-SHAPES
+          return // AVATAR-SPEECH-SHAPES
+        } // AVATAR-SPEECH-SHAPES
+      } // AVATAR-SPEECH-SHAPES
+      context.save() // AVATAR-SPEECH-SHAPES
+      context.beginPath() // AVATAR-SPEECH-SHAPES
+      context.ellipse(dx, dy, rx, ry, 0, 0, Math.PI * 2) // AVATAR-SPEECH-SHAPES
+      context.clip() // AVATAR-SPEECH-SHAPES
+      const lb = curBmp.width / loaded.manifest.size.width // AVATAR-SPEECH-SHAPES
+      context.drawImage(curBmp, plan.src.sx * lb, plan.src.sy * lb, plan.src.sw * lb, plan.src.sh * lb, plan.dst.x, plan.dst.y + figureOffsetY, plan.dst.w, plan.dst.h) // AVATAR-SPEECH-SHAPES
+      context.restore() // AVATAR-SPEECH-SHAPES
+    } // AVATAR-SPEECH-SHAPES
     const drawEnhanced = (id: string, now: number): boolean => { // AVATAR-FN14
       const activeRect = live.current.rect // AVATAR-COMP1-SCENE
       if (!activeRect) return false // AVATAR-COMP1-SCENE
@@ -385,7 +468,7 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       const bitmap = store.get(drawableId) // AVATAR-COMP1-SCENE
       if (!bitmap) return false // AVATAR-FN14
       const manifestSize = loaded.manifest.size // AVATAR-FN14
-      const signal = AVATAR_LIP_SYNC_ENABLED ? readSignal() : null // AVATAR-FN14
+      const signal = (AVATAR_SPEECH_SHAPES_ENABLED || AVATAR_LIP_SYNC_ENABLED) ? readSignal() : null // AVATAR-FN14 // AVATAR-SPEECH-SHAPES
       const activeRoom = useCallRooms ? normalizeCallRoom(live.current.backgroundRoom) : null // AVATAR-CALL-ROOMS
       const roomTheme = useCallRooms ? resolveCallRoomTheme(live.current.darkTheme, typeof document !== 'undefined' ? document : null) : null // AVATAR-CALL-ROOMS
       const clayTheme = !useCallRooms && useClaySetting ? resolveClaySettingTheme(typeof document !== 'undefined' ? document : null) : null // AVATAR-CALL-ROOMS
@@ -459,6 +542,10 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
         if (plan.src.sw > 0 && plan.src.sh > 0) context.drawImage(bitmap, plan.src.sx * b, plan.src.sy * b, plan.src.sw * b, plan.src.sh * b, plan.dst.x, plan.dst.y + figureOffsetY, plan.dst.w, plan.dst.h) // AVATAR-FN14
         painter?.({ context, canvas, pack: loaded, frame: drawableId, bitmap, rect: activeRect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (now - sceneStart) / 1000, reduced: live.current.reducedMotion, timingSignal: signal, skipBreathRedraw: useClaySetting || useCallRooms, offsetY: figureOffsetY, drawPlan: seatedPlan ?? undefined }) // AVATAR-CALL-ROOMS
       } // AVATAR-FN14
+      if (AVATAR_SPEECH_SHAPES_ENABLED && !painter && activeV1Mouth) { // AVATAR-SPEECH-SHAPES
+        drawV1MouthPatch(plan, figureOffsetY, activeV1Mouth) // AVATAR-SPEECH-SHAPES
+        canvas.dataset.faceMouth = activeV1Mouth.mouth // AVATAR-SPEECH-SHAPES
+      } // AVATAR-SPEECH-SHAPES
       if (useCallRooms && activeRoom && roomTheme && roomBustPlan) { // AVATAR-CALL-ROOMS
         paintCallRoomDesk(context, canvas.width, canvas.height, activeRoom, roomTheme, roomBustPlan.deskTopY, roomBustPlan.panelCenterX) // AVATAR-CALL-ROOMS
       } else if (useClaySetting && clayTheme) { // AVATAR-CALL-ROOMS
@@ -471,6 +558,7 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       return true // AVATAR-FN14
     } // AVATAR-FN14
     const pickEnhanced = (now: number): { id: string; clip: string } => { // AVATAR-FN14
+      activeV1Mouth = null // AVATAR-SPEECH-SHAPES
       const { scene: wanted, dance: dancing, reducedMotion: reduced } = live.current // AVATAR-FN14
       if (wanted !== currentScene) { currentScene = wanted; sceneStart = now; overlay = null; nextAccent = null; nextBlink = null; ask(wanted) } // AVATAR-FN14
       const v1Thinking = pickV1Thinking(now, reduced) // AVATAR-THINKING-GAZE
@@ -489,6 +577,28 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
             else if (now >= nextAccent) { overlay = { clip: plan.accent.clip, reverse: plan.accent.reverse, start: now }; nextAccent = now + nextDelayMs(plan.accent.everyMs, Math.random()) } // AVATAR-FN14
           } // AVATAR-FN14
         } // AVATAR-FN14
+        if (AVATAR_SPEECH_SHAPES_ENABLED) { // AVATAR-SPEECH-SHAPES
+          const baseId = clip.frames[0] ?? loaded.manifest.neutral // AVATAR-SPEECH-SHAPES
+          if (painter) return { id: baseId, clip: clipName(pose.clip) } // AVATAR-SPEECH-SHAPES
+          const sig = readSignal() // AVATAR-SPEECH-SHAPES
+          let speechSample: { mouth: SpeechShape; previousMouth: SpeechShape; mouthMix: number } // AVATAR-SPEECH-SHAPES
+          if (reduced) { // AVATAR-SPEECH-SHAPES
+            v1FallbackSlightMemory = FALLBACK_SLIGHT_REST // AVATAR-SPEECH-SHAPES
+            speechSample = { mouth: 'closed', previousMouth: 'closed', mouthMix: 1 } // AVATAR-SPEECH-SHAPES
+          } else if (sig && sig.active && sig.speechTimeline && !sig.speechTimeline.fallback && sig.speechShapesFallback !== true) { // AVATAR-SPEECH-SHAPES
+            speechSample = sampleSpeechShapes(sig.speechTimeline, sig.getAudioTimeMs() / 1000) // AVATAR-SPEECH-SHAPES
+          } else { // AVATAR-SPEECH-SHAPES
+            const fb = stepFallbackSlightMouth({ speaking: true, reduced, nowMs: now, level: live.current.getLevel(), getAmplitudeAt: sig?.active ? (tMs => sig.getAmplitudeAt(tMs)) : undefined, audioTimeMs: sig?.active ? sig.getAudioTimeMs() : undefined }, v1FallbackSlightMemory) // AVATAR-SPEECH-SHAPES
+            v1FallbackSlightMemory = fb.memory // AVATAR-SPEECH-SHAPES
+            speechSample = fb.sample // AVATAR-SPEECH-SHAPES
+          } // AVATAR-SPEECH-SHAPES
+          const curIdx = v1SpeechShapeIndex(speechSample.mouth, clip.frames.length) // AVATAR-SPEECH-SHAPES
+          const prevIdx = v1SpeechShapeIndex(speechSample.previousMouth, clip.frames.length) // AVATAR-SPEECH-SHAPES
+          const curId = clip.frames[Math.min(curIdx, clip.frames.length - 1)] ?? baseId // AVATAR-SPEECH-SHAPES
+          const prevId = clip.frames[Math.min(prevIdx, clip.frames.length - 1)] ?? baseId // AVATAR-SPEECH-SHAPES
+          activeV1Mouth = { baseId, prevId, curId, mix: speechSample.mouthMix, mouth: speechSample.mouth, clipName: clipName(pose.clip) } // AVATAR-SPEECH-SHAPES
+          return { id: baseId, clip: clipName(pose.clip) } // AVATAR-SPEECH-SHAPES
+        } // AVATAR-SPEECH-SHAPES
         if (AVATAR_LIP_SYNC_ENABLED) { // AVATAR-FN14
           const natural = stepNaturalLipSync({ speaking: true, reduced: false, nowMs: now, level: live.current.getLevel(), signal: readSignal() }, naturalTalkMemory) // AVATAR-FN14
           naturalTalkMemory = natural.memory // AVATAR-FN14
@@ -521,7 +631,7 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       const drawableId = selectDrawableFrameId(next.id, lastPaintedId, loaded.manifest.neutral, fid => store.has(fid)) // AVATAR-COMP1-SCENE
       if (!drawableId) return // AVATAR-COMP1-SCENE
       const transitioning = AVATAR_SMOOTH_GESTURES_ENABLED && blendState.toId !== null && (blendState.toId !== drawableId || blendState.fromId !== null) // AVATAR-COMP1-SCENE
-      if (forceRedraw || resized || drawableId !== shownId || painter || transitioning) { // AVATAR-COMP1-SCENE
+      if (forceRedraw || resized || drawableId !== shownId || painter || transitioning || Boolean(activeV1Mouth)) { // AVATAR-COMP1-SCENE // AVATAR-SPEECH-SHAPES
         if (drawEnhanced(drawableId, now)) setDrawn(true) // AVATAR-COMP1-SCENE
       } // AVATAR-FN14
       if (rootRef.current && next.clip !== shownClip) { shownClip = next.clip; rootRef.current.dataset.companionClip = next.clip } // AVATAR-FN14

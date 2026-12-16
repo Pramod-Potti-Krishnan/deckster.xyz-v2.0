@@ -29,6 +29,10 @@ export interface UtteranceTimingSignal {
   active: boolean
   getAudioTimeMs(): number
   getAmplitudeAt(tMs: number): number
+  /** Optional COMP-1 speech-shapes timeline attached when NEXT_PUBLIC_STUDIO_AVATAR_SPEECH_SHAPES_ENABLED is on. */ // AVATAR-SPEECH-SHAPES
+  speechTimeline?: { readonly cues: readonly { readonly tSec: number; readonly mouth: NaturalFaceMouth }[]; readonly durationSec: number; readonly confidence: number; readonly fallback: boolean } | null // AVATAR-SPEECH-SHAPES
+  /** Optional COMP-1 fallback flag (true -> closed/slight-only loudness fallback, never swapped mid-sentence). */ // AVATAR-SPEECH-SHAPES
+  speechShapesFallback?: boolean // AVATAR-SPEECH-SHAPES
 }
 
 // ---------------------------------------------------------------------------
