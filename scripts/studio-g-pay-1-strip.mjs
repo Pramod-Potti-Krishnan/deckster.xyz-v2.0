@@ -1,8 +1,8 @@
 // Pure zero-I/O strip for OWNER-G G-PAY-1 (CA2-258) Own-Companion Generation Payment Gate.
 // Default-OFF switches: NEXT_PUBLIC_STUDIO_COMPANION_PAYMENT_ENABLED & STUDIO_COMPANION_PAYMENT_ENABLED.
-// Restores every modified file byte-for-byte to origin/uat base 2af79b1d072e5ff57aea96dcecdbb1361f7dcbf0.
+// Restores every modified file byte-for-byte to origin/uat base 106aa70819ba771f628a219508b4b26e410bfbdc.
 
-export const STUDIO_G_PAY_1_BASE_COMMIT = '2af79b1d072e5ff57aea96dcecdbb1361f7dcbf0'
+export const STUDIO_G_PAY_1_BASE_COMMIT = '106aa70819ba771f628a219508b4b26e410bfbdc'
 
 export const STUDIO_G_PAY_1_ENV_BLOCK =
   '# STUDIO OWN-COMPANION GENERATION PAYMENT GATE (OWNER-G, G-PAY-1 / CA2-258). Exact "true" enables each switch; both default OFF.\n' +
