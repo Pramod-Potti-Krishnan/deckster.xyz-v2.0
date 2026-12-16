@@ -176,6 +176,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-avatar-thinking-gaze-strip.mjs')).AVATAR_THINKING_GAZE_SCOPE_FILES, // LATER-CHANGE: OWNER-F, COMP-1 third look thinking gaze upward glance rhythm (NEXT_PUBLIC_STUDIO_AVATAR_THINKING_GAZE_ENABLED)
   ...(await import('./studio-avatar-call-rooms-strip.mjs')).AVATAR_CALL_ROOMS_SCOPE_FILES, // LATER-CHANGE: OWNER-F, CC-1 Companion Call Rooms (studio/library/city/plain x day/night, wide cover, sheetOpen bust lift; NEXT_PUBLIC_STUDIO_AVATAR_CALL_ROOMS_ENABLED)
   ...(await import('./studio-g-pay-1-strip.mjs')).STUDIO_G_PAY_1_SCOPE_FILES, // LATER-CHANGE: OWNER-G, G-PAY-1 (CA2-258) own-companion generation payment gate, shortfall checkout, exact-once refund and webhook idempotency (NEXT_PUBLIC_STUDIO_COMPANION_PAYMENT_ENABLED / STUDIO_COMPANION_PAYMENT_ENABLED)
+  ...(await import('./studio-comp3-tile-strip.mjs')).STUDIO_COMP3_TILE_SCOPE_FILES, // LATER-CHANGE: OWNER-G, CA2-231 COMP-3 floating presenter tile and per-deck opt-in switches (NEXT_PUBLIC_STUDIO_COMP3_FLOATING_TILE_ENABLED)
   // one line per later change, above this comment
 ])
 
@@ -290,6 +291,7 @@ export const LATER_ENV_BLOCKS = [
   (await import('./studio-avatar-thinking-gaze-strip.mjs')).AVATAR_THINKING_GAZE_ENV_BLOCK, // LATER-CHANGE: OWNER-F, COMP-1 third look thinking gaze upward glance rhythm (NEXT_PUBLIC_STUDIO_AVATAR_THINKING_GAZE_ENABLED)
   (await import('./studio-avatar-call-rooms-strip.mjs')).AVATAR_CALL_ROOMS_ENV_BLOCK, // LATER-CHANGE: OWNER-F, CC-1 Companion Call Rooms (studio/library/city/plain x day/night, wide cover, sheetOpen bust lift; NEXT_PUBLIC_STUDIO_AVATAR_CALL_ROOMS_ENABLED)
   (await import('./studio-g-pay-1-strip.mjs')).STUDIO_G_PAY_1_ENV_BLOCK, // LATER-CHANGE: OWNER-G, G-PAY-1 (CA2-258) own-companion generation payment gate, shortfall checkout, exact-once refund and webhook idempotency (NEXT_PUBLIC_STUDIO_COMPANION_PAYMENT_ENABLED / STUDIO_COMPANION_PAYMENT_ENABLED)
+  (await import('./studio-comp3-tile-strip.mjs')).STUDIO_COMP3_TILE_ENV_BLOCK, // LATER-CHANGE: OWNER-G, CA2-231 COMP-3 floating presenter tile and per-deck opt-in switches (NEXT_PUBLIC_STUDIO_COMP3_FLOATING_TILE_ENABLED)
   // one line per later change, above this comment
 ]
 
@@ -442,6 +444,7 @@ export const LATER_STRIPS = [
   (await import('./studio-avatar-thinking-gaze-strip.mjs')).stripAvatarThinkingGaze, // LATER-CHANGE: OWNER-F, COMP-1 third look thinking gaze upward glance rhythm (NEXT_PUBLIC_STUDIO_AVATAR_THINKING_GAZE_ENABLED)
   (await import('./studio-avatar-call-rooms-strip.mjs')).stripAvatarCallRooms, // LATER-CHANGE: OWNER-F, CC-1 Companion Call Rooms (studio/library/city/plain x day/night, wide cover, sheetOpen bust lift; NEXT_PUBLIC_STUDIO_AVATAR_CALL_ROOMS_ENABLED)
   (await import('./studio-g-pay-1-strip.mjs')).stripStudioGPay1, // LATER-CHANGE: OWNER-G, G-PAY-1 (CA2-258) own-companion generation payment gate, shortfall checkout, exact-once refund and webhook idempotency (NEXT_PUBLIC_STUDIO_COMPANION_PAYMENT_ENABLED / STUDIO_COMPANION_PAYMENT_ENABLED)
+  (await import('./studio-comp3-tile-strip.mjs')).stripStudioComp3Tile, // LATER-CHANGE: OWNER-G, CA2-231 COMP-3 floating presenter tile and per-deck opt-in switches (NEXT_PUBLIC_STUDIO_COMP3_FLOATING_TILE_ENABLED)
   // one line per later change, above this comment
 ]
 
