@@ -529,16 +529,42 @@ async function runSuite(overrides = {}, { includeStrip = true } = {}) {
       ? (await import(`data:text/javascript;base64,${Buffer.from(overrides[STRIP_REL].replace("import { stripAvatarComp1Scene } from './studio-avatar-comp1-scene-strip.mjs'", `import { stripAvatarComp1Scene } from ${JSON.stringify(new URL('./studio-avatar-comp1-scene-strip.mjs', import.meta.url).href)}`)).toString('base64')}`)).stripAvatarThinkingGaze
       : stripAvatarThinkingGaze
 
+    const peelLaterPeers = (rel, text) => {
+      const at = LATER_STRIPS.indexOf(stripAvatarThinkingGaze)
+      const later = at === -1 ? [] : LATER_STRIPS.slice(at + 1).reverse()
+      return later.reduce((out, fn) => {
+        const next = typeof fn === 'function' ? fn(rel, out) : out
+        return typeof next === 'string' ? next : out
+      }, text)
+    }
+    const peelLaterEnvBlocks = (text) => {
+      const at = LATER_ENV_BLOCKS.indexOf(AVATAR_THINKING_GAZE_ENV_BLOCK)
+      const later = at === -1 ? [] : LATER_ENV_BLOCKS.slice(at + 1).reverse()
+      let out = text
+      for (const reg of later) {
+        const block = String(reg).replace(/^\n+/, '').replace(/\n+$/, '')
+        if (!block) continue
+        const idx = out.indexOf(block)
+        if (idx === -1) continue
+        const before = out.slice(0, idx), after = out.slice(idx + block.length)
+        if (/^\n*$/.test(after)) out = before.endsWith('\n\n') ? before.slice(0, -1) : before
+        else if (after.startsWith('\n\n')) out = before + after.slice(2)
+        else out = before + after.slice(1)
+      }
+      return out
+    }
+
     const envNow = read(ENV_REL)
+    const envPeeled = peelLaterEnvBlocks(envNow)
     const envBase = git('show', '2af79b1d:.env.example')
     ok(envNow.endsWith('\n'), '6 .env.example ends with trailing newline')
     ok(envNow.includes(`${FLAG}="false"\n`), '6 .env.example documents flag default OFF')
-    const envStripped = stripFn(ENV_REL, envNow)
+    const envStripped = stripFn(ENV_REL, envPeeled)
     eq(envStripped, envBase, '6 strip restores .env.example byte-exact to 2af79b1d')
     eq(stripFn(ENV_REL, envStripped), envStripped, '6 strip idempotent on .env.example')
     eq(stripLaterChanges(ENV_REL, envNow), stripLaterChanges(ENV_REL, envBase), '6 stripLaterChanges(.env.example) matches 2af79b1d')
 
-    const regNow = read(REGISTRY_REL)
+    const regNow = peelLaterPeers(REGISTRY_REL, read(REGISTRY_REL))
     const regBase = git('show', '2af79b1d:scripts/studio-later-changes.mjs')
     const regStripped = stripFn(REGISTRY_REL, regNow)
     eq(regStripped, regBase, '6 strip restores studio-later-changes.mjs byte-exact to 2af79b1d')
