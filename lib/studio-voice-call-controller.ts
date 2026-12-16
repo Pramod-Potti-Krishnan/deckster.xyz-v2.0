@@ -217,6 +217,9 @@ export class VoiceCallController {
   /** Current utterance timing signal while speaking, or null when idle or flag off. */ // VOICE-TIMING-SIGNAL
   getTimingSignal = (): UtteranceTimingSignal | null => (this.speakingNow && this.player.timingSignal ? this.player.timingSignal() : null) // VOICE-TIMING-SIGNAL
 
+  /** CC-2: Allow voice selection to work standalone when STUDIO_VOICE_CALL_CC_ENABLED is on without STUDIO_VOICE_PRESENTER_PROFILE_ENABLED. */ // VOICE-CALL-CC
+  setVoiceIdProvider(fn: (() => string | undefined) | undefined): void { if (STUDIO_VOICE_CALL_CC_ENABLED) (this as unknown as { getVoiceId?: () => string | undefined }).getVoiceId = fn } // VOICE-CALL-CC
+
   private scene(): CompanionScene {
     // A turn whose reply has arrived (or that Director opened itself) and whose first line is still being fetched is not "thinking": its beat (present, sorry, concerned ...) shows until the voice starts.
     const phase = this.cs.phase === 'thinking' && this.cs.replyDone ? 'idle' : this.cs.phase

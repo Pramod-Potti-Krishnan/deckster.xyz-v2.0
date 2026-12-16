@@ -130,6 +130,14 @@ const REVERSE_HUNKS = {
       "            {choices.length > 1 ? ("
     ],
     [
+      "            {!ccActive ? (<>\n",
+      ""
+    ],
+    [
+      "            </>) : null}\n",
+      ""
+    ],
+    [
       "        {mode === 'video' && !sheetOpen ? (",
       "        {mode === 'video' ? ("
     ],
@@ -174,15 +182,19 @@ const REVERSE_HUNKS = {
       ""
     ],
     [
-      "  const [ccRoom, setCcRoom] = useState<VoiceCallRoom>(() => (STUDIO_VOICE_CALL_CC_ENABLED ? readVoiceCallRoom(deviceStorage()) : 'studio')) // VOICE-CALL-CC\n  const [ccComponents, setCcComponents] = useState<{ Menu: ComponentType<CompanionCallMenuProps>; QuestionSheet: ComponentType<VoiceCallQuestionSheetProps> } | null>(null) // VOICE-CALL-CC\n  const onSelectRoom = (nextRoom: VoiceCallRoom) => { if (!STUDIO_VOICE_CALL_CC_ENABLED) return; writeVoiceCallRoom(deviceStorage(), nextRoom); setCcRoom(nextRoom) } // VOICE-CALL-CC\n  const onSelectCompanion = (nextPack: string) => { if (!STUDIO_VOICE_CALL_CC_ENABLED || !choices.includes(nextPack)) return; writeCompanionChoice(deviceStorage(), nextPack, STUDIO_VOICE_COMPANION); rememberMyCompanion(deviceStorage(), COMPANION_STORAGE_KEY, nextPack, mine); setCompanion(nextPack) } // VOICE-CALL-CC\n",
+      "  const [ccRoom, setCcRoom] = useState<VoiceCallRoom>(() => (STUDIO_VOICE_CALL_CC_ENABLED ? readVoiceCallRoom(deviceStorage()) : 'studio')) // VOICE-CALL-CC\n  const [ccComponents, setCcComponents] = useState<{ Menu: ComponentType<CompanionCallMenuProps>; QuestionSheet: ComponentType<VoiceCallQuestionSheetProps> } | null>(null) // VOICE-CALL-CC\n  const ccActiveCompanionEntry = STUDIO_VOICE_CALL_CC_ENABLED ? mine.find(entry => entry.id === companion) : undefined // VOICE-CALL-CC\n  const ccResolvedVoiceId = STUDIO_VOICE_CALL_CC_ENABLED ? (resolvedVoiceId ?? resolveCompanionVoiceId({ enabled: true, companionId: companion, companionPresenterProfile: readCompanionPresenterProfile(ccActiveCompanionEntry), userPickedVoiceId: voiceOverrides[companion] ?? readStoredCompanionVoice(deviceStorage(), companion) })) : undefined // VOICE-CALL-CC\n  if (STUDIO_VOICE_CALL_CC_ENABLED) voiceIdRef.current = ccResolvedVoiceId // VOICE-CALL-CC\n  const onSelectRoom = (nextRoom: VoiceCallRoom) => { if (!STUDIO_VOICE_CALL_CC_ENABLED) return; writeVoiceCallRoom(deviceStorage(), nextRoom); setCcRoom(nextRoom) } // VOICE-CALL-CC\n  const onSelectCompanion = (nextPack: string) => { if (!STUDIO_VOICE_CALL_CC_ENABLED || !choices.includes(nextPack)) return; writeCompanionChoice(deviceStorage(), nextPack, STUDIO_VOICE_COMPANION); rememberMyCompanion(deviceStorage(), COMPANION_STORAGE_KEY, nextPack, mine); setCompanion(nextPack) } // VOICE-CALL-CC\n",
       ""
     ],
     [
-      "  useEffect(() => { // VOICE-CALL-CC\n    if (!enabled || !STUDIO_VOICE_CALL_CC_ENABLED) return // VOICE-CALL-CC\n    setVoiceStageProfileBinding(null) // VOICE-CALL-CC\n    let cancelled = false // VOICE-CALL-CC\n    void Promise.all([import('@/components/builder/voice-call/companion-call-menu'), import('@/components/builder/voice-call/voice-call-question-sheet')]).then(([menuMod, questionMod]) => { // VOICE-CALL-CC\n      if (!cancelled) setCcComponents({ Menu: menuMod.CompanionCallMenu, QuestionSheet: questionMod.VoiceCallQuestionSheet }) // VOICE-CALL-CC\n    }) // VOICE-CALL-CC\n    return () => { cancelled = true; setCcComponents(null) } // VOICE-CALL-CC\n  }, [enabled, companion, resolvedVoiceId]) // VOICE-CALL-CC\n",
+      "      if (STUDIO_VOICE_CALL_CC_ENABLED && !STUDIO_VOICE_PRESENTER_PROFILE_ENABLED) made.setVoiceIdProvider?.(() => voiceIdRef.current) // VOICE-CALL-CC\n",
       ""
     ],
     [
-      "        ...(STUDIO_VOICE_CALL_CC_ENABLED ? { cc: { room: ccRoom, onSelectRoom, onSelectCompanion, voiceId: resolvedVoiceId ?? 'ava', onSelectVoice: (nextVoice: string) => { if (!isValidStockVoiceId(nextVoice)) return; writeStoredCompanionVoice(deviceStorage(), companion, nextVoice); voiceIdRef.current = nextVoice; setVoiceOverrides(prev => ({ ...prev, [companion]: nextVoice })) }, question: snapshot.activeQuestion ?? null, readingQuestions: Boolean(snapshot.readingQuestions), onReadQuestionsAloud: () => controller.readQuestionSetAloud(), onStopReadingQuestions: () => controller.stopReadingQuestions(), onSubmitAnswers: async (text: string, displayText?: string) => { const submitter = getVoiceCallAnswerSubmitter(); const activeQ = controller.getSnapshot().activeQuestion; controller.stopReadingQuestions(); if (submitter) { const result = await submitter(text, displayText, activeQ?.answerKey); if (result !== false) controller.dismissActiveQuestion() } else { await live.current.sendTurn(text); controller.dismissActiveQuestion() } }, onActionClick: async (action: VoiceAction, messageId: string, answerKey: string) => { controller.stopReadingQuestions(); await live.current.sendAction(action, messageId, answerKey); controller.dismissActiveQuestion() }, MenuComponent: ccComponents?.Menu ?? null, QuestionSheetComponent: ccComponents?.QuestionSheet ?? null } } : {}), // VOICE-CALL-CC\n",
+      "  useEffect(() => { // VOICE-CALL-CC\n    if (!enabled || !STUDIO_VOICE_CALL_CC_ENABLED) return // VOICE-CALL-CC\n    let cancelled = false // VOICE-CALL-CC\n    void Promise.all([import('@/components/builder/voice-call/companion-call-menu'), import('@/components/builder/voice-call/voice-call-question-sheet')]).then(([menuMod, questionMod]) => { // VOICE-CALL-CC\n      if (!cancelled) setCcComponents({ Menu: menuMod.CompanionCallMenu, QuestionSheet: questionMod.VoiceCallQuestionSheet }) // VOICE-CALL-CC\n    }) // VOICE-CALL-CC\n    return () => { cancelled = true; setCcComponents(null) } // VOICE-CALL-CC\n  }, [enabled]) // VOICE-CALL-CC\n  useEffect(() => { // VOICE-CALL-CC\n    if (!enabled || !STUDIO_VOICE_CALL_CC_ENABLED) return // VOICE-CALL-CC\n    setVoiceStageProfileBinding(null) // VOICE-CALL-CC\n  }, [enabled, companion, resolvedVoiceId]) // VOICE-CALL-CC\n",
+      ""
+    ],
+    [
+      "        ...(STUDIO_VOICE_CALL_CC_ENABLED ? { cc: { room: ccRoom, onSelectRoom, onSelectCompanion, voiceId: ccResolvedVoiceId ?? 'ava', onSelectVoice: (nextVoice: string) => { if (!isValidStockVoiceId(nextVoice)) return; writeStoredCompanionVoice(deviceStorage(), companion, nextVoice); voiceIdRef.current = nextVoice; setVoiceOverrides(prev => ({ ...prev, [companion]: nextVoice })) }, question: snapshot.activeQuestion ?? null, readingQuestions: Boolean(snapshot.readingQuestions), onReadQuestionsAloud: () => controller.readQuestionSetAloud(), onStopReadingQuestions: () => controller.stopReadingQuestions(), onSubmitAnswers: async (text: string, displayText?: string) => { const submitter = getVoiceCallAnswerSubmitter(); const activeQ = controller.getSnapshot().activeQuestion; controller.stopReadingQuestions(); if (submitter) { const result = await submitter(text, displayText, activeQ?.answerKey); if (result !== false) controller.dismissActiveQuestion() } else { await live.current.sendTurn(text); controller.dismissActiveQuestion() } }, onActionClick: async (action: VoiceAction, messageId: string, answerKey: string) => { controller.stopReadingQuestions(); await live.current.sendAction(action, messageId, answerKey); controller.dismissActiveQuestion() }, MenuComponent: ccComponents?.Menu ?? null, QuestionSheetComponent: ccComponents?.QuestionSheet ?? null } } : {}), // VOICE-CALL-CC\n",
       ""
     ]
   ],
@@ -205,6 +217,10 @@ const REVERSE_HUNKS = {
     ],
     [
       "  private activeQuestion: ActiveCallQuestion | null = null // VOICE-CALL-CC\n  private readingQuestions = false // VOICE-CALL-CC\n",
+      ""
+    ],
+    [
+      "  /** CC-2: Allow voice selection to work standalone when STUDIO_VOICE_CALL_CC_ENABLED is on without STUDIO_VOICE_PRESENTER_PROFILE_ENABLED. */ // VOICE-CALL-CC\n  setVoiceIdProvider(fn: (() => string | undefined) | undefined): void { if (STUDIO_VOICE_CALL_CC_ENABLED) (this as unknown as { getVoiceId?: () => string | undefined }).getVoiceId = fn } // VOICE-CALL-CC\n\n",
       ""
     ],
     [
