@@ -11,6 +11,7 @@ import { AVATAR_LIP_SYNC_ENABLED, NATURAL_LIP_REST, naturalTalkFrameIndex, stepN
 import { AVATAR_SMOOTH_GESTURES_ENABLED, INITIAL_POSE_BLEND_STATE, canStartGesture, nextGestureCooldownMs, stepPoseBlend, type PoseBlendState } from '@/lib/avatar-gesture-motion' // AVATAR-FN14
 import { AVATAR_CLAY_SETTING_ENABLED, computeClaySettingLayout, paintClaySettingBackdrop, paintClaySettingDesk, resolveClaySettingTheme } from '@/lib/avatar-clay-setting' // AVATAR-FN14
 import { collectPackFrameIds, computeSeatedBustPlan, paintCallPanelBackdrop, paintCallPanelDesk, selectDrawableFrameId } from '@/lib/avatar-call-panel-scene' // AVATAR-COMP1-SCENE
+import { AVATAR_THINKING_GAZE_ENABLED, resolveThinkingGaze, resolveV1ThinkingClip } from '@/lib/avatar-thinking-gaze' // AVATAR-THINKING-GAZE
 
 /** Read-only M4 motion log entry emitted only when a test observer is attached (AVATAR-GOLD.md M4). */ // AVATAR-FN14
 export interface AvatarMotionLogEntry { // AVATAR-FN14
@@ -264,7 +265,7 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       const g = globalThis as unknown as { __decksterGetUtteranceTimingSignal?: () => UtteranceTimingSignal | null } // AVATAR-FN14
       return typeof g.__decksterGetUtteranceTimingSignal === 'function' ? g.__decksterGetUtteranceTimingSignal() : null // AVATAR-FN14
     } // AVATAR-FN14
-    const ask = (name: CompanionScene) => { for (const clip of clipsForScene(name)) store.ensureClip(clip); store.ensureClip('idle_breathe') }
+    const ask = (name: CompanionScene) => { for (const clip of clipsForScene(name)) store.ensureClip(clip); store.ensureClip('idle_breathe'); if (AVATAR_THINKING_GAZE_ENABLED && (name === 'thinking' || name === 'working')) { store.ensureClip('expr_thinking_front'); store.ensureClip('look_up'); store.ensureClip('blink') } } // AVATAR-THINKING-GAZE
     ask(currentScene)
     if (avatarEnhanced) { // AVATAR-COMP1-SCENE
       if (rootRef.current) rootRef.current.dataset.avatarPreloadReady = 'false' // AVATAR-COMP1-SCENE
@@ -285,12 +286,48 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       painter?.({ context, canvas, pack: loaded, frame: store.has(id) ? id : loaded.manifest.neutral, bitmap, rect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (performance.now() - sceneStart) / 1000, reduced: live.current.reducedMotion })
       return true
     }
+    const pickV1Thinking = (now: number, reduced: boolean): { id: string; clip: string } | null => { // AVATAR-THINKING-GAZE
+      if (!AVATAR_THINKING_GAZE_ENABLED || painter || currentScene !== 'thinking') return null // AVATAR-THINKING-GAZE
+      const elapsedSec = (now - sceneStart) / 1000 // AVATAR-THINKING-GAZE
+      const gaze = resolveThinkingGaze({ scene: currentScene, timeSec: elapsedSec, reducedMotion: reduced }) // AVATAR-THINKING-GAZE
+      if (!gaze) return null // AVATAR-THINKING-GAZE
+      if (reduced) { // AVATAR-THINKING-GAZE
+        const stillClipName = resolveV1ThinkingClip(loaded.manifest.clips, 0) // AVATAR-THINKING-GAZE
+        const stillClip = clipOf(stillClipName) // AVATAR-THINKING-GAZE
+        const holdIdx = stillClip.hold ?? stillClip.frames.length - 1 // AVATAR-THINKING-GAZE
+        return { id: stillClip.frames[Math.max(0, Math.min(holdIdx, stillClip.frames.length - 1))] ?? loaded.manifest.neutral, clip: clipName(stillClipName) } // AVATAR-THINKING-GAZE
+      } // AVATAR-THINKING-GAZE
+      if (gaze.phase === 'glance_up') { // AVATAR-THINKING-GAZE
+        overlay = null // AVATAR-THINKING-GAZE
+        const glanceClipName = resolveV1ThinkingClip(loaded.manifest.clips, gaze.glanceIndex) // AVATAR-THINKING-GAZE
+        const glanceClip = clipOf(glanceClipName) // AVATAR-THINKING-GAZE
+        const holdIdx = glanceClip.hold ?? glanceClip.frames.length - 1 // AVATAR-THINKING-GAZE
+        return { id: glanceClip.frames[Math.max(0, Math.min(holdIdx, glanceClip.frames.length - 1))] ?? loaded.manifest.neutral, clip: clipName(glanceClipName) } // AVATAR-THINKING-GAZE
+      } // AVATAR-THINKING-GAZE
+      if (overlay) { // AVATAR-THINKING-GAZE
+        const clip = clipOf(overlay.clip), elapsed = (now - overlay.start) / 1000 // AVATAR-THINKING-GAZE
+        if (elapsed < clipDurationSec(clip)) { // AVATAR-THINKING-GAZE
+          const index = stepFrameIndex(clip, 'once', elapsed) // AVATAR-THINKING-GAZE
+          return { id: clip.frames[overlay.reverse ? clip.frames.length - 1 - index : index]!, clip: clipName(overlay.clip) } // AVATAR-THINKING-GAZE
+        } // AVATAR-THINKING-GAZE
+        overlay = null // AVATAR-THINKING-GAZE
+      } // AVATAR-THINKING-GAZE
+      if (gaze.allowBlink) { // AVATAR-THINKING-GAZE
+        if (nextBlink === null) nextBlink = now + nextDelayMs(BLINK_EVERY_MS, Math.random()) // AVATAR-THINKING-GAZE
+        else if (now >= nextBlink && !overlay) { overlay = { clip: 'blink', reverse: false, start: now }; nextBlink = now + nextDelayMs(BLINK_EVERY_MS, Math.random()) } // AVATAR-THINKING-GAZE
+      } // AVATAR-THINKING-GAZE
+      const baseClip = clipOf('idle_breathe') // AVATAR-THINKING-GAZE
+      const idx = stepFrameIndex(baseClip, 'loop', elapsedSec) // AVATAR-THINKING-GAZE
+      return { id: baseClip.frames[idx] ?? loaded.manifest.neutral, clip: clipName('idle_breathe') } // AVATAR-THINKING-GAZE
+    } // AVATAR-THINKING-GAZE
     const pick = (now: number): { id: string; clip: string } => {
       const { scene: wanted, dance: dancing, reducedMotion: reduced } = live.current
       if (wanted !== currentScene) {
         currentScene = wanted; sceneStart = now; overlay = null; nextAccent = null; nextBlink = null
         ask(wanted)
       }
+      const v1Thinking = pickV1Thinking(now, reduced) // AVATAR-THINKING-GAZE
+      if (v1Thinking) return v1Thinking // AVATAR-THINKING-GAZE
       const plan = scenePlan(currentScene, { dance: dancing })
       if (reduced) {
         const still = clipOf(plan.still.clip)
@@ -410,6 +447,8 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     const pickEnhanced = (now: number): { id: string; clip: string } => { // AVATAR-FN14
       const { scene: wanted, dance: dancing, reducedMotion: reduced } = live.current // AVATAR-FN14
       if (wanted !== currentScene) { currentScene = wanted; sceneStart = now; overlay = null; nextAccent = null; nextBlink = null; ask(wanted) } // AVATAR-FN14
+      const v1Thinking = pickV1Thinking(now, reduced) // AVATAR-THINKING-GAZE
+      if (v1Thinking) return v1Thinking // AVATAR-THINKING-GAZE
       const plan = scenePlan(currentScene, { dance: dancing }) // AVATAR-FN14
       if (reduced) { const still = clipOf(plan.still.clip); return { id: still.frames[stillFrameIndex(plan, still)]!, clip: clipName(plan.still.clip) } } // AVATAR-FN14
       if (overlay) { const clip = clipOf(overlay.clip), elapsed = (now - overlay.start) / 1000; if (elapsed < clipDurationSec(clip)) { const index = stepFrameIndex(clip, 'once', elapsed); return { id: clip.frames[overlay.reverse ? clip.frames.length - 1 - index : index]!, clip: clipName(overlay.clip) } } overlay = null } // AVATAR-FN14
