@@ -9,6 +9,7 @@ import './studio-authoring-menus.css'
 import { StudioElementGalleryMenu } from './studio-element-gallery'
 import type { StudioWorkflowRequest } from "@/lib/studio-workflow"
 import { parseStudioNativeSlideOrder, matchStudioNativeAddSlideOrder } from '@/lib/studio-native-slide-order'
+import { useStudioCallCanvas } from '@/components/builder/voice-call/studio-call-tile' // STUDIO-COMP3-CALL-TILE
 import { planStudioSlideThumbnailMutation, remapStudioSlideThumbnailRows, canAdmitStudioSlideThumbnailMetadata, type StudioSlideThumbnailMutationPlan, type StudioSlideThumbnailCapture } from '@/lib/studio-slide-thumbnail-mutations'
 import { shouldHandleStudioCanvasShortcut } from "@/lib/studio-canvas-shortcuts"
 import { useRef, useState, useEffect, useLayoutEffect, useCallback, useMemo } from 'react'
@@ -744,6 +745,18 @@ export function PresentationViewer({
 }: PresentationViewerProps) {
   warmStudioFirstPaintConnections(VIEWER_ORIGIN) // STUDIO-FIRST-PAINT (NEXT_PUBLIC_STUDIO_FIRST_PAINT_ENABLED, default off): React hoists the preconnects for Layout and its CDNs into <head>; nothing with the flag off
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  // STUDIO-COMP3-CALL-TILE: state begins
+  const studioCallCanvas = useStudioCallCanvas()
+  const studioCallRevisionRef = useRef(0)
+  const studioCallTargetIndexRef = useRef<number | null>(null)
+  const studioCallDirtyRef = useRef(false)
+  const [studioCallRevision, setStudioCallRevision] = useState(0)
+  const retireStudioCallFrame = useCallback(() => {
+    if (!studioCallCanvas) return
+    studioCallCanvas.retire(iframeRef.current)
+    setStudioCallRevision(++studioCallRevisionRef.current)
+  }, [studioCallCanvas])
+  // STUDIO-COMP3-CALL-TILE: state ends
   const containerRef = useRef<HTMLDivElement>(null)
   const slideContainerRef = useRef<HTMLDivElement>(null)
   const { toast } = useToast()
@@ -1090,6 +1103,12 @@ export function PresentationViewer({
   }, [studioShell, renderSlideMutationOwner])
   const beginStudioManualSlideNavigation = useCallback((targetIndex: number) => {
     if (!studioShell) return null
+    // STUDIO-COMP3-CALL-TILE: navigation begins
+    if (studioCallCanvas) {
+      studioCallTargetIndexRef.current = targetIndex
+      retireStudioCallFrame()
+    }
+    // STUDIO-COMP3-CALL-TILE: navigation ends
     const revision = ++studioSlideNavigationRevisionRef.current
     studioManualSlideNavigationRef.current = null
     // Only a pending Add can self-navigate without a frame reload. Capture a
@@ -1121,7 +1140,7 @@ export function PresentationViewer({
       },
       cancel: () => { started = true; settle(null) },
     }
-  }, [studioShell, captureStudioNativeSlideFrame])
+  }, [studioShell, captureStudioNativeSlideFrame, studioCallCanvas, retireStudioCallFrame]) // STUDIO-COMP3-CALL-TILE: navigation deps
   const beginStudioNativeSlideMutation = useCallback((operation = 'slide change') => {
     const frame = captureStudioNativeSlideFrame()
     if (!frame) return null
@@ -1140,6 +1159,7 @@ export function PresentationViewer({
       slideMutationPendingRef.current = false
     }
     if (slideMutationPendingRef.current) return null
+    retireStudioCallFrame() // STUDIO-COMP3-CALL-TILE
     const request = { owner, mountGeneration: mount, iframe: frame.iframe,
       isCurrent: () => false, reportUnconfirmed: () => {} }
     studioNativeMutationPublicationRef.current = request
@@ -1178,8 +1198,9 @@ export function PresentationViewer({
         setIsSlideMutationPending(previous => isLogicalCurrent() ? false : previous)
       },
     }
-  }, [captureStudioNativeSlideFrame, studioShell, renderSlideMutationOwner, toast])
+  }, [captureStudioNativeSlideFrame, studioShell, renderSlideMutationOwner, toast, retireStudioCallFrame]) // STUDIO-COMP3-CALL-TILE: mutation deps
   const beginStudioViewerInteraction = useCallback(() => {
+    retireStudioCallFrame() // STUDIO-COMP3-CALL-TILE
     const owner = renderSlideMutationOwner
     const mountGeneration = slideMutationMountRef.current.generation
     const iframe = iframeRef.current
@@ -1196,7 +1217,7 @@ export function PresentationViewer({
     )
     const isCurrent = () => isSourceCurrent() && viewerInteractionIntentRef.current === intent
     return { iframe, isCurrent, isSourceCurrent }
-  }, [renderSlideMutationOwner])
+  }, [renderSlideMutationOwner, retireStudioCallFrame]) // STUDIO-COMP3-CALL-TILE: interaction deps
   useEffect(() => {
     slideMutationMountRef.current.active = true
     return () => {
@@ -1229,6 +1250,40 @@ export function PresentationViewer({
   const viewerIsReady = viewerHasLoaded && (!studioShell
     || snapshotSelectionRef.current?.source !== approvedIframeNavigationUrl
     || nativeReadySource === approvedIframeNavigationUrl)
+  // STUDIO-COMP3-CALL-TILE: registration begins
+  useLayoutEffect(() => {
+    const iframe = iframeRef.current
+    if (!studioCallCanvas || !iframe) return
+    const frame = viewerIsReady && !isEditMode && !isSaving && saveStatus === 'saved'
+      && !isSlideMutationPending && !isGenerating && !studioPartialArtifact
+      && !isFullscreen && !templateModeOn && !studioCallDirtyRef.current
+      ? captureStudioNativeSlideFrame()
+      : null
+    const index = currentSlide - 1
+    const revision = studioCallRevisionRef.current
+    const isCurrent = () => !!frame?.isCurrent() && studioCallRevisionRef.current === revision
+      && !studioCallDirtyRef.current && !slideMutationPendingRef.current
+      && snapshotCurrentSlideRef.current - 1 === index
+      && (studioCallTargetIndexRef.current === null || studioCallTargetIndexRef.current === index)
+    const command = (action: string) => sendCommand(iframe, action, {}, { requireRequestId: true, timeoutMs: 1500 })
+
+    return studioCallCanvas.register({
+      iframe,
+      isCurrent,
+      async readIdentity() {
+        if (!isCurrent()) return null
+        const [orderReply, editingReply] = await Promise.all([command('composeGetState'), command('isEditModeActive')])
+        const order = parseStudioNativeSlideOrder(orderReply)
+        if (!isCurrent() || editingReply.isEditing !== false || order?.currentVisualIndex !== index) return null
+        studioCallTargetIndexRef.current = null
+        return { index, id: order.slideIds[index] }
+      },
+      readBoxes: () => isCurrent() ? command('getPaintedBoxes') : Promise.resolve(null),
+    })
+  }, [studioCallCanvas, captureStudioNativeSlideFrame, currentSlide, viewerIsReady, isEditMode, isSaving,
+    saveStatus, isSlideMutationPending, isGenerating, studioPartialArtifact, isFullscreen, templateModeOn,
+    nativeSnapshotSafetyRevision, studioCallRevision, ticketedIframeSrc])
+  // STUDIO-COMP3-CALL-TILE: registration ends
   // PASS2-PK-FOUR #1 (NEXT_PUBLIC_STUDIO_TOP_BAR_V2, default off): the top bar's "Saved" status reads the save state this viewer
   // already keeps (Layout autosave messages, force save). Reported only for a settled deck on stage; null otherwise and on unmount.
   // Off: nothing is reported.
@@ -1436,6 +1491,13 @@ export function PresentationViewer({
   // Handle iframe load event
   const handleIframeLoad = useCallback((event: React.SyntheticEvent<HTMLIFrameElement>) => {
     if (studioShell && event.currentTarget !== iframeRef.current) return
+    // STUDIO-COMP3-CALL-TILE: load begins
+    if (studioCallCanvas) {
+      studioCallTargetIndexRef.current = null
+      studioCallDirtyRef.current = false
+      retireStudioCallFrame()
+    }
+    // STUDIO-COMP3-CALL-TILE: load ends
     let loadedUrl = event.currentTarget.src // LAYOUT-TICKET-READY (PL-62)
     if (!approvedIframeNavigationUrl || !viewerSrcMatchesApproved(loadedUrl, approvedIframeNavigationUrl)) { // LAYOUT-TICKET-READY (PL-62)
       if (studioShell) {
@@ -1486,7 +1548,7 @@ export function PresentationViewer({
     setIframeReady(true)
     setPollingFailureCount(0) // Reset failure count on load
     lastSlideInfoRef.current = null
-  }, [approvedIframeNavigationUrl, studioShell])
+  }, [approvedIframeNavigationUrl, studioShell, studioCallCanvas, retireStudioCallFrame]) // STUDIO-COMP3-CALL-TILE: load deps
 
   // F8/S-03 (flag NEXT_PUBLIC_STUDIO_RAIL_SLIDE_IDENTITY_ENABLED, default off): when Layout serves
   // its slide inventory, the rail is keyed by slide_id and reads previews from it. `rows` stays null
@@ -3961,6 +4023,12 @@ export function PresentationViewer({
       if (type === 'save_status' || type === 'saveStatusChanged') {
         const status = event.data.status as SaveStatus
         if (!['saved', 'unsaved', 'saving', 'error'].includes(status)) return
+        // STUDIO-COMP3-CALL-TILE: save begins
+        if (studioCallCanvas) {
+          studioCallDirtyRef.current = status !== 'saved' || event.data.hasPendingChanges === true
+          retireStudioCallFrame()
+        }
+        // STUDIO-COMP3-CALL-TILE: save ends
         if (CHAT_ELEMENT_EDIT_ENABLED) publishViewerSaveEvent({ status, hasPendingChanges: typeof event.data.hasPendingChanges === 'boolean' ? event.data.hasPendingChanges : null }) // CHAT-ELEMENT-EDIT: the ack an element edit from chat waits for (Layout's saveStatusChanged); flag off: nothing
         if (status !== 'saved') {
           if (!studioArrangeOwnsSaveStatus(status)) // STUDIO-ARRANGE: Layout's "unsaved" for the selection's own Arrange command (it arrives before the answer) does not retire the selection
@@ -4022,7 +4090,7 @@ export function PresentationViewer({
       diagramStateTimersRef.current.clear()
       pendingDiagramStatesRef.current.clear()
     }
-  }, [onRefineElementRequested])
+  }, [onRefineElementRequested, studioCallCanvas, retireStudioCallFrame]) // STUDIO-COMP3-CALL-TILE: save deps
   // CHAT-STALE-VIEWER-GUARD CHAT-PARITY: the viewer's save acknowledgements for a chat add (lib/chat-stale-viewer-guard.ts requireChatAddSaved), published beside the effect above (which publishes them for the edit flag). A separate effect, so the one above is untouched. Off, or with the edit flag on: nothing.
   useEffect(() => { // CHAT-STALE-VIEWER-GUARD CHAT-PARITY
     if (!CHAT_STALE_VIEWER_GUARD_ENABLED || CHAT_ELEMENT_EDIT_ENABLED) return // CHAT-STALE-VIEWER-GUARD CHAT-PARITY
