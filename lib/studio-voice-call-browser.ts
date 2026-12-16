@@ -4,7 +4,75 @@ import { pickRecorderMime, rmsByteTimeDomain } from '@/lib/studio/voice'
 import { createVoiceRouterPort, type VoiceRouterPort } from '@/lib/studio-voice-call-router'
 import { VOICE_WAV_RATE, encodeWavPcm16, mixToMono, resampleLinear } from '@/lib/studio-voice-call-ui'
 import type { VoiceCallEnv, VoiceMic, VoicePlayer, VoiceRecording } from '@/lib/studio-voice-call-controller'
-import { DEFAULT_TIMING_SAMPLE_INTERVAL_MS, STUDIO_VOICE_TIMING_SIGNAL_ENABLED, createUtteranceTimingSignal, extractAmplitudeEnvelope, mixChannelsToMono, publishUtteranceTimingSignal, type UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
+import { DEFAULT_TIMING_SAMPLE_INTERVAL_MS, STUDIO_VOICE_TIMING_SIGNAL_ENABLED, createUtteranceTimingSignal, extractAmplitudeEnvelope, getActiveUtteranceTimingSignal, mixChannelsToMono, publishUtteranceTimingSignal, type UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
+import { AVATAR_SPEECH_SHAPES_ENABLED, CMUDICT_COMPACT_URL, buildSpeechShapesTimeline, parseCompactCmuDict, type CompactCmuDict, type SpeechShapesTimeline } from '@/lib/avatar-speech-shapes' // AVATAR-SPEECH-SHAPES
+
+interface PreparedSpeechShapes { // AVATAR-SPEECH-SHAPES
+  ready: boolean // AVATAR-SPEECH-SHAPES
+  timeline: SpeechShapesTimeline | null // AVATAR-SPEECH-SHAPES
+  fallback: boolean // AVATAR-SPEECH-SHAPES
+  frames: readonly { readonly tMs: number; readonly amplitude: number }[] // AVATAR-SPEECH-SHAPES
+  durationMs: number // AVATAR-SPEECH-SHAPES
+  promise: Promise<SpeechShapesTimeline | null> // AVATAR-SPEECH-SHAPES
+} // AVATAR-SPEECH-SHAPES
+
+let speechShapesDict: CompactCmuDict | null = null // AVATAR-SPEECH-SHAPES
+let speechShapesDictLoad: Promise<CompactCmuDict | null> | null = null // AVATAR-SPEECH-SHAPES
+const preparedSpeechCache = new WeakMap<Blob, PreparedSpeechShapes>() // AVATAR-SPEECH-SHAPES
+
+/** Asynchronously loads the compact CMU Pronouncing Dictionary once when a call starts (falls back to letter rules while loading or on failure). */ // AVATAR-SPEECH-SHAPES
+export function preloadSpeechShapesDict(fetchFn?: (url: string, init?: RequestInit) => Promise<{ ok: boolean; text(): Promise<string> }>): Promise<CompactCmuDict | null> { // AVATAR-SPEECH-SHAPES
+  if (!AVATAR_SPEECH_SHAPES_ENABLED) return Promise.resolve(null) // AVATAR-SPEECH-SHAPES
+  if (speechShapesDict) return Promise.resolve(speechShapesDict) // AVATAR-SPEECH-SHAPES
+  if (speechShapesDictLoad) return speechShapesDictLoad // AVATAR-SPEECH-SHAPES
+  const doFetch = fetchFn ?? (typeof globalThis.fetch === 'function' ? globalThis.fetch.bind(globalThis) : null) // AVATAR-SPEECH-SHAPES
+  if (!doFetch) return Promise.resolve(null) // AVATAR-SPEECH-SHAPES
+  speechShapesDictLoad = doFetch(CMUDICT_COMPACT_URL, { credentials: 'same-origin' }) // AVATAR-SPEECH-SHAPES
+    .then(res => (res && res.ok ? res.text() : '')) // AVATAR-SPEECH-SHAPES
+    .then(text => { if (text) speechShapesDict = parseCompactCmuDict(text); return speechShapesDict }) // AVATAR-SPEECH-SHAPES
+    .catch(() => null) // AVATAR-SPEECH-SHAPES
+  return speechShapesDictLoad // AVATAR-SPEECH-SHAPES
+} // AVATAR-SPEECH-SHAPES
+
+/** Pre-decodes a speech Blob into PCM + COMP-1 calm cues before playback starts (DESIGN.md §2C). */ // AVATAR-SPEECH-SHAPES
+export function prepareSpeechForBlob(blob: Blob, text: string, context?: AudioContext | null): Promise<SpeechShapesTimeline | null> { // AVATAR-SPEECH-SHAPES
+  if (!AVATAR_SPEECH_SHAPES_ENABLED) return Promise.resolve(null) // AVATAR-SPEECH-SHAPES
+  const existing = preparedSpeechCache.get(blob) // AVATAR-SPEECH-SHAPES
+  if (existing) return existing.promise // AVATAR-SPEECH-SHAPES
+  const record: PreparedSpeechShapes = { ready: false, timeline: null, fallback: true, frames: [], durationMs: 0, promise: Promise.resolve(null) } // AVATAR-SPEECH-SHAPES
+  const task = (async (): Promise<SpeechShapesTimeline | null> => { // AVATAR-SPEECH-SHAPES
+    const Ctx = audioContextCtor() // AVATAR-SPEECH-SHAPES
+    const decoder = context ?? (Ctx ? new Ctx() : null) // AVATAR-SPEECH-SHAPES
+    if (!decoder || typeof blob.arrayBuffer !== 'function') { record.ready = true; return null } // AVATAR-SPEECH-SHAPES
+    try { // AVATAR-SPEECH-SHAPES
+      const ab = await blob.arrayBuffer() // AVATAR-SPEECH-SHAPES
+      const decoded = await decoder.decodeAudioData(ab.slice(0)) // AVATAR-SPEECH-SHAPES
+      const channels: Float32Array[] = [] // AVATAR-SPEECH-SHAPES
+      for (let i = 0; i < decoded.numberOfChannels; i++) channels.push(decoded.getChannelData(i)) // AVATAR-SPEECH-SHAPES
+      const mono = mixChannelsToMono(channels) // AVATAR-SPEECH-SHAPES
+      const env = extractAmplitudeEnvelope(mono, decoded.sampleRate, DEFAULT_TIMING_SAMPLE_INTERVAL_MS) // AVATAR-SPEECH-SHAPES
+      const timeline = buildSpeechShapesTimeline(text, mono, decoded.sampleRate, speechShapesDict) // AVATAR-SPEECH-SHAPES
+      record.frames = env.frames // AVATAR-SPEECH-SHAPES
+      record.durationMs = env.durationMs // AVATAR-SPEECH-SHAPES
+      record.timeline = timeline.fallback ? null : timeline // AVATAR-SPEECH-SHAPES
+      record.fallback = timeline.fallback // AVATAR-SPEECH-SHAPES
+      record.ready = true // AVATAR-SPEECH-SHAPES
+      return record.timeline // AVATAR-SPEECH-SHAPES
+    } catch { // AVATAR-SPEECH-SHAPES
+      record.timeline = null // AVATAR-SPEECH-SHAPES
+      record.fallback = true // AVATAR-SPEECH-SHAPES
+      record.ready = true // AVATAR-SPEECH-SHAPES
+      return null // AVATAR-SPEECH-SHAPES
+    } finally { // AVATAR-SPEECH-SHAPES
+      if (!context) void decoder.close().catch(() => {}) // AVATAR-SPEECH-SHAPES
+    } // AVATAR-SPEECH-SHAPES
+  })() // AVATAR-SPEECH-SHAPES
+  record.promise = task // AVATAR-SPEECH-SHAPES
+  preparedSpeechCache.set(blob, record) // AVATAR-SPEECH-SHAPES
+  return task // AVATAR-SPEECH-SHAPES
+} // AVATAR-SPEECH-SHAPES
+
+type SpeechShapesTimingSignal = UtteranceTimingSignal & { speechTimeline?: SpeechShapesTimeline | null; speechShapesFallback?: boolean } // AVATAR-SPEECH-SHAPES
 
 type AudioContextCtor = typeof AudioContext
 
@@ -34,7 +102,16 @@ async function toWav(recorded: Blob, context: AudioContext | null): Promise<Blob
 
 /** The same-origin router port, over the page's own fetch. */
 export function browserVoicePort(): VoiceRouterPort {
-  return createVoiceRouterPort((input, init) => fetch(input, init as RequestInit), FormData as unknown as new () => { append(name: string, value: unknown, filename?: string): void })
+  const port = createVoiceRouterPort((input, init) => fetch(input, init as RequestInit), FormData as unknown as new () => { append(name: string, value: unknown, filename?: string): void }) // AVATAR-SPEECH-SHAPES
+  if (!AVATAR_SPEECH_SHAPES_ENABLED) return port // AVATAR-SPEECH-SHAPES
+  return { // AVATAR-SPEECH-SHAPES
+    ...port, // AVATAR-SPEECH-SHAPES
+    speak: async (text, opts) => { // AVATAR-SPEECH-SHAPES
+      const res = await port.speak(text, opts) // AVATAR-SPEECH-SHAPES
+      void prepareSpeechForBlob(res.audio, text) // AVATAR-SPEECH-SHAPES
+      return res // AVATAR-SPEECH-SHAPES
+    }, // AVATAR-SPEECH-SHAPES
+  } // AVATAR-SPEECH-SHAPES
 }
 
 function openMic(): Promise<VoiceMic> {
@@ -110,20 +187,38 @@ function createPlayer(): VoicePlayer {
   let analyser: AnalyserNode | null = null
   let bytes: Uint8Array | null = null
   let url: string | null = null
-  let timingSignalState: UtteranceTimingSignal | null = null // VOICE-TIMING-SIGNAL
+  let timingSignalState: SpeechShapesTimingSignal | null = null // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
   let timingActive = false // VOICE-TIMING-SIGNAL
   let timingPlayToken = 0 // VOICE-TIMING-SIGNAL
   let timingUtteranceSeq = 0 // VOICE-TIMING-SIGNAL
+  const timingBusActive = STUDIO_VOICE_TIMING_SIGNAL_ENABLED || AVATAR_SPEECH_SHAPES_ENABLED // AVATAR-SPEECH-SHAPES
+  const publishSignal = (sig: SpeechShapesTimingSignal | null) => { // AVATAR-SPEECH-SHAPES
+    publishUtteranceTimingSignal(sig) // AVATAR-SPEECH-SHAPES
+    if (AVATAR_SPEECH_SHAPES_ENABLED && typeof globalThis !== 'undefined') { // AVATAR-SPEECH-SHAPES
+      ;(globalThis as unknown as { __decksterGetUtteranceTimingSignal?: () => UtteranceTimingSignal | null }).__decksterGetUtteranceTimingSignal = getActiveUtteranceTimingSignal // AVATAR-SPEECH-SHAPES
+    } // AVATAR-SPEECH-SHAPES
+  } // AVATAR-SPEECH-SHAPES
   const readLevel = () => { if (!analyser || !bytes) return 0; analyser.getByteTimeDomainData(bytes as Uint8Array<ArrayBuffer>); return rmsByteTimeDomain(bytes) } // VOICE-TIMING-SIGNAL
-  const clearTimingSignal = () => { if (!STUDIO_VOICE_TIMING_SIGNAL_ENABLED) return; timingPlayToken++; timingActive = false; if (timingSignalState) { timingSignalState = null; publishUtteranceTimingSignal(null) } } // VOICE-TIMING-SIGNAL
-  const startTimingSignal = (blob: Blob, el: HTMLAudioElement) => { // VOICE-TIMING-SIGNAL
-    if (!STUDIO_VOICE_TIMING_SIGNAL_ENABLED) return // VOICE-TIMING-SIGNAL
+  const clearTimingSignal = () => { if (!timingBusActive) return; timingPlayToken++; timingActive = false; if (timingSignalState) { timingSignalState = null; publishSignal(null) } } // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
+  const startTimingSignal = (blob: Blob, el: HTMLAudioElement, text?: string) => { // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
+    if (!timingBusActive) return // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
     const token = ++timingPlayToken // VOICE-TIMING-SIGNAL
     const utteranceId = `utt-${++timingUtteranceSeq}` // VOICE-TIMING-SIGNAL
     timingActive = false // VOICE-TIMING-SIGNAL
     const readAudioTimeMs = () => (Number.isFinite(el.currentTime) && el.currentTime >= 0 ? el.currentTime * 1000 : 0) // VOICE-TIMING-SIGNAL
     const isSignalActive = () => timingActive && timingPlayToken === token // VOICE-TIMING-SIGNAL
-    timingSignalState = createUtteranceTimingSignal({ utteranceId, frames: [], durationMs: 0, sampleIntervalMs: DEFAULT_TIMING_SAMPLE_INTERVAL_MS, getAudioTimeMs: readAudioTimeMs, fallbackLevel: readLevel, isActive: isSignalActive }) // VOICE-TIMING-SIGNAL
+    if (AVATAR_SPEECH_SHAPES_ENABLED && typeof text === 'string' && text.trim() && !preparedSpeechCache.has(blob)) { // AVATAR-SPEECH-SHAPES
+      void prepareSpeechForBlob(blob, text, audioContext) // AVATAR-SPEECH-SHAPES
+    } // AVATAR-SPEECH-SHAPES
+    const pre = AVATAR_SPEECH_SHAPES_ENABLED ? preparedSpeechCache.get(blob) : undefined // AVATAR-SPEECH-SHAPES
+    const baseSig: SpeechShapesTimingSignal = createUtteranceTimingSignal({ utteranceId, frames: pre?.ready ? pre.frames : [], durationMs: pre?.ready ? pre.durationMs : 0, sampleIntervalMs: DEFAULT_TIMING_SAMPLE_INTERVAL_MS, getAudioTimeMs: readAudioTimeMs, fallbackLevel: readLevel, isActive: isSignalActive }) // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
+    if (AVATAR_SPEECH_SHAPES_ENABLED) { // AVATAR-SPEECH-SHAPES
+      // Snapshot cue readiness at start; DESIGN.md §4: never swap cues mid-sentence once playback starts. // AVATAR-SPEECH-SHAPES
+      baseSig.speechTimeline = pre?.ready && pre.timeline && !pre.fallback ? pre.timeline : null // AVATAR-SPEECH-SHAPES
+      baseSig.speechShapesFallback = !(pre?.ready && pre.timeline && !pre.fallback) // AVATAR-SPEECH-SHAPES
+    } // AVATAR-SPEECH-SHAPES
+    timingSignalState = baseSig // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
+    if (pre?.ready) return // AVATAR-SPEECH-SHAPES
     const decode = async () => { // VOICE-TIMING-SIGNAL
       const Ctx = audioContextCtor() // VOICE-TIMING-SIGNAL
       const decoder = audioContext ?? (Ctx ? new Ctx() : null) // VOICE-TIMING-SIGNAL
@@ -137,8 +232,15 @@ function createPlayer(): VoicePlayer {
         for (let i = 0; i < decoded.numberOfChannels; i++) channels.push(decoded.getChannelData(i)) // VOICE-TIMING-SIGNAL
         const env = extractAmplitudeEnvelope(mixChannelsToMono(channels), decoded.sampleRate, DEFAULT_TIMING_SAMPLE_INTERVAL_MS) // VOICE-TIMING-SIGNAL
         if (token !== timingPlayToken) return // VOICE-TIMING-SIGNAL
-        timingSignalState = createUtteranceTimingSignal({ utteranceId, frames: env.frames, durationMs: env.durationMs, sampleIntervalMs: env.sampleIntervalMs, getAudioTimeMs: readAudioTimeMs, fallbackLevel: readLevel, isActive: isSignalActive }) // VOICE-TIMING-SIGNAL
-        if (timingActive) publishUtteranceTimingSignal(timingSignalState) // VOICE-TIMING-SIGNAL
+        const nextSig: SpeechShapesTimingSignal = createUtteranceTimingSignal({ utteranceId, frames: env.frames, durationMs: env.durationMs, sampleIntervalMs: env.sampleIntervalMs, getAudioTimeMs: readAudioTimeMs, fallbackLevel: readLevel, isActive: isSignalActive }) // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
+        if (AVATAR_SPEECH_SHAPES_ENABLED) { // AVATAR-SPEECH-SHAPES
+          // Preserve the start-of-sentence lock: never swap speechTimeline in mid-sentence (DESIGN.md §4). // AVATAR-SPEECH-SHAPES
+          const lockedTimeline = timingActive ? (timingSignalState?.speechTimeline ?? null) : (preparedSpeechCache.get(blob)?.ready && !preparedSpeechCache.get(blob)?.fallback ? (preparedSpeechCache.get(blob)?.timeline ?? null) : null) // AVATAR-SPEECH-SHAPES
+          nextSig.speechTimeline = lockedTimeline // AVATAR-SPEECH-SHAPES
+          nextSig.speechShapesFallback = !lockedTimeline // AVATAR-SPEECH-SHAPES
+        } // AVATAR-SPEECH-SHAPES
+        timingSignalState = nextSig // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
+        if (timingActive) publishSignal(timingSignalState) // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
       } catch { /* best-effort decode; fallbackLevel remains active without stalling playback */ } finally { // VOICE-TIMING-SIGNAL
         if (!audioContext) void decoder.close().catch(() => {}) // VOICE-TIMING-SIGNAL
       } // VOICE-TIMING-SIGNAL
@@ -170,14 +272,28 @@ function createPlayer(): VoicePlayer {
     prime() {
       element()
       if (audioContext?.state === 'suspended') void audioContext.resume().catch(() => {})
+      if (AVATAR_SPEECH_SHAPES_ENABLED) void preloadSpeechShapesDict() // AVATAR-SPEECH-SHAPES
     },
-    play(blob, hooks) {
+    play(blob, hooks: { onStart(): void; onEnd(): void; onError(): void; text?: string }) { // AVATAR-SPEECH-SHAPES
       const el = element()
       release()
       url = URL.createObjectURL(blob)
-      startTimingSignal(blob, el) // VOICE-TIMING-SIGNAL
+      startTimingSignal(blob, el, hooks.text) // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
       const done = (fn: () => void) => () => { el.onplaying = el.onended = el.onerror = null; clearTimingSignal(); release(); fn() } // VOICE-TIMING-SIGNAL
-      el.onplaying = () => { el.onplaying = null; if (STUDIO_VOICE_TIMING_SIGNAL_ENABLED) { timingActive = true; if (timingSignalState) publishUtteranceTimingSignal(timingSignalState) }; hooks.onStart() } // VOICE-TIMING-SIGNAL
+      el.onplaying = () => { // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
+        el.onplaying = null // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
+        if (timingBusActive) { // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
+          if (AVATAR_SPEECH_SHAPES_ENABLED && timingSignalState) { // AVATAR-SPEECH-SHAPES
+            const readyRec = preparedSpeechCache.get(blob) // AVATAR-SPEECH-SHAPES
+            const readyTl = readyRec?.ready && readyRec.timeline && !readyRec.fallback ? readyRec.timeline : null // AVATAR-SPEECH-SHAPES
+            timingSignalState.speechTimeline = readyTl // AVATAR-SPEECH-SHAPES
+            timingSignalState.speechShapesFallback = !readyTl // AVATAR-SPEECH-SHAPES
+          } // AVATAR-SPEECH-SHAPES
+          timingActive = true // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
+          if (timingSignalState) publishSignal(timingSignalState) // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
+        } // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
+        hooks.onStart() // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
+      } // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
       el.onended = done(hooks.onEnd)
       el.onerror = done(hooks.onError)
       el.src = url
@@ -198,7 +314,7 @@ function createPlayer(): VoicePlayer {
       return rmsByteTimeDomain(bytes)
     },
     timingSignal() { // VOICE-TIMING-SIGNAL
-      return STUDIO_VOICE_TIMING_SIGNAL_ENABLED ? timingSignalState : null // VOICE-TIMING-SIGNAL
+      return timingBusActive ? timingSignalState : null // VOICE-TIMING-SIGNAL // AVATAR-SPEECH-SHAPES
     }, // VOICE-TIMING-SIGNAL
   }
 }
