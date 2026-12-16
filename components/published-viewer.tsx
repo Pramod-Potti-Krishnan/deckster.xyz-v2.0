@@ -31,6 +31,8 @@ import { STUDIO_COMP3_FLOATING_TILE_ENABLED } from '@/lib/studio-comp3-floating-
 import { FloatingPresenterTile } from '@/components/publish/floating-presenter-tile'
 
 import './studio-published-viewer.css'
+import { STUDIO_COMP4_HELPER_QA_ENABLED, shouldUseCompanionQaHelper } from '@/lib/studio-comp4-helper-qa'
+import { CompanionQaHelper } from '@/components/publish/companion-qa-helper'
 
 const STUDIO_PUBLISHED = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
 
@@ -305,7 +307,17 @@ export function PublishedViewer({
 
         {/* Hidden in fullscreen: presenting is the one moment the deck should
             own the whole screen. */}
-        {qaAvailable && !isFullscreen && (
+        {qaAvailable && !isFullscreen && (STUDIO_COMP4_HELPER_QA_ENABLED && shouldUseCompanionQaHelper(STUDIO_COMP4_HELPER_QA_ENABLED, qaEnabled, slug) ? (
+          <CompanionQaHelper
+            slug={slug}
+            groundedQaEnabled={qaEnabled}
+            open={qaOpen}
+            onClose={() => setQaOpen(false)}
+            onCiteSlide={handleCiteSlide}
+            presenterPlaying={presenting}
+            onPausePresenter={() => setPresentingOwner(null)}
+          />
+        ) : (
           <PublishedQaPanel
             slug={slug}
             ownerName={ownerName}
@@ -315,7 +327,7 @@ export function PublishedViewer({
             onClose={() => setQaOpen(false)}
             onCiteSlide={handleCiteSlide}
           />
-        )}
+        ))}
       </div>
 
       {/* Footer — the viral loop */}
