@@ -259,7 +259,7 @@ export const PLAYBACK_ROUTE_PREFIX = '/api/avatar/playback'
 export const PLAYBACK_REFUSAL_STATUS = 404
 export const PLAYBACK_REFUSAL_BODY = '{"error":"Not found"}'
 
-const DECK_SLUG_RE = /^[a-z0-9][a-z0-9-]{2,80}$/
+const DECK_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9-]{2,80}$/
 const ASSET_KEY_RE = /^[a-z0-9][a-z0-9._/-]{0,120}$/
 const RAW_PACK_PREFIX = '/api/avatar/pack/'
 const RAW_PACK_RELATIVE = 'api/avatar/pack/'

@@ -485,9 +485,22 @@ model PublishedDeck {
   questions DeckQuestion[]
   faqItems  DeckFaqItem[]
   qaSources PublishedDeckSource[]
+  companion PublishedDeckCompanion?
 
   @@index([userId])
   @@map("fe_published_decks")
+}
+
+model PublishedDeckCompanion {
+  publishedDeckId String   @id @map("published_deck_id")
+  answerEnabled   Boolean  @default(false) @map("answer_enabled")
+  presentEnabled  Boolean  @default(false) @map("present_enabled")
+  companionId     String   @default("felix") @map("companion_id")
+  updatedAt       DateTime @default(now()) @map("updated_at") @db.Timestamp(3)
+
+  publishedDeck PublishedDeck @relation(fields: [publishedDeckId], references: [id], onDelete: Cascade)
+
+  @@map("fe_published_deck_companions")
 }
 
 /// A question asked by a viewer on a published deck.

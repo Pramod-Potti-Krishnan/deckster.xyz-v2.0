@@ -29,6 +29,8 @@ import {
   type TileRect,
   type TileSize,
 } from '@/lib/studio-comp3-floating-tile'
+import { AVATAR_TILE_PLAYBACK_ENABLED } from '@/lib/avatar-tile-playback'
+import { STUDIO_COMP4_HELPER_QA_ENABLED } from '@/lib/studio-comp4-helper-qa'
 import '@/components/publish/floating-presenter-tile.css'
 
 type CompanionPlayerDynamicProps = {
@@ -519,6 +521,7 @@ export function PublishCompanionOptInSwitches({
 
   if (!flagEnabled) return null
 
+  const showLegacyAnswer = !(STUDIO_COMP4_HELPER_QA_ENABLED && AVATAR_TILE_PLAYBACK_ENABLED)
   const toggle = (field: keyof DeckCompanionOptIn) => {
     if (disabled) return
     const next = writeDeckCompanionOptIn(undefined, deckKey, {
@@ -556,26 +559,28 @@ export function PublishCompanionOptInSwitches({
         </button>
       </div>
 
-      <div className="comp3-opt-in-row">
-        <div className="comp3-opt-in-copy">
-          <span className="comp3-opt-in-label">Answer questions as my companion</span>
-          <span className="comp3-opt-in-help">
-            Let your companion reply to viewer questions grounded in this deck. Off by default.
-          </span>
+      {showLegacyAnswer && (
+        <div className="comp3-opt-in-row">
+          <div className="comp3-opt-in-copy">
+            <span className="comp3-opt-in-label">Answer questions as my companion</span>
+            <span className="comp3-opt-in-help">
+              Let your companion reply to viewer questions grounded in this deck. Off by default.
+            </span>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={optIn.helperEnabled}
+            aria-label="Answer questions as my companion"
+            disabled={disabled}
+            className="comp3-opt-in-switch"
+            data-comp3-opt-in="helper"
+            onClick={() => toggle('helperEnabled')}
+          >
+            <span className="comp3-opt-in-thumb" />
+          </button>
         </div>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={optIn.helperEnabled}
-          aria-label="Answer questions as my companion"
-          disabled={disabled}
-          className="comp3-opt-in-switch"
-          data-comp3-opt-in="helper"
-          onClick={() => toggle('helperEnabled')}
-        >
-          <span className="comp3-opt-in-thumb" />
-        </button>
-      </div>
+      )}
     </section>
   )
 }

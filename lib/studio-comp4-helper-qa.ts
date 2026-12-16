@@ -52,6 +52,14 @@ export const STUDIO_COMP4_HELPER_QA_ENABLED: boolean =
   process.env.NEXT_PUBLIC_STUDIO_COMP4_HELPER_QA_ENABLED === 'true'
 
 /** AV-G7.3 required disclosure copy (exact wording). */
+export interface PublishedCompanion {
+  answer: true
+  present: false
+  name: string
+  voiceId: string
+  kind: 'stock'
+}
+
 export const HELPER_DISCLOSURE_COPY = "AI answers on the owner's behalf"
 
 /** Primary + fallback localStorage keys shared with AV-G8 per-deck opt-in switches. */

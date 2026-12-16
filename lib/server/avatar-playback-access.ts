@@ -40,7 +40,7 @@ export interface PlaybackHandlerDeps {
 
 export const AVATAR_PLAYBACK_DECK_GRANTS_VAR = 'AVATAR_PLAYBACK_DECK_GRANTS'
 
-const DECK_SLUG_RE = /^[a-z0-9][a-z0-9-]{2,80}$/
+const DECK_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9-]{2,80}$/
 const MAX_KEY_SEGMENTS = 6
 const MAX_URL_LENGTH = 2048
 const PRINTABLE_ASCII_RE = /^[\x21-\x7e]+$/
