@@ -15,6 +15,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
+import { stripMyCompanionsSession, stripMyCompanionsSessionForBase } from './studio-my-companions-session-strip.mjs'
 
 const ROOT = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
 const LIB_REL = 'lib/avatar-primary-companion.ts'
@@ -1143,10 +1144,11 @@ try {
     const { stripAvatarComp2, AVATAR_COMP2_SCOPE_FILES, AVATAR_COMP2_ENV_BLOCK } = await import(
       pathToFileURL(path.join(ROOT, 'scripts/studio-avatar-comp2-strip.mjs')).href
     )
-    const peelLaterPeers = (rel, text) => {
+    const peelLaterPeers = (rel, text, baseRegistry) => {
       const at = LATER_STRIPS.indexOf(stripAvatarComp2)
       const later = at === -1 ? [] : LATER_STRIPS.slice(at + 1).reverse()
       return later.reduce((out, fn) => {
+        if (fn === stripMyCompanionsSession) return stripMyCompanionsSessionForBase(rel, out, baseRegistry)
         const next = typeof fn === 'function' ? fn(rel, out) : out
         return typeof next === 'string' ? next : out
       }, text)
@@ -1214,7 +1216,7 @@ try {
 
     const regUat = execFileSync('git', ['show', '5b354f9d:scripts/studio-later-changes.mjs'], { cwd: ROOT, encoding: 'utf8' })
     const regCur = fs.readFileSync(path.join(ROOT, 'scripts/studio-later-changes.mjs'), 'utf8')
-    const regPeeled = peelLaterPeers('scripts/studio-later-changes.mjs', regCur)
+    const regPeeled = peelLaterPeers('scripts/studio-later-changes.mjs', regCur, regUat)
     const regDirect = stripAvatarComp2('scripts/studio-later-changes.mjs', regPeeled)
     assert.equal(regDirect, regUat, 'scripts/studio-later-changes.mjs: stripAvatarComp2(peeled) must match 5b354f9d byte-for-byte')
     assert.equal(stripAvatarComp2('scripts/studio-later-changes.mjs', regDirect), regDirect, 'scripts/studio-later-changes.mjs: stripAvatarComp2 must be idempotent')
