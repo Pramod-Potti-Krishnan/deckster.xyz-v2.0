@@ -1,3 +1,4 @@
+import { stripStudioCallTile } from './studio-call-tile-strip.mjs' // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): project the legacy viewer.
 // FRONTEND-2 (B46, 29 Oct; the Studio half of Layout MR !263, LAYOUT_SLIDES_PUT_STALE_GUARD_ENABLED): proof of NEXT_PUBLIC_STUDIO_DECK_SAVE_REFUSED_NOTICE (exact "true", default off, build-time; it acts only with
 // NEXT_PUBLIC_STUDIO_DECK_CHANGED_NOTICE and NEXT_PUBLIC_STUDIO_DECK_SYNC_TRUTH). When Layout refuses a stale whole-deck save, Studio shows its existing "This deck was updated · Reload deck" notice, not a bare "Save failed".
 //
@@ -205,6 +206,7 @@ const SAVE_HEADING = '      // Handle save status updates from auto-save system\
 const SAVE_END = "\n      if (\n        type === 'refineElementRequested' &&"
 /** The viewer's trust check, type check and save-status block, cut out by exact anchors, as a function of its deps. */
 function cutHandler(viewerText) {
+  viewerText = stripStudioCallTile(VIEWER, viewerText) // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
   const text = viewerPastPeers(viewerText)
   const at = text.indexOf(HANDLER_ANCHOR)
   assert.ok(at > 0, 'viewer: the save status / refine message handler anchor')

@@ -1,3 +1,4 @@
+import { stripStudioCallTile } from './studio-call-tile-strip.mjs' // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): project the legacy viewer.
 // NEXT_PUBLIC_STUDIO_ARRANGE (FRONTEND-2, B21): proof that Arrange works in the Studio v4 Format inspector against Layout MR !260's REAL command handlers, and that selecting an element no longer raises it.
 //
 //   node scripts/test-studio-arrange.mjs                      offline: Layout's recorded transcript (scripts/fixtures/studio-arrange/layout-transcript.json) stands in for the viewer, request by request
@@ -56,6 +57,11 @@ const FIXTURE = 'scripts/fixtures/studio-arrange/layout-transcript.json'
 const VIEWER_ORIGIN = 'https://layout.synthetic.test'
 const STUDIO_ORIGIN = 'https://studio.synthetic.test'
 const chatParityStrip = await import('./studio-chat-parity-strip.mjs') // stacked after #475: LATER-CHANGES: registry read (CHAT-PARITY): the strip of the change stacked after #522
+const arrangeReadBeforeCallTile = fs.readFileSync // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+fs.readFileSync = (file, ...args) => { // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+  const source = arrangeReadBeforeCallTile(file, ...args) // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+  return typeof file === 'string' && path.relative(root, file) === VIEWER ? stripStudioCallTile(VIEWER, source) : source // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+} // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
 const read = rel => chatParityStrip.stripChatParity(rel, stripChatElementEdit(rel, stripPl62TicketReady(rel, fs.readFileSync(path.join(root, rel), 'utf8')))) // stacked after #475: LATER-CHANGES: registry read (CHAT-PARITY): chat parity's marked line in the viewer (the Master opener) comes out too, outside #522's strip
 { const _r = fs.readFileSync; const { stripStudioChatGfmFormatUx: _s } = await import('./studio-chat-gfm-format-ux-strip.mjs'); fs.readFileSync = (p, ...a) => { const out = _r.call(fs, p, ...a); return typeof p === 'string' && typeof out === 'string' ? _s(path.relative(root, p), out) : out } } // CHAT-GFM-FORMAT-UX
 const sha = text => crypto.createHash('sha256').update(typeof text === 'string' ? text : JSON.stringify(text)).digest('hex')
