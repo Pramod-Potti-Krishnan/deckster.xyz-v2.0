@@ -13,16 +13,24 @@ export const STUDIO_COMP4_HELPER_SCOPE_FILES = [
   'lib/studio-comp4-helper-qa.test.mjs',
   'lib/studio-comp4-helper-qa.ts',
   'scripts/studio-comp4-helper-strip.mjs',
+  'scripts/test-studio-deck-sync-truth.mjs',
   'scripts/studio-later-changes.mjs',
 ]
 
 export const STUDIO_COMP4_HELPER_ENV_BLOCK = [
   '# STUDIO COMP-4 PUBLISHED-DECK Q&A HELPER (OWNER-G, CA2-231 / AV-G7). Exact "true" enables it; default OFF.',
   '# Off: PublishedViewer Q&A panel renders and behaves identically to baseline with zero companion helper elements or requests.',
-  '# On: adds a stock companion header to the existing Q&A panel on opted-in fixtures. Keep false in UAT until deck opt-in and playback are wired.',
+  '# On: mounts CompanionQaHelper beside the published-deck Q&A panel when per-deck helperEnabled opt-in and grounded Q&A are both ON, reusing existing /api/publish/[slug]/ask and lib/avatar-helper-player.ts (live-voice allowlist, no auto-play, refusal copy, slide citation links, presenter narration arbitration).',
   'NEXT_PUBLIC_STUDIO_COMP4_HELPER_QA_ENABLED="false"',
   '',
 ].join('\n')
+
+const PANEL_EDIT_COMMIT = '15df13da187bca39992b79ad66c54a4f9088b93b'
+const FIXTURE_ID_COMMIT = '8c9155109419e27bee4219e19ef6794c844f868b'
+const PANEL_PROOF_SUBJECT = 'Studio COMP-4 proof: preserve older gates'
+const DECK_SYNC_PROOF = 'scripts/test-studio-deck-sync-truth.mjs'
+const DECK_SYNC_MARKER = ' // LATER-CHANGES: registry read (STUDIO-COMP4-EXISTING-PANEL): the published Q&A panel has its own commit scope.'
+const PANEL_PROOF_FILES = new Set(['.env.example', 'scripts/studio-comp4-helper-strip.mjs', DECK_SYNC_PROOF])
 
 const REGISTRY_LINES = [
   "  ...(await import('./studio-comp4-helper-strip.mjs')).STUDIO_COMP4_HELPER_SCOPE_FILES, // LATER-CHANGE: OWNER-G, CA2-231 COMP-4 companion as published-deck Q&A helper (NEXT_PUBLIC_STUDIO_COMP4_HELPER_QA_ENABLED)\n",
@@ -129,6 +137,9 @@ export function stripStudioComp4Helper(rel, text) {
   if (rel === '.env.example') {
     return stripEnvBlock(text)
   }
+  if (rel === DECK_SYNC_PROOF) {
+    return text.split('\n').filter(line => !line.endsWith(DECK_SYNC_MARKER)).join('\n')
+  }
   if (rel === 'scripts/studio-later-changes.mjs') {
     let out = text
     for (const line of REGISTRY_LINES) {
@@ -137,4 +148,15 @@ export function stripStudioComp4Helper(rel, text) {
     return out
   }
   return text
+}
+
+stripStudioComp4Helper.ownsCommit = function ownsPublishedQaPanelCommit(git, sha) {
+  const isPanelEdit = sha === PANEL_EDIT_COMMIT
+  const isFixtureIdEdit = sha === FIXTURE_ID_COMMIT
+  if (!isPanelEdit && !isFixtureIdEdit && git('log', '-1', '--format=%s', sha).trim() !== PANEL_PROOF_SUBJECT) return false
+
+  const files = git('diff-tree', '--no-commit-id', '--name-only', '-r', sha).trim().split('\n')
+  if (isPanelEdit) return files.length > 0 && files.every(file => STUDIO_COMP4_HELPER_SCOPE_FILES.includes(file))
+  if (isFixtureIdEdit) return files.length === 1 && files[0] === 'lib/studio-comp4-helper-qa.test.mjs'
+  return files.length === PANEL_PROOF_FILES.size && files.every(file => PANEL_PROOF_FILES.has(file))
 }
