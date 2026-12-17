@@ -12,6 +12,7 @@ import vm from 'node:vm'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { stripMyCompanionsSession, stripMyCompanionsSessionForBase } from './studio-my-companions-session-strip.mjs'
 import { LATER_CHANGE_FILES, LATER_STRIPS } from './studio-later-changes.mjs'
 import {
   STUDIO_THEME_AUTO_PALETTE_MODE_RELOAD_BASE_COMMIT,
@@ -30,10 +31,11 @@ const RESTORE_REL = 'lib/studio-theme-restore.ts'
 const OWN_CHOICE_REL = 'lib/studio-theme-own-choice.ts'
 const FLAG = 'NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED'
 
-function peelLaterPeers(rel, text) {
+function peelLaterPeers(rel, text, baseRegistry) {
   const at = LATER_STRIPS.indexOf(stripStudioThemeAutoPaletteModeReload)
   const later = at === -1 ? [] : LATER_STRIPS.slice(at + 1).reverse()
   return later.reduce((out, strip) => {
+    if (strip === stripMyCompanionsSession) return stripMyCompanionsSessionForBase(rel, out, baseRegistry)
     const next = typeof strip === 'function' ? strip(rel, out) : out
     return typeof next === 'string' ? next : out
   }, text)
@@ -327,9 +329,10 @@ await check('2. Strip restores all modified files byte-for-byte to BASE_COMMIT, 
 
   const gitShow = rel => git('show', `${STUDIO_THEME_AUTO_PALETTE_MODE_RELOAD_BASE_COMMIT}:${rel}`)
   for (const rel of [PAGE_REL, RESTORE_REL, OWN_CHOICE_REL, 'scripts/studio-later-changes.mjs', 'scripts/test-studio-theme-dark-toggle.mjs']) {
-    const peeled = peelLaterPeers(rel, read(rel))
+    const base = gitShow(rel)
+    const peeled = peelLaterPeers(rel, read(rel), base)
     const stripped = stripStudioThemeAutoPaletteModeReload(rel, peeled)
-    assert.equal(stripped, gitShow(rel), `${rel} restores byte-for-byte to ${STUDIO_THEME_AUTO_PALETTE_MODE_RELOAD_BASE_COMMIT}`)
+    assert.equal(stripped, base, `${rel} restores byte-for-byte to ${STUDIO_THEME_AUTO_PALETTE_MODE_RELOAD_BASE_COMMIT}`)
     assert.equal(stripStudioThemeAutoPaletteModeReload(rel, stripped), stripped, `${rel} strip is idempotent`)
   }
 

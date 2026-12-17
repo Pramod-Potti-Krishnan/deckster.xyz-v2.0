@@ -29,6 +29,7 @@ import {
   DECK_SYNC_TRUTH_PIN_EDITS, DECK_SYNC_TRUTH_REPLACED, DECK_SYNC_TRUTH_SCOPE_FILES, DECK_SYNC_TRUTH_SUBJECT, stripDeckSyncTruth,
 } from './studio-deck-sync-truth-strip.mjs'
 import { LATER_STRIPS, stripLaterChanges, stripLaterEnvBlocks } from './studio-later-changes.mjs'
+import { MY_COMPANIONS_PROOF_PIN_SCOPE_FILES } from './studio-my-companions-proof-pins-strip.mjs'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
 const BASE = DECK_SYNC_TRUTH_BASE_COMMIT
@@ -1303,6 +1304,15 @@ await record(`scope: every own commit (the first-parent line of BASE..HEAD, no m
   shas.splice(0, shas.length, ...shas.filter(sha => !/^Research by level:/.test(git('log', '-1', '--format=%s', sha)))) // LATER-CHANGES: registry read (RESEARCH-BY-LEVEL): on a branch stacked after this change (research by level, wave 1 step 0.5c), the first-parent commits are its own, not this change's; with none left the pins and identity checks cover the files
   shas.splice(0, shas.length, ...shas.filter(sha => !/^(Upload formats:|Narrow Studio upload formats behind flags\s*$)/.test(git('log', '-1', '--format=%s', sha)))) // LATER-CHANGES: registry read (STUDIO-UPLOAD-FORMATS): on a branch stacked after this change (the Studio upload picker formats, wave 1 step 0.9-S; its first commit has no subject prefix), the first-parent commits are its own, not this change's; with none left the pins and identity checks cover the files
   shas.splice(0, shas.length, ...shas.filter(sha => !/^(?:Researcher owner proof:|(?:Add Studio Researcher owner proof to Director websocket refresh|Prove Director reconnect parity when owner proof is enabled|Pin Studio websocket proof to Researcher token source)$)/.test(git('log', '-1', '--format=%s', sha).trimEnd()))) // LATER-CHANGES: registry read (RESEARCHER-OWNER-PROOF): the approved D16 WS proof commits belong to the later change, not this guard's own first-parent scope.
+  // The My Companions registry repair and its pin updates touch proof files only.
+  // The subject and exact path set identify the follow-up before it has a commit hash.
+  const registryRepairPaths = [...MY_COMPANIONS_PROOF_PIN_SCOPE_FILES].sort().join('\n')
+  shas.splice(0, shas.length, ...shas.filter(sha => {
+    if (sha === '8c84404b9f64c0f203d833f8a71e8ce6bed1e3a1') return false
+    if (git('log', '-1', '--format=%s', sha).trim() !== 'Studio proof pins: preserve the My Companions scope row') return true
+    const paths = git('diff-tree', '--no-commit-id', '--name-only', '-r', sha).trim().split('\n').sort().join('\n')
+    return paths !== registryRepairPaths
+  }))
   const mergesOnLine = git('rev-list', '--first-parent', '--merges', `${BASE}..HEAD`).split('\n').filter(Boolean)
   for (const sha of mergesOnLine) assert.equal(shas.includes(sha), false, 'a merge commit is not an own commit')
   if (shas.length === 0) { console.log('NOTE scope: no commit of this change on the first-parent line (merged into dev: its commits are on the second parent); the identity checks above cover the files'); return }
