@@ -7535,6 +7535,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
           workInFlight: studioIntroInputs.workInFlight || !!native?.busy
             || isExecutingSendRef.current || questionSubmissionPendingRef.current }
       }}>
+    <StudioCallTileProvider studioShell={studioShell} chatRoot={studioVoiceChatRootRef}>{/* STUDIO-COMP3-CALL-TILE */}
     <div data-studio-v4-shell={studioShell ? "true" : undefined} data-studio-v4-tokens={process.env.NEXT_PUBLIC_STUDIO_V4_TOKENS === 'true' ? 'true' : undefined} className="flex h-screen w-screen overflow-hidden bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100">
       {studioShell && <StudioRail homeHref="https://deckster.xyz" sessionUsage={<TokenUsageStrip tokenUsage={tokenUsage} displayMode="counter" />} />}
       {STUDIO_PHONE_SHELL_ENABLED && <StudioPhoneTabBar sessionUsage={<TokenUsageStrip tokenUsage={tokenUsage} displayMode="counter" />} />}{/* PHONE-SHELL-NAV: NEXT_PUBLIC_STUDIO_PHONE_SHELL (default off), drawn next to the rail; shown at 640 px and narrower only */}
@@ -8675,6 +8676,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       <TopUpModal open={topUpOpen} onOpenChange={setTopUpOpen} reason={topUpReason} />
 
     </div>
+    </StudioCallTileProvider>{/* STUDIO-COMP3-CALL-TILE */}
     </StudioIntroductionProvider>
   )
 }
@@ -8682,6 +8684,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
 import { useStudioFlowControl } from '@/hooks/use-studio-flow-control' // FLOW-CONTROL
 // VOICE-CALL: placed here too, after the Builder's runners, for the same reason.
 import { useStudioVoiceCall } from '@/hooks/use-studio-voice-call' // VOICE-CALL
+import { StudioCallTileProvider } from '@/components/builder/voice-call/studio-call-tile' // STUDIO-COMP3-CALL-TILE
 import { STUDIO_VOICE_CALL_CC_ENABLED, setVoiceCallAnswerSubmitter } from '@/lib/studio-voice-call-cc' // VOICE-CALL-CC
 import { STUDIO_CHAT_CLEAN_ENABLED, chatCleanComposerState, chatCleanInstructions, chatCleanRootAttributes } from '@/lib/studio-chat-clean' // CHAT-CLEAN: placed here with the flow import, after the Builder's runners, for the same older proof
 import { flowBus } from '@/lib/studio-flow-control' // CHAT-CLEAN: the one-request hand-over of the resume's instructions (taken by sendBuildControl, whatever the flow flags)

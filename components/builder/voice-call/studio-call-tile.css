@@ -1,0 +1,108 @@
+[data-studio-call-tile-slot],
+[data-studio-call-tile-host][data-placement="dock"] {
+  display: contents;
+}
+
+[data-studio-call-tile-host][data-placement="hidden"] {
+  display: none;
+}
+
+[data-studio-call-tile-host][data-placement="tile"] {
+  position: fixed;
+  z-index: 42;
+  overflow: hidden;
+  pointer-events: none;
+  border-radius: 12px;
+  background: var(--studio-call-tile-art, linear-gradient(160deg, #dcece4, #b9d4ca)) center / cover no-repeat;
+  box-shadow: 0 5px 18px rgb(0 0 0 / 0.2);
+}
+
+.dark [data-studio-call-tile-host][data-placement="tile"] {
+  background: var(--studio-call-tile-art, linear-gradient(160deg, #2f4543, #172b2a)) center / cover no-repeat;
+}
+
+[data-studio-call-tile-host][data-placement="tile"] .studio-voice-actor {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: end center;
+  line-height: 0;
+}
+
+[data-studio-call-tile-host][data-placement="tile"] .studio-voice-companion {
+  position: relative;
+  max-height: 100%;
+  max-width: 100%;
+}
+
+[data-studio-call-tile-host][data-placement="tile"] .studio-voice-companion canvas,
+[data-studio-call-tile-host][data-placement="tile"] .studio-voice-portrait,
+[data-studio-call-tile-host][data-placement="tile"] .studio-voice-initials {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+[data-studio-call-tile-host][data-placement="tile"] .studio-voice-initials {
+  display: grid;
+  place-items: center;
+  color: #24463d;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+[data-studio-call-tile-host][data-placement="chip"] {
+  position: fixed;
+  z-index: 42;
+  pointer-events: none;
+}
+
+[data-studio-call-tile-host][data-placement="chip"] .studio-voice-actor {
+  visibility: hidden;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.studio-call-tile-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  padding: 0 12px;
+  border: 1px solid #9bb8ab;
+  border-radius: 12px;
+  background: #f4faf7;
+  color: #172320;
+  pointer-events: auto;
+  text-align: start;
+}
+
+.dark .studio-call-tile-chip {
+  border-color: #4e7068;
+  background: #263b38;
+  color: #f1f7f3;
+}
+
+.studio-call-tile-chip span {
+  display: block;
+  min-width: 0;
+  flex: 1;
+}
+
+.studio-call-tile-chip strong,
+.studio-call-tile-chip small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.studio-call-tile-chip:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}

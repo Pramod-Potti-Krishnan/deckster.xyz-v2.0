@@ -1,3 +1,4 @@
+import { stripStudioCallTileViewerDiff } from './studio-call-tile-strip.mjs' // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): project the legacy viewer.
 // PASS2B G21 (FRONTEND-2): a "+ Add slide" button in the footer of the Studio slide rail, as the accepted v4 mockup has it. Flag
 // NEXT_PUBLIC_STUDIO_RAIL_ADD_SLIDE (exact "true", Studio shell only), default off. The button OPENS the existing Add Slide panel through the toolbar
 // button's own handler and sends no Layout / viewer command of its own; it is greyed exactly when the toolbar's Add Slide is.
@@ -380,7 +381,14 @@ function wiringChecks() {
   assert.equal((SOURCES[LIB].match(/process\.env\.NEXT_PUBLIC_STUDIO_RAIL_ADD_SLIDE/g) ?? []).length, 1, 'the flag is read once, in the lib')
   for (const rel of [VIEWER, STRIP, BUTTON, PAGE]) assert.doesNotMatch(SOURCES[rel], /process\.env\.NEXT_PUBLIC_STUDIO_RAIL_ADD_SLIDE/, `${rel} reads the flag through the lib`)
   const baseViewer = baseSource(VIEWER), baseStripText = baseSource(STRIP)
+  const gitBeforeRailCallTile = git // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
   if (baseViewer && baseStripText) {
+    const git = args => { // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+      const output = gitBeforeRailCallTile(args) // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+      if (args[0] !== 'diff' || !args.includes('-U0') || args.at(-1) !== VIEWER) return output // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+      const raw = fs.readFileSync(path.join(repoRoot, VIEWER), 'utf8') // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+      return stripStudioCallTileViewerDiff(VIEWER, raw, output.split('\n')).join('\n') // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+    } // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
     // + PASS2D B4 (NEXT_PUBLIC_STUDIO_SLIDE_DELETE_CANVAS_REFRESH) marks its own viewer lines "PASS2D B4"; scripts/test-studio-slide-delete-refresh.mjs pins them, so they are not counted here.
     // + SLIDE-OPS-VIA-VIEWER (NEXT_PUBLIC_STUDIO_SLIDE_OPS_VIA_VIEWER) marks its own viewer lines "SLIDE-OPS-VIA-VIEWER"; scripts/test-studio-slide-ops-via-viewer.mjs pins them, so they are not counted here.
     // + VERSION-HISTORY-V2 (NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2) marks its own viewer lines "VERSION-HISTORY-V2"; scripts/test-studio-version-history-v2.mjs pins them, so they are not counted here.
