@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
+import { stripMyCompanionsSession, stripMyCompanionsSessionForBase } from './studio-my-companions-session-strip.mjs'
 import { Root, toElements } from './studio-chat-harness/mini-react.mjs'
 import {
   LATER_CHANGE_FILES,
@@ -43,10 +44,11 @@ const FLAG = 'NEXT_PUBLIC_STUDIO_PROFILE_COMPANIONS_ENABLED'
 const U_OWNED = 'u-abcdefghijklmnopqrstuvwxyz'
 const U_OTHER = 'u-0123456789abcdefghijklmnop'
 
-function peelLaterPeers(rel, text) {
+function peelLaterPeers(rel, text, baseRegistry) {
   const at = LATER_STRIPS.indexOf(stripStudioProfileCompanions)
   const later = at === -1 ? [] : LATER_STRIPS.slice(at + 1).reverse()
   return later.reduce((out, strip) => {
+    if (strip === stripMyCompanionsSession) return stripMyCompanionsSessionForBase(rel, out, baseRegistry)
     const next = typeof strip === 'function' ? strip(rel, out) : out
     return typeof next === 'string' ? next : out
   }, text)
@@ -625,9 +627,9 @@ await check('5. Strip restores modified files byte-for-byte to BASE_COMMIT, regi
     'scripts/studio-later-changes.mjs',
     'scripts/test-studio-p2-profile-page.mjs',
   ]) {
-    const peeled = peelLaterPeers(rel, read(rel))
-    const stripped = stripStudioProfileCompanions(rel, peeled)
     const base = gitShow(rel)
+    const peeled = peelLaterPeers(rel, read(rel), base)
+    const stripped = stripStudioProfileCompanions(rel, peeled)
     assert.equal(stripped, base, `${rel} restores byte-for-byte to ${STUDIO_PROFILE_COMPANIONS_BASE_COMMIT}`)
     assert.equal(stripStudioProfileCompanions(rel, stripped), stripped, `${rel} strip is idempotent`)
   }

@@ -24,6 +24,7 @@ import {
   LATER_STRIPS,
   stripLaterChanges,
 } from './studio-later-changes.mjs'
+import { stripMyCompanionsSession, stripMyCompanionsSessionForBase } from './studio-my-companions-session-strip.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -475,7 +476,11 @@ const BASE_STRIP_COUNT = (baseLaterChangesSrc.slice(baseStripsStart, baseStripsE
 
 function stripPeersAfter(rel, text) {
   const idx = LATER_STRIPS.indexOf(stripStudioComp12VoiceTimingWiring)
-  return idx === -1 ? text : LATER_STRIPS.slice(idx + 1).reduceRight((out, s) => s(rel, out) ?? out, text)
+  if (idx === -1) return text
+  return LATER_STRIPS.slice(idx + 1).reduceRight((out, strip) => {
+    if (strip === stripMyCompanionsSession) return stripMyCompanionsSessionForBase(rel, out, baseLaterChangesSrc)
+    return strip(rel, out) ?? out
+  }, text)
 }
 
 function stripPeersBetweenBaseAndSelf(rel, text) {

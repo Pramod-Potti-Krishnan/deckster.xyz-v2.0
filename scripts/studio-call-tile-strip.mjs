@@ -1,4 +1,4 @@
-export const STUDIO_CALL_TILE_BASE = 'ceb79c4ba752238ed63c4d5d27efb9515ce35580'
+export const STUDIO_CALL_TILE_BASE = '8ea87bfd858c76d538545c6f1dc7e45204938e26'
 const DECK_SYNC_TRUTH_PROOF = 'scripts/test-studio-deck-sync-truth.mjs'
 const CALL_TILE_COMMITS = new Set([
   'eab8929d8d40e6d5d0ef4a4b16a70909414adb71',
