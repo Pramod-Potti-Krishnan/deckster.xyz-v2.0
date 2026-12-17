@@ -1,3 +1,4 @@
+import { stripStudioCallTile } from './studio-call-tile-strip.mjs' // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): project the legacy viewer.
 // FRONTEND-1 (F-13 phone orientation, PR 2 of 2; PK's answers of 1 Nov): proof of the portrait hints, swipe to change slide and Full screen. Flag NEXT_PUBLIC_STUDIO_PHONE_HINTS (exact "true", build-time, default off), only active with PR 1's flag
 // (NEXT_PUBLIC_STUDIO_PHONE_LANDSCAPE) and so with the phone shell. In the portrait slide view: a one-time "Rotate for the best view" card (X, Full screen, Not now; stored per phone in localStorage, in try / catch), a Full screen button above the slide, and swipe
 // left / right to change slide (no prev / next arrows) with a one-time swipe hint; in PR 1's landscape stage a Full screen button beside Chat. Full screen asks the browser INSIDE the tap and falls back to a fixed 100dvh stage of our own; never an orientation lock.
@@ -44,6 +45,12 @@ const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
 { const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(root, file) : ''; return typeof out === 'string' && AUDIT_PRESENT_EXIT_FILES.includes(rel) ? stripAuditPresentExit(rel, out) : out } } // LATER-CHANGES: registry read (AUDIT-PRESENT-EXIT): every read of a file the Present exit fix touched is the file without its marked lines (the fix's own strip, never the registry: this proof's own lines stay visible to its pins)
 { const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(root, file) : ''; return typeof out === 'string' && REPLACE_PICTURE_FILES.includes(rel) ? stripReplacePicture(rel, out) : out } } // LATER-CHANGES: registry read (REPLACE-PICTURE): every read of a file the Replace picture action marks goes through that change's own strip (never the whole registry), so this proof sees the file as the change before left it
+const readBeforeCallTile = fs.readFileSync // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+fs.readFileSync = (file, ...args) => { // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+  const source = readBeforeCallTile(file, ...args) // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+  const relative = typeof file === 'string' ? path.relative(root, file) : '' // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+  return relative === 'components/presentation-viewer.tsx' ? stripStudioCallTile(relative, source) : source // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+} // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 })
 const baseText = rel => git('show', `${BASE_COMMIT}:${rel}`)
 /** Every OTHER registered change's strip, in the registry's order (this change's is left out): a file is read as this change left it, whatever other changes marked in it. */

@@ -26,6 +26,8 @@ export function fullBleedCenterOffsetRatio(opts: { phone: boolean; transcriptOpe
 import { myCompanionName, packRootUrl } from '@/lib/studio-my-companions' // MY-COMPANIONS
 const castCompanionName = companionName // MY-COMPANIONS: the cast's own words for a character (the stage's companionName below adds the display names of the owner's own companions)
 const noopVoiceProfileSubscribe = () => () => {} // VOICE-PRESENTER-PROFILE
+const STUDIO_COMP3_CALL_TILE_ENABLED = process.env.NEXT_PUBLIC_STUDIO_COMP3_CALL_TILE_ENABLED === 'true' // STUDIO-COMP3-CALL-TILE
+const StudioCallTile = React.lazy(() => import('./studio-call-tile').then(module => ({ default: module.StudioCallTile }))) // STUDIO-COMP3-CALL-TILE
 import type { ActiveCallQuestion, VoiceCallRoom } from '@/lib/studio-voice-call-cc' // VOICE-CALL-CC
 import type { CompanionCallMenuProps } from './companion-call-menu' // VOICE-CALL-CC
 import type { VoiceCallQuestionSheetProps } from './voice-call-question-sheet' // VOICE-CALL-CC
@@ -244,6 +246,23 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
   const questionOpen = Boolean(ccActive && cc?.question && !menuOpen) // VOICE-CALL-CC
   const sheetOpen = Boolean(ccActive && (menuOpen || questionOpen)) // VOICE-CALL-CC
   const ccSheetKind: 'menu' | 'questions' | 'none' = menuOpen ? 'menu' : questionOpen ? 'questions' : 'none' // VOICE-CALL-CC
+  // STUDIO-COMP3-CALL-TILE: actor begins
+  const dockSize = { height, stageWidth, panelWidth, panelHeight }
+  function videoActor(tile: { width: number; height: number } | null) {
+    const { height, stageWidth, panelWidth, panelHeight } = tile
+      ? { height: tile.height, stageWidth: tile.width + 16, panelWidth: tile.width, panelHeight: tile.height }
+      : dockSize
+    return (
+            <div ref={ringRef} className="studio-voice-actor" data-ring={snapshot.scene}>
+              {ccActive && cc ? (
+                <CcCompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {})} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {})} backgroundRoom={cc.room} darkTheme={darkTheme} sheetOpen={sheetOpen} />
+              ) : (
+              <StageCompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {}) /* COMP12-VOICE-TIMING-WIRING */} />
+              )}
+            </div>
+    )
+  }
+  // STUDIO-COMP3-CALL-TILE: actor ends
   const body = (
     <section
       ref={rootRef}
@@ -320,13 +339,13 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
             ) : null}
         <div className="studio-voice-figure">
           {mode === 'video' ? (
-            <div ref={ringRef} className="studio-voice-actor" data-ring={snapshot.scene}>
-              {ccActive && cc ? (
-                <CcCompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {})} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {})} backgroundRoom={cc.room} darkTheme={darkTheme} sheetOpen={sheetOpen} />
-              ) : (
-              <StageCompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {}) /* COMP12-VOICE-TIMING-WIRING */} />
-              )}
-            </div>
+            /* STUDIO-COMP3-CALL-TILE: render begins */
+            STUDIO_COMP3_CALL_TILE_ENABLED ? (
+              <React.Suspense fallback={null}>
+                <StudioCallTile name={name} art={art} preferDock={sheetOpen}>{videoActor}</StudioCallTile>
+              </React.Suspense>
+            ) : videoActor(null)
+            /* STUDIO-COMP3-CALL-TILE: render ends */
           ) : (
             <div ref={ringRef} className="studio-voice-halo" data-ring={snapshot.scene}>
               <i className="studio-voice-ring" aria-hidden />
