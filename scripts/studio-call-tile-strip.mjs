@@ -7,6 +7,7 @@ const CALL_TILE_COMMITS = new Set([
 ])
 const PROOF_COMMIT_SUBJECT = 'Studio call tile proof: keep later commits out of deck sync scope'
 const VIEWER_PROOF_COMMIT_SUBJECT = 'Studio call tile proof: preserve historical viewer checks'
+const PHONE_PROOF_COMMIT_SUBJECT = 'Studio call tile proof: preserve phone viewer checks'
 const VIEWER_PROOF_MARKER = ' // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): project the legacy viewer.'
 const VIEWER_PROOF_INSERTION = ' // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.'
 const VIEWER_PROOF_IMPORTS = new Set([
@@ -30,6 +31,11 @@ const VIEWER_PROOF_FILES = new Set([
   'scripts/studio-call-tile-strip.mjs',
   ...LEGACY_VIEWER_EDITS.keys(),
 ])
+const PHONE_VIEWER_PROOFS = [
+  'scripts/test-studio-phone-hints.mjs',
+  'scripts/test-studio-phone-landscape.mjs',
+]
+const PHONE_PROOF_FILES = new Set(['scripts/studio-call-tile-strip.mjs', ...PHONE_VIEWER_PROOFS])
 
 export const STUDIO_CALL_TILE_SCOPE = [
   'app/builder/page.tsx',
@@ -43,6 +49,7 @@ export const STUDIO_CALL_TILE_SCOPE = [
   'scripts/studio-later-changes.mjs',
   DECK_SYNC_TRUTH_PROOF,
   ...LEGACY_VIEWER_EDITS.keys(),
+  ...PHONE_VIEWER_PROOFS,
 ]
 
 function stripStage(source) {
@@ -73,7 +80,7 @@ export function stripStudioCallTile(relative, source) {
   if (relative === DECK_SYNC_TRUTH_PROOF) {
     return source.replace(/^.*\/\/ LATER-CHANGES: registry read \(STUDIO-COMP3-CALL-TILE\): .*\n/gm, '')
   }
-  const viewerEdits = LEGACY_VIEWER_EDITS.get(relative)
+  const viewerEdits = LEGACY_VIEWER_EDITS.get(relative) ?? (PHONE_VIEWER_PROOFS.includes(relative) ? [] : undefined)
   if (viewerEdits) {
     return source.split('\n')
       .filter(line => !VIEWER_PROOF_IMPORTS.has(line) && !line.endsWith(VIEWER_PROOF_INSERTION))
@@ -109,11 +116,15 @@ export function stripStudioCallTileViewerDiff(relative, source, lines) {
 stripStudioCallTile.ownsCommit = function ownsStudioCallTileCommit(git, sha) {
   const knownCommit = CALL_TILE_COMMITS.has(sha)
   const subject = knownCommit ? null : git('log', '-1', '--format=%s', sha).trim()
-  if (!knownCommit && subject !== PROOF_COMMIT_SUBJECT && subject !== VIEWER_PROOF_COMMIT_SUBJECT) return false
+  if (!knownCommit && subject !== PROOF_COMMIT_SUBJECT &&
+      subject !== VIEWER_PROOF_COMMIT_SUBJECT && subject !== PHONE_PROOF_COMMIT_SUBJECT) return false
   const files = git('diff-tree', '--no-commit-id', '--name-only', '-r', sha).trim().split('\n')
   if (knownCommit) return files.every(file => STUDIO_CALL_TILE_SCOPE.includes(file))
   if (subject === VIEWER_PROOF_COMMIT_SUBJECT) {
     return files.length === VIEWER_PROOF_FILES.size && files.every(file => VIEWER_PROOF_FILES.has(file))
+  }
+  if (subject === PHONE_PROOF_COMMIT_SUBJECT) {
+    return files.length === PHONE_PROOF_FILES.size && files.every(file => PHONE_PROOF_FILES.has(file))
   }
   return files.length === 2 &&
     files.includes(DECK_SYNC_TRUTH_PROOF) &&
