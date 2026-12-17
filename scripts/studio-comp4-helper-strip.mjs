@@ -8,10 +8,12 @@ export const STUDIO_COMP4_HELPER_SCOPE_FILES = [
   '.env.example',
   'components/publish/companion-qa-helper.css',
   'components/publish/companion-qa-helper.tsx',
+  'components/published-qa-panel.tsx',
   'components/published-viewer.tsx',
   'lib/studio-comp4-helper-qa.test.mjs',
   'lib/studio-comp4-helper-qa.ts',
   'scripts/studio-comp4-helper-strip.mjs',
+  'scripts/test-studio-deck-sync-truth.mjs',
   'scripts/studio-later-changes.mjs',
 ]
 
@@ -23,6 +25,13 @@ export const STUDIO_COMP4_HELPER_ENV_BLOCK = [
   '',
 ].join('\n')
 
+const PANEL_EDIT_COMMIT = '15df13da187bca39992b79ad66c54a4f9088b93b'
+const FIXTURE_ID_COMMIT = '8c9155109419e27bee4219e19ef6794c844f868b'
+const PANEL_PROOF_SUBJECT = 'Studio COMP-4 proof: preserve older gates'
+const DECK_SYNC_PROOF = 'scripts/test-studio-deck-sync-truth.mjs'
+const DECK_SYNC_MARKER = ' // LATER-CHANGES: registry read (STUDIO-COMP4-EXISTING-PANEL): the published Q&A panel has its own commit scope.'
+const PANEL_PROOF_FILES = new Set(['.env.example', 'scripts/studio-comp4-helper-strip.mjs', DECK_SYNC_PROOF])
+
 const REGISTRY_LINES = [
   "  ...(await import('./studio-comp4-helper-strip.mjs')).STUDIO_COMP4_HELPER_SCOPE_FILES, // LATER-CHANGE: OWNER-G, CA2-231 COMP-4 companion as published-deck Q&A helper (NEXT_PUBLIC_STUDIO_COMP4_HELPER_QA_ENABLED)\n",
   "  (await import('./studio-comp4-helper-strip.mjs')).STUDIO_COMP4_HELPER_ENV_BLOCK, // LATER-CHANGE: OWNER-G, CA2-231 COMP-4 companion as published-deck Q&A helper (NEXT_PUBLIC_STUDIO_COMP4_HELPER_QA_ENABLED)\n",
@@ -30,44 +39,76 @@ const REGISTRY_LINES = [
 ]
 
 const PUBLISHED_VIEWER_IMPORT_ADD =
-  "import { STUDIO_COMP4_HELPER_QA_ENABLED, shouldUseCompanionQaHelper } from '@/lib/studio-comp4-helper-qa'\n" +
-  "import { CompanionQaHelper } from '@/components/publish/companion-qa-helper'\n"
+  "import { STUDIO_COMP4_HELPER_QA_ENABLED, shouldUseCompanionQaHelper } from '@/lib/studio-comp4-helper-qa'\n"
+const PUBLISHED_VIEWER_QA_PROP = "            showStockCompanion={qaOpen && shouldUseCompanionQaHelper(STUDIO_COMP4_HELPER_QA_ENABLED, qaEnabled, slug)}\n"
 
-const PUBLISHED_VIEWER_QA_WITH_COMP4 =
-  '        {qaAvailable && !isFullscreen && (STUDIO_COMP4_HELPER_QA_ENABLED && shouldUseCompanionQaHelper(STUDIO_COMP4_HELPER_QA_ENABLED, qaEnabled, slug) ? (\n' +
-  '          <CompanionQaHelper\n' +
-  '            slug={slug}\n' +
-  '            groundedQaEnabled={qaEnabled}\n' +
-  '            open={qaOpen}\n' +
-  '            onClose={() => setQaOpen(false)}\n' +
-  '            onCiteSlide={handleCiteSlide}\n' +
-  '            presenterPlaying={presenting}\n' +
-  '            onPausePresenter={() => setPresentingOwner(null)}\n' +
-  '          />\n' +
-  '        ) : (\n' +
-  '          <PublishedQaPanel\n' +
-  '            slug={slug}\n' +
-  '            ownerName={ownerName}\n' +
-  '            initialFaq={initialFaq}\n' +
-  '            qaEnabled={qaEnabled}\n' +
-  '            open={qaOpen}\n' +
-  '            onClose={() => setQaOpen(false)}\n' +
-  '            onCiteSlide={handleCiteSlide}\n' +
-  '          />\n' +
-  '        ))}\n'
-
-const PUBLISHED_VIEWER_QA_BASE =
-  '        {qaAvailable && !isFullscreen && (\n' +
-  '          <PublishedQaPanel\n' +
-  '            slug={slug}\n' +
-  '            ownerName={ownerName}\n' +
-  '            initialFaq={initialFaq}\n' +
-  '            qaEnabled={qaEnabled}\n' +
-  '            open={qaOpen}\n' +
-  '            onClose={() => setQaOpen(false)}\n' +
-  '            onCiteSlide={handleCiteSlide}\n' +
-  '          />\n' +
-  '        )}\n'
+const PANEL_CHANGES = [
+  [
+    "\n" +
+    "import { CompanionQaHelper, STOCK_HELPER_PROMPT } from '@/components/publish/companion-qa-helper'\n" +
+    "import { HELPER_DISCLOSURE_COPY } from '@/lib/studio-comp4-helper-qa'\n" +
+    "\n" +
+    "import './studio-published-viewer.css'",
+    "\n" +
+    "import './studio-published-viewer.css'",
+  ],
+  [
+    "  onCiteSlide: (slideNumber: number) => void\n" +
+    "  showStockCompanion?: boolean\n" +
+    "}\n" +
+    "\n" +
+    "const MAX_QUESTION_LENGTH",
+    "  onCiteSlide: (slideNumber: number) => void\n" +
+    "}\n" +
+    "\n" +
+    "const MAX_QUESTION_LENGTH",
+  ],
+  [
+    "  onCiteSlide,\n" +
+    "  showStockCompanion = false,\n" +
+    "}: PublishedQaPanelProps)",
+    "  onCiteSlide,\n" +
+    "}: PublishedQaPanelProps)",
+  ],
+  [
+    "      data-studio-published-qa={STUDIO_PUBLISHED}\n" +
+    "      data-studio-comp4-helper={showStockCompanion ? 'header' : undefined}\n",
+    "      data-studio-published-qa={STUDIO_PUBLISHED}\n",
+  ],
+  [
+    "        {showStockCompanion ? (\n" +
+    "          <CompanionQaHelper />\n" +
+    "        ) : (\n" +
+    "          <div className=\"flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100\">\n" +
+    "            <MessageCircleQuestion className=\"h-4 w-4\" />\n" +
+    "            <span>Questions</span>\n" +
+    "          </div>\n" +
+    "        )}",
+    "        <div className=\"flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100\">\n" +
+    "          <MessageCircleQuestion className=\"h-4 w-4\" />\n" +
+    "          <span>Questions</span>\n" +
+    "        </div>",
+  ],
+  [
+    "      </header>\n" +
+    "      {showStockCompanion && (\n" +
+    "        <p className=\"studio-comp4-disclosure\">{HELPER_DISCLOSURE_COPY}</p>\n" +
+    "      )}\n" +
+    "\n" +
+    "      <div className=\"studio-published-qa-body",
+    "      </header>\n" +
+    "\n" +
+    "      <div className=\"studio-published-qa-body",
+  ],
+  [
+    "aria-label={showStockCompanion ? STOCK_HELPER_PROMPT : STUDIO_PUBLISHED ? 'Question about this deck' : undefined}",
+    "aria-label={STUDIO_PUBLISHED ? 'Question about this deck' : undefined}",
+  ],
+  [
+    "placeholder={showStockCompanion ? STOCK_HELPER_PROMPT : `Ask about this deck…`}",
+    "placeholder={`Ask about this deck…`}",
+  ],
+]
 
 function stripEnvBlock(text) {
   const block = STUDIO_COMP4_HELPER_ENV_BLOCK.replace(/^\n+/, '').replace(/\n+$/, '')
@@ -88,10 +129,16 @@ export function stripStudioComp4Helper(rel, text) {
   if (rel === 'components/published-viewer.tsx') {
     return text
       .replace(PUBLISHED_VIEWER_IMPORT_ADD, '')
-      .replace(PUBLISHED_VIEWER_QA_WITH_COMP4, PUBLISHED_VIEWER_QA_BASE)
+      .replace(PUBLISHED_VIEWER_QA_PROP, '')
+  }
+  if (rel === 'components/published-qa-panel.tsx') {
+    return PANEL_CHANGES.reduce((out, [change, baseline]) => out.replace(change, baseline), text)
   }
   if (rel === '.env.example') {
     return stripEnvBlock(text)
+  }
+  if (rel === DECK_SYNC_PROOF) {
+    return text.split('\n').filter(line => !line.endsWith(DECK_SYNC_MARKER)).join('\n')
   }
   if (rel === 'scripts/studio-later-changes.mjs') {
     let out = text
@@ -101,4 +148,15 @@ export function stripStudioComp4Helper(rel, text) {
     return out
   }
   return text
+}
+
+stripStudioComp4Helper.ownsCommit = function ownsPublishedQaPanelCommit(git, sha) {
+  const isPanelEdit = sha === PANEL_EDIT_COMMIT
+  const isFixtureIdEdit = sha === FIXTURE_ID_COMMIT
+  if (!isPanelEdit && !isFixtureIdEdit && git('log', '-1', '--format=%s', sha).trim() !== PANEL_PROOF_SUBJECT) return false
+
+  const files = git('diff-tree', '--no-commit-id', '--name-only', '-r', sha).trim().split('\n')
+  if (isPanelEdit) return files.length > 0 && files.every(file => STUDIO_COMP4_HELPER_SCOPE_FILES.includes(file))
+  if (isFixtureIdEdit) return files.length === 1 && files[0] === 'lib/studio-comp4-helper-qa.test.mjs'
+  return files.length === PANEL_PROOF_FILES.size && files.every(file => PANEL_PROOF_FILES.has(file))
 }
