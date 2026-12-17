@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import * as stripModule from './studio-avatar-comp34-strip.mjs'
 import * as laterRegistry from './studio-later-changes.mjs'
+import { stripMyCompanionsSession, stripMyCompanionsSessionForBase } from './studio-my-companions-session-strip.mjs'
 
 const ROOT = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
 const TILE_REL = 'lib/avatar-tile-playback.ts'
@@ -1330,10 +1331,11 @@ function verifyStripAndEnvRestore(
     'strip module must be plain node with zero import statements',
   )
 
-  const peelLaterPeers = (rel, text) => {
+  const peelLaterPeers = (rel, text, baseRegistry) => {
     const at = laterRegistry.LATER_STRIPS.indexOf(stripModule.stripAvatarComp34)
     const later = at === -1 ? [] : laterRegistry.LATER_STRIPS.slice(at + 1).reverse()
     return later.reduce((out, fn) => {
+      if (fn === stripMyCompanionsSession) return stripMyCompanionsSessionForBase(rel, out, baseRegistry)
       const next = typeof fn === 'function' ? fn(rel, out) : out
       return typeof next === 'string' ? next : out
     }, text)
@@ -1412,7 +1414,7 @@ function verifyStripAndEnvRestore(
     cwd: ROOT,
     encoding: 'utf8',
   })
-  const peeledRegistrySource = peelLaterPeers(REGISTRY_REL, REGISTRY_SOURCE)
+  const peeledRegistrySource = peelLaterPeers(REGISTRY_REL, REGISTRY_SOURCE, baseRegistry)
   const strippedRegOnce = stripFn(REGISTRY_REL, peeledRegistrySource)
   const strippedRegTwice = stripFn(REGISTRY_REL, strippedRegOnce)
   assert.equal(

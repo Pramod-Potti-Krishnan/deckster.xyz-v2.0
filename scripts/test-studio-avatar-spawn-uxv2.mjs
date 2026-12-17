@@ -26,7 +26,7 @@ import {
 } from './studio-avatar-stepb-uxv2-strip.mjs'
 import { stripAvatarSpawnLive } from './studio-avatar-spawn-live-strip.mjs'
 import { stripAvatarFn1Fn4 } from './studio-avatar-fn1-fn4-strip.mjs'
-import { stripMyCompanionsSession } from './studio-my-companions-session-strip.mjs'
+import { stripMyCompanionsSessionForBase } from './studio-my-companions-session-strip.mjs'
 import { LATER_CHANGE_FILES, LATER_ENV_BLOCKS, LATER_STRIPS, stripLaterChanges } from './studio-later-changes.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -410,7 +410,7 @@ async function runSuite(src, { includeStripAndGit = true } = {}) {
     const regUat = git('show', '403c5a32:scripts/studio-later-changes.mjs')
     const regStepStripped = stripFn(REGISTRY_REL, regNow)
     eq(stripFn(REGISTRY_REL, regStepStripped), regStepStripped, 'F stripAvatarStepbUxv2 is idempotent on registry')
-    const regBackToUat = stripMyCompanionsSession(REGISTRY_REL, regStepStripped)
+    const regBackToUat = stripMyCompanionsSessionForBase(REGISTRY_REL, regStepStripped, regUat)
     eq(regBackToUat, regUat, 'F registry peels cleanly back to 403c5a32')
 
     for (const testRel of ['scripts/test-studio-avatar-fn1.mjs', 'scripts/test-studio-avatar-fn5.mjs']) {
