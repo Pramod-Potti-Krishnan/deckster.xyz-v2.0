@@ -1,3 +1,4 @@
+import { stripStudioCallTile } from './studio-call-tile-strip.mjs' // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): project the legacy viewer.
 // FRONTEND-2 (B49b, 29 Oct; follow-up to #551, E2E-2 run-B5 29 Oct: a chat exact-text set on a slide TITLE drew it at 20px instead of 42px/700): proof of text set keep look (NEXT_PUBLIC_STUDIO_CHAT_TEXT_SET_KEEP_LOOK, exact "true", default off, build-time).
 // With it on, an exact-text set writes the user's words in the text box's EXISTING structure: inline text with <br> between lines where the box held inline text (a title), <p> per line where it held <p> (body text), #551's <p> per line for
 // any other structure or when the structure cannot be read. Layout styles a <p> in a text box as body text (src/styles/content-typography.css), so #551's <p> turned a title into body text.
@@ -214,7 +215,7 @@ async function scenario(name, { env = 'on', layout = 'on', editMode = false, lib
   })
   const sendElementCommand = (action, params) => { assert.notEqual(router.getCommandType(action), 'elementor'); return sendCommand(iframe, action, params, { timeoutMs: 30_000 }) }
   const sendTextBoxCommand = (action, params) => sendCommand(iframe, action, params)
-  const viewerTsx = stripDeckSaveRefused('components/presentation-viewer.tsx', read('components/presentation-viewer.tsx')) // the handler below is cut from the viewer without the stacked change's lines (no fake binding for its calls)
+  const viewerTsx = stripDeckSaveRefused('components/presentation-viewer.tsx', stripStudioCallTile('components/presentation-viewer.tsx', read('components/presentation-viewer.tsx'))) // the handler below is cut from the viewer without the stacked change's lines (no fake binding for its calls) // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): project the legacy viewer.
   const saveEffect = evalExpression(callbackText('components/presentation-viewer.tsx', 'useEffect', "'saveStatusChanged'", viewerTsx), {
     window: studioWindow, VIEWER_ORIGIN: LAYOUT_ORIGIN, LAYOUT_URL_CONFIG_ERROR: null, isTrustedLayoutViewerMessage: messaging.isTrustedLayoutViewerMessage, iframeRef,
     isLayoutViewerEvent: router.isLayoutViewerEvent, isDiagramRendererStateEvent: () => false, parseDiagramRendererStateUpdate: () => null, studioShell: false,

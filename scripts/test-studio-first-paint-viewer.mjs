@@ -1,3 +1,4 @@
+import { stripStudioCallTile, stripStudioCallTileViewerDiff } from './studio-call-tile-strip.mjs' // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): project the legacy viewer.
 // COMPOSER-2 (FUTURE-OPS-2 section 3, row 4 "first paint"): the viewer's use of lib/studio-first-paint.ts (flag NEXT_PUBLIC_STUDIO_FIRST_PAINT_ENABLED, exact "true", default off).
 // Run: node scripts/test-studio-first-paint-viewer.mjs   (plain node: transpile + vm, installed React and ReactDOM, `git show` reads the base commit; no network, no browser)
 //
@@ -31,11 +32,17 @@ const { stripFlipEnablers } = await import('./studio-flip-enablers-strip.mjs') /
 
 const require = createRequire(import.meta.url)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const readRawViewerForFirstPaint = fs.readFileSync // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
 { const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(root, file) : ''; return typeof out === 'string' && CHAT_PARITY_VIEWER_FILES.includes(rel) ? stripChatParityViewer(rel, out) : out } } // LATER-CHANGES: registry read (CHAT-PARITY-VIEWER): every read of a file the viewer's change touched is the file without its marked lines (the viewer's own strip, never the registry: this proof's own lines stay visible to its pins)
 { const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(root, file) : ''; return typeof out === 'string' && CHAT_PARITY_WORKSPACE_FILES.includes(rel) ? stripChatParityWorkspace(rel, out) : out } } // LATER-CHANGES: registry read (CHAT-PARITY-WORKSPACE): every read of a file the workspace's change touched is the file without its marked lines (the workspace's own strip, never the registry; each of the two hooks only drops its own marked lines, so the order they are installed in does not matter)
 const VIEWER = 'components/presentation-viewer.tsx'
 { const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(root, file) : ''; return typeof out === 'string' && AUDIT_PRESENT_EXIT_FILES.includes(rel) ? stripAuditPresentExit(rel, out) : out } } // LATER-CHANGES: registry read (AUDIT-PRESENT-EXIT): every read of a file the Present exit fix touched is the file without its marked lines (the fix's own strip, never the registry: this proof's own lines stay visible to its pins)
 { const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(root, file) : ''; return typeof out === 'string' && REPLACE_PICTURE_FILES.includes(rel) ? stripReplacePicture(rel, out) : out } } // LATER-CHANGES: registry read (REPLACE-PICTURE): every read of a file the Replace picture action marks goes through that change's own strip (never the whole registry), so this proof sees the file as the change before left it
+const firstPaintReadBeforeCallTile = fs.readFileSync // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+fs.readFileSync = (file, ...args) => { // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+  const source = firstPaintReadBeforeCallTile(file, ...args) // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+  return typeof file === 'string' && path.relative(root, file) === VIEWER ? stripStudioCallTile(VIEWER, source) : source // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+} // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
 const LIB = 'lib/studio-first-paint.ts'
 const FLAG = 'NEXT_PUBLIC_STUDIO_FIRST_PAINT_ENABLED'
 const sha = text => crypto.createHash('sha256').update(text).digest('hex')
@@ -57,8 +64,13 @@ check(assert.ok, !stripFirstPaint(VIEWER, viewerText).includes(FIRST_PAINT_MARKE
 check(assert.equal, stripFirstPaint('lib/other.ts', 'x'), 'x', 'any other file comes back as it is')
 check(assert.deepEqual, FIRST_PAINT_FILES, [VIEWER], 'the strip touches the viewer only (never app/layout.tsx or app/builder/page.tsx)')
 
+const gitBeforeFirstPaintCallTile = git // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
 // every added line carries the marker, and the change removes no base line
 {
+  const git = args => stripStudioCallTileViewerDiff( // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+    VIEWER, readRawViewerForFirstPaint(path.join(root, VIEWER), 'utf8'), // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+    gitBeforeFirstPaintCallTile(args).split('\n'), // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+  ).join('\n') // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
   const diff = git(['diff', '--no-color', '-U0', FIRST_PAINT_BASE_COMMIT, '--', VIEWER]).split('\n').filter(line => /^[+-](?![+-])/.test(line))
   const added = diff.filter(line => line.startsWith('+')), removed = diff.filter(line => line.startsWith('-') && !PL62_REPLACED_LINES.some(([, before]) => line === `-${before}`)) // LATER-CHANGES: registry read (PL-62): its two rewritten viewer lines (a later change's, not this one's) are not this change's removals
   // The diff is read against the base commit, so lines other stacked changes add are in it too; each of them must carry a marker of its own, and this change's must carry ours.

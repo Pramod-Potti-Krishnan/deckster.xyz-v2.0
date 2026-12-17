@@ -6,6 +6,30 @@ const CALL_TILE_COMMITS = new Set([
   '203daf65bdc1b9459289acba750b705cd0ddc271',
 ])
 const PROOF_COMMIT_SUBJECT = 'Studio call tile proof: keep later commits out of deck sync scope'
+const VIEWER_PROOF_COMMIT_SUBJECT = 'Studio call tile proof: preserve historical viewer checks'
+const VIEWER_PROOF_MARKER = ' // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): project the legacy viewer.'
+const VIEWER_PROOF_INSERTION = ' // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.'
+const VIEWER_PROOF_IMPORTS = new Set([
+  'stripStudioCallTile',
+  'stripStudioCallTile, stripStudioCallTileViewerDiff',
+  'stripStudioCallTileViewerDiff',
+].map(names => `import { ${names} } from './studio-call-tile-strip.mjs'${VIEWER_PROOF_MARKER}`))
+const CHAT_VIEWER_READ = [
+  "stripStudioCallTile('components/presentation-viewer.tsx', read('components/presentation-viewer.tsx'))",
+  "read('components/presentation-viewer.tsx')",
+]
+const LEGACY_VIEWER_EDITS = new Map([
+  ['scripts/test-studio-arrange.mjs', []],
+  ['scripts/test-studio-first-paint-viewer.mjs', []],
+  ['scripts/test-studio-chat-element-text-set.mjs', [CHAT_VIEWER_READ]],
+  ['scripts/test-studio-chat-text-set-keep-look.mjs', [CHAT_VIEWER_READ]],
+  ['scripts/test-studio-deck-save-refused-notice.mjs', []],
+  ['scripts/test-studio-rail-add-slide.mjs', []],
+])
+const VIEWER_PROOF_FILES = new Set([
+  'scripts/studio-call-tile-strip.mjs',
+  ...LEGACY_VIEWER_EDITS.keys(),
+])
 
 export const STUDIO_CALL_TILE_SCOPE = [
   'app/builder/page.tsx',
@@ -18,6 +42,7 @@ export const STUDIO_CALL_TILE_SCOPE = [
   'scripts/studio-call-tile-strip.mjs',
   'scripts/studio-later-changes.mjs',
   DECK_SYNC_TRUTH_PROOF,
+  ...LEGACY_VIEWER_EDITS.keys(),
 ]
 
 function stripStage(source) {
@@ -48,15 +73,48 @@ export function stripStudioCallTile(relative, source) {
   if (relative === DECK_SYNC_TRUTH_PROOF) {
     return source.replace(/^.*\/\/ LATER-CHANGES: registry read \(STUDIO-COMP3-CALL-TILE\): .*\n/gm, '')
   }
+  const viewerEdits = LEGACY_VIEWER_EDITS.get(relative)
+  if (viewerEdits) {
+    return source.split('\n')
+      .filter(line => !VIEWER_PROOF_IMPORTS.has(line) && !line.endsWith(VIEWER_PROOF_INSERTION))
+      .map(line => line.endsWith(VIEWER_PROOF_MARKER)
+        ? viewerEdits.reduce((text, [added, original]) => text.replace(added, original), line.slice(0, -VIEWER_PROOF_MARKER.length))
+        : line)
+      .join('\n')
+  }
   return source
+}
+
+// The older raw-diff proofs count lines. Subtract only the occurrences
+// exchanged by the call-tile strip, including repeated viewer statements.
+export function stripStudioCallTileViewerDiff(relative, source, lines) {
+  if (relative !== 'components/presentation-viewer.tsx') return lines
+  const counts = new Map()
+  for (const line of source.split('\n')) counts.set(line, (counts.get(line) ?? 0) + 1)
+  for (const line of stripStudioCallTile(relative, source).split('\n')) {
+    counts.set(line, (counts.get(line) ?? 0) - 1)
+  }
+  return lines.filter(entry => {
+    if (!/^[+-](?![+-])/.test(entry)) return true
+    const line = entry.slice(1)
+    const amount = counts.get(line) ?? 0
+    const direction = entry[0] === '+' ? 1 : -1
+    if (amount * direction <= 0) return true
+    counts.set(line, amount - direction)
+    return false
+  })
 }
 
 // The history proof may skip these later commits only within their registered paths.
 stripStudioCallTile.ownsCommit = function ownsStudioCallTileCommit(git, sha) {
   const knownCommit = CALL_TILE_COMMITS.has(sha)
-  if (!knownCommit && git('log', '-1', '--format=%s', sha).trim() !== PROOF_COMMIT_SUBJECT) return false
+  const subject = knownCommit ? null : git('log', '-1', '--format=%s', sha).trim()
+  if (!knownCommit && subject !== PROOF_COMMIT_SUBJECT && subject !== VIEWER_PROOF_COMMIT_SUBJECT) return false
   const files = git('diff-tree', '--no-commit-id', '--name-only', '-r', sha).trim().split('\n')
   if (knownCommit) return files.every(file => STUDIO_CALL_TILE_SCOPE.includes(file))
+  if (subject === VIEWER_PROOF_COMMIT_SUBJECT) {
+    return files.length === VIEWER_PROOF_FILES.size && files.every(file => VIEWER_PROOF_FILES.has(file))
+  }
   return files.length === 2 &&
     files.includes(DECK_SYNC_TRUTH_PROOF) &&
     files.includes('scripts/studio-call-tile-strip.mjs')

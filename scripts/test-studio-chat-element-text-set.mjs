@@ -1,3 +1,4 @@
+import { stripStudioCallTile } from './studio-call-tile-strip.mjs' // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): project the legacy viewer.
 // FRONTEND-2 (B49, 29 Oct; parity row 44, E2E-2 29 Oct 03:26-03:30Z: a chat "Change this to 'Order Smarter, Waste Less'." on a selected title came back as a model rewrite): proof of the Studio half of element_edit op "text"
 // (NEXT_PUBLIC_STUDIO_CHAT_ELEMENT_TEXT_SET, exact "true", default off, build-time; Director's half is DIRECTOR_MDC_ELEMENT_TEXT_SET_ENABLED). A chat "Change this to '<words>'" on ONE selected text box sets exactly those words.
 //
@@ -218,7 +219,7 @@ async function scenario(name, { env = 'on', layout = 'on', editMode = false, lib
   })
   const sendElementCommand = (action, params) => { assert.notEqual(router.getCommandType(action), 'elementor'); return sendCommand(iframe, action, params, { timeoutMs: 30_000 }) }
   const sendTextBoxCommand = (action, params) => sendCommand(iframe, action, params)
-  const viewerTsx = stripDeckSaveRefused('components/presentation-viewer.tsx', read('components/presentation-viewer.tsx')) // the handler below is cut from the viewer without the stacked change's lines (no fake binding for its calls)
+  const viewerTsx = stripDeckSaveRefused('components/presentation-viewer.tsx', stripStudioCallTile('components/presentation-viewer.tsx', read('components/presentation-viewer.tsx'))) // the handler below is cut from the viewer without the stacked change's lines (no fake binding for its calls) // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): project the legacy viewer.
   const saveEffect = evalExpression(callbackText('components/presentation-viewer.tsx', 'useEffect', "'saveStatusChanged'", viewerTsx), {
     window: studioWindow, VIEWER_ORIGIN: LAYOUT_ORIGIN, LAYOUT_URL_CONFIG_ERROR: null, isTrustedLayoutViewerMessage: messaging.isTrustedLayoutViewerMessage, iframeRef,
     isLayoutViewerEvent: router.isLayoutViewerEvent, isDiagramRendererStateEvent: () => false, parseDiagramRendererStateUpdate: () => null, studioShell: false,
