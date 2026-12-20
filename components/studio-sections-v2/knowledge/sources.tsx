@@ -14,7 +14,7 @@ export const Btn = ({ t, onClick, c = "b", i, disabled }: { t: string; onClick: 
 
 export interface PageCtl {
   /** What a control may do: false = there is no service behind it yet, and a Coming-soon notice stands in. */
-  caps: { pause: boolean; copy: boolean }
+  caps: { pause: boolean; copy: boolean; /** live data only: this month's counts could not be loaded (a plain line stands in for the "no service yet" notice) */ usageFail?: boolean }
   openDlg: (d: "see" | "add" | "mine") => void
   pick: (k: SrcKey) => void
   open: (k: SrcKey) => void
@@ -87,7 +87,8 @@ export function SourcePage({ k, conns, usage, ctl }: { k: SrcKey; conns: Conns; 
         <ul className="yes2"><li><Ic n="ok" z={17} />Search and read</li><li className="no2"><Ic n="x" z={17} />Change, move, share or delete</li></ul></div>
       <div className="ls pad"><h4>This month</h4>
         {usage ? <div className="kfig">{[[u?.[0] ?? 0, "decks searched it"], [u?.[1] ?? 0, "documents opened"], [u?.[2] ?? 0, "facts used in decks"]].map(([n, l]) => <div key={l as string}><big>{n}</big><span className="mu sm">{l}</span></div>)}</div>
-          : <div style={{ marginTop: 10 }}><Sv2ComingSoon what="How often decks used this source this month" /></div>}
+          : ctl.caps.usageFail ? <p className="mu" style={{ marginTop: 10 }}>The counts could not be loaded just now.</p>
+            : <div style={{ marginTop: 10 }}><Sv2ComingSoon what="How often decks used this source this month" /></div>}
         <p className="mu sm" style={{ marginTop: 16 }}>Counts only. Deckster keeps no list of your documents. Each deck shows on its own slides where a figure came from.</p></div>
     </div>
   </>
@@ -107,7 +108,7 @@ export function UsePage({ conns, usage, ctl, onConnect }: { conns: Conns; usage:
     <div className="kfig big3">{tiles.map(([n, l]) => <div className="ls pad" key={l}><big>{n}</big><span className="mu sm">{l}</span></div>)}</div>
     <div className="ls pad" style={{ marginTop: 18 }}><h4>Documents opened, by source</h4>
       {on.map(k => <div className="kbar" key={k}><span><Ic n={SOURCES[k].icon} z={17} />{SOURCES[k].name}</span><div className="bar"><u style={{ width: `${(usage.by[k]?.[1] ?? 0) / mx * 100}%` }} /></div><b>{usage.by[k]?.[1] ?? 0}</b></div>)}
-      <p className="mu sm" style={{ marginTop: 12 }}><Ic n="web" z={15} /> The web gave the other {usage.facts[1]}% of the facts in those decks.</p></div>
+      {usage.facts[0] + usage.facts[1] > 0 ? <p className="mu sm" style={{ marginTop: 12 }}><Ic n="web" z={15} /> The web gave the other {usage.facts[1]}% of the facts in those decks.</p> : null}</div>
     <div className="foot"><Ic n="lock" z={17} />Nothing else is recorded. <Btn t="Privacy and control" c="lk" onClick={() => ctl.openDlg("mine")} /></div>
   </>
 }
