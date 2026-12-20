@@ -65,6 +65,9 @@ import { callEndFocusGoesToComposer } from '@/lib/studio-voice-call-ui' // VOICE
 import { GdriveAttachMenu, GdriveChipsBar } from './gdrive-composer' // GDRIVE-COMPOSER (NEXT_PUBLIC_STUDIO_CONNECTORS_GDRIVE_ENABLED + _SESSION_LINKS_ENABLED, default off)
 import type { GdriveComposerApi } from '@/hooks/use-gdrive-composer' // GDRIVE-COMPOSER
 import { STUDIO_UPLOAD_ACCEPT, acceptsUploadFile } from '@/lib/studio-upload-formats' // STUDIO-UPLOAD-FORMATS
+import dynamic from 'next/dynamic' // KNOWLEDGE-SEARCH
+import { STUDIO_KNOWLEDGE_SEARCH_ON } from '@/lib/studio-knowledge-search' // KNOWLEDGE-SEARCH (NEXT_PUBLIC_STUDIO_KNOWLEDGE_SEARCH with the Studio shell, default off)
+const StudioKnowledgeSearch = STUDIO_KNOWLEDGE_SEARCH_ON ? dynamic(() => import('./studio-knowledge-search'), { ssr: false }) : null // KNOWLEDGE-SEARCH: the search moment (KN-9 to KN-15, KN-17); off, nothing is loaded
 
 const TEXTAREA_MIN_HEIGHT = 96
 const TEXTAREA_MAX_HEIGHT = 220
@@ -1045,6 +1048,7 @@ export function ChatInput({
         </div>
       )}
 
+      {StudioKnowledgeSearch ? <StudioKnowledgeSearch /> : null}{/* KNOWLEDGE-SEARCH: Director's search lanes, found facts and the two choices, above the composer; off, null */}
       {gdrive ? <GdriveChipsBar gdrive={gdrive} /> : null}{/* GDRIVE-COMPOSER: the Drive chips, their alerts and the connect prompt, above the composer box; off, null */}
       {/* Main input container - Claude style */}
       <form onSubmit={guardedSubmit}>

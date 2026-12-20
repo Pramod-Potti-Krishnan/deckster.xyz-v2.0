@@ -58,6 +58,7 @@ import { STUDIO_ONE_LIVE_TAB_ENABLED, isDirectorSupersededClose } from '@/lib/st
 import { STUDIO_AGENT_MODE_ENABLED, agentAnswerFrame, agentAnswerSendable, isAgentFrameType } from '@/lib/studio-agent-mode'; // AGENT-MODE-WIRE (NEXT_PUBLIC_AGENT_MODE and NEXT_PUBLIC_STUDIO_V4_SHELL, both exact "true"; default off)
 import { STUDIO_THINKING_LEVELS_ENABLED, type ThinkingLevel } from '@/lib/studio-thinking-levels'; // THINKING-LEVELS (NEXT_PUBLIC_STUDIO_THINKING_LEVELS; default off)
 import { STUDIO_RESEARCH_SWITCH_ENABLED, researchOnWire } from '@/lib/studio-research-switch'; // RESEARCH-SWITCH (NEXT_PUBLIC_STUDIO_RESEARCH_SWITCH; default off)
+import { STUDIO_KNOWLEDGE_SEARCH_ON, knowledgeMessageFields, knowledgeSearchFrame, knowledgeSearchSession, type LocalDoc } from '@/lib/studio-knowledge-search'; // KNOWLEDGE-SEARCH (NEXT_PUBLIC_STUDIO_KNOWLEDGE_SEARCH with the Studio shell; default off)
 import { linkedItemIdsField } from '@/lib/connectors-gdrive-session-links';
 import {
   buildControlEndpointFromWsUrl,
@@ -633,12 +634,14 @@ export interface UserMessage {
     build_mode?: 'standard' | 'author' | 'agent'; // AGENT-MODE-WIRE: Director's opt-in key (MR-604); omitted unless the picker chose and the plan allows it
     thinking_level?: ThinkingLevel; // THINKING-LEVELS: the level the person picked (auto, fast, balanced, best, max; Best and Max run as Balanced for now, and build_mode carries the route that runs), additive: Director's logs show it (DIRECTOR-2 reads it; today Director ignores it); omitted unless the flag is on
     research?: 'on' | 'off'; // RESEARCH-SWITCH: the Research switch's state, additive (DIRECTOR-2 / KNOWLEDGE-3 read it; today Director ignores it): "on" when web search or deep research is on, else "off", always agreeing with web_search / deep_research below; sent only when the flag is on, absent = today's
+    local_docs?: LocalDoc[]; knowledge?: { leave_out: string[]; keep_older: string[] }; // KNOWLEDGE-SEARCH: the browser's folder (top three files for the brief) on a typed message, and the person's choices on the plan's accept; both absent unless the flag is on
   };
 }
 
 export interface SendUserMessageOptions {
   /** P4-15 slice 3: Drive library item ids linked to this chat ([] clears). Dropped unless the session-links flag is on. */
   linkedItemIds?: string[];
+  localDocs?: LocalDoc[]; // KNOWLEDGE-SEARCH: set by lib/knowledge-local.ts just before a typed send; dropped unless the flag is on
   /** Compact transcript echo for composed answers (Director stores it). */
   displayText?: string;
   deepResearch?: boolean;
@@ -2073,6 +2076,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
             // CHAT-ELEMENT-EDIT: never reaches the reducer, the transcript or the cache (lib/chat-element-edit-wire.ts). Flag off: unknown, dropped below as before.
             if (CHAT_ELEMENT_EDIT_ENABLED && routeElementEditFrame(parsedMessage, { sessionId: socketSessionId, isCurrent: isCurrentSocket, unlockTurn: clearAwaitReply, onDirective: transportCallbacksRef.current.onElementEditDirective })) return; // CHAT-ELEMENT-EDIT
             if (STUDIO_TEMPLATE_MATCH_ENABLED && isTemplateMatchMessage(parsedMessage)) { if (parsedMessage.session_id === socketSessionId) templateMatchFrameReceived(parsedMessage, socketSessionId); return } // STUDIO-TEMPLATE-MATCH: Director's template_match is a state tick (it does not unlock the turn): it goes to the store, here, ahead of the allowlist, never to the reducer, the transcript or the cache. Off: unknown, dropped below as before.
+            if (STUDIO_KNOWLEDGE_SEARCH_ON && (parsedMessage.type as unknown) === 'knowledge_search') { if (isCurrentSocket()) knowledgeSearchFrame(parsedMessage, socketSessionId); return } // KNOWLEDGE-SEARCH: Director's search frames go to this tab's store, here, ahead of the allowlist, so they never reach the reducer, the transcript or the cache; they do not unlock the turn. Off: unknown, dropped below as before.
             // CHAT-PARITY (any NEXT_PUBLIC_STUDIO_CHAT_PARITY_* flag on): Director's studio_action unlocks the turn and goes to the page's runner, here, ahead of the allowlist,
             // CHAT-PARITY: so it never reaches the reducer, the transcript or the cache; a frame with no request id is dropped unanswered. Every flag off: unknown, dropped below as before.
             if (STUDIO_CHAT_PARITY_ANY_ENABLED && isChatParityRequestFrame(parsedMessage)) { // CHAT-PARITY
@@ -3414,6 +3418,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     });
 
     sessionIdRef.current = nextSessionId;
+    if (STUDIO_KNOWLEDGE_SEARCH_ON) knowledgeSearchSession(nextSessionId); // KNOWLEDGE-SEARCH: a search card of another chat is forgotten. Off: nothing.
     transportNoticeRef.current = null;
     connectionAttemptGenerationRef.current += 1;
     reconnectAttemptsRef.current = 0;
@@ -3545,6 +3550,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
           file_upload: options?.fileUpload ?? !!effectiveStoreName,
           use_knowledge_graph: options?.useKnowledgeGraph ?? false,
           ...linkedItemIdsField(options?.linkedItemIds),
+          ...(STUDIO_KNOWLEDGE_SEARCH_ON ? knowledgeMessageFields(options, sessionIdRef.current) : {}), // KNOWLEDGE-SEARCH: local_docs on a typed message, knowledge.leave_out / keep_older on the plan's accept. Off: nothing.
           ...(options?.theme && { theme: options.theme }),
           ...(options?.templateMode && { template_mode: true }),
           ...(options?.templateId && { template_id: options.templateId }),
@@ -3671,6 +3677,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       (isCurrentRequest?.() ?? true)
     );
     if (!origin.active || !origin.userId || !isCurrentTurn()) return false;
+    if (STUDIO_KNOWLEDGE_SEARCH_ON) options = await (await import('@/lib/knowledge-local')).withKnowledgeLocalDocs(text, options, origin.sessionId); // KNOWLEDGE-SEARCH: a typed message first reads the browser's folder (never longer than 4.5 s, any failure = as today). Off: nothing.
     const sendTurnWithOwnerProof = async (socket: WebSocket) => { // D16-OWNER-PROOF
       const isCurrentSocket = () => isCurrentTurn() && wsRef.current === socket && // D16-OWNER-PROOF
         socket.readyState === WebSocket.OPEN && socketSessionRef.current === origin.sessionId; // D16-OWNER-PROOF

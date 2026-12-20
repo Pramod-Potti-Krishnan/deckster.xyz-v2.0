@@ -500,7 +500,8 @@ await t('O2. off: every page render is the base commit\'s, byte for byte (hashed
 })
 
 await t('O3. off: the old Drive hook and its three routes are untouched', async () => {
-  for (const rel of ['components/studio-sections-v2/knowledge/use-sources.ts', 'components/studio-sections-v2/knowledge/preview-fixtures.ts', 'components/studio-sections-v2/knowledge/route.tsx', 'components/studio-sections-v2/knowledge/studio.tsx', 'components/studio-sections-v2/knowledge/icons.tsx', 'components/studio-sections-v2/knowledge/knowledge.css', 'app/(app)/knowledge/page.tsx']) if (haveBase) eq(read(rel), baseSource(rel), rel + ' is the base commit\'s, byte for byte')
+  // WP-8 (chat search moment) legitimately edits knowledge/studio.tsx and knowledge.css; test-studio-knowledge-search.mjs pins those.
+  for (const rel of ['components/studio-sections-v2/knowledge/use-sources.ts', 'components/studio-sections-v2/knowledge/preview-fixtures.ts', 'components/studio-sections-v2/knowledge/route.tsx', 'components/studio-sections-v2/knowledge/icons.tsx', 'app/(app)/knowledge/page.tsx']) if (haveBase) eq(read(rel), baseSource(rel), rel + ' is the base commit\'s, byte for byte')
   if (haveBase) {
     for (const rel of ['lib/connectors-gdrive-server.ts']) {
       const undone = read(rel).replace('export class IdentityUnavailable extends Error {} // exported for lib/knowledge-live-server.ts (WP-7): it reuses this owner-library token instead of adding a sixth mint site', 'class IdentityUnavailable extends Error {}').replace('export function connectorIdentityHeader(', 'function connectorIdentityHeader(')
