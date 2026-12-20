@@ -1,0 +1,83 @@
+/* Studio sub-pages, finish and consistency (PK-2012-D, NEXT_PUBLIC_STUDIO_FINISH_V2, default off). Every rule is scoped to .sh2-frame[data-studio-finish-v2], which only components/studio-headings-v2/frame.tsx draws,
+   and only with the switch on (and the headings switch, and the Studio shell). The six pages: Your decks, Templates, Themes & brand, Knowledge, Intelligence, Your details (the old pages and the revised sections alike).
+   One set of tokens below is the whole of the finish: the content width, the gutters, the left edge, the type scale, the tab style, the primary button. Change a token here and all six pages follow. */
+
+.sh2-frame[data-studio-finish-v2] {
+  /* The width: Knowledge's box (1320px, 28px gutters, so 1264px of content), centred; the same collapse on every page (14px gutters at 760px and narrower). */
+  --sf2-max: 1320px; --sf2-gutter: 28px; --sf2-top: 24px;
+  /* The type scale. Page title and subtitle are the "Your decks" heading (studio-headings-v2.css), the rest follow it. */
+  --sf2-title-size: 24px; --sf2-title-lh: 32px; --sf2-title-weight: 600; --sf2-title-ls: -.025em;
+  --sf2-sub-size: 13px; --sf2-sub-lh: 20px; --sf2-sub-color: var(--ss-muted);
+  --sf2-section-size: 16px; --sf2-section-lh: 24px; --sf2-section-weight: 600;
+  --sf2-card-size: 14px; --sf2-card-lh: 20px; --sf2-card-weight: 600;
+  --sf2-body-size: 13px; --sf2-body-lh: 20px;
+  --sf2-caption-size: 12px; --sf2-caption-lh: 16px;
+  /* Tabs: one style (underline, no icon). Primary button: the "Your decks" one (the shell's dark ink on its panel colour). */
+  --sf2-tab-size: 14px; --sf2-tab-pad: 12px 8px;
+  --sf2-primary-bg: var(--ss-text); --sf2-primary-ink: var(--ss-panel);
+}
+@media (max-width: 760px) { .sh2-frame[data-studio-finish-v2] { --sf2-gutter: 14px; --sf2-top: 16px; } }
+
+/* ---- 1 and 2. One width, one left edge: every page's own container takes the token box; the heading, the subtitle, the tabs and the first content all start at its content edge. ---- */
+.sh2-frame[data-studio-finish-v2] :is(main[data-studio-decks], main.studio-library, main[data-studio-knowledge], main.sp-workspace, .sv2-templates, .sv2-themes, .sv2-knowledge, .sv2-intelligence .iv2, .sh2-title, .sh2-loading),
+.sh2-frame[data-studio-finish-v2] > p[role="status"] {
+  box-sizing: border-box; width: 100%; max-width: var(--sf2-max); margin-left: auto; margin-right: auto; padding-left: var(--sf2-gutter); padding-right: var(--sf2-gutter);
+}
+.sh2-frame[data-studio-finish-v2] :is(main[data-studio-decks], main.studio-library, main[data-studio-knowledge], main.sp-workspace) { padding-top: var(--sf2-top); }
+.sh2-frame[data-studio-finish-v2] :is(.sh2-title, .sh2-loading), .sh2-frame[data-studio-finish-v2] > p[role="status"] { padding-top: var(--sf2-top); padding-bottom: 0; }
+.sh2-frame[data-studio-finish-v2] .sh2-title[data-sh2-page="themes"] { max-width: var(--sf2-max); padding-left: var(--sf2-gutter); padding-right: var(--sf2-gutter); }
+.sh2-frame[data-studio-finish-v2] :is(.sv2-templates, .sv2-themes, .sv2-knowledge) { padding-top: 14px; background: transparent; }
+.sh2-frame[data-studio-finish-v2] .sv2-intelligence .iv2 { padding-top: var(--sf2-top); background: transparent; }
+.sh2-frame[data-studio-finish-v2] .sv2-themes .tl { background: var(--ss-surface); }
+.sh2-frame[data-studio-finish-v2] main.studio-library { background: transparent; }
+/* Templates (revised): its list sat in a narrower column of its own, centred; it takes the page's edge. */
+.sh2-frame[data-studio-finish-v2] .sv2-templates .tp { max-width: none; margin-left: 0; margin-right: 0; }
+
+/* ---- 3. One type scale. Title and subtitle (studio-headings-v2.css) take their tokens here; section titles, card titles, body and captions follow. ---- */
+.sh2-frame[data-studio-finish-v2] :is(.sh2-title h1, .studio-library[data-studio-library] .sl-heading h1, .sp-workspace .sp-heading h1, [data-studio-knowledge="true"] h1[data-studio-knowledge-role="title"], .sv2-intelligence .iv2 .ih h2) {
+  margin: 0 0 8px; font-family: inherit; font-size: var(--sf2-title-size); line-height: var(--sf2-title-lh); font-weight: var(--sf2-title-weight); letter-spacing: var(--sf2-title-ls);
+}
+.sh2-frame[data-studio-finish-v2] :is(.sh2-title p, .studio-library[data-studio-library] .sl-heading p:not(.sl-eyebrow), .sp-workspace .sp-heading > div > p:not(.sp-eyebrow), [data-studio-knowledge="true"] .sk-page-subtitle, .sv2-intelligence .iv2 .ih p.mu) {
+  margin: 0; font-size: var(--sf2-sub-size); line-height: var(--sf2-sub-lh); font-weight: 400; color: var(--sf2-sub-color);
+}
+/* Section titles (the heading of a panel) and card titles: one size and weight, in the page's own sans. The specimen text drawn inside a preview is not a heading and is left as it is. */
+.sh2-frame[data-studio-finish-v2] :is(.studio-library .sl-side-heading h2, .studio-library .sl-preview-heading h2, [data-studio-knowledge="true"] h2, .sp-intelligence h2, .sp-details-form h2, .sv2-themes .sec h3) {
+  font-family: inherit; font-size: var(--sf2-section-size); line-height: var(--sf2-section-lh); font-weight: var(--sf2-section-weight); letter-spacing: 0;
+}
+@media (max-width: 640px) { .sh2-frame[data-studio-finish-v2] { --sf2-title-size: 21px; --sf2-title-lh: 28px; } }
+
+/* ---- 4. Same parts in the same places. ---- */
+/* Tabs: one style. The revised sections' underline tabs, Your details' tabs (no boxes, no icons) and Your decks' tabs (no box) read alike; the first tab's text sits on the left edge. */
+.sh2-frame[data-studio-finish-v2] :is(.sv2 .tabs, .sp-p2-tabs, [data-studio-decks] [role="tablist"]) {
+  display: flex; justify-content: flex-start; gap: 2px; flex: 0 0 auto; min-width: 0; max-width: none; height: auto; margin: 0 0 14px; padding: 0; overflow-x: auto; scrollbar-width: none;
+  border: 0; border-bottom: 1px solid var(--ss-line); border-radius: 0; background: none;
+}
+.sh2-frame[data-studio-finish-v2] :is(.sv2 .tabs button, .sp-p2-tabs button, [data-studio-decks] [role="tab"]) {
+  position: relative; display: inline-flex; align-items: center; gap: 0; flex: 0 0 auto; height: auto; min-height: 0; margin: 0; padding: var(--sf2-tab-pad);
+  border: 0; border-radius: 0; background: none; box-shadow: none; white-space: nowrap;
+  font-size: var(--sf2-tab-size); line-height: 20px; font-weight: 600; color: var(--ss-muted);
+}
+.sh2-frame[data-studio-finish-v2] :is(.sv2 .tabs button, .sp-p2-tabs button, [data-studio-decks] [role="tab"]):first-child { padding-left: 0; }
+.sh2-frame[data-studio-finish-v2] :is(.sv2 .tabs button, .sp-p2-tabs button, [data-studio-decks] [role="tab"]):hover { color: var(--ss-text); background: none; }
+.sh2-frame[data-studio-finish-v2] :is(.sv2 .tabs [aria-current], .sp-p2-tabs [aria-selected="true"], [data-studio-decks] [role="tab"][data-state="active"]) { color: var(--ss-text); background: none; box-shadow: none; border: 0; }
+.sh2-frame[data-studio-finish-v2] :is(.sv2 .tabs [aria-current], .sp-p2-tabs [aria-selected="true"], [data-studio-decks] [role="tab"][data-state="active"])::after {
+  content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 3px; border-radius: 3px; background: var(--ss-teal);
+}
+.sh2-frame[data-studio-finish-v2] :is(.sv2 .tabs, .sp-p2-tabs, [data-studio-decks] [role="tablist"]) > :first-child::after { left: 0; }
+.sh2-frame[data-studio-finish-v2] .sp-p2-tabs button svg { display: none; }
+.sh2-frame[data-studio-finish-v2] .sv2 .tl > .tabs { flex: 1 1 auto; }
+.sh2-frame[data-studio-finish-v2] :is(.sv2-templates, .sv2-themes, .sv2-knowledge) .tl .tabs { margin-left: 0; }
+
+/* Primary button: the "Your decks" one on every page (dark ink on the panel colour). */
+.sh2-frame[data-studio-finish-v2] :is(.sv2 .b.pr, .studio-library .sl-primary, .sp-workspace .sp-button-primary) { background: var(--sf2-primary-bg); border-color: var(--sf2-primary-bg); color: var(--sf2-primary-ink); }
+.sh2-frame[data-studio-finish-v2] :is(.sv2 .b.pr, .studio-library .sl-primary, .sp-workspace .sp-button-primary):not(:disabled):hover { background: color-mix(in srgb, var(--sf2-primary-bg) 90%, var(--sf2-primary-ink)); }
+/* ...and in the same place: the right end of the heading row. Templates (revised) had it in the tab row. */
+.sh2-frame[data-studio-finish-v2]:has(> .sv2-templates) { display: block; position: relative; }
+.sh2-frame[data-studio-finish-v2] .sv2-templates .tl > button.b.pr {
+  position: absolute; top: calc(var(--sf2-top) + 10px); right: max(var(--sf2-gutter), calc((100% - var(--sf2-max)) / 2 + var(--sf2-gutter)));
+}
+
+/* The duplicates go: Knowledge's second "Back to Studio" (the top bar has it), and Your details' extra line "Account name & photo" under the subtitle (its "Account settings" link stays, at the right). */
+.sh2-frame[data-studio-finish-v2] .sv2-knowledge .kn-top { display: none; }
+.sh2-frame[data-studio-finish-v2] .sp-details .sp-context-bar { justify-content: flex-end; min-height: 0; padding-top: 0; padding-bottom: 0; border-bottom: 0; }
+.sh2-frame[data-studio-finish-v2] .sp-details .sp-context-bar > span:first-child { display: none; }
