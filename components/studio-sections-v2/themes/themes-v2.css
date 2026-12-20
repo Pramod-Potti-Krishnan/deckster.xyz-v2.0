@@ -54,10 +54,10 @@
 /* dialogs, drawn like the design's (the frame's Sv2Dialog supplies the shell) */
 .sv2-themes .ov{z-index:80}.sv2-themes .dlg{padding:22px;border-radius:16px;max-height:calc(100vh - 32px)}.sv2.sv2-themes .dlg .hh .b.g{width:38px;height:38px;padding:0;justify-content:center;border-color:transparent;background:none;color:var(--mu);font-size:24px;line-height:1}.sv2-themes .dlg.wide{max-width:980px}.sv2-themes .dlg .hh{padding:0;border:0;margin-bottom:14px}.sv2-themes .dlg .bd{padding:0}.sv2-themes .dlg .ft{padding:0;border:0;margin-top:20px;flex-wrap:wrap}
 .sv2-themes .pick{display:grid;gap:10px}.sv2-themes .pk{display:grid;grid-template-columns:46px 1fr auto;gap:14px;align-items:center;border:1px solid var(--ln);background:var(--cd);border-radius:13px;padding:15px;text-align:left;width:100%}.sv2-themes .pk b{display:block}.sv2-themes button.pk:hover{border-color:var(--te)}.sv2-themes .pk.off{opacity:.8}
-.sv2-themes .dlg-turn{display:flex;gap:9px;justify-content:space-between;margin-top:20px}
+.sv2-themes .dlg:focus{outline:0}.sv2-themes .dlg-turn{display:flex;gap:9px;justify-content:space-between;margin-top:20px}
 .sv2-themes .sheet-xl .sd{border-radius:9px}
 @container (max-width:700px){.sv2-themes .tl{height:46px;margin-bottom:14px}.sv2.sv2-themes .tabs{margin-left:-8px}.sv2.sv2-themes .tabs button{padding:0 8px;font-size:14px}.sv2.sv2-themes .tabs [aria-current]:after{left:8px;right:8px}.sv2-themes .cap{flex-wrap:wrap}
 .sv2-themes .in{flex:1 1 100%}.sv2-themes .side{grid-template-columns:minmax(0,1fr)}.sv2-themes .cards{grid-template-columns:1fr 1fr;gap:16px 12px}.sv2-themes .cd>.mu{display:none}
 .sv2-themes .make{grid-template-columns:minmax(0,1fr)}.sv2-themes .steps button span{display:none}.sv2-themes .steps button[aria-current] span{display:block}.sv2-themes .steps button{flex:0 1 auto}.sv2-themes .steps [aria-current]{flex:1}.sv2-themes .starts{max-height:none}.sv2-themes .make .kinds{display:none}.sv2-themes .lv{position:sticky;top:46px;z-index:1;background:var(--bg);padding-bottom:8px}.sv2-themes .lv .mo{display:none}.sv2-themes .hd .b{flex:1 1 auto}}
-@media(max-width:700px){.sv2-themes .ov{padding:0;place-items:end stretch}.sv2-themes .dlg{border-radius:18px 18px 0 0;max-width:none}.sv2-themes .toast{bottom:14px}}
+@media(max-width:700px){.sv2.sv2-themes{padding:18px 14px 40px}.sv2-themes .ov{padding:0;place-items:end stretch}.sv2-themes .dlg{border-radius:18px 18px 0 0;max-width:none}.sv2-themes .toast{bottom:14px}}
 @media(prefers-reduced-motion:reduce){.sv2-themes *{transition:none!important}}

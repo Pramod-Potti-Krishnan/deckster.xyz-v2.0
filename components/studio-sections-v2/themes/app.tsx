@@ -264,7 +264,7 @@ export function Sv2ThemesApp({ api, kit, features, openInStudio, dark, fixture }
   return <Sv2Page section="themes" dark={dark}>
     <h1 className="sv2-sr">Themes &amp; brand</h1>
     <div className="t2">
-      {st.view === 'fail' ? null : <div className="tl"><Sv2Tabs label="Themes and brand" value={tabNow} tabs={tabs} onChange={id => { if (id === 'create') makeTheme(); else leaveTab('themes') }} /></div>}
+      <div className="tl"><Sv2Tabs label="Themes and brand" value={tabNow} tabs={tabs} onChange={id => { if (id === 'create') makeTheme(); else leaveTab('themes') }} /></div>
       {page}
     </div>
     {dialog}

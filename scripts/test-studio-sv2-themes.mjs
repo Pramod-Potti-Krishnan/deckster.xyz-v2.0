@@ -21,30 +21,30 @@ let n = 0
 const ok = (name, fn) => { fn(); n++; console.log('ok', name) }
 
 // ---------------------------------------------------------------- 1. the switch off keeps the old page
-ok('page: one branch on studioSv2On("themes"), the old render is untouched', () => {
+ok('template: one branch on studioSv2On("themes"); page.tsx and layout.tsx are the old files untouched', () => {
+  const tpl = read('app/(app)/studio/themes/template.tsx')
+  assert.equal((tpl.match(/studioSv2On\(/g) || []).length, 1, 'one call')
+  assert.ok(tpl.includes("if (studioSv2On('themes')) { requireStudioLibraryAccess(); return <Sv2ThemesGate /> }\n  return <>{children}</>"))
+  assert.ok(!/process\.env|fetch\(|use client/.test(tpl))
+  const layout = read('app/(app)/studio/themes/layout.tsx')
+  assert.ok(!/sections-v2|studioSv2On/.test(layout))
   const page = read('app/(app)/studio/themes/page.tsx')
-  assert.equal((page.match(/studioSv2On\(/g) || []).length, 1)
-  assert.match(page, /if \(studioSv2On\('themes'\)\) return <StudioLibraryAccountBoundary><Sv2ThemesScreen \/><\/StudioLibraryAccountBoundary>/)
-  const old = `import { requireStudioLibraryAccess } from '@/components/studio-libraries/access'
+  assert.equal(page, `import { requireStudioLibraryAccess } from '@/components/studio-libraries/access'
 import { StudioLibraryAccountBoundary } from '@/components/studio-libraries/library-account-boundary'
 import { ThemesWorkspace } from '@/components/studio-libraries/themes-workspace'
-`
-  assert.ok(page.startsWith(old), 'the three old imports stay first and unchanged')
-  const body = `export default async function StudioThemesPage() {
+
+export default async function StudioThemesPage() {
   requireStudioLibraryAccess()
-  if (studioSv2On('themes')) return <StudioLibraryAccountBoundary><Sv2ThemesScreen /></StudioLibraryAccountBoundary>
   return <StudioLibraryAccountBoundary><ThemesWorkspace /></StudioLibraryAccountBoundary>
-}`
-  assert.ok(page.includes(body))
-  // the branch is the only thing added: without it and its two imports the file is the old file
-  const stripped = page.replace(/import \{ Sv2ThemesScreen \}[^\n]*\n/, '').replace(/import \{ studioSv2On \}[^\n]*\n/, '').replace(/  if \(studioSv2On\('themes'\)\)[^\n]*\n/, '')
-  assert.equal(stripped, `${old}\nexport default async function StudioThemesPage() {\n  requireStudioLibraryAccess()\n  return <StudioLibraryAccountBoundary><ThemesWorkspace /></StudioLibraryAccountBoundary>\n}\n`)
+}
+`)
+  assert.ok(!/studio-sections-v2/.test(page))
 })
 ok('the old workspace is not edited here', () => { assert.ok(!/studio-sections-v2/.test(read('components/studio-libraries/themes-workspace.tsx'))) })
 ok('the switch is the frame\'s (default off), not a new flag', () => {
   const sw = read('lib/studio-sections-v2.ts')
   assert.match(sw, /STUDIO_SV2_THEMES = process\.env\.NEXT_PUBLIC_STUDIO_SV2_THEMES === 'true'/)
-  assert.ok(!/NEXT_PUBLIC_STUDIO_SV2/.test(all), 'the section reads its switch only through studioSv2On in the page')
+  assert.ok(!/NEXT_PUBLIC_STUDIO_SV2/.test(all), 'the section reads its switch only through studioSv2On in the template')
 })
 
 // ---------------------------------------------------------------- 2. every screen has a component
