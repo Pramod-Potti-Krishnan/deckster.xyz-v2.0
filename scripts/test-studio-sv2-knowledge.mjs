@@ -100,10 +100,11 @@ ok('what has no service is a Coming-soon notice', () => {
   for (const what of ['Pausing a source', 'Choosing the whole drive, or only some folders', 'How often decks used this source this month', 'Counts of use', 'Choosing a folder on this computer']) assert.ok(all.includes(what), `Coming soon: ${what}`)
   assert.ok((all.match(/className="soon">Coming soon</g) || []).length >= 2) // the document-search switch and the names switch
   const screen = read(`${dir}/screen.tsx`)
-  assert.match(screen, /caps: \{ pause: !live, copy: true \}/) // live: no Pause button
-  assert.match(screen, /canSignIn = \(k: SrcKey\) => !live \|\| \(k === "drive" && driveOn\)/) // only Google Drive can be connected
-  assert.match(screen, /editable=\{!live\}/) // live: no fake folder choice
-  assert.match(screen, /MineDialog searchOn onToggleSearch=\{live \? undefined/) // live: no fake switch
+  // WP-7 (NEXT_PUBLIC_STUDIO_KNOWLEDGE_LIVE, test-studio-knowledge-live.mjs): each pin below keeps its old meaning in the `!liveOn` arm (switch off); the live arm is what that switch adds.
+  assert.match(screen, /caps: \{ pause: !live \|\| liveOn, copy: true, usageFail \}/) // live, switch off: no Pause button
+  assert.match(screen, /canSignIn = \(k: SrcKey\) => !live \|\| \(liveOn \? k !== "pc" : k === "drive" && driveOn\)/) // switch off: only Google Drive can be connected
+  assert.match(screen, /editable=\{!live \|\| liveOn\}/) // live, switch off: no fake folder choice
+  assert.match(screen, /MineDialog searchOn=\{docsOn\} onToggleSearch=\{live \? \(liveOn \? \(\) => \{ void toggleDocs\(\) \} : undefined\)/) // live, switch off: no fake switch
 })
 ok('the only live calls are the three existing Google Drive routes, and they exist', () => {
   const src = read(`${dir}/use-sources.ts`)

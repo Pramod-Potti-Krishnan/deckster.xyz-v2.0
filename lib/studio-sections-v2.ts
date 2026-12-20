@@ -16,3 +16,11 @@ export const studioSv2On = (section: 'themes' | 'intelligence' | 'templates' | '
 export const STUDIO_HEADINGS_V2 = process.env.NEXT_PUBLIC_STUDIO_HEADINGS_V2 === 'true'
 
 export const studioHeadingsV2On = (): boolean => process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && STUDIO_HEADINGS_V2
+
+// Knowledge on live data (WP-7, 20 Dec 2026): the Knowledge page reads its sources, folders, scope, pause, counts and settings from Researcher's /api/v1/knowledge through Studio's
+// /api/knowledge/** relays, for all four providers (Google Drive, OneDrive & SharePoint, Box, Dropbox), instead of the Google-Drive-only copy library. NEXT_PUBLIC_STUDIO_KNOWLEDGE_LIVE,
+// exact "true", default off, build-time (a literal env read so Next inlines it). Independent of the section switches above; like them, it only counts inside the Studio v4 shell.
+// Off, the page and the relays are exactly as before (the relays answer 404).
+export const STUDIO_KNOWLEDGE_LIVE = process.env.NEXT_PUBLIC_STUDIO_KNOWLEDGE_LIVE === 'true'
+
+export const studioKnowledgeLiveOn = (): boolean => process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && STUDIO_KNOWLEDGE_LIVE

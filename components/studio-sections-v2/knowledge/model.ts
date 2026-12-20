@@ -15,7 +15,7 @@ export const SOURCES: Record<SrcKey, { name: string; icon: IconName; line: strin
 
 export type Status = "on" | "pause" | "ended" | "admin"
 /** Where Deckster looks. `picked` is what exists today for Google Drive: the files the person picked (see the report). */
-export type Scope = { kind: "all" } | { kind: "folders"; names: string[] } | { kind: "picked"; n: number }
+export type Scope = { kind: "all" } | { kind: "folders"; names: string[]; ids?: string[] /* live data only: the provider's folder ids, same order as names */ } | { kind: "picked"; n: number }
 export interface Conn { st: Status; scope: Scope }
 export type Conns = Partial<Record<SrcKey, Conn>>
 

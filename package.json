@@ -21,6 +21,7 @@
     "test:studio-sv2-knowledge": "node scripts/test-studio-sv2-knowledge.mjs",
     "test:studio-headings-v2": "node scripts/test-studio-headings-v2.mjs",
     "test:studio-knowledge-search": "node scripts/test-studio-knowledge-search.mjs",
+    "test:studio-knowledge-live": "node scripts/test-studio-knowledge-live.mjs",
     "test:studio-history-action-status": "node scripts/test-studio-history-action-status.mjs",
     "test:studio-first-paint": "node scripts/test-studio-first-paint.mjs",
     "test:studio-first-paint-viewer": "node scripts/test-studio-first-paint-viewer.mjs",
