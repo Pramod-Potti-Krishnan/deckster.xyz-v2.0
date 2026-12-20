@@ -5,6 +5,8 @@
 //   upload a deck, read its progress, use as it is / with a topic     use-template-job.ts     (/api/composer-library, Composer through Director)
 //   a Studio deck's list                                              hooks/use-chat-sessions.ts (/api/sessions)
 //   a template in Studio (Director-saved templates)                   lib/studio-workflow.ts   (the same hand-off as the old page's button)
+//   with NEXT_PUBLIC_STUDIO_TEMPLATES_LIVE (default off): pictures, boxed places, the stay / leave choice, "Draw the previews", the typical time, the record's title
+//                                                                      live.ts, use-template-live.ts  (/api/templates/... relays, Director's template_sections_router)
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useAuth } from '@/hooks/use-auth'
@@ -17,12 +19,15 @@ import { lastBuilderSessionKey } from '@/lib/last-builder-session'
 import { COMPOSER_TEMPLATE_DELETE_REASON, TEMPLATE_RENAME_UNAVAILABLE_REASON } from '@/lib/studio-library-manage'
 import { templateDetailReport } from '@/lib/studio-template-admission-report'
 import { templateActionHeld } from '@/lib/studio-template-progress'
+import { studioTemplatesLiveOn } from '@/lib/studio-templates-live'
 import { getStudioWorkflowHref } from '@/lib/studio-workflow'
 import { Sv2Page, Sv2Tabs, useSv2Toast } from '../frame/primitives'
-import { BadDialog, CopyDialog, DelDialog, MissDialog, MoreDialog, NameDialog, UseDialog } from './dialogs'
+import { BadDialog, CopyDialog, DelDialog, LightboxDialog, MissDialog, MoreDialog, NameDialog, UseDialog } from './dialogs'
 import { Mid, OneScreen, ProgressCard, ReadScreen, SaveScreen, SlideScreen, Steps, StudioDecks, TemplatesList, UploadChoose, Hero, Soon, type Deck, type ReadingCard } from './screens'
-import { fileProblem, isComposerRow, nameFromFile, progressModel, shortDate, slidesOf, toTpl, unreadOf, type Tpl } from './model'
+import { fileProblem, isComposerRow, nameFromFile, plural, progressModel, shortDate, slidesOf, toTpl, unreadOf, withLive, type Tpl } from './model'
 import { COMPOSER_LIBRARY_ON, COMPOSER_NEW_TOPIC_ON, useOpenTemplate, useTemplateJob } from './use-template-job'
+import { applyPlaces, choicesBody, keepsOriginal, placesFit, withPlaceChoice, type Choice } from './live'
+import { liveApiInstance, useLiveLibrary, useLivePlaces, useLivePreviews, useTypicalLine } from './use-template-live'
 import './sv2-templates.css'
 
 // The same build-time reads the old Templates page and the Template library dialog make.
@@ -31,6 +36,8 @@ const MANAGE_ON = process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_LIBRARY_MANAGE === 'tr
 const ADMISSION_ON = process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_ADMISSION_REPORT === 'true'
 const LONG_BRIEF_ON = process.env.NEXT_PUBLIC_COMPOSER_LONG_BRIEF_ENABLED === 'true'
 const UNDO_MS = 8000
+// NEXT_PUBLIC_STUDIO_TEMPLATES_LIVE (lib/studio-templates-live.ts), default off: the four "Coming soon" parts read Director's new answers. Off, no hook below asks for anything and every screen is today's.
+const LIVE = studioTemplatesLiveOn()
 
 type View = 'templates' | 'upload' | 'read' | 'slide' | 'save' | 'one' | 'studiodeck' | 'fail'
 type Dlg = null | 'miss' | 'use' | 'copy' | 'more' | 'name' | 'del' | 'bad'
@@ -55,7 +62,7 @@ export function Sv2Templates() {
   const { user } = useAuth()
   const account = useStudioLibraryAccount()
   const accountReady = account === null || account.ready
-  const { listTemplates, getTemplate, deleteTemplate, renameTemplate, reoptimizeTemplate, watchTemplateStatus, saveTemplate } = useTemplates()
+  const { listTemplates, getTemplate, deleteTemplate, renameTemplate, reoptimizeTemplate, watchTemplateStatus, saveTemplate, updateTemplateBlueprint } = useTemplates()
   const { loadSessions } = useChatSessions()
   const toast = useSv2Toast()
   const mounted = useRef(true)
@@ -75,6 +82,9 @@ export function Sv2Templates() {
   const [detail, setDetail] = useState<{ id: string; snapshot: TemplateSnapshot | null; report: unknown } | null>(null)
   const [decks, setDecks] = useState<{ state: 'loading' | 'ok' | 'error'; rows: Deck[] }>({ state: 'loading', rows: [] })
   const [deckBusy, setDeckBusy] = useState<string | null>(null)
+  const [light, setLight] = useState(false)
+  const [keep, setKeep] = useState(true)
+  const [choosing, setChoosing] = useState(false)
   const pick = useRef<HTMLInputElement>(null)
   const viewRef = useRef(view)
   viewRef.current = view
@@ -92,6 +102,9 @@ export function Sv2Templates() {
     setList(response.templates.map(toTpl))
   }, [listTemplates])
   useEffect(() => { if (accountReady) void refresh() }, [accountReady, refresh])
+  // Live: a cover and a preview state for each template (the library read), asked again when the list changes.
+  const lib = useLiveLibrary(LIVE && TEMPLATES_ON && accountReady, list?.map(t => t.id).join(','))
+  const listView = LIVE && list ? list.map(t => withLive(t, lib.info(t.id))) : list
 
   // ---- the upload and its progress -----------------------------------------------------------------------------------------------
   const job = useTemplateJob({
@@ -114,7 +127,11 @@ export function Sv2Templates() {
   const readingFor = (t: Tpl) => (reading && reading.templateId === t.id ? readingLine(reading.slidesDone, reading.slideCount) : null)
 
   // ---- the chosen template and what is known about its slides ---------------------------------------------------------------------
-  const tpl = list?.find(t => t.id === id) ?? null
+  const tpl = listView?.find(t => t.id === id) ?? null
+  const liveTpl = LIVE && !!tpl?.composer
+  const pv = useLivePreviews(liveTpl && ['one', 'read', 'slide', 'save'].includes(view) ? tpl!.id : null, liveTpl)
+  const lp = useLivePlaces(liveTpl && ['one', 'read', 'slide', 'save'].includes(view) ? tpl!.id : null, liveTpl)
+  const prefer = keepsOriginal(pv.previews) ? 'original' : 'design'
   useEffect(() => {
     if (!tpl || !['one', 'read', 'slide', 'save'].includes(view) || detail?.id === tpl.id) return
     let live = true
@@ -132,7 +149,9 @@ export function Sv2Templates() {
   const lastJob = job.ended?.job ?? job.job
   const jobReport = lastJob && tpl && lastJob.template_id === tpl.id ? (lastJob as { admission_report?: unknown }).admission_report ?? null : null
   const report = jobReport ?? (detail?.id === tpl?.id ? detail?.report : null) ?? null
-  const slides = useMemo(() => slidesOf(detail?.id === tpl?.id ? detail?.snapshot ?? null : null, report, tpl?.slides ?? null), [detail, tpl, report])
+  const baseSlides = useMemo(() => slidesOf(detail?.id === tpl?.id ? detail?.snapshot ?? null : null, report, tpl?.slides ?? null), [detail, tpl, report])
+  const placesData = liveTpl && placesFit(lp.data, tpl?.slides ?? null) ? lp.data : null
+  const slides = useMemo(() => (placesData ? applyPlaces(baseSlides, placesData) : baseSlides), [baseSlides, placesData])
   const unread = useMemo(() => unreadOf(slides, report), [slides, report])
   const slide = slides[Math.min(slideAt, Math.max(0, slides.length - 1))]
 
@@ -230,6 +249,15 @@ export function Sv2Templates() {
 
   const redraw = async () => {
     if (!tpl) return
+    if (LIVE && tpl.composer) {
+      // Live: a Composer template's pictures are drawn by Director's previews call (the "Draw it again" of TP2-19), not by the blueprint's optimiser.
+      const started = await liveApiInstance.draw(tpl.id)
+      if (!mounted.current) return
+      if (!started) { toast.say('It could not be drawn again. Try again.'); return }
+      lib.markDrawing([tpl.id]); void lib.refresh(true); pv.refetchNow()
+      toast.say('Deckster is drawing it again.')
+      return
+    }
     const result = await reoptimizeTemplate(tpl.id)
     if (!mounted.current) return
     if (!result) { toast.say('It could not be drawn again. Try again.'); return }
@@ -248,11 +276,57 @@ export function Sv2Templates() {
     setId(saved.id); setName(saved.name); setView('one')
   }
 
+  // ---- live: "Draw the previews", the stay / leave choice, the design-only / with-original choice -----------------------------------
+  const drawAll = async () => {
+    const ids = (listView ?? []).filter(t => t.composer && t.preview === 'none').map(t => t.id)
+    const queued = await liveApiInstance.drawMissing()
+    if (!mounted.current) return
+    if (queued === null) { toast.say('The previews could not be started. Try again.'); return }
+    lib.markDrawing(ids); void lib.refresh(true)
+    toast.say(queued ? `Deckster is drawing the previews of ${plural(queued, 'template')}.` : 'Every template has its previews already.')
+  }
+
+  const choose2 = async (choice: Choice) => {
+    const target = place !== null ? slide?.places?.[place] : null
+    if (!tpl || !slide || !target?.id || !placesData || target.choice === choice) return
+    const change = { n: slide.n, id: target.id, choice }
+    const before = placesData
+    setChoosing(true); lp.set(withPlaceChoice(before, change))
+    const saved = await liveApiInstance.putChoices(tpl.id, choicesBody(before, change))
+    if (!mounted.current) return
+    setChoosing(false)
+    if (!saved) { lp.set(before); toast.say('Your choice could not be saved. Try again.'); return }
+    toast.say(choice === 'leave' ? 'This place will be left out.' : 'This place stays as in your file.')
+  }
+
+  // The design-only choice of the Save screen uses the call the page already has for purity: the template's own blueprint is saved back, and Director purifies it on the way (template_purity_status "clean",
+  // which also removes the stored original pictures). A template whose original content is already removed makes no call; "with the original" leaves everything as uploaded.
+  const removeOriginal = async (t: Tpl): Promise<boolean> => {
+    const snapshot = await getTemplate(t.id)
+    const blueprint = snapshot?.template_blueprint
+    if (!blueprint) return false
+    const done = await updateTemplateBlueprint(t.id, blueprint)
+    if (!done || done.template_purity_status !== 'clean') return false
+    if (mounted.current) { setList(current => current?.map(r => (r.id === t.id ? toTpl({ ...r.raw, template_purity_status: 'clean' }) : r)) ?? current); pv.refetchNow(); void lib.refresh(true) }
+    return true
+  }
+  const finishSave = async () => {
+    if (LIVE && tpl && tpl.composer && !keep && tpl.raw.template_purity_status !== 'clean') {
+      setBusy(true)
+      const removed = await removeOriginal(tpl)
+      if (!mounted.current) return
+      setBusy(false)
+      if (!removed) toast.say('The original content could not be removed. The template is saved as uploaded.')
+    }
+    await saveName(name, 'save')
+  }
+
   // ---- derived for the screens -----------------------------------------------------------------------------------------------------
   const live = job.view
   const held = (action: 'use' | 'new-topic') => (tpl && tpl.composer && live ? templateActionHeld(live, tpl.id, action) : false)
   const model = lastJob && (job.phase === 'reading' || job.phase === 'ended') ? progressModel(lastJob, job.view, job.now, job.startedAt) : null
   const asIsId = live?.templateId ?? null
+  const typical = useTypicalLine(LIVE && view === 'upload', model?.total ?? live?.slideCount ?? null)
   const canTopicHere = COMPOSER_LIBRARY_ON && COMPOSER_NEW_TOPIC_ON
   const useMode = tpl ? (tpl.composer ? (canTopicHere ? 'topic' : 'soon') : 'studio') : 'soon'
   const minLen = 20
@@ -264,7 +338,8 @@ export function Sv2Templates() {
   else if (view === 'templates') {
     body = !TEMPLATES_ON ? <Mid icon="tpl" title="Your templates" text="Saved templates are not switched on here yet."><Soon what="Your saved templates" /></Mid>
       : !list.length && !readingCard ? <Hero onFile={choose} onStudioDeck={() => go('studiodeck')} disabled={!COMPOSER_LIBRARY_ON} />
-        : <TemplatesList list={list} q={q} onQ={setQ} onOpen={openTemplate} onUpload={() => go('upload')} reading={readingCard} readingFor={readingFor} uploadOff={!COMPOSER_LIBRARY_ON} />
+        : <TemplatesList list={listView ?? list} q={q} onQ={setQ} onOpen={openTemplate} onUpload={() => go('upload')} reading={readingCard} readingFor={readingFor} uploadOff={!COMPOSER_LIBRARY_ON}
+          draw={LIVE && listView?.some(t => t.composer && t.preview) ? { missing: listView.filter(t => t.composer && t.preview === 'none').length, drawing: listView.some(t => t.composer && t.preview === 'drawing'), onDraw: () => { void drawAll() } } : undefined} onBad={LIVE ? () => { void lib.refresh() } : undefined} />
   } else if (view === 'upload') {
     const sending = job.phase === 'sending'
     const stopped = job.phase === 'ended' && model?.end
@@ -272,19 +347,22 @@ export function Sv2Templates() {
       ? <><Steps at={1} /><ProgressCard name={nameFromFile(job.fileName)} sendPct={sending ? job.sendPct : null} m={sending ? null : model} problem={job.problem} retryable={!!(job.ended?.view.retry || live?.retry)}
         usingNow={!!opener.busy} onDismiss={job.dismiss}
         onUseNow={model?.asIs && asIsId ? () => { void opener.open({ id: asIsId, name: nameFromFile(job.fileName) }).then(r => { if (!r.ok && r.message) toast.say(r.message) }) } : null}
-        onTryAgain={stopped && (job.ended?.view.retry || model?.lost) ? (job.file ? job.again : () => pick.current?.click()) : null} /></>
+        onTryAgain={stopped && (job.ended?.view.retry || model?.lost) ? (job.file ? job.again : () => pick.current?.click()) : null} typical={LIVE ? typical : undefined} /></>
       : <>{job.error ? <div className="msg e"><span>{job.error}</span></div> : null}<UploadChoose onFile={choose} off={!COMPOSER_LIBRARY_ON} /></>
   } else if (view === 'studiodeck') body = <StudioDecks decks={decks.rows} state={decks.state} onPick={d => { void fromDeck(d) }} busy={deckBusy} />
   else if (!tpl) body = <Mid icon="tpl" title="This template is not here any more" text="It may have been deleted. Your other templates are safe."><button type="button" className="b pr" onClick={() => go('templates')}>All templates</button></Mid>
-  else if (view === 'read') body = <ReadScreen slides={slides} unread={unread} unknown={!slides.some(s => s.places || s.counts)} onSlide={i => { setSlideAt(i); setPlace(null); setView('slide') }} onMiss={() => setDlg('miss')} onOk={() => { setName(tpl.name); setView('save') }} />
-  else if (view === 'slide' && slide) body = <SlideScreen s={slide} index={slideAt} total={slides.length} place={place} onPlace={setPlace} onTurn={turn} onBack={() => { setPlace(null); setView('read') }} />
-  else if (view === 'save') body = <SaveScreen name={name} onName={setName} canRename={MANAGE_ON} onBack={() => setView('read')} saving={busy} onSave={() => { void saveName(name, 'save') }} />
+  else if (view === 'read') body = <ReadScreen slides={slides} unread={unread} unknown={!slides.some(s => s.places || s.counts)} onSlide={i => { setSlideAt(i); setPlace(null); setView('slide') }} onMiss={() => setDlg('miss')} onOk={() => { setName(tpl.name); setKeep(tpl.raw.template_purity_status !== 'clean'); setView('save') }}
+    thumb={liveTpl ? n => pv.pic(n, 't', prefer) : undefined} onBad={liveTpl ? pv.refetch : undefined} />
+  else if (view === 'slide' && slide) body = <SlideScreen s={slide} index={slideAt} total={slides.length} place={place} onPlace={setPlace} onTurn={turn} onBack={() => { setPlace(null); setView('read') }}
+    live={liveTpl ? { src: pv.pic(slide.n, 'l', prefer), canvas: lp.data?.canvas ?? { w: 1920, h: 1080 }, onEnlarge: () => setLight(true), onBad: pv.refetch, onChoice: c => { void choose2(c) }, saving: choosing } : undefined} />
+  else if (view === 'save') body = <SaveScreen name={name} onName={setName} canRename={MANAGE_ON} onBack={() => setView('read')} saving={busy} onSave={() => { void (LIVE ? finishSave() : saveName(name, 'save')) }}
+    live={liveTpl ? { keep, onKeep: setKeep, thumb: n => pv.pic(n, 't', keep ? 'original' : 'design'), onBad: pv.refetch } : undefined} />
   else if (view === 'one') {
     const newTopic = tpl.composer ? canTopicHere : true
     body = <OneScreen t={tpl} slides={slides} newTopic={newTopic} useOriginal={tpl.composer && COMPOSER_LIBRARY_ON} busy={!!opener.busy}
       canUse={tpl.readiness === 'ready' && !held('new-topic')} useHeld={held('use') ? 'held' : null} reading={tpl.composer && held('new-topic') ? readingLine(live?.slidesDone ?? null, live?.slideCount ?? null) : null}
       onBack={() => go('templates')} onUse={() => { setTopic(''); setOpenError(null); setDlg('use') }} onCopy={() => { setOpenError(null); setDlg('copy') }} onMore={() => { setName(tpl.name); setDlg('more') }}
-      onRedraw={() => { void redraw() }} onRead={() => openRead(tpl.id)} />
+      onRedraw={() => { void redraw() }} onRead={() => openRead(tpl.id)} thumb={liveTpl ? n => pv.pic(n, 't', prefer) : undefined} onBad={liveTpl ? pv.refetch : undefined} />
   } else body = null
 
   const dialog = dlg === 'bad' && bad ? <BadDialog what={bad.what} why={bad.why} onClose={close} onPick={() => { close(); pick.current?.click() }} />
@@ -294,6 +372,9 @@ export function Sv2Templates() {
           : dlg === 'more' && tpl ? <MoreDialog t={tpl} manage={MANAGE_ON} deleteReason={isComposerRow(tpl.raw) ? COMPOSER_TEMPLATE_DELETE_REASON : null} onClose={close} onRename={() => setDlg('name')} onDelete={() => setDlg('del')} />
             : dlg === 'name' && tpl ? <NameDialog name={name} onName={setName} onClose={close} busy={busy} onSave={() => { void saveName(name, 'dialog') }} />
               : dlg === 'del' && tpl ? <DelDialog name={tpl.name} onClose={close} onDelete={doDelete} /> : null
+
+  const lightbox = light && liveTpl && view === 'slide' && slide
+    ? <LightboxDialog n={slide.n} src={pv.pic(slide.n, 'l', prefer)} canvas={lp.data?.canvas ?? { w: 1920, h: 1080 }} places={slide.places ?? []} selected={place} onPlace={setPlace} onBad={pv.refetch} onClose={() => setLight(false)} /> : null
 
   const tab = TAB_OF[view]
   return <Sv2Page section="templates" dark={dark}>
@@ -305,6 +386,7 @@ export function Sv2Templates() {
     </div>
     <input ref={pick} type="file" accept=".pptx" hidden onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) choose(f) }} />
     {dialog}
+    {lightbox}
     {toast.node}
   </Sv2Page>
 }

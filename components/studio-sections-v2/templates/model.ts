@@ -6,6 +6,8 @@ import { templateGenerationStatus, type SavedTemplate, type TemplateBlueprintEle
 import { parseAdmissionReport, type AdmissionReport } from '@/lib/studio-template-admission-report'
 import type { TemplateProgressJob, TemplateProgressView } from '@/lib/studio-template-progress'
 import { templateTitle } from '@/lib/studio-template-title' // NEXT_PUBLIC_STUDIO_HEADINGS_V2 (default off): the clean title; off, the name exactly as stored
+import { studioTemplatesLiveOn } from '@/lib/studio-templates-live' // NEXT_PUBLIC_STUDIO_TEMPLATES_LIVE (default off): the record's own `title`; off, nothing here changes
+import type { Choice, LibraryInfo, LiveBox, LiveSrc, PreviewStatus } from './live'
 
 /** The six kinds of place of the design (t text, g table, c chart, i infographic, p picture, x not measured). */
 export type Kind = 't' | 'g' | 'c' | 'i' | 'p' | 'x'
@@ -34,6 +36,9 @@ export interface Tpl {
   composer: boolean
   readiness: Readiness
   raw: SavedTemplate
+  /** Live only (NEXT_PUBLIC_STUDIO_TEMPLATES_LIVE): the first slide's picture while it is fresh, and the state of the previews; both undefined with the switch off. */
+  cover?: LiveSrc | null
+  preview?: PreviewStatus | null
 }
 
 export function shortDate(iso: string | null | undefined): string | null {
@@ -47,19 +52,35 @@ export function isComposerRow(row: SavedTemplate): boolean {
   return 'stage_template_summary' in row
 }
 
+/** What the page calls a template: with the live switch on, the record's own `title` (Director's clean title), else exactly what it was (today's cleaned name, or the stored name). */
+function recordTitle(row: SavedTemplate): string {
+  if (studioTemplatesLiveOn()) {
+    const title = (row as { title?: unknown }).title
+    if (typeof title === 'string' && title.trim()) return title.trim()
+  }
+  return templateTitle(row.name)
+}
+
 export function toTpl(row: SavedTemplate): Tpl {
   const composer = isComposerRow(row)
   const summary = (row as { stage_template_summary?: { slide_count?: number } }).stage_template_summary
   const status = composer ? 'ready' : templateGenerationStatus(row)
   return {
     id: row.id,
-    name: templateTitle(row.name),
+    name: recordTitle(row),
     slides: summary?.slide_count ?? row.slide_count ?? null,
     date: shortDate(row.created_at),
     composer,
     readiness: status === 'ready' ? 'ready' : status === 'optimizing' ? 'prepared' : 'failed',
     raw: row,
   }
+}
+
+/** Live only: a template with its first-slide picture and the state of its previews (Director's library read). A Composer template whose previews are being drawn is "prepared, not checked yet" (TP2-18), one whose drawing failed is TP2-19. */
+export function withLive(t: Tpl, info: LibraryInfo | undefined): Tpl {
+  if (!t.composer) return { ...t, cover: null, preview: null }
+  const preview = info?.status ?? null
+  return { ...t, cover: info?.cover ?? null, preview, readiness: preview === 'drawing' ? 'prepared' : preview === 'failed' ? 'failed' : t.readiness }
 }
 
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
@@ -107,6 +128,11 @@ export interface Place {
   stays: boolean
   /** A chart that Deckster holds as media: in the file it is only a picture. */
   asPicture: boolean
+  /** Live only: Director's own place (its id, the box on the slide in a 1920 x 1080 canvas, whether it was measured, the stored stay / leave choice). Absent with the switch off. */
+  id?: string
+  box?: LiveBox | null
+  measured?: boolean
+  choice?: Choice | null
 }
 
 export interface SlideInfo {
@@ -169,7 +195,7 @@ export interface Unread { slide: number | null; place: number | null; name: stri
 /** The places that could not be read: places of a kind that cannot be measured, and what the admission report says was left out. */
 export function unreadOf(slides: SlideInfo[], rawReport: unknown): Unread[] {
   const out: Unread[] = []
-  for (const s of slides) s.places?.forEach((p, i) => { if (p.kind === 'x') out.push({ slide: s.n, place: i, name: p.name, note: 'Stays as in your file' }) })
+  for (const s of slides) s.places?.forEach((p, i) => { if (p.kind === 'x') out.push({ slide: s.n, place: i, name: p.name, note: p.choice === 'leave' ? 'Left out' : 'Stays as in your file' }) })
   const report = parseAdmissionReport(rawReport)
   for (const c of report?.changes ?? []) {
     if (c.outcome === 'dropped' || c.outcome === 'text_left_out') out.push({ slide: c.slides[0] ?? null, place: null, name: c.text, note: c.slides.length ? `Slide ${c.slides.join(', ')}. Left out` : 'Left out' })

@@ -4,7 +4,9 @@ import type { ReactNode } from 'react'
 import { Sv2Dialog } from '../frame/primitives'
 import { Ic } from './icons'
 import { Pic, Soon } from './screens'
-import type { Tpl, Unread } from './model'
+import { SlidePicture } from './live-parts'
+import type { LiveSrc } from './live'
+import type { Place, Tpl, Unread } from './model'
 
 const Btn = ({ onClick, children, cls = '', disabled }: { onClick?: () => void; children: ReactNode; cls?: string; disabled?: boolean }) =>
   <button type="button" className={`b ${cls}`} onClick={onClick} disabled={disabled}>{children}</button>
@@ -69,5 +71,14 @@ export function DelDialog({ name, onClose, onDelete }: { name: string; onClose: 
 export function BadDialog({ what, why, onClose, onPick }: { what: string; why: string; onClose: () => void; onPick: () => void }) {
   return <Sv2Dialog title="This file cannot be used" onClose={onClose} footer={<><Btn onClick={onClose}>Close</Btn><Btn cls="pr" onClick={onPick}>Choose another file</Btn></>}>
     <p className="mu"><b>{what}</b>. {why}</p>
+  </Sv2Dialog>
+}
+
+/** Live only (NEXT_PUBLIC_STUDIO_TEMPLATES_LIVE): the slide at its large size, places boxed on it as on the slide screen. Escape, the backdrop and × close it. */
+export function LightboxDialog({ n, src, canvas, places, selected, onPlace, onBad, onClose }: {
+  n: number; src: LiveSrc | null; canvas: { w: number; h: number }; places: Place[]; selected: number | null; onPlace: (i: number) => void; onBad: () => void; onClose: () => void
+}) {
+  return <Sv2Dialog title={`Slide ${n}`} onClose={onClose} wide>
+    <SlidePicture src={src} canvas={canvas} places={places} selected={selected} onPlace={onPlace} onBad={onBad} large />
   </Sv2Dialog>
 }

@@ -98,12 +98,23 @@ for (const rel of TEMPLATES) {
 const HELD = ['app/(app)/dashboard/page.tsx', 'app/(app)/dashboard/layout.tsx', 'app/(app)/knowledge/page.tsx', 'app/(app)/studio/details/page.tsx', 'app/(app)/studio/intelligence/page.tsx', 'app/(app)/studio/intelligence/layout.tsx', 'app/(app)/studio/templates/page.tsx', 'app/(app)/studio/templates/layout.tsx',
   'app/(app)/studio/themes/page.tsx', 'app/(app)/studio/themes/layout.tsx', 'app/(app)/studio/themes/template.tsx', 'app/(app)/layout.tsx', 'components/layout/app-header.tsx', 'components/layout/studio-rail.tsx',
   'components/studio-libraries/templates-workspace.tsx', 'components/studio-personal/details-workspace.tsx', 'components/studio-personal/intelligence-workspace.tsx', 'components/studio-libraries/library-controls.tsx', 'components/studio-libraries/themes-workspace.tsx',
-  'components/studio-sections-v2/intelligence/intelligence-v2.tsx', 'components/studio-sections-v2/knowledge/screen.tsx', 'components/studio-sections-v2/themes/app.tsx', 'components/studio-sections-v2/templates/sv2-templates.tsx', 'components/studio-sections-v2/templates/entry.tsx', 'components/studio-sections-v2/frame/primitives.tsx', 'components/studio-sections-v2/frame/sv2-frame.css']
+  'components/studio-sections-v2/intelligence/intelligence-v2.tsx', 'components/studio-sections-v2/knowledge/screen.tsx', 'components/studio-sections-v2/themes/app.tsx', 'components/studio-sections-v2/templates/entry.tsx', 'components/studio-sections-v2/frame/primitives.tsx', 'components/studio-sections-v2/frame/sv2-frame.css']
+// WP-T3 (NEXT_PUBLIC_STUDIO_TEMPLATES_LIVE): components/studio-sections-v2/templates/sv2-templates.tsx is the one container that wires the live Templates parts, so it is no longer held here; scripts/test-studio-templates-live.mjs proves it is unchanged with that switch off.
 if (baseSource('lib/studio-sections-v2.ts')) {
   for (const rel of HELD) eq(read(rel), baseSource(rel), rel + ' is the base commit\'s, byte for byte')
   // the one edited component source differs from base by its Templates-name line only
   const withoutEdit = (rel, edits) => edits.reduce((text, [from, to]) => { ok(text.includes(from), rel + ': edit present: ' + from.slice(0, 40)); return text.replace(from, to) }, read(rel))
-  eq(withoutEdit('components/studio-sections-v2/templates/model.ts', [["import { templateTitle } from '@/lib/studio-template-title' // NEXT_PUBLIC_STUDIO_HEADINGS_V2 (default off): the clean title; off, the name exactly as stored\n", ''], ['name: templateTitle(row.name),', 'name: row.name,']]), baseSource('components/studio-sections-v2/templates/model.ts'), 'templates/model.ts: the base file plus one import and one call')
+  // WP-T3 (NEXT_PUBLIC_STUDIO_TEMPLATES_LIVE): model.ts also carries the live Templates additions (all inert with that switch off; scripts/test-studio-templates-live.mjs hashes the off behaviour against the base). They are listed here as edits to undo, so this pin still proves nothing else changed.
+  eq(withoutEdit('components/studio-sections-v2/templates/model.ts', [
+    ["import { studioTemplatesLiveOn } from '@/lib/studio-templates-live' // NEXT_PUBLIC_STUDIO_TEMPLATES_LIVE (default off): the record's own `title`; off, nothing here changes\nimport type { Choice, LibraryInfo, LiveBox, LiveSrc, PreviewStatus } from './live'\n", ""],
+    ["  /** Live only (NEXT_PUBLIC_STUDIO_TEMPLATES_LIVE): the first slide's picture while it is fresh, and the state of the previews; both undefined with the switch off. */\n  cover?: LiveSrc | null\n  preview?: PreviewStatus | null\n", ""],
+    ["/** What the page calls a template: with the live switch on, the record's own `title` (Director's clean title), else exactly what it was (today's cleaned name, or the stored name). */\nfunction recordTitle(row: SavedTemplate): string {\n  if (studioTemplatesLiveOn()) {\n    const title = (row as { title?: unknown }).title\n    if (typeof title === 'string' && title.trim()) return title.trim()\n  }\n  return templateTitle(row.name)\n}\n\n", ""],
+    ["    name: recordTitle(row),\n", "    name: templateTitle(row.name),\n"],
+    ["}\n\n/** Live only: a template with its first-slide picture and the state of its previews (Director's library read). A Composer template whose previews are being drawn is \"prepared, not checked yet\" (TP2-18), one whose drawing failed is TP2-19. */\nexport function withLive(t: Tpl, info: LibraryInfo | undefined): Tpl {\n  if (!t.composer) return { ...t, cover: null, preview: null }\n  const preview = info?.status ?? null\n  return { ...t, cover: info?.cover ?? null, preview, readiness: preview === 'drawing' ? 'prepared' : preview === 'failed' ? 'failed' : t.readiness }\n", ""],
+    ["  /** Live only: Director's own place (its id, the box on the slide in a 1920 x 1080 canvas, whether it was measured, the stored stay / leave choice). Absent with the switch off. */\n  id?: string\n  box?: LiveBox | null\n  measured?: boolean\n  choice?: Choice | null\n", ""],
+    ["  for (const s of slides) s.places?.forEach((p, i) => { if (p.kind === 'x') out.push({ slide: s.n, place: i, name: p.name, note: p.choice === 'leave' ? 'Left out' : 'Stays as in your file' }) })\n", "  for (const s of slides) s.places?.forEach((p, i) => { if (p.kind === 'x') out.push({ slide: s.n, place: i, name: p.name, note: 'Stays as in your file' }) })\n"],,
+    ["import { templateTitle } from '@/lib/studio-template-title' // NEXT_PUBLIC_STUDIO_HEADINGS_V2 (default off): the clean title; off, the name exactly as stored\n", ''], ['name: templateTitle(row.name),', 'name: row.name,']
+  ]), baseSource('components/studio-sections-v2/templates/model.ts'), 'templates/model.ts: the base file plus the title import and call, and the WP-T3 live additions')
 } else console.log('note: base commit ' + BASE_COMMIT + ' is not in this clone; the byte-for-byte base comparisons were skipped')
 
 // ---------------------------------------------------------------- 3. switch on
@@ -207,7 +218,8 @@ for (const [raw, clean] of RAW) {
   eq(title.cleanTemplateTitle(title.cleanTemplateTitle(raw)), title.cleanTemplateTitle(raw), 'idempotent: ' + raw)
 }
 const model = read('components/studio-sections-v2/templates/model.ts')
-match(model, /name: templateTitle\(row\.name\),/, 'the revised list shows the clean title')
+// WP-T3: the call now sits in recordTitle(row) (the record's own `title` first when NEXT_PUBLIC_STUDIO_TEMPLATES_LIVE is on, else this clean name)
+match(model, /(name: |return )templateTitle\(row\.name\)/, 'the revised list shows the clean title')
 match(model, /raw: row,/, 'and keeps the stored row as it was (nothing stored changes)')
 nomatch(read('lib/studio-template-title.ts'), /fetch\(|renameTemplate|PATCH|PUT|localStorage/, 'display only: no request, no write')
 // the loading line: Templates only, and it yields to the page, the account check or the revised screen's own status line
