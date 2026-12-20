@@ -73,18 +73,42 @@ export const MANAGED: readonly (readonly [string, string])[] = [
 export const LIST_READ_ON = "16 December"
 
 const FR: Record<number, string> = { 2: "half", 4: "a quarter", 8: "an eighth", 20: "a twentieth" }
-export const cost = (k: string, b: string): string => {
-  if (!M[k][3]) return M[k][1] === "Fish Audio" || JOBS.speak.models.includes(k) ? "Paid per minute" : "Paid per picture"
-  const r = M[k][3] / M[b][3]
+
+/** The table a page draws from: the design's own (static, below) or the live list (live.ts builds one). Pictures and voices are always the design's. */
+export type Table = {
+  M: Record<string, ModelRow>
+  /** Per task: the model ids it offers, in the order shown. */
+  models: Record<JobKey, readonly string[]>
+  /** Per task: the recommended model's id. */
+  rec: Record<JobKey, string>
+  /** Every text model, in the order "All models" lists them. */
+  tx: readonly string[]
+}
+export const STATIC_TABLE: Table = {
+  M,
+  models: { plan: JOBS.plan.models, write: JOBS.write.models, find: JOBS.find.models, draw: JOBS.draw.models, speak: JOBS.speak.models },
+  rec: REC,
+  tx: TX,
+}
+
+/** Cost of `k` beside the recommendation `b`, in the design's words. `table` is the model table the ids belong to. */
+export const costWith = (table: Record<string, ModelRow>, k: string, b: string): string => {
+  if (!table[k][3]) return table[k][1] === "Fish Audio" || JOBS.speak.models.includes(k) ? "Paid per minute" : JOBS.draw.models.includes(k) ? "Paid per picture" : "Cost not given"
+  if (!table[b][3]) return "Cost not given"
+  const r = table[k][3] / table[b][3]
   if (k === b || Math.abs(r - 1) < 0.06) return "Same cost"
   if (r > 0.6 && r < 0.8) return "About three quarters of the cost"
   if (r >= 0.8 && r < 1.26) return "About the same cost"
   if (r < 1) { const d = Math.round(1 / r); return `About ${FR[d] || "1/" + d} of the cost` }
   return `About ${r < 1.75 ? 1.5 : Math.round(r)} times the cost`
 }
-export const brief = (k: string, b: string): string =>
-  cost(k, b).replace(/ (of )?the cost$/, "").replace("About the same cost", "About the same").replace(/^About (an?) /, (_m, a: string) => a[0].toUpperCase() + a.slice(1) + " ")
-export const makers = (l: readonly string[]): string[] => [...new Set(l.map(k => M[k][1]))]
+export const briefWith = (table: Record<string, ModelRow>, k: string, b: string): string =>
+  costWith(table, k, b).replace(/ (of )?the cost$/, "").replace("About the same cost", "About the same").replace(/^About (an?) /, (_m, a: string) => a[0].toUpperCase() + a.slice(1) + " ")
+export const makersWith = (table: Record<string, ModelRow>, l: readonly string[]): string[] => [...new Set(l.map(k => table[k][1]))]
+
+export const cost = (k: string, b: string): string => costWith(M, k, b)
+export const brief = (k: string, b: string): string => briefWith(M, k, b)
+export const makers = (l: readonly string[]): string[] => makersWith(M, l)
 
 /** A "when" in the design's words: "today, 6:00 am", "yesterday, 6:00 pm", or "16 Dec, 6:00 pm". */
 export function whenWords(at: number, now: number): string {

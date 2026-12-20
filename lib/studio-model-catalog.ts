@@ -34,7 +34,7 @@ const refuse = (error: string): CatalogueQueryResult => ({ ok: false, error, cod
 
 /** The query string the route forwards to Director, or the refusal. Only include_available (true or false), limit (a whole number from 1; above 200 it is reduced to 200, as Director does) and
  * offset (a whole number from 0) are ever forwarded, each at most once, rebuilt in a fixed order; any other parameter, a repeat or a malformed value is refused and nothing is forwarded. */
-export function parseCatalogueQuery(entries: ReadonlyArray<readonly [string, string]>): CatalogueQueryResult {
+function parseBaseQuery(entries: ReadonlyArray<readonly [string, string]>): CatalogueQueryResult {
   const seen = nullMap<string>()
   for (const [key, value] of entries) {
     if (key !== 'include_available' && key !== 'limit' && key !== 'offset') return refuse('Unsupported query parameter. Allowed: include_available, limit, offset.')
@@ -59,6 +59,18 @@ export function parseCatalogueQuery(entries: ReadonlyArray<readonly [string, str
   return { ok: true, search: parts.length ? `?${parts.join('&')}` : '' }
 }
 
+/** The one value of `view` the route forwards (WP-I4): Director's comparison list (list_refreshed_at, and per model its maker, size, date, cost and tested state). */
+export const CATALOGUE_VIEW_INTELLIGENCE = 'intelligence'
+/** The query the route forwards, with `view=intelligence` allowed once and added last (nothing else about the query changes); any other `view`, or a repeat, is refused. */
+export function parseCatalogueQuery(entries: ReadonlyArray<readonly [string, string]>): CatalogueQueryResult {
+  const views = entries.filter(([key]) => key === 'view')
+  if (views.length === 0) return parseBaseQuery(entries)
+  if (views.length > 1 || views[0][1] !== CATALOGUE_VIEW_INTELLIGENCE) return refuse(`view must be ${CATALOGUE_VIEW_INTELLIGENCE}, and only once.`)
+  const base = parseBaseQuery(entries.filter(([key]) => key !== 'view'))
+  if (!base.ok) return base
+  return { ok: true, search: `${base.search ? `${base.search}&` : '?'}view=${CATALOGUE_VIEW_INTELLIGENCE}` }
+}
+
 export type CatalogueRouteOutcome = { status: number; body: Record<string, unknown> }
 
 const NOT_YET_TEXT = "The model catalog isn't available yet."
@@ -70,11 +82,14 @@ const CODE_SHAPE = /^[A-Za-z0-9_]{1,48}$/
 const codeOf = (body: unknown, fallback: string) => (isRecord(body) && typeof body.code === 'string' && CODE_SHAPE.test(body.code) ? body.code : fallback)
 const unavailable = (code: string): CatalogueRouteOutcome => ({ status: 503, body: { error: NOT_YET_CODES.includes(code) ? NOT_YET_TEXT : UNREACHABLE_TEXT, code, service_unavailable: true } })
 const failed = (code: string): CatalogueRouteOutcome => ({ status: 502, body: { error: FAILED_TEXT, code } })
+/** Director's answer to `?view=intelligence`: the comparison list alone, no groups: a `models` object and a `list_refreshed_at` key (a text, or null). The plain catalogue never carries that key. */
+const isIntelligenceBody = (body: unknown): body is Record<string, unknown> => isRecord(body) && 'list_refreshed_at' in body && isRecord(body.models) && (body.list_refreshed_at === null || typeof body.list_refreshed_at === 'string')
 
 /** What the route answers for a Director answer. A 200 catalogue is passed through as it is; Director's 503 (router not configured / unreachable / timeout / unavailable) stays a 503 with
  * `service_unavailable: true` and its stable `code`; its 404 (its own flag is off) reads as "not available yet"; its 502, a refused entitlement or anything unexpected becomes a 502. The
  * words are Studio's, never the router's. */
 export function mapDirectorCatalogueResponse(status: number, body: unknown): CatalogueRouteOutcome {
+  if (status === 200 && isIntelligenceBody(body)) return { status: 200, body }
   if (status === 200) return isRecord(body) && isRecord(body.groups) && isRecord(body.models) ? { status: 200, body } : failed('catalogue_bad_body')
   if (status === 404) return unavailable('catalogue_not_enabled')
   if (status === 503) return unavailable(codeOf(body, 'service_unavailable'))
@@ -399,3 +414,75 @@ export function catalogueSummary(result: CatalogueResult | null, showAll = false
   const { certifiedTotal } = buildModelsView(result.catalogue, false)
   return certifiedTotal === 0 ? 'No models open for selection yet' : `${certifiedTotal} ${certifiedTotal === 1 ? 'model' : 'models'} open for selection`
 }
+
+// ---------------------------------------------------------------------------------------------------------------- the intelligence list (WP-I4)
+// What `GET /api/models/catalogue?view=intelligence` answers when Director's view and the model service's list are on: { list_refreshed_at, models: { <slug>: { maker, name, size_class, released_at, status, cost_per_m, tested } } }.
+// Read from the raw body, beside parseCatalogue (which is not changed). Anything that does not fit is dropped; a body that is not this shape reads as null (the page then keeps its design table).
+
+export type IntelligenceSize = 'small' | 'middle' | 'large' | 'largest'
+export type IntelligenceStatus = 'new' | 'testing' | 'passed' | 'failed' | 'retired'
+export type TestedState = 'passed' | 'testing' | 'failed' | 'not_yet'
+export type IntelligenceModel = {
+  slug: string
+  maker: string
+  name: string
+  sizeClass: IntelligenceSize | null
+  /** YYYY-MM-DD, or null. */
+  releasedAt: string | null
+  status: IntelligenceStatus | null
+  /** The list price per million tokens, blended (3 x input + output) / 4; null when not given. */
+  costPerM: number | null
+  /** Group key (planning_strategy, content_writing, ...) -> where its testing stands. */
+  tested: Record<string, TestedState>
+}
+export type IntelligenceList = {
+  /** When the list was last read from the makers (ms), or null when the answer names no time. */
+  refreshedAt: number | null
+  models: IntelligenceModel[]
+}
+
+const SIZE_CLASSES: readonly string[] = ['small', 'middle', 'large', 'largest']
+const STATUSES: readonly string[] = ['new', 'testing', 'passed', 'failed', 'retired']
+const TESTED_STATES: readonly string[] = ['passed', 'testing', 'failed', 'not_yet']
+const COST_PER_M = /^[0-9]{1,9}\.[0-9]{2}$/
+const RELEASED_AT = /^([0-9]{4})-(0[1-9]|1[0-2])-([0-9]{2})$/
+const ISO_TIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T/
+
+/** The comparison list of a Studio answer body, or null when the body is not that shape: no `list_refreshed_at` key, a time that is not a time, no `models` object, or no model with a maker, a name and a `tested` object. */
+export function parseIntelligenceList(body: unknown): IntelligenceList | null {
+  if (!isRecord(body) || !('list_refreshed_at' in body) || !isRecord(body.models)) return null
+  const stamp = body.list_refreshed_at
+  let refreshedAt: number | null = null
+  if (stamp !== null) {
+    if (typeof stamp !== 'string' || !ISO_TIME.test(stamp)) return null
+    refreshedAt = Date.parse(stamp)
+    if (!Number.isFinite(refreshedAt)) return null
+  }
+  const models: IntelligenceModel[] = []
+  for (const slug of Object.keys(body.models)) {
+    const model = body.models[slug]
+    if (!isRecord(model) || !isRecord(model.tested)) continue
+    const maker = textOrNull(model.maker), name = textOrNull(model.name)
+    if (!maker || !name) continue
+    const tested = nullMap<TestedState>()
+    for (const group of Object.keys(model.tested)) {
+      const value = model.tested[group]
+      if (typeof value === 'string' && TESTED_STATES.includes(value)) tested[group] = value as TestedState
+    }
+    const cost = typeof model.cost_per_m === 'string' && COST_PER_M.test(model.cost_per_m) ? Number(model.cost_per_m) : null
+    models.push({
+      slug,
+      maker,
+      name,
+      sizeClass: typeof model.size_class === 'string' && SIZE_CLASSES.includes(model.size_class) ? (model.size_class as IntelligenceSize) : null,
+      releasedAt: typeof model.released_at === 'string' && RELEASED_AT.test(model.released_at) ? model.released_at : null,
+      status: typeof model.status === 'string' && STATUSES.includes(model.status) ? (model.status as IntelligenceStatus) : null,
+      costPerM: cost !== null && cost > 0 ? cost : null,
+      tested,
+    })
+  }
+  return models.length ? { refreshedAt, models } : null
+}
+
+/** The Studio route's address for the comparison list. */
+export const MODEL_CATALOG_INTELLIGENCE_URL = `${MODEL_CATALOG_ENDPOINT}?view=${CATALOGUE_VIEW_INTELLIGENCE}`
