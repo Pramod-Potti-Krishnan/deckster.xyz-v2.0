@@ -48,6 +48,8 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { cn } from "@/lib/utils"
 import "@/components/knowledge/studio-knowledge.css"
+import { studioSv2On } from "@/lib/studio-sections-v2"
+import { Sv2KnowledgeRoute } from "@/components/studio-sections-v2/knowledge/route"
 import { getCurrentKgConsentPolicy, isStudioKgConsentV2Enabled, summarizeBackfillOutcome, type BackfillSessionOutcomeLike } from "@/lib/kg-consent-policy" // KG-CONSENT-ME-TWINS
 
 export const dynamic = "force-dynamic"
@@ -501,7 +503,13 @@ function Inspector({
 
 type KnowledgeGraphAccess = ReturnType<typeof useKnowledgeGraph>
 
+// Sections v2 (NEXT_PUBLIC_STUDIO_SV2_KNOWLEDGE with the Studio shell, default off): the revised Knowledge screen stands in the page's place. Off, KnowledgePageLegacy below is the page exactly as it was.
 export default function KnowledgePage() {
+  if (studioSv2On("knowledge")) return <Sv2KnowledgeRoute />
+  return <KnowledgePageLegacy />
+}
+
+function KnowledgePageLegacy() {
   const kg = useKnowledgeGraph()
 
   // Account identity is a React ownership boundary. Switching users remounts
