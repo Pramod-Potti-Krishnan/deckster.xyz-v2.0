@@ -126,7 +126,9 @@ ok('no http(s) URL, no process.env, no knowledge-graph import in shipped code', 
 ok('nothing outside the section folder, the page and this test is changed', () => {
   let changed = ''
   for (const ref of ['deck1/studio-sv2-frame-1220', 'origin/uat']) { try { changed = execFileSync('git', ['diff', '--name-only', `${ref}...HEAD`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); break } catch { /* next */ } }
-  const extra = changed.split('\n').filter(Boolean).filter(f => !f.startsWith(dir + '/') && f !== 'app/(app)/knowledge/page.tsx' && f !== 'scripts/test-studio-sv2-knowledge.mjs')
+  // WP-8 (Knowledge search moment, NEXT_PUBLIC_STUDIO_KNOWLEDGE_SEARCH): the files that change adds or touches outside the section folder; its own proof is scripts/test-studio-knowledge-search.mjs
+  const WP8 = ['hooks/use-deckster-websocket-v2.ts', 'components/builder/chat-input.tsx', 'components/builder/gdrive-composer.tsx', 'components/builder/studio-knowledge-search.tsx', 'lib/studio-knowledge-search.ts', 'lib/knowledge-local.ts', 'scripts/test-studio-knowledge-search.mjs', 'package.json']
+  const extra = changed.split('\n').filter(Boolean).filter(f => !f.startsWith(dir + '/') && f !== 'app/(app)/knowledge/page.tsx' && f !== 'scripts/test-studio-sv2-knowledge.mjs' && !WP8.includes(f))
   assert.deepEqual(extra, [])
 })
 

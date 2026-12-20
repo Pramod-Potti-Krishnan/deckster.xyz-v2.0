@@ -6,6 +6,7 @@ import vm from 'node:vm'
 import ts from 'typescript'
 import { STUDIO_CALL_TILE_BASE, STUDIO_CALL_TILE_SCOPE, stripStudioCallTile } from './studio-call-tile-strip.mjs'
 import { LATER_CHANGE_FILES, LATER_STRIPS } from './studio-later-changes.mjs'
+import { stripKnowledgeSearch } from './studio-knowledge-search-strip.mjs' // LATER-CHANGES: registry read (KNOWLEDGE-SEARCH): the Studio chat search moment (registered after this change) adds two lines to the registry; this proof reads the registry as the change before left it
 
 const read = relative => readFileSync(new URL('../' + relative, import.meta.url), 'utf8')
 
@@ -152,7 +153,7 @@ test('the strip restores shared files byte for byte and preserves unrelated line
     const base = execFileSync('git', ['show', STUDIO_CALL_TILE_BASE + ':' + relative], { encoding: 'utf8' })
     const current = read(relative)
     const suffix = '\n// Existing independent integration\n'
-    const issued = stripStudioCallTile(relative, current + suffix)
+    const issued = stripStudioCallTile(relative, stripKnowledgeSearch(relative, current) + suffix)
     assert.ok(issued === base + suffix, relative + ' must restore pinned baseline and preserve unrelated edits')
   }
 })
