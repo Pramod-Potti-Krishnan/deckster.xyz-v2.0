@@ -1,0 +1,23 @@
+/* Shared frame for the revised Studio sections. Design tokens copied from sections-v2/frame/app.css (.app, .app.dk).
+   Scope: .sv2 (add .sv2-dk for the dark set). Sections add their own rules under .sv2-<section>; they never edit this file. */
+.sv2{--sh:#e3edea;--bg:#f7f9f8;--cd:#fff;--ink:#17201f;--mu:#566462;--ln:#dbe3e1;--te:#1b645c;--tb:#dcece8;--pu:#5546c0;--pb:#eceafb;--er:#a4262c;--eb:#fbe9e8;--am:#7a5200;--ab:#fcf0d6;--pr:#17332f;--pt:#fff;--pap:#fff;
+  color:var(--ink);background:var(--bg);font-size:15px;line-height:1.45;text-align:left;font-weight:400;width:100%;max-width:1320px;margin:0 auto;padding:18px 28px 28px}
+.sv2.sv2-dk{--sh:#0e1716;--bg:#151f1e;--cd:#1d2928;--ink:#e9f0ee;--mu:#a3b3b0;--ln:#31403e;--te:#79cdbd;--tb:#1e3a36;--pu:#b5aaff;--pb:#2d2a50;--er:#ff9c98;--eb:#46262a;--am:#f1c76d;--ab:#3f331b;--pr:#d9ede8;--pt:#10211f}
+.sv2 *{box-sizing:border-box;min-width:0}
+.sv2 :is(button,input,select,textarea,a,summary):focus-visible{outline:3px solid var(--pu);outline-offset:2px}
+.sv2 :is(button,input,select,textarea){font:inherit;color:inherit}.sv2 button{cursor:pointer}.sv2 button:disabled{cursor:not-allowed;opacity:.55}
+.sv2 h1{font-size:28px;line-height:1.15;letter-spacing:-.02em;margin:0}.sv2 h3{font-size:19px;line-height:1.25;letter-spacing:-.01em;margin:0}.sv2 h4{font-size:15px;margin:0}.sv2 p{margin:0}
+.sv2 .mu{color:var(--mu)}.sv2 .sm{font-size:13.5px}
+.sv2 .b{display:inline-flex;align-items:center;gap:7px;border:1px solid var(--ln);background:var(--cd);color:var(--ink);border-radius:9px;padding:9px 15px;font-weight:600;font-size:14px}
+.sv2 .b.pr{background:var(--te);border-color:var(--te);color:#fff}.sv2 .b.g{background:none;border-color:transparent}.sv2 .b.er{color:var(--er)}
+.sv2 .seg{display:inline-flex;border:1px solid var(--ln);border-radius:10px;padding:3px;background:var(--cd)}.sv2 .seg button{border:0;background:none;border-radius:7px;padding:7px 14px;font-size:14px;font-weight:600;color:var(--mu)}.sv2 .seg [aria-pressed=true]{background:var(--tb);color:var(--ink)}
+.sv2 .tabs{display:flex;gap:2px;overflow-x:auto;border-bottom:1px solid var(--ln)}.sv2 .tabs button{border:0;background:none;padding:12px 13px;font-weight:600;font-size:14.5px;color:var(--mu);position:relative;white-space:nowrap}.sv2 .tabs [aria-current]{color:var(--ink)}.sv2 .tabs [aria-current]:after{content:"";position:absolute;left:13px;right:13px;bottom:-1px;height:3px;border-radius:3px;background:var(--te)}
+.sv2 .nt{display:inline-flex;gap:8px;align-items:center;border-radius:9px;padding:5px 12px;background:var(--pb);font-weight:500;font-size:14px}.sv2 .nt.w{background:var(--ab);color:var(--am)}
+.sv2 .card{background:var(--cd);border:1px solid var(--ln);border-radius:12px;padding:16px}
+.sv2 .ov{position:fixed;inset:0;background:rgba(10,25,22,.55);display:grid;place-items:center;z-index:80;padding:16px}
+.sv2 .dlg{background:var(--cd);color:var(--ink);border-radius:14px;max-width:560px;width:100%;max-height:90vh;overflow:auto;box-shadow:0 20px 60px rgba(0,0,0,.35)}.sv2 .dlg.wide{max-width:880px}
+.sv2 .dlg .hh{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 20px;border-bottom:1px solid var(--ln)}.sv2 .dlg .bd{padding:18px 20px}.sv2 .dlg .ft{display:flex;justify-content:flex-end;gap:10px;padding:14px 20px;border-top:1px solid var(--ln)}
+.sv2 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--pr);color:var(--pt);border-radius:10px;padding:11px 16px;display:flex;gap:14px;align-items:center;z-index:90;font-weight:500}.sv2 .toast button{border:0;background:none;color:inherit;text-decoration:underline;font-weight:600}
+.sv2 .mid{display:grid;justify-items:center;text-align:center;gap:8px;padding:48px 16px}.sv2 .mid .ico{width:48px;height:48px;border-radius:12px;background:var(--tb);color:var(--te);display:grid;place-items:center}
+.sv2 .soon{display:inline-flex;align-items:center;gap:6px;border-radius:6px;padding:3px 9px;font-size:12.5px;font-weight:700;background:var(--pb);color:var(--pu)}
+@media(max-width:760px){.sv2{padding:12px 14px 20px}.sv2 .dlg{max-width:100%}}
