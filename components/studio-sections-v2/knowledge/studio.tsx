@@ -44,6 +44,7 @@ export interface StudioProps {
   /** Build: the slide, and the facts on it (indexes into `facts`). */
   slide?: { title: string; sub: string; of: string; facts: number[] }
   showNames?: boolean
+  /** KN-17, live pages: a plain line under the names switch ("Could not be saved..."). Absent, nothing shows. */ namesNote?: string
   dlg?: StudioDlg
   on?: StudioHandlers
 }
@@ -131,7 +132,8 @@ export function Sv2StudioMoment(p: StudioProps) {
     {dlg === "pub" ? <Sv2Dialog title="Before you share it" onClose={close} footer={<button type="button" className="b p" onClick={close}>Done</button>}>
       <p className="mu">This deck uses {pl(ownIdx.length, "fact")} from your own documents. Readers see the facts. They cannot open the documents.</p>
       <div className="row2"><div><b>Show the names of my documents</b><p className="mu sm">{p.showNames ? `Readers see "${facts.find(own)?.doc}".` : 'Readers see "Company document".'}</p></div>
-        {on.names ? <Switch on={!!p.showNames} label="Show the names of my documents" onClick={on.names} /> : <span className="soon">Coming soon</span>}</div></Sv2Dialog> : null}
+        {on.names ? <Switch on={!!p.showNames} label="Show the names of my documents" onClick={on.names} /> : <span className="soon">Coming soon</span>}</div>
+      {p.namesNote ? <p className="mu sm" role="alert" style={{ marginTop: 12 }}>{p.namesNote}</p> : null}</Sv2Dialog> : null}
   </>
 }
 

@@ -30,7 +30,8 @@ export function AddDialog({ conns, onPick, onClose }: { conns: Conns; onPick: (k
 }
 
 /** KN-3 and KN-21. `canContinue` false = there is no sign-in to send the person to yet: a Coming-soon notice stands in for the button. */
-export function AskDialog({ src, canContinue, onContinue, onClose }: { src: SrcKey; canContinue: boolean; onContinue: () => void; onClose: () => void }) {
+export function AskDialog({ src, canContinue, onContinue, onClose, noPicker }: { src: SrcKey; canContinue: boolean; onContinue: () => void; onClose: () => void
+  /** WP-7b, live data: this browser has no folder picker (Safari, Firefox): a plain line says so where "Choose a folder" would be. Absent, the Coming-soon notice stands in as before. */ noPicker?: boolean }) {
   const s = SOURCES[src]
   const pc = src === "pc"
   return <Sv2Dialog title={`Connect ${s.name}`} onClose={onClose}
@@ -38,7 +39,8 @@ export function AskDialog({ src, canContinue, onContinue, onClose }: { src: SrcK
     <p className="mu">{pc ? "Your browser asks you to choose one folder. Deckster can search it while this page is open in Chrome or Edge." : `You sign in with ${s.signIn}. Deckster never sees your password.`}</p>
     <Row2 i="ok" t="Deckster may" s="Search, and read what fits your deck" />
     <Row2 i="x" t="Deckster may not" s="Change, move, share or delete anything" />
-    {canContinue ? null : <div style={{ marginTop: 14 }}><Sv2ComingSoon what={pc ? "Choosing a folder on this computer" : `Connecting ${s.name}`} /></div>}
+    {canContinue ? null : pc && noPicker ? <p className="mu" role="note" style={{ marginTop: 14 }}>This browser cannot choose a folder. Open Deckster in Chrome or Edge to connect this computer.</p>
+      : <div style={{ marginTop: 14 }}><Sv2ComingSoon what={pc ? "Choosing a folder on this computer" : `Connecting ${s.name}`} /></div>}
   </Sv2Dialog>
 }
 
