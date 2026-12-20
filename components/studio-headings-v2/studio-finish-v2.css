@@ -5,13 +5,14 @@
 .sh2-frame[data-studio-finish-v2] {
   /* The width: Knowledge's box (1320px, 28px gutters, so 1264px of content), centred; the same collapse on every page (14px gutters at 760px and narrower). */
   --sf2-max: 1320px; --sf2-gutter: 28px; --sf2-top: 24px;
-  /* The type scale. Page title and subtitle are the "Your decks" heading (studio-headings-v2.css), the rest follow it. */
+  /* The type scale. Page title and subtitle are the "Your decks" heading (studio-headings-v2.css), the rest follow it. PK-2012-E: card title, body and caption are the revised pages' own sizes (measured: card title 15px/700,
+     body 15px/400, caption 13.5px/400), applied to the old pages too (rule 6 below); the revised pages already have them. */
   --sf2-title-size: 24px; --sf2-title-lh: 32px; --sf2-title-weight: 600; --sf2-title-ls: -.025em;
   --sf2-sub-size: 13px; --sf2-sub-lh: 20px; --sf2-sub-color: var(--ss-muted);
   --sf2-section-size: 16px; --sf2-section-lh: 24px; --sf2-section-weight: 600;
-  --sf2-card-size: 14px; --sf2-card-lh: 20px; --sf2-card-weight: 600;
-  --sf2-body-size: 13px; --sf2-body-lh: 20px;
-  --sf2-caption-size: 12px; --sf2-caption-lh: 16px;
+  --sf2-card-size: 15px; --sf2-card-lh: 22px; --sf2-card-weight: 700;
+  --sf2-body-size: 15px; --sf2-body-lh: 22px;
+  --sf2-caption-size: 13.5px; --sf2-caption-lh: 20px;
   /* Tabs: one style (underline, no icon). Primary button: the "Your decks" one (the shell's dark ink on its panel colour). */
   --sf2-tab-size: 14px; --sf2-tab-pad: 12px 8px;
   --sf2-primary-bg: var(--ss-text); --sf2-primary-ink: var(--ss-panel);
@@ -81,3 +82,40 @@
 .sh2-frame[data-studio-finish-v2] .sv2-knowledge .kn-top { display: none; }
 .sh2-frame[data-studio-finish-v2] .sp-details .sp-context-bar { justify-content: flex-end; min-height: 0; padding-top: 0; padding-bottom: 0; border-bottom: 0; }
 .sh2-frame[data-studio-finish-v2] .sp-details .sp-context-bar > span:first-child { display: none; }
+
+/* ---- 6 (PK-2012-E). One size for card titles, body and captions on the old pages and the revised ones: the revised pages' own (card title 15px/700, body 15px, caption 13.5px). Size, line height and (for card titles) weight only.
+   The drawn specimens (the slide and theme previews, the slide strips, the charts) and the graph's own SVG text are not page text and are left as they are; so are the capital-letter eyebrows, badges, buttons and big figures. ---- */
+.sh2-frame[data-studio-finish-v2] :is(main[data-studio-decks], main.studio-library, main[data-studio-knowledge], main.sp-workspace) :is(strong, h3, h4):not(:is(p, li, summary, label) *, .ski-label, .sl-slide-kicker, :is(.sl-stage-space, .sl-slide-strip, .sl-mini-blueprint, .sl-theme-slide, .sl-blueprint-slide, .sl-chart, .sl-theme-art, svg) *) {
+  font-size: var(--sf2-card-size); line-height: var(--sf2-card-lh); font-weight: var(--sf2-card-weight);
+}
+.sh2-frame[data-studio-finish-v2] :is(main[data-studio-decks], main.studio-library, main[data-studio-knowledge], main.sp-workspace) :is(p, li):not([class*="text-xs"], [class*="text-2xl"], [class*="uppercase"], .sl-eyebrow, .sp-eyebrow, .sk-page-subtitle, .sl-heading p, .sp-heading p, [data-studio-deck-welcome] p, :is(.sl-stage-space, .sl-slide-strip, .sl-mini-blueprint, .sl-theme-slide, .sl-blueprint-slide, .sl-chart, .sl-theme-art, svg) *) {
+  font-size: var(--sf2-body-size); line-height: var(--sf2-body-lh);
+}
+.sh2-frame[data-studio-finish-v2] :is(main[data-studio-decks], main.studio-library, main[data-studio-knowledge], main.sp-workspace) :is(small, label, label > span, summary, figcaption, [class*="text-xs"], .sl-helper, .sl-notice, .sk-refresh-note, .sp-later-note, .sp-confirmed-photo-note):not([class*="text-2xl"], .ski-label, .sl-slide-kicker, :is(.sl-stage-space, .sl-slide-strip, .sl-mini-blueprint, .sl-theme-slide, .sl-blueprint-slide, .sl-chart, .sl-theme-art, svg) *) {
+  font-size: var(--sf2-caption-size); line-height: var(--sf2-caption-lh);
+}
+
+/* The revised pages are already on the scale (card titles 15px/700, body 15px, captions 13.5px); the few card titles at 14.5px take the token, so the two kinds of page share one number. */
+.sh2-frame[data-studio-finish-v2] .sv2 b:not(.p-cover *) { font-size: var(--sf2-card-size); }
+
+/* ---- 7 (PK-2012-E). The old pages' switchers (Templates and Themes: Create | Library; Intelligence: Current workflows | Design preview) are the same underline tabs as the others. The markup, the
+   aria-pressed state, the keyboard and the click handlers are the page's own; only the look changes (no box, no icons, an underline under the pressed one). ---- */
+.sh2-frame[data-studio-finish-v2] :is(.studio-library[data-studio-library] .sl-mode, .sp-intelligence .sp-preview-switcher) {
+  display: flex; justify-content: flex-start; gap: 2px; flex: 0 0 auto; min-width: 0; height: auto; margin: 0; padding: 0; overflow-x: auto; scrollbar-width: none;
+  border: 0; border-bottom: 1px solid var(--ss-line); border-radius: 0; background: none; box-shadow: none;
+}
+.sh2-frame[data-studio-finish-v2] :is(.studio-library[data-studio-library] .sl-mode, .sp-intelligence .sp-preview-switcher) button {
+  position: relative; display: inline-flex; align-items: center; gap: 0; flex: 0 0 auto; height: auto; min-height: 0; margin: 0; padding: var(--sf2-tab-pad);
+  border: 0; border-radius: 0; background: none; box-shadow: none; white-space: nowrap;
+  font-size: var(--sf2-tab-size); line-height: 20px; font-weight: 600; color: var(--ss-muted);
+}
+.sh2-frame[data-studio-finish-v2] :is(.studio-library[data-studio-library] .sl-mode, .sp-intelligence .sp-preview-switcher) button:hover { color: var(--ss-text); background: none; }
+.sh2-frame[data-studio-finish-v2] :is(.studio-library[data-studio-library] .sl-mode, .sp-intelligence .sp-preview-switcher) button[aria-pressed="true"] { color: var(--ss-text); background: none; box-shadow: none; }
+.sh2-frame[data-studio-finish-v2] :is(.studio-library[data-studio-library] .sl-mode, .sp-intelligence .sp-preview-switcher) button[aria-pressed="true"]::after {
+  content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 3px; border-radius: 3px; background: var(--ss-teal);
+}
+.sh2-frame[data-studio-finish-v2] :is(.studio-library[data-studio-library] .sl-mode, .sp-intelligence .sp-preview-switcher) button > svg { display: none; }
+.sh2-frame[data-studio-finish-v2] .studio-library[data-studio-library] .sl-mode button::before { display: none; }
+
+/* ---- 8 (PK-2012-E). Old Intelligence's own "Back to Studio" (beside "Review brief in Studio") goes: the top bar has it. ---- */
+.sh2-frame[data-studio-finish-v2] .sp-intelligence .sp-workflow-actions > button:not(.sp-button) { display: none; }

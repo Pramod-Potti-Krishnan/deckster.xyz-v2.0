@@ -1234,7 +1234,7 @@ stats && stats.nodes_by_type.length > 0 && (
             <Sparkles className="h-3.5 w-3.5" /> Your second brain
           </div>
           <h1 data-studio-knowledge-role="title" className="mt-2 text-2xl font-semibold tracking-tight text-slate-950 dark:text-white sm:text-3xl">
-            {STUDIO_SHELL ? "Second Brain" : "Knowledge"}
+            {STUDIO_SHELL && !(process.env.NEXT_PUBLIC_STUDIO_HEADINGS_V2 === "true" && process.env.NEXT_PUBLIC_STUDIO_FINISH_V2 === "true") ? "Second Brain" : "Knowledge"}{/* PK-2012-E: the title reads Knowledge with the finish switch on (it counts with the headings switch, as lib/studio-finish-v2.ts says) */}
           </h1>
           {STUDIO_SHELL && <p className="sk-page-subtitle">Your sources and ideas, connected in one view.</p>}
           {STUDIO_SHELL ? <details data-studio-knowledge-role="context"><summary>About this knowledge{lastUpdated ? ` · Updated ${lastUpdated}` : ""}</summary>{headerContext}</details> : headerContext}
