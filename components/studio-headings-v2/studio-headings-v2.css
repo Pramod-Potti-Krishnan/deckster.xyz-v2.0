@@ -1,0 +1,50 @@
+/* Studio sub-page headings, one format (NEXT_PUBLIC_STUDIO_HEADINGS_V2, default off). Every rule is scoped to .sh2-frame[data-studio-headings-v2], which only components/studio-headings-v2/frame.tsx draws, and only with the switch on.
+   The format is the "Your decks" heading exactly as the Studio shell draws it (components/builder/studio-decks.css): the title 24px / 32px, weight 600, letter-spacing -.025em, the shell's text colour, 8px below it;
+   the line under it 13px / 20px in the shell's muted colour (21px / 28px for the title at 640px and narrower). */
+
+.sh2-frame { display: contents; }
+
+/* The top bar's small page name beside the logo goes on these pages (the title is on the page now). "Back to Studio" and "+ Presentation" stay. */
+[data-studio-v4-shell-column]:has([data-studio-headings-v2]) > [data-studio-v4-shell-header] > div > span.text-sm.font-semibold { display: none; }
+
+/* A title drawn above a revised section that has none of its own. Its edges are the section's (.sv2: 1320px wide, 28px gutters; Themes & brand: 1112px wide, 26px gutters). */
+[data-studio-v4-shell="true"] .sh2-title { box-sizing: border-box; width: 100%; max-width: 1320px; margin: 0 auto; padding: 18px 28px 0; }
+[data-studio-v4-shell="true"] .sh2-title[data-sh2-page="themes"] { max-width: 1112px; padding: 18px 26px 0; }
+/* Templates, before the page has arrived: its title (when the page's own is not drawn yet) and a loading line. The line is the page's own "Verifying your account..." when that is showing. */
+[data-studio-v4-shell="true"] .sh2-loading,
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2="templates"] > p[role="status"] { box-sizing: border-box; width: 100%; max-width: 1320px; margin: 0 auto; padding: 18px 28px 0; color: var(--ss-muted); font-size: 13px; line-height: 20px; }
+.sh2-frame[data-studio-headings-v2]:has([data-sv2], .studio-library, [role="status"]:not(.sh2-loading)) .sh2-loading,
+.sh2-frame[data-studio-headings-v2]:has(.studio-library) .sh2-pre { display: none; }
+@media (max-width: 760px) {
+  [data-studio-v4-shell="true"] .sh2-title, [data-studio-v4-shell="true"] .sh2-title[data-sh2-page="themes"] { padding: 12px 14px 0; }
+  [data-studio-v4-shell="true"] .sh2-loading, [data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2="templates"] > p[role="status"] { padding: 12px 14px 0; }
+}
+
+/* The revised sections' own small headings that the drawn title replaces. */
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] .sv2-themes .sv2-sr,
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] .sv2-knowledge .kn-top h1 { display: none; }
+
+/* Titles a page already has take the format in place (its actions beside it stay where they are). The eyebrow above the title goes. */
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] .studio-library .sl-heading .sl-eyebrow,
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] .sp-workspace .sp-heading .sp-eyebrow,
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] [data-studio-knowledge="true"] [data-studio-knowledge-role="caption"] { display: none; }
+
+[data-studio-v4-shell="true"] .sh2-title h1,
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] .studio-library[data-studio-library] .sl-heading h1,
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] .sp-workspace .sp-heading h1,
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] [data-studio-knowledge="true"] h1[data-studio-knowledge-role="title"],
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] .sv2-intelligence .iv2 .ih h2 { margin: 0 0 8px; font-family: inherit; font-size: 24px; line-height: 32px; font-weight: 600; letter-spacing: -.025em; color: var(--ss-text); }
+
+[data-studio-v4-shell="true"] .sh2-title p,
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] .studio-library[data-studio-library] .sl-heading p:not(.sl-eyebrow),
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] .sp-workspace .sp-heading > div > p:not(.sp-eyebrow),
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] [data-studio-knowledge="true"] .sk-page-subtitle,
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] .sv2-intelligence .iv2 .ih p.mu { margin: 0; font-size: 13px; line-height: 20px; font-weight: 400; color: var(--ss-muted); }
+
+@media (max-width: 640px) {
+  [data-studio-v4-shell="true"] .sh2-title h1,
+  [data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] .studio-library[data-studio-library] .sl-heading h1,
+  [data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] .sp-workspace .sp-heading h1,
+  [data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] [data-studio-knowledge="true"] h1[data-studio-knowledge-role="title"],
+  [data-studio-v4-shell="true"] .sh2-frame[data-studio-headings-v2] .sv2-intelligence .iv2 .ih h2 { font-size: 21px; line-height: 28px; }
+}
