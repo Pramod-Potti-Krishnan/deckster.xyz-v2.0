@@ -9,3 +9,10 @@ export const STUDIO_SV2_KNOWLEDGE = process.env.NEXT_PUBLIC_STUDIO_SV2_KNOWLEDGE
 export const studioSv2On = (section: 'themes' | 'intelligence' | 'templates' | 'knowledge'): boolean =>
   process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' &&
   ({ themes: STUDIO_SV2_THEMES, intelligence: STUDIO_SV2_INTELLIGENCE, templates: STUDIO_SV2_TEMPLATES, knowledge: STUDIO_SV2_KNOWLEDGE })[section]
+
+// Studio sub-page headings, one format (PK, 20 Dec 2026): the "Your decks" heading (large bold title, small grey line below) on Templates, Themes & brand, Knowledge, Intelligence and Your details,
+// the small page name beside the logo in the top bar dropped on those pages, and Templates showing clean titles. NEXT_PUBLIC_STUDIO_HEADINGS_V2, exact "true", default off, build-time (a literal env read so Next inlines it).
+// It is independent of the four section switches above (their semantics are untouched) and, like them, only counts inside the Studio v4 shell. Off, every page renders exactly as before.
+export const STUDIO_HEADINGS_V2 = process.env.NEXT_PUBLIC_STUDIO_HEADINGS_V2 === 'true'
+
+export const studioHeadingsV2On = (): boolean => process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && STUDIO_HEADINGS_V2

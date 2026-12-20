@@ -5,6 +5,7 @@
 import { templateGenerationStatus, type SavedTemplate, type TemplateBlueprintElement, type TemplateSnapshot } from '@/hooks/use-templates'
 import { parseAdmissionReport, type AdmissionReport } from '@/lib/studio-template-admission-report'
 import type { TemplateProgressJob, TemplateProgressView } from '@/lib/studio-template-progress'
+import { templateTitle } from '@/lib/studio-template-title' // NEXT_PUBLIC_STUDIO_HEADINGS_V2 (default off): the clean title; off, the name exactly as stored
 
 /** The six kinds of place of the design (t text, g table, c chart, i infographic, p picture, x not measured). */
 export type Kind = 't' | 'g' | 'c' | 'i' | 'p' | 'x'
@@ -52,7 +53,7 @@ export function toTpl(row: SavedTemplate): Tpl {
   const status = composer ? 'ready' : templateGenerationStatus(row)
   return {
     id: row.id,
-    name: row.name,
+    name: templateTitle(row.name),
     slides: summary?.slide_count ?? row.slide_count ?? null,
     date: shortDate(row.created_at),
     composer,
