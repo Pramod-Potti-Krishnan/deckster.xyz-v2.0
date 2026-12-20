@@ -1,5 +1,6 @@
 import { pathToFileURL } from 'node:url'
 import { stripResearcherOwnerProof } from './studio-researcher-owner-proof-strip.mjs'
+import { stripKnowledgeSearch } from './studio-knowledge-search-strip.mjs' // LATER-CHANGES: registry read (KNOWLEDGE-SEARCH): the Studio chat search moment (stacked after this change) marks lines in the hook; this proof reads the hook as the change before left it
 
 const ROUTE = 'app/api/director/ws-token/route.ts'
 const HOOK = 'hooks/use-deckster-websocket-v2.ts'
@@ -441,7 +442,7 @@ async function main() {
   for (const file of [ROUTE, HOOK]) {
     const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
     const base = execFileSync('git', ['show', `54c5f70e0e02d5c43811b409d4d9bc358826ca37:${file}`], { cwd: root, encoding: 'utf8' })
-    assert.equal(stripResearcherOwnerProof(file, source) === base, true, `${file} strip restores the original source bytes`)
+    assert.equal(stripResearcherOwnerProof(file, stripKnowledgeSearch(file, source)) === base, true, `${file} strip restores the original source bytes`)
   }
   if (process.argv.includes('--wire-summary')) {
     console.log(JSON.stringify({

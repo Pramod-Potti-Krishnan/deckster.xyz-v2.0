@@ -13,6 +13,7 @@ import { StudioComposerHint } from "./studio-composer-hint"
 import { contextLabel, linkedIdsOf, type GdriveChip, type GdriveNotice } from "@/lib/connectors-gdrive-composer"
 import type { GdriveComposerApi } from "@/hooks/use-gdrive-composer"
 import "./gdrive-composer.css"
+import { STUDIO_KNOWLEDGE_SEARCH_ON } from "@/lib/studio-knowledge-search" // KNOWLEDGE-SEARCH: with Knowledge search on, the chat has no Drive picker (the old copy path is off); uploads stay
 
 /** The mock's Drive mark in the lucide stroke style (lucide has no Google Drive icon). */
 export function DriveIcon({ className = "h-4 w-4" }: { className?: string }) {
@@ -37,6 +38,7 @@ interface GdriveAttachMenuProps {
 /** D1a: the Paperclip opens a small menu (Upload file / Add from Google Drive) instead of going straight to the file picker. */
 export function GdriveAttachMenu({ studio, uploadEnabled, uploadDisabled, busy, onUpload, onAddFromDrive }: GdriveAttachMenuProps) {
   const [open, setOpen] = React.useState(false)
+  if (STUDIO_KNOWLEDGE_SEARCH_ON && !uploadEnabled) return null // KNOWLEDGE-SEARCH: no Drive item and no upload: nothing to open
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
       <StudioComposerHint enabled={studio} label="Attach files" suppressed={open}>
@@ -58,9 +60,11 @@ export function GdriveAttachMenu({ studio, uploadEnabled, uploadDisabled, busy, 
             <Upload className="h-4 w-4" aria-hidden="true" />Upload file
           </DropdownMenuItem>
         )}
-        <DropdownMenuItem data-gdrive-menu-item="drive" disabled={busy} onSelect={() => onAddFromDrive()}>
-          <DriveIcon />Add from Google Drive
-        </DropdownMenuItem>
+        {!STUDIO_KNOWLEDGE_SEARCH_ON && ( // KNOWLEDGE-SEARCH
+          <DropdownMenuItem data-gdrive-menu-item="drive" disabled={busy} onSelect={() => onAddFromDrive()}>
+            <DriveIcon />Add from Google Drive
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )
@@ -124,7 +128,7 @@ export function GdriveChipsBar({ gdrive }: { gdrive: GdriveComposerApi }) {
           ))}
         </div>
       )}
-      <Dialog open={gdrive.connectOpen} onOpenChange={open => { if (!open) gdrive.cancelConnect() }}>
+      <Dialog open={gdrive.connectOpen && !STUDIO_KNOWLEDGE_SEARCH_ON /* KNOWLEDGE-SEARCH: no connect prompt */} onOpenChange={open => { if (!open) gdrive.cancelConnect() }}>
         <DialogContent data-gdrive-dialog="connect" className="max-w-sm">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2"><DriveIcon className="h-5 w-5" />Connect Google Drive</DialogTitle>

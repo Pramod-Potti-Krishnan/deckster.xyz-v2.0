@@ -180,6 +180,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-comp4-helper-strip.mjs')).STUDIO_COMP4_HELPER_SCOPE_FILES, // LATER-CHANGE: OWNER-G, CA2-231 COMP-4 companion as published-deck Q&A helper (NEXT_PUBLIC_STUDIO_COMP4_HELPER_QA_ENABLED)
   ...(await import('./studio-my-companions-proof-pins-strip.mjs')).MY_COMPANIONS_PROOF_PIN_SCOPE_FILES, // LATER-CHANGE: OWNER-G, restore older Studio proof pins after My Companions registry repair
   ...(await import('./studio-call-tile-strip.mjs')).STUDIO_CALL_TILE_SCOPE, // LATER-CHANGE: OWNER-F, CA2-434 Studio call tile (NEXT_PUBLIC_STUDIO_COMP3_CALL_TILE_ENABLED)
+  ...(await import('./studio-knowledge-search-strip.mjs')).KNOWLEDGE_SEARCH_SCOPE_FILES, // LATER-CHANGE: KNOWLEDGE WP-8, the Studio chat search moment and "this computer" (NEXT_PUBLIC_STUDIO_KNOWLEDGE_SEARCH)
   // one line per later change, above this comment
 ])
 
@@ -452,6 +453,7 @@ export const LATER_STRIPS = [
   (await import('./studio-comp4-helper-strip.mjs')).stripStudioComp4Helper, // LATER-CHANGE: OWNER-G, CA2-231 COMP-4 companion as published-deck Q&A helper (NEXT_PUBLIC_STUDIO_COMP4_HELPER_QA_ENABLED)
   (await import('./studio-my-companions-proof-pins-strip.mjs')).stripMyCompanionsProofPins, // LATER-CHANGE: OWNER-G, restore older Studio proof pins after My Companions registry repair
   (await import('./studio-call-tile-strip.mjs')).stripStudioCallTile, // LATER-CHANGE: OWNER-F, CA2-434 Studio call tile (NEXT_PUBLIC_STUDIO_COMP3_CALL_TILE_ENABLED)
+  (await import('./studio-knowledge-search-strip.mjs')).stripKnowledgeSearch, // LATER-CHANGE: KNOWLEDGE WP-8, the Studio chat search moment and "this computer" (NEXT_PUBLIC_STUDIO_KNOWLEDGE_SEARCH)
   // one line per later change, above this comment
 ]
 

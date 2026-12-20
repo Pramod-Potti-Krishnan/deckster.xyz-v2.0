@@ -12,6 +12,7 @@ import "./knowledge.css"
 export interface OldNumber { name: string; was: string; now: string; wasSrc: string; nowSrc: string; line: string
   /** How the older number is cited on the slide ("Fresh range review, slide 8"). */ wasCite: string }
 export interface Fact {
+  /** The id Director gave it (live pages only): what a left-out or keep-older choice names. */ id?: string
   /** The fact as a sentence. */ s: string
   src: SrcKey | "web"
   /** "Forecast pilot results.pdf, page 4" */ doc: string
@@ -23,7 +24,8 @@ export interface Lane { icon: IconName; title: string; text: string; pct: number
 export type StudioDlg = "num" | "why" | "pub" | null
 export interface StudioHandlers {
   toggle?: (i: number, on: boolean) => void; build?: () => void; again?: () => void; useWeb?: () => void
-  connectAnother?: () => void; seeSlides?: () => void; keepOld?: (keep: boolean) => void; names?: () => void
+  /** `i`: the index of the fact whose two numbers the dialog shows (several facts can carry two). */
+  connectAnother?: () => void; seeSlides?: () => void; keepOld?: (keep: boolean, i?: number) => void; names?: () => void
 }
 export interface StudioProps {
   stage: "look" | "found" | "none" | "build"
@@ -32,6 +34,9 @@ export interface StudioProps {
   facts?: Fact[]
   off?: Record<number, boolean>
   keepOld?: boolean
+  /** Per fact (by index): keep its older number. When given it answers for every fact and `keepOld` is not read. */ keepOlder?: Record<number, boolean>
+  /** Live pages: offer "Before you share it" (KN-17) under the facts. */ share?: boolean
+  /** In the chat column, under the chat's own messages: no chat bubble, no input, one column. */ stack?: boolean
   /** Name of a source that did not answer (KN-14). */ missing?: string | null
   /** "Google Drive and OneDrive & SharePoint" (KN-15). */ searched?: string
   /** "parking" (KN-15). */ nothingAbout?: string
@@ -45,7 +50,8 @@ export interface StudioProps {
 
 const own = (f: Fact) => f.src !== "web"
 
-function Chat({ brief, mid, right }: { brief: string; mid: ReactNode; right: ReactNode }) {
+function Chat({ brief, mid, right, stack }: { brief: string; mid: ReactNode; right: ReactNode; stack?: boolean }) {
+  if (stack) return <div className="stu stk"><div className="chat">{mid}</div><div>{right}</div></div>
   return <div className="stu"><div className="chat"><div className="me">{brief}</div>{mid}<div className="inp"><span>Ask for a change</span><Ic n="up" z={18} /></div></div><div>{right}</div></div>
 }
 
@@ -60,54 +66,61 @@ export function Sv2StudioMoment(p: StudioProps) {
   const idx = facts.map((_, i) => i)
   const used = idx.filter(i => !off[i])
   const ownIdx = idx.filter(i => own(facts[i])), webIdx = idx.filter(i => !own(facts[i]))
-  const changed = facts.find(f => f.old)?.old
+  const conflicts = idx.filter(i => facts[i].old)
+  const [numI, setNumI] = useState<number | null>(null)
+  const ci = numI !== null && facts[numI]?.old ? numI : conflicts[0]
+  const changed = ci !== undefined ? facts[ci].old : undefined
+  const oldAt = (i: number) => (p.keepOlder ? !!p.keepOlder[i] : !!p.keepOld)
   const close = () => setDlg(null)
 
   let body: ReactNode = null
   if (p.stage === "look") {
-    const web = p.lanes?.some(l => l.icon !== "web" && l.icon !== "deck")
-    body = <Chat brief={p.brief} mid={<div className="ai"><b>Searching the web{web ? " and your documents" : ""}</b><p className="mu">I read titles and contents first, and open only the best few.</p></div>} right={<Lanes lanes={p.lanes ?? []} />} />
+    const web = p.lanes?.some(l => l.icon !== "web" && (p.stack || l.icon !== "deck"))
+    const hasWeb = p.lanes ? p.lanes.some(l => l.icon === "web") : true
+    body = <Chat stack={p.stack} brief={p.brief} mid={<div className="ai"><b>Searching {[hasWeb && "the web", web && "your documents"].filter(Boolean).join(" and ") || "the web"}</b><p className="mu">I read titles and contents first, and open only the best few.</p></div>} right={<Lanes lanes={p.lanes ?? []} />} />
   } else if (p.stage === "none") {
-    body = <Chat brief={p.brief}
-      mid={<div className="ai"><b>Your documents say nothing about {p.nothingAbout}.</b><p className="mu">I searched {p.searched}. The web has some good pages. Shall I use those?</p>
-        {on.useWeb || on.connectAnother ? <div className="acts2" style={{ marginTop: 12 }}>{on.useWeb ? <button type="button" className="b p" onClick={on.useWeb}><Ic n="web" z={17} />Use the web</button> : null}{on.connectAnother ? <button type="button" className="b" onClick={on.connectAnother}><Ic n="plus" z={17} />Connect another source</button> : null}</div> : null}</div>}
+    const gone = p.missing ? <div className="ai"><b>{p.missing} did not answer.</b><p className="mu">I carried on without it, so something may be missing.</p></div> : null
+    body = <Chat stack={p.stack} brief={p.brief}
+      mid={<>{gone}{p.searched || !p.missing ? <div className="ai"><b>Your documents say nothing about {p.nothingAbout}.</b>{on.useWeb ? <p className="mu">I searched {p.searched}. The web has some good pages. Shall I use those?</p> : <p className="mu">I searched {p.searched}. The plan below goes on without them.</p>}
+        {on.useWeb || on.connectAnother ? <div className="acts2" style={{ marginTop: 12 }}>{on.useWeb ? <button type="button" className="b p" onClick={on.useWeb}><Ic n="web" z={17} />Use the web</button> : null}{on.connectAnother ? <button type="button" className="b" onClick={on.connectAnother}><Ic n="plus" z={17} />Connect another source</button> : null}</div> : null}</div> : null}</>}
       right={<div className="emp"><Ic n="find" z={26} /><p className="mu">Deckster says when it finds nothing. It never fills the gap with a guess.</p></div>} />
   } else if (p.stage === "build") {
     const sl = p.slide
     const u = (sl?.facts ?? []).filter(i => used.includes(i))
-    body = <Chat brief={p.brief}
+    body = <Chat stack={p.stack} brief={p.brief}
       mid={<><div className="ai"><b>The deck uses {pl(used.length, "fact")}.</b><p className="mu">{used.filter(i => own(facts[i])).length} from your documents and {used.filter(i => !own(facts[i])).length} from the web. Each figure names its source below it.</p></div>
         {on.seeSlides ? <div className="ai"><button type="button" className="lk" onClick={on.seeSlides}>See every slide and its source</button></div> : null}</>}
       right={sl ? <><div className="bsl"><div className="bt"><b>{sl.title}</b><span>{sl.sub}</span></div>
-        <div className="bc">{u.map((i, n) => { const f = facts[i], o = f.old && p.keepOld; return <div key={i}><big>{o ? f.old!.was : f.big}</big><p>{f.cap} <sup>[{n + 1}]</sup></p></div> })}</div>
-        <small>{u.map((i, n) => { const f = facts[i], o = f.old && p.keepOld; return <span key={i}>[{n + 1}] {o ? f.old!.wasCite : f.doc}{"   "}</span> })}</small></div>
+        <div className="bc">{u.map((i, n) => { const f = facts[i], o = f.old && oldAt(i); return <div key={i}><big>{o ? f.old!.was : f.big}</big><p>{f.cap} <sup>[{n + 1}]</sup></p></div> })}</div>
+        <small>{u.map((i, n) => { const f = facts[i], o = f.old && oldAt(i); return <span key={i}>[{n + 1}] {o ? f.old!.wasCite : f.doc}{"   "}</span> })}</small></div>
         <p className="mu sm" style={{ marginTop: 12 }}>{sl.of}</p></> : null} />
   } else {
     const row = (i: number) => {
-      const f = facts[i], o = f.old && p.keepOld
+      const f = facts[i], o = f.old && oldAt(i)
       return <label key={i} className={`pf ${off[i] ? "no" : ""}`}>
         <input type="checkbox" checked={!off[i]} disabled={!on.toggle} onChange={e => on.toggle?.(i, e.target.checked)} />
         <span><b>{o ? f.s.replace(f.old!.now, f.old!.was) : f.s}</b><span className="mu sm">{o ? f.old!.wasSrc : f.doc}</span></span>
-        {f.old ? <span className="bd2">{p.keepOld ? "Old number" : "Changed"}</span> : null}</label>
+        {f.old ? <span className="bd2">{oldAt(i) ? "Old number" : "Changed"}</span> : null}</label>
     }
-    body = <Chat brief={p.brief}
+    body = <Chat stack={p.stack} brief={p.brief}
       mid={<>
         {p.missing ? <div className="ai"><b>{p.missing} did not answer.</b><p className="mu">I carried on without it, so something may be missing.</p>{on.again ? <button type="button" className="lk" onClick={on.again}><Ic n="re" z={17} />Search it again</button> : null}</div> : null}
         <div className="ai hi"><b>I found {pl(facts.length, "fact")} that fit{changed ? ", and one number has changed" : ""}.</b>
           <p className="mu">{ownIdx.length} from your documents, {webIdx.length} from the web.{changed ? ` ${changed.line}` : ""}</p>
-          {changed ? <button type="button" className="lk" onClick={() => setDlg("num")}>See both numbers</button> : null}</div>
-        <div className="ai"><p>Shall I build with {used.length === facts.length ? "all of them" : `these ${used.length}`}?</p>
-          <div className="acts2" style={{ marginTop: 12 }}>{on.build ? <button type="button" className="b p" disabled={!used.length} onClick={on.build}>Build the deck</button> : null}<button type="button" className="b" onClick={() => setDlg("why")}>How did you choose?</button></div></div></>}
+          {conflicts.length === 1 ? <button type="button" className="lk" onClick={() => setDlg("num")}>See both numbers</button> : conflicts.map(i => <button type="button" className="lk" key={i} onClick={() => { setNumI(i); setDlg("num") }}>See both numbers for {facts[i].old!.name}</button>)}</div>
+        <div className="ai">{on.build ? <p>Shall I build with {used.length === facts.length ? "all of them" : `these ${used.length}`}?</p> : <p>The plan below builds with {used.length === facts.length ? "all of them" : `these ${used.length}`}. Untick any you do not want.</p>}
+          <div className="acts2" style={{ marginTop: 12 }}>{on.build ? <button type="button" className="b p" disabled={!used.length} onClick={on.build}>Build the deck</button> : null}<button type="button" className="b" onClick={() => setDlg("why")}>How did you choose?</button></div>
+          {p.share && ownIdx.length ? <button type="button" className="lk" style={{ marginTop: 10 }} onClick={() => setDlg("pub")}>Before you share it</button> : null}</div></>}
       right={<div className="ls"><div className="lh"><b>From your documents</b><span className="mu sm">{ownIdx.length}</span></div>{ownIdx.map(row)}
         <div className="lh" style={{ borderTop: "1px solid var(--ln)" }}><b>From the web</b><span className="mu sm">{webIdx.length}</span></div>{webIdx.map(row)}</div>} />
   }
 
   return <>
     {body}
-    {dlg === "num" && changed ? <Sv2Dialog title={`${changed.name} has two numbers`} onClose={close} footer={<button type="button" className="b p" onClick={close}>{p.keepOld ? `Use ${changed.was}` : `Use ${changed.now}`}</button>}>
+    {dlg === "num" && changed ? <Sv2Dialog title={`${changed.name} has two numbers`} onClose={close} footer={<button type="button" className="b p" onClick={close}>{ci !== undefined && oldAt(ci) ? `Use ${changed.was}` : `Use ${changed.now}`}</button>}>
       <div className="opt">
-        <button type="button" aria-pressed={!p.keepOld} onClick={() => on.keepOld?.(false)} disabled={!on.keepOld}><big>{changed.now}</big><b>Newest</b><span className="mu sm">{changed.nowSrc}</span></button>
-        <button type="button" aria-pressed={!!p.keepOld} onClick={() => on.keepOld?.(true)} disabled={!on.keepOld}><big>{changed.was}</big><b>Older</b><span className="mu sm">{changed.wasSrc}</span></button></div>
+        <button type="button" aria-pressed={ci === undefined || !oldAt(ci)} onClick={() => on.keepOld?.(false, ci)} disabled={!on.keepOld}><big>{changed.now}</big><b>Newest</b><span className="mu sm">{changed.nowSrc}</span></button>
+        <button type="button" aria-pressed={ci !== undefined && oldAt(ci)} onClick={() => on.keepOld?.(true, ci)} disabled={!on.keepOld}><big>{changed.was}</big><b>Older</b><span className="mu sm">{changed.wasSrc}</span></button></div>
       <p className="mu sm" style={{ marginTop: 14 }}>The newest number is used unless you say otherwise. Finished decks do not change.</p></Sv2Dialog> : null}
     {dlg === "why" ? <Sv2Dialog title="How Deckster chose" onClose={close} footer={<button type="button" className="b p" onClick={close}>Close</button>}>
       <div className="tight kn-w2">

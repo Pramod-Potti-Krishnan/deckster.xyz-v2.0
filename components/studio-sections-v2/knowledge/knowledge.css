@@ -60,3 +60,11 @@
 .sv2-knowledge .mid{min-height:0;padding:40px 8px}}
 @media(max-width:700px){.sv2-knowledge .ov{padding:0;place-items:end stretch}.sv2-knowledge .dlg{border-radius:18px 18px 0 0;max-width:none}.sv2-knowledge .row2{flex-wrap:wrap}.sv2-knowledge .opt{grid-template-columns:1fr}.sv2-knowledge .why li,.sv2-knowledge .tight .why li{grid-template-columns:1fr;gap:0}}
 @media(prefers-reduced-motion:reduce){.sv2-knowledge *{transition:none!important}}
+/* WP-8: the search moment inside the Studio chat column (NEXT_PUBLIC_STUDIO_KNOWLEDGE_SEARCH). One column, no page padding, a small height for the fact list. */
+.sv2-knowledge.kn-live{padding:0;max-width:none;margin:0 0 12px;background:transparent;font-size:14px;max-height:min(56vh,520px);overflow-y:auto}
+.sv2-knowledge.kn-live .stu.stk{grid-template-columns:minmax(0,1fr);gap:10px;min-height:0}
+.sv2-knowledge.kn-live .chat{min-height:0;gap:10px}
+.sv2-knowledge.kn-live .ai.hi>b{font-size:16px}
+.sv2-knowledge.kn-live .ls{max-height:none;overflow:visible}
+.sv2-knowledge.kn-live .lh{padding:9px 12px}.sv2-knowledge.kn-live .pf{padding:8px 12px;gap:10px}
+.sv2-knowledge.kn-live .emp{min-height:0;padding:14px}
