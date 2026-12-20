@@ -16,7 +16,8 @@ function directorBaseUrl(): string {
  * GET /api/models/catalogue: the Intelligence page's "Models" section reads Director's read-only model catalogue through here, server side, so the browser never calls Director or the router
  * and Studio holds no router key (ruling MC). Behind NEXT_PUBLIC_STUDIO_MODEL_CATALOG (exact "true", default off): with it off this is not a route at all (404, before any session read or backend call).
  *
- * Signed-in people only. Forwards ONLY include_available (true | false), limit (a whole number from 1, reduced to 200) and offset (a whole number from 0), validated as Director validates
+ * Signed-in people only. Forwards ONLY include_available (true | false), limit (a whole number from 1, reduced to 200), offset (a whole number from 0) and, once, view=intelligence (Intelligence page's live list:
+ * Director answers it only while its own switch is on, and its 400 for a refused `view` stays a 502 here), validated as Director validates
  * them and rebuilt here; any other parameter, a repeat or a bad value is a 400 and nothing is sent. Director answers GET /api/v1/models/catalogue with a subset of the router's catalogue (no
  * prices); its body is returned as it is. Its 503 (router not configured / unreachable, which is UAT's answer until the router URL and key are set) stays a 503 with service_unavailable: true,
  * its 502 and anything unexpected become a 502, in Studio's own words.

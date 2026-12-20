@@ -16,6 +16,7 @@
     "test:studio-sections-v2-frame": "node scripts/test-studio-sections-v2-frame.mjs",
     "test:studio-sv2-themes": "node scripts/test-studio-sv2-themes.mjs",
     "test:studio-sv2-intelligence": "node scripts/test-studio-sv2-intelligence.mjs",
+    "test:studio-sv2-intelligence-live": "node scripts/test-studio-sv2-intelligence-live.mjs",
     "test:studio-sv2-templates": "node scripts/test-studio-sv2-templates.mjs",
     "test:studio-sv2-knowledge": "node scripts/test-studio-sv2-knowledge.mjs",
     "test:studio-history-action-status": "node scripts/test-studio-history-action-status.mjs",
