@@ -499,9 +499,11 @@ await t('O2. off: every page render is the base commit\'s, byte for byte (hashed
   match(text(renderScreen(head)), /Loading your sources/)
 })
 
+// PK-2012-E (NEXT_PUBLIC_STUDIO_FINISH_V2): the old Knowledge page's title line is the one line this pin lets differ (the title reads "Knowledge" with the finish switch on); undone, the page is the base's.
+const undoKnowledgeTitle = (rel, text) => rel === 'app/(app)/knowledge/page.tsx' ? text.replace('{STUDIO_SHELL && !(process.env.NEXT_PUBLIC_STUDIO_HEADINGS_V2 === "true" && process.env.NEXT_PUBLIC_STUDIO_FINISH_V2 === "true") ? "Second Brain" : "Knowledge"}{/* PK-2012-E: the title reads Knowledge with the finish switch on (it counts with the headings switch, as lib/studio-finish-v2.ts says) */}', '{STUDIO_SHELL ? "Second Brain" : "Knowledge"}') : text
 await t('O3. off: the old Drive hook and its three routes are untouched', async () => {
   // WP-8 (chat search moment) legitimately edits knowledge/studio.tsx and knowledge.css; test-studio-knowledge-search.mjs pins those.
-  for (const rel of ['components/studio-sections-v2/knowledge/use-sources.ts', 'components/studio-sections-v2/knowledge/preview-fixtures.ts', 'components/studio-sections-v2/knowledge/route.tsx', 'components/studio-sections-v2/knowledge/icons.tsx', 'app/(app)/knowledge/page.tsx']) if (haveBase) eq(read(rel), baseSource(rel), rel + ' is the base commit\'s, byte for byte')
+  for (const rel of ['components/studio-sections-v2/knowledge/use-sources.ts', 'components/studio-sections-v2/knowledge/preview-fixtures.ts', 'components/studio-sections-v2/knowledge/route.tsx', 'components/studio-sections-v2/knowledge/icons.tsx', 'app/(app)/knowledge/page.tsx']) if (haveBase) eq(undoKnowledgeTitle(rel, read(rel)), baseSource(rel), rel + ' is the base commit\'s, byte for byte')
   if (haveBase) {
     for (const rel of ['lib/connectors-gdrive-server.ts']) {
       const undone = read(rel).replace('export class IdentityUnavailable extends Error {} // exported for lib/knowledge-live-server.ts (WP-7): it reuses this owner-library token instead of adding a sixth mint site', 'class IdentityUnavailable extends Error {}').replace('export function connectorIdentityHeader(', 'function connectorIdentityHeader(')

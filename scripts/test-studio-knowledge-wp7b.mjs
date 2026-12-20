@@ -383,8 +383,10 @@ await t('P. source: what the new code may and may not do', async () => {
   eq(fs.readdirSync(path.join(root, 'app/api/knowledge'), { recursive: true }).filter(f => f.endsWith('route.ts')).length, 11, 'the WP-7 relays are still exactly the 11 files: this route lives elsewhere')
   // the mint-sites test's five sites are untouched
   nomatch(hn + hns + route + hook + host, /mintResearcherSessionToken/)
+// PK-2012-E (NEXT_PUBLIC_STUDIO_FINISH_V2): the old Knowledge page's title line is the one line this pin lets differ (the title reads "Knowledge" with the finish switch on); undone, the page is the base's.
+const undoKnowledgeTitle = (rel, text) => rel === 'app/(app)/knowledge/page.tsx' ? text.replace('{STUDIO_SHELL && !(process.env.NEXT_PUBLIC_STUDIO_HEADINGS_V2 === "true" && process.env.NEXT_PUBLIC_STUDIO_FINISH_V2 === "true") ? "Second Brain" : "Knowledge"}{/* PK-2012-E: the title reads Knowledge with the finish switch on (it counts with the headings switch, as lib/studio-finish-v2.ts says) */}', '{STUDIO_SHELL ? "Second Brain" : "Knowledge"}') : text
   // the files this package must not touch
-  if (haveBase) for (const rel of ['lib/studio-sections-v2.ts', 'lib/knowledge-local.ts', 'lib/studio-knowledge-search.ts', 'lib/knowledge-live-server.ts', 'hooks/use-deckster-websocket-v2.ts', 'components/builder/chat-input.tsx', 'components/studio-sections-v2/knowledge/use-live-sources.ts', 'components/studio-sections-v2/knowledge/sources.tsx', 'components/studio-sections-v2/knowledge/knowledge.css', 'app/(app)/knowledge/page.tsx']) eq(read(rel), baseSource(rel), rel + ' is the base\'s')
+  if (haveBase) for (const rel of ['lib/studio-sections-v2.ts', 'lib/knowledge-local.ts', 'lib/studio-knowledge-search.ts', 'lib/knowledge-live-server.ts', 'hooks/use-deckster-websocket-v2.ts', 'components/builder/chat-input.tsx', 'components/studio-sections-v2/knowledge/use-live-sources.ts', 'components/studio-sections-v2/knowledge/sources.tsx', 'components/studio-sections-v2/knowledge/knowledge.css', 'app/(app)/knowledge/page.tsx']) eq(undoKnowledgeTitle(rel, read(rel)), baseSource(rel), rel + ' is the base\'s')
   match(read('package.json'), /"test:studio-knowledge-wp7b": "node scripts\/test-studio-knowledge-wp7b\.mjs"/)
 })
 

@@ -4,6 +4,8 @@
 //
 // Run: node scripts/test-studio-finish-v2.mjs   (plain node: transpile + vm + react-dom/server, no network, no browser, no env)
 //   STUDIO_FINISH_V2_BASE=<commit> overrides the base commit the switch-off identity is checked against (default 128ff4e8, the uat head this was built on).
+// PK-2012-E (20 Dec, same switch): card titles, body and captions on one scale on old and revised pages (type size only; the drawn specimens stay), "Knowledge" in the left menu whatever the plain-label switch says and as the old Knowledge page's title,
+// old Intelligence's own Back to Studio gone, the old Create | Library and Current workflows | Design preview switchers as the same underline tabs, and the see-through page wrappers kept (they show the workspace's own background).
 // The measured table (left x of heading, subtitle, tabs, content; content width; type sizes) is scripts/studio-finish-measure.py: a manual check with a browser, not part of this suite.
 //
 // Proven on the REAL frame, templates, helpers, nav labels and CSS:
@@ -109,13 +111,18 @@ if (frameBase) {
   }
 } else console.log('note: base commit ' + BASE_COMMIT + ' is not in this clone; the byte-for-byte base comparisons were skipped')
 // the route templates, pages and layouts are the base's
-const HELD = [...TEMPLATES, 'app/(app)/studio/themes/template.tsx', 'app/(app)/dashboard/page.tsx', 'app/(app)/dashboard/layout.tsx', 'app/(app)/knowledge/page.tsx', 'app/(app)/studio/details/page.tsx', 'app/(app)/studio/intelligence/page.tsx',
+const HELD = [...TEMPLATES, 'app/(app)/studio/themes/template.tsx', 'app/(app)/dashboard/page.tsx', 'app/(app)/dashboard/layout.tsx', 'app/(app)/studio/details/page.tsx', 'app/(app)/studio/intelligence/page.tsx',
   'app/(app)/studio/intelligence/layout.tsx', 'app/(app)/studio/templates/page.tsx', 'app/(app)/studio/templates/layout.tsx', 'app/(app)/studio/themes/page.tsx', 'app/(app)/studio/themes/layout.tsx', 'app/(app)/layout.tsx',
   'components/layout/app-header.tsx', 'components/layout/studio-rail.tsx', 'components/layout/studio-phone-tab-bar.tsx', 'components/studio-headings-v2/studio-headings-v2.css', 'lib/studio-headings-v2.ts',
   'components/studio-libraries/templates-workspace.tsx', 'components/studio-libraries/themes-workspace.tsx', 'components/studio-personal/details-workspace.tsx', 'components/studio-personal/intelligence-workspace.tsx',
   'components/studio-sections-v2/frame/sv2-frame.css', 'components/studio-sections-v2/templates/sv2-templates.css', 'components/studio-sections-v2/themes/themes-v2.css', 'components/studio-sections-v2/knowledge/knowledge.css',
   'components/studio-sections-v2/intelligence/intelligence-v2.css', 'components/studio-personal/studio-p2-details.css', 'components/builder/studio-decks.css', 'components/knowledge/studio-knowledge.css', 'components/studio-libraries/libraries.css']
 if (sectionsBase) for (const rel of HELD) eq(read(rel), baseSource(rel), rel + ' is the base commit\'s, byte for byte (the finish is the new files, the frame marker and the nav-label function only)')
+// PK-2012-E: the one line of a held page that differs from the base is the old Knowledge page's title ("Knowledge" with the finish switch on); with it undone the page is the base's, byte for byte.
+const KN_PAGE = 'app/(app)/knowledge/page.tsx'
+const KN_TITLE_NEW = '{STUDIO_SHELL && !(process.env.NEXT_PUBLIC_STUDIO_HEADINGS_V2 === "true" && process.env.NEXT_PUBLIC_STUDIO_FINISH_V2 === "true") ? "Second Brain" : "Knowledge"}{/* PK-2012-E: the title reads Knowledge with the finish switch on (it counts with the headings switch, as lib/studio-finish-v2.ts says) */}'
+const KN_TITLE_OLD = '{STUDIO_SHELL ? "Second Brain" : "Knowledge"}'
+if (sectionsBase) { ok(read(KN_PAGE).includes(KN_TITLE_NEW), 'the old Knowledge page\'s title line is the finish switch\'s'); eq(read(KN_PAGE).replace(KN_TITLE_NEW, KN_TITLE_OLD), baseSource(KN_PAGE), KN_PAGE + ' is the base commit\'s, byte for byte, but for that title line') }
 // nav labels: off, the base's labels for both settings of the plain-label switch
 const NAV = 'lib/studio-nav-labels.ts'
 const labelsOf = (env, plain, overrides) => load(NAV, env, overrides).studioNavLabels(plain)
@@ -146,6 +153,10 @@ for (const [route] of SIX) eq(marked(route, { ...SHELL, NEXT_PUBLIC_STUDIO_FINIS
 // the left menu: Knowledge, in place of Second brain (only the plain-label word changes; the Decks label and every off value stay)
 deepEq(labelsOf(ON, true), { decks: 'Your decks', knowledge: 'Knowledge' }, 'on, plain labels on: Your decks / Knowledge')
 deepEq(labelsOf(ON, false), { decks: 'Decks', knowledge: 'Knowledge' }, 'on, plain labels off: Decks / Knowledge (as before)')
+// PK-2012-E: Knowledge whatever the plain-label switch says (also when it is unset or not a boolean), and only with the finish switch on
+deepEq(labelsOf(ON, undefined), { decks: 'Decks', knowledge: 'Knowledge' }, 'on, plain labels unset: Decks / Knowledge')
+for (const plain of [true, false, undefined]) eq(labelsOf(ON, plain).knowledge, 'Knowledge', `on, plain ${plain}: the Knowledge word is Knowledge, never Second brain`)
+for (const env of [SHELL, HEAD, { ...SHELL, NEXT_PUBLIC_STUDIO_FINISH_V2: 'true' }, { NEXT_PUBLIC_STUDIO_FINISH_V2: 'true' }]) eq(labelsOf(env, true).knowledge, 'Second brain', `finish off (${Object.keys(env).join('+')}): the plain label word is still Second brain`)
 deepEq(labelsOf({}, true), { decks: 'Your decks', knowledge: 'Second brain' }, 'off, plain labels on: Second brain (as before)')
 // the rail, the top bar and the phone tab bar read their label from that one function
 for (const rel of ['components/layout/studio-rail.tsx', 'components/layout/app-header.tsx', 'components/layout/studio-phone-tab-bar.tsx']) match(read(rel), /navLabels = studioNavLabels\(process\.env\.NEXT_PUBLIC_STUDIO_PLAIN_NAV_LABELS === (['"])true\1\)/, rel + ' takes its labels from studioNavLabels')
@@ -174,7 +185,7 @@ function rules(text) {
 }
 const all = rules(stripped)
 const SCOPE = '.sh2-frame[data-studio-finish-v2]'
-const selectors = r => r.sel.replace(/:is\(([^()]|\([^()]*\))*\)/g, m => m.replace(/,/g, '\u0000')).split(',').map(s => s.replace(/\u0000/g, ',').trim())
+const selectors = r => { const out = []; let depth = 0, cur = ''; for (const ch of r.sel) { if (ch === '(') depth++; if (ch === ')') depth--; if (ch === ',' && !depth) { out.push(cur.trim()); cur = '' } else cur += ch } out.push(cur.trim()); return out } // splits at top-level commas only (commas inside :is(...) and :not(...) stay)
 for (const r of all) for (const s of selectors(r)) ok(s.startsWith(SCOPE), 'scoped to the marker: ' + s.slice(0, 90))
 ok(all.length >= 25, 'the finish has its rules (' + all.length + ')')
 const rule = (needle, media = '') => { const hit = all.filter(r => r.sel.includes(needle) && (media ? r.media.includes(media) : !r.media)); assert.ok(hit.length, 'a rule for ' + needle); return hit }
@@ -271,6 +282,54 @@ const detailsSrc = read('components/studio-personal/details-workspace.tsx')
 ok(/<div className="sp-context-bar"><span>/.test(detailsSrc) || /sp-context-bar[^>]*>\s*<span/.test(detailsSrc), 'the line is the bar\'s first span')
 ok(/Account settings/.test(detailsSrc), 'while the "Account settings" link stays')
 
+
+// ---------------------------------------------------------------- 4b. PK-2012-E: the five open items
+// (1) one size for card titles, body and captions on the old pages and the revised ones; the section designs' freeze is lifted for type size only
+for (const [token, value] of [['--sf2-card-size', '15px'], ['--sf2-card-lh', '22px'], ['--sf2-card-weight', '700'], ['--sf2-body-size', '15px'], ['--sf2-body-lh', '22px'], ['--sf2-caption-size', '13.5px'], ['--sf2-caption-lh', '20px']]) eq(decl(tokens, token), value, token + ' is ' + value)
+// ...which are the revised pages' own values (sv2-frame.css: body 15px, .sm captions 13.5px; the row names are <b> at 15px/700 in the sources)
+match(knowledgeCss, /font-size:15px;line-height:1\.45/, 'the revised pages\' body is 15px'); match(knowledgeCss, /\.sv2 \.sm\{font-size:13\.5px\}/, 'their captions are 13.5px')
+const OLD_ROOTS = ['main[data-studio-decks]', 'main.studio-library', 'main[data-studio-knowledge]', 'main.sp-workspace']
+const SPECIMENS = ['.sl-stage-space', '.sl-slide-strip', '.sl-mini-blueprint', '.sl-theme-slide', '.sl-blueprint-slide', '.sl-chart', '.sl-theme-art', 'svg']
+const cardRule = all.find(r => decl(r, 'font-size') === 'var(--sf2-card-size)' && r.sel.includes('strong, h3, h4'))
+const bodyRule = all.find(r => decl(r, 'font-size') === 'var(--sf2-body-size)' && r.sel.includes(':is(p, li)'))
+const capRule = all.find(r => decl(r, 'font-size') === 'var(--sf2-caption-size)' && r.sel.includes('small, label'))
+ok(cardRule && bodyRule && capRule, 'one rule each for card titles, body and captions')
+for (const r of [cardRule, bodyRule, capRule]) { for (const root of OLD_ROOTS) ok(r.sel.includes(root), 'the type rule reaches ' + root); for (const sp of SPECIMENS) ok(r.sel.includes(sp), 'the type rule leaves the specimen ' + sp + ' as it is') }
+eq(decl(cardRule, 'line-height'), 'var(--sf2-card-lh)', 'card line height is the token'); eq(decl(cardRule, 'font-weight'), 'var(--sf2-card-weight)', 'card weight is the token')
+eq(decl(bodyRule, 'line-height'), 'var(--sf2-body-lh)', 'body line height is the token'); ok(!/font-weight/.test(bodyRule.body), 'body keeps each element\'s own weight')
+eq(decl(capRule, 'line-height'), 'var(--sf2-caption-lh)', 'caption line height is the token'); ok(!/font-weight/.test(capRule.body), 'captions keep each element\'s own weight')
+ok(bodyRule.sel.includes('[class*="uppercase"]') && bodyRule.sel.includes('[class*="text-2xl"]') && bodyRule.sel.includes('.sk-page-subtitle') && bodyRule.sel.includes('[data-studio-deck-welcome] p'), 'capital-letter labels, big figures and the subtitles are not body text')
+ok(all.find(r => r.sel.includes('.sv2 b:not(.p-cover *)') && decl(r, 'font-size') === 'var(--sf2-card-size)'), 'revised pages: the card titles take the same token')
+// the specimens and the classes the rules name exist in the sources
+for (const [cls, file] of [['sl-stage-space', 'components/studio-libraries/library-controls.tsx'], ['sl-slide-strip', 'components/studio-libraries/templates-workspace.tsx'], ['sl-blueprint-slide', 'components/studio-libraries/templates-workspace.tsx'], ['sl-theme-slide', 'components/studio-libraries/theme-preview.tsx'], ['sk-page-subtitle', 'app/(app)/knowledge/page.tsx'], ['sp-later-note', 'components/studio-personal/details-workspace.tsx']]) ok(read(file).includes(cls), `${cls} exists in ${file}`)
+// (2) Knowledge everywhere without the plain-label switch: the old Knowledge page's own title (the rail, top bar and phone bar read studioNavLabels, tested above)
+ok(/process\.env\.NEXT_PUBLIC_STUDIO_HEADINGS_V2 === "true" && process\.env\.NEXT_PUBLIC_STUDIO_FINISH_V2 === "true"\) \? "Second Brain" : "Knowledge"/.test(read(KN_PAGE)), 'the old Knowledge page: "Second Brain" only without the finish switch (and the headings switch it counts with)')
+// ...and the old word is gone from the places the finish switch reaches: the rail's and top bar's labels
+eq(labelsOf(ON, true).knowledge.toLowerCase().includes('second'), false, 'no "second" in the Knowledge label with the finish switch on')
+// (3) old Intelligence: its own Back to Studio goes; the top bar keeps its one
+const backRule = all.find(r => r.sel.includes('.sp-intelligence .sp-workflow-actions > button:not(.sp-button)') && decl(r, 'display') === 'none')
+ok(backRule, 'old Intelligence: the in-page Back to Studio is hidden')
+const intelSrc = read('components/studio-personal/intelligence-workspace.tsx')
+ok(/<div className="sp-actions-row sp-workflow-actions"><StudioWorkflowAction[^]*?className="sp-button sp-button-save"[^]*?<\/StudioWorkflowAction><BackToBuilderButton \/><\/div>/.test(intelSrc), 'and it is the BackToBuilderButton beside the sp-button "Review brief in Studio"')
+match(read('components/layout/app-header.tsx'), /data-studio-library-back="true"><BackToBuilderButton label="Back to Studio" \/>/, 'the top bar keeps its own Back to Studio')
+// (4) the old switchers are the same underline tabs (markup, aria-pressed, keyboard and handlers are the pages' own: the pages are held at the base, below)
+const SW = ['.studio-library[data-studio-library] .sl-mode', '.sp-intelligence .sp-preview-switcher']
+const swRow = all.find(r => SW.every(x => r.sel.includes(x)) && decl(r, 'border-bottom') === '1px solid var(--ss-line)')
+ok(swRow, 'one rule for the switcher row: the tab row\'s own underline line'); eq(decl(swRow, 'background'), 'none', 'no box'); eq(decl(swRow, 'border-radius'), '0', 'no rounding')
+const swBtn = all.find(r => SW.every(x => r.sel.includes(x)) && decl(r, 'padding') === 'var(--sf2-tab-pad)' && !r.sel.includes('[aria-pressed'))
+ok(swBtn, 'one rule for the switcher buttons: the tab padding token'); eq(decl(swBtn, 'font-size'), 'var(--sf2-tab-size)', 'the tab size token'); eq(decl(swBtn, 'font-weight'), '600', 'the tab weight'); eq(decl(swBtn, 'background'), 'none', 'no box on a button'); eq(decl(swBtn, 'border-radius'), '0', 'no rounding on a button')
+ok(all.find(r => SW.every(x => r.sel.includes(x)) && r.sel.includes('[aria-pressed="true"]::after') && decl(r, 'height') === '3px' && decl(r, 'background') === 'var(--ss-teal)'), 'the pressed one has the tabs\' 3px teal underline')
+ok(all.find(r => SW.every(x => r.sel.includes(x)) && r.sel.includes('[aria-pressed="true"]') && !r.sel.includes('::after') && decl(r, 'color') === 'var(--ss-text)'), 'and the ink colour')
+ok(all.find(r => SW.every(x => r.sel.includes(x)) && r.sel.includes('button > svg') && decl(r, 'display') === 'none'), 'their icons go, as on the other tabs'); ok(all.find(r => r.sel.includes('.sl-mode button::before') && decl(r, 'display') === 'none'), 'and the Templates fidelity icon drawn on the second button')
+const ctl = read('components/studio-libraries/library-controls.tsx')
+ok(/className="sl-mode"[^]*?aria-pressed=\{mode === 'create'\}[^]*?aria-pressed=\{mode === 'library'\}/.test(ctl), 'Create | Library: buttons with aria-pressed in a .sl-mode group (Templates and Themes share it)')
+ok(/className="sp-preview-switcher" role="group" aria-label="Intelligence view"><button type="button" aria-pressed=\{view === "current"\}[^]*?aria-pressed=\{view === "design"\}/.test(intelSrc), 'Current workflows | Design preview: buttons with aria-pressed in a .sp-preview-switcher group')
+// the switcher markup is the base's: only the CSS changes (the two pages and the controls are held; see HELD above)
+if (sectionsBase) for (const rel of ['components/studio-libraries/library-controls.tsx', 'components/studio-personal/intelligence-workspace.tsx']) eq(read(rel), baseSource(rel), rel + ' is the base commit\'s, byte for byte')
+// (5) page backgrounds: the see-through wrappers show the Studio workspace's own background, the same as Your decks and Your details (measured in the browser: scripts/studio-finish-measure.py; the CSS keeps them transparent)
+for (const sel of ['.sv2-templates, .sv2-themes, .sv2-knowledge) { padding-top: 14px; background: transparent', '.sv2-intelligence .iv2 { padding-top: var(--sf2-top); background: transparent', 'main.studio-library { background: transparent']) ok(css.includes(sel), 'the wrapper stays see-through: ' + sel.slice(0, 50))
+for (const r of all) { const bg = decl(r, 'background'); if (bg && /(main\.studio-library|:is\(\.sv2-templates, \.sv2-themes, \.sv2-knowledge\)|\.sv2-intelligence \.iv2)$/.test(r.sel)) ok(bg === 'transparent', 'no page wrapper gets a colour of its own: ' + r.sel.slice(-40)) }
+
 // ---------------------------------------------------------------- 5. mutants
 const mutants = [
   [SWITCH_FILE, "=== 'true' && STUDIO_FINISH_V2", "=== 'true' && true", 'the finish counts without its own switch'],
@@ -278,8 +337,8 @@ const mutants = [
   [SWITCH_FILE, "process.env.NEXT_PUBLIC_STUDIO_FINISH_V2 === 'true'", "process.env.NEXT_PUBLIC_STUDIO_FINISH_V2 !== 'false'", 'the finish switch read loosely'],
   [FRAME, 'data-studio-finish-v2={finish ? "true" : undefined}', 'data-studio-finish-v2="true"', 'the marker always there'],
   [FRAME, 'const finish = studioFinishV2On()', 'const finish = false', 'the marker never there'],
-  [NAV, "return finish && labels === PLAIN ? { ...labels, knowledge: 'Knowledge' } : labels", "return finish && labels === PLAIN ? labels : labels", 'the label not renamed'],
-  [NAV, "return finish && labels === PLAIN ? { ...labels, knowledge: 'Knowledge' } : labels", "return labels === PLAIN ? { ...labels, knowledge: 'Knowledge' } : labels", 'the label renamed with the switch off'],
+  [NAV, "return finish ? { ...labels, knowledge: 'Knowledge' } : labels", "return finish ? labels : labels", 'the label not renamed'],
+  [NAV, "return finish ? { ...labels, knowledge: 'Knowledge' } : labels", "return labels === PLAIN ? { ...labels, knowledge: 'Knowledge' } : labels", 'the label renamed with the switch off (or only under the plain-label switch)'],
 ]
 let killed = 0
 const frameMutantRun = (file, mutated) => {
@@ -298,7 +357,8 @@ const frameMutantRun = (file, mutated) => {
     }
     const o = { [file]: mutated }
     const a = labelsOf(ON, true, o), b = labelsOf({}, true, o)
-    return a.knowledge === 'Knowledge' && b.knowledge === 'Second brain' ? 'survived' : 'killed'
+    const c = labelsOf(HEAD, true, o)
+    return a.knowledge === 'Knowledge' && b.knowledge === 'Second brain' && c.knowledge === 'Second brain' && labelsOf(ON, false, o).knowledge === 'Knowledge' ? 'survived' : 'killed'
   } catch { return 'killed' }
 }
 for (const [file, from, to, name] of mutants) {
@@ -326,4 +386,32 @@ for (const [from, to, name] of [
   ok(css.includes(from), `css mutant "${name}": the text it replaces exists`)
   ok(!cssChecks(css.replace(from, () => to)), `css mutant "${name}" is caught`); killed++
 }
+
+// PK-2012-E CSS mutants: each of the new rules, changed, must break a check
+const cssChecksE = text => {
+  const rs = rules(text.replace(/\/\*[\s\S]*?\*\//g, ''))
+  const d = (r, p) => (r.body.match(new RegExp('(?:^|;|\\s)' + p.replace(/-/g, '\\-') + '\\s*:\\s*([^;]+)')) || [])[1]?.trim()
+  const t = rs.find(r => r.sel === SCOPE && r.body.includes('--sf2-max'))
+  const card = rs.find(r => d(r, 'font-size') === 'var(--sf2-card-size)' && r.sel.includes('strong, h3, h4')), body = rs.find(r => d(r, 'font-size') === 'var(--sf2-body-size)' && r.sel.includes(':is(p, li)')), cap = rs.find(r => d(r, 'font-size') === 'var(--sf2-caption-size)' && r.sel.includes('small, label'))
+  const sw = rs.find(r => SW.every(x => r.sel.includes(x)) && d(r, 'border-bottom') === '1px solid var(--ss-line)')
+  return Boolean(t && d(t, '--sf2-card-size') === '15px' && d(t, '--sf2-card-weight') === '700' && d(t, '--sf2-body-size') === '15px' && d(t, '--sf2-caption-size') === '13.5px' && card && body && cap &&
+    [card, body, cap].every(r => OLD_ROOTS.every(x => r.sel.includes(x)) && SPECIMENS.every(x => r.sel.includes(x))) && d(card, 'font-weight') === 'var(--sf2-card-weight)' && body.sel.includes('[class*="uppercase"]') && body.sel.includes('[data-studio-deck-welcome] p') &&
+    rs.find(r => r.sel.includes('.sp-intelligence .sp-workflow-actions > button:not(.sp-button)') && d(r, 'display') === 'none') && sw && d(sw, 'border-radius') === '0' &&
+    rs.find(r => SW.every(x => r.sel.includes(x)) && r.sel.includes('[aria-pressed="true"]::after') && d(r, 'height') === '3px') && rs.find(r => r.sel.includes('.sl-mode button::before') && d(r, 'display') === 'none') &&
+    rs.every(r => selectors(r).every(s => s.startsWith(SCOPE))))
+}
+ok(cssChecksE(css), 'the PK-2012-E CSS mutant check passes on the real file')
+for (const [from, to, name] of [
+  ['--sf2-card-size: 15px;', '--sf2-card-size: 14px;', 'card size token changed'], ['--sf2-card-weight: 700;', '--sf2-card-weight: 600;', 'card weight token changed'], ['--sf2-body-size: 15px;', '--sf2-body-size: 13px;', 'body size token changed'],
+  ['--sf2-caption-size: 13.5px;', '--sf2-caption-size: 12px;', 'caption size token changed'], [':is(strong, h3, h4):not(', ':is(strong, h3):not(', 'h4 dropped from the card rule'],
+  ['main.sp-workspace) :is(small, label', ') :is(small, label', 'old Intelligence and Your details dropped from the caption rule'], ['.sl-stage-space, .sl-slide-strip, .sl-mini-blueprint, .sl-theme-slide, .sl-blueprint-slide, .sl-chart, .sl-theme-art, svg) *) {\n  font-size: var(--sf2-card-size)', '.sl-chart, .sl-theme-art, svg) *) {\n  font-size: var(--sf2-card-size)', 'the specimens drawn in a preview are resized'],
+  ['[class*="uppercase"], .sl-eyebrow', '.sl-eyebrow', 'capital-letter labels are resized as body text'], ['.sp-heading p, [data-studio-deck-welcome] p,', '.sp-heading p,', 'the Your decks subtitle is resized as body text'], ['.sp-intelligence .sp-workflow-actions > button:not(.sp-button) { display: none; }', '', 'old Intelligence keeps its own Back to Studio'],
+  [':is(.studio-library[data-studio-library] .sl-mode, .sp-intelligence .sp-preview-switcher) {\n  display: flex', ':is(.sp-intelligence .sp-preview-switcher) {\n  display: flex', 'Create | Library not turned into tabs'],
+  ['button[aria-pressed="true"]::after {\n  content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 3px', 'button[aria-pressed="true"]::after {\n  content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 1px', 'the pressed switcher tab loses its underline'],
+  ['.sh2-frame[data-studio-finish-v2] .studio-library[data-studio-library] .sl-mode button::before { display: none; }', '', 'the Templates fidelity icon stays on the tab'],
+]) {
+  ok(css.includes(from), `css mutant "${name}": the text it replaces exists`)
+  ok(!cssChecksE(css.replace(from, () => to)), `css mutant "${name}" is caught`); killed++
+}
+
 console.log(`studio finish v2: ok (${checks} checks, ${killed} mutants caught)`)
