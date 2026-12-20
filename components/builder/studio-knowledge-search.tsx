@@ -6,7 +6,7 @@
  * source (or the browser's folder) is part of this search; with nothing connected the chat looks as it does today. It sits above the composer; the plan's own
  * accept button below it builds, and what the person ticked or chose rides on that accept (knowledge.leave_out / knowledge.keep_older).
  */
-import { useMemo, useSyncExternalStore } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useTheme } from "next-themes"
 import { Sv2StudioMoment, type Fact, type Lane, type StudioProps } from "@/components/studio-sections-v2/knowledge/studio"
 import { SOURCES } from "@/components/studio-sections-v2/knowledge/model"
@@ -15,6 +15,7 @@ import {
   getKnowledgeSearch, setKnowledgeFactOn, setKnowledgeKeepOlder, subscribeKnowledgeSearch,
   type KnowledgeLane, type KnowledgeSearchState, type KnowledgeSrc,
 } from "@/lib/studio-knowledge-search"
+import { HIDE_NAMES_NOT_SAVED, readHideNames, saveHideNames, studioKnowledgeHideNamesOn } from "@/lib/studio-knowledge-hide-names"
 
 const ICON: Record<KnowledgeSrc, IconName> = { web: "web", drive: SOURCES.drive.icon, ms: SOURCES.ms.icon, box: SOURCES.box.icon, dbx: SOURCES.dbx.icon, pc: SOURCES.pc.icon }
 const NAME = (s: KnowledgeSrc) => (s === "web" ? "The web" : SOURCES[s].name)
@@ -58,10 +59,36 @@ export function knowledgeMoment(s: KnowledgeSearchState | null): StudioProps | n
   }
 }
 
+/**
+ * KN-17 (WP-7b, NEXT_PUBLIC_STUDIO_KNOWLEDGE_HIDE_NAMES): the deck's "hide document names" setting for this chat, read when the found facts show and saved through Studio's own relay.
+ * Off, or until the read answers (or when it cannot), this returns nothing and the dialog keeps its Coming-soon tag as today. A save Layout ignored reads back as it was, with a line saying so.
+ */
+function useHideNames(sessionId: string | null, active: boolean) {
+  const on = studioKnowledgeHideNamesOn()
+  const [held, setHeld] = useState<{ sid: string; hide: boolean; note: string } | null>(null)
+  const busy = useRef(false)
+  useEffect(() => {
+    if (!on || !active || !sessionId) return
+    let live = true
+    void readHideNames(sessionId).then(r => { if (live && r.ok) setHeld(h => (h && h.sid === sessionId ? h : { sid: sessionId, hide: r.hide, note: "" })) })
+    return () => { live = false }
+  }, [on, active, sessionId])
+  const toggle = useCallback(async () => {
+    if (!held || !sessionId || held.sid !== sessionId || busy.current) return
+    busy.current = true
+    const r = await saveHideNames(sessionId, !held.hide)
+    busy.current = false
+    setHeld(h => (h && h.sid === sessionId ? (r.ok ? { sid: sessionId, hide: r.hide, note: r.saved ? "" : HIDE_NAMES_NOT_SAVED } : { ...h, note: HIDE_NAMES_NOT_SAVED }) : h))
+  }, [held, sessionId])
+  return on && held && held.sid === sessionId ? { hide: held.hide, note: held.note, toggle } : null
+}
+
 export default function StudioKnowledgeSearch() {
   const state = useSyncExternalStore(subscribeKnowledgeSearch, getKnowledgeSearch, getKnowledgeSearch)
   const { resolvedTheme } = useTheme()
-  const props = useMemo(() => knowledgeMoment(state), [state])
+  const base = useMemo(() => knowledgeMoment(state), [state])
+  const names = useHideNames(state?.sessionId ?? null, base?.stage === "found" && !!base.share)
+  const props = useMemo(() => (base && names ? { ...base, showNames: !names.hide, namesNote: names.note || undefined, on: { ...base.on, names: () => { void names.toggle() } } } : base), [base, names])
   if (!props) return null
   return (
     <div className={`sv2 sv2-knowledge kn-live${resolvedTheme === "dark" ? " sv2-dk" : ""}`} data-sv2="knowledge" data-knowledge-search={props.stage} aria-live="polite">

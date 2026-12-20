@@ -129,7 +129,9 @@ ok('nothing outside the section folder, the page and this test is changed', () =
   for (const ref of ['deck1/studio-sv2-frame-1220', 'origin/uat']) { try { changed = execFileSync('git', ['diff', '--name-only', `${ref}...HEAD`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); break } catch { /* next */ } }
   // WP-8 (Knowledge search moment, NEXT_PUBLIC_STUDIO_KNOWLEDGE_SEARCH): the files that change adds or touches outside the section folder; its own proof is scripts/test-studio-knowledge-search.mjs
   const WP8 = ['hooks/use-deckster-websocket-v2.ts', 'components/builder/chat-input.tsx', 'components/builder/gdrive-composer.tsx', 'components/builder/studio-knowledge-search.tsx', 'lib/studio-knowledge-search.ts', 'lib/knowledge-local.ts', 'scripts/test-studio-knowledge-search.mjs', 'package.json']
-  const extra = changed.split('\n').filter(Boolean).filter(f => !f.startsWith(dir + '/') && f !== 'app/(app)/knowledge/page.tsx' && f !== 'scripts/test-studio-sv2-knowledge.mjs' && !WP8.includes(f))
+  // WP-7b ("This computer" entry, KN-17 hide-names toggle): the files it adds outside the section folder; its own proof is scripts/test-studio-knowledge-wp7b.mjs
+  const WP7B = ['lib/knowledge-local-entry.ts', 'lib/studio-knowledge-hide-names.ts', 'lib/studio-knowledge-hide-names-server.ts', 'app/api/studio/knowledge-hide-names/route.ts', 'scripts/test-studio-knowledge-wp7b.mjs']
+  const extra = changed.split('\n').filter(Boolean).filter(f => !f.startsWith(dir + '/') && f !== 'app/(app)/knowledge/page.tsx' && f !== 'scripts/test-studio-sv2-knowledge.mjs' && !WP8.includes(f) && !WP7B.includes(f))
   assert.deepEqual(extra, [])
 })
 
