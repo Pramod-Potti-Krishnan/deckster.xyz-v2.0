@@ -1,0 +1,311 @@
+"use client"
+// Templates, revised section (sections-v2/templates, FROZEN 17 Dec 2026), behind NEXT_PUBLIC_STUDIO_SV2_TEMPLATES (lib/studio-sections-v2.ts).
+// The container: it holds the state and wires each control of the design to a call the repo already has, or to a plain "Coming soon" notice.
+//   list, read, rename, delete, optimise, watch, save a Studio deck   hooks/use-templates.ts  (/api/templates and below, Director)
+//   upload a deck, read its progress, use as it is / with a topic     use-template-job.ts     (/api/composer-library, Composer through Director)
+//   a Studio deck's list                                              hooks/use-chat-sessions.ts (/api/sessions)
+//   a template in Studio (Director-saved templates)                   lib/studio-workflow.ts   (the same hand-off as the old page's button)
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useRouter } from 'next/navigation'
+import { useAuth } from '@/hooks/use-auth'
+import { useChatSessions } from '@/hooks/use-chat-sessions'
+import { useTemplates, type SavedTemplate, type TemplateSnapshot } from '@/hooks/use-templates'
+import { useStudioLibraryAccount } from '@/components/studio-libraries/library-account-boundary'
+import { composerRequest } from '@/lib/composer-library'
+import { composerBriefMax } from '@/lib/composer-long-brief'
+import { lastBuilderSessionKey } from '@/lib/last-builder-session'
+import { COMPOSER_TEMPLATE_DELETE_REASON, TEMPLATE_RENAME_UNAVAILABLE_REASON } from '@/lib/studio-library-manage'
+import { templateDetailReport } from '@/lib/studio-template-admission-report'
+import { templateActionHeld } from '@/lib/studio-template-progress'
+import { getStudioWorkflowHref } from '@/lib/studio-workflow'
+import { Sv2Page, Sv2Tabs, useSv2Toast } from '../frame/primitives'
+import { BadDialog, CopyDialog, DelDialog, MissDialog, MoreDialog, NameDialog, UseDialog } from './dialogs'
+import { Mid, OneScreen, ProgressCard, ReadScreen, SaveScreen, SlideScreen, Steps, StudioDecks, TemplatesList, UploadChoose, Hero, Soon, type Deck, type ReadingCard } from './screens'
+import { fileProblem, isComposerRow, nameFromFile, progressModel, shortDate, slidesOf, toTpl, unreadOf, type Tpl } from './model'
+import { COMPOSER_LIBRARY_ON, COMPOSER_NEW_TOPIC_ON, useOpenTemplate, useTemplateJob } from './use-template-job'
+import './sv2-templates.css'
+
+// The same build-time reads the old Templates page and the Template library dialog make.
+const TEMPLATES_ON = process.env.NEXT_PUBLIC_TEMPLATE_BUILDER_ENABLED === 'true'
+const MANAGE_ON = process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_LIBRARY_MANAGE === 'true'
+const ADMISSION_ON = process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_ADMISSION_REPORT === 'true'
+const LONG_BRIEF_ON = process.env.NEXT_PUBLIC_COMPOSER_LONG_BRIEF_ENABLED === 'true'
+const UNDO_MS = 8000
+
+type View = 'templates' | 'upload' | 'read' | 'slide' | 'save' | 'one' | 'studiodeck' | 'fail'
+type Dlg = null | 'miss' | 'use' | 'copy' | 'more' | 'name' | 'del' | 'bad'
+const TAB_OF: Record<View, 'templates' | 'upload' | 'studiodeck'> = { templates: 'templates', one: 'templates', fail: 'templates', upload: 'upload', read: 'upload', slide: 'upload', save: 'upload', studiodeck: 'studiodeck' }
+
+function useDark(): boolean {
+  const [dark, setDark] = useState(false)
+  useEffect(() => {
+    const root = document.documentElement
+    const read = () => setDark(root.classList.contains('dark'))
+    read()
+    const watch = new MutationObserver(read)
+    watch.observe(root, { attributes: true, attributeFilter: ['class'] })
+    return () => watch.disconnect()
+  }, [])
+  return dark
+}
+
+export function Sv2Templates() {
+  const dark = useDark()
+  const router = useRouter()
+  const { user } = useAuth()
+  const account = useStudioLibraryAccount()
+  const accountReady = account === null || account.ready
+  const { listTemplates, getTemplate, deleteTemplate, renameTemplate, reoptimizeTemplate, watchTemplateStatus, saveTemplate } = useTemplates()
+  const { loadSessions } = useChatSessions()
+  const toast = useSv2Toast()
+  const mounted = useRef(true)
+
+  const [view, setView] = useState<View>('templates')
+  const [list, setList] = useState<Tpl[] | null>(null)
+  const [id, setId] = useState<string | null>(null)
+  const [q, setQ] = useState('')
+  const [slideAt, setSlideAt] = useState(0)
+  const [place, setPlace] = useState<number | null>(null)
+  const [dlg, setDlg] = useState<Dlg>(null)
+  const [bad, setBad] = useState<{ what: string; why: string } | null>(null)
+  const [topic, setTopic] = useState('')
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [openError, setOpenError] = useState<string | null>(null)
+  const [detail, setDetail] = useState<{ id: string; snapshot: TemplateSnapshot | null; report: unknown } | null>(null)
+  const [decks, setDecks] = useState<{ state: 'loading' | 'ok' | 'error'; rows: Deck[] }>({ state: 'loading', rows: [] })
+  const [deckBusy, setDeckBusy] = useState<string | null>(null)
+  const pick = useRef<HTMLInputElement>(null)
+  const viewRef = useRef(view)
+  viewRef.current = view
+  const listRef = useRef(list)
+  listRef.current = list
+
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+
+  // ---- the list -------------------------------------------------------------------------------------------------------------------
+  const refresh = useCallback(async () => {
+    if (!TEMPLATES_ON) { setList([]); return }
+    const response = await listTemplates()
+    if (!mounted.current) return
+    if (!response) { setView(current => (current === 'templates' ? 'fail' : current)); setList(current => current ?? []); return }
+    setList(response.templates.map(toTpl))
+  }, [listTemplates])
+  useEffect(() => { if (accountReady) void refresh() }, [accountReady, refresh])
+
+  // ---- the upload and its progress -----------------------------------------------------------------------------------------------
+  const job = useTemplateJob({
+    enabled: COMPOSER_LIBRARY_ON && accountReady,
+    onTemplate: () => { void refresh() },
+    onEnd: (ended, last) => {
+      void refresh()
+      const finished = !progressModel(last, ended, Date.now(), Date.now()).end
+      if (!finished || !ended.templateId) return
+      if (viewRef.current === 'upload') { setId(ended.templateId); setView('read'); toast.say('The template is ready.') }
+      else toast.say('Your uploaded template is ready.')
+    },
+  })
+  const opener = useOpenTemplate()
+  const reading = job.phase === 'reading' && job.view && !job.view.terminal ? job.view : null
+
+  const readingLine = (done: number | null, total: number | null) => (done !== null && total !== null ? `Reading: ${done} of ${total} slides` : 'Reading')
+  const readingCard: ReadingCard | null = reading && !(reading.templateId && list?.some(t => t.id === reading.templateId))
+    ? { name: nameFromFile(job.fileName), templateId: reading.templateId, line: `Still working${reading.eta ? `, ${reading.eta}` : ''}` } : null
+  const readingFor = (t: Tpl) => (reading && reading.templateId === t.id ? readingLine(reading.slidesDone, reading.slideCount) : null)
+
+  // ---- the chosen template and what is known about its slides ---------------------------------------------------------------------
+  const tpl = list?.find(t => t.id === id) ?? null
+  useEffect(() => {
+    if (!tpl || !['one', 'read', 'slide', 'save'].includes(view) || detail?.id === tpl.id) return
+    let live = true
+    void (async () => {
+      let snapshot: TemplateSnapshot | null = null
+      let report: unknown = null
+      if (!tpl.composer) snapshot = await getTemplate(tpl.id)
+      else if (ADMISSION_ON) {
+        try { report = templateDetailReport(await composerRequest<unknown>(`templates/${encodeURIComponent(tpl.id)}`), tpl.id) } catch { report = null }
+      }
+      if (live && mounted.current) setDetail({ id: tpl.id, snapshot, report })
+    })()
+    return () => { live = false }
+  }, [tpl?.id, view, detail?.id, getTemplate]) // eslint-disable-line react-hooks/exhaustive-deps
+  const lastJob = job.ended?.job ?? job.job
+  const jobReport = lastJob && tpl && lastJob.template_id === tpl.id ? (lastJob as { admission_report?: unknown }).admission_report ?? null : null
+  const report = jobReport ?? (detail?.id === tpl?.id ? detail?.report : null) ?? null
+  const slides = useMemo(() => slidesOf(detail?.id === tpl?.id ? detail?.snapshot ?? null : null, report, tpl?.slides ?? null), [detail, tpl, report])
+  const unread = useMemo(() => unreadOf(slides, report), [slides, report])
+  const slide = slides[Math.min(slideAt, Math.max(0, slides.length - 1))]
+
+  // A Studio-deck template that is still being checked: read its status until it is ready.
+  const tplId = tpl?.id, tplState = tpl?.readiness, tplComposer = tpl?.composer
+  useEffect(() => {
+    if (!tplId || tplComposer || tplState !== 'prepared') return
+    const merge = (next: SavedTemplate) => setList(current => current?.map(t => (t.id === next.id ? toTpl({ ...t.raw, ...next }) : t)) ?? current)
+    return watchTemplateStatus(tplId, {
+      onUpdate: next => { if (mounted.current) merge(next) },
+      onReady: next => { if (mounted.current) { merge(next); toast.say('The template is ready.') } },
+    })
+  }, [tplId, tplState, tplComposer, watchTemplateStatus]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- Studio decks ----------------------------------------------------------------------------------------------------------------
+  useEffect(() => {
+    if (view !== 'studiodeck') return
+    let live = true
+    setDecks({ state: 'loading', rows: [] })
+    void loadSessions({ status: 'active', limit: 50 }).then(result => {
+      if (!live || !mounted.current) return
+      if (!result) { setDecks({ state: 'error', rows: [] }); return }
+      setDecks({ state: 'ok', rows: result.sessions.filter(s => s.finalPresentationId).map(s => ({ id: s.id, title: s.title || 'Untitled deck', slides: s.slideCount, date: shortDate(s.updatedAt), presentationId: s.finalPresentationId as string })) })
+    })
+    return () => { live = false }
+  }, [view, loadSessions])
+
+  // ---- delete, with a few seconds to take it back ---------------------------------------------------------------------------------
+  const pending = useRef<{ t: Tpl; at: number; timer: ReturnType<typeof setTimeout> } | null>(null)
+  const commitDelete = useCallback(async () => {
+    const p = pending.current
+    if (!p) return
+    pending.current = null
+    clearTimeout(p.timer)
+    const ok = await deleteTemplate(p.t.id)
+    if (!ok && mounted.current) {
+      setList(current => (current ? [...current.slice(0, p.at), p.t, ...current.slice(p.at)] : current))
+      toast.say(`${p.t.name} could not be deleted. It is back in your list.`)
+    }
+  }, [deleteTemplate]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => { void commitDelete() }, [commitDelete])
+
+  // ---- actions -------------------------------------------------------------------------------------------------------------------
+  const close = useCallback(() => { setDlg(null); setOpenError(null) }, [])
+  const choose = (file: File) => {
+    const problem = fileProblem(file)
+    if (problem) { setBad(problem); setDlg('bad'); return }
+    setDlg(null); setView('upload'); job.upload(file)
+  }
+  const openTemplate = (templateId: string) => { setId(templateId); setPlace(null); setView('one') }
+  const openRead = (templateId: string) => { setId(templateId); setSlideAt(0); setPlace(null); setView('read') }
+  const go = (next: View) => { setDlg(null); setPlace(null); setView(next); if (next === 'templates') { setQ(''); void refresh() } }
+  const turn = (d: number) => { setSlideAt(current => (current + d + slides.length) % slides.length); setPlace(null) }
+
+  const useStudio = (t: Tpl) => {
+    let sessionId: string | undefined
+    try { sessionId = user?.id || user?.email ? window.localStorage.getItem(lastBuilderSessionKey((user?.id || user?.email) as string)) || undefined : undefined } catch { /* the hand-off falls back to a new Studio */ }
+    router.push(getStudioWorkflowHref('templates', sessionId, t.id))
+  }
+  const go2studio = async (t: Tpl, withTopic: boolean) => {
+    setOpenError(null)
+    if (!t.composer) { useStudio(t); return }
+    setBusy(true)
+    const result = await opener.open(t, withTopic ? topic : undefined)
+    if (mounted.current && !result.ok) { setBusy(false); setOpenError(result.message || null) }
+  }
+
+  const saveName = async (next: string, from: 'save' | 'dialog') => {
+    if (!tpl) return
+    const wanted = next.trim()
+    if (wanted === tpl.name) { if (from === 'save') setView('one'); setDlg(null); return }
+    setBusy(true)
+    const answer = await renameTemplate(tpl.id, wanted)
+    if (!mounted.current) return
+    setBusy(false)
+    if (answer.ok) { setList(current => current?.map(t => (t.id === tpl.id ? { ...t, name: wanted } : t)) ?? current); setDlg(null); toast.say('Renamed'); if (from === 'save') setView('one') }
+    else toast.say(answer.reason === 'unavailable' ? TEMPLATE_RENAME_UNAVAILABLE_REASON : answer.reason === 'taken' ? 'You already have a template with that name.' : 'It could not be renamed. Try again.')
+  }
+
+  const doDelete = () => {
+    if (!tpl || !list) return
+    void commitDelete()
+    const at = list.findIndex(t => t.id === tpl.id)
+    const gone = tpl
+    setList(list.filter(t => t.id !== gone.id)); setId(null); setView('templates'); setDlg(null)
+    const timer = setTimeout(() => { void commitDelete() }, UNDO_MS)
+    pending.current = { t: gone, at, timer }
+    toast.say(`Deleted: ${gone.name}`, () => {
+      const p = pending.current
+      if (!p) return
+      clearTimeout(p.timer); pending.current = null
+      setList(current => (current ? [...current.slice(0, p.at), p.t, ...current.slice(p.at)] : [p.t]))
+    })
+  }
+
+  const redraw = async () => {
+    if (!tpl) return
+    const result = await reoptimizeTemplate(tpl.id)
+    if (!mounted.current) return
+    if (!result) { toast.say('It could not be drawn again. Try again.'); return }
+    setList(current => current?.map(t => (t.id === tpl.id ? toTpl({ ...t.raw, ...result }) : t)) ?? current)
+    toast.say('Deckster is drawing it again.')
+  }
+
+  const fromDeck = async (d: Deck) => {
+    setDeckBusy(d.id)
+    const saved = await saveTemplate({ name: d.title, sourceSessionId: d.id, sourcePresentationId: d.presentationId })
+    if (!mounted.current) return
+    setDeckBusy(null)
+    if (!saved) { toast.say('The deck could not be saved as a template. Try again.'); return }
+    await refresh()
+    if (!mounted.current) return
+    setId(saved.id); setName(saved.name); setView('one')
+  }
+
+  // ---- derived for the screens -----------------------------------------------------------------------------------------------------
+  const live = job.view
+  const held = (action: 'use' | 'new-topic') => (tpl && tpl.composer && live ? templateActionHeld(live, tpl.id, action) : false)
+  const model = lastJob && (job.phase === 'reading' || job.phase === 'ended') ? progressModel(lastJob, job.view, job.now, job.startedAt) : null
+  const asIsId = live?.templateId ?? null
+  const canTopicHere = COMPOSER_LIBRARY_ON && COMPOSER_NEW_TOPIC_ON
+  const useMode = tpl ? (tpl.composer ? (canTopicHere ? 'topic' : 'soon') : 'studio') : 'soon'
+  const minLen = 20
+  const tooLong = topic.trim().length > composerBriefMax(LONG_BRIEF_ON)
+
+  let body: React.ReactNode
+  if (view === 'fail') body = <Mid icon="warn" title="Your templates could not be loaded" text="Nothing is lost. Your templates and decks are safe."><button type="button" className="b pr" onClick={() => { setView('templates'); setList(null); void refresh() }}>Try again</button></Mid>
+  else if (list === null) body = <p className="mu" role="status" style={{ padding: 24 }}>Loading your templates…</p>
+  else if (view === 'templates') {
+    body = !TEMPLATES_ON ? <Mid icon="tpl" title="Your templates" text="Saved templates are not switched on here yet."><Soon what="Your saved templates" /></Mid>
+      : !list.length && !readingCard ? <Hero onFile={choose} onStudioDeck={() => go('studiodeck')} disabled={!COMPOSER_LIBRARY_ON} />
+        : <TemplatesList list={list} q={q} onQ={setQ} onOpen={openTemplate} onUpload={() => go('upload')} reading={readingCard} readingFor={readingFor} uploadOff={!COMPOSER_LIBRARY_ON} />
+  } else if (view === 'upload') {
+    const sending = job.phase === 'sending'
+    const stopped = job.phase === 'ended' && model?.end
+    body = sending || job.phase === 'reading' || stopped
+      ? <><Steps at={1} /><ProgressCard name={nameFromFile(job.fileName)} sendPct={sending ? job.sendPct : null} m={sending ? null : model} problem={job.problem} retryable={!!(job.ended?.view.retry || live?.retry)}
+        usingNow={!!opener.busy} onDismiss={job.dismiss}
+        onUseNow={model?.asIs && asIsId ? () => { void opener.open({ id: asIsId, name: nameFromFile(job.fileName) }).then(r => { if (!r.ok && r.message) toast.say(r.message) }) } : null}
+        onTryAgain={stopped && (job.ended?.view.retry || model?.lost) ? (job.file ? job.again : () => pick.current?.click()) : null} /></>
+      : <>{job.error ? <div className="msg e"><span>{job.error}</span></div> : null}<UploadChoose onFile={choose} off={!COMPOSER_LIBRARY_ON} /></>
+  } else if (view === 'studiodeck') body = <StudioDecks decks={decks.rows} state={decks.state} onPick={d => { void fromDeck(d) }} busy={deckBusy} />
+  else if (!tpl) body = <Mid icon="tpl" title="This template is not here any more" text="It may have been deleted. Your other templates are safe."><button type="button" className="b pr" onClick={() => go('templates')}>All templates</button></Mid>
+  else if (view === 'read') body = <ReadScreen slides={slides} unread={unread} unknown={!slides.some(s => s.places || s.counts)} onSlide={i => { setSlideAt(i); setPlace(null); setView('slide') }} onMiss={() => setDlg('miss')} onOk={() => { setName(tpl.name); setView('save') }} />
+  else if (view === 'slide' && slide) body = <SlideScreen s={slide} index={slideAt} total={slides.length} place={place} onPlace={setPlace} onTurn={turn} onBack={() => { setPlace(null); setView('read') }} />
+  else if (view === 'save') body = <SaveScreen name={name} onName={setName} canRename={MANAGE_ON} onBack={() => setView('read')} saving={busy} onSave={() => { void saveName(name, 'save') }} />
+  else if (view === 'one') {
+    const newTopic = tpl.composer ? canTopicHere : true
+    body = <OneScreen t={tpl} slides={slides} newTopic={newTopic} useOriginal={tpl.composer && COMPOSER_LIBRARY_ON} busy={!!opener.busy}
+      canUse={tpl.readiness === 'ready' && !held('new-topic')} useHeld={held('use') ? 'held' : null} reading={tpl.composer && held('new-topic') ? readingLine(live?.slidesDone ?? null, live?.slideCount ?? null) : null}
+      onBack={() => go('templates')} onUse={() => { setTopic(''); setOpenError(null); setDlg('use') }} onCopy={() => { setOpenError(null); setDlg('copy') }} onMore={() => { setName(tpl.name); setDlg('more') }}
+      onRedraw={() => { void redraw() }} onRead={() => openRead(tpl.id)} />
+  } else body = null
+
+  const dialog = dlg === 'bad' && bad ? <BadDialog what={bad.what} why={bad.why} onClose={close} onPick={() => { close(); pick.current?.click() }} />
+    : dlg === 'miss' ? <MissDialog unread={unread} onClose={close} onFix={u => { close(); const at = slides.findIndex(s => s.n === u.slide); if (at >= 0) { setSlideAt(at); setPlace(u.place); setView('slide') } }} />
+      : dlg === 'use' && tpl ? <UseDialog mode={useMode} topic={topic} onTopic={setTopic} onClose={close} busy={busy || !!opener.busy} error={openError ?? (tooLong ? 'That is too long.' : null)} minLen={minLen} onGo={() => { void go2studio(tpl, true) }} />
+        : dlg === 'copy' && tpl ? <CopyDialog slides={tpl.slides} onClose={close} busy={busy || !!opener.busy} error={openError} onGo={() => { void go2studio(tpl, false) }} />
+          : dlg === 'more' && tpl ? <MoreDialog t={tpl} manage={MANAGE_ON} deleteReason={isComposerRow(tpl.raw) ? COMPOSER_TEMPLATE_DELETE_REASON : null} onClose={close} onRename={() => setDlg('name')} onDelete={() => setDlg('del')} />
+            : dlg === 'name' && tpl ? <NameDialog name={name} onName={setName} onClose={close} busy={busy} onSave={() => { void saveName(name, 'dialog') }} />
+              : dlg === 'del' && tpl ? <DelDialog name={tpl.name} onClose={close} onDelete={doDelete} /> : null
+
+  const tab = TAB_OF[view]
+  return <Sv2Page section="templates" dark={dark}>
+    <div className="tp-c">
+      <div className="tl"><Sv2Tabs label="Templates" value={tab} tabs={[{ id: 'templates', label: 'Your templates' }, { id: 'upload', label: 'Upload a deck' }, { id: 'studiodeck', label: 'From a Studio deck' }]}
+        onChange={next => go(next === 'templates' ? 'templates' : next === 'upload' ? 'upload' : 'studiodeck')} />
+        {view === 'templates' && list?.length && COMPOSER_LIBRARY_ON ? <button type="button" className="b pr onlyw" onClick={() => go('upload')}>Upload a deck</button> : null}</div>
+      <div className="tp">{body}</div>
+    </div>
+    <input ref={pick} type="file" accept=".pptx" hidden onChange={e => { const f = e.target.files?.[0]; e.target.value = ''; if (f) choose(f) }} />
+    {dialog}
+    {toast.node}
+  </Sv2Page>
+}
+
