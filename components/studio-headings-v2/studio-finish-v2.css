@@ -5,9 +5,9 @@
 .sh2-frame[data-studio-finish-v2] {
   /* The width: Knowledge's box (1320px, 28px gutters, so 1264px of content), centred; the same collapse on every page (14px gutters at 760px and narrower). */
   --sf2-max: 1320px; --sf2-gutter: 28px; --sf2-top: 24px;
-  /* The type scale. Page title and subtitle are the "Your decks" heading (studio-headings-v2.css), the rest follow it. PK-2012-E: card title, body and caption are the revised pages' own sizes (measured: card title 15px/700,
+  /* The type scale. PK-2012-F: the page title is 28px/600 on all six pages (24px at 640px and narrower), the size five of the pages already had on UAT (UX-09's, NEXT_PUBLIC_STUDIO_PAGE_HEADINGS); the subtitle stays 13px. PK-2012-E: card title, body and caption are the revised pages' own sizes (measured: card title 15px/700,
      body 15px/400, caption 13.5px/400), applied to the old pages too (rule 6 below); the revised pages already have them. */
-  --sf2-title-size: 24px; --sf2-title-lh: 32px; --sf2-title-weight: 600; --sf2-title-ls: -.025em;
+  --sf2-title-size: 28px; --sf2-title-lh: 1.25; --sf2-title-weight: 600; --sf2-title-ls: -.02em;
   --sf2-sub-size: 13px; --sf2-sub-lh: 20px; --sf2-sub-color: var(--ss-muted);
   --sf2-section-size: 16px; --sf2-section-lh: 24px; --sf2-section-weight: 600;
   --sf2-card-size: 15px; --sf2-card-lh: 22px; --sf2-card-weight: 700;
@@ -34,8 +34,10 @@
 /* Templates (revised): its list sat in a narrower column of its own, centred; it takes the page's edge. */
 .sh2-frame[data-studio-finish-v2] .sv2-templates .tp { max-width: none; margin-left: 0; margin-right: 0; }
 
-/* ---- 3. One type scale. Title and subtitle (studio-headings-v2.css) take their tokens here; section titles, card titles, body and captions follow. ---- */
-.sh2-frame[data-studio-finish-v2] :is(.sh2-title h1, .studio-library[data-studio-library] .sl-heading h1, .sp-workspace .sp-heading h1, [data-studio-knowledge="true"] h1[data-studio-knowledge-role="title"], .sv2-intelligence .iv2 .ih h2) {
+/* ---- 3. One type scale. PK-2012-F: the title rule below is written with the shell attribute and both frame attributes, so it is more specific than the headings css' own 24px / 21px title rule (and than the old Templates page's own
+   24px rule), which it used to match only because the two sizes were equal.
+   Title and subtitle (studio-headings-v2.css) take their tokens here; section titles, card titles, body and captions follow. ---- */
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-finish-v2][data-studio-headings-v2] :is(.sh2-title h1, .studio-library[data-studio-library] .sl-heading h1, .sp-workspace .sp-heading h1, [data-studio-knowledge="true"] h1[data-studio-knowledge-role="title"], .sv2-intelligence .iv2 .ih h2) {
   margin: 0 0 8px; font-family: inherit; font-size: var(--sf2-title-size); line-height: var(--sf2-title-lh); font-weight: var(--sf2-title-weight); letter-spacing: var(--sf2-title-ls);
 }
 .sh2-frame[data-studio-finish-v2] :is(.sh2-title p, .studio-library[data-studio-library] .sl-heading p:not(.sl-eyebrow), .sp-workspace .sp-heading > div > p:not(.sp-eyebrow), [data-studio-knowledge="true"] .sk-page-subtitle, .sv2-intelligence .iv2 .ih p.mu) {
@@ -45,7 +47,7 @@
 .sh2-frame[data-studio-finish-v2] :is(.studio-library .sl-side-heading h2, .studio-library .sl-preview-heading h2, [data-studio-knowledge="true"] h2, .sp-intelligence h2, .sp-details-form h2, .sv2-themes .sec h3) {
   font-family: inherit; font-size: var(--sf2-section-size); line-height: var(--sf2-section-lh); font-weight: var(--sf2-section-weight); letter-spacing: 0;
 }
-@media (max-width: 640px) { .sh2-frame[data-studio-finish-v2] { --sf2-title-size: 21px; --sf2-title-lh: 28px; } }
+@media (max-width: 640px) { .sh2-frame[data-studio-finish-v2] { --sf2-title-size: 24px; } }
 
 /* ---- 4. Same parts in the same places. ---- */
 /* Tabs: one style. The revised sections' underline tabs, Your details' tabs (no boxes, no icons) and Your decks' tabs (no box) read alike; the first tab's text sits on the left edge. */
@@ -119,3 +121,20 @@
 
 /* ---- 8 (PK-2012-E). Old Intelligence's own "Back to Studio" (beside "Review brief in Studio") goes: the top bar has it. ---- */
 .sh2-frame[data-studio-finish-v2] .sp-intelligence .sp-workflow-actions > button:not(.sp-button) { display: none; }
+
+/* Your decks' own title (components/builder/studio-decks.css: 24px, a flex child with no margin of its own) takes the same size, with no margin change, so the page's title is one size with or without UX-09 marking it. */
+[data-studio-v4-shell="true"] .sh2-frame[data-studio-finish-v2][data-studio-headings-v2] main[data-studio-decks] [data-studio-deck-heading] h1 {
+  font-size: var(--sf2-title-size); line-height: var(--sf2-title-lh); font-weight: var(--sf2-title-weight); letter-spacing: var(--sf2-title-ls);
+}
+
+/* ---- 9 (PK-2012-F). The Studio UX-09 switch (NEXT_PUBLIC_STUDIO_PAGE_HEADINGS, lib/studio-page-headings.ts) is ON in UAT. It marks, from the browser after the page has loaded, the first <h1> of a page
+   (data-studio-page-heading) and the centring boxes above it (data-studio-page-container "outer" / "inner"), and its rules (components/studio-page-headings/studio-page-headings.css) set them with !important:
+   the outer box 1152px wide with 32px gutters, the inner boxes flat, the heading 28px. On the six pages that put the drawn heading block (.sh2-title) 88px inside the tabs and content (a 1152px box centred in
+   the 1264px content box) and gave Your decks and Your details the 1152px box. With the finish switch on, the finish's own box and heading win over it: the same declarations, !important, from a selector that is
+   more specific than UX-09's (the frame carries both markers). Without UX-09 nothing is marked, so these rules match nothing. ---- */
+.sh2-frame[data-studio-finish-v2][data-studio-headings-v2] :is(main[data-studio-decks], main.studio-library, main[data-studio-knowledge], main.sp-workspace, .sv2-templates, .sv2-themes, .sv2-knowledge, .sv2-intelligence .iv2, .sh2-title, .sh2-loading)[data-studio-page-container] {
+  max-width: var(--sf2-max) !important; margin-left: auto !important; margin-right: auto !important; padding-left: var(--sf2-gutter) !important; padding-right: var(--sf2-gutter) !important;
+}
+.sh2-frame[data-studio-finish-v2][data-studio-headings-v2] h1[data-studio-page-heading="true"] {
+  font-size: var(--sf2-title-size) !important; line-height: var(--sf2-title-lh) !important; font-weight: var(--sf2-title-weight) !important; letter-spacing: var(--sf2-title-ls) !important;
+}

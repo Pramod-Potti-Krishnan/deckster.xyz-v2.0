@@ -186,7 +186,7 @@ function rules(text) {
 const all = rules(stripped)
 const SCOPE = '.sh2-frame[data-studio-finish-v2]'
 const selectors = r => { const out = []; let depth = 0, cur = ''; for (const ch of r.sel) { if (ch === '(') depth++; if (ch === ')') depth--; if (ch === ',' && !depth) { out.push(cur.trim()); cur = '' } else cur += ch } out.push(cur.trim()); return out } // splits at top-level commas only (commas inside :is(...) and :not(...) stay)
-for (const r of all) for (const s of selectors(r)) ok(s.startsWith(SCOPE), 'scoped to the marker: ' + s.slice(0, 90))
+for (const r of all) for (const s of selectors(r)) ok(s.startsWith(SCOPE) || s.startsWith('[data-studio-v4-shell="true"] ' + SCOPE), 'scoped to the marker: ' + s.slice(0, 90))
 ok(all.length >= 25, 'the finish has its rules (' + all.length + ')')
 const rule = (needle, media = '') => { const hit = all.filter(r => r.sel.includes(needle) && (media ? r.media.includes(media) : !r.media)); assert.ok(hit.length, 'a rule for ' + needle); return hit }
 const decl = (r, prop) => (r.body.match(new RegExp('(?:^|;|\\s)' + prop.replace(/[-]/g, '\\-') + '\\s*:\\s*([^;]+)')) || [])[1]?.trim()
@@ -232,9 +232,15 @@ for (const target of ['.sl-heading p:not(.sl-eyebrow)', '.sp-heading > div > p:n
 eq(decl(subRule, 'color'), 'var(--sf2-sub-color)', 'the subtitle colour is the token')
 // the tokens are the "Your decks" heading's values (components/builder/studio-decks.css via the headings css)
 const headingsCss = read('components/studio-headings-v2/studio-headings-v2.css')
-for (const [token, value] of [['--sf2-title-size', '24px'], ['--sf2-title-lh', '32px'], ['--sf2-title-weight', '600'], ['--sf2-title-ls', '-.025em'], ['--sf2-sub-size', '13px'], ['--sf2-sub-lh', '20px']]) {
+for (const [token, value] of [['--sf2-sub-size', '13px'], ['--sf2-sub-lh', '20px']]) {
   eq(decl(tokens, token), value, token + ' is ' + value)
   ok(headingsCss.includes(value), token + ' value ' + value + ' is the headings css\' own')
+}
+// PK-2012-F: the title is 28px/600 on all six pages (it was the headings css' 24px): UX-09's own heading style (components/studio-page-headings/studio-page-headings.css), which five pages already show on UAT
+const ux09Css = read('components/studio-page-headings/studio-page-headings.css')
+for (const [token, value, ux] of [['--sf2-title-size', '28px', 'font-size: 28px !important'], ['--sf2-title-lh', '1.25', 'line-height: 1.25 !important'], ['--sf2-title-weight', '600', 'font-weight: 600 !important'], ['--sf2-title-ls', '-.02em', 'letter-spacing: -0.02em !important']]) {
+  eq(decl(tokens, token), value, token + ' is ' + value)
+  ok(ux09Css.includes(ux), token + ' ' + value + ' is the UX-09 heading style (' + ux + ')')
 }
 eq(decl(tokens, '--sf2-sub-color'), 'var(--ss-muted)', 'the subtitle colour is the shell\'s muted colour (the headings css\' own)')
 for (const target of ['.studio-library .sl-side-heading h2', '.studio-library .sl-preview-heading h2', '[data-studio-knowledge="true"] h2', '.sp-intelligence h2', '.sp-details-form h2', '.sv2-themes .sec h3']) {
@@ -245,7 +251,8 @@ for (const [sel, file, needle] of [['.sl-side-heading', 'components/studio-libra
   ['.sp-intelligence', 'components/studio-personal/intelligence-workspace.tsx', 'sp-intelligence'], ['.sp-details-form', 'components/studio-personal/details-workspace.tsx', 'sp-details-form'], ['.sec', 'components/studio-sections-v2/themes/views.tsx', 'sec']]) ok(read(file).includes(needle), `${sel} exists in ${file}`)
 // narrow title size
 const titleNarrow = all.find(r => r.media.includes('max-width: 640px') && r.sel === SCOPE)
-ok(titleNarrow && decl(titleNarrow, '--sf2-title-size') === '21px' && decl(titleNarrow, '--sf2-title-lh') === '28px', 'the title is 21px / 28px at 640px and narrower, as on Your decks')
+ok(titleNarrow && decl(titleNarrow, '--sf2-title-size') === '24px' && !/--sf2-title-lh/.test(titleNarrow.body), 'the title is 24px at 640px and narrower (UX-09\'s own narrow size), the line height staying 1.25 times it')
+match(ux09Css, /max-width: 640px[^]*font-size: 24px !important/, 'which is UX-09\'s narrow size')
 
 // one tab style: the revised sections' tabs, Your details' tabs and Your decks' tabs share the rules
 const tabRow = all.find(r => r.sel.includes('.sv2 .tabs') && r.sel.includes('.sp-p2-tabs') && r.sel.includes('[data-studio-decks] [role="tablist"]') && decl(r, 'border-bottom') === '1px solid var(--ss-line)')
@@ -330,6 +337,72 @@ if (sectionsBase) for (const rel of ['components/studio-libraries/library-contro
 for (const sel of ['.sv2-templates, .sv2-themes, .sv2-knowledge) { padding-top: 14px; background: transparent', '.sv2-intelligence .iv2 { padding-top: var(--sf2-top); background: transparent', 'main.studio-library { background: transparent']) ok(css.includes(sel), 'the wrapper stays see-through: ' + sel.slice(0, 50))
 for (const r of all) { const bg = decl(r, 'background'); if (bg && /(main\.studio-library|:is\(\.sv2-templates, \.sv2-themes, \.sv2-knowledge\)|\.sv2-intelligence \.iv2)$/.test(r.sel)) ok(bg === 'transparent', 'no page wrapper gets a colour of its own: ' + r.sel.slice(-40)) }
 
+
+// ---------------------------------------------------------------- 4c. PK-2012-F: the UX-09 switch (NEXT_PUBLIC_STUDIO_PAGE_HEADINGS) is on in UAT and its !important rules must not beat the finish's box and heading
+// (UAT measured: the heading block 88px inside the tabs, Your decks and Your details at the 1152px box). The cascade is checked with a small specificity calculator on the real rules of both files.
+const specOf = sel => {
+  // :is(a, b) and :not(a, b) count as their most specific argument; the rest is counted as ids, classes/attributes/pseudo-classes, elements
+  let ids = 0, cls = 0, el = 0
+  const body = sel.replace(/:(is|not|where)\(((?:[^()]|\([^()]*\))*)\)/g, (m, kind, args) => {
+    if (kind === 'where') return ''
+    let best = [0, 0, 0]
+    for (const a of args.split(/,(?![^()]*\))/)) { const v = specOf(a.trim()); if (v[0] > best[0] || (v[0] === best[0] && (v[1] > best[1] || (v[1] === best[1] && v[2] > best[2])))) best = v }
+    ids += best[0]; cls += best[1]; el += best[2]; return ''
+  })
+  ids += (body.match(/#[\w-]+/g) || []).length
+  cls += (body.match(/\.[\w-]+|\[[^\]]*\]|:(?!:)[\w-]+/g) || []).length
+  el += (body.replace(/\[[^\]]*\]/g, '').match(/(^|[\s>+~])[a-z][\w-]*/gi) || []).length
+  return [ids, cls, el]
+}
+const higher = (a, b) => a[0] !== b[0] ? a[0] > b[0] : a[1] !== b[1] ? a[1] > b[1] : a[2] > b[2]
+const ux09 = rules(ux09Css.replace(/\/\*[\s\S]*?\*\//g, ''))
+const ux09Box = ux09.find(r => r.sel.includes('[data-studio-page-container="outer"]') && !r.media), ux09Flat = ux09.find(r => r.sel.includes('[data-studio-page-container="inner"]') && !r.media), ux09Head = ux09.find(r => r.sel.includes('h1[data-studio-page-heading="true"]') && !r.media)
+ok(ux09Box && ux09Flat && ux09Head, 'UX-09 still marks its boxes and heading with these attributes (the rules the finish answers exist)')
+ok(/max-width: 1152px !important/.test(ux09Box.body) && /padding-left: 32px !important/.test(ux09Box.body), 'and the outer box is its 1152px with 32px gutters, !important')
+const BOX_TARGETS = ['main[data-studio-decks]', 'main.studio-library', 'main[data-studio-knowledge]', 'main.sp-workspace', '.sv2-templates', '.sv2-themes', '.sv2-knowledge', '.sv2-intelligence .iv2', '.sh2-title', '.sh2-loading']
+const fixBox = all.find(r => r.sel.includes('[data-studio-page-container]') && decl(r, 'max-width') === 'var(--sf2-max) !important')
+const fixHead = all.find(r => r.sel.includes('h1[data-studio-page-heading="true"]') && decl(r, 'font-size') === 'var(--sf2-title-size) !important')
+ok(fixBox && fixHead, 'the finish answers UX-09: one rule for the marked boxes, one for the marked heading')
+for (const t of BOX_TARGETS) ok(fixBox.sel.includes(t), 'the box rule reaches ' + t + ' (the same boxes as the width rule)')
+for (const [prop, val] of [['margin-left', 'auto'], ['margin-right', 'auto'], ['padding-left', 'var(--sf2-gutter)'], ['padding-right', 'var(--sf2-gutter)']]) eq(decl(fixBox, prop), val + ' !important', 'marked box: ' + prop + ' is the token, !important')
+for (const [prop, val] of [['line-height', 'var(--sf2-title-lh)'], ['font-weight', 'var(--sf2-title-weight)'], ['letter-spacing', 'var(--sf2-title-ls)']]) eq(decl(fixHead, prop), val + ' !important', 'marked heading: ' + prop + ' is the token, !important')
+const boxSpec = specOf(selectors(fixBox)[0].replace(/:is\(([^()]|\([^()]*\))*\)\[data-studio-page-container\]/, ':is(.sv2-intelligence .iv2)[data-studio-page-container]'))
+ok(higher(boxSpec, specOf(selectors(ux09Box)[0])), 'the box rule is more specific than UX-09\'s outer rule (' + boxSpec + ' > ' + specOf(selectors(ux09Box)[0]) + ')')
+ok(higher(boxSpec, specOf(selectors(ux09Flat)[0])), 'and than its flattening rule, which would remove a box\'s gutter')
+ok(higher(specOf(selectors(fixHead)[0]), specOf(selectors(ux09Head)[0])), 'the heading rule is more specific than UX-09\'s heading rule (' + specOf(selectors(fixHead)[0]) + ' > ' + specOf(selectors(ux09Head)[0]) + ')')
+
+// the title rule beats the headings css' own 24px / 21px title rules and the old Templates page's 24px rule (UAT showed that a rule of lower specificity only "worked" while the sizes were equal)
+{
+  const hRules = rules(headingsCss.replace(/\/\*[\s\S]*?\*\//g, ''))
+  const titleFix = all.find(r => decl(r, 'font-size') === 'var(--sf2-title-size)' && r.sel.includes('.sh2-title h1'))
+  const worst = (r, pred) => r.flatMap(x => selectors(x).filter(pred).map(specOf)).reduce((a, b) => higher(a, b) ? a : b, [0, 0, 0])
+  const fixSpec = selectors(titleFix).map(sl => specOf(sl.replace(/:is\(([^()]|\([^()]*\))*\)/, ':is(.studio-library[data-studio-library] .sl-heading h1)')))[0]
+  const headTitleRules = hRules.filter(r => /font-size: (24px|21px)/.test(r.body) && /h1|h2/.test(r.sel))
+  ok(headTitleRules.length >= 2, 'the headings css has its 24px and 21px title rules (' + headTitleRules.length + ')')
+  for (const r of headTitleRules) for (const sl of selectors(r)) ok(higher(fixSpec, specOf(sl)), 'the finish title rule is more specific than the headings css\' ' + sl.slice(0, 80))
+  ok(higher(fixSpec, specOf('.studio-library[data-studio-library="templates"]:has(> [data-studio-templates-fidelity="true"]) .sl-heading h1')), 'and than the old Templates page\'s own 24px title rule')
+  ok(titleFix.sel.includes('[data-studio-v4-shell="true"]') && titleFix.sel.includes('[data-studio-headings-v2]'), 'by the shell attribute and the headings attribute in front')
+}
+// Your decks' own title: the same tokens, no margin, more specific than studio-decks.css' own 24px rules
+{
+  const decksCss = read('components/builder/studio-decks.css')
+  const dr = all.find(r => r.sel.includes('[data-studio-deck-heading] h1') && decl(r, 'font-size') === 'var(--sf2-title-size)')
+  ok(dr, 'Your decks\' title has a rule on the tokens')
+  for (const [prop, val] of [['line-height', 'var(--sf2-title-lh)'], ['font-weight', 'var(--sf2-title-weight)'], ['letter-spacing', 'var(--sf2-title-ls)']]) eq(decl(dr, prop), val, 'decks title ' + prop + ' is the token')
+  ok(!/margin/.test(dr.body), 'and it changes no margin (the title stays where it was)')
+  const own = rules(decksCss.replace(/\/\*[\s\S]*?\*\//g, '')).filter(r => r.sel.includes('[data-studio-deck-heading] h1') && /font-size/.test(r.body))
+  ok(own.length >= 2, 'studio-decks.css has its 24px and 21px title rules (' + own.length + ')')
+  for (const r of own) ok(higher(specOf(selectors(dr)[0]), specOf(selectors(r)[0])), 'the decks title rule is more specific than studio-decks.css\' ' + r.sel.slice(0, 70))
+}
+// ...and UX-09's narrow heading rule (24px !important at 640px and narrower) is the finish's own narrow size, so the two agree there
+ok(ux09.some(r => r.media.includes('max-width: 640px') && /h1\[data-studio-page-heading="true"\][^]*font-size: 24px !important/.test(r.sel + '{' + r.body + '}')) && decl(narrow, '--sf2-gutter') === '14px', 'UX-09\'s narrow heading size is the finish\'s narrow size')
+// the markers the rules need: the frame carries both attributes (drawn on the six pages with the finish switch on, tested above)
+match(frameSource, /data-studio-headings-v2=\{page\} data-studio-finish-v2=\{finish \? "true" : undefined\}/, 'the frame carries data-studio-headings-v2 and data-studio-finish-v2')
+match(read('lib/studio-page-headings.ts'), /export const STUDIO_PAGE_CONTAINER_ATTR = 'data-studio-page-container'/, 'the container attribute is the one UX-09 sets')
+match(read('lib/studio-page-headings.ts'), /export const STUDIO_PAGE_HEADING_ATTR = 'data-studio-page-heading'/, 'the heading attribute is the one UX-09 sets')
+// UX-09 itself is untouched by this change (its files are the base commit's)
+if (sectionsBase) for (const rel of ['components/studio-page-headings/studio-page-headings.css', 'components/studio-page-headings/studio-page-headings-mount.tsx', 'lib/studio-page-headings.ts']) eq(read(rel), execFileSync('git', ['show', 'HEAD:' + rel], { cwd: repoRoot, encoding: 'utf8' }), rel + ' is unchanged')
+
 // ---------------------------------------------------------------- 5. mutants
 const mutants = [
   [SWITCH_FILE, "=== 'true' && STUDIO_FINISH_V2", "=== 'true' && true", 'the finish counts without its own switch'],
@@ -373,7 +446,7 @@ const cssChecks = text => {
   const t = rs.find(r => r.sel === SCOPE && r.body.includes('--sf2-max'))
   const w = rs.find(r => r.sel.includes('main[data-studio-decks]') && d(r, 'max-width') === 'var(--sf2-max)')
   return Boolean(t && w && d(t, '--sf2-max') === '1320px' && d(t, '--sf2-gutter') === '28px' && ['main.studio-library', 'main[data-studio-knowledge]', 'main.sp-workspace', '.sv2-templates', '.sv2-themes', '.sv2-knowledge', '.sv2-intelligence .iv2'].every(s => w.sel.includes(s)) &&
-    rs.every(r => selectors(r).every(s => s.startsWith(SCOPE))) && rs.find(r => r.sel.includes('.sv2 .b.pr') && d(r, 'background') === 'var(--sf2-primary-bg)') && rs.find(r => r.sel.includes('.sv2-knowledge .kn-top') && d(r, 'display') === 'none') &&
+    rs.every(r => selectors(r).every(s => s.startsWith(SCOPE) || s.startsWith('[data-studio-v4-shell="true"] ' + SCOPE))) && rs.find(r => r.sel.includes('.sv2 .b.pr') && d(r, 'background') === 'var(--sf2-primary-bg)') && rs.find(r => r.sel.includes('.sv2-knowledge .kn-top') && d(r, 'display') === 'none') &&
     rs.find(r => r.sel.includes('.sp-details .sp-context-bar > span:first-child') && d(r, 'display') === 'none') && rs.find(r => r.sel.includes('.sv2 .tabs button') && r.sel.includes('.sp-p2-tabs button') && r.sel.includes('[data-studio-decks] [role="tab"]') && d(r, 'padding') === 'var(--sf2-tab-pad)'))
 }
 ok(cssChecks(css), 'the CSS mutant check passes on the real file')
@@ -398,7 +471,7 @@ const cssChecksE = text => {
     [card, body, cap].every(r => OLD_ROOTS.every(x => r.sel.includes(x)) && SPECIMENS.every(x => r.sel.includes(x))) && d(card, 'font-weight') === 'var(--sf2-card-weight)' && body.sel.includes('[class*="uppercase"]') && body.sel.includes('[data-studio-deck-welcome] p') &&
     rs.find(r => r.sel.includes('.sp-intelligence .sp-workflow-actions > button:not(.sp-button)') && d(r, 'display') === 'none') && sw && d(sw, 'border-radius') === '0' &&
     rs.find(r => SW.every(x => r.sel.includes(x)) && r.sel.includes('[aria-pressed="true"]::after') && d(r, 'height') === '3px') && rs.find(r => r.sel.includes('.sl-mode button::before') && d(r, 'display') === 'none') &&
-    rs.every(r => selectors(r).every(s => s.startsWith(SCOPE))))
+    rs.every(r => selectors(r).every(s => s.startsWith(SCOPE) || s.startsWith('[data-studio-v4-shell="true"] ' + SCOPE))))
 }
 ok(cssChecksE(css), 'the PK-2012-E CSS mutant check passes on the real file')
 for (const [from, to, name] of [
@@ -412,6 +485,43 @@ for (const [from, to, name] of [
 ]) {
   ok(css.includes(from), `css mutant "${name}": the text it replaces exists`)
   ok(!cssChecksE(css.replace(from, () => to)), `css mutant "${name}" is caught`); killed++
+}
+
+
+// PK-2012-F CSS mutants
+const cssChecksF = text => {
+  const rs = rules(text.replace(/\/\*[\s\S]*?\*\//g, ''))
+  const d = (r, p) => (r.body.match(new RegExp('(?:^|;|\\s)' + p.replace(/-/g, '\\-') + '\\s*:\\s*([^;]+)')) || [])[1]?.trim()
+  const box = rs.find(r => r.sel.includes('[data-studio-page-container]') && d(r, 'max-width') === 'var(--sf2-max) !important')
+  const head = rs.find(r => r.sel.includes('h1[data-studio-page-heading="true"]') && d(r, 'font-size') === 'var(--sf2-title-size) !important')
+  const t = rs.find(r => r.sel === SCOPE && r.body.includes('--sf2-max'))
+  const tr = rs.find(r => d(r, 'font-size') === 'var(--sf2-title-size)' && r.sel.includes('.sh2-title h1'))
+  if (!tr) return false
+  const trSpec = specOf(selectors(tr)[0].replace(/:is\(([^()]|\([^()]*\))*\)/, ':is(.studio-library[data-studio-library] .sl-heading h1)'))
+  const hr = rules(headingsCss.replace(/\/\*[\s\S]*?\*\//g, '')).filter(r => /font-size: (24px|21px)/.test(r.body) && /h1|h2/.test(r.sel))
+  if (!hr.every(r => selectors(r).every(sl => higher(trSpec, specOf(sl))))) return false
+  if (!rs.some(r => r.sel.includes('main[data-studio-decks] [data-studio-deck-heading] h1') && d(r, 'font-size') === 'var(--sf2-title-size)' && !/margin/.test(r.body))) return false
+  if (!(box && head && t)) return false
+  const bs = specOf(selectors(box)[0].replace(/:is\(([^()]|\([^()]*\))*\)\[data-studio-page-container\]/, ':is(.sv2-intelligence .iv2)[data-studio-page-container]')), hs = specOf(selectors(head)[0])
+  return Boolean(BOX_TARGETS.every(x => box.sel.includes(x)) && higher(bs, specOf(selectors(ux09Box)[0])) && higher(bs, specOf(selectors(ux09Flat)[0])) && higher(hs, specOf(selectors(ux09Head)[0])) &&
+    ['margin-left', 'margin-right', 'padding-left', 'padding-right'].every(p => /!important$/.test(d(box, p) || '')) && ['line-height', 'font-weight', 'letter-spacing'].every(p => /!important$/.test(d(head, p) || '')) &&
+    d(t, '--sf2-title-size') === '28px' && d(t, '--sf2-title-ls') === '-.02em' && d(t, '--sf2-title-lh') === '1.25')
+}
+ok(cssChecksF(css), 'the PK-2012-F CSS mutant check passes on the real file')
+for (const [from, to, name] of [
+  ['max-width: var(--sf2-max) !important; margin-left: auto !important;', 'max-width: var(--sf2-max); margin-left: auto !important;', 'UX-09 wins the width again (no !important)'],
+  ['padding-left: var(--sf2-gutter) !important; padding-right: var(--sf2-gutter) !important;\n}', 'padding-left: var(--sf2-gutter); padding-right: var(--sf2-gutter) !important;\n}', 'UX-09 wins the gutter again'],
+  ['.sh2-frame[data-studio-finish-v2][data-studio-headings-v2] :is(main[data-studio-decks], main.studio-library, main[data-studio-knowledge], main.sp-workspace, .sv2-templates, .sv2-themes, .sv2-knowledge, .sv2-intelligence .iv2, .sh2-title, .sh2-loading)[data-studio-page-container]', '.sh2-frame[data-studio-finish-v2][data-studio-headings-v2] :is(main[data-studio-decks], main.studio-library, main[data-studio-knowledge], main.sp-workspace, .sv2-templates, .sv2-themes, .sv2-knowledge, .sv2-intelligence .iv2, .sh2-title, .sh2-loading)', 'the box rule matches every box, not the ones UX-09 marked (it would also win where UX-09 never touched)'],
+  ['.sh2-frame[data-studio-finish-v2][data-studio-headings-v2] h1[data-studio-page-heading="true"]', '.sh2-frame[data-studio-finish-v2] h1[data-studio-page-heading="true"]', 'the heading rule loses the specificity that beats UX-09'],
+  ['.sv2-intelligence .iv2, .sh2-title, .sh2-loading)[data-studio-page-container]', '.sv2-intelligence .iv2, .sh2-loading)[data-studio-page-container]', 'the drawn heading block is left to UX-09 (the live fault)'],
+  ['font-size: var(--sf2-title-size) !important; line-height', 'font-size: var(--sf2-title-size); line-height', 'UX-09 wins the heading size'],
+  ['[data-studio-v4-shell="true"] .sh2-frame[data-studio-finish-v2][data-studio-headings-v2] :is(.sh2-title h1', '.sh2-frame[data-studio-finish-v2] :is(.sh2-title h1', 'the title rule loses to the headings css\' own 24px rule (the old Templates and Intelligence fault)'],
+  ['main[data-studio-decks] [data-studio-deck-heading] h1 {\n  font-size: var(--sf2-title-size);', 'main[data-studio-decks] [data-studio-deck-heading] h1 {\n  font-size: 24px;', 'Your decks\' title is left at its own 24px'],
+  ['--sf2-title-size: 28px;', '--sf2-title-size: 24px;', 'the title is 24px again'],
+  ['--sf2-title-lh: 1.25;', '--sf2-title-lh: 32px;', 'the title line height differs from UX-09\'s'],
+]) {
+  ok(css.includes(from), `css mutant "${name}": the text it replaces exists`)
+  ok(!cssChecksF(css.replace(from, () => to)), `css mutant "${name}" is caught`); killed++
 }
 
 console.log(`studio finish v2: ok (${checks} checks, ${killed} mutants caught)`)
