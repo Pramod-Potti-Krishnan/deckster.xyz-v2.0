@@ -122,6 +122,8 @@ assert.equal(libraryAccountIsCurrent(a), true)
 // Builder components or shared providers. Consumers preserve null-context paths.
 const allowed = new Set([
   'app/(app)/studio/templates/page.tsx', 'app/(app)/studio/themes/page.tsx',
+  'components/studio-sections-v2/templates/sv2-templates.tsx', // Studio sections v2: reads the account context like the old workspace
+  'app/(app)/studio/templates/layout.tsx', // Studio sections v2: the revised Templates screen is mounted from the layout (the page stays the base page)
   'components/studio-libraries/templates-workspace.tsx',
   'components/studio-libraries/themes-workspace.tsx',
 ])
