@@ -5,6 +5,8 @@
 import { useRef, type ReactNode } from 'react'
 import { Sv2ComingSoon } from '../frame/primitives'
 import { Ic } from './icons'
+import { Enlarge, SlidePicture, Thumb, hasBoxes } from './live-parts'
+import type { Choice, LiveSrc } from './live'
 import {
   KN, STAGES, about, barWidth, cardSub, mm, plural, readHeadline,
   type Kind, type Place, type ProgressModel, type SlideInfo, type Tpl, type Unread,
@@ -48,9 +50,9 @@ export function Hero({ onFile, onStudioDeck, disabled }: { onFile: (f: File) => 
     <div><Drop onFile={onFile} disabled={disabled} /><p className="mu" style={{ marginTop: 14, textAlign: 'center' }}>or <button type="button" className="lk" onClick={onStudioDeck}>use a deck you built in Studio</button></p></div></div>
 }
 
-export function TemplateCard({ t, onOpen, reading }: { t: Tpl; onOpen: () => void; reading?: string | null }) {
+export function TemplateCard({ t, onOpen, reading, onBad }: { t: Tpl; onOpen: () => void; reading?: string | null; onBad?: () => void }) {
   return <button type="button" className="cd" onClick={onOpen}>
-    {reading ? <span className="pic no rdn"><span className="spin" aria-label="Working" /><em>{reading}</em></span> : <Pic />}
+    {reading ? <span className="pic no rdn"><span className="spin" aria-label="Working" /><em>{reading}</em></span> : t.cover !== undefined ? <Thumb src={t.cover} onBad={onBad} fallback={<Pic />} /> : <Pic />}
     <b>{t.name}</b><span className="mu">{cardSub(t)}</span>
     {reading ? <span className="mu"><span className="st wait">Still working</span></span> : null}
   </button>
@@ -60,9 +62,12 @@ export function ReadingTile({ card }: { card: ReadingCard }) {
   return <div className="cd"><span className="pic no rdn"><span className="spin" aria-label="Working" /><em>Reading</em></span><b>{card.name}</b><span className="mu"><span className="st wait">{card.line}</span></span></div>
 }
 
-export function TemplatesList({ list, q, onQ, onOpen, onUpload, reading, readingFor, uploadOff }: {
+/** Live only: how many templates have no previews, whether they are being drawn now, and the button that draws them ("Draw the previews", TP2-3). */
+export interface DrawProps { missing: number; drawing: boolean; onDraw: () => void }
+
+export function TemplatesList({ list, q, onQ, onOpen, onUpload, reading, readingFor, uploadOff, draw, onBad }: {
   list: Tpl[]; q: string; onQ: (v: string) => void; onOpen: (id: string) => void; onUpload: () => void
-  reading: ReadingCard | null; readingFor: (t: Tpl) => string | null; uploadOff: boolean
+  reading: ReadingCard | null; readingFor: (t: Tpl) => string | null; uploadOff: boolean; draw?: DrawProps; onBad?: () => void
 }) {
   const hit = list.filter(t => t.name.toLowerCase().includes(q.toLowerCase()))
   return <>
@@ -71,10 +76,15 @@ export function TemplatesList({ list, q, onQ, onOpen, onUpload, reading, reading
       <p className="mu">{plural(list.length, 'template')}</p>
       {uploadOff ? null : <Btn cls="pr onlyn" icon="up" onClick={onUpload}>Upload a deck</Btn>}
     </div>
-    {q ? null : <div className="msg q"><Ic n="img" z={20} /><span>These {list.length} were uploaded before previews existed. They work; Deckster can draw their previews now.</span><Soon what="Draw the previews" /></div>}
+    {q ? null : draw ? (draw.missing > 0 || draw.drawing
+      ? <div className="msg q" data-live-draw><Ic n="img" z={20} /><span>{draw.drawing ? 'Deckster is drawing the previews. Each one appears here as soon as it is ready.'
+          : draw.missing === 1 ? 'One template was uploaded before previews existed. It works; Deckster can draw its preview now.'
+            : `These ${draw.missing} were uploaded before previews existed. They work; Deckster can draw their previews now.`}</span>
+        <Btn cls="pr" onClick={draw.onDraw} disabled={draw.drawing}>{draw.drawing ? 'Drawing the previews…' : 'Draw the previews'}</Btn></div> : null)
+      : <div className="msg q"><Ic n="img" z={20} /><span>These {list.length} were uploaded before previews existed. They work; Deckster can draw their previews now.</span><Soon what="Draw the previews" /></div>}
     {hit.length || reading ? <div className="cards big">
       {reading && !q ? <ReadingTile card={reading} /> : null}
-      {hit.map(t => <TemplateCard key={t.id} t={t} onOpen={() => onOpen(t.id)} reading={readingFor(t)} />)}
+      {hit.map(t => <TemplateCard key={t.id} t={t} onOpen={() => onOpen(t.id)} reading={readingFor(t)} onBad={onBad} />)}
       {!q && !uploadOff ? <button type="button" className="cd" onClick={onUpload}><span className="pic upl"><Ic n="up" z={22} /><b>Upload a deck</b></span></button> : null}
     </div> : <div className="ls" style={{ padding: 44, textAlign: 'center' }}><h3>No template has that name</h3><p className="mu" style={{ margin: '6px 0 14px' }}>Show them all, or upload a deck as a new one.</p>
       <div className="acts2" style={{ justifyContent: 'center' }}><Btn onClick={() => onQ('')}>Show all</Btn>{uploadOff ? null : <Btn cls="pr" onClick={onUpload}>Upload a deck</Btn>}</div></div>}
@@ -94,9 +104,11 @@ export function UploadChoose({ onFile, off }: { onFile: (f: File) => void; off: 
 }
 
 /** The reading card. `m` is null while the file is still being sent. */
-export function ProgressCard({ name, sendPct, m, problem, retryable, onUseNow, onTryAgain, onDismiss, usingNow }: {
+export function ProgressCard({ name, sendPct, m, problem, retryable, onUseNow, onTryAgain, onDismiss, usingNow, typical }: {
   name: string; sendPct: number | null; m: ProgressModel | null; problem: string | null; retryable: boolean
   onUseNow: (() => void) | null; onTryAgain: (() => void) | null; onDismiss: () => void; usingNow: boolean
+  /** Live only: undefined = today's "Coming soon"; null = the service has no typical time yet (shows nothing); a string = the line. */
+  typical?: string | null
 }) {
   const end = !!m?.end
   const stage = m?.stage ?? 0
@@ -117,7 +129,7 @@ export function ProgressCard({ name, sendPct, m, problem, retryable, onUseNow, o
       : `Still working.${m?.heartbeatS != null ? ` Last update ${m.heartbeatS} s ago.` : ''}`}</p>}
     {problem ? <p className="mu sm" role="status">{problem}</p> : null}
     {!sending && !known && !end ? <Soon what="Slides done and time left" note="the service has not sent them yet" /> : null}
-    {!sending && !end && known && stage < 3 ? <p className="mu sm">Typical time for a deck of this size <span className="soon">Coming soon</span></p> : null}
+    {!sending && !end && known && stage < 3 ? (typical === undefined ? <p className="mu sm">Typical time for a deck of this size <span className="soon">Coming soon</span></p> : typical ? <p className="mu sm" data-live-typical>{typical}</p> : null) : null}
     {sending || known || end ? STAGES.map((r, i) => {
       const stop = end ? stage : -1
       const d = !sending && (end ? i < stop : i < stage), n = !sending && !end && i === stage, x = end && i === stop
@@ -137,8 +149,10 @@ export function ProgressCard({ name, sendPct, m, problem, retryable, onUseNow, o
 
 // ---- What was read (TP2-6, 15) ---------------------------------------------------------------------------------------------------------
 
-export function ReadScreen({ slides, unread, onSlide, onMiss, onOk, unknown }: {
+export function ReadScreen({ slides, unread, onSlide, onMiss, onOk, unknown, thumb, onBad }: {
   slides: SlideInfo[]; unread: Unread[]; onSlide: (i: number) => void; onMiss: () => void; onOk: () => void; unknown: boolean
+  /** Live only: the picture of slide n (small size), or null. */
+  thumb?: (n: number) => LiveSrc | null; onBad?: () => void
 }) {
   return <>
     <Steps at={2} />
@@ -146,7 +160,7 @@ export function ReadScreen({ slides, unread, onSlide, onMiss, onOk, unknown }: {
       {unread.length ? <Btn icon="warn" onClick={onMiss}>See the {plural(unread.length, 'place')} it could not read</Btn> : null}
       <Btn cls="pr" onClick={onOk}>Looks right</Btn></div>
     <div className="rd"><div><div className="ls lk2"><h4>The look</h4><Soon what="Colours, type, bands and logo" /></div></div>
-      <div className="cards">{slides.map((s, i) => <button type="button" className="cd" key={s.n} onClick={() => onSlide(i)}><Pic /><b>{s.n}. {s.title}</b>
+      <div className="cards">{slides.map((s, i) => <button type="button" className="cd" key={s.n} onClick={() => onSlide(i)}>{thumb ? <Thumb src={thumb(s.n)} onBad={onBad} fallback={<Pic />} /> : <Pic />}<b>{s.n}. {s.title}</b>
         <span className={`st ${s.partly ? 'hold' : ''}`}>{s.partly ? 'Partly read' : s.places ? plural(s.places.length, 'place') : s.counts ? plural(s.counts.editable, 'place') : 'Read'}</span></button>)}</div></div>
   </>
 }
@@ -155,14 +169,18 @@ export function ReadScreen({ slides, unread, onSlide, onMiss, onOk, unknown }: {
 
 const KindBadge = ({ k }: { k: Kind }) => <span className={`ky ${k}`}><Ic n={KN[k][1]} z={17} /></span>
 
-function PlaceDetail({ p, onBack }: { p: Place; onBack: () => void }) {
+function PlaceDetail({ p, onBack, onChoice, saving }: { p: Place; onBack: () => void; onChoice?: (c: Choice) => void; saving?: boolean }) {
   const k = KN[p.kind]
+  const choosable = !!onChoice && !!p.id && p.measured === false
   return <div className="ls pad"><p className="mu sm">{k[0]}</p><h3 style={{ margin: '2px 0 10px' }}>{p.name}</h3>
     {p.kind === 'x' ? <>
       <p>Deckster sees this, but cannot measure the boxes inside. New words could break it, so none are written here.</p>
+      {choosable ? <div className="opt one" data-live-choice>
+        <button type="button" onClick={() => onChoice?.('stay')} disabled={saving} aria-pressed={p.choice !== 'leave'}><b>Keep it as in your file</b><span className="mu sm">The same words every time</span></button>
+        <button type="button" onClick={() => onChoice?.('leave')} disabled={saving} aria-pressed={p.choice === 'leave'}><b>Leave it out</b><span className="mu sm">The place stays empty for you</span></button></div> : <>
       <div className="opt one"><button type="button" disabled aria-pressed="true"><b>Keep it as in your file</b><span className="mu sm">The same words every time</span></button>
         <button type="button" disabled aria-pressed="false"><b>Leave it out</b><span className="mu sm">The place stays empty for you</span></button></div>
-      <div style={{ marginTop: 12 }}><Soon what="Choosing for each place" /></div>
+      <div style={{ marginTop: 12 }}><Soon what="Choosing for each place" /></div></>}
     </> : <>
       <p>{p.asPicture ? 'In your file this chart is only a picture, so it has no figures to change. It stays as it is' : k[2]}.</p>
       {p.stays && !p.asPicture ? <p className="mu sm" style={{ marginTop: 6 }}>It is the same on every deck made from this template.</p> : null}
@@ -174,8 +192,11 @@ function PlaceDetail({ p, onBack }: { p: Place; onBack: () => void }) {
     <div style={{ marginTop: 18 }}><button type="button" className="lk" onClick={onBack}><Ic n="back" z={17} />All places on this slide</button></div></div>
 }
 
-export function SlideScreen({ s, index, total, place, onPlace, onTurn, onBack }: {
-  s: SlideInfo; index: number; total: number; place: number | null; onPlace: (i: number | null) => void; onTurn: (d: number) => void; onBack: () => void
+/** Live only: the slide's picture, the canvas the boxes are measured on, and what the choice buttons do. */
+export interface SlideLive { src: LiveSrc | null; canvas: { w: number; h: number }; onEnlarge: () => void; onBad: () => void; onChoice: (c: Choice) => void; saving: boolean }
+
+export function SlideScreen({ s, index, total, place, onPlace, onTurn, onBack, live }: {
+  s: SlideInfo; index: number; total: number; place: number | null; onPlace: (i: number | null) => void; onTurn: (d: number) => void; onBack: () => void; live?: SlideLive
 }) {
   const places = s.places, a = place !== null && places ? places[place] : null
   const unread = places?.filter(p => p.kind === 'x').length ?? 0
@@ -183,10 +204,12 @@ export function SlideScreen({ s, index, total, place, onPlace, onTurn, onBack }:
     <button type="button" className="lk" onClick={onBack}><Ic n="back" z={17} />All slides</button>
     <div className="hd" style={{ margin: '6px 0 14px' }}><div><h3>{s.n}. {s.title}</h3><p className="mu">{s.partly ? (unread ? `Partly read. ${unread === 1 ? 'One place needs' : `${unread} places need`} your decision.` : 'Partly read.') : 'Read fully.'}</p></div>
       <Btn icon="left" onClick={() => onTurn(-1)} disabled={total < 2}>Previous</Btn><Btn icon="ch" onClick={() => onTurn(1)} disabled={total < 2}>Next</Btn></div>
-    <div className="side"><div><div className="pv big"><Pic /></div>
-      <p className="mu sm" style={{ marginTop: 10 }}>{places ? 'Select a place in the list.' : ''}</p>
-      <div style={{ marginTop: 10 }}><Soon what="Each place marked on the slide" /></div></div>
-      {a ? <PlaceDetail p={a} onBack={() => onPlace(null)} />
+    <div className="side"><div>{live && (live.src || hasBoxes(places)) ? <SlidePicture src={live.src} canvas={live.canvas} places={places ?? []} selected={place} onPlace={onPlace} onBad={live.onBad} /> : <div className="pv big"><Pic /></div>}
+      {live && hasBoxes(places) ? <><p className="mu sm" style={{ marginTop: 10 }}>Select a place on the slide, or in the list.</p>{live.src ? <div style={{ marginTop: 6 }}><Enlarge onClick={live.onEnlarge} /></div> : <p className="mu sm" style={{ marginTop: 4 }}>There is no picture of this slide, so the places are drawn on an empty one.</p>}</> : <>
+        <p className="mu sm" style={{ marginTop: 10 }}>{places ? 'Select a place in the list.' : ''}</p>
+        {live && live.src ? <div style={{ marginTop: 6 }}><Enlarge onClick={live.onEnlarge} /></div> : null}
+        <div style={{ marginTop: 10 }}><Soon what="Each place marked on the slide" /></div></>}</div>
+      {a ? <PlaceDetail p={a} onBack={() => onPlace(null)} onChoice={live?.onChoice} saving={live?.saving} />
         : <div className="ls">{places ? places.map((p, n) => <button type="button" className="rw pr2" key={n} onClick={() => onPlace(n)}><KindBadge k={p.kind} /><span><b>{p.name}</b><span className="mu sm">{KN[p.kind][2]}</span></span><span className="ch mu"><Ic n="ch" /></span></button>)
           : s.counts ? [['t', plural(s.counts.editable, 'editable place')], ['p', `${s.counts.picture} kept as ${s.counts.picture === 1 ? 'a picture' : 'pictures'}`], ['x', `${s.counts.dropped + s.counts.textListed} left out`]].filter(r => !r[1].startsWith('0 ')).map(r =>
             <div className="rw pr2" key={r[0]}><KindBadge k={r[0] as Kind} /><span><b>{r[1]}</b></span><span /></div>) : <div className="rw pr2"><span /><span className="mu">The places of this slide are not available yet.</span><span /></div>}</div>}</div>
@@ -195,8 +218,11 @@ export function SlideScreen({ s, index, total, place, onPlace, onTurn, onBack }:
 
 // ---- Save (TP2-16, 17) -----------------------------------------------------------------------------------------------------------------
 
-export function SaveScreen({ name, onName, canRename, onBack, onSave, saving }: {
-  name: string; onName: (v: string) => void; canRename: boolean; onBack: () => void; onSave: () => void; saving: boolean
+/** Live only: which of the two the person chose, the buttons that choose, and the pictures that show how the slides will look. */
+export interface SaveLive { keep: boolean; onKeep: (keep: boolean) => void; thumb: (n: number) => LiveSrc | null; onBad: () => void }
+
+export function SaveScreen({ name, onName, canRename, onBack, onSave, saving, live }: {
+  name: string; onName: (v: string) => void; canRename: boolean; onBack: () => void; onSave: () => void; saving: boolean; live?: SaveLive
 }) {
   return <>
     <Steps at={3} />
@@ -204,11 +230,15 @@ export function SaveScreen({ name, onName, canRename, onBack, onSave, saving }: 
       <label className="fld"><span>Name</span><input type="text" value={name} onChange={e => onName(e.target.value)} disabled={!canRename} /></label>
       {canRename ? null : <div style={{ marginBottom: 16 }}><Soon what="Renaming a template" /></div>}
       <h4 style={{ margin: '6px 0 10px' }}>What should the template keep?</h4>
+      {live ? <div className="opt one" data-live-keep>
+        <button type="button" onClick={() => live.onKeep(false)} disabled={saving} aria-pressed={!live.keep}><b>The design only</b><span className="mu sm">The look and the places. The old words, figures and pictures are removed.</span></button>
+        <button type="button" onClick={() => live.onKeep(true)} disabled={saving} aria-pressed={live.keep}><b>The design and the original content</b><span className="mu sm">You can also start from an exact copy. Choose this only for material you may keep.</span></button></div> : <>
       <div className="opt one"><button type="button" disabled aria-pressed="true"><b>The design only</b><span className="mu sm">The look and the places. The old words, figures and pictures are removed.</span></button>
         <button type="button" disabled aria-pressed="false"><b>The design and the original content</b><span className="mu sm">You can also start from an exact copy. Choose this only for material you may keep.</span></button></div>
-      <div style={{ marginTop: 12 }}><Soon what="Removing the old words and pictures" note="the template is saved as uploaded" /></div>
+      <div style={{ marginTop: 12 }}><Soon what="Removing the old words and pictures" note="the template is saved as uploaded" /></div></>}
       <div className="ft2"><Btn onClick={onBack}>Back</Btn><Btn cls="pr" onClick={onSave} disabled={!name.trim() || saving}>Save the template</Btn></div></div>
-      <div><p className="mu sm" style={{ marginBottom: 8 }}>How its slides will look in your library</p><Pic /><div className="tri"><Pic /><Pic /><Pic /></div></div></div>
+      <div><p className="mu sm" style={{ marginBottom: 8 }}>How its slides will look in your library</p>
+        {live ? <><Thumb src={live.thumb(1)} onBad={live.onBad} fallback={<Pic />} /><div className="tri">{[2, 3, 4].map(n => <Thumb key={n} src={live.thumb(n)} onBad={live.onBad} fallback={<Pic />} />)}</div></> : <><Pic /><div className="tri"><Pic /><Pic /><Pic /></div></>}</div></div>
   </>
 }
 
@@ -217,6 +247,8 @@ export function SaveScreen({ name, onName, canRename, onBack, onSave, saving }: 
 export interface OneProps {
   t: Tpl; slides: SlideInfo[]; canUse: boolean; useHeld: string | null; useOriginal: boolean; newTopic: boolean; busy: boolean
   onBack: () => void; onUse: () => void; onCopy: () => void; onMore: () => void; onRedraw: () => void; onRead: () => void; reading: string | null
+  /** Live only: the picture of slide n (small size), or null. */
+  thumb?: (n: number) => LiveSrc | null; onBad?: () => void
 }
 
 export function OneScreen(p: OneProps) {
@@ -233,7 +265,7 @@ export function OneScreen(p: OneProps) {
     {w ? <div className="msg q"><Ic n="eye" z={20} /><span>Deckster draws every slide once and looks at it.</span></div>
       : f ? <div className="msg e"><Ic n="warn" z={20} /><span>The preview could not be drawn, so this template is not ready.</span><Btn cls="lk" onClick={p.onRedraw}>Draw it again</Btn></div> : null}
     <p style={{ margin: '0 0 14px' }}><button type="button" className="lk" onClick={p.onRead}>See what was read</button></p>
-    <div className="cards big">{p.slides.map(s => <div className="cd" key={s.n}><Pic /><b>{s.n}. {s.title}</b>
+    <div className="cards big">{p.slides.map(s => <div className="cd" key={s.n}>{p.thumb ? <Thumb src={p.thumb(s.n)} onBad={p.onBad} fallback={<Pic />} /> : <Pic />}<b>{s.n}. {s.title}</b>
       {w || f ? null : <span className="mu">{s.kinds.length ? s.kinds.join(', ') : s.counts ? plural(s.counts.editable, 'place') : ''}</span>}</div>)}</div>
   </>
 }
