@@ -43,11 +43,13 @@ export function AskDialog({ src, canContinue, onContinue, onClose }: { src: SrcK
 }
 
 /** KN-4 and KN-5. `editable` false = choosing where it looks has no service yet: the dialog says so and only closes. */
-export function FoldDialog({ src, all, picked, folders, editable, onAll, onToggle, onSave, onClose }: {
+export function FoldDialog({ src, all, picked, folders, editable, loading, error, busy, onAll, onToggle, onSave, onClose }: {
   src: SrcKey; all: boolean; picked: number[]; folders: string[]; editable: boolean
+  /** Live data only (NEXT_PUBLIC_STUDIO_KNOWLEDGE_LIVE): the folder list is being fetched / could not be fetched / a save is under way. */
+  loading?: boolean; error?: string | null; busy?: boolean
   onAll: (all: boolean) => void; onToggle: (i: number, on: boolean) => void; onSave: () => void; onClose: () => void
 }) {
-  const ok = all || picked.length > 0
+  const ok = (all || picked.length > 0) && !busy
   return <Sv2Dialog title="Where may Deckster look?" onClose={onClose}
     footer={editable ? <><button type="button" className="b" onClick={onClose}>Cancel</button><button type="button" className="b p" disabled={!ok} onClick={onSave}>Save</button></> : <button type="button" className="b p" onClick={onClose}>Close</button>}>
     {editable ? <>
@@ -55,7 +57,8 @@ export function FoldDialog({ src, all, picked, folders, editable, onAll, onToggl
         <button type="button" aria-pressed={all} onClick={() => onAll(true)}><b>The whole drive</b><span className="mu sm">Simplest. New files are included.</span></button>
         <button type="button" aria-pressed={!all} onClick={() => onAll(false)}><b>Only some folders</b><span className="mu sm">You choose. The rest is never searched.</span></button>
       </div>
-      {all ? null : <div style={{ marginTop: 14 }}>{folders.map((x, i) => <label className="ck" key={x}><input type="checkbox" checked={picked.includes(i)} onChange={e => onToggle(i, e.target.checked)} /><span>{x}</span><span className="mu"><Ic n="folder" z={18} /></span></label>)}</div>}
+      {error ? <p className="mu" role="alert" style={{ marginTop: 14 }}>{error}</p> : all ? null : loading ? <p className="mu" role="status" style={{ marginTop: 14 }}>Looking at your folders…</p>
+        : loading === false && !folders.length ? <p className="mu" style={{ marginTop: 14 }}>No folders were found.</p> : <div style={{ marginTop: 14 }}>{folders.map((x, i) => <label className="ck" key={x}><input type="checkbox" checked={picked.includes(i)} onChange={e => onToggle(i, e.target.checked)} /><span>{x}</span><span className="mu"><Ic n="folder" z={18} /></span></label>)}</div>}
     </> : <>
       <p className="mu" style={{ marginBottom: 12 }}>{SOURCES[src].name} today lets Deckster read the files you pick.</p>
       <Sv2ComingSoon what="Choosing the whole drive, or only some folders" />

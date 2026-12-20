@@ -52,10 +52,10 @@ async function gate(): Promise<Gate> {
   return g
 }
 
-class IdentityUnavailable extends Error {}
+export class IdentityUnavailable extends Error {} // exported for lib/knowledge-live-server.ts (WP-7): it reuses this owner-library token instead of adding a sixth mint site
 
 /** K-06 token for this owner, connector-scoped. Throws IdentityUnavailable (fail closed) when the secret is not set. */
-function connectorIdentityHeader(ownerId: string): Record<string, string> {
+export function connectorIdentityHeader(ownerId: string): Record<string, string> {
   const secret = researcherSessionTokenSecret()
   const minted = secret ? mintResearcherSessionToken({ secret, sessionId: connectorSessionId(ownerId), userId: ownerId, ttlSeconds: CONNECTOR_TOKEN_TTL_SECONDS }) : null
   if (!minted) throw new IdentityUnavailable('connector identity not configured')
