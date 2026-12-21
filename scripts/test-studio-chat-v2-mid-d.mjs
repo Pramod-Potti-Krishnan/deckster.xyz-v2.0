@@ -22,6 +22,7 @@ import { createRequire } from 'node:module'
 import ts from 'typescript'
 import { CHAT_V2_MARKER_RE, CHAT_V2_FILES, stripChatV2 } from './studio-chat-v2-strip.mjs'
 import { CHAT_V2_MID_D_MARKER_RE, CHAT_V2_MID_D_FILES, CHAT_V2_MID_D_NEW_FILES, CHAT_V2_MID_D_K_STRIP, CHAT_V2_MID_D_SCOPE_FILES, stripChatV2MidD } from './studio-chat-v2-mid-d-strip.mjs'
+import { stripChatV2L2 } from './studio-chat-v2-l2-strip.mjs' // PK-2012-L2: the few lines PK's rulings changed in K's test come back first
 import { stripChatV2MidB } from './studio-chat-v2-mid-b-strip.mjs' // CHAT-V2-MID-B (PK-2012-L slice B): slice B adds one marked line to K's strip and two registry lines; they come out first
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
@@ -149,7 +150,7 @@ function markerSuite(o = {}) {
   nomatch(stripChatV2(REGISTRY, registryText), /PK-2012-L slice/, "K's strip takes this slice's registry lines out")
   eq(stripChatV2(REGISTRY, stripChatV2MidD(REGISTRY, registryText)), stripChatV2(REGISTRY, registryText), "the two strips agree on the registry")
   for (const rel of ['app/builder/page.tsx', 'components/builder/chat-input.tsx', WELCOME, VOICE]) ok(typeof stripChatV2(rel, 'x') === 'string', `K's strip leaves ${rel} text alone`)
-  eq(read(KTEST), baseSource(KTEST) ?? read(KTEST), "K's test is untouched")
+  eq(stripChatV2L2(KTEST, read(KTEST)), baseSource(KTEST) ?? read(KTEST), "K's test is untouched (PK-2012-L2's lines put back first)")
 }
 
 // ================================================================ 2. the words
@@ -396,7 +397,7 @@ function cssSuite(text) {
   eq(decl(photo, 'width'), '44px', 'Maya\'s photo 44 px'); eq(decl(photo, 'height'), '44px', '44 px'); eq(decl(photo, 'border-radius'), '999px', 'round')
   eq(decl(photo, 'box-shadow'), '0 0 0 2px var(--cv2-ring), 0 0 0 3px var(--cv2-teal2)', 'a ring of the panel colour, then a teal ring')
   const heading = rule('[data-studio-chat-v2-welcome-heading]')
-  match(decl(heading, 'font'), /^600 19px\/1\.3 "Source Serif 4", Georgia/, 'the heading: 19 px, 600, serif')
+  match(decl(heading, 'font'), /^600 28px\/1\.25 "Source Serif 4", Georgia/, 'the heading: 28 px, 600, serif (PK-2012-L2)')
   eq(decl(rule('[data-studio-chat-v2-welcome-help]'), 'font-size'), '13.5px', 'the line of help 13.5 px')
   eq(decl(rule('[data-studio-chat-v2-welcome-eyebrow]'), 'font-size'), '12px', 'the eyebrow 12 px')
   // the starters
@@ -510,7 +511,7 @@ const cssMutants = [
   ['--cv2-teal: #2f6f72;', '--cv2-teal: #3b82f6;', 'off-palette teal'],
   ['{ display: block; flex: none; width: 44px; height: 44px; }', '{ display: block; flex: none; width: 40px; height: 40px; }', 'a smaller photo box'],
   ['display: block; width: 44px; height: 44px; border-radius: 999px;', 'display: block; width: 36px; height: 36px; border-radius: 999px;', 'a 36 px photo'],
-  ['font: 600 19px/1.3 "Source Serif 4"', 'font: 600 16px/1.3 "Source Serif 4"', 'a small heading'],
+  ['font: 600 28px/1.25 "Source Serif 4"', 'font: 600 16px/1.25 "Source Serif 4"', 'a small heading'],
   ['min-height: 48px;', 'min-height: 30px;', 'starters below the touch size'],
   ['[data-studio-chat-v2-starter]:focus-visible { outline: 2px solid var(--cv2-teal2); outline-offset: 2px; }', '[data-studio-chat-v2-starter]:focus-visible { outline: none; }', 'no focus ring'],
   ['[data-studio-chat-v2-starter] > small { grid-column: 2; grid-row: 2; min-width: 0; font-size: 12px;', '[data-studio-chat-v2-starter] > small { grid-column: 2; grid-row: 2; min-width: 0; font-size: 10px;', 'a 10 px line under the label'],

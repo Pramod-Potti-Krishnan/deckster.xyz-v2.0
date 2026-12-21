@@ -9,7 +9,7 @@
 //   3. the pure rules: the header words, the connection words, the four speeds over the existing levels and gate (Light, Medium, High, Extra High; High and Extra High "Soon" while the gate hides L3/L4), the dot, the per-deck memory, the one-step reconcile;
 //   4. the box drawn: one rounded box, + left, speed / microphone / Send right, Stop in Send's place, chips inside, both menus, the advanced switches, the knowledge remedy, none of the removed pieces;
 //   5. the box run (a hook runner clicks it): a speed chosen and a switch changed call the page's own handlers and are kept per deck and as the last choice; a new deck gets the last choice, a fresh account
-//      gets all three switches on, a locked deck is left alone, "Your knowledge" waits for its access, a change made elsewhere is followed; + menu rows, side pickers, chips, Stop, microphone;
+//      gets Web search on and the other two off, a locked deck is left alone, "Your knowledge" waits for its access, a change made elsewhere is followed; + menu rows, side pickers, chips, Stop, microphone;
 //   6. the header drawn and run: photo, dot, title, line, Call / Video / History / New chat in that order and wired to the page's handlers;
 //   7. the composer branch and the page line pass the composer's and the page's own state and handlers (no new wire field), and draw none of the removed pieces;
 //   8. the CSS: every selector scoped to the switch's markers, the design's palette and sizes (32 px bottom buttons, 18 px box radius, the meter, 16 px menus, the switch), a dark block, no grey or black;
@@ -265,12 +265,12 @@ function libSuite(o = {}) {
   deepEq(L.chatV2Advanced({ web: true, deep: true, knowledge: false }, false), { off: 0, label: 'All sources on', dot: false }, 'Your knowledge not usable yet: it does not count')
   eq(L.chatV2Advanced({ web: false, deep: false, knowledge: false }, true).label, '3 off', 'N off')
   deepEq(L.CHAT_V2_SWITCHES.map(s => [s.id, s.title, s.caption]), [['web', 'Web search', 'Live facts and figures from the web'], ['deep', 'Deep research', 'Longer research on the topic'], ['knowledge', 'Your knowledge', 'Your connected drives and documents']], 'the three switches')
-  eq(L.CHAT_V2_WORDS.footnote, 'On by default. Changes apply to this deck; we remember them for next time.', 'the footnote')
+  eq(L.CHAT_V2_WORDS.footnote, 'Web search is on by default. Changes apply to this deck; we remember them for next time.', 'the footnote')
   eq(L.CHAT_V2_WORDS.placeholder, 'Ask for a change, or describe a new deck…', 'the placeholder')
   // kept per deck, remembered for next time
-  deepEq(L.CHAT_V2_DEFAULT_PREFS, { speed: 'auto', web: true, deep: true, knowledge: true }, 'defaults: all three on, the speed left to Deckster')
+  deepEq(L.CHAT_V2_DEFAULT_PREFS, { speed: 'auto', web: true, deep: false, knowledge: false }, 'defaults: Web search on, Deep research and Your knowledge off, the speed left to Deckster (PK-2012-L2)')
   const st = memoryStorage()
-  deepEq(L.chatV2ReadPrefs(st, 'a1', 'd1'), { prefs: { speed: 'auto', web: true, deep: true, knowledge: true }, from: 'default' }, 'nothing stored: defaults')
+  deepEq(L.chatV2ReadPrefs(st, 'a1', 'd1'), { prefs: { speed: 'auto', web: true, deep: false, knowledge: false }, from: 'default' }, 'nothing stored: defaults')
   L.chatV2WritePrefs(st, 'a1', 'd1', { speed: 'fast', web: false, deep: false, knowledge: true })
   deepEq(L.chatV2ReadPrefs(st, 'a1', 'd1'), { prefs: { speed: 'fast', web: false, deep: false, knowledge: true }, from: 'deck' }, 'the deck\'s own record')
   deepEq(L.chatV2ReadPrefs(st, 'a1', 'd2'), { prefs: { speed: 'fast', web: false, deep: false, knowledge: true }, from: 'last' }, 'another deck: the last choice')
@@ -368,7 +368,7 @@ function boxSuite(o = {}) {
   const switchesAt = ['web', 'deep', 'knowledge'].map(id => at(speed, `data-studio-chat-v2-source="${id}"`))
   deepEq([...switchesAt].sort((a, b) => a - b), switchesAt, 'Web search, Deep research, Your knowledge')
   match(speed, /role="switch" aria-checked="true" aria-label="Web search"/, 'a switch, on')
-  match(speed, /On by default\. Changes apply to this deck; we remember them for next time\./, 'the footnote')
+  match(speed, /Web search is on by default\. Changes apply to this deck; we remember them for next time\./, 'the footnote')
   match(html({ sourcesOpen: true, sources: { ...boxProps().sources, knowledgeAccess: 'locked' } }), /data-studio-chat-v2-remedy="knowledge">Pro<\/button>/, 'Your knowledge not on this plan: the existing remedy button')
   match(html({ sourcesOpen: true, sources: { ...boxProps().sources, locked: true } }), /Locked for this deck: its outline is already written\.[\s\S]*role="switch"[^>]*disabled=""/, 'locked by Director: said, switches disabled')
   nomatch(html({ sourcesOpen: true, sources: { ...boxProps().sources, showKnowledge: false } }), /data-studio-chat-v2-source="knowledge"/, 'no knowledge feature: no row')
@@ -405,10 +405,10 @@ function boxSuite(o = {}) {
   const storage = memoryStorage()
   const p1 = pageState()
   const m1 = mount(BoxRun, p1.props, storage)
-  deepEq([p1.web, p1.deep, p1.knowledge], [true, true, true], 'a fresh account: all three switches on by default, through the page\'s own handlers')
-  deepEq(p1.calls, [['deep', true], ['knowledge', true]], 'one step at a time')
+  deepEq([p1.web, p1.deep, p1.knowledge], [true, false, false], 'a fresh account: Web search on, the other two off by default, through the page\'s own handlers')
+  deepEq(p1.calls, [['web', true]], 'one step at a time')
   eq(p1.level, 'auto', 'the speed is left to Deckster until chosen')
-  deepEq(storedFor(storage, 'acct-1').decks['deck-1'], { speed: 'auto', web: true, deep: true, knowledge: true }, 'the deck\'s choice is kept')
+  deepEq(storedFor(storage, 'acct-1').decks['deck-1'], { speed: 'auto', web: true, deep: false, knowledge: false }, 'the deck\'s choice is kept')
   m1.click(m1.attr('data-studio-chat-v2-button', 'speed'))
   ok(m1.attr('data-studio-chat-v2-menu', 'speed'), 'the speed button opens its menu')
   m1.click(m1.attr('data-studio-chat-v2-row', 'high'))
@@ -424,20 +424,20 @@ function boxSuite(o = {}) {
   m1.click(m1.attr('data-studio-chat-v2-source-switch', 'web'))
   deepEq(p1.calls.at(-1), ['web', false], 'a switch calls the research option\'s own handler')
   deepEq([p1.web, p1.deep], [false, false], 'web off takes deep research with it (the page\'s rule)')
-  deepEq(storedFor(storage, 'acct-1').decks['deck-1'], { speed: 'fast', web: false, deep: false, knowledge: true }, 'kept for the deck')
+  deepEq(storedFor(storage, 'acct-1').decks['deck-1'], { speed: 'fast', web: false, deep: false, knowledge: false }, 'kept for the deck')
   eq(m1.attr('data-studio-chat-v2-button', 'speed').props['data-dot'], 'true', 'the dot on the speed button')
   // a new deck: the last choice
   const p2 = pageState({ deck: 'deck-2' })
   mount(BoxRun, p2.props, storage)
-  deepEq([p2.web, p2.deep, p2.knowledge, p2.level], [false, false, true, 'fast'], 'a new deck starts from the last choice (switches and speed)')
+  deepEq([p2.web, p2.deep, p2.knowledge, p2.level], [false, false, false, 'fast'], 'a new deck starts from the last choice (switches and speed)')
   // the first deck again, after the last choice moved on
   const p3 = pageState({ deck: 'deck-1', web: true, deep: true, knowledge: true })
   const m3 = mount(BoxRun, p3.props, storage)
-  deepEq([p3.web, p3.deep, p3.knowledge], [false, false, true], 'a deck gets its own choice back')
+  deepEq([p3.web, p3.deep, p3.knowledge], [false, false, false], 'a deck gets its own choice back')
   // a change made elsewhere (a chat command) is followed
   p3.web = true; p3.deep = true; m3.settle()
-  deepEq(storedFor(storage, 'acct-1').decks['deck-1'], { speed: 'fast', web: true, deep: true, knowledge: true }, 'a change made outside the menu is this deck\'s choice too')
-  deepEq([p3.web, p3.deep, p3.calls.filter(c => c[0] !== 'level').length], [true, true, 1], 'and is not undone (the one call was the deck\'s own choice coming back)')
+  deepEq(storedFor(storage, 'acct-1').decks['deck-1'], { speed: 'fast', web: true, deep: true, knowledge: false }, 'a change made outside the menu is this deck\'s choice too')
+  deepEq([p3.web, p3.deep, p3.calls.filter(c => c[0] !== 'level').length], [true, true, 2], 'and is not undone (the two calls were the deck\'s own choice coming back)')
   // locked by Director
   const lockedStore = memoryStorage()
   const p4 = pageState({ locked: true })
@@ -445,8 +445,10 @@ function boxSuite(o = {}) {
   deepEq(p4.calls.filter(c => c[0] !== 'level'), [], 'a deck whose outline exists: its research settings are not touched')
   eq(storedFor(lockedStore, 'acct-1'), null, 'nor recorded')
   // Your knowledge waits for its access
+  const store5 = memoryStorage() // a deck that kept Your knowledge on (the default is off since PK-2012-L2)
+  store5.setItem('deckster.studio-chat-v2.prefs.v1.acct-1', JSON.stringify({ decks: { 'deck-1': { speed: 'auto', web: true, deep: true, knowledge: true } }, order: ['deck-1'] }))
   const p5 = pageState({ access: 'loading' })
-  const m5 = mount(BoxRun, p5.props, memoryStorage())
+  const m5 = mount(BoxRun, p5.props, store5)
   deepEq([p5.web, p5.deep, p5.knowledge], [true, true, false], 'access not ready: knowledge left off')
   p5.access = 'ready'; m5.settle()
   eq(p5.knowledge, true, 'access ready: turned on')
@@ -742,7 +744,7 @@ const mutants = [
   [LIB, 'web: raw.web || raw.deep', 'web: raw.web', 'deep research without web search', libSuite],
   [LIB, 'if (opts.locked) return null', 'if (false) return null', 'Director\'s lock ignored', libSuite],
   [LIB, "`deckster.studio-chat-v2.prefs.v1.${account}`", "'deckster.studio-chat-v2.prefs.v1'", 'one account\'s choices shown to another', libSuite],
-  [LIB, "speed: 'auto', web: true, deep: true, knowledge: true", "speed: 'auto', web: true, deep: false, knowledge: false", 'not all on by default', libSuite],
+  [LIB, "speed: 'auto', web: true, deep: false, knowledge: false", "speed: 'auto', web: true, deep: true, knowledge: true", 'all three on by default (PK-2012-L2 ruled only Web search on)', libSuite],
   [BOX, 'data-mpick="gauge"', 'data-mpick="speed"', 'the /model lookup misses the speed button', boxSuite],
   [BOX, 'data-level-picker={p.levels ? "gauge" : undefined}', '', 'the Standard / Agent chips stay beside the speed button', boxSuite],
   [BOX, 'data-level-picker={p.levels ? "gauge" : undefined}', 'data-level-picker="gauge"', 'the chips hidden even when the speed drives nothing', boxSuite],

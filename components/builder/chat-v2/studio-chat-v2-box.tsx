@@ -142,7 +142,7 @@ export interface StudioChatV2BoxProps {
 
 /**
  * Remembered speed and switches for this deck. On a deck's first render once signed in and loaded, the page's own state is brought to the remembered choice (this deck's record, else the last choice,
- * else all three switches on and the speed left to Deckster), one step at a time through the page's own handlers, never while Director has locked the research settings. After that the page's state
+ * else Web search on, the other two off, and the speed left to Deckster), one step at a time through the page's own handlers, never while Director has locked the research settings. After that the page's state
  * is followed: a change made here, by a chat command or anywhere else becomes this deck's choice and the last choice. "Your knowledge" is applied and followed only while its access is ready.
  */
 function useChatV2Memory(p: Pick<StudioChatV2BoxProps, "account" | "deck" | "ready" | "levels" | "sources">) {
