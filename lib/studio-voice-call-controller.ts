@@ -15,6 +15,8 @@ import {
 } from '@/lib/studio-voice-call-ui'
 import { VoiceRouterError, type VoiceRouterPort } from '@/lib/studio-voice-call-router'
 import { askAnswerKey } from '@/lib/director-ask-identity'
+import { studioChatV2On } from '@/lib/studio-chat-v2' // CHAT-V2-MID-B (PK-2012-L slice B, NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the switch
+import { chatV2VoiceMayAnswer } from '@/lib/studio-chat-v2-cards' // CHAT-V2-MID-B: R10, which cards a spoken yes may press
 import { voiceTtsCacheKey } from '@/lib/studio-voice-presenter-profile' // VOICE-PRESENTER-PROFILE
 import type { UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
 import { QUESTION_CARD_SHORT_PROMPT, STUDIO_VOICE_CALL_CC_ENABLED, extractQuestionSetFromFrame, formatQuestionSetForSpeech, isReadQuestionsAloudCommand, type ActiveCallQuestion } from '@/lib/studio-voice-call-cc' // VOICE-CALL-CC
@@ -564,6 +566,7 @@ export class VoiceCallController {
     if (STUDIO_VOICE_CALL_CC_ENABLED) { const q = extractQuestionSetFromFrame(frame, askAnswerKey); if (q) { this.activeQuestion = q; this.readingQuestions = false } } // VOICE-CALL-CC
     const buttons = actionsFromFrame(frame)
     if (buttons && typeof id === 'string' && id) this.openAction = { messageId: id, timestamp: (frame as { timestamp?: unknown }).timestamp, actions: buttons }
+    if (studioChatV2On() && !chatV2VoiceMayAnswer(frame)) this.openAction = null // CHAT-V2-MID-B (R10): a card that carries an estimate (the whole-deck change's confirm) never answers to a spoken yes; the words go to Director as a plain voice message
     if ((type === 'chat_message' && signal?.kind === 'reporting') || (type === 'action_request' && signal?.kind === 'waiting')) this.heardReply(frame)
     else if (isProgressSpoken(frame)) this.heardProgress(spokenLineFromFrame(frame)!)
     this.emit()

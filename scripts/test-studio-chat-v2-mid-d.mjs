@@ -22,6 +22,7 @@ import { createRequire } from 'node:module'
 import ts from 'typescript'
 import { CHAT_V2_MARKER_RE, CHAT_V2_FILES, stripChatV2 } from './studio-chat-v2-strip.mjs'
 import { CHAT_V2_MID_D_MARKER_RE, CHAT_V2_MID_D_FILES, CHAT_V2_MID_D_NEW_FILES, CHAT_V2_MID_D_K_STRIP, CHAT_V2_MID_D_SCOPE_FILES, stripChatV2MidD } from './studio-chat-v2-mid-d-strip.mjs'
+import { stripChatV2MidB } from './studio-chat-v2-mid-b-strip.mjs' // CHAT-V2-MID-B (PK-2012-L slice B): slice B adds one marked line to K's strip and two registry lines; they come out first
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
 const nodeRequire = createRequire(path.join(repoRoot, 'package.json'))
@@ -137,7 +138,7 @@ function markerSuite(o = {}) {
   for (const rel of [PAGE, 'components/builder/chat-input.tsx']) eq(stripChatV2MidD(rel, read(rel)), read(rel), `this strip leaves ${rel} (K's file) as it is`)
   deepEq(CHAT_V2_FILES, [PAGE, 'components/builder/chat-input.tsx'], "K's list of files with marked lines is unchanged")
   // K's strip: ONE line changed (it also takes out the PK-2012-L slices' registry lines); that is what keeps the call tile's proof (it composes K's strip with others') and K's own registry check passing
-  const kStrip = CHAT_V2_MID_D_K_STRIP in o ? o[CHAT_V2_MID_D_K_STRIP] : read(CHAT_V2_MID_D_K_STRIP), kBase = baseSource(CHAT_V2_MID_D_K_STRIP)
+  const kStrip = CHAT_V2_MID_D_K_STRIP in o ? o[CHAT_V2_MID_D_K_STRIP] : stripChatV2MidB(CHAT_V2_MID_D_K_STRIP, read(CHAT_V2_MID_D_K_STRIP)), kBase = baseSource(CHAT_V2_MID_D_K_STRIP) // CHAT-V2-MID-B (PK-2012-L slice B): K's strip read past slice B's one marked line
   if (kBase !== null) {
     const now = kStrip.split('\n'), was = kBase.split('\n')
     eq(now.length, was.length, "K's strip has the same number of lines")
@@ -437,7 +438,7 @@ cssSuite(read(CSS))
   ok(CHAT_V2_MID_D_NEW_FILES.every(rel => fs.existsSync(path.join(repoRoot, rel))), 'every new file exists')
   const text = read(REGISTRY)
   eq(text.split('\n').filter(line => /studio-chat-v2-mid-d-strip\.mjs/.test(line) && /LATER-CHANGE: DECK-1, PK-2012-L slice D/.test(line)).length, 2, 'one line in each of the two lists, tagged')
-  if (haveBase) eq(stripChatV2MidD(REGISTRY, text), baseSource(REGISTRY), 'the registry is the base (uat with PK-2012-K) once this slice\'s two lines come out')
+  if (haveBase) eq(stripChatV2MidD(REGISTRY, stripChatV2MidB(REGISTRY, text)), baseSource(REGISTRY), 'the registry is the base (uat with PK-2012-K) once this slice\'s two lines come out') // CHAT-V2-MID-B (PK-2012-L slice B): slice B's two registry lines come out first
   match(read('package.json'), /"test:studio-chat-v2-mid-d": "node scripts\/test-studio-chat-v2-mid-d\.mjs"/, 'the package script')
   nomatch(text, /\(NEXT_PUBLIC_STUDIO_CHAT_V2_MID/, 'no flag of its own: the switch is K\'s')
   for (const rel of [LIB, VIEW]) nomatch(read(rel), /process\.env/, `${rel} reads no env itself: the switch is studioChatV2On()`)

@@ -44,6 +44,7 @@ import { stripDuplicateCopyTitle } from './studio-duplicate-copy-title-strip.mjs
 import { stripThumbnailLastGood } from './studio-thumbnail-last-good-strip.mjs' // stacked after #475: the thumbnail last good change puts its .env.example block between this block and # PASS2 ADMIN too
 import { stripBulkEditUndo } from './studio-bulk-edit-undo-strip.mjs' // stacked after #475: the bulk edit + chat undo change puts its .env.example block between this block and # PASS2 ADMIN too
 import { stripLaunchWording } from './studio-launch-wording-strip.mjs' // NEXT_PUBLIC_STUDIO_LAUNCH_WORDING (launched wording): its flag-gated edits come out first, before every older change's strip
+import { stripChatV2MidB } from './studio-chat-v2-mid-b-strip.mjs' // CHAT-V2-MID-B (PK-2012-L slice B): the card's two import lines and one switch line come out before the pins read it
 import { stripPublishReviewFit } from './studio-publish-review-fit-strip.mjs' // stacked after #475: the publish review fit change puts its .env.example block between this block and # PASS2 ADMIN too
 import { stripVersionHistoryDeckOnly } from './studio-version-history-deck-only-strip.mjs' // stacked after #475: the version history deck-only change puts its .env.example block between this block and # PASS2 ADMIN too
 import { stripComposeEntitlement } from './studio-compose-entitlement-strip.mjs' // stacked after #475: Add Slide compose signs its user puts its .env.example block between that one and # PASS2 ADMIN
@@ -86,6 +87,7 @@ const JOB_RETRY_BYTES = JSON.stringify(ROUND['2_inbound_job_retry']) // what Dir
 const derive = (row, patch) => ({ ...plain(row), ...patch })
 
 const SOURCES = Object.fromEntries([LIB, HOOK, PAGE, CARD, CSS, ENV].map(rel => [rel, read(rel)]))
+SOURCES[CARD] = stripChatV2MidB(CARD, SOURCES[CARD]) // CHAT-V2-MID-B: the card as it was before PK-2012-L slice B (its v2 branch is proven in scripts/test-studio-chat-v2-mid-b.mjs)
 SOURCES[ENV] = stripPublishPreviewInventory(ENV, SOURCES[ENV]) // #475 stacked: that latest block (NEXT_PUBLIC_STUDIO_PUBLISH_PREVIEW_INVENTORY_ENABLED) comes out first, before the new-deck handoff's
 SOURCES[ENV] = stripNewDeckHandoffSend(ENV, SOURCES[ENV]) // stacked after #475: that later block (NEXT_PUBLIC_STUDIO_NEW_DECK_HANDOFF_SEND) comes out first, so this block is still right before # PASS2 ADMIN
 SOURCES[ENV] = stripPublishReviewFit(ENV, SOURCES[ENV]) // stacked after #475: that later block (NEXT_PUBLIC_STUDIO_PUBLISH_REVIEW_FIT) comes out first too, so this block is still right before # PASS2 ADMIN

@@ -29,6 +29,7 @@ import {
 } from './studio-bulk-edit-prompt-text-strip.mjs'
 import { LATER_CHANGE_FILES, LATER_ENV_BLOCKS, LATER_STRIPS, stripLaterChanges } from './studio-later-changes.mjs'
 import { stripChatElementEdit } from './studio-chat-element-edit-strip.mjs' // LATER-CHANGES: registry read (CHAT-ELEMENT-EDIT): #522 marks lines in the wire; the pin below reads the file past them
+import { stripChatV2MidB } from './studio-chat-v2-mid-b-strip.mjs' // CHAT-V2-MID-B (PK-2012-L slice B): the bulk card gets two import lines and one switch line; its vm below allows only the card's own imports
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const nodeRequire = createRequire(import.meta.url)
@@ -306,6 +307,7 @@ function proveSecretScan(texts, at = '') {
 // ---------------------------------------------------------------- run everything
 function proveAll(stripFn = stripBulkEditPromptText, at = '') {
   const texts = { [CARD]: read(CARD), [WIRE]: read(WIRE) }
+  texts[CARD] = stripChatV2MidB(CARD, texts[CARD]) // CHAT-V2-MID-B (PK-2012-L slice B): the card is read past this change's lines (switch off it is the same card)
   proveFixtures()
   proveWire(texts[WIRE], at)
   proveCard(texts[CARD], texts[WIRE], read(LIB), at)

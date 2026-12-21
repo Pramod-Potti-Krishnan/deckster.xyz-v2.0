@@ -183,6 +183,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-knowledge-search-strip.mjs')).KNOWLEDGE_SEARCH_SCOPE_FILES, // LATER-CHANGE: KNOWLEDGE WP-8, the Studio chat search moment and "this computer" (NEXT_PUBLIC_STUDIO_KNOWLEDGE_SEARCH)
   ...(await import('./studio-chat-v2-strip.mjs')).CHAT_V2_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-K Studio chat panel top bar and bottom box (NEXT_PUBLIC_STUDIO_CHAT_V2)
   ...(await import('./studio-chat-v2-mid-d-strip.mjs')).CHAT_V2_MID_D_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-L slice D Studio chat welcome states and calls that default to Maya (NEXT_PUBLIC_STUDIO_CHAT_V2)
+  ...(await import('./studio-chat-v2-mid-b-strip.mjs')).CHAT_V2_MID_B_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-L slice B Studio chat cards (NEXT_PUBLIC_STUDIO_CHAT_V2)
   // one line per later change, above this comment
 ])
 
@@ -458,6 +459,7 @@ export const LATER_STRIPS = [
   (await import('./studio-knowledge-search-strip.mjs')).stripKnowledgeSearch, // LATER-CHANGE: KNOWLEDGE WP-8, the Studio chat search moment and "this computer" (NEXT_PUBLIC_STUDIO_KNOWLEDGE_SEARCH)
   (await import('./studio-chat-v2-strip.mjs')).stripChatV2, // LATER-CHANGE: DECK-1, PK-2012-K Studio chat panel top bar and bottom box (NEXT_PUBLIC_STUDIO_CHAT_V2)
   (await import('./studio-chat-v2-mid-d-strip.mjs')).stripChatV2MidD, // LATER-CHANGE: DECK-1, PK-2012-L slice D Studio chat welcome states and calls that default to Maya (NEXT_PUBLIC_STUDIO_CHAT_V2)
+  (await import('./studio-chat-v2-mid-b-strip.mjs')).stripChatV2MidB, // LATER-CHANGE: DECK-1, PK-2012-L slice B Studio chat cards (NEXT_PUBLIC_STUDIO_CHAT_V2)
   // one line per later change, above this comment
 ]
 

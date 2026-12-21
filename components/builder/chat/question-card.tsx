@@ -20,6 +20,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Check, CheckCircle2, HelpCircle, ListChecks, PenLine } from "lucide-react"
 import type { QuestionSet } from "@/types/mdc"
+import { studioChatV2On } from "@/lib/studio-chat-v2" // CHAT-V2-MID-B (PK-2012-L slice B, NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the switch
+import { ChatV2QuestionCard } from "@/components/builder/chat-v2/studio-chat-v2-question-card" // CHAT-V2-MID-B: the v2 ask card
 
 interface ActionShape {
   label: string
@@ -124,6 +126,7 @@ export function QuestionCard({
     onSubmitAnswers(parts.join("\n"), `Answers: ${answersOnly.join(" · ")}`)
   }
 
+  if (studio && studioChatV2On() && !onInteract && !headerRight && !secondaryAction && !hidePrompt && !hideAlternatives && hintText === undefined) return <ChatV2QuestionCard promptText={promptText} actions={actions} messageId={messageId} onActionClick={onActionClick} questionSet={questionSet} onSubmitAnswers={onSubmitAnswers} structured={structured} outline={isOutlineApproval} plan={isPlanApproval} approvalHint={approvalHint} /> // CHAT-V2-MID-B: in the Studio chat with the switch on, the ask in the v2 card (U6, R1, R2, U10), after every hook; the call's question sheet (its own props) keeps this card
   return (
     <div
       ref={cardRef}

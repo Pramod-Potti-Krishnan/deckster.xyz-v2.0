@@ -28,6 +28,7 @@ import vm from 'node:vm'
 import ts from 'typescript'
 import { fileURLToPath } from 'node:url'
 import { installHostNetworkGuard } from './studio-chat-harness/fake-env.mjs'
+import { stripChatV2MidB } from './studio-chat-v2-mid-b-strip.mjs' // CHAT-V2-MID-B (PK-2012-L slice B): the recovery card's marked lines come out before section 7 reads it
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const FLAGS = {
@@ -281,7 +282,7 @@ eq('choice: without the "Answers: " prefix it is not an answer set', choose([bot
 eq('choice: an ask with no options', choiceLib.findAnsweredChoice([bot('action_request'), user('Yes')], 0, { payload: {} }), null)
 
 // 7. the recovery card cannot send, retry or reconnect.
-const cardSource = fs.readFileSync(path.join(root, 'components/builder/chat/studio-recovery-card.tsx'), 'utf8')
+const cardSource = stripChatV2MidB('components/builder/chat/studio-recovery-card.tsx', fs.readFileSync(path.join(root, 'components/builder/chat/studio-recovery-card.tsx'), 'utf8')) // CHAT-V2-MID-B (PK-2012-L slice B): this change's two import lines and one switch line come out first
 const code = cardSource.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
 if (/\bon[A-Z]\w*\s*=|<button\b|<a\b|<input\b|<form\b|\buse[A-Z]\w*\s*\(|\bfetch\s*\(|\bsend\w*\s*\(|\bconnect\w*\s*\(|\bretry\w*\s*\(|window\.|document\./i.test(code)) fail('studio-recovery-card.tsx has a handler, hook, control or call; the card must be words only')
 if ((code.match(/^import .*$/gm) ?? []).some(line => !/from "lucide-react"|from "@\/lib\/studio-chat-recovery"|^import "\.\/studio-recovery-card\.css"/.test(line))) fail('studio-recovery-card.tsx imports something other than its icon, its words and its stylesheet')

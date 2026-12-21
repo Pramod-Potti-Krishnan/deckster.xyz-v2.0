@@ -4,6 +4,8 @@ import { useEffect, useState } from "react"
 import { AlertCircle } from "lucide-react"
 import { createJobLedgerStore, jobLedgerCards, nextJobRetryWakeAt, type JobLedgerStore } from "@/lib/studio-job-ledger"
 import "./studio-job-ledger-card.css"
+import { studioChatV2On } from "@/lib/studio-chat-v2" // CHAT-V2-MID-B (PK-2012-L slice B, NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the switch
+import { ChatV2JobLedgerCards } from "@/components/builder/chat-v2/studio-chat-v2-cards" // CHAT-V2-MID-B: the v2 job cards
 
 /** This tab's job ledger (P3-4c, flag NEXT_PUBLIC_STUDIO_JOB_LEDGER): the Builder page hands its intake to the Director socket hook. */
 export const studioJobLedger: JobLedgerStore = createJobLedgerStore()
@@ -36,6 +38,7 @@ export function StudioJobLedgerCards({ sessionId, sendJobRetry, store = studioJo
     return () => clearTimeout(timer)
   }, [wakeAt])
   if (!sessionId || cards.length === 0) return null
+  if (studioChatV2On()) return <ChatV2JobLedgerCards cards={cards} sessionId={sessionId} store={store} sendJobRetry={sendJobRetry} /> // CHAT-V2-MID-B: with the switch on, the same cards, store and retry in the v2 frame (U14), after every hook
   return (
     <div data-studio-job-ledger-list="true">
       {cards.map(card => (

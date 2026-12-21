@@ -8098,6 +8098,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                           <StudioBlockedSendNotice notice={blockedSendNotice} onDismiss={() => setBlockedSendNotice(null)} />
                         </div>
                       )}
+                      {studioShell && studioChatV2On() ? <ChatV2CardFacts level={STUDIO_THINKING_LEVELS_ENABLED ? shownThinkingLevel : null} sending={awaitingDirectorReply} runId={agentRun.runId} held={chatCleanComposer.mode === 'held' || (flowControl.amend.visible && flowControl.amend.showResume)} building={buildNarration.active} /> : null}{/* CHAT-V2-MID-B (PK-2012-L slice B): draws nothing; hands the v2 cards the speed sent with the message (agent frames do not carry it and the level goes back to Auto after a run) and whether a build is running or held */}
                       {/* Template Ingest (C-5, M-6): cancel the in-flight ingest job */}
                       {process.env.NEXT_PUBLIC_TEMPLATE_INGEST_ENABLED === 'true' && templateIngestJobId && (
                         <div className="flex justify-end">
@@ -8778,6 +8779,7 @@ export default function BuilderPage() {
 }
 import { BuilderQuotaRefusal } from '@/components/billing/builder-quota-refusal' // BILLING-F5-USAGE
 import { AgentRunCards } from '@/components/builder/agent-mode/agent-run-cards' // AGENT-MODE-WIRE
+import { ChatV2CardFacts } from '@/components/builder/chat-v2/studio-chat-v2-card-host' // CHAT-V2-MID-B (PK-2012-L slice B, NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the facts the v2 cards read, and their stylesheet
 import { BuildModePicker } from '@/components/builder/agent-mode/build-mode-picker' // AGENT-MODE-WIRE
 import { STUDIO_AGENT_MODE_ENABLED, agentPlanOf, buildModeOnWire, initialAgentRunState, type BuildMode } from '@/lib/studio-agent-mode' // AGENT-MODE-WIRE
 import { STUDIO_THINKING_LEVELS_ENABLED, effectiveLevel, levelPick, type ThinkingLevel } from '@/lib/studio-thinking-levels' // THINKING-LEVELS

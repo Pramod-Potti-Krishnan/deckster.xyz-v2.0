@@ -5,6 +5,7 @@ import vm from 'node:vm'
 import { execFileSync } from 'node:child_process'
 import ts from 'typescript'
 import { stripLaterChanges } from './studio-later-changes.mjs' // LATER-CHANGES: registry read (PASS3-POLISH-B)
+import { stripChatV2MidB } from './studio-chat-v2-mid-b-strip.mjs' // CHAT-V2-MID-B (PK-2012-L slice B): the notice's marked lines come out before the leaf is loaded with the JSX runtime only
 
 // Blocked-send feedback (flag NEXT_PUBLIC_STUDIO_BLOCKED_SEND_FEEDBACK_ENABLED, default off).
 // Runs the REAL Builder gate (`preflightDirectorTurn`) and the REAL typed handler
@@ -107,7 +108,7 @@ check('ids count up so a repeat re-announces', () => {
 function loadNotice() {
   const module = { exports: {} }
   const node = (type, props, key) => ({ type, props: props || {}, key })
-  vm.runInNewContext(transpile(read('components/builder/studio-blocked-send-notice.tsx')), {
+  vm.runInNewContext(transpile(stripChatV2MidB('components/builder/studio-blocked-send-notice.tsx', read('components/builder/studio-blocked-send-notice.tsx'))), { // CHAT-V2-MID-B (PK-2012-L slice B): this change's two import lines and one switch line come out first
     module, exports: module.exports,
     require: id => { assert.equal(id, 'react/jsx-runtime', `leaf may only import the JSX runtime, saw ${id}`); return { jsx: node, jsxs: node, Fragment: 'Fragment' } },
   })
