@@ -30,6 +30,7 @@ import { CHAT_V2_MID_A_MARKER_RE } from './studio-chat-v2-mid-a-strip.mjs'
 import { CHAT_V2_MID_B_MARKER_RE } from './studio-chat-v2-mid-b-strip.mjs'
 import { CHAT_V2_MID_C_MARKER_RE, stripChatV2MidC } from './studio-chat-v2-mid-c-strip.mjs'
 import { CHAT_V2_MID_D_MARKER_RE } from './studio-chat-v2-mid-d-strip.mjs'
+import { stripChatV2FixK2 } from './studio-chat-v2-fix-k2-strip.mjs' // CHAT-V2-FIX-K2 (PK-2012-P slice K2): slice K2's lines come out of every file this proof reads
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
 const nodeRequire = createRequire(path.join(repoRoot, 'package.json'))
@@ -37,7 +38,7 @@ const React = nodeRequire('react')
 const jsxRuntime = nodeRequire('react/jsx-runtime')
 const { renderToStaticMarkup } = nodeRequire('react-dom/server')
 const BASE_COMMIT = process.env.STUDIO_CHAT_V2_FIX_K_BASE || 'c179b0d5'
-const read = rel => fs.readFileSync(path.join(repoRoot, rel), 'utf8')
+const read = rel => stripChatV2FixK2(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')) // CHAT-V2-FIX-K2 (PK-2012-P slice K2): files are read without slice K2's lines (its registry and package.json lines, and its marked lines in the strips it widened)
 const git = args => execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
 function baseSource(rel) {
   try { git(['cat-file', '-e', `${BASE_COMMIT}^{commit}`]); return git(['show', `${BASE_COMMIT}:${rel}`]) } catch { return null }

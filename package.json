@@ -32,6 +32,7 @@
     "test:studio-chat-v2-fix-r": "node scripts/test-studio-chat-v2-fix-r.mjs",
     "test:studio-chat-v2-fix-v": "node scripts/test-studio-chat-v2-fix-v.mjs",
     "test:studio-chat-v2-fix-k": "node scripts/test-studio-chat-v2-fix-k.mjs",
+    "test:studio-chat-v2-fix-k2": "node scripts/test-studio-chat-v2-fix-k2.mjs",
     "test:studio-knowledge-live": "node scripts/test-studio-knowledge-live.mjs",
     "test:studio-knowledge-wp7b": "node scripts/test-studio-knowledge-wp7b.mjs",
     "test:studio-history-action-status": "node scripts/test-studio-history-action-status.mjs",

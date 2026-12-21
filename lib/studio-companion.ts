@@ -86,6 +86,29 @@ export function readCompanionChoice(status: unknown, json: unknown): CompanionCh
   const id = json.primary_companion_id
   return { answered: true, id: json.chosen === true && (isCastCompanion(id) || isOwnCompanion(id)) ? id : null }
 }
+// GET /api/avatar/companion-choice, asked and read: the ONE place that asks it (the store below and Settings' Companions section both call it). Never throws: no fetch, a network error or any answer // CHAT-V2-FIX-K2
+// readCompanionChoice does not take is { answered: false }. `fetchFn` is the page's fetch unless a test hands in its own. // CHAT-V2-FIX-K2
+export async function fetchCompanionChoice(fetchFn?: CompanionFetch | null): Promise<CompanionChoiceRead> { // CHAT-V2-FIX-K2
+  try { // CHAT-V2-FIX-K2
+    const get = fetchFn ?? (typeof globalThis !== 'undefined' && typeof globalThis.fetch === 'function' ? (globalThis.fetch.bind(globalThis) as unknown as CompanionFetch) : null) // CHAT-V2-FIX-K2
+    if (typeof get !== 'function') return { answered: false, id: null } // CHAT-V2-FIX-K2
+    const asked = await get(COMPANION_CHOICE_ROUTE, { method: 'GET', credentials: 'same-origin', cache: 'no-store' }) // CHAT-V2-FIX-K2
+    const askedStatus = asked && typeof asked.status === 'number' ? asked.status : 0 // CHAT-V2-FIX-K2
+    return readCompanionChoice(askedStatus, askedStatus === 200 ? await asked.json() : null) // CHAT-V2-FIX-K2
+  } catch { return { answered: false, id: null } } // CHAT-V2-FIX-K2
+} // CHAT-V2-FIX-K2
+// The primary companion Settings' Companions section draws. The companions GET answers Felix both for "chose Felix" and for "chose nothing", so with the Studio chat on the choice route decides, the // CHAT-V2-FIX-K2
+// same answer the chat reads: nothing chosen is Maya (the chat's default), a choice is that companion. Not answered (or the switch off): the server's own answer, as before. // CHAT-V2-FIX-K2
+export function settingsPrimaryCompanionId(serverPrimaryId: string, choice: CompanionChoiceRead | null | undefined): string { // CHAT-V2-FIX-K2
+  if (!studioCompanionOn() || !choice || !choice.answered) return serverPrimaryId // CHAT-V2-FIX-K2
+  return choice.id ?? DEFAULT_COMPANION_ID // CHAT-V2-FIX-K2
+} // CHAT-V2-FIX-K2
+// Settings' read of the account's companions (any { ok, primaryCompanionId }), with the primary the chat will use. Switch off: the same promise back, nothing asked. On: one more GET (the choice route) once the // CHAT-V2-FIX-K2
+// companions answered, and only for an answer that was ok (a failed read keeps its own default). // CHAT-V2-FIX-K2
+export function withCompanionChoice<T extends { ok: boolean; primaryCompanionId: string }>(pending: Promise<T>, fetchFn?: CompanionFetch | null): Promise<T> { // CHAT-V2-FIX-K2
+  if (!studioCompanionOn()) return pending // CHAT-V2-FIX-K2
+  return pending.then(async result => (result && result.ok ? { ...result, primaryCompanionId: settingsPrimaryCompanionId(result.primaryCompanionId, await fetchCompanionChoice(fetchFn)) } : result)) // CHAT-V2-FIX-K2
+} // CHAT-V2-FIX-K2
 
 /** The route's answer read strictly. 404 (the My companions flags off, or signed out) is an answer: no choice. 200: the companion the account CHOSE (`choice`, the choice route's answer, decides when
  *  the answer names a primary: chosen false or missing is no choice, Maya; not asked or no answer yet is not an answer) when it is a cast member or one of the listed own companions (its name and voice
@@ -250,9 +273,7 @@ function createStore() {
           const body = status === 200 ? await response.json() : null
           let choice: CompanionChoiceRead | undefined // CHAT-V2-FIX-K: asked only when the answer names a primary (the primary-companion flag on)
           if (isRecord(body) && own(body, 'primary_companion_id')) { // CHAT-V2-FIX-K
-            const asked = await fetchFn(COMPANION_CHOICE_ROUTE, init) // CHAT-V2-FIX-K
-            const askedStatus = asked && typeof asked.status === 'number' ? asked.status : 0 // CHAT-V2-FIX-K
-            choice = readCompanionChoice(askedStatus, askedStatus === 200 ? await asked.json() : null) // CHAT-V2-FIX-K
+            choice = await fetchCompanionChoice(fetchFn) // CHAT-V2-FIX-K2: the one reader of the choice route (Settings' Companions section asks the same way)
           } // CHAT-V2-FIX-K
           const read = readAccountCompanion(status, body, choice)
           if (read.settled) next = read
