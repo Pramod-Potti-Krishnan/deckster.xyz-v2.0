@@ -21,6 +21,7 @@ import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
 import { stripChatV2L2 } from './studio-chat-v2-l2-strip.mjs' // PK-2012-L2: the lines PK's rulings changed in slice D's test come back first
+import { stripChatV2FixM } from './studio-chat-v2-fix-m-strip.mjs' // CHAT-V2-FIX-M (PK-2012-P slice M): the lines slice M changed in slice D's test come back first too
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
 const nodeRequire = createRequire(path.join(repoRoot, 'package.json'))
@@ -229,9 +230,9 @@ function identitySuite(o = {}) {
     const now = stripChatV2MidC(rel, text(rel)), base = baseSource(rel) // CHAT-V2-MID-C (PK-2012-L slice C): slice C's page, registry and package.json lines come out first
     if (base === null) { console.log(`(base ${BASE_COMMIT} not in this clone: identity of ${rel} not checked)`); continue }
     nomatch(base, CHAT_V2_MID_B_MARKER_RE, `the base ${rel} has no CHAT-V2-MID-B marker`)
-    eq(stripChatV2MidB(rel, stripChatV2L2(rel, now)), base, `switch off: ${rel} is the base byte for byte once this change's lines come out`)
+    eq(stripChatV2MidB(rel, stripChatV2L2(rel, stripChatV2FixM(rel, now))), base, `switch off: ${rel} is the base byte for byte once this change's lines come out`) // CHAT-V2-FIX-M (PK-2012-P slice M)
     // pure insertions: every line not in the base is marked (or one of the registry / package.json lines), and the base lines are all there in order
-    let unwrapped = stripChatV2L2(rel, now)
+    let unwrapped = stripChatV2L2(rel, stripChatV2FixM(rel, now)) // CHAT-V2-FIX-M (PK-2012-P slice M)
     for (const [has, was] of CHAT_V2_MID_B_PIN_REWRITES[rel] || []) { ok(now.includes(has), `${rel}: the wrapped call is there, marked`); ok(CHAT_V2_MID_B_MARKER_RE.test(has)); unwrapped = unwrapped.replace(has, () => was) }
     const baseLines = base.split('\n'), nowLines = unwrapped.split('\n')
     let at = 0

@@ -92,6 +92,7 @@ export interface ComposerTemplateDropdowns {
   onLibrary?: () => void
   /** PASS2-COMPOSER-POPUPS fix: the composer library's own templates, listed in "My templates" with the library dialog's actions. */
   composer?: ComposerTemplateList
+  simple?: boolean // CHAT-V2-FIX-M (PK-2012-P F9, NEXT_PUBLIC_STUDIO_CHAT_V2): the Studio chat's + menu asks for the short body ("Select a template", "Upload a template…"); every other caller leaves it unset and gets the full popup
 }
 
 /** PASS2-COMPOSER-POPUPS fix: the composer library's list as the template popup shows it, and what its actions do. */
@@ -445,6 +446,20 @@ export function TemplatePickerContent({
         copy={deckster.length === 0 ? { ...DECKSTER_TEMPLATES_COPY, placeholder: 'No Deckster templates yet' } : DECKSTER_TEMPLATES_COPY} />
       {deckster.length === 0 && <p className="stcd-empty" data-studio-template-empty="deckster">{DECKSTER_TEMPLATES_EMPTY}</p>}
     </div>
+    if (dropdowns.simple) { // CHAT-V2-FIX-M (PK-2012-P F9): the chat's + menu body: "Template" and its close, "Select a template" (the picker; Deckster templates above it only when that catalog has entries), "Upload a template…". No refresh, auto-apply check, attention list, hint or "Template library" link; the action row after a library template is picked stays.
+      const simpleMine = composer ? <div className="stcd-field" data-studio-template-dd="mine"><ThemeDropdownPicker options={myOptions} selectedId={chosen ? `${COMPOSER_OPTION}${chosen.id}` : dropdowns.selectedTemplateId} locked={myOptions.length === 0} onSelect={chooseMine} copy={{ ...MY_TEMPLATES_COPY, label: 'Select a template', none: 'No templates yet.', placeholder: myPlaceholder }} />{myEmpty && <p className="stcd-empty" role="status" data-studio-template-empty="mine">{myEmpty}</p>}{composer.error && composer.templates !== null && <p className="stcd-note stcd-error" role="alert">Your templates could not be refreshed: {composer.error} Showing the last loaded list.</p>}</div> // CHAT-V2-FIX-M: with the composer library, "My templates" lists its templates first, then the saved ones
+        : dropdowns.savedTemplates ? <div className="stcd-field" data-studio-template-dd="mine"><ThemeDropdownPicker options={mine} selectedId={dropdowns.selectedTemplateId} locked={dropdowns.locked || loadingFirst || (templates === null && Boolean(listError))} onSelect={choose} copy={{ ...MY_TEMPLATES_COPY, label: 'Select a template', placeholder: loadingFirst ? 'Loading your templates…' : templates === null && listError ? 'Library unavailable' : MY_TEMPLATES_COPY.placeholder }} />{myEmpty && <p className="stcd-empty" data-studio-template-empty="mine">{myEmpty}</p>}</div> : null // CHAT-V2-FIX-M: else the saved templates alone
+      const simpleChosen = composer && chosen ? <div className="stcd-composer" role="group" aria-label={`What to do with ${displayName(chosen.name)}`} data-studio-template-composer={chosen.id}><p className="stcd-composer-name"><strong {...nameTitle(chosen.name)}>{displayName(chosen.name)}</strong> · {composerTemplateSlideCount(chosen)} slides</p><div className="stcd-composer-actions">{composer.actions.map(({ action, label: actionLabel }) => <button key={action} type="button" data-studio-template-composer-action={action} disabled={!composer.userId} onClick={() => composer.onAction({ action, template: chosen })}>{actionLabel}</button>)}</div><p className="stcd-hint">Each opens a new deck; the template library shows its progress.</p></div> : null // CHAT-V2-FIX-M: what to do with a library template once it is picked (Use original, Rebuild, New topic): that is how a pick becomes a deck, unchanged
+      return <section data-studio-template-dropdowns="true" data-studio-template-simple="true" aria-label="Template" className="stcd">{/* CHAT-V2-FIX-M */}
+        <div className="stcd-heading"><strong>Template</strong><button type="button" className="stcd-icon-button" data-studio-template-action="close" aria-label="Close template options" onClick={dropdowns.onClose}><X size={14} aria-hidden="true" /></button></div>{/* CHAT-V2-FIX-M */}
+        {dropdowns.savedTemplates && dropdowns.locked && <p className="stcd-note">{composer ? 'Saved templates are locked for this deck.' : 'Template selection is locked for this deck.'}</p>}{/* CHAT-V2-FIX-M */}
+        {deckster.length > 0 ? decksterField : null}{/* CHAT-V2-FIX-M */}
+        {simpleMine}{/* CHAT-V2-FIX-M */}
+        {simpleChosen}{/* CHAT-V2-FIX-M */}
+        {dropdowns.savedTemplates && listError && <p className="stcd-note stcd-error" role="alert">{listError}{templates !== null && ' Showing the last loaded records; their status may have changed.'}</p>}{/* CHAT-V2-FIX-M */}
+        {dropdowns.onNewTemplate && <div className="stcd-footer"><button type="button" data-studio-template-action="new" onClick={dropdowns.onNewTemplate}><Plus size={12} aria-hidden="true" />Upload a template…</button></div>}{/* CHAT-V2-FIX-M */}
+      </section> // CHAT-V2-FIX-M
+    } // CHAT-V2-FIX-M
     return <section data-studio-template-dropdowns="true" aria-label={label} className="stcd">
       <div className="stcd-heading">
         <strong>{label}</strong>
@@ -629,6 +644,7 @@ export function TemplatePickerContent({
  * with its own handlers. Without a composer library (`onComposerAction` absent) nothing is requested and the body is the saved-template one.
  */
 export function ComposerTemplatePopupBody({ onSelect, open, mode, showSavedTemplates, selectionLocked, selectedTemplateId, onClose, onOpenLibrary,
+  simple, // CHAT-V2-FIX-M (PK-2012-P F9): the Studio chat's + menu passes true for the short body
   onComposerAction, composerUserId }: {
   onSelect: (template: TemplateSelection) => void
   open: boolean
@@ -640,6 +656,7 @@ export function ComposerTemplatePopupBody({ onSelect, open, mode, showSavedTempl
   onOpenLibrary?: () => void
   onComposerAction?: (request: ComposerLibraryRequest) => void
   composerUserId: string | null
+  simple?: boolean // CHAT-V2-FIX-M
 }) {
   const [templates, setTemplates] = useState<ComposerTemplate[] | null>(null)
   const [loading, setLoading] = useState(false)
@@ -676,6 +693,7 @@ export function ComposerTemplatePopupBody({ onSelect, open, mode, showSavedTempl
     dropdowns={{ selectedTemplateId, locked: selectionLocked, savedTemplates: showSavedTemplates, onClose,
       onNewTemplate: onOpenLibrary ? () => { onClose(); onOpenLibrary() } : undefined,
       onLibrary: onOpenLibrary ? () => { onClose(); onOpenLibrary() } : undefined,
+      ...(simple ? { simple: true } : {}), // CHAT-V2-FIX-M
       composer }} />
 }
 

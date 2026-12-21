@@ -8,7 +8,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState, type ReactNod
 import { createPortal } from "react-dom"
 import * as PopoverPrimitive from "@radix-ui/react-popover"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
-import { AlertCircle, ArrowUp, Check, ChevronDown, ChevronRight, HardDrive, Image as ImageIcon, LayoutTemplate, Loader2, Mic, Palette, Paperclip, Plus, SlidersHorizontal, Square, X } from "lucide-react"
+import { AlertCircle, ArrowUp, Check, ChevronDown, ChevronRight, HardDrive, LayoutTemplate, Loader2, Mic, Palette, Paperclip, Plus, SlidersHorizontal, Square, X } from "lucide-react"
 import type { UploadedFile } from "@/components/file-chip"
 import type { LevelPickerProps } from "@/components/builder/thinking-levels/level-picker"
 import type { VoiceCallComposerProps } from "@/lib/studio-voice-call-ui"
@@ -18,6 +18,8 @@ import "./studio-chat-v2.css"
 
 const ICON = { strokeWidth: 1.8, "aria-hidden": true as const }
 const NARROW_QUERY = "(max-width: 640px)"
+/** The speed menu's heading names its radio group (one chat box per page, so a fixed id is unique). */
+const SPEED_HEADING_ID = "studio-chat-v2-speed-heading"
 
 function useNarrow(): boolean {
   const [narrow, setNarrow] = useState(false)
@@ -121,8 +123,8 @@ export interface StudioChatV2BoxProps {
   template?: ChatV2TemplateChip | null
   files: UploadedFile[]
   onRemoveFile: (id: string) => void
-  /** Attach files: the composer's own file picker (after the session it needs). Add pictures: the same upload, from a picker that lists pictures only. */
-  attach?: { full: boolean; onFiles: () => void; prepare: () => Promise<void>; onPictures: (files: File[]) => void; picturesAccept: string } | null
+  /** Attach files: the composer's own file picker (after the session it needs), which takes pictures too (PK-2012-P F6: there is no separate "Add pictures" row; onPictures and picturesAccept are no longer used here). */
+  attach?: { full: boolean; onFiles: () => void; prepare: () => Promise<void>; onPictures?: (files: File[]) => void; picturesAccept?: string } | null
   drive?: { busy: boolean; onAdd: () => void } | null
   themePicker: ChatV2Picker
   templatePicker?: ChatV2Picker | null
@@ -260,12 +262,6 @@ export function StudioChatV2Box(p: StudioChatV2BoxProps) {
   const memory = useChatV2Memory(p)
   const { panel, over } = useDropAnywhere(root, p.drop)
   useAutoGrow(area, p.text)
-  const picturesRef = useRef<HTMLInputElement | null>(null)
-  const openPictures = async () => {
-    if (!p.attach) return
-    try { await p.attach.prepare() } catch { return }
-    picturesRef.current?.click()
-  }
   const attachArea = useCallback((element: HTMLTextAreaElement | null) => { setArea(element); p.textareaRef(element) }, [p.textareaRef]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const sourcesShown: ChatV2Sources = { web: p.sources.web, deep: p.sources.deep, knowledge: p.sources.knowledge }
@@ -352,7 +348,6 @@ export function StudioChatV2Box(p: StudioChatV2BoxProps) {
               <PopoverPrimitive.Portal>
                 <PopoverPrimitive.Content data-studio-chat-v2-menu="plus" side="top" align="start" sideOffset={8} collisionPadding={8} role="menu" aria-label={CHAT_V2_WORDS.plus} onKeyDown={moveFocus}>
                   {p.attach ? row("files", <Paperclip {...ICON} size={18} />, CHAT_V2_WORDS.attachFiles, CHAT_V2_WORDS.attachNote, () => { setPlusShown(false); p.attach?.onFiles() }, { disabled: p.attach.full }) : null}
-                  {p.attach ? row("pictures", <ImageIcon {...ICON} size={18} />, CHAT_V2_WORDS.addPictures, null, () => { setPlusShown(false); void openPictures() }, { disabled: p.attach.full }) : null}
                   {p.drive ? row("drive", <HardDrive {...ICON} size={18} />, CHAT_V2_WORDS.addDrive, null, () => { setPlusShown(false); p.drive?.onAdd() }, { disabled: p.drive.busy }) : null}
                   {p.attach || p.drive ? <hr data-studio-chat-v2-rule="true" /> : null}
                   <ChatV2SidePicker id="theme" icon={<Palette {...ICON} size={18} />} title={CHAT_V2_WORDS.theme} picker={p.themePicker} open={p.themePicker.open ?? false}
@@ -375,7 +370,8 @@ export function StudioChatV2Box(p: StudioChatV2BoxProps) {
               </PopoverPrimitive.Trigger>
               <PopoverPrimitive.Portal>
                 <PopoverPrimitive.Content data-studio-chat-v2-menu="speed" side="top" align="end" sideOffset={8} collisionPadding={8} aria-label={CHAT_V2_WORDS.speed} onKeyDown={moveFocus}>
-                  <div role="radiogroup" aria-label={CHAT_V2_WORDS.speed}>
+                  <p id={SPEED_HEADING_ID} data-studio-chat-v2-menu-heading="true">{CHAT_V2_WORDS.speed}</p>
+                  <div role="radiogroup" aria-labelledby={SPEED_HEADING_ID}>
                     {rows.map(r => {
                       const usable = r.state === "selectable" && Boolean(p.levels) && !p.levels?.disabled
                       return (
@@ -437,8 +433,6 @@ export function StudioChatV2Box(p: StudioChatV2BoxProps) {
       </form>
       {p.hint ? <p data-studio-chat-v2-hint="true">{p.hint}</p> : null}
       {p.hiddenInputs}
-      {p.attach ? <input ref={picturesRef} type="file" multiple hidden accept={p.attach.picturesAccept} data-studio-chat-v2-pictures="true" tabIndex={-1} aria-hidden="true"
-        onChange={event => { const files = Array.from(event.target.files || []); if (files.length > 0) p.attach?.onPictures(files); event.target.value = "" }} /> : null}
       {panel && over ? createPortal(<div data-studio-chat-v2-drop="true" aria-hidden="true"><span>{CHAT_V2_WORDS.drop}</span></div>, panel) : null}
     </div>
   )

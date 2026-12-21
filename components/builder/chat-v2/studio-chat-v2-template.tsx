@@ -1,6 +1,6 @@
 "use client"
 
-// PK-2012-K (NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the + menu's Template picker body. It is the template picker's own body, unchanged: with the composer's popups flag
+// PK-2012-K (NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the + menu's Template picker body. It is the template picker's own body (PK-2012-P F9: the short one, `simple`: "Select a template" and "Upload a template…"): with the composer's popups flag
 // (NEXT_PUBLIC_STUDIO_COMPOSER_POPUPS_V2) the composer popup body, else the classic list (Template library, then the saved templates), exactly as TemplatePicker draws them
 // inside its dropdown. Only the trigger differs: the + menu's Template row instead of the toolbar icon.
 import React from "react"
@@ -26,7 +26,7 @@ export interface ChatV2TemplateBodyProps {
 
 export function ChatV2TemplateBody(p: ChatV2TemplateBodyProps) {
   if (p.dropdowns) {
-    return <ComposerTemplatePopupBody onSelect={p.onSelect} open={p.open} mode="generation" showSavedTemplates={p.showSavedTemplates} selectionLocked={p.selectionLocked}
+    return <ComposerTemplatePopupBody simple onSelect={p.onSelect} open={p.open} mode="generation" showSavedTemplates={p.showSavedTemplates} selectionLocked={p.selectionLocked}
       selectedTemplateId={p.selectedTemplateId} onClose={p.close} onOpenLibrary={p.onOpenLibrary} onComposerAction={p.onComposerAction} composerUserId={p.composerUserId} />
   }
   return (

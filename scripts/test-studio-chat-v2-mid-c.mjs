@@ -56,6 +56,7 @@ const PACKAGE = 'package.json'
 const strip = await import('./studio-chat-v2-mid-c-strip.mjs')
 const { stripChatV2MidC, CHAT_V2_MID_C_MARKER_RE, CHAT_V2_MID_C_FILES, CHAT_V2_MID_C_PIN_FILES, CHAT_V2_MID_C_PIN_REWRITES, CHAT_V2_MID_C_NEW_FILES, CHAT_V2_MID_C_SCOPE_FILES } = strip
 const { CHAT_V2_MARKER_RE, stripChatV2 } = await import('./studio-chat-v2-strip.mjs')
+const { stripChatV2FixM } = await import('./studio-chat-v2-fix-m-strip.mjs') // CHAT-V2-FIX-M (PK-2012-P slice M): the lines slice M changed in the older proofs come back first
 const { CHAT_V2_MID_A_MARKER_RE } = await import('./studio-chat-v2-mid-a-strip.mjs')
 const { CHAT_V2_MID_B_MARKER_RE } = await import('./studio-chat-v2-mid-b-strip.mjs')
 const { CHAT_V2_MID_D_MARKER_RE } = await import('./studio-chat-v2-mid-d-strip.mjs')
@@ -189,8 +190,8 @@ function identitySuite(o = {}) {
     const now = text(rel), base = baseSource(rel)
     if (base === null) { console.log(`(base ${BASE_COMMIT} not in this clone: identity of ${rel} not checked)`); continue }
     nomatch(base, CHAT_V2_MID_C_MARKER_RE, `the base ${rel} has no CHAT-V2-MID-C marker`)
-    eq(stripChatV2MidC(rel, now), base, `switch off: ${rel} is the base byte for byte once this change's lines come out`)
-    let unwrapped = now
+    eq(stripChatV2MidC(rel, stripChatV2FixM(rel, now)), base, `switch off: ${rel} is the base byte for byte once this change's lines come out`) // CHAT-V2-FIX-M (PK-2012-P slice M)
+    let unwrapped = stripChatV2FixM(rel, now) // CHAT-V2-FIX-M (PK-2012-P slice M)
     for (const [has, was] of CHAT_V2_MID_C_PIN_REWRITES[rel] || []) { ok(now.includes(has), `${rel}: the wrapped line is there`); ok(CHAT_V2_MID_C_MARKER_RE.test(has), 'and marked'); unwrapped = unwrapped.replace(has, () => was) }
     const baseLines = base.split('\n'), nowLines = unwrapped.split('\n')
     let at = 0

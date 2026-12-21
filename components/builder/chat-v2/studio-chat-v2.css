@@ -17,6 +17,9 @@
 
 /* ---- the old header stays mounted (its markers still count for other stylesheets) but is not drawn ---- */
 [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) > [data-studio-director-header] { display: none !important; }
+/* PK-2012-P F2: the Studio top bar's own "past chats" button (and the divider after it) is not drawn while this header is on the page: this header has History. Hidden, not removed: the phone "..." menu's Decks entry clicks that button by selector, and a click sent from code still works on a hidden button. If the chat panel (and so this header) is closed, the rule stops matching and the button is back. */
+[data-studio-v4-shell="true"]:has([data-studio-chat-v2-header]) [data-studio-v4-shell-header] .studio-shell-heading > button:first-of-type,
+[data-studio-v4-shell="true"]:has([data-studio-chat-v2-header]) [data-studio-v4-shell-header] .studio-shell-heading > [data-studio-top-bar-divider] { display: none !important; }
 
 /* ---- top bar ---- */
 [data-studio-chat-v2-header] {
@@ -145,7 +148,12 @@
   font-size: 14px; outline: none; max-height: var(--radix-popover-content-available-height, 80vh); overflow-y: auto;
 }
 [data-studio-chat-v2-menu="speed"] { width: 340px; }
-[data-studio-chat-v2-menu="plus"] { width: 268px; }
+/* PK-2012-P F5: the speed menu's heading ("Thinking mode"), 12 px / 600, muted; a paragraph, so the arrow keys and Tab pass over it. Light: the welcome's muted text colour (5.9:1 on the white menu; K's pale --cv2-mute is 4.4:1, under the 4.5:1 text floor); dark: --cv2-mute (7.1:1). */
+[data-studio-chat-v2-menu-heading] { margin: 0; padding: 8px 12px 4px; font-size: 12px; line-height: 16px; font-weight: 600; color: #56676a; }
+.dark [data-studio-chat-v2-menu-heading] { color: var(--cv2-mute); }
+/* PK-2012-P F6: 320 px (was 268), so that "Attach files" and its longer note "PDF, Word, Excel, pictures" sit on one line each; the note on that row is not cut to 140 px */
+[data-studio-chat-v2-menu="plus"] { width: 320px; }
+[data-studio-chat-v2-menu="plus"] [data-studio-chat-v2-row="files"] [data-studio-chat-v2-row-note] { max-width: none; }
 [data-studio-chat-v2-row] {
   display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; box-sizing: border-box; min-height: 40px;
   padding: 7px 10px 7px 8px; border: 0; border-radius: 10px; background: transparent; color: var(--cv2-ink); text-align: left; cursor: pointer; font: inherit;
