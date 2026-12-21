@@ -587,6 +587,7 @@ const inputStubs = {
   './voice-call/voice-call-buttons': { VoiceCallButtons: nothing }, '@/lib/studio-voice-call-ui': { callEndFocusGoesToComposer: () => false }, // the base's VOICE-CALL imports (no voiceCall prop here: null / inert)
   'next/dynamic': { default: () => nothing }, '@/lib/studio-knowledge-search': { STUDIO_KNOWLEDGE_SEARCH_ON: false }, // LATER-CHANGES: registry read (KNOWLEDGE-SEARCH): the Studio chat search moment's two imports in the composer (its switch is off here: nothing is mounted, the composer is the base's)
   '@/lib/studio-upload-formats': { STUDIO_UPLOAD_ACCEPT: undefined, acceptsUploadFile: () => true }, // LATER-CHANGES: registry read (STUDIO-UPLOAD-FORMATS): the composer's static import of the upload formats lib (the narrow flag is off here: no narrowed accept string, so the picker and the drop are the base's)
+  './chat-v2/studio-chat-v2-box': { StudioChatV2Box: nothing }, './chat-v2/studio-chat-v2-template': { ChatV2TemplateBody: nothing, chatV2TemplateContentProps: refuse }, '@/lib/studio-chat-v2': { CHAT_V2_WORDS: {}, chatV2ThemeColor: refuse, studioChatV2On: () => false }, // CHAT-V2 (PK-2012-K, registered after this proof): the composer's three new imports; its switch is off here, so the branch never runs and the composer is the base's
 }
 function loadChatInput(source) {
   const mod = { exports: {} }
