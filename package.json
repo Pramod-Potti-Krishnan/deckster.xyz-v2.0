@@ -27,6 +27,7 @@
     "test:studio-chat-v2-mid-d": "node scripts/test-studio-chat-v2-mid-d.mjs",
     "test:studio-chat-v2-mid-b": "node scripts/test-studio-chat-v2-mid-b.mjs",
     "test:studio-chat-v2-mid-a": "node scripts/test-studio-chat-v2-mid-a.mjs",
+    "test:studio-chat-v2-mid-c": "node scripts/test-studio-chat-v2-mid-c.mjs",
     "test:studio-knowledge-live": "node scripts/test-studio-knowledge-live.mjs",
     "test:studio-knowledge-wp7b": "node scripts/test-studio-knowledge-wp7b.mjs",
     "test:studio-history-action-status": "node scripts/test-studio-history-action-status.mjs",

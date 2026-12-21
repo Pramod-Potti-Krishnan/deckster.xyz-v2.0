@@ -58,6 +58,7 @@ const REGISTRY = 'scripts/studio-later-changes.mjs'
 const strip = await import('./studio-chat-v2-mid-b-strip.mjs')
 const { stripChatV2MidB, CHAT_V2_MID_B_MARKER_RE, CHAT_V2_MID_B_FILES, CHAT_V2_MID_B_PIN_FILES, CHAT_V2_MID_B_PIN_REWRITES, CHAT_V2_MID_B_NEW_FILES } = strip
 const { CHAT_V2_MARKER_RE } = await import('./studio-chat-v2-strip.mjs')
+const { stripChatV2MidC } = await import('./studio-chat-v2-mid-c-strip.mjs') // CHAT-V2-MID-C (PK-2012-L slice C): slice C adds marked lines to the Builder page, two registry lines and one package.json line
 
 // ---------------------------------------------------------------- loader (TS/TSX, @/ and relative imports; lucide and react-dom stubbed; env, document and window handed in)
 const compile = (source, fileName) => ts.transpileModule(source, { fileName, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText
@@ -225,7 +226,7 @@ const NOTICES = { upload_pending: { id: 3, kind: 'upload_pending', title: 'Messa
 function identitySuite(o = {}) {
   const text = rel => (rel in o ? o[rel] : read(rel))
   for (const rel of [...CHAT_V2_MID_B_FILES, ...CHAT_V2_MID_B_PIN_FILES, REGISTRY, 'package.json']) {
-    const now = text(rel), base = baseSource(rel)
+    const now = stripChatV2MidC(rel, text(rel)), base = baseSource(rel) // CHAT-V2-MID-C (PK-2012-L slice C): slice C's page, registry and package.json lines come out first
     if (base === null) { console.log(`(base ${BASE_COMMIT} not in this clone: identity of ${rel} not checked)`); continue }
     nomatch(base, CHAT_V2_MID_B_MARKER_RE, `the base ${rel} has no CHAT-V2-MID-B marker`)
     eq(stripChatV2MidB(rel, stripChatV2L2(rel, now)), base, `switch off: ${rel} is the base byte for byte once this change's lines come out`)

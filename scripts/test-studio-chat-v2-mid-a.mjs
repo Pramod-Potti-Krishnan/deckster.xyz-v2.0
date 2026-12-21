@@ -463,6 +463,7 @@ async function runSuite() {
 const { stripChatV2MidA, CHAT_V2_MID_A_MARKER_RE, CHAT_V2_MID_A_SCOPE_FILES, CHAT_V2_MID_A_FILES, CHAT_V2_MID_A_PIN_FILES, CHAT_V2_MID_A_PIN_REWRITES } = await import('./studio-chat-v2-mid-a-strip.mjs')
 const DTEST = 'scripts/test-studio-chat-v2-mid-d.mjs'
 const { CHAT_V2_MARKER_RE, stripChatV2 } = await import('./studio-chat-v2-strip.mjs')
+const { stripChatV2MidC } = await import('./studio-chat-v2-mid-c-strip.mjs') // CHAT-V2-MID-C (PK-2012-L slice C): slice C adds two registry lines and one package.json line
 function listProps(extra = {}) {
   const T0 = at(0, 9, 0)
   return {
@@ -516,7 +517,7 @@ function identitySuite(o = {}) {
   for (const rel of [REGISTRY, PACKAGE, ...CHAT_V2_MID_A_PIN_FILES]) {
     const base = baseSource(rel)
     if (base === null) continue
-    const text = rel in o ? o[rel] : read(rel)
+    const text = stripChatV2MidC(rel, rel in o ? o[rel] : read(rel)) // CHAT-V2-MID-C (PK-2012-L slice C): slice C's registry and package.json lines come out first
     if (rel === PACKAGE) eq(text.replace('    "test:studio-chat-v2-mid-a": "node scripts/test-studio-chat-v2-mid-a.mjs",\n', ''), base, 'package.json: one added script line')
     else eq(stripChatV2MidA(rel, text), base, `${rel} is its base text once this change's lines come out`)
   }
