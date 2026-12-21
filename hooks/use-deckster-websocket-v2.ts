@@ -34,6 +34,8 @@ import {
 } from '@/lib/slide-compose-async';
 import { applyFinalSyncRecovery } from '@/lib/director-sync-recovery';
 import { mergeDirectorChatHistory } from '@/lib/director-chat-history';
+import { historyReplayClientTimestamp, isPairedAssistantReplay } from '@/lib/director-chat-history'; // CHAT-V2-FIX-R (PK-2012-P slice R, F4; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): a replay's own time, and a replayed Maya line already in the thread is not added twice
+import { studioChatV2On } from '@/lib/studio-chat-v2'; // CHAT-V2-FIX-R
 import { projectVerifiedOutlineReplay } from '@/lib/director-history-presentation';
 import { STUDIO_VOICE_INTERACTIVE_ENABLED } from '@/lib/studio-voice-interactive';
 import {
@@ -854,6 +856,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
   const sessionIdRef = useRef<string>('');
   const userIdRef = useRef<string>('');
   const processedStateFrameKeysRef = useRef<Set<string>>(new Set());
+  const chatV2FixRReplayPairsRef = useRef(new Map<string, string>()); // CHAT-V2-FIX-R: replay id -> the Maya line it repeats, kept for this hook's life (read only with the switch on)
 
   // CRITICAL FIX: Initialize session ID with priority order:
   // 1. Use existing session ID from database/URL (if provided)
@@ -2208,6 +2211,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
               ...message,
               clientTimestamp: Date.now()
             } as DirectorMessage & { clientTimestamp: number };
+            if (studioChatV2On()) messageWithTimestamp.clientTimestamp = historyReplayClientTimestamp(message, messageWithTimestamp.clientTimestamp); // CHAT-V2-FIX-R: a history replay (msg_hist_…) sorts at the time Director says it was said, not at the reload
 
             if (message.type === 'build_control_capability') {
               debugLog('📨 Received build_control_capability', { token_present: Boolean((message as BuildControlCapability).payload?.control_token) });
@@ -2264,6 +2268,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
 
               // Prevent duplicate messages by checking message_id
               const isDuplicate = prev.messages.some(m => m.message_id === message.message_id);
+              const chatV2FixRPairedReplay = studioChatV2On() && !isDuplicate && isPairedAssistantReplay(message, prev.messages, chatV2FixRReplayPairsRef.current); // CHAT-V2-FIX-R: Director's replay of a Maya line the thread already has
 
               // Don't add state-management frames to chat; they drive deck/view state only.
               const shouldAddToMessages =
@@ -2285,6 +2290,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
                 message.type !== 'build_phase' &&
                 message.type !== 'build_event' &&
                 message.type !== 'build_control_capability' &&
+                !chatV2FixRPairedReplay && // CHAT-V2-FIX-R
                 !isDuplicate;
 
               // Reconnect-replay repair (PK 2026-09-03): Director replays

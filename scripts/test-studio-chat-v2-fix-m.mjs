@@ -28,6 +28,7 @@ import { CHAT_V2_MARKER_RE, stripChatV2 } from './studio-chat-v2-strip.mjs'
 import { CHAT_V2_MID_A_MARKER_RE } from './studio-chat-v2-mid-a-strip.mjs'
 import { CHAT_V2_MID_B_MARKER_RE } from './studio-chat-v2-mid-b-strip.mjs'
 import { CHAT_V2_MID_C_MARKER_RE } from './studio-chat-v2-mid-c-strip.mjs'
+import { stripChatV2FixR } from './studio-chat-v2-fix-r-strip.mjs' // CHAT-V2-FIX-R (PK-2012-P slice R): slice R's put-back goes first, so this slice reads the files as they were before slice R
 import { CHAT_V2_MID_D_MARKER_RE } from './studio-chat-v2-mid-d-strip.mjs'
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
@@ -181,7 +182,7 @@ function markerSuite(o = {}) {
   for (const re of [CHAT_V2_MARKER_RE, CHAT_V2_MID_A_MARKER_RE, CHAT_V2_MID_B_MARKER_RE, CHAT_V2_MID_C_MARKER_RE, CHAT_V2_MID_D_MARKER_RE]) eq(re.test('// CHAT-V2-FIX-M'), false, `an older matcher does not match this slice's marker: ${re}`)
   // the files: marked lines and rewrites
   for (const rel of CHAT_V2_FIX_M_FILES) {
-    const text = src(rel)
+    const text = stripChatV2FixR(rel, src(rel)) // CHAT-V2-FIX-R (PK-2012-P slice R): the files as they were before slice R
     ok(text.split('\n').some(line => CHAT_V2_FIX_M_MARKER_RE.test(line)), `${rel} carries marked lines`)
     const base = baseSource(rel)
     if (base !== null) {
@@ -190,7 +191,7 @@ function markerSuite(o = {}) {
     }
   }
   for (const rel of CHAT_V2_FIX_M_PIN_FILES) {
-    const text = src(rel)
+    const text = stripChatV2FixR(rel, src(rel)) // CHAT-V2-FIX-R (PK-2012-P slice R): the files as they were before slice R
     const base = baseSource(rel)
     if (base !== null) {
       nomatch(base, CHAT_V2_FIX_M_MARKER_RE, `${rel}: the base has no such marker`)

@@ -37,6 +37,7 @@ export const CHAT_V2_MID_A_SCOPE_FILES = new Set([...CHAT_V2_MID_A_FILES, ...CHA
 /** The file without this change's lines: a taught line put back, then every marked line taken out (and this change's two registry lines). Any other file is returned as it is. */
 export function stripChatV2MidA(rel, text) {
   if (typeof text !== 'string') return text
+  if (rel === 'components/builder/message-list.tsx') text = text.split('\n').filter(line => !/(?<![\w-])CHAT-V2-FIX-[A-Z](?![\w-])/.test(line)).join('\n') // CHAT-V2-FIX-R (PK-2012-P slice R): MessageList's lines of the PK-2012-P slices (marked CHAT-V2-FIX-<letter>) come out too, so slice A's MessageList proof reads it as slice A left it
   if (rel === 'scripts/studio-later-changes.mjs') return text.replace(/^.*import\('\.\/studio-chat-v2-mid-a-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, PK-2012-L slice A.*\n/gm, '')
   if (!CHAT_V2_MID_A_FILES.includes(rel) && !CHAT_V2_MID_A_PIN_FILES.includes(rel)) return text
   let out = text

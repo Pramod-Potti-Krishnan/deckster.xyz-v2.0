@@ -198,7 +198,7 @@ function identitySuite(o = {}) {
     const added = []
     for (const line of nowLines) { if (at < baseLines.length && line === baseLines[at]) at++; else added.push(line) }
     eq(at, baseLines.length, `${rel}: every base line is kept, in order`)
-    for (const line of added) ok(CHAT_V2_MID_C_MARKER_RE.test(line) || /PK-2012-L slice C\b|test-studio-chat-v2-mid-c\.mjs/.test(line), `${rel}: an added line is marked: ${line.slice(0, 90)}`)
+    for (const line of added) ok(CHAT_V2_MID_C_MARKER_RE.test(line) || /PK-2012-L slice C\b|test-studio-chat-v2-mid-c\.mjs|PK-2012-P slice [A-Z]\b|test-studio-chat-v2-fix-[a-z]\.mjs/.test(line), `${rel}: an added line is marked: ${line.slice(0, 90)}`) // CHAT-V2-FIX-R (PK-2012-P slice R): the PK-2012-P slices' registry and package.json lines (slice C's strip already takes them out) count as registered, not as unmarked
     ok(added.length > 0, `${rel} is changed`)
     for (const line of added.filter(l => CHAT_V2_MID_C_MARKER_RE.test(l))) {
       nomatch(line, CHAT_V2_MARKER_RE, `${rel}: a slice C line is not a K line`)
