@@ -440,7 +440,7 @@ async function main() {
   assertSame(cleanFrames(slow), [refresh(1), message], 'a closed socket cannot inherit a pending frame or turn')
 
   for (const file of [ROUTE, HOOK]) {
-    const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')
+    const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8').split('\n').filter(line => !/(?<![\w-])CHAT-V2-FIX-[A-Z](?![\w-])/.test(line)).join('\n') // CHAT-V2-FIX-R (PK-2012-P slice R): the hook's lines of the PK-2012-P slices (marked CHAT-V2-FIX-<letter>, pure insertions) come out first
     const base = execFileSync('git', ['show', `54c5f70e0e02d5c43811b409d4d9bc358826ca37:${file}`], { cwd: root, encoding: 'utf8' })
     assert.equal(stripResearcherOwnerProof(file, stripKnowledgeSearch(file, source)) === base, true, `${file} strip restores the original source bytes`)
   }

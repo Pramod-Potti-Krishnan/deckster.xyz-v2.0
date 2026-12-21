@@ -35,6 +35,7 @@ import { latchOpeningGreetings, NO_HIDDEN_GREETINGS, studioWelcomeTrimOn } from 
 import { deduplicateDirectorTranscript, type DirectorTranscriptEntry } from "@/lib/director-transcript"
 import { classifyDirectorMessage, getDirectorActionPolicy } from "@/lib/studio-director-message-policy"
 import { directorHistoryTimestamp } from "@/lib/director-chat-history"
+import { collapseHistoryReplays, transcriptReplayRow } from "@/lib/director-chat-history" // CHAT-V2-FIX-R (PK-2012-P slice R, F4; NEXT_PUBLIC_STUDIO_CHAT_V2, default off)
 import { askAnswerKey, lockApprovalGatePolicy } from "@/lib/director-ask-identity"
 import { coalesceOutlineStateReplays, presentTerminalOutlineRevisions, STUDIO_OUTLINE_CANVAS_ENABLED, hideBuiltDeckStructureResends, outlineCanvasRelation, type HistoricalActionStatus, type OutlineHistoryStatus } from "@/lib/director-history-presentation"
 import {
@@ -413,6 +414,7 @@ export function MessageList({
         return { ...m, messageType: 'bot' as const };
       })
     ];
+    if (studioChatV2On()) combined.splice(0, combined.length, ...collapseHistoryReplays(combined, transcriptReplayRow)) // CHAT-V2-FIX-R: a history replay (msg_hist_…) with its twin in the thread (same speaker and words, within 2 minutes; one to one) is not drawn again; one with none is kept at its own time
 
     debugLog('📊 Message rendering - userMessages:', userMessages.length, 'botMessages:', messages.length, 'combined:', combined.length);
 

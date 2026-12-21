@@ -11,6 +11,8 @@ import {
 } from '@/lib/studio-initial-stage-owner'
 import { debugLog } from '@/lib/debug-log'
 import { directorHistoryTimestamp, missingDirectorUserTurns } from '@/lib/director-chat-history'
+import { missingDirectorUserTurnsPaired, pairedHistoryReplayIds } from '@/lib/director-chat-history' // CHAT-V2-FIX-R (PK-2012-P slice R, F4; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): a replayed turn that pairs with one of yours is neither added again nor saved again
+import { studioChatV2On } from '@/lib/studio-chat-v2' // CHAT-V2-FIX-R
 import { getLayoutServiceUrl, LAYOUT_URL_CONFIG_ERROR, LAYOUT_VIEWER_URL_POLICY } from '@/lib/layout-service-client'
 import { fetchLayoutWithTicket } from '@/lib/studio-layout-api-ticket' // ROW5-BROWSER-TICKET
 import { recoverRestoredLayoutViewerUrls } from '@/lib/layout-viewer-url-policy'
@@ -208,6 +210,8 @@ export function useBuilderSession({
   const userMessageContentMapRef = useRef<Map<string, string>>(new Map())
   const answeredActionsRef = useRef<Set<string>>(new Set())
   const connectionRequestedSessionRef = useRef<string | null>(null)
+  const chatV2FixRUserMessagesRef = useRef(userMessages) // CHAT-V2-FIX-R: your turns as last drawn, for the save effect below (its own inputs stay as they were)
+  chatV2FixRUserMessagesRef.current = userMessages // CHAT-V2-FIX-R
 
   // Keep currentSessionIdRef in sync
   useEffect(() => {
@@ -227,6 +231,7 @@ export function useBuilderSession({
     if (!currentSessionId || messages.length === 0) return;
 
     const missingUserMessages = missingDirectorUserTurns(currentSessionId, messages, userMessages);
+    if (studioChatV2On()) missingUserMessages.splice(0, missingUserMessages.length, ...missingDirectorUserTurnsPaired(currentSessionId, messages, userMessages)) // CHAT-V2-FIX-R: a replay paired with your own turn (same words, within 2 minutes) is not missing
 
     if (missingUserMessages.length > 0) {
       debugLog('🔄 [FIX 9] Recovering missing user messages from Director history:', missingUserMessages.length);
@@ -960,8 +965,10 @@ export function useBuilderSession({
   useEffect(() => {
     if (!currentSessionId || !persistence || messages.length === 0 || isUnsavedSession) return
 
+    const chatV2FixRPaired = studioChatV2On() ? pairedHistoryReplayIds(currentSessionId, messages, chatV2FixRUserMessagesRef.current) : null // CHAT-V2-FIX-R
     for (const msg of messages) {
       if (persistedMessageIdsRef.current.has(msg.message_id)) continue
+      if (chatV2FixRPaired?.has(msg.message_id)) { persistedMessageIdsRef.current.add(msg.message_id); if ((msg as any).role === 'user') userMessageIdsRef.current.add(msg.message_id); continue } // CHAT-V2-FIX-R: a paired replay is never saved (its twin is); an unpaired one is saved once, as before
 
       if ((msg as any).role === 'user') {
         const userText = (msg as any).payload?.text || (msg as any).content || '';
