@@ -20,8 +20,8 @@ import { execFileSync } from 'node:child_process'
 import ts from 'typescript'
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
-// The base: origin/uat when this was built (6f3a0870: PK-2012-K, PK-2012-L slices A to D, L2 and the PK-2012-P prep, PR 736). Set STUDIO_CHAT_V2_FIX_R_BASE for another one.
-const BASE_COMMIT = process.env.STUDIO_CHAT_V2_FIX_R_BASE || '6f3a0870'
+// The base: origin/uat when this was built (c164634e: PK-2012-K, PK-2012-L slices A to D, L2, the PK-2012-P prep (PR 736) and slice M (PR 737)). Set STUDIO_CHAT_V2_FIX_R_BASE for another one.
+const BASE_COMMIT = process.env.STUDIO_CHAT_V2_FIX_R_BASE || 'c164634e'
 const read = rel => fs.readFileSync(path.join(repoRoot, rel), 'utf8')
 const git = args => execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
 const haveBase = (() => { try { git(['cat-file', '-e', `${BASE_COMMIT}^{commit}`]); return true } catch { return false } })()
