@@ -1,6 +1,8 @@
 "use client"
 
 import type { BlockedSendNotice } from '@/lib/studio-blocked-send'
+import { studioChatV2On } from '@/lib/studio-chat-v2' // CHAT-V2-MID-B (PK-2012-L slice B, NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the switch
+import { ChatV2BlockedSendNotice } from '@/components/builder/chat-v2/studio-chat-v2-cards' // CHAT-V2-MID-B: the v2 'Message not sent' card
 
 export interface StudioBlockedSendNoticeProps {
   /** Null (or absent) renders nothing. The page owns when a notice exists. */
@@ -25,6 +27,7 @@ const surfaceStyle = {
  * allowed to change a send gate. The text lives in the composer, untouched. */
 export function StudioBlockedSendNotice({ notice, onDismiss, className = '' }: StudioBlockedSendNoticeProps) {
   if (!notice) return null
+  if (studioChatV2On()) return <ChatV2BlockedSendNotice notice={notice} onDismiss={onDismiss} /> // CHAT-V2-MID-B: with the switch on, the same notice and Dismiss in the v2 frame (U4, U5)
   return <div key={notice.id} data-studio-blocked-send-notice={notice.kind}
     role="alert" aria-atomic="true"
     className={`min-w-0 rounded-lg border px-3 py-3 text-xs leading-relaxed ${className}`}

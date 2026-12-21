@@ -7,6 +7,8 @@ import { studioBulkEditUndo, useStudioBulkEditUndoVersion, type BulkEditUndoStor
 import "./studio-bulk-edit-undo.css"
 import "./studio-bulk-edit-prompt-text.css" // BULK-EDIT-PROMPT-TEXT (NEXT_PUBLIC_STUDIO_BULK_EDIT_PROMPT_TEXT, default off): the one rule for Director's sentence
 import { bulkEditPromptCardModel } from "@/lib/studio-bulk-edit-prompt-text" // BULK-EDIT-PROMPT-TEXT
+import { studioChatV2On } from "@/lib/studio-chat-v2" // CHAT-V2-MID-B (PK-2012-L slice B, NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the switch
+import { ChatV2BulkEditRow } from "@/components/builder/chat-v2/studio-chat-v2-cards" // CHAT-V2-MID-B: the v2 whole-deck change card
 
 type ChatAction = { label: string; value: string; primary: boolean; requires_input: boolean }
 
@@ -59,6 +61,7 @@ export function StudioBulkEditRow({ ask, model, sessionId, status, chosenValue =
   const state = answered ? 'answered' : status === 'earlier' ? 'earlier' : sending ? 'sending' : 'ask'
   const count = `${model.slideCount} slide${model.slideCount === 1 ? '' : 's'}`
 
+  if (studioChatV2On()) return <ChatV2BulkEditRow ask={ask} model={model} rowProps={rowProps} state={state} choice={choice} locked={locked} pick={pick} receipts={receipts} nameOf={nameOf} reported={reported} summary={summary} /> // CHAT-V2-MID-B: with the switch on, what this row worked out in the v2 card (U12, R1, R2), after every hook
   return (
     <div data-studio-director-message="director" className="flex gap-3 animate-in fade-in duration-200" {...rowProps}>
       <div data-studio-director-part="avatar" className="flex-shrink-0 w-6 h-6 rounded-full bg-purple-600 flex items-center justify-center">

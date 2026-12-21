@@ -1,0 +1,135 @@
+/* PK-2012-L slice B (NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the cards in the chat thread. Every rule is scoped to an element only the switch draws ([data-cv2-*]); the "More" list is portalled
+   to the page body, so the palette is written on each root (light, then .dark). The design page's palette: deep teal, sage, mint; amber only for a spending check, red only for a failure; text at
+   4.5:1 or better on its own surface. Buttons 32 px to see and 44 px to touch; line icons, one 1.8 stroke; nothing shown only on hover; motion off when the system asks. */
+
+[data-cv2-card], [data-cv2-undo-slot], [data-cv2-more-layer] {
+  --cv2c-ink: #1d3236; --cv2c-mute: #56676a; --cv2c-teal: #2f6f72; --cv2c-sage: #e8f0ed; --cv2c-line: #dbe4e1; --cv2c-line2: #c9d6d2; --cv2c-soft: #f6f8f7;
+  --cv2c-card: #ffffff; --cv2c-main: #1d3236; --cv2c-on-main: #ffffff; --cv2c-amber: #7a4f00; --cv2c-amber-bg: #fbf3e4; --cv2c-amber-line: #ead6a8;
+  --cv2c-red: #9c3329; --cv2c-red-bg: #fbeceb; --cv2c-red-line: #efcdc8; --cv2c-green: #256b4b; --cv2c-track: #e6ecea; --cv2c-ring: #418587;
+  --cv2c-shadow: 0 16px 38px rgba(29, 50, 54, .16); --cv2c-scrim: rgba(15, 31, 31, .32);
+}
+.dark [data-cv2-card], .dark [data-cv2-undo-slot], .dark [data-cv2-more-layer] {
+  --cv2c-ink: #e6eeec; --cv2c-mute: #a3b3b0; --cv2c-teal: #7cc3c5; --cv2c-sage: #243634; --cv2c-line: #2e3a38; --cv2c-line2: #3a4846; --cv2c-soft: #1b2221;
+  --cv2c-card: #1f2726; --cv2c-main: #7cc3c5; --cv2c-on-main: #0f1f1f; --cv2c-amber: #f0c56a; --cv2c-amber-bg: #2a2418; --cv2c-amber-line: #4a3d22;
+  --cv2c-red: #f2a49b; --cv2c-red-bg: #2c1d1b; --cv2c-red-line: #4d2c28; --cv2c-green: #8fd3ae; --cv2c-track: #26302e; --cv2c-ring: #7cc3c5;
+  --cv2c-shadow: 0 16px 38px rgba(0, 0, 0, .4); --cv2c-scrim: rgba(0, 0, 0, .5);
+}
+
+/* ---- R1: the frame ---- */
+[data-cv2-card] {
+  display: grid; gap: 8px; min-width: 0; max-width: 100%; box-sizing: border-box; padding: 12px 14px; border: 1px solid var(--cv2c-line); border-radius: 12px;
+  background: var(--cv2c-card); color: var(--cv2c-ink); font-size: 13.5px; line-height: 20px; overflow-wrap: anywhere;
+}
+[data-cv2-card][data-cv2-tone="amber"] { background: var(--cv2c-amber-bg); border-color: var(--cv2c-amber-line); }
+[data-cv2-card][data-cv2-tone="red"] { background: var(--cv2c-red-bg); border-color: var(--cv2c-red-line); }
+[data-cv2-card-head] { display: flex; align-items: center; gap: 7px; min-width: 0; color: var(--cv2c-ink); }
+[data-cv2-card-head] > svg { flex: none; color: var(--cv2c-teal); }
+[data-cv2-card][data-cv2-tone="amber"] [data-cv2-card-head], [data-cv2-card][data-cv2-tone="amber"] [data-cv2-card-head] > svg { color: var(--cv2c-amber); }
+[data-cv2-card][data-cv2-tone="red"] [data-cv2-card-head], [data-cv2-card][data-cv2-tone="red"] [data-cv2-card-head] > svg { color: var(--cv2c-red); }
+[data-cv2-card-heading] { flex: 1 1 auto; min-width: 0; font-size: 13px; line-height: 18px; font-weight: 600; }
+[data-cv2-card-aside] { display: inline-flex; align-items: center; gap: 5px; flex: none; max-width: 55%; font-size: 12px; line-height: 16px; color: var(--cv2c-mute); text-align: right; }
+[data-cv2-card-text] { margin: 0; min-width: 0; white-space: pre-wrap; }
+[data-cv2-card-text="muted"], [data-cv2-card-text="spend"] { font-size: 13px; color: var(--cv2c-mute); }
+[data-cv2-card-text="estimate"], [data-cv2-card-text="counts"] { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--cv2c-mute); }
+[data-cv2-card-text="counts"] { color: var(--cv2c-ink); font-weight: 600; }
+[data-cv2-card-text="counts"][data-summary-state="all-changed"] > svg { color: var(--cv2c-green); }
+
+/* ---- buttons (R2: the main one filled, first) ---- */
+[data-cv2-card-actions] { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+[data-cv2-button] {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; max-width: 100%; box-sizing: border-box; padding: 6px 13px;
+  border: 1px solid var(--cv2c-line2); border-radius: 999px; background: var(--cv2c-card); color: var(--cv2c-ink);
+  font: inherit; font-size: 13px; line-height: 18px; font-weight: 600; text-align: left; white-space: normal; cursor: pointer; transition: background-color .12s, border-color .12s;
+}
+[data-cv2-button]::after { content: ""; position: absolute; inset: -6px -4px; }
+[data-cv2-button] > svg { flex: none; }
+[data-cv2-button="main"] { border-color: var(--cv2c-main); background: var(--cv2c-main); color: var(--cv2c-on-main); }
+[data-cv2-button="quiet"] { border-color: transparent; background: transparent; color: var(--cv2c-teal); padding-left: 8px; padding-right: 8px; }
+[data-cv2-button="plain"]:hover:not(:disabled), [data-cv2-button="quiet"]:hover:not(:disabled) { background: var(--cv2c-sage); }
+[data-cv2-button="main"]:hover:not(:disabled) { opacity: .92; }
+[data-cv2-button]:disabled { cursor: default; border-color: var(--cv2c-line); background: var(--cv2c-soft); color: var(--cv2c-mute); opacity: 1; }
+[data-cv2-button][aria-pressed="true"]:disabled { border-color: var(--cv2c-teal); color: var(--cv2c-ink); }
+:is([data-cv2-card], [data-cv2-undo-slot], [data-cv2-more-layer]) :is(button, input):focus-visible { outline: 2px solid var(--cv2c-ring); outline-offset: 2px; }
+
+/* ---- U6: questions ---- */
+[data-cv2-questions] { display: grid; gap: 12px; min-width: 0; }
+[data-cv2-question] { display: grid; gap: 7px; min-width: 0; }
+[data-cv2-question-title] { display: flex; align-items: flex-start; gap: 8px; margin: 0; font-weight: 600; }
+[data-cv2-question-number] {
+  display: inline-flex; align-items: center; justify-content: center; flex: none; width: 18px; height: 18px; margin-top: 1px; border-radius: 999px;
+  background: var(--cv2c-sage); color: var(--cv2c-teal); font-size: 11px; line-height: 1; font-weight: 600;
+}
+[data-cv2-pills] { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+[data-cv2-pill] {
+  position: relative; display: inline-flex; align-items: center; gap: 6px; min-height: 32px; max-width: 100%; box-sizing: border-box; padding: 5px 12px; border: 1px solid var(--cv2c-line2);
+  border-radius: 999px; background: var(--cv2c-card); color: var(--cv2c-ink); font: inherit; font-size: 13px; line-height: 18px; text-align: left; white-space: normal; cursor: pointer;
+}
+[data-cv2-pill]::after { content: ""; position: absolute; inset: -6px -4px; }
+[data-cv2-pill="recommended"] { border-color: var(--cv2c-teal); }
+[data-cv2-pill="selected"] { border-color: var(--cv2c-main); background: var(--cv2c-main); color: var(--cv2c-on-main); }
+[data-cv2-pill]:hover:not([data-cv2-pill="selected"]) { background: var(--cv2c-sage); }
+[data-cv2-recommended] { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; line-height: 14px; font-weight: 600; color: var(--cv2c-teal); }
+[data-cv2-own-answer] {
+  width: 100%; min-height: 32px; box-sizing: border-box; padding: 6px 10px; border: 1px solid var(--cv2c-line2); border-radius: 8px; background: var(--cv2c-card); color: var(--cv2c-ink);
+  font: inherit; font-size: 13px; line-height: 18px;
+}
+[data-cv2-own-answer]::placeholder { color: var(--cv2c-mute); opacity: 1; }
+
+/* ---- U13: the meter and the steps ---- */
+[data-cv2-meter] { height: 6px; width: 100%; overflow: hidden; border-radius: 9px; background: var(--cv2c-track); }
+[data-cv2-meter-fill] { height: 100%; border-radius: 9px; background: var(--cv2c-teal); }
+[data-cv2-steps] { display: grid; gap: 5px; margin: 0; padding: 0; list-style: none; max-height: 160px; overflow-y: auto; font-size: 13px; }
+[data-cv2-step] { display: flex; align-items: flex-start; gap: 7px; min-width: 0; }
+[data-cv2-step] > svg { flex: none; margin-top: 2px; color: var(--cv2c-mute); }
+[data-cv2-step="done"] > svg { color: var(--cv2c-green); }
+[data-cv2-step="failed"] > svg { color: var(--cv2c-red); }
+[data-cv2-spin] { animation: cv2c-spin 1s linear infinite; }
+@keyframes cv2c-spin { to { transform: rotate(360deg); } }
+
+/* ---- U12: the slides as chips, the reasons ---- */
+[data-cv2-slide-chips] { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+[data-cv2-slide-chip] {
+  display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-width: 30px; height: 26px; box-sizing: border-box; padding: 0 7px; border: 1px solid var(--cv2c-line2);
+  border-radius: 7px; background: var(--cv2c-card); color: var(--cv2c-ink); font-size: 12px; font-weight: 600;
+}
+[data-cv2-slide-chip="done"] { color: var(--cv2c-green); border-color: var(--cv2c-line2); }
+[data-cv2-slide-chip="failed"] { color: var(--cv2c-red); border-color: var(--cv2c-red-line); }
+[data-cv2-slide-chip="skipped"] { color: var(--cv2c-mute); border-style: dashed; }
+[data-cv2-spend] { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; font-size: 13px; line-height: 19px; color: var(--cv2c-mute); }
+[data-cv2-reasons] { display: grid; gap: 3px; margin: 0; padding: 0 0 0 16px; font-size: 12.5px; line-height: 18px; color: var(--cv2c-mute); }
+
+[data-cv2-list] { display: grid; gap: 8px; min-width: 0; }
+
+/* ---- U11: Undo ---- */
+[data-cv2-undo-slot] { display: flex; margin-top: 6px; min-width: 0; }
+[data-cv2-status] { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; font-size: 13px; line-height: 18px; font-weight: 600; }
+[data-cv2-status] > svg { flex: none; }
+[data-cv2-status="green"] { color: var(--cv2c-green); }
+[data-cv2-status="red"] { color: var(--cv2c-red); }
+[data-cv2-status="muted"] { color: var(--cv2c-mute); font-weight: 400; }
+
+/* ---- U10: More (a list beside the button; a sheet from the bottom on a phone) ---- */
+[data-cv2-more-layer] { position: fixed; inset: 0; z-index: 80; pointer-events: none; }
+[data-cv2-more-backdrop] { position: absolute; inset: 0; background: var(--cv2c-scrim); pointer-events: auto; }
+[data-cv2-more-list] {
+  position: absolute; display: grid; gap: 2px; min-width: 200px; max-width: 240px; box-sizing: border-box; padding: 6px; border: 1px solid var(--cv2c-line); border-radius: 12px;
+  background: var(--cv2c-card); color: var(--cv2c-ink); box-shadow: var(--cv2c-shadow); pointer-events: auto;
+}
+[data-cv2-more-list="sheet"] { left: 0; right: 0; bottom: 0; max-width: none; padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; }
+[data-cv2-more-row] {
+  display: flex; align-items: center; gap: 8px; min-height: 44px; width: 100%; box-sizing: border-box; padding: 8px 10px; border: 0; border-radius: 8px; background: transparent;
+  color: var(--cv2c-ink); font: inherit; font-size: 13.5px; line-height: 18px; text-align: left; cursor: pointer;
+}
+[data-cv2-more-row]:hover:not(:disabled) { background: var(--cv2c-sage); }
+[data-cv2-more-row]:disabled { color: var(--cv2c-mute); cursor: default; }
+[data-cv2-more-row="close"] { justify-content: center; color: var(--cv2c-teal); font-weight: 600; }
+
+/* ---- a phone (360 px and up): everything wraps, nothing is cut ---- */
+@media (max-width: 640px) {
+  [data-cv2-card] { padding: 11px 12px; }
+  [data-cv2-card-aside] { max-width: 50%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-cv2-spin] { animation: none; }
+  [data-cv2-button], [data-cv2-pill] { transition: none; }
+}

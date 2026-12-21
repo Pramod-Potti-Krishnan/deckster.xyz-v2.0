@@ -5,6 +5,8 @@ import { Check, Loader2, Undo2 } from "lucide-react"
 import { UNDO_COPY, undoReasonWords } from "@/lib/studio-bulk-edit-wire"
 import { studioBulkEditUndo, useStudioBulkEditUndoVersion, UNDO_PENDING_TIMEOUT_MS, type BulkEditUndoStore } from "@/lib/studio-bulk-edit-store"
 import "./studio-bulk-edit-undo.css"
+import { studioChatV2On } from "@/lib/studio-chat-v2" // CHAT-V2-MID-B (PK-2012-L slice B, NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the switch
+import { ChatV2UndoChip } from "@/components/builder/chat-v2/studio-chat-v2-cards" // CHAT-V2-MID-B: the v2 Undo states
 
 /**
  * FRONTEND-2 (PROGRAM-1 SUPERCHARGE I2, flag NEXT_PUBLIC_STUDIO_CHAT_UNDO, Studio shell only, default off; drawn when Director's change_recorded arrives, which it sends only to a client that advertised undo1).
@@ -30,6 +32,7 @@ export function StudioUndoChip({ sessionId, messageId, undo, store = studioBulkE
     return () => clearTimeout(timer)
   }, [pending, sessionId, store])
   if (!record || !sessionId) return null
+  if (studioChatV2On()) return <ChatV2UndoChip record={record} messageId={messageId} undo={undo} /> // CHAT-V2-MID-B: with the switch on, the same record and undo in the v2 states (U11), after every hook
   const { change, state } = record
   const name = `Undo: ${change.label}`
   const ids = { 'data-studio-chat-undo-change': change.changeId }
