@@ -236,7 +236,7 @@ function identitySuite(o = {}) {
     const added = []
     for (const line of nowLines) { if (at < baseLines.length && line === baseLines[at]) at++; else added.push(line) }
     eq(at, baseLines.length, `${rel}: every base line is kept, in order (a wrapped call put back)`)
-    for (const line of added) ok(CHAT_V2_MID_B_MARKER_RE.test(line) || /PK-2012-L slice B|test-studio-chat-v2-mid-b/.test(line), `${rel}: an added line is marked: ${line.slice(0, 90)}`)
+    for (const line of added) ok(CHAT_V2_MID_B_MARKER_RE.test(line) || /PK-2012-L slice [AB]|test-studio-chat-v2-mid-[ab]/.test(line), `${rel}: an added line is marked: ${line.slice(0, 90)}`)
     ok(added.length > 0, `${rel} is changed`)
   }
   for (const rel of CHAT_V2_MID_B_NEW_FILES) { ok(fs.existsSync(path.join(repoRoot, rel)), `${rel} exists`); if (baseSource('package.json') !== null) eq(baseSource(rel), null, `${rel} is new`) }

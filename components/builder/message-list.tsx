@@ -71,6 +71,7 @@ import type { ChatCleanThreadProps } from "@/lib/studio-chat-clean" // CHAT-CLEA
 import "./studio-chat-clean.css" // CHAT-CLEAN: every rule keyed to [data-studio-chat-clean], an attribute the chat column carries only with the flag on
 import { STUDIO_CHAT_CLEAN_ORDER_ENABLED, chatCleanHiddenNoteId, chatCleanLastGateId, chatCleanNotePlan, chatCleanRowTime } from "@/lib/studio-chat-clean-order" // CHAT-CLEAN-ORDER (NEXT_PUBLIC_STUDIO_CHAT_CLEAN_ORDER, default off)
 import { StudioChatCleanNotesAt, StudioChatCleanOrderTail } from "@/components/builder/chat/studio-chat-clean-order" // CHAT-CLEAN-ORDER
+import { StudioChatV2Thread, studioChatV2On } from "@/components/builder/chat-v2/studio-chat-v2-thread" // CHAT-V2-MID-A (PK-2012-L slice A, NEXT_PUBLIC_STUDIO_CHAT_V2, default off)
 
 export interface MessageListProps {
   sessionId?: string | null
@@ -667,6 +668,21 @@ export function MessageList({
   // CHAT-CLEAN-ORDER (NEXT_PUBLIC_STUDIO_CHAT_CLEAN_ORDER, default off; lib/studio-chat-clean-order.ts): the thread's notes (stopped / paused / resumed, the user's directions) are drawn between the rows, where they happened, and the tail's working line is kept honest. Off, this is null and nothing below it renders or changes.
   const chatCleanOrder = STUDIO_CHAT_CLEAN_ORDER_ENABLED && studio && studioChatClean ? { thread: studioChatClean, plan: chatCleanNotePlan(processedMessages.map(row => ({ kind: row.messageType === 'user' ? 'user' as const : 'bot' as const, time: chatCleanRowTime(row) })), studioChatClean.notes, chatCleanHiddenNoteId(studioChatClean.notes, studioChatClean.composer.mode)) } : null // CHAT-CLEAN-ORDER
   if (chatCleanOrder) studioChatClean = undefined // CHAT-CLEAN-ORDER: the tail below is drawn by StudioChatCleanOrderTail instead; the prop's own line then renders nothing
+  // CHAT-V2-MID-A: PK-2012-L slice A (NEXT_PUBLIC_STUDIO_CHAT_V2, the switch of PK-2012-K, default off). On, the thread is drawn in the approved design by StudioChatV2Thread from the SAME rows, cards and handlers as below; off, nothing here runs.
+  if (studioChatV2On()) { // CHAT-V2-MID-A
+    const chatV2Clean = chatCleanOrder?.thread ?? studioChatClean // CHAT-V2-MID-A
+    return <StudioChatV2Thread rows={processedMessages} sessionId={sessionId} removedIds={removedIds} fadingIds={fadingIds} historicalActions={historicalActions} building={isGeneratingFinal || chatV2Clean?.narration.active === true} messagesEndRef={messagesEndRef} // CHAT-V2-MID-A
+      activeBeforeLock={getDirectorActionPolicy(messages, answeredActionsRef.current, sessionId, userMessages).activeActionIds} restoring={studioRestoring === true} strawmanChat={STUDIO_STRAWMAN_CHAT_ENABLED} // CHAT-V2-MID-A
+      welcome={isEmptyStudioConversation ? <StudioWelcome onDraftPrompt={onDraftPrompt} connectionState={connectionState} presentationContext={presentationContext} busy={welcomeBusy} {...(firstRunV2 ? { firstRun: true } : {})} {...(studioWelcomeGreeting ? { greeting: studioWelcomeGreeting } : {})} /> : null} // CHAT-V2-MID-A
+      starters={isEmptyStudioConversation && firstRunV2 && !presentationContext ? <StudioFirstRunStarters onDraftPrompt={onDraftPrompt} busy={welcomeBusy}>{studioFirstRunActions}</StudioFirstRunStarters> : null} // CHAT-V2-MID-A
+      tail={chatCleanOrder ? <StudioChatCleanOrderTail {...chatCleanOrder.thread} notes={chatCleanOrder.plan.tail} gate={chatCleanLastGateId(messages)} currentStatus={null} /> : studioChatClean ? <StudioChatCleanJob {...studioChatClean} currentStatus={null} /> : null} // CHAT-V2-MID-A: their status line is the thread's one waiting line
+      recovery={recoveryCard ? <StudioRecoveryCard card={recoveryCard} /> : null} currentStatus={currentStatus} pulse={showWorkingPulse} cleanNarrationActive={chatV2Clean ? chatV2Clean.narration.active : null} liveNotes={chatV2Clean?.notes} heldNarration={chatV2Clean?.narration ?? null} // CHAT-V2-MID-A
+      notesBefore={i => chatCleanOrder?.plan.before[i]?.length ? <StudioChatCleanNotesAt notes={chatCleanOrder.plan.before[i]} /> : null} notesAfter={i => chatCleanOrder?.plan.after[i]?.length ? <StudioChatCleanNotesAt notes={chatCleanOrder.plan.after[i]} /> : null} // CHAT-V2-MID-A
+      renderAsk={ask => <QuestionCard studio={studio} promptText={ask.payload.prompt_text} actions={ask.payload.actions} messageId={ask.message_id} onActionClick={onCurrentActionClick} questionSet={(ask.payload as { question_set?: QuestionSet }).question_set ?? null} structuredEnabled={CHAT_QUESTIONS} onSubmitAnswers={currentAnswerSubmit(ask.message_id)} />} // CHAT-V2-MID-A
+      renderBulk={(ask, index) => { const bulkAsk = STUDIO_BULK_EDIT_ENABLED ? bulkEditAskDecision(ask as ActionRequest) : null; return bulkAsk?.kind === 'hidden' ? null : bulkAsk?.kind === 'card' ? <StudioBulkEditRow ask={ask as ActionRequest} model={bulkAsk.model} sessionId={sessionId} status={historicalActions.get(ask.message_id)} chosenValue={ask.payload.actions[findAnsweredChoice(processedMessages, index, ask as ActionRequest)?.actionIndex ?? -1]?.value ?? null} choose={bulkEditChoose} /> : undefined }} // CHAT-V2-MID-A
+      renderOutline={update => <StudioOutlineCard payload={update.payload} historyStatus={update.clientOutlineHistoryStatus} contextByIndex={slideContextByIndex} renderEvidence={(context) => <EvidenceBadge context={context} />} {...outlineCanvasProps(update as SlideUpdate)} />} // CHAT-V2-MID-A
+      renderUndo={id => STUDIO_CHAT_UNDO_ENABLED ? <StudioUndoChip sessionId={sessionId} messageId={id} undo={undoChange} /> : null} /> // CHAT-V2-MID-A
+  } // CHAT-V2-MID-A
 
   return (
     <>
