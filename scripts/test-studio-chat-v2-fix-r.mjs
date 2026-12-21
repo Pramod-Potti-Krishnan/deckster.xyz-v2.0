@@ -18,6 +18,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { execFileSync } from 'node:child_process'
 import ts from 'typescript'
+import { stripChatV2FixV } from './studio-chat-v2-fix-v-strip.mjs' // CHAT-V2-FIX-V (PK-2012-P slice V): slice V's registry and package.json lines (and nothing else of this change's files) are put aside first, as slice M's put-back does for this change
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
 // The base: origin/uat when this was built (c164634e: PK-2012-K, PK-2012-L slices A to D, L2, the PK-2012-P prep (PR 736) and slice M (PR 737)). Set STUDIO_CHAT_V2_FIX_R_BASE for another one.
@@ -68,7 +69,7 @@ eq(stripChatV2FixR('lib/other.ts', 'a // CHAT-V2-FIX-R\n'), 'a // CHAT-V2-FIX-R\
 eq(stripChatV2FixR(HISTORY, null), null, 'a missing text is returned as it is')
 if (haveBase) {
   for (const rel of [...CHAT_V2_FIX_R_FILES, ...CHAT_V2_FIX_R_PIN_FILES, REGISTRY, PACKAGE]) {
-    const base = baseSource(rel), now = read(rel)
+    const base = baseSource(rel), now = stripChatV2FixV(rel, read(rel)) // CHAT-V2-FIX-V (PK-2012-P slice V): slice V's registry and package.json lines are put aside first
     ok(base !== null, `${rel} is in the base`)
     eq(stripChatV2FixR(rel, now), base, `switch off: ${rel} is the base byte for byte once this change's lines come out`)
     eq(marked(base).length, 0, `the base ${rel} has no ${CHAT_V2_FIX_R_MARKER} line`)

@@ -3583,6 +3583,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     stageSelected: studioStageSelected || studioViewerFullscreen,
   })
   const studioCanvasCovered = studioOverlayWorkspace && !studioViewerFullscreen && (workspaceLayout.chatVisible || (workspaceLayout.inspectorVisible && !(activeInspector === 'template' && templateParamsCollapsed)))
+  useChatV2PanePublish({ on: studioChatV2On(), overlay: studioOverlayWorkspace, chatVisible: workspaceLayout.chatVisible, inspectorVisible: workspaceLayout.inspectorVisible, stageSelected: studioStageSelected, openStage: revealStudioStage, openChat: () => { selectWorkspacePane('chat'); if (!showChat) setShowChat(true) } }) // CHAT-V2-FIX-V (PK-2012-P slice V, F1): after the render, the panes the Maya header's "Show canvas" and the canvas's "Back to Maya" read; the two handlers are the page's own (revealStudioStage, and the old strip's Director handler); nothing with the switch off
   const inspectorIsVisible = (inspector: StudioInspector) => workspaceLayout.inspectorVisible && activeInspector === inspector
   const studioElementVisible = inspectorIsVisible('element')
   const studioSlideVisible = inspectorIsVisible('slide')
@@ -7575,6 +7576,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         {/* Main Content Area */}
         <div ref={workspaceRef} data-studio-intro-surface={studioShell ? "builder" : undefined} data-studio-v4-shell-workspace="true" data-studio-workspace-welcome={studioWelcome ? "true" : undefined} data-studio-workspace-mode={studioShell ? workspaceLayout.dualPane ? 'dual' : 'single' : undefined} data-studio-workspace-overlay={studioShell ? String(studioOverlayWorkspace) : undefined} data-studio-panel-keep-canvas={studioShell && STUDIO_PANEL_KEEP_CANVAS_ENABLED ? "true" : undefined} data-studio-panel-focus={studioPanelFocus ? "true" : undefined} data-studio-chat-width-stage={studioShell && STUDIO_CHAT_WIDTH_V2_ENABLED ? studioChatWidthStage : undefined} className="flex-1 flex relative overflow-hidden" style={studioShell ? { '--studio-collapsed-inspector-width': `${studioTemplateVisible && templateParamsCollapsed ? TEMPLATE_PANEL_COLLAPSED_WIDTH : 0}px` } as React.CSSProperties : undefined}>
           {STUDIO_PASS3_POLISH_D_ENABLED && <h1 className="sr-only">{builderHeading(slideStructure?.metadata?.main_title)}</h1>}{/* PASS3-POLISH-D */}
+          {studioChatV2On() ? <StudioChatV2Back /> : <>{/* CHAT-V2-FIX-V (PK-2012-P slice V, F1): with the switch on, neither pane strip below is drawn (Slides | Director | Edit, Stage | Chat | Inspector); the canvas gets the one "Back to Maya" pill instead, and the Maya header the one "Show canvas" */}
           {studioPopupsV2 && !workspaceLayout.dualPane && (
             <StudioWorkspaceSwitchV2
               showSlides={studioOverlayWorkspace}
@@ -7594,6 +7596,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
               <button type="button" aria-pressed={studioOverlayWorkspace ? workspaceLayout.inspectorVisible : workspaceLayout.presentedPane === 'inspector'} disabled={!activeInspector} onClick={() => selectWorkspacePane('inspector')}>Inspector</button>
             </div>
           )}
+          </>}{/* CHAT-V2-FIX-V (PK-2012-P slice V): the end of the two pane strips above */}
           {studioShell && showStudioInspectorTabs && (
             <div data-studio-inspector-switch="true" data-studio-workspace-visible={String(workspaceLayout.inspectorVisible)} style={{ width: studioInspectorWidth }} role="group" aria-label="Inspector panels">
               {availableInspectors.map(inspector => (
@@ -8798,5 +8801,7 @@ import { STUDIO_RESEARCH_DEFAULT_FREE, STUDIO_RESEARCH_DEFAULT_ON, researchDefau
 import { RESEARCH_BY_LEVEL_FRESH, STUDIO_RESEARCH_DEFAULT_BY_LEVEL, researchByLevel, type ResearchByLevelState } from '@/lib/studio-research-by-level' // RESEARCH-BY-LEVEL
 import { StudioChatV2Header } from '@/components/builder/chat-v2/studio-chat-v2-header' // CHAT-V2 (NEXT_PUBLIC_STUDIO_CHAT_V2, default off; PK-2012-K)
 import { studioChatV2On } from '@/lib/studio-chat-v2' // CHAT-V2
+import { StudioChatV2Back } from '@/components/builder/chat-v2/studio-chat-v2-fix-v' // CHAT-V2-FIX-V (PK-2012-P slice V, NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the canvas's one "Back to Maya" pill, in place of the Slides | Director strip
+import { useChatV2PanePublish } from '@/lib/studio-chat-v2-fix-v' // CHAT-V2-FIX-V (PK-2012-P slice V)
 import { ChatV2CancelIcon, ChatV2MidCLines, useChatV2MidC } from '@/components/builder/chat-v2/studio-chat-v2-mid-c' // CHAT-V2-MID-C (PK-2012-L slice C, NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the page's own lines in the thread (not sent, template saved, opening a new chat)
 import { chatV2HideQuotaNotice } from '@/lib/studio-chat-v2-mid-c' // CHAT-V2-MID-C
