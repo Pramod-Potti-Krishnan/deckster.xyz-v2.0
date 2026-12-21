@@ -48,7 +48,7 @@ export const CHAT_V2_WORDS = {
   speed: 'Speed',
   advanced: 'Advanced options',
   allOn: 'All sources on',
-  footnote: 'On by default. Changes apply to this deck; we remember them for next time.',
+  footnote: 'Web search is on by default. Changes apply to this deck; we remember them for next time.',
   soon: 'Soon',
   previewSoon: 'Coming soon: runs as Medium for now.',
   mic: 'Talk to Maya',
@@ -164,7 +164,7 @@ export function chatV2Advanced(sources: ChatV2Sources, knowledgeReady: boolean):
 
 // ---- kept per deck, remembered for next time ------------------------------------------------------------------------------------------------------------------
 export interface ChatV2Prefs extends ChatV2Sources { speed: ThinkingLevel }
-export const CHAT_V2_DEFAULT_PREFS: Readonly<ChatV2Prefs> = Object.freeze({ speed: 'auto', web: true, deep: true, knowledge: true })
+export const CHAT_V2_DEFAULT_PREFS: Readonly<ChatV2Prefs> = Object.freeze({ speed: 'auto', web: true, deep: false, knowledge: false })
 export const CHAT_V2_MAX_DECKS = 40
 const LEVELS: readonly string[] = ['auto', 'fast', 'balanced', 'best', 'max']
 export interface ChatV2Storage { getItem: (key: string) => string | null; setItem: (key: string, value: string) => void }
@@ -187,7 +187,7 @@ function readStored(storage: ChatV2Storage | null | undefined, account: string):
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Stored : {}
   } catch { return {} }
 }
-/** This deck's own record, else the last choice made on any deck, else the defaults (all three on, speed left to Deckster). */
+/** This deck's own record, else the last choice made on any deck, else the defaults (Web search on, Deep research and Your knowledge off, speed left to Deckster: PK-2012-L2). */
 export function chatV2ReadPrefs(storage: ChatV2Storage | null | undefined, account: string | null, deck: string | null): { prefs: ChatV2Prefs; from: 'deck' | 'last' | 'default' } {
   if (!account) return { prefs: { ...CHAT_V2_DEFAULT_PREFS }, from: 'default' }
   const stored = readStored(storage, account)

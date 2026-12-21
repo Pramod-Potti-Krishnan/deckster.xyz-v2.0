@@ -20,6 +20,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
+import { stripChatV2L2 } from './studio-chat-v2-l2-strip.mjs' // PK-2012-L2: the lines PK's rulings changed in slice D's test come back first
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
 const nodeRequire = createRequire(path.join(repoRoot, 'package.json'))
@@ -227,9 +228,9 @@ function identitySuite(o = {}) {
     const now = text(rel), base = baseSource(rel)
     if (base === null) { console.log(`(base ${BASE_COMMIT} not in this clone: identity of ${rel} not checked)`); continue }
     nomatch(base, CHAT_V2_MID_B_MARKER_RE, `the base ${rel} has no CHAT-V2-MID-B marker`)
-    eq(stripChatV2MidB(rel, now), base, `switch off: ${rel} is the base byte for byte once this change's lines come out`)
+    eq(stripChatV2MidB(rel, stripChatV2L2(rel, now)), base, `switch off: ${rel} is the base byte for byte once this change's lines come out`)
     // pure insertions: every line not in the base is marked (or one of the registry / package.json lines), and the base lines are all there in order
-    let unwrapped = now
+    let unwrapped = stripChatV2L2(rel, now)
     for (const [has, was] of CHAT_V2_MID_B_PIN_REWRITES[rel] || []) { ok(now.includes(has), `${rel}: the wrapped call is there, marked`); ok(CHAT_V2_MID_B_MARKER_RE.test(has)); unwrapped = unwrapped.replace(has, () => was) }
     const baseLines = base.split('\n'), nowLines = unwrapped.split('\n')
     let at = 0
