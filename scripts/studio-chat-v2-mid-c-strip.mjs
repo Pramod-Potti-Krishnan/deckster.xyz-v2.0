@@ -58,8 +58,8 @@ export const CHAT_V2_MID_C_SCOPE_FILES = new Set([...CHAT_V2_MID_C_FILES, ...CHA
 /** The file without this change's lines: a taught line put back, then every marked line taken out (and this change's two registry lines and one package.json line). Any other file is returned as it is. */
 export function stripChatV2MidC(rel, text) {
   if (typeof text !== 'string') return text
-  if (rel === REGISTRY) return text.replace(/^.*import\('\.\/studio-chat-v2-mid-c-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, PK-2012-L slice C\b.*\n/gm, '')
-  if (rel === 'package.json') return text.replace(/^ {4}"test:studio-chat-v2-mid-c": "node scripts\/test-studio-chat-v2-mid-c\.mjs",\n/gm, '')
+  if (rel === REGISTRY) return text.replace(/^.*import\('\.\/studio-chat-v2-(?:mid-c|fix-[a-z])-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, PK-2012-(?:L slice C|P slice [A-Z])\b.*\n/gm, '') // PK-2012-P: the registry lines of the PK-2012-P slices (fix-a to fix-z) come out here too, so the older identity checks that call this strip first need no change
+  if (rel === 'package.json') return text.replace(/^ {4}"test:studio-chat-v2-(?:mid-c|fix-[a-z])": "node scripts\/test-studio-chat-v2-(?:mid-c|fix-[a-z])\.mjs",\n/gm, '') // PK-2012-P: and the package.json script lines of the PK-2012-P slices
   if (!CHAT_V2_MID_C_FILES.includes(rel) && !CHAT_V2_MID_C_PIN_FILES.includes(rel)) return text
   let out = text
   for (const [has, was] of CHAT_V2_MID_C_PIN_REWRITES[rel] || []) out = out.replace(has, () => was)
