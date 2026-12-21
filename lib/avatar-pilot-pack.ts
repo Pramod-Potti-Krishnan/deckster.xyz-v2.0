@@ -1,20 +1,9 @@
-import { PILOT_ENTRIES, PILOT_REVISION, pilotAssetRoot } from './avatar-pilot'
+import { PILOT_ENTRIES, pilotAssetRoot } from './avatar-pilot'
 import { compatCatalog, type CompanionFraming, type PackCatalog } from './studio-voice-call-ui'
 import type { BirdMotionManifest } from './studio/voice/bird-motion'
 import { parseCompanionFace } from './studio/voice/companion-face'
 
 type PilotEntry = typeof PILOT_ENTRIES[number]
-export interface PilotPackContext {
-  entry: PilotEntry
-  revision: string
-  service: false
-  pilot: true
-}
-
-export function checkedPilotEntry(id: string, context?: PilotPackContext): PilotEntry | undefined {
-  if (context?.pilot !== true || context.service !== false || context.revision !== PILOT_REVISION) return
-  return PILOT_ENTRIES.find(entry => entry.id === id && sameJson(entry, context.entry))
-}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)

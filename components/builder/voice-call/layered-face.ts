@@ -9,8 +9,6 @@ import { callMouth, CALL_MOUTH_REST, composeCompanionFace, parseCompanionFace, s
 import type { BirdMotionManifest } from '@/lib/studio/voice/bird-motion'
 import { framingPlan, type CompanionFraming } from '@/lib/studio-voice-call-ui'
 import { AVATAR_LIP_SYNC_ENABLED, NATURAL_LIP_REST, stepNaturalLipSync, type NaturalLipMemory, type UtteranceTimingSignal } from '@/lib/avatar-lip-sync' // AVATAR-FN14
-import { FALLBACK_SLIGHT_REST } from '@/lib/avatar-speech-shapes'
-import { readSpeechMouth } from './avatar-mouth-mask'
 import { AVATAR_SMOOTH_GESTURES_ENABLED } from '@/lib/avatar-gesture-motion' // AVATAR-FN14
 import { AVATAR_CLAY_SETTING_ENABLED } from '@/lib/avatar-clay-setting' // AVATAR-FN14
 import { AVATAR_THINKING_GAZE_ENABLED, resolveThinkingGaze } from '@/lib/avatar-thinking-gaze' // AVATAR-THINKING-GAZE
@@ -29,8 +27,9 @@ export interface LayeredPaintInput {
   drawPlan?: { k: number; ox: number; oy: number; src: { sx: number; sy: number; sw: number; sh: number }; dst: { x: number; y: number; w: number; h: number } } // AVATAR-COMP1-SCENE
 }
 export interface LayeredPainterDeps {
-  /** Fetches and decodes one piece (pack-relative path). */
   pilotShapes?: boolean
+  pilotMouth?: Pick<typeof import('./avatar-mouth-mask'), 'FALLBACK_SLIGHT_REST' | 'readSpeechMouth'>
+  /** Fetches and decodes one piece (pack-relative path). */
   loadImage?: (url: string) => Promise<CanvasImageSource>
   createCanvas?: () => HTMLCanvasElement
   now?: () => number
@@ -64,7 +63,8 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
   const readyPromise = Promise.all(pendingLoads).then(() => undefined) // AVATAR-COMP1-SCENE
   const born = now()
   let memory: CallMouthMemory = CALL_MOUTH_REST
-  let fallbackMemory = FALLBACK_SLIGHT_REST
+  const pilotMouth = deps.pilotMouth
+  let fallbackMemory = pilotMouth?.FALLBACK_SLIGHT_REST
   let naturalMemory: NaturalLipMemory = NATURAL_LIP_REST // AVATAR-FN14
   let patch: HTMLCanvasElement | null = null, mask: HTMLCanvasElement | null = null
   const painter = (input: LayeredPaintInput) => {
@@ -105,8 +105,8 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
     const life = (now() - born) / 1000 // AVATAR-FN14
     const speaking = input.scene === 'speaking' // AVATAR-FN14
     let mouthSample: { mouth: import('@/lib/studio/voice/companion-face').FaceMouth; previousMouth?: import('@/lib/studio/voice/companion-face').FaceMouth; mouthMix?: number } // AVATAR-FN14
-    if (deps.pilotShapes) {
-      const speech = readSpeechMouth(input.timingSignal ?? null, input.level, now(), speaking, Boolean(input.reduced), fallbackMemory)
+    if (deps.pilotShapes && pilotMouth && fallbackMemory) {
+      const speech = pilotMouth.readSpeechMouth(input.timingSignal ?? null, input.level, now(), speaking, Boolean(input.reduced), fallbackMemory)
       fallbackMemory = speech.memory
       mouthSample = speech.sample
     } else if (AVATAR_LIP_SYNC_ENABLED) { // AVATAR-FN14

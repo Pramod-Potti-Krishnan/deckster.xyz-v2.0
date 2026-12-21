@@ -17,6 +17,21 @@ export const PILOT_ENTRIES = [
   },
 ] as const
 
+type PilotEntry = (typeof PILOT_ENTRIES)[number]
+export interface PilotPackContext {
+  entry: PilotEntry
+  revision: string
+  service: false
+  pilot: true
+}
+
+export function checkedPilotEntry(id: string, context?: PilotPackContext): PilotEntry | undefined {
+  if (context?.pilot !== true || context.service !== false || context.revision !== PILOT_REVISION || !context.entry) return
+  const fields = Object.keys(context.entry) as (keyof PilotEntry)[]
+  return PILOT_ENTRIES.find(entry => entry.id === id && fields.length === Object.keys(entry).length
+    && fields.every(key => Object.hasOwn(entry, key) && entry[key] === context.entry[key]))
+}
+
 export function pilotAssetRoot(id: string): string {
   return PILOT_ENTRIES.some(entry => entry.id === id) ? `${PILOT_ASSETS}/${PILOT_REVISION}/${id}` : ''
 }

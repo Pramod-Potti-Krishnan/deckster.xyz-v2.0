@@ -6,9 +6,8 @@ import {
   BLINK_EVERY_MS, clipsForScene, framingPlan, framedBox, framingRect, initialsFor, loadCompanionPack, mouthShapeIndex, nextDelayMs, planPoseAt, portraitUrl, scenePlan, stepFrameIndex, stillFrameIndex, clipDurationSec,
   type DrawPlan, type ClipLike, type CompanionFraming, type CompanionScene, type FramingRect,
 } from '@/lib/studio-voice-call-ui'
-import { checkedPilotEntry, loadPilotPack, type MouthMaskMap, type PilotPackContext } from '@/lib/avatar-pilot-pack'
-import { FALLBACK_SLIGHT_REST, v1SpeechShapeIndex } from '@/lib/avatar-speech-shapes'
-import { createMouthMaskPainter, readSpeechMouth } from './avatar-mouth-mask'
+import { checkedPilotEntry, type PilotPackContext } from '@/lib/avatar-pilot'
+import type { MouthMaskMap } from '@/lib/avatar-pilot-pack'
 import { createLayeredPainter, parsedLayeredFace } from './layered-face'
 import { AVATAR_LIP_SYNC_ENABLED, NATURAL_LIP_REST, naturalTalkFrameIndex, stepNaturalLipSync, type NaturalLipMemory, type UtteranceTimingSignal } from '@/lib/avatar-lip-sync' // AVATAR-FN14
 import { AVATAR_SMOOTH_GESTURES_ENABLED, INITIAL_POSE_BLEND_STATE, canStartGesture, nextGestureCooldownMs, stepPoseBlend, type PoseBlendState } from '@/lib/avatar-gesture-motion' // AVATAR-FN14
@@ -72,6 +71,7 @@ export interface CompanionPlayerProps {
 export interface LoadedPack {
   mask?: MouthMaskMap
   pilotSelection?: string
+  pilotMouth?: typeof import('./avatar-mouth-mask')
   manifest: BirdMotionManifest; base: string; resolve: (name: string) => string
   /** The pack's layered (v2) face section, whole and unread (Garud's locked `face` contract), or null for a v1 pack. Drawn by the v2 painter (layeredPainterFor) when it parses. */
   layered: Record<string, unknown> | null
@@ -231,9 +231,12 @@ export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dan
       setLoaded(undefined)
       setDrawn(false)
       if (!entry) setLoaded(null)
-      else void loadPilotPack(pack, framing, entry, controller.signal).then(result => {
-        if (!controller.signal.aborted) setLoaded({ ...result, pilotSelection })
-      }, () => { if (!controller.signal.aborted) setLoaded(null) })
+      else void Promise.all([import('@/lib/avatar-pilot-pack'), import('./avatar-mouth-mask')])
+        .then(async ([loader, pilotMouth]) => {
+          const result = await loader.loadPilotPack(pack, framing, entry, controller.signal)
+          if (!controller.signal.aborted) setLoaded({ ...result, pilotSelection, pilotMouth })
+        })
+        .catch(() => { if (!controller.signal.aborted) setLoaded(null) })
       return () => controller.abort()
     }
     if (!avatarEnhancedFlag) { // AVATAR-COMP1-SCENE
@@ -280,8 +283,10 @@ export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dan
     const requests = pilot ? new AbortController() : undefined
     const store = new FrameStore(loaded, decodeScale, requests?.signal)
     const face = pilot && parsedLayeredFace(loaded)
+    const pilotMouth = loaded.pilotMouth
     const pilotPainter = face ? createLayeredPainter(loaded, face, {
       get pilotShapes() { return live.current.useShapes || live.current.reducedMotion },
+      pilotMouth,
       loadImage: async url => {
         const response = await fetch(url, { credentials: 'same-origin', redirect: 'error', signal: requests!.signal })
         if (!response.ok) throw new Error('Pilot patch unavailable.')
@@ -289,8 +294,8 @@ export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dan
       },
     }) : null
     const painter: LayerPainter | null = pilot ? pilotPainter : layeredPainterFor(loaded)
-    let shapeMemory = FALLBACK_SLIGHT_REST
-    const mouthPainter = pilot && loaded.mask ? createMouthMaskPainter() : null
+    let shapeMemory = pilotMouth?.FALLBACK_SLIGHT_REST
+    const mouthPainter = loaded.mask ? pilotMouth?.createMouthMaskPainter() : null
     if (rootRef.current) rootRef.current.dataset.companionFace = painter ? 'layered' : loaded.layered ? 'compat' : 'v1'
     if (rootRef.current && (AVATAR_CLAY_SETTING_ENABLED || AVATAR_CALL_ROOMS_ENABLED) && framing !== 'disc') rootRef.current.dataset.avatarFullBleed = 'true' // AVATAR-CALL-ROOMS
     const clipOf = (name: string): ClipLike => loaded.manifest.clips[loaded.resolve(name)] ?? loaded.manifest.clips.idle_breathe!
@@ -439,21 +444,21 @@ export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dan
     const drawFrameMouth = (
       drawable: string, now: number, plan: DrawPlan, offsetY: number, signal: UtteranceTimingSignal | null,
     ) => {
-      if (!pilot || painter) return
+      if (!pilotMouth || !shapeMemory || painter) return
       if (!live.current.useShapes) {
         delete canvas.dataset.faceMouth
-        shapeMemory = FALLBACK_SLIGHT_REST
+        shapeMemory = pilotMouth.FALLBACK_SLIGHT_REST
         return
       }
       canvas.dataset.faceMouth = 'closed'
       if (currentScene !== 'speaking') {
-        shapeMemory = FALLBACK_SLIGHT_REST
+        shapeMemory = pilotMouth.FALLBACK_SLIGHT_REST
         return
       }
       const mask = loaded.mask
       const target = mask?.[drawable]
       if (!mask || !target || !mouthPainter) return
-      const shape = readSpeechMouth(signal, live.current.getLevel(), now, true, live.current.reducedMotion, shapeMemory)
+      const shape = pilotMouth.readSpeechMouth(signal, live.current.getLevel(), now, true, live.current.reducedMotion, shapeMemory)
       shapeMemory = shape.memory
       const clip = loaded.manifest.clips[loaded.manifest.talking[target.angle]]
       if (!clip) return
@@ -463,8 +468,8 @@ export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dan
         const aperture = key ? mask[key] : undefined
         return bitmap && aperture ? { bitmap, aperture } : null
       }
-      const prior = reference(v1SpeechShapeIndex(shape.sample.previousMouth, clip.frames.length))
-      const current = reference(v1SpeechShapeIndex(shape.sample.mouth, clip.frames.length))
+      const prior = reference(pilotMouth.v1SpeechShapeIndex(shape.sample.previousMouth, clip.frames.length))
+      const current = reference(pilotMouth.v1SpeechShapeIndex(shape.sample.mouth, clip.frames.length))
       const rest = reference(0)
       const ready = prior && current
       if ((ready || rest) && mouthPainter(context, loaded.manifest.size, plan, offsetY, {

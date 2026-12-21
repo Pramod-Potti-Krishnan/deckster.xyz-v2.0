@@ -6,6 +6,8 @@ import type { UtteranceTimingSignal } from '@/lib/studio-voice-timing'
 import type { DrawPlan } from '@/lib/studio-voice-call-ui'
 import type { MouthMaskTarget } from '@/lib/avatar-pilot-pack'
 
+export { FALLBACK_SLIGHT_REST, v1SpeechShapeIndex } from '@/lib/avatar-speech-shapes'
+
 interface ShapeSample {
   mouth: SpeechShape
   previousMouth: SpeechShape

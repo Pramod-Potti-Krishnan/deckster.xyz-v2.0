@@ -2,8 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Play, RotateCcw, Square } from 'lucide-react'
-import { PILOT_ENTRIES, PILOT_REVISION, pilotAssetRoot, type PilotRecording } from '@/lib/avatar-pilot'
-import type { PilotPackContext } from '@/lib/avatar-pilot-pack'
+import { PILOT_ENTRIES, PILOT_REVISION, pilotAssetRoot, type PilotRecording, type PilotPackContext } from '@/lib/avatar-pilot'
 import {
   buildArticulationPlan, CMUDICT_COMPACT_URL, parseCompactCmuDict, type ArticulationPlanV2,
 } from '@/lib/avatar-speech-shapes'
