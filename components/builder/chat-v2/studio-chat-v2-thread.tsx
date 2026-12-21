@@ -18,6 +18,8 @@ import {
   type ChatV2AskLine, type ChatV2GapEntry, type ChatV2GapKind, type ChatV2GapStorage, type ChatV2LayoutRow, type ChatV2Speaker,
 } from "@/lib/studio-chat-v2-thread"
 import "./studio-chat-v2-thread.css"
+import { CHAT_V2_THREAD_WORDS } from "@/lib/studio-chat-v2-thread" // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the words under their own name, for the companion's below
+import { useStudioCompanion } from "@/hooks/use-studio-companion" // CHAT-V2-FIX-K
 
 export { studioChatV2On } from "@/lib/studio-chat-v2-thread"
 
@@ -85,6 +87,7 @@ function useNow(active: boolean, now: () => number): number {
 }
 
 function Photo() {
+  const CHAT_V2_MAYA_PHOTO = useStudioCompanion().photo // CHAT-V2-FIX-K: the conversation's companion's photo (shadows the module's Maya photo here only)
   return <img data-studio-chat-v2-photo="" src={CHAT_V2_MAYA_PHOTO} alt="" width={24} height={24} />
 }
 
@@ -339,6 +342,7 @@ function useStickToBottom(rootRef: RefObject<HTMLDivElement | null>, endRef: Ref
 interface Drawn { speaker: ChatV2Speaker; node: ReactNode; key: string }
 
 export function StudioChatV2Thread(props: StudioChatV2ThreadProps) {
+  const W = { ...CHAT_V2_THREAD_WORDS, maya: useStudioCompanion().name } // CHAT-V2-FIX-K: the speaker's name is the conversation's companion (shadows the module's W, whose maya is "Maya", in this component only)
   const { rows, sessionId, removedIds, fadingIds, historicalActions, building = false, restoring = false, strawmanChat = false, messagesEndRef, renderAsk, renderBulk, renderOutline, renderUndo } = props
   const now = props.now ?? Date.now
   const rootRef = useRef<HTMLDivElement>(null)

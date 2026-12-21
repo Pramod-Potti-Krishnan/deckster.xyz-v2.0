@@ -15,6 +15,8 @@ import type { VoiceCallComposerProps } from "@/lib/studio-voice-call-ui"
 import { levelPick, type ThinkingLevel } from "@/lib/studio-thinking-levels"
 import { CHAT_V2_SWITCHES, CHAT_V2_WORDS, chatV2Advanced, chatV2NextSourceStep, chatV2ReadPrefs, chatV2SpeedButton, chatV2SpeedRows, chatV2WritePrefs, type ChatV2Prefs, type ChatV2Sources, type ChatV2SwitchId } from "@/lib/studio-chat-v2"
 import "./studio-chat-v2.css"
+import { CHAT_V2_WORDS as CHAT_V2_MAYA_WORDS } from "@/lib/studio-chat-v2" // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the Maya words under their own name, for the companion's below
+import { companionWords, useStudioCompanion } from "@/hooks/use-studio-companion" // CHAT-V2-FIX-K
 
 const ICON = { strokeWidth: 1.8, "aria-hidden": true as const }
 const NARROW_QUERY = "(max-width: 640px)"
@@ -300,6 +302,7 @@ export function StudioChatV2Box(p: StudioChatV2BoxProps) {
     </button>
   )
 
+  const CHAT_V2_WORDS = { ...CHAT_V2_MAYA_WORDS, ...companionWords(useStudioCompanion().name) } // CHAT-V2-FIX-K: the microphone says "Talk to <the companion>" (shadows the module's words in this component only)
   return (
     <div {...p.rootProps} ref={setRoot} data-studio-chat-v2-box="true" data-studio-chat-v2-dragging={over ? "true" : undefined}>
       {p.above}

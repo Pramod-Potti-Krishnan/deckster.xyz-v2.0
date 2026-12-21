@@ -49,6 +49,7 @@ const { runTranscript } = await import('./studio-chat-harness/transcript.mjs')
 const { PROFILES } = await import('./studio-chat-harness/profiles.mjs')
 const { compareSnapshots } = await import('./studio-chat-harness/snapshot.mjs')
 const extract = await import('./studio-chat-harness/page-extract.mjs')
+const { stripChatV2FixK } = await import('./studio-chat-v2-fix-k-strip.mjs') // CHAT-V2-FIX-K (PK-2012-P slice K, after this change): slice K's marked lines in the hook, the registry and package.json come out first in the identity checks below
 
 const marked = text => text.split('\n').filter(line => CHAT_V2_FIX_R_MARKER_RE.test(line))
 const NOW = Object.fromEntries(CHAT_V2_FIX_R_FILES.map(rel => [rel, read(rel)]))
@@ -68,6 +69,7 @@ for (const rel of CHAT_V2_FIX_R_NEW_FILES) ok(fs.existsSync(path.join(repoRoot, 
 eq(stripChatV2FixR('lib/other.ts', 'a // CHAT-V2-FIX-R\n'), 'a // CHAT-V2-FIX-R\n', 'any other file is returned as it is')
 eq(stripChatV2FixR(HISTORY, null), null, 'a missing text is returned as it is')
 if (haveBase) {
+  const read = rel => stripChatV2FixK(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')) // CHAT-V2-FIX-K: in this block, files are read as they are without slice K's lines
   for (const rel of [...CHAT_V2_FIX_R_FILES, ...CHAT_V2_FIX_R_PIN_FILES, REGISTRY, PACKAGE]) {
     const base = baseSource(rel), now = stripChatV2FixV(rel, read(rel)) // CHAT-V2-FIX-V (PK-2012-P slice V): slice V's registry and package.json lines are put aside first
     ok(base !== null, `${rel} is in the base`)

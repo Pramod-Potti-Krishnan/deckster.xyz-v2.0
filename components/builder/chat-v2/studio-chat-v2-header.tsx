@@ -12,6 +12,9 @@ import type { DirectorReconnectStatus } from "@/lib/director-reconnect-policy"
 import type { StudioDirectorConnectionState } from "../chat/studio-welcome"
 import { StudioChatV2ShowCanvas } from "./studio-chat-v2-fix-v" // CHAT-V2-FIX-V (PK-2012-P slice V): the one "Show canvas", in place of the gate's own button
 import "./studio-chat-v2.css"
+import { CHAT_V2_WORDS as CHAT_V2_MAYA_WORDS, chatV2Header as chatV2MayaHeader, type ChatV2HeaderInput } from "@/lib/studio-chat-v2" // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the Maya words under their own names, for the companion's words below
+import { companionLine, companionWords, useStudioCompanion } from "@/hooks/use-studio-companion" // CHAT-V2-FIX-K
+import "./studio-chat-v2-companion.css" // CHAT-V2-FIX-K: the companion's rules (they match only once the switch has marked the page root)
 
 const noState = (): StudioDeckSaveState => null
 
@@ -40,6 +43,8 @@ const ICON = { size: 18, strokeWidth: 1.8, "aria-hidden": true as const }
 export function StudioChatV2Header({ connectionState, reconnectStatus, isLoadingSession = false, onReconnect, hasDeck, deckName, slideCount, sessionUnsaved = false,
   voiceCall, onHistory, historyOpen = false, onNewChat, actions }: StudioChatV2HeaderProps) {
   const saveState = useSyncExternalStore(subscribeStudioDeckSaveState, getStudioDeckSaveState, noState)
+  const companion = useStudioCompanion() // CHAT-V2-FIX-K: the conversation's companion (Maya until another is known; always Maya with the switch off)
+  const CHAT_V2_WORDS = { ...CHAT_V2_MAYA_WORDS, ...companionWords(companion.name) }, CHAT_V2_MAYA_PHOTO = companion.photo, chatV2Header = (input: ChatV2HeaderInput) => { const head = chatV2MayaHeader(input); return { ...head, line: companionLine(head.line, CHAT_V2_MAYA_WORDS.withCompanion, companion.name) } } // CHAT-V2-FIX-K: these three shadow the module's Maya names in this component only, so every line below draws the companion
   const head = chatV2Header({ hasDeck, deckName, slideCount, saveState, sessionUnsaved })
   const link = chatV2Connection(connectionState, reconnectStatus, isLoadingSession)
   const line = link.words ? `${CHAT_V2_WORDS.withCompanion} · ${link.words}` : head.line
@@ -47,7 +52,7 @@ export function StudioChatV2Header({ connectionState, reconnectStatus, isLoading
   const callBlocked = !voiceCall || voiceCall.disabled || voiceCall.busy
   return (
     <header data-studio-chat-v2-header="true" role="group" aria-label={CHAT_V2_WORDS.headerLabel}>
-      <span data-studio-chat-v2-avatar="header" data-online={link.dot}>
+      <span data-studio-chat-v2-avatar="header" data-online={link.dot} title={CHAT_V2_WORDS.tip}>{/* CHAT-V2-FIX-K: the one-line tooltip, "Change your companion in Settings" */}
         <img src={CHAT_V2_MAYA_PHOTO} alt={CHAT_V2_WORDS.companion} width={38} height={38} draggable={false} />
         <span data-studio-chat-v2-dot={link.dot} role="img" aria-label={link.dot === "online" ? CHAT_V2_WORDS.online : CHAT_V2_WORDS.offline} />
       </span>

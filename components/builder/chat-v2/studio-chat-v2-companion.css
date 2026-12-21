@@ -1,0 +1,15 @@
+/* PK-2012-P slice K (DECK-1, 21 Dec 2026; F10, NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the conversation's companion. Every rule here needs [data-studio-chat-v2-companion] on the page root, which only
+   hooks/use-studio-companion.ts sets, and only with the switch on: with it off nothing here matches anything. */
+
+/* the 26 px photo beside older Director messages (PK-2012-K's rule draws Maya's there): the conversation's companion */
+[data-studio-chat-v2-companion] [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-director-message="director"] > [data-studio-director-part="avatar"] {
+  background-image: var(--cv2-companion-photo, url("/companions/maya/icon-64.webp")) !important;
+}
+
+/* no character switch during a call: the companion is the conversation's, chosen in Settings (the cycle button, the presenter voice select, and in the call menu the companion list and its voices) */
+[data-studio-chat-v2-companion] [data-studio-voice-character],
+[data-studio-chat-v2-companion] [data-studio-voice-profile-select],
+[data-studio-chat-v2-companion] .studio-voice-cc-companions,
+[data-studio-chat-v2-companion] .studio-voice-cc-section:has(> .studio-voice-cc-voices) {
+  display: none !important;
+}
