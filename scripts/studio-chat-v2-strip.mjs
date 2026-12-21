@@ -48,7 +48,7 @@ export const CHAT_V2_SCOPE_FILES = new Set([...CHAT_V2_FILES, ...CHAT_V2_NEW_FIL
 /** The file without this change's lines: a taught call put back, then every marked line taken out (and this change's two registry lines). Any other file is returned as it is. */
 export function stripChatV2(rel, text) {
   if (typeof text !== 'string') return text
-  if (rel === 'scripts/studio-later-changes.mjs') return text.replace(/^.*import\('\.\/studio-chat-v2-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, PK-2012-K.*\n/gm, '')
+  if (rel === 'scripts/studio-later-changes.mjs') return text.replace(/^.*import\('\.\/studio-chat-v2-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, PK-2012-K.*\n/gm, '').replace(/^.*import\('\.\/studio-chat-v2-mid-[a-d]-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, PK-2012-L slice [A-D]\b.*\n/gm, '') // PK-2012-L: the later slices of this switch (A-D) register in the same list after K; the older proofs that read the registry through this strip (the call tile's) see the change as it was before them too
   if (!CHAT_V2_FILES.includes(rel) && !CHAT_V2_PIN_FILES.includes(rel)) return text
   let out = text
   for (const [has, was] of CHAT_V2_PIN_REWRITES[rel] || []) out = out.replace(has, () => was)
