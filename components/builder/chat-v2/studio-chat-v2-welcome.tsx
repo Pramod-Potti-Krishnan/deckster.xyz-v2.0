@@ -9,6 +9,7 @@ import { AlignLeft, Layers, Lightbulb, ListChecks, PenLine, RotateCw, type Lucid
 import { CHAT_V2_MAYA_PHOTO } from "@/lib/studio-chat-v2"
 import { MID_D_STARTER_ICONS, MID_D_WORDS, midDEyebrow, midDHint, midDWelcomeKind } from "@/lib/studio-chat-v2-mid-d"
 import "./studio-chat-v2-welcome.css"
+import { companionWords, useStudioCompanion } from "@/hooks/use-studio-companion" // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the conversation's companion
 
 export interface StudioChatV2Starter {
   id: string
@@ -19,12 +20,15 @@ export interface StudioChatV2Starter {
 
 const ICONS: Record<string, LucideIcon> = { Lightbulb, ListChecks, AlignLeft, PenLine, RotateCw }
 const ICON_PROPS = { size: 16, strokeWidth: 1.8, "aria-hidden": true } as const
+/** CHAT-V2-FIX-K: the two parts that name the conversation's companion read it in parts of their own (memo), so the welcome's own parts stay hook-free, as slice D drew them. */
+const ChatV2CompanionPhoto = React.memo(function ChatV2CompanionPhoto() { return <img src={useStudioCompanion().photo} alt="" width={44} height={44} decoding="async" /> }) // CHAT-V2-FIX-K: the companion's photo, 44 px
+const ChatV2CompanionBusyHint = React.memo(function ChatV2CompanionBusyHint() { return <>{companionWords(useStudioCompanion().name).busyHint}</> }) // CHAT-V2-FIX-K: the busy line names the companion (text only: the hint keeps its one live region)
 
 /** Maya's photo, 44 px with the teal ring (decorative: the heading says what the panel is). */
 function Photo() {
   return (
     <span data-studio-chat-v2-welcome-photo="true" aria-hidden="true">
-      <img src={CHAT_V2_MAYA_PHOTO} alt="" width={44} height={44} decoding="async" />
+      <ChatV2CompanionPhoto />{/* CHAT-V2-FIX-K: the conversation's companion (was Maya, fixed) */}
     </span>
   )
 }
@@ -60,6 +64,7 @@ function Starters({ starters, busy, onDraftPrompt }: { starters: readonly Studio
 }
 
 function Hint({ text }: { text: string | null }) {
+  if (text === MID_D_WORDS.busyHint) return <p data-studio-chat-v2-welcome-hint="true" aria-live="polite"><ChatV2CompanionBusyHint /></p> // CHAT-V2-FIX-K: the same element as below (one live region), its words naming the companion
   return text ? <p data-studio-chat-v2-welcome-hint="true" aria-live="polite">{text}</p> : null
 }
 

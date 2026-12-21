@@ -12,6 +12,7 @@ import { STUDIO_VOICE_TIMING_SIGNAL_ENABLED } from '@/lib/studio-voice-timing' /
 import { STUDIO_VOICE_CALL_CC_ENABLED, getVoiceCallAnswerSubmitter, readVoiceCallRoom, writeVoiceCallRoom, type VoiceCallRoom } from '@/lib/studio-voice-call-cc' // VOICE-CALL-CC
 import type { CompanionCallMenuProps } from '@/components/builder/voice-call/companion-call-menu' // VOICE-CALL-CC
 import type { VoiceCallQuestionSheetProps } from '@/components/builder/voice-call/voice-call-question-sheet' // VOICE-CALL-CC
+import { useStudioCompanionSession } from '@/hooks/use-studio-companion' // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2 with the Studio shell, default off): the conversation's companion
 
 export interface UseStudioVoiceCallOptions {
   /** The Studio shell (the call needs the flag too, read here). Off: nothing is loaded, listened to, timed or asked for. */
@@ -55,6 +56,8 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
   const [controller, setController] = useState<VoiceCallController | null>(null)
   const [Stage, setStage] = useState<ComponentType<VoiceCallStageProps> | null>(null)
   const [companion, setCompanion] = useState<string>(() => (STUDIO_VOICE_CALL_UI_ENABLED ? readCompanionChoice(deviceStorage(), STUDIO_VOICE_COMPANION) : STUDIO_VOICE_COMPANION)) // this device's character (Felix unless it chose Bob)
+  const chatV2Companion = useStudioCompanionSession(sessionKey) // CHAT-V2-FIX-K: the conversation's companion, which the call shows (null with the switch off: the call goes on as before); this device's own pick is not used then
+  if (chatV2Companion && companion !== chatV2Companion.id) setCompanion(chatV2Companion.id) // CHAT-V2-FIX-K: the call's character is the conversation's; a pick from anywhere else is undone before it is drawn
   const [mine, setMine] = useState<readonly MyCompanion[]>(NO_COMPANIONS) // MY-COMPANIONS: the owner's own companions whose pack answers (NEXT_PUBLIC_STUDIO_MY_COMPANIONS)
   const choices = mine.length ? companionChoicesWithMine(STUDIO_VOICE_COMPANION, mine.map(entry => entry.id)) : CHOICES // MY-COMPANIONS: the cast, then the owner's own; none: CHOICES itself
   const names = mine.length ? myCompanionNames(mine) : undefined // MY-COMPANIONS: what the owner's own go by (none: the stage's own words)
@@ -178,6 +181,7 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
         ...(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED && resolvedVoiceId ? { voiceId: resolvedVoiceId, voiceChoices: VOICE_PROFILE_CHOICES, onSelectVoice } : {}), // VOICE-PRESENTER-PROFILE
         ...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED ? { getTimingSignal: controller.getTimingSignal } : {}), // VOICE-TIMING-SIGNAL
         ...(STUDIO_VOICE_CALL_CC_ENABLED ? { cc: { room: ccRoom, onSelectRoom, onSelectCompanion, voiceId: ccResolvedVoiceId ?? 'ava', onSelectVoice: (nextVoice: string) => { if (!isValidStockVoiceId(nextVoice)) return; writeStoredCompanionVoice(deviceStorage(), companion, nextVoice); voiceIdRef.current = nextVoice; setVoiceOverrides(prev => ({ ...prev, [companion]: nextVoice })) }, question: snapshot.activeQuestion ?? null, readingQuestions: Boolean(snapshot.readingQuestions), onReadQuestionsAloud: () => controller.readQuestionSetAloud(), onStopReadingQuestions: () => controller.stopReadingQuestions(), onSubmitAnswers: async (text: string, displayText?: string) => { const submitter = getVoiceCallAnswerSubmitter(); const activeQ = controller.getSnapshot().activeQuestion; controller.stopReadingQuestions(); if (submitter) { const result = await submitter(text, displayText, activeQ?.answerKey); if (result !== false) controller.dismissActiveQuestion() } else { await live.current.sendTurn(text); controller.dismissActiveQuestion() } }, onActionClick: async (action: VoiceAction, messageId: string, answerKey: string) => { controller.stopReadingQuestions(); await live.current.sendAction(action, messageId, answerKey); controller.dismissActiveQuestion() }, MenuComponent: ccComponents?.Menu ?? null, QuestionSheetComponent: ccComponents?.QuestionSheet ?? null } } : {}), // VOICE-CALL-CC
+        ...(chatV2Companion ? { choices: [chatV2Companion.id], names: { ...names, [chatV2Companion.id]: chatV2Companion.name }, onChooseCompanion: () => {} } : {}), // CHAT-V2-FIX-K: no character switch during the call (one choice, so the stage draws no switch), and the companion's own name
       })
       : null,
     composerProps: { active: snapshot.active || snapshot.starting, busy: snapshot.starting, disabled: false, onStart: mode => { void controller.startCall(mode) }, buttons: STUDIO_VOICE_CALL_BUTTONS },

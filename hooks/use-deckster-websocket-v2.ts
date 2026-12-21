@@ -62,6 +62,7 @@ import { STUDIO_THINKING_LEVELS_ENABLED, type ThinkingLevel } from '@/lib/studio
 import { STUDIO_RESEARCH_SWITCH_ENABLED, researchOnWire } from '@/lib/studio-research-switch'; // RESEARCH-SWITCH (NEXT_PUBLIC_STUDIO_RESEARCH_SWITCH; default off)
 import { STUDIO_KNOWLEDGE_SEARCH_ON, knowledgeMessageFields, knowledgeSearchFrame, knowledgeSearchSession, type LocalDoc } from '@/lib/studio-knowledge-search'; // KNOWLEDGE-SEARCH (NEXT_PUBLIC_STUDIO_KNOWLEDGE_SEARCH with the Studio shell; default off)
 import { linkedItemIdsField } from '@/lib/connectors-gdrive-session-links';
+import { studioCompanionOn, studioCompanionStore } from '@/lib/studio-companion'; // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2 with the Studio shell, default off): the conversation's companion on the handshake, and Director's echo of it
 import {
   buildControlEndpointFromWsUrl,
   createBuildControlRequestId,
@@ -1768,6 +1769,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       handshakeUrl.searchParams.set('skip_history', skipHistory);
       handshakeUrl.searchParams.set('message_count', String(totalMessageCount));
       handshakeUrl.searchParams.set('build_control_capability', '1');
+      if (studioCompanionOn()) studioCompanionStore.handshake(handshakeUrl.searchParams, socketSessionId); // CHAT-V2-FIX-K: companion_id and companion_name, both or neither, once the conversation's companion is settled (Director keeps the first it is sent)
       const wsUrl = handshakeUrl.toString();
 
       // DEBUG: Comprehensive logging of connection parameters
@@ -2099,6 +2101,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
               const rows = jobLedgerRows((parsedMessage.payload as { jobs?: unknown } | null | undefined)?.jobs);
               if (rows) transportCallbacksRef.current.onJobsSync?.(rows, { sessionId: socketSessionId, isCurrent: isCurrentSocket });
             }
+            if (studioCompanionOn() && parsedMessage.type === 'sync_response' && parsedMessage.session_id === socketSessionId) studioCompanionStore.echo(socketSessionId, (parsedMessage.payload as { companion?: unknown } | null | undefined)?.companion); // CHAT-V2-FIX-K: Director's lock (sync_response.payload.companion = { id, name }) wins; the frame carries on as before
             // FLOW-CONTROL (NEXT_PUBLIC_STUDIO_FLOW_FOCUS, default off): the stage follows the slide Director built or changed. The frames that name a slide (isFlowFocusFrameType) are shown to the page's flow hook here
             // FLOW-CONTROL: (flowBus.focus), for this socket's session only, ahead of every other handling: deck_mutation (a restored deck too: its raw deck_restored, which the checks below drop unless chat undo is on),
             // FLOW-CONTROL: change_recorded (which the bulk-edit route below consumes), slide_built, slide_ready and slide_update. It drops a message_id it has seen. Nothing else changes: the frame carries on exactly as before.

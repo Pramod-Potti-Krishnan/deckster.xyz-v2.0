@@ -4,7 +4,7 @@
 
 export const STUDIO_PROFILE_COMPANIONS_FLAG = 'NEXT_PUBLIC_STUDIO_PROFILE_COMPANIONS_ENABLED' as const
 export const PROFILE_COMPANIONS_REDIRECT_HREF = '/settings/profile#companions' as const
-export const DEFAULT_PRIMARY_COMPANION_ID = 'felix' as const
+export const DEFAULT_PRIMARY_COMPANION_ID = (process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && process.env.NEXT_PUBLIC_STUDIO_CHAT_V2 === 'true' ? 'maya' : 'felix') // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2 with the shell, default off): Settings' default companion is Maya with the Studio chat on (PK Q1); off, Felix as before
 export const FALLBACK_PORTRAIT_URL = '/companions/felix/portrait-512.webp' as const
 export const PROFILE_PREVIEW_MAX_MS = 4000
 export const PROFILE_DISPLAY_NAME_MAX = 24

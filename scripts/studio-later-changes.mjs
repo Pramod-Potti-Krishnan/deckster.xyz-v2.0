@@ -189,6 +189,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-chat-v2-fix-m-strip.mjs')).CHAT_V2_FIX_M_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-P slice M Studio chat menus and words: Thinking mode, no Add pictures, short Theme and Template menus, heading face (NEXT_PUBLIC_STUDIO_CHAT_V2)
   ...(await import('./studio-chat-v2-fix-r-strip.mjs')).CHAT_V2_FIX_R_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-P slice R Studio chat reload order, your lines once and Maya's lines at their own time (NEXT_PUBLIC_STUDIO_CHAT_V2)
   ...(await import('./studio-chat-v2-fix-v-strip.mjs')).CHAT_V2_FIX_V_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-P slice V Studio chat one Show canvas and Back to Maya (NEXT_PUBLIC_STUDIO_CHAT_V2)
+  ...(await import('./studio-chat-v2-fix-k-strip.mjs')).CHAT_V2_FIX_K_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-P slice K one companion per conversation, chosen in Settings (NEXT_PUBLIC_STUDIO_CHAT_V2)
   // one line per later change, above this comment
 ])
 
@@ -470,6 +471,7 @@ export const LATER_STRIPS = [
   (await import('./studio-chat-v2-fix-m-strip.mjs')).stripChatV2FixM, // LATER-CHANGE: DECK-1, PK-2012-P slice M Studio chat menus and words: Thinking mode, no Add pictures, short Theme and Template menus, heading face (NEXT_PUBLIC_STUDIO_CHAT_V2)
   (await import('./studio-chat-v2-fix-r-strip.mjs')).stripChatV2FixR, // LATER-CHANGE: DECK-1, PK-2012-P slice R Studio chat reload order, your lines once and Maya's lines at their own time (NEXT_PUBLIC_STUDIO_CHAT_V2)
   (await import('./studio-chat-v2-fix-v-strip.mjs')).stripChatV2FixV, // LATER-CHANGE: DECK-1, PK-2012-P slice V Studio chat one Show canvas and Back to Maya (NEXT_PUBLIC_STUDIO_CHAT_V2)
+  (await import('./studio-chat-v2-fix-k-strip.mjs')).stripChatV2FixK, // LATER-CHANGE: DECK-1, PK-2012-P slice K one companion per conversation, chosen in Settings (NEXT_PUBLIC_STUDIO_CHAT_V2)
   // one line per later change, above this comment
 ]
 

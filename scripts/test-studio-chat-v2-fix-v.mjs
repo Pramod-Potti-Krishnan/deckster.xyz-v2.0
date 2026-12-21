@@ -58,6 +58,7 @@ const strip = await import('./studio-chat-v2-fix-v-strip.mjs')
 const { stripChatV2FixV, CHAT_V2_FIX_V_MARKER_RE, CHAT_V2_FIX_V_FILES, CHAT_V2_FIX_V_REWRITES, CHAT_V2_FIX_V_PIN_FILES, CHAT_V2_FIX_V_STRIP_FILES, CHAT_V2_FIX_V_NEW_FILES, CHAT_V2_FIX_V_SCOPE_FILES } = strip
 const { CHAT_V2_MARKER_RE, stripChatV2 } = await import('./studio-chat-v2-strip.mjs')
 const { stripChatV2MidC } = await import('./studio-chat-v2-mid-c-strip.mjs')
+const { stripChatV2FixK } = await import('./studio-chat-v2-fix-k-strip.mjs') // CHAT-V2-FIX-K (PK-2012-P slice K, after this change): slice K rewrites header lines as well as adding them, so its own strip puts them back (below)
 const { CHAT_V2_MID_A_MARKER_RE } = await import('./studio-chat-v2-mid-a-strip.mjs')
 const { CHAT_V2_MID_B_MARKER_RE } = await import('./studio-chat-v2-mid-b-strip.mjs')
 const { CHAT_V2_MID_C_MARKER_RE } = await import('./studio-chat-v2-mid-c-strip.mjs')
@@ -161,6 +162,7 @@ const OTHER_P_MARK = /(?<![\w-])CHAT-V2-FIX-(?!V(?![\w-]))[A-Z](?![\w-])/
 function dropOtherP(rel, text) {
   if (rel === REGISTRY) return text.replace(/^.*import\('\.\/studio-chat-v2-fix-(?!v-)[a-z]-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, PK-2012-P slice (?!V\b)[A-Z]\b.*\n/gm, '')
   if (rel === PACKAGE) return text.replace(/^ {4}"test:studio-chat-v2-fix-(?!v")[a-z]": "node scripts\/test-studio-chat-v2-fix-(?!v\.)[a-z]\.mjs",\n/gm, '')
+  if (rel === HEADER || rel === R_TEST) text = stripChatV2FixK(rel, text) // CHAT-V2-FIX-K: slice K's lines out of the header and slice R's test, its rewritten header lines put back (dropping them would lose the base line)
   if (rel !== PAGE && rel !== HEADER) return text // the strips and tests only name the markers in comments
   return text.split('\n').filter(line => !OTHER_P_MARK.test(line)).join('\n')
 }

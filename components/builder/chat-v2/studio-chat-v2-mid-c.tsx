@@ -15,6 +15,7 @@ import { StudioSpeedEcho } from "@/components/builder/studio-speed-echo"
 import type { SpeedEchoView } from "@/lib/studio-speed-perceived"
 import type { TemplateIngestSlideFidelity } from "@/hooks/use-deckster-websocket-v2"
 import { CHAT_V2_MAYA_PHOTO } from "@/lib/studio-chat-v2"
+import { useStudioCompanion } from "@/hooks/use-studio-companion" // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the conversation's companion
 import {
   CHAT_V2_MID_C_WORDS as W,
   CHAT_V2_OPENING_MAX_MS,
@@ -108,6 +109,7 @@ function clock(ms: number): string {
 
 /** The page's lines at the end of the thread (the switch is on whenever this is drawn). */
 export function ChatV2MidCLines({ view, studio }: { view: ChatV2MidCView; studio: boolean }) {
+  const companion = useStudioCompanion(), CHAT_V2_MAYA_PHOTO = companion.photo // CHAT-V2-FIX-K: the companion's photo and name on the U17 line (the photo shadows the module's Maya photo here only)
   // The thread scrolls itself only for messages: a line drawn here is brought into view when it appears (on a phone the welcome can fill the panel).
   const shown = `${view.templateSavedAt ?? ""}|${view.notSent?.token ?? ""}|${view.opening ? 1 : 0}`
   useEffect(() => {
@@ -121,7 +123,7 @@ export function ChatV2MidCLines({ view, studio }: { view: ChatV2MidCView; studio
         <div data-cv2m-maya="" role="status">
           <img data-cv2m-photo="" src={CHAT_V2_MAYA_PHOTO} alt="" width={24} height={24} />
           <div data-cv2m-maya-body="">
-            <p data-cv2m-who=""><span>Maya</span><time dateTime={new Date(view.templateSavedAt).toISOString()}>{clock(view.templateSavedAt)}</time></p>
+            <p data-cv2m-who=""><span>{companion.name}</span><time dateTime={new Date(view.templateSavedAt).toISOString()}>{clock(view.templateSavedAt)}</time></p>{/* CHAT-V2-FIX-K: the companion's name */}
             <p data-cv2m-text="">{W.templateSaved}</p>
           </div>
         </div>
