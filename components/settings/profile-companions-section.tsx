@@ -26,6 +26,7 @@ import {
   type ProfileCompanionsFetch,
   type ProfileVoiceId,
 } from "@/lib/studio-profile-companions"
+import { withCompanionChoice } from "@/lib/studio-companion" // CHAT-V2-FIX-K2: with the Studio chat on, nothing chosen is Maya here too (the same answer the chat reads)
 
 interface AccountCompanionState {
   session: symbol
@@ -114,7 +115,7 @@ function ProfileCompanionsInner({
     }
 
     let active = true
-    void fetchProfileCompanions(fetchImpl).then((result) => {
+    void withCompanionChoice(fetchProfileCompanions(fetchImpl), fetchImpl).then((result) => { // CHAT-V2-FIX-K2: the same read; with the Studio chat on, the primary is what the chat will use (Maya until chosen)
       if (!active) return
       setAccountState({
         session: sessionToken,
