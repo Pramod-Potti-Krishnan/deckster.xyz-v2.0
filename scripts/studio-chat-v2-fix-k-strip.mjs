@@ -5,8 +5,8 @@
 // slices' CHAT-V2-FIX-<letter> matchers do not match it, and this one matches none of theirs). They are pure insertions except the lines in CHAT_V2_FIX_K_REWRITES (each holds its text now and the text
 // it had): putting those back and taking out the marked lines gives the base file byte for byte. The welcome's companion is read in parts of its own (memo), so slice D's hook-free expander still expands the
 // welcome's parts unchanged; the call menu's title says "Call background" with the switch on (its file is new in the call menu's own change, whose strip has no hunk there; the stage's pill label
-// lies inside that strip's hunk and is NOT changed); the Builder page is not touched (a marked page line fails slices B's and C's page identity checks, which do not strip PK-2012-P lines). Two older proofs are taught
-// (slice R's and the pack-route proof: CHAT_V2_FIX_K_PIN_FILES); slices M and R already taught the others that read these files. One new route, GET /api/avatar/companion-choice (whether the account CHOSE its companion:
+// lies inside that strip's hunk and is NOT changed); the Builder page is not touched (a marked page line fails slices B's and C's page identity checks, which do not strip PK-2012-P lines). Three older proofs are taught
+// (slice R's, slice V's and the pack-route proof: CHAT_V2_FIX_K_PIN_FILES); slice V's "Back to Maya" pill names the conversation's companion (two lines in lib/studio-chat-v2-fix-v.ts); slices M and R already taught the others that read these files. One new route, GET /api/avatar/companion-choice (whether the account CHOSE its companion:
 // the companions GET answers Felix also when nothing was chosen), is a new file.
 // How the older pins reach it: this change REGISTERS its files and this strip (scripts/studio-later-changes.mjs, two lines). Plain node, no imports, nothing read from disk or git here.
 
@@ -14,6 +14,8 @@ export const CHAT_V2_FIX_K_FLAG = 'NEXT_PUBLIC_STUDIO_CHAT_V2'
 export const CHAT_V2_FIX_K_MARKER = 'CHAT-V2-FIX-K'
 /** The marker as a WHOLE token: CHAT-V2-FIX-K is this change's; CHAT-V2, CHAT-V2-MID-A to -D, CHAT-V2-FIX-<another letter> and CHAT-V2-FIX-KX are not. */
 export const CHAT_V2_FIX_K_MARKER_RE = /(?<![\w-])CHAT-V2-FIX-K(?![\w-])/
+/** In the older proofs this change teaches, a line of this change carries the marker as a COMMENT (slice V's proof names CHAT-V2-FIX-K in a quoted list of other slices' markers: that line is its own). */
+export const CHAT_V2_FIX_K_PIN_LINE_RE = /\/\/ CHAT-V2-FIX-K(?![\w-])/
 
 /** Existing files that get marked lines. */
 export const CHAT_V2_FIX_K_FILES = [
@@ -26,15 +28,18 @@ export const CHAT_V2_FIX_K_FILES = [
   'hooks/use-studio-voice-call.ts',
   'lib/studio-profile-companions.ts',
   'components/builder/voice-call/companion-call-menu.tsx',
+  'lib/studio-chat-v2-fix-v.ts',
 ]
 
-/** The older proofs this change teaches: two. Slice R's proof holds the socket hook, the registry and package.json to its own base and takes out only its own lines, so its identity block
+/** The older proofs this change teaches: three. Slice R's proof holds the socket hook, the registry and package.json to its own base and takes out only its own lines, so its identity block
  *  reads files through this strip (two lines added). The My companions pack-route proof holds that no file but its own imports lib/server/avatar-pack-access.ts; the choice route does, on
- *  purpose, so that proof leaves it out (one line added). The other proofs that read these files were already taught by slices M and R (K's strip takes out every PK-2012-P slice's registry
+ *  purpose, so that proof leaves it out (one line added). Slice V's proof puts other slices' header lines aside by dropping them, which would lose the base text of
+ *  K's rewritten header line, and holds slice R's test to its base: it reads both through this strip first (two lines added). The other proofs that read these files were already taught by slices M and R (K's strip takes out every PK-2012-P slice's registry
  *  lines and the socket hook's CHAT-V2-FIX-<letter> lines; slice C's added-line check counts the PK-2012-P registry and package.json lines; the Researcher owner proof filters them from the hook). */
 export const CHAT_V2_FIX_K_PIN_FILES = [
   'scripts/test-studio-chat-v2-fix-r.mjs',
   'scripts/test-studio-avatar-pack-route.mjs',
+  'scripts/test-studio-chat-v2-fix-v.mjs',
 ]
 
 /** [the text the line has now, the text it had before] for the marked lines that are not pure insertions (put back before the marked lines come out): six, all in the app. */
@@ -85,5 +90,6 @@ export function stripChatV2FixK(rel, text) {
   if (!CHAT_V2_FIX_K_FILES.includes(rel) && !CHAT_V2_FIX_K_PIN_FILES.includes(rel)) return text
   let out = text
   for (const [has, was] of CHAT_V2_FIX_K_REWRITES[rel] || []) out = out.replace(has, () => was)
-  return out.split('\n').filter(line => !CHAT_V2_FIX_K_MARKER_RE.test(line)).join('\n')
+  const marked = CHAT_V2_FIX_K_PIN_FILES.includes(rel) ? CHAT_V2_FIX_K_PIN_LINE_RE : CHAT_V2_FIX_K_MARKER_RE
+  return out.split('\n').filter(line => !marked.test(line)).join('\n')
 }

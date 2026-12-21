@@ -3,7 +3,7 @@
 // (exact "true", default off, Studio shell only).
 //
 // Run: node scripts/test-studio-chat-v2-fix-k.mjs   (plain node: transpile + vm + react-dom/server, no network, no browser, no env)
-//   STUDIO_CHAT_V2_FIX_K_BASE=<commit> overrides the base commit the switch-off identity is checked against (default 1cd22fa4, the uat head this was rebased on: slices M and R merged).
+//   STUDIO_CHAT_V2_FIX_K_BASE=<commit> overrides the base commit the switch-off identity is checked against (default c179b0d5, the uat head this was rebased on: slices M, R and V merged).
 //
 // Proven on the REAL lib, hook, header, thread, welcome, notes line, box, socket hook lines, call hook lines, server route logic, Settings default and CSS:
 //   1. the markers: every line this change adds to an existing file carries CHAT-V2-FIX-K (a whole token, no other slice's), the rewritten lines are listed with their old text, and taking the marked lines
@@ -23,7 +23,7 @@ import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
 import {
-  CHAT_V2_FIX_K_FILES, CHAT_V2_FIX_K_MARKER_RE, CHAT_V2_FIX_K_NEW_FILES, CHAT_V2_FIX_K_PIN_FILES, CHAT_V2_FIX_K_REWRITES, CHAT_V2_FIX_K_SCOPE_FILES, stripChatV2FixK,
+  CHAT_V2_FIX_K_FILES, CHAT_V2_FIX_K_MARKER_RE, CHAT_V2_FIX_K_PIN_LINE_RE, CHAT_V2_FIX_K_NEW_FILES, CHAT_V2_FIX_K_PIN_FILES, CHAT_V2_FIX_K_REWRITES, CHAT_V2_FIX_K_SCOPE_FILES, stripChatV2FixK,
 } from './studio-chat-v2-fix-k-strip.mjs'
 import { CHAT_V2_MARKER_RE, stripChatV2 } from './studio-chat-v2-strip.mjs'
 import { CHAT_V2_MID_A_MARKER_RE } from './studio-chat-v2-mid-a-strip.mjs'
@@ -36,7 +36,7 @@ const nodeRequire = createRequire(path.join(repoRoot, 'package.json'))
 const React = nodeRequire('react')
 const jsxRuntime = nodeRequire('react/jsx-runtime')
 const { renderToStaticMarkup } = nodeRequire('react-dom/server')
-const BASE_COMMIT = process.env.STUDIO_CHAT_V2_FIX_K_BASE || '1cd22fa4'
+const BASE_COMMIT = process.env.STUDIO_CHAT_V2_FIX_K_BASE || 'c179b0d5'
 const read = rel => fs.readFileSync(path.join(repoRoot, rel), 'utf8')
 const git = args => execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
 function baseSource(rel) {
@@ -61,6 +61,7 @@ const CALL = 'hooks/use-studio-voice-call.ts'
 const SERVER = 'lib/server/avatar-pack-access.ts'
 const PROFILE = 'lib/studio-profile-companions.ts'
 const ROUTE = 'app/api/avatar/companion-choice/route.ts', COMPANIONS_ROUTE_FILE = 'app/api/avatar/companions/route.ts'
+const VLIB = 'lib/studio-chat-v2-fix-v.ts', VCOMP = 'components/builder/chat-v2/studio-chat-v2-fix-v.tsx'
 const KSTRIP = 'scripts/studio-chat-v2-strip.mjs'
 const BTEST = 'scripts/test-studio-chat-v2-mid-b.mjs'
 const CTEST = 'scripts/test-studio-chat-v2-mid-c.mjs'
@@ -72,7 +73,7 @@ const PAGE = 'app/builder/page.tsx'
 const UNTOUCHED = [PAGE, 'lib/studio-voice-call-ui.ts', 'components/builder/chat/studio-welcome.tsx', 'components/builder/message-list.tsx', 'lib/studio-chat-v2.ts', 'lib/studio-chat-v2-thread.ts',
   'lib/studio-chat-v2-mid-d.ts', 'components/builder/voice-call/voice-call-stage.tsx', 'lib/studio-my-companions.ts', 'lib/avatar-primary-companion.ts',
   'app/api/avatar/companions/route.ts', SERVER, 'components/settings/profile-companions-section.tsx', 'scripts/test-studio-chat-v2.mjs', 'scripts/test-studio-chat-v2-mid-a.mjs', 'scripts/test-studio-chat-v2-mid-d.mjs',
-  KSTRIP, BTEST, CTEST, WP7B, D16, 'scripts/studio-chat-v2-mid-a-strip.mjs', 'scripts/studio-chat-v2-mid-c-strip.mjs']
+  KSTRIP, BTEST, CTEST, WP7B, D16, 'scripts/studio-chat-v2-mid-a-strip.mjs', 'scripts/studio-chat-v2-mid-c-strip.mjs', VCOMP, 'components/builder/chat-v2/studio-chat-v2-fix-v.css', 'scripts/studio-chat-v2-fix-v-strip.mjs']
 
 const SHELL = { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true' }
 const ON = { ...SHELL, NEXT_PUBLIC_STUDIO_CHAT_V2: 'true' }
@@ -201,8 +202,8 @@ function markerSuite(o = {}) {
   nomatch('// CHAT-V2-FIX-KX', CHAT_V2_FIX_K_MARKER_RE, 'the marker is a whole token'); nomatch('// CHAT-V2-FIX-M', CHAT_V2_FIX_K_MARKER_RE, "another PK-2012-P slice's marker is not this one")
   match('x // CHAT-V2-FIX-K: y', CHAT_V2_FIX_K_MARKER_RE)
   for (const other of [CHAT_V2_MARKER_RE, CHAT_V2_MID_A_MARKER_RE, CHAT_V2_MID_B_MARKER_RE, CHAT_V2_MID_C_MARKER_RE, CHAT_V2_MID_D_MARKER_RE]) nomatch('// CHAT-V2-FIX-K', other, "no older slice's matcher takes this change's lines")
-  deepEq(CHAT_V2_FIX_K_FILES, [HEADER, THREAD, WELCOME, NOTES, BOX, WS, CALL, PROFILE, MENU], 'the nine existing app files with marked lines')
-  deepEq(CHAT_V2_FIX_K_PIN_FILES, ['scripts/test-studio-chat-v2-fix-r.mjs', 'scripts/test-studio-avatar-pack-route.mjs'], 'two older proofs taught: slice R\'s, and the pack-route proof (the choice route imports the access module); slices M and R taught K\'s strip, slices A and C and the Researcher owner proof already (they are on the untouched list)')
+  deepEq(CHAT_V2_FIX_K_FILES, [HEADER, THREAD, WELCOME, NOTES, BOX, WS, CALL, PROFILE, MENU, VLIB], 'the ten existing app files with marked lines')
+  deepEq(CHAT_V2_FIX_K_PIN_FILES, ['scripts/test-studio-chat-v2-fix-r.mjs', 'scripts/test-studio-avatar-pack-route.mjs', 'scripts/test-studio-chat-v2-fix-v.mjs'], 'three older proofs taught: slice R\'s, the pack-route proof (the choice route imports the access module) and slice V\'s (it reads the header and slice R\'s test through this strip); slices M and R taught K\'s strip, slices A and C and the Researcher owner proof already (they are on the untouched list)')
   deepEq(Object.keys(CHAT_V2_FIX_K_REWRITES).sort(), [HEADER, NOTES, WELCOME, PROFILE, MENU].sort(), 'six rewritten lines in five app files; everything else is inserted')
   eq(Object.values(CHAT_V2_FIX_K_REWRITES).flat().length, 6, '... six')
   ok(CHAT_V2_FIX_K_NEW_FILES.includes(ROUTE), 'the choice route is a new file of this change')
@@ -212,7 +213,7 @@ function markerSuite(o = {}) {
       ok(now.includes(has), `${rel}: the rewritten line is there`); match(has, CHAT_V2_FIX_K_MARKER_RE, `${rel}: and marked`); nomatch(was, CHAT_V2_FIX_K_MARKER_RE, `${rel}: its old text is unmarked`)
     }
     if (base === null) { console.log(`(base ${BASE_COMMIT} not in this clone: identity of ${rel} not checked)`); continue }
-    nomatch(base, CHAT_V2_FIX_K_MARKER_RE, `the base ${rel} has no CHAT-V2-FIX-K marker`)
+    nomatch(base, CHAT_V2_FIX_K_PIN_FILES.includes(rel) ? CHAT_V2_FIX_K_PIN_LINE_RE : CHAT_V2_FIX_K_MARKER_RE, `the base ${rel} has no CHAT-V2-FIX-K marker${CHAT_V2_FIX_K_PIN_FILES.includes(rel) ? ' comment' : ''}`)
     eq(stripChatV2FixK(rel, now), base, `switch off: ${rel} is the base byte for byte once this change's lines come out`)
     let unwrapped = now
     for (const [has, was] of CHAT_V2_FIX_K_REWRITES[rel] || []) unwrapped = unwrapped.replace(has, () => was)
@@ -248,7 +249,7 @@ function markerSuite(o = {}) {
   deepEq([...hook.matchAll(/^import .* from "([^"]+)"/gm)].map(m => m[1]), ['react', '@/lib/studio-companion'], 'the hook imports React and the lib only')
   deepEq([...new Set([...hook.matchAll(/\b(use[A-Z]\w*)(?:<[^>()]*>)?\(/g)].map(m => m[1]).filter(name => !/^useStudioCompanion/.test(name)))].sort(), ['useEffect', 'useState'], 'and uses only useState and useEffect (the older proofs\' small hook runners have those two)')
   // words: user-visible companion names come from the lib only
-  for (const rel of [HEADER, THREAD, WELCOME, NOTES, BOX, CALL, WS]) {
+  for (const rel of [HEADER, THREAD, WELCOME, NOTES, BOX, CALL, WS, VLIB]) {
     for (const line of text(rel).split('\n').filter(l => CHAT_V2_FIX_K_MARKER_RE.test(l))) nomatch(line.replace(/\/\/.*$|\{\/\*.*?\*\/\}/g, ''), /['"`>](?:Maya|Felix|Bob)\b|Talk to|Call [A-Z]|is online/, `${rel}: a marked line names no companion itself (the lib's words do): ${line.slice(0, 70)}`)
   }
 }
@@ -579,6 +580,30 @@ function wireSuite(o = {}) {
   match(call[stage - 1], /^ {8}\.\.\.\(STUDIO_VOICE_CALL_CC_ENABLED \? \{ cc: /, '... spread last, after the call menu\'s props')
 }
 
+// ================================================================ 6b. slice V's "Back to Maya" pill names the conversation's companion (its one source, chatV2BackCompanion(), reads the store once a companion is
+// known; until then slice V's own line, Maya); the pill drawn by slice V's real component
+function pillSuite(o = {}) {
+  const S = ssrLoad(LIB, ON, o).studioCompanionStore, V = ssrLoad(VLIB, ON, o), C = ssrLoad(VCOMP, ON, o)
+  S.reset(); const mem = memoryStorage(); S.useStorage(() => mem)
+  deepEq(V.chatV2BackCompanion(), { name: 'Maya', photo: '/companions/maya/icon-96.webp' }, 'nothing known yet: slice V\'s own line, Maya')
+  V.chatV2PaneStore.publish({ on: true, overlay: true, chatVisible: false, inspectorVisible: false, stageSelected: true, openStage: noop, openChat: noop })
+  const pill = () => renderToStaticMarkup(React.createElement(C.StudioChatV2Back))
+  match(pill(), /aria-label="Back to the chat with Maya".*<img src="\/companions\/maya\/icon-96\.webp"[^>]*\/><span>Back to Maya<\/span>/, 'the pill: Back to Maya')
+  S.setAccount(ssrLoad(LIB, ON, o).readAccountCompanion(200, { companions: [], primary_companion_id: 'felix' }, CHOSE('felix'))); S.setSession('s-pill')
+  deepEq(V.chatV2BackCompanion(), { name: 'Felix', photo: '/companions/felix/icon-96.webp' }, 'Felix chosen: Felix')
+  match(pill(), /aria-label="Back to the chat with Felix".*<img src="\/companions\/felix\/icon-96\.webp"[^>]*\/><span>Back to Felix<\/span>/, 'the pill: Back to Felix, his photo'); nomatch(pill(), /Maya/)
+  S.echo('s-pill', { id: OWN, name: 'Coach Aria' }); S.setAccount(ssrLoad(LIB, ON, o).readAccountCompanion(200, { companions: [{ id: OWN, displayName: 'Coach Aria' }], primary_companion_id: 'felix' }, CHOSE('felix')))
+  match(pill(), new RegExp(`<img src="/api/avatar/pack/${OWN}/portrait-512\\.webp"[^>]*/><span>Back to Coach Aria</span>`), "Director's echo of an own companion: its name and portrait")
+  V.chatV2PaneStore.reset(); S.reset()
+  for (const env of OFF_ENVS) {
+    const offStore = ssrLoad(LIB, env, o).studioCompanionStore
+    offStore.reset(); offStore.useStorage(() => memoryStorage()); offStore.setAccount(ssrLoad(LIB, env, o).readAccountCompanion(200, { companions: [], primary_companion_id: 'felix' }, CHOSE('felix'))); offStore.setSession('s-off')
+    deepEq(ssrLoad(VLIB, env, o).chatV2BackCompanion(), { name: 'Maya', photo: '/companions/maya/icon-96.webp' }, `switch off ${JSON.stringify(env)}: slice V's own line, even with the store fed`); offStore.reset()
+  }
+  const lines = (VLIB in o ? o[VLIB] : read(VLIB)).split('\n').filter(line => CHAT_V2_FIX_K_MARKER_RE.test(line))
+  eq(lines.length, 2, 'two lines in slice V\'s lib: the import and the companion line'); ok(lines[1].includes("if (known.from !== 'default') return"), '... slice V\'s own line stays the source while nothing is known (its swap proof still holds)')
+}
+
 // ================================================================ 7. Settings' default
 async function settingsSuite(o = {}) {
   for (const [env, want] of [[ON, 'maya'], ...OFF_ENVS.map(env => [env, 'felix'])]) eq(ssrLoad(PROFILE, env, o).DEFAULT_PRIMARY_COMPANION_ID, want, `Settings' default with ${JSON.stringify(env)}: ${want}`)
@@ -815,6 +840,7 @@ await storeSuite()
 await hookSuite()
 partsSuite()
 wireSuite()
+pillSuite()
 callBackgroundSuite()
 await settingsSuite()
 await routeSuite()
@@ -872,6 +898,8 @@ const mutants = [
   [LIB, 'const primary: unknown = named ? choice!.id : undefined', 'const primary: unknown = json.primary_companion_id', "the companions GET's Felix taken (the gap reopened)", libSuite],
   [LIB, "if (named && !choice?.answered) return ACCOUNT_UNREAD // CHAT-V2-FIX-K", "if (named && !choice) return ACCOUNT_UNREAD // CHAT-V2-FIX-K", 'a failed choice read taken as "nothing chosen" (Maya locked)', storeSuite],
   [LIB, "if (isRecord(body) && own(body, 'primary_companion_id')) {", 'if (false) {', 'the choice route never asked', storeSuite],
+  [VLIB, 'return { name: known.name, photo: known.photo }', 'return { name: CHAT_V2_WORDS.companion, photo: CHAT_V2_MAYA_PHOTO }', 'the pill always says Maya', pillSuite],
+  [VLIB, "if (studioCompanionOn()) { const known", "if (true) { const known", 'the pill follows the store with the switch off', pillSuite],
   [ROUTE, 'if (!studioChatV2On(process.env) || !primaryCompanionOn(process.env)) return refuse()', 'if (!primaryCompanionOn(process.env)) return refuse()', 'the route answers with the Studio chat off', routeSuite],
   [ROUTE, 'if (userId === null) return refuse()', '', 'the route answers a signed-out caller', routeSuite],
   [ROUTE, 'if (STOCK_COMPANION_IDS.includes(primary)) return choiceResponse(primary)', 'return choiceResponse(primary)', "an own companion counted without the companions GET's check", routeSuite],

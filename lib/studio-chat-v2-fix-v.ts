@@ -12,6 +12,7 @@
 // own line is not widened. Pure decisions, then the store, then two hooks. Nothing here sends or fetches.
 import { useLayoutEffect, useSyncExternalStore } from 'react'
 import { CHAT_V2_MAYA_PHOTO, CHAT_V2_WORDS } from '@/lib/studio-chat-v2'
+import { studioCompanionOn, studioCompanionStore } from '@/lib/studio-companion' // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2 with the Studio shell, default off): the pill names the conversation's companion
 
 /** The words of this change. The companion's name is always an argument (never typed into a string here). */
 export const CHAT_V2_FIX_V_WORDS = {
@@ -23,6 +24,7 @@ export const CHAT_V2_FIX_V_WORDS = {
 
 /** The one place the pill takes the companion from. Slice K (the chosen companion) replaces the body of this function and nothing else. */
 export function chatV2BackCompanion(): { name: string; photo: string } {
+  if (studioCompanionOn()) { const known = studioCompanionStore.get(); if (known.from !== 'default') return { name: known.name, photo: known.photo } } // CHAT-V2-FIX-K: the conversation's companion once one is known (Settings, this device's lock, or Director); until then the line below
   return { name: CHAT_V2_WORDS.companion, photo: CHAT_V2_MAYA_PHOTO }
 }
 
