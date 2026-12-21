@@ -3225,6 +3225,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     // hook already promoted viewer_url to the session presentation; surface
     // the save/optimize handoff here (existing template polling UI takes over).
     onTemplateIngestReady: () => {
+      if (studioChatV2On()) { chatV2MidC.templateSaved(); return } // CHAT-V2-MID-C: U17, a Maya line in the thread instead of the toast
       toast({
         title: 'Template saved — optimizing…',
         description: 'Your uploaded presentation was converted into a template.',
@@ -5921,6 +5922,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
               return
             }
             try { sessionStorage.removeItem(key) } catch { /* ignore */ }
+            if (studioChatV2On()) { chatV2MidC.templateSaved(); return } // CHAT-V2-MID-C: U17, the Maya line instead of the toast
             toast({
               title: 'Template saved',
               description: 'Your uploaded presentation finished converting while you were away.',
@@ -6185,6 +6187,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }, [user, oneLiveTabSuperseded, session.isLoadingSession, awaitingDirectorReply, activeTemplate,
     isGeneratingFinal, uploadedFiles, quota.status, toast])
 
+  const chatV2MidC = useChatV2MidC({ scopeKey: currentSessionId || wsSessionId, draft: inputMessage, ready: isReady, socketSessionId: wsSessionId, readSessionId: () => session.currentSessionIdRef.current }) // CHAT-V2-MID-C: state only; its three handlers are reached only with the switch on
   const handleSendMessage = useCallback(async (
     e?: React.FormEvent,
     messageOverride?: string,
@@ -6311,6 +6314,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         if (!connecting) {
           connect()
         }
+        if (studioChatV2On()) { chatV2MidC.notSent(messageText, messageAttachments); return } // CHAT-V2-MID-C: U4, the in-thread "Not sent" line under the bubble instead of the toast; the words stay in the box, nothing is resent
         toast({
           title: connecting ? 'Director is reconnecting' : 'Reconnecting to Director',
           description: 'Your message is still in the composer. Send it when the connection is ready.',
@@ -7160,6 +7164,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     session.handleNewChat()
   }, [builderOptionsScope, clearAllFiles, session.handleNewChat, retireStudioVoiceOwner])
   handleNewChatWrappedRef.current = handleNewChatWrapped
+  if (studioChatV2On()) handleNewChatWrappedRef.current = chatV2MidC.wrapNewChat(handleNewChatWrapped) // CHAT-V2-MID-C: U22, a new chat the page opens by itself (Director's new_session, a blank start) says "Opening a new chat…" until it is connected
 
   const studioInitialNativeWork = Boolean(templateModeOn || templateModeSourcePresentationId || slideComposerOverride
     || studioCanvasLifecycle.hasGeneratedDeck || studioCanvasLifecycle.hasAuthoredDeck
@@ -7950,6 +7955,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                   {studioShell && <StudioDirectorNotice
                     className="mx-3 mt-2"
                     notice={staleErrorNotice ? null : transportNotice?.sessionId === (currentSessionId || wsSessionId) ? transportNotice : null}
+                    {...((chatV2HideQuotaNotice(transportNotice) ? { notice: null } : {}) as { notice?: null })} // CHAT-V2-MID-C: U5, no "Director reported an error" for the refusal the out-of-credits window answers
                     handoffStatus={handoffRequestStatus?.sessionId === (currentSessionId || wsSessionId) ? handoffRequestStatus : null}
                   />}
                   {studioShell && <StudioSupersededNotice className="mx-3 mt-2" active={oneLiveTabSuperseded} onUseHere={connect} />}
@@ -8099,6 +8105,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                         </div>
                       )}
                       {studioShell && studioChatV2On() ? <ChatV2CardFacts level={STUDIO_THINKING_LEVELS_ENABLED ? shownThinkingLevel : null} sending={awaitingDirectorReply} runId={agentRun.runId} held={chatCleanComposer.mode === 'held' || (flowControl.amend.visible && flowControl.amend.showResume)} building={buildNarration.active} /> : null}{/* CHAT-V2-MID-B (PK-2012-L slice B): draws nothing; hands the v2 cards the speed sent with the message (agent frames do not carry it and the level goes back to Auto after a run) and whether a build is running or held */}
+                      {studioShell && studioChatV2On() ? <ChatV2MidCLines view={chatV2MidC.view} studio={studioShell} /> : null}{/* CHAT-V2-MID-C: the page's own lines at the end of the thread (U4 not sent, U17 template saved, U22 opening a new chat) */}
                       {/* Template Ingest (C-5, M-6): cancel the in-flight ingest job */}
                       {process.env.NEXT_PUBLIC_TEMPLATE_INGEST_ENABLED === 'true' && templateIngestJobId && (
                         <div className="flex justify-end">
@@ -8106,7 +8113,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                             type="button"
                             onClick={handleCancelTemplateIngest}
                             className="text-xs text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200 underline underline-offset-2 transition-colors"
+                            {...((studioChatV2On() ? { className: undefined, 'data-cv2m-cancel-import': '' } : {}) as { className?: string })} // CHAT-V2-MID-C: U17, an outlined button
                           >
+                            {studioChatV2On() ? <ChatV2CancelIcon /> : null}{/* CHAT-V2-MID-C */}
                             Cancel import
                           </button>
                         </div>
@@ -8789,3 +8798,5 @@ import { STUDIO_RESEARCH_DEFAULT_FREE, STUDIO_RESEARCH_DEFAULT_ON, researchDefau
 import { RESEARCH_BY_LEVEL_FRESH, STUDIO_RESEARCH_DEFAULT_BY_LEVEL, researchByLevel, type ResearchByLevelState } from '@/lib/studio-research-by-level' // RESEARCH-BY-LEVEL
 import { StudioChatV2Header } from '@/components/builder/chat-v2/studio-chat-v2-header' // CHAT-V2 (NEXT_PUBLIC_STUDIO_CHAT_V2, default off; PK-2012-K)
 import { studioChatV2On } from '@/lib/studio-chat-v2' // CHAT-V2
+import { ChatV2CancelIcon, ChatV2MidCLines, useChatV2MidC } from '@/components/builder/chat-v2/studio-chat-v2-mid-c' // CHAT-V2-MID-C (PK-2012-L slice C, NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the page's own lines in the thread (not sent, template saved, opening a new chat)
+import { chatV2HideQuotaNotice } from '@/lib/studio-chat-v2-mid-c' // CHAT-V2-MID-C

@@ -1,0 +1,167 @@
+/* PK-2012-L slice C (NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the held build, the live lines and the page's own lines of the Studio chat (Studio Chat · The Middle:
+   U4, U5, U8, U9, U17, U22, U23). Every rule is scoped to the chat column only the switch draws (K's top bar is its direct child) or to an element only the switch
+   draws ([data-cv2m-*]). Palette: deep teal, sage, mint; amber only for directions that were not applied and an import warning, red only for a message that was not sent;
+   text 4.5:1 or better on its own surface. Buttons 32 px to see and 44 px to touch; line icons, one 1.8 stroke; nothing shown only on hover; motion off when asked. */
+
+[data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) {
+  --cv2m-ink: #1d3236; --cv2m-mute: #56676a; --cv2m-teal: #2f6f72; --cv2m-mint: #eaf2f0; --cv2m-line: #dbe4e1; --cv2m-line2: #c9d6d2; --cv2m-soft: #f6f8f7; --cv2m-card: #ffffff;
+  --cv2m-main: var(--ss-action, #1d3236); --cv2m-on-main: #ffffff; --cv2m-amber: #7a4f00; --cv2m-amber-bg: #fbf3e4; --cv2m-amber-line: #ead6a8; --cv2m-red: #9c3329;
+  --cv2m-green: #256b4b; --cv2m-ring: #418587;
+}
+.dark [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) {
+  --cv2m-ink: #e2ebe8; --cv2m-mute: #a3b3b0; --cv2m-teal: #83c4bd; --cv2m-mint: #1d3634; --cv2m-line: #334245; --cv2m-line2: #3b4b4e; --cv2m-soft: #212c2e; --cv2m-card: #222d30;
+  --cv2m-main: #83c4bd; --cv2m-on-main: #0f1f1f; --cv2m-amber: #f0c56a; --cv2m-amber-bg: #2a2418; --cv2m-amber-line: #4a3d22; --cv2m-red: #f2a49b;
+  --cv2m-green: #8fd3ae; --cv2m-ring: #83c4bd;
+}
+
+@keyframes cv2m-spin { to { transform: rotate(360deg); } }
+[data-cv2m-spin] { animation: cv2m-spin 1.1s linear infinite; }
+
+/* ---- U9: the notes of a held build (stopped / paused / resumed / applied), your directions, directions that were not applied ---- */
+[data-cv2m-notes] { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+[data-cv2m-note] {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; margin: 0; min-width: 0;
+  color: var(--cv2m-mute); font-size: 12.5px; line-height: 18px; text-align: center; overflow-wrap: anywhere;
+}
+[data-cv2m-note] b { color: var(--cv2m-ink); font-weight: 600; }
+[data-cv2m-note] > svg { flex: none; }
+[data-cv2m-note="applied"] > svg { color: var(--cv2m-green); }
+[data-cv2m-note="not_applied"] {
+  justify-content: flex-start; align-items: flex-start; flex-wrap: nowrap; padding: 8px 10px; border: 1px solid var(--cv2m-amber-line); border-radius: 10px;
+  background: var(--cv2m-amber-bg); color: var(--cv2m-amber); text-align: left;
+}
+[data-cv2m-note="not_applied"] > svg { margin-top: 2px; }
+[data-cv2m-directions] { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; max-width: 86%; min-width: 0; margin-left: auto; }
+[data-cv2m-directions] > [data-cv2m-label], [data-cv2m-directions] > time { margin: 0; color: var(--cv2m-mute); font-size: 12px; line-height: 16px; }
+[data-cv2m-directions] > [data-cv2m-bubble] {
+  margin: 0; padding: 8px 12px; border-radius: 16px 16px 4px 16px; background: var(--cv2m-mint); color: var(--cv2m-ink);
+  font-size: 14px; line-height: 1.55; text-align: left; overflow-wrap: anywhere; white-space: pre-wrap; min-width: 0;
+}
+
+/* ---- U9: the bar above the box while the build is held (chat clean's bar: Resume is the main button) ---- */
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-chat-clean-bar] {
+  flex-wrap: wrap; gap: 8px 10px; padding: 10px 14px; border-top: 1px solid var(--cv2m-line); background: var(--cv2m-soft); color: var(--cv2m-mute); font-size: 13px; line-height: 18px;
+}
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-chat-clean-bar] > svg { color: var(--cv2m-ink); fill: none; stroke-width: 1.8; }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-chat-clean-bar] > span { flex: 1 1 180px; }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-chat-clean-bar] b { color: var(--cv2m-ink); font-weight: 600; }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-chat-clean-bar] [data-studio-chat-clean-continue] {
+  position: relative; height: auto; min-height: 32px; gap: 6px; padding: 6px 13px; border: 1px solid var(--cv2m-main); border-radius: 999px; background: var(--cv2m-main); color: var(--cv2m-on-main);
+  font-size: 13px; line-height: 18px; font-weight: 600;
+}
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-chat-clean-bar] [data-studio-chat-clean-continue] > svg { width: 13px; height: 13px; color: var(--cv2m-on-main); }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-chat-clean-bar] [data-studio-chat-clean-continue]::after { content: ""; position: absolute; inset: -6px -2px; }
+
+/* ---- U8: the one quiet line above the box (strawman chat): a spinning line icon, the words, the elapsed time ---- */
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-strawman-chat-line] {
+  flex-wrap: wrap; gap: 7px; padding: 9px 14px; border-top: 1px solid var(--cv2m-line); color: var(--cv2m-mute); font-size: 13px; line-height: 18px;
+}
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-strawman-chat-line] > span[aria-hidden="true"]:not([data-studio-strawman-chat-elapsed]):first-child {
+  width: 13px; height: 13px; margin: 0; border-radius: 0; opacity: 1; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M12 3a9 9 0 1 0 9 9'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M12 3a9 9 0 1 0 9 9'/%3E%3C/svg%3E") center / contain no-repeat;
+  animation: cv2m-spin 1.1s linear infinite;
+}
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-strawman-chat-line] > span[aria-hidden="true"]:not([data-studio-strawman-chat-elapsed]):not(:first-child) { display: none; }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-strawman-chat-line] [data-studio-strawman-chat-elapsed] { margin-left: 0; }
+
+/* ---- U4: your bubble while it is sending, and when it was not sent (the speed echo; the not-connected line uses the same bubble) ---- */
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-speed-echo] { opacity: 1; justify-content: flex-end; }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-speed-echo] > div:first-child {
+  flex: 0 1 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; width: auto; max-width: 86%; min-width: 0; margin: 0; padding: 0; border-radius: 0; background: none; text-align: right;
+}
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-speed-echo] > div:first-child > p:first-child { display: none; }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-speed-echo] > div:first-child > p:nth-child(2) {
+  margin: 0; padding: 8px 12px; border-radius: 16px 16px 4px 16px; background: var(--cv2m-mint); color: var(--cv2m-ink); font-size: 14px; line-height: 1.55; text-align: left;
+}
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-speed-echo] > div:last-child:not(:first-child) { display: none; }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-speed-echo] [data-studio-speed-echo-part="status"] {
+  display: flex; align-items: center; gap: 5px; margin: 0; color: var(--cv2m-mute); font-size: 12px; line-height: 16px;
+}
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-speed-echo] [data-studio-speed-echo-part="status"]::before {
+  content: ""; flex: none; width: 13px; height: 13px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M12 3a9 9 0 1 0 9 9'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M12 3a9 9 0 1 0 9 9'/%3E%3C/svg%3E") center / contain no-repeat;
+  animation: cv2m-spin 1.1s linear infinite;
+}
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-speed-echo="failed"] [data-studio-speed-echo-part="status"] { color: var(--cv2m-red); }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-speed-echo="failed"] [data-studio-speed-echo-part="status"]::before {
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z'/%3E%3Cpath d='M12 9v4M12 17h.01'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z'/%3E%3Cpath d='M12 9v4M12 17h.01'/%3E%3C/svg%3E") center / contain no-repeat;
+  animation: none;
+}
+
+/* ---- U17: the Maya line, "Cancel import", the review card; U22: "Opening a new chat…" ---- */
+[data-cv2m-maya] { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 10px; align-items: start; min-width: 0; color: var(--cv2m-ink); }
+[data-cv2m-photo] { display: block; width: 24px; height: 24px; border-radius: 999px; object-fit: cover; background: var(--cv2m-mint); }
+[data-cv2m-maya-body] { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+[data-cv2m-who] { display: flex; align-items: baseline; gap: 6px; margin: 0; font-size: 13px; font-weight: 600; line-height: 24px; color: var(--cv2m-ink); }
+[data-cv2m-who] > time { font-size: 12px; font-weight: 400; color: var(--cv2m-mute); }
+[data-cv2m-text] { margin: 0; font-size: 14px; line-height: 1.55; color: var(--cv2m-ink); overflow-wrap: anywhere; }
+[data-cv2m-line] { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; margin: 0; color: var(--cv2m-mute); font-size: 12.5px; line-height: 18px; text-align: center; }
+[data-cv2m-line] > svg { flex: none; }
+/* the page's lines keep to the conversation column also while the first-run welcome is drawn (the stage gate's column rule is off then) */
+[data-cv2m-not-sent], [data-cv2m-maya], [data-cv2m-line], [data-cv2m-import] { box-sizing: border-box; max-width: var(--studio-chat-conversation-column, 620px); margin-inline: auto; }
+button[data-cv2m-cancel-import] {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; padding: 6px 13px; border: 1px solid var(--cv2m-line2); border-radius: 999px;
+  background: var(--cv2m-card); color: var(--cv2m-ink); font-size: 13px; line-height: 18px; font-weight: 600; cursor: pointer;
+}
+button[data-cv2m-cancel-import]::after { content: ""; position: absolute; inset: -6px -2px; }
+button[data-cv2m-cancel-import]:hover { border-color: var(--cv2m-teal); }
+[data-cv2m-import] { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px 12px 12px; border: 1px solid var(--cv2m-line); border-radius: 12px; background: var(--cv2m-card); color: var(--cv2m-ink); }
+[data-cv2m-import-head] { display: flex; align-items: center; gap: 7px; margin: 0; font-size: 13px; line-height: 18px; font-weight: 600; color: var(--cv2m-ink); }
+[data-cv2m-import-head] > svg { flex: none; color: var(--cv2m-teal); }
+[data-cv2m-import-slides] { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 0; padding: 0; list-style: none; }
+[data-cv2m-import-slide] { display: flex; flex-direction: column; min-width: 0; overflow: hidden; border: 1px solid var(--cv2m-line); border-radius: 8px; background: var(--cv2m-card); font-size: 12px; line-height: 16px; }
+[data-cv2m-import-slide] > img, [data-cv2m-import-blank] { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: var(--cv2m-soft); }
+[data-cv2m-import-blank] { display: flex; align-items: center; justify-content: center; color: var(--cv2m-mute); }
+[data-cv2m-import-words] { display: flex; flex-direction: column; margin: 0; padding: 4px 6px; color: var(--cv2m-mute); }
+[data-cv2m-import-words] > b { color: var(--cv2m-ink); font-weight: 600; }
+[data-cv2m-import-note] { display: flex; align-items: flex-start; gap: 5px; margin: 0; padding: 4px 6px; border-top: 1px solid var(--cv2m-line); color: var(--cv2m-mute); font-size: 12px; line-height: 16px; overflow-wrap: anywhere; }
+[data-cv2m-import-note] > svg { flex: none; margin-top: 1px; }
+[data-cv2m-import-note="warning"] { border-top-color: var(--cv2m-amber-line); background: var(--cv2m-amber-bg); color: var(--cv2m-amber); }
+@media (max-width: 480px) { [data-cv2m-import-slides] { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ---- U5: the limit strip above the thread (token usage, warning mode): one quiet strip, Top up outlined ---- */
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-token-warning] {
+  flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 14px; border-top: 0; border-bottom: 1px solid var(--cv2m-line); background: var(--cv2m-soft); color: var(--cv2m-ink); font-size: 12.5px; line-height: 18px; font-weight: 500;
+}
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-token-warning] > div { align-items: center; }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-token-warning] > div > svg { width: 13px; height: 13px; margin-top: 0; color: var(--cv2m-mute); }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-token-warning] .truncate { white-space: normal; overflow: visible; text-overflow: clip; font-size: 12.5px; line-height: 18px; }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-token-warning] button {
+  position: relative; min-height: 28px; gap: 5px; padding: 3px 11px; border: 1px solid var(--cv2m-line2); border-radius: 999px; background: var(--cv2m-card); color: var(--cv2m-ink);
+  font-size: 12.5px; line-height: 18px; font-weight: 600;
+}
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-token-warning] button::after { content: ""; position: absolute; inset: -8px -2px; }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-token-warning] button:hover { border-color: var(--cv2m-teal); background: var(--cv2m-card); color: var(--cv2m-ink); }
+
+/* ---- U23: "Your brief is ready", a strip just above the box (Use brief is the main button) ---- */
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) .studio-brief-handoff {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 0; padding: 10px 14px; border: 0; border-top: 1px solid var(--cv2m-line); border-radius: 0;
+  background: var(--cv2m-soft); color: var(--cv2m-ink); font-size: 13px; line-height: 18px;
+}
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) .studio-brief-handoff > div { position: relative; flex: 1 1 100%; min-width: 0; padding-left: 22px; }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) .studio-brief-handoff > div::before {
+  content: ""; position: absolute; left: 0; top: 1px; width: 15px; height: 15px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'/%3E%3Cpath d='M14 2v6h6M16 13H8M16 17H8M10 9H8'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z'/%3E%3Cpath d='M14 2v6h6M16 13H8M16 17H8M10 9H8'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) .studio-brief-handoff strong { font-weight: 600; }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) .studio-brief-handoff p { margin: 2px 0 0; color: var(--cv2m-ink); line-height: 18px; }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) .studio-brief-handoff > button {
+  position: relative; display: inline-flex; align-items: center; justify-content: center; min-height: 32px; margin: 0; padding: 6px 13px; border: 1px solid var(--cv2m-line2); border-radius: 999px;
+  background: var(--cv2m-card); color: var(--cv2m-ink); font-size: 13px; line-height: 18px; font-weight: 600;
+}
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) .studio-brief-handoff > button:first-of-type { border-color: var(--cv2m-main); background: var(--cv2m-main); color: var(--cv2m-on-main); }
+:root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) .studio-brief-handoff > button::after { content: ""; position: absolute; inset: -6px -2px; }
+
+/* ---- focus, and motion off when the system asks ---- */
+:root [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) :is([data-studio-chat-clean-continue], [data-cv2m-cancel-import], [data-studio-token-warning] button, .studio-brief-handoff > button):focus-visible {
+  outline: 2px solid var(--cv2m-ring); outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-cv2m-spin] { animation: none; }
+  :root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-strawman-chat-line] > span[aria-hidden="true"]:not([data-studio-strawman-chat-elapsed]):first-child,
+  :root [data-studio-v4-shell="true"] [data-studio-workspace-content]:has(> [data-studio-chat-v2-header]) [data-studio-speed-echo] [data-studio-speed-echo-part="status"]::before { animation: none; }
+}

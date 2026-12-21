@@ -69,6 +69,8 @@ export const CHAT_CLEAN_TEXTAREA_MIN_HEIGHT = 40
 // Words
 // ---------------------------------------------------------------------------
 
+/** PK-2012-L slice C (NEXT_PUBLIC_STUDIO_CHAT_V2 with the Studio shell, default off): Continue is Resume (PK, 21 Dec), the held hint and the directions label are the approved design's. */ // CHAT-V2-MID-C
+const CHAT_CLEAN_V2_ON = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && process.env.NEXT_PUBLIC_STUDIO_CHAT_V2 === 'true' // CHAT-V2-MID-C
 export const CHAT_CLEAN_WORDS = Object.freeze({
   placeholderRunning: 'Stop to give new directions…',
   placeholderStopping: 'Stopping…',
@@ -96,6 +98,7 @@ export const CHAT_CLEAN_WORDS = Object.freeze({
   packagingTitle: 'Packaging the deck',
   completeTitle: 'Deck ready',
   errorTitle: 'Something went wrong',
+  ...(CHAT_CLEAN_V2_ON ? { continueLabel: 'Resume', hintRunning: 'Stop keeps the finished slides · then resume, or send new directions' } : {}), // CHAT-V2-MID-C
 })
 
 /** 1-based reader words for the finished slides: "slides 1–4 kept", "slide 1 kept", "no slide finished yet". */
@@ -216,6 +219,7 @@ export function chatCleanComposerState(input: ChatCleanComposerInput): ChatClean
       showContinue: true, continueEnabled: input.controlEnabled, sendMode: input.controlEnabled ? 'instructions' : 'wait',
       placeholder: `New directions from slide ${from}…`, hint: input.controlEnabled ? `Enter sends new directions from slide ${from} · Continue resumes as planned` : `${chatCleanSlidesKept(input.slidesDone)} · the build cannot be resumed from here`,
       directionsFrom: from, context: `New directions apply from slide ${from}`,
+      ...(CHAT_CLEAN_V2_ON && input.controlEnabled ? { hint: `Enter sends these directions with Resume, from slide ${from}.` } : {}), // CHAT-V2-MID-C
     }
   }
   if (RUNNING_PHASES.includes(phase) && control === 'running') {
@@ -450,6 +454,9 @@ export function chatCleanDirectionsNote(notes: readonly ChatCleanNote[], text: s
   return [...notes, note].slice(-CHAT_CLEAN_NOTES_MAX)
 }
 export const chatCleanCommandNote = (notes: readonly ChatCleanNote[], text: string, now: number): ChatCleanNote[] => (text.trim() ? [...notes, { id: `command:${now}:${notes.length}`, kind: 'command' as const, text: text.trim(), at: now, buildId: null }].slice(-CHAT_CLEAN_NOTES_MAX) : notes.slice()) // CHAT-PARITY-VIEWER: a viewer command's one-line note, in the thread's own note style
+/** The slide the newest directions apply from, kept on their note while the switch is on, and the label above them: "Directions from slide 5". */ // CHAT-V2-MID-C
+export const chatCleanStampDirectionsFrom = (notes: readonly ChatCleanNote[], from: number): readonly ChatCleanNote[] => { const last = notes[notes.length - 1]; return CHAT_CLEAN_V2_ON && last && last.kind === 'directions' && !('from' in last) ? [...notes.slice(0, -1), { ...last, from } as ChatCleanNote] : notes } // CHAT-V2-MID-C
+export const chatCleanDirectionsLabel = (note: ChatCleanNote): string | null => { const from = (note as ChatCleanNote & { from?: unknown }).from; return typeof from === 'number' && Number.isSafeInteger(from) && from > 0 ? `Directions from slide ${from}` : null } // CHAT-V2-MID-C
 
 // ---------------------------------------------------------------------------
 // Director's plain status, when no build narration is active

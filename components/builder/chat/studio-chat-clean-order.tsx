@@ -6,6 +6,7 @@
 import React, { useEffect, useRef } from 'react'
 import { AlertCircle, Pause, Play, Square } from 'lucide-react'
 import { StudioChatCleanJob, type StudioChatCleanJobProps } from '@/components/builder/chat/studio-chat-clean'
+import { CHAT_CLEAN_V2_NOTES, ChatV2CleanNotes } from '@/components/builder/chat/studio-chat-clean' // CHAT-V2-MID-C: PK-2012-L slice C (NEXT_PUBLIC_STUDIO_CHAT_V2, default off)
 import { chatCleanLineStep, chatCleanLineVisible, type ChatCleanLineState } from '@/lib/studio-chat-clean-order'
 import type { ChatCleanNote } from '@/lib/studio-chat-clean'
 
@@ -19,6 +20,7 @@ function NoteGlyph({ kind }: { kind: ChatCleanNote['kind'] }) {
 /** Notes at one place in the thread: exactly the markup of the notes StudioChatCleanJob draws at the end. */
 export function StudioChatCleanNotesAt({ notes }: { notes: readonly ChatCleanNote[] }) {
   if (notes.length === 0) return null
+  if (CHAT_CLEAN_V2_NOTES) return <ChatV2CleanNotes notes={notes} /> // CHAT-V2-MID-C: the approved design's notes
   return (
     <div data-studio-chat-clean-notes="true">
       {notes.map(note => note.kind === 'directions'

@@ -24,6 +24,7 @@ import { CHAT_V2_MARKER_RE, CHAT_V2_FILES, stripChatV2 } from './studio-chat-v2-
 import { CHAT_V2_MID_D_MARKER_RE, CHAT_V2_MID_D_FILES, CHAT_V2_MID_D_NEW_FILES, CHAT_V2_MID_D_K_STRIP, CHAT_V2_MID_D_SCOPE_FILES, stripChatV2MidD } from './studio-chat-v2-mid-d-strip.mjs'
 import { stripChatV2L2 } from './studio-chat-v2-l2-strip.mjs' // PK-2012-L2: the few lines PK's rulings changed in K's test come back first
 import { stripChatV2MidB } from './studio-chat-v2-mid-b-strip.mjs' // CHAT-V2-MID-B (PK-2012-L slice B): slice B adds one marked line to K's strip and two registry lines; they come out first
+import { stripChatV2MidC } from './studio-chat-v2-mid-c-strip.mjs' // CHAT-V2-MID-C (PK-2012-L slice C): slice C adds two registry lines
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
 const nodeRequire = createRequire(path.join(repoRoot, 'package.json'))
@@ -437,7 +438,7 @@ cssSuite(read(CSS))
   ok(registry.LATER_STRIPS.includes(stripChatV2MidD), 'the strip is registered for the older pins')
   for (const rel of CHAT_V2_MID_D_SCOPE_FILES) ok(registry.LATER_CHANGE_FILES.has(rel), `the registry names ${rel}`)
   ok(CHAT_V2_MID_D_NEW_FILES.every(rel => fs.existsSync(path.join(repoRoot, rel))), 'every new file exists')
-  const text = read(REGISTRY)
+  const text = stripChatV2MidC(REGISTRY, read(REGISTRY)) // CHAT-V2-MID-C (PK-2012-L slice C): slice C's two registry lines come out first
   eq(text.split('\n').filter(line => /studio-chat-v2-mid-d-strip\.mjs/.test(line) && /LATER-CHANGE: DECK-1, PK-2012-L slice D/.test(line)).length, 2, 'one line in each of the two lists, tagged')
   if (haveBase) eq(stripChatV2MidD(REGISTRY, stripChatV2MidB(REGISTRY, text)), baseSource(REGISTRY), 'the registry is the base (uat with PK-2012-K) once this slice\'s two lines come out') // CHAT-V2-MID-B (PK-2012-L slice B): slice B's two registry lines come out first
   match(read('package.json'), /"test:studio-chat-v2-mid-d": "node scripts\/test-studio-chat-v2-mid-d\.mjs"/, 'the package script')

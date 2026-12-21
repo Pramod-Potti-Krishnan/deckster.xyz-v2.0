@@ -9,6 +9,8 @@
 import { Lock } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { TemplateIngestSlideFidelity } from '@/hooks/use-deckster-websocket-v2'
+import { studioChatV2On } from '@/lib/studio-chat-v2' // CHAT-V2-MID-C: PK-2012-L slice C (NEXT_PUBLIC_STUDIO_CHAT_V2, default off)
+import { ChatV2ImportedSlides } from '@/components/builder/chat-v2/studio-chat-v2-mid-c' // CHAT-V2-MID-C
 
 interface TemplateIngestReviewCardsProps {
   slides: TemplateIngestSlideFidelity[]
@@ -31,6 +33,7 @@ function formatFidelity(score: number | null | undefined): string {
 
 export function TemplateIngestReviewCards({ slides, className }: TemplateIngestReviewCardsProps) {
   if (!slides.length) return null
+  if (studioChatV2On()) return <ChatV2ImportedSlides slides={slides} /> // CHAT-V2-MID-C: U17, "Imported slides · match with the original"
 
   return (
     <div className={cn('rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-800', className)}>

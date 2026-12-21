@@ -35,8 +35,11 @@ import {
   type ChatCleanNote,
   type ChatCleanThreadProps,
 } from '@/lib/studio-chat-clean'
+import { chatCleanDirectionsFrom, chatCleanDirectionsLabel, chatCleanStampDirectionsFrom } from '@/lib/studio-chat-clean' // CHAT-V2-MID-C: PK-2012-L slice C (NEXT_PUBLIC_STUDIO_CHAT_V2, default off)
 import { STUDIO_STRAWMAN_CHAT_ENABLED } from '@/lib/studio-strawman-chat' // STRAWMAN-CHAT
 import { RESEARCH_COPY, STUDIO_RESEARCH_SWITCH_ENABLED, researchSwitchNext, researchSwitchOn } from '@/lib/studio-research-switch' // RESEARCH-SWITCH (NEXT_PUBLIC_STUDIO_RESEARCH_SWITCH, default off)
+/** PK-2012-L slice C: the switch (NEXT_PUBLIC_STUDIO_CHAT_V2 with the Studio shell, exact "true", build-time); off, nothing below that reads it draws or does anything. */ // CHAT-V2-MID-C
+export const CHAT_CLEAN_V2_NOTES = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && process.env.NEXT_PUBLIC_STUDIO_CHAT_V2 === 'true' // CHAT-V2-MID-C
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The notes, kept by the page (one hook call, inert with the flag off)
@@ -123,6 +126,7 @@ export function useStudioChatCleanNotes(input: UseStudioChatCleanNotesInput): St
     if (!latestRef.current.enabled) return
     const id = latestRef.current.narration.buildId
     setNotes(current => chatCleanDirectionsNote(current, text, id, Date.now()))
+    if (CHAT_CLEAN_V2_NOTES) { const held = latestRef.current.narration, from = chatCleanDirectionsFrom(held.slidesDone, held.slideCount); setNotes(current => chatCleanStampDirectionsFrom(current, from)) } // CHAT-V2-MID-C: the slide they apply from, for their label
   }, [])
   const addNote = useCallback((text: string) => { // CHAT-PARITY-VIEWER
     if (!latestRef.current.enabled) return // CHAT-PARITY-VIEWER
@@ -184,6 +188,7 @@ export function StudioChatCleanJob({ narration, notes, composer, currentStatus }
   const held = composer.mode === 'held' || composer.mode === 'resuming'
   const shown = held && notes.length && (notes[notes.length - 1].kind === 'stopped' || notes[notes.length - 1].kind === 'paused') ? notes.slice(0, -1) : notes
   const status = chatCleanStatusLine(narration.active, currentStatus)
+  if (CHAT_CLEAN_V2_NOTES && shown.length > 0) return <><ChatV2CleanNotes notes={shown} /><StudioChatCleanJob narration={narration} notes={NO_NOTES} composer={composer} currentStatus={currentStatus} /></> // CHAT-V2-MID-C: the notes in the approved design, then the rest as it is
   return (
     <>
       {shown.length > 0 && (
@@ -214,6 +219,23 @@ export function StudioChatCleanJob({ narration, notes, composer, currentStatus }
     </>
   )
 }
+/** PK-2012-L slice C (U9): the notes of a held build in the approved design. A note line (its first part in bold); your directions as your own bubble under "Directions from slide N", with the time; directions that were not applied in amber, with no button (PK, 21 Dec). */ // CHAT-V2-MID-C
+export function ChatV2CleanNotes({ notes }: { notes: readonly ChatCleanNote[] }) { // CHAT-V2-MID-C
+  return <div data-cv2m-notes="">{notes.map(note => <ChatV2CleanNote key={note.id} note={note} />)}</div> // CHAT-V2-MID-C
+} // CHAT-V2-MID-C
+function ChatV2CleanNote({ note }: { note: ChatCleanNote }) { // CHAT-V2-MID-C
+  if (note.kind === 'directions') { const label = chatCleanDirectionsLabel(note); return <div data-cv2m-directions="">{label ? <p data-cv2m-label="">{label}</p> : null}<p data-cv2m-bubble="">{note.text}</p>{Number.isFinite(note.at) ? <time dateTime={new Date(note.at).toISOString()}>{new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date(note.at))}</time> : null}</div> } // CHAT-V2-MID-C
+  const cut = note.kind === 'not_applied' ? -1 : note.text.indexOf(' · ') // CHAT-V2-MID-C
+  return <p data-cv2m-note={note.kind} role={note.kind === 'not_applied' ? 'note' : undefined}><ChatV2NoteIcon kind={note.kind} />{cut > 0 ? <span><b>{note.text.slice(0, cut)}</b>{note.text.slice(cut)}</span> : <span>{note.text}</span>}</p> // CHAT-V2-MID-C
+} // CHAT-V2-MID-C
+function ChatV2NoteIcon({ kind }: { kind: ChatCleanNote['kind'] }) { // CHAT-V2-MID-C
+  const props = { size: 13, strokeWidth: 1.8, 'aria-hidden': true as const } // CHAT-V2-MID-C
+  if (kind === 'stopped') return <Square {...props} /> // CHAT-V2-MID-C
+  if (kind === 'paused') return <Pause {...props} /> // CHAT-V2-MID-C
+  if (kind === 'not_applied') return <AlertCircle {...props} size={15} /> // CHAT-V2-MID-C
+  if (kind === 'applied') return <Check {...props} /> // CHAT-V2-MID-C
+  return <Play {...props} /> // CHAT-V2-MID-C
+} // CHAT-V2-MID-C
 
 // ---------------------------------------------------------------------------------------------------------------------
 // The slim bar above the composer while the build is held
