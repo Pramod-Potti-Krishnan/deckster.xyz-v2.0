@@ -10,6 +10,7 @@ import {
   VOICE_CALL_ROOMS,
   type VoiceCallRoom,
 } from '@/lib/studio-voice-call-cc'
+const CHAT_V2_FIX_K_CALL_TITLE = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && process.env.NEXT_PUBLIC_STUDIO_CHAT_V2 === 'true' ? 'Call background' : 'Change companion' // CHAT-V2-FIX-K (PK-2012-P slice K; NEXT_PUBLIC_STUDIO_CHAT_V2 with the Studio shell, default off): in the Studio chat's call only the background can change (PK, 21 Dec), so the menu's title says so; off, as before
 
 export interface CompanionCallMenuProps {
   open: boolean
@@ -239,10 +240,10 @@ export function CompanionCallMenu({
         className="studio-voice-cc-sheet studio-voice-cc-menu"
         data-studio-voice-cc-menu="true"
         role="dialog"
-        aria-label="Change companion"
+        aria-label={CHAT_V2_FIX_K_CALL_TITLE /* CHAT-V2-FIX-K */}
       >
         <div className="studio-voice-cc-sheet-head">
-          <h2 className="studio-voice-cc-sheet-title">Change companion</h2>
+          <h2 className="studio-voice-cc-sheet-title">{CHAT_V2_FIX_K_CALL_TITLE /* CHAT-V2-FIX-K */}</h2>
           <button
             type="button"
             className="studio-voice-cc-close"

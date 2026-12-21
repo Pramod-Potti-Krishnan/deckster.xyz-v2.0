@@ -4,8 +4,8 @@
 // every caller asks studioCompanionOn() first, and the store is then never fed (it answers Maya, which nothing drawn with the switch off reads).
 //
 // WHICH COMPANION, in order: (1) the conversation's lock from Director (sync_response.payload.companion, once Director sends one: H's half, behind Director's own flag); (2) this device's lock for the conversation
-// (kept the first time the conversation is opened with the switch on: newest 200 conversations, localStorage); (3) the account's companion from Settings (GET /api/avatar/companions, primary_companion_id);
-// (4) Maya. A Settings change applies to new conversations only. A companion of the owner's own (u-...) that the account no longer lists is not drawn (its pack cannot load): Maya is shown instead, the lock is kept.
+// (kept the first time the conversation is opened with the switch on: newest 200 conversations, localStorage); (3) the account's companion from Settings, only when the account CHOSE one (GET
+// /api/avatar/companion-choice says chosen: true; the names and packs come from GET /api/avatar/companions, whose primary_companion_id is Felix also for an account that never chose); (4) Maya. A Settings change applies to new conversations only. A companion of the owner's own (u-...) that the account no longer lists is not drawn (its pack cannot load): Maya is shown instead, the lock is kept.
 // THE WIRE (frontend half; the Director half is H's): two query params on the socket handshake, companion_id (maya | felix | bob | u- and 26 of [a-z0-9]) and companion_name (1 to 40 characters, control
 // characters out, spaces collapsed), both or neither. Sent only once the conversation's companion is settled (a lock, an echo, or an account read that has answered); Director keeps the first it is sent and echoes
 // it as sync_response.payload.companion = { id, name }.
@@ -22,6 +22,8 @@ export const STUDIO_COMPANION_CAST: readonly string[] = Object.freeze(Object.key
 const USER_PACK = /^u-[a-z0-9]{26}$/
 export const COMPANION_NAME_MAX = 40
 export const COMPANIONS_ROUTE = '/api/avatar/companions'
+/** Whether the account CHOSE its primary companion (the companions GET answers Felix for "chose Felix" and for "chose nothing" alike). */
+export const COMPANION_CHOICE_ROUTE = '/api/avatar/companion-choice' // CHAT-V2-FIX-K
 export const COMPANION_LOCK_KEY = 'deckster.studio.companionBySession.v1'
 export const COMPANION_LOCK_MAX = 200
 /** The header's one-line tooltip (the only place to choose is Settings). */
@@ -75,9 +77,20 @@ export type AccountCompanionRead =
 export const ACCOUNT_UNREAD: AccountCompanionRead = Object.freeze({ settled: false, choice: null, owned: Object.freeze([]) as readonly string[] })
 const VOICES = ['andrew', 'ava', 'alloy']
 
-/** The route's answer read strictly. 404 (the My companions flags off, or signed out) is an answer: no choice. 200: primary_companion_id when it is a cast member or one of the listed own companions (its
- *  name and voice from the list); no primary (the primary-companion flag off): no choice. Any other status or body: not an answer. */
-export function readAccountCompanion(status: unknown, json: unknown): AccountCompanionRead {
+/** GET /api/avatar/companion-choice read strictly (CHAT-V2-FIX-K). 404 (a flag off, or signed out) is an answer: nothing chosen. 200: the id when chosen is exactly true and the id is a cast member or an
+ *  own companion; chosen false, missing or anything else: nothing chosen. Any other status or body: not an answer. */
+export interface CompanionChoiceRead { answered: boolean; id: string | null } // CHAT-V2-FIX-K
+export function readCompanionChoice(status: unknown, json: unknown): CompanionChoiceRead { // CHAT-V2-FIX-K
+  if (status === 404) return { answered: true, id: null }
+  if (status !== 200 || !isRecord(json)) return { answered: false, id: null }
+  const id = json.primary_companion_id
+  return { answered: true, id: json.chosen === true && (isCastCompanion(id) || isOwnCompanion(id)) ? id : null }
+}
+
+/** The route's answer read strictly. 404 (the My companions flags off, or signed out) is an answer: no choice. 200: the companion the account CHOSE (`choice`, the choice route's answer, decides when
+ *  the answer names a primary: chosen false or missing is no choice, Maya; not asked or no answer yet is not an answer) when it is a cast member or one of the listed own companions (its name and voice
+ *  from the list); no primary (the primary-companion flag off): no choice. Any other status or body: not an answer. */
+export function readAccountCompanion(status: unknown, json: unknown, choice?: CompanionChoiceRead): AccountCompanionRead {
   if (status === 404) return { settled: true, choice: null, owned: [] }
   if (status !== 200 || !isRecord(json) || !Array.isArray(json.companions)) return ACCOUNT_UNREAD
   const listed = new Map<string, { name: string; voiceId: string | null }>()
@@ -90,7 +103,9 @@ export function readAccountCompanion(status: unknown, json: unknown): AccountCom
     listed.set(item.id, { name, voiceId })
   }
   const owned = [...listed.keys()]
-  const primary = json.primary_companion_id
+  const named = own(json, 'primary_companion_id') // CHAT-V2-FIX-K: Felix here may be the server's fallback, so the choice route decides
+  if (named && !choice?.answered) return ACCOUNT_UNREAD // CHAT-V2-FIX-K
+  const primary: unknown = named ? choice!.id : undefined // CHAT-V2-FIX-K
   if (isCastCompanion(primary)) return { settled: true, choice: { id: primary, name: CAST[primary]!, voiceId: null }, owned }
   const mine = isOwnCompanion(primary) ? listed.get(primary) : undefined
   return { settled: true, choice: mine ? { id: primary as string, name: mine.name, voiceId: mine.voiceId } : null, owned }
@@ -220,7 +235,7 @@ function createStore() {
     setSession(id: string | null | undefined): void { session = typeof id === 'string' && id ? id : null; settle(session); publish() },
     /** The account's answer. The conversation on screen is locked by it if it had no lock yet. */
     setAccount(read: AccountCompanionRead): void { account = read; if (read.settled) readAt = Date.now(); settle(session); publish() },
-    /** GET /api/avatar/companions, once at a time. `fresh`: read again (the Builder came back from Settings) unless a read answered in the last 3 s. Never throws. */
+    /** GET /api/avatar/companions (and, when it names a primary, GET /api/avatar/companion-choice), once at a time. `fresh`: read again (the Builder came back from Settings) unless a read answered in the last 3 s. Never throws. */
     readAccount(fetchFn: CompanionFetch | null | undefined, fresh = false): Promise<void> {
       if (reading) return reading
       if (account.settled && (!fresh || Date.now() - readAt < 3000)) return Promise.resolve()
@@ -229,9 +244,17 @@ function createStore() {
       reading = (async () => {
         let next: AccountCompanionRead = { settled: false, choice: account.choice, owned: account.owned }
         try {
-          const response = await fetchFn(COMPANIONS_ROUTE, { method: 'GET', credentials: 'same-origin', cache: 'no-store' })
+          const init = { method: 'GET', credentials: 'same-origin', cache: 'no-store' } as const
+          const response = await fetchFn(COMPANIONS_ROUTE, init)
           const status = response && typeof response.status === 'number' ? response.status : 0
-          const read = readAccountCompanion(status, status === 200 ? await response.json() : null)
+          const body = status === 200 ? await response.json() : null
+          let choice: CompanionChoiceRead | undefined // CHAT-V2-FIX-K: asked only when the answer names a primary (the primary-companion flag on)
+          if (isRecord(body) && own(body, 'primary_companion_id')) { // CHAT-V2-FIX-K
+            const asked = await fetchFn(COMPANION_CHOICE_ROUTE, init) // CHAT-V2-FIX-K
+            const askedStatus = asked && typeof asked.status === 'number' ? asked.status : 0 // CHAT-V2-FIX-K
+            choice = readCompanionChoice(askedStatus, askedStatus === 200 ? await asked.json() : null) // CHAT-V2-FIX-K
+          } // CHAT-V2-FIX-K
+          const read = readAccountCompanion(status, body, choice)
           if (read.settled) next = read
         } catch { /* not an answer: nothing is locked from it */ }
         reading = null

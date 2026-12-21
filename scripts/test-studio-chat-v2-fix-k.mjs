@@ -12,7 +12,9 @@
 //   3. the store: a conversation is locked the first time its companion is settled, a Settings change reaches only new conversations, the echo wins, the handshake carries both params or neither;
 //   4. the hook: nothing is read, written or asked for with the switch off; on, the account is asked for once when the code loads, and the page root carries the companion for the stylesheet;
 //   5. the parts drawn: with the default (Maya) the markup is the base's except the header photo's one tooltip; with Felix (or the owner's own) every part names and shows that companion;
-//   6. the socket and the call (source lines, guarded); 7. Settings' default (client and server): Maya with the switch on, Felix with it off, an explicit Felix kept; 8. the CSS; 9. mutants.
+//   6. the socket and the call (source lines, guarded); 7. Settings' default (client and server): Maya with the switch on, Felix with it off, an explicit Felix kept; 8. the CSS;
+//   9. the call: only the background can change, and the menu says "Call background"; 10. the new route GET /api/avatar/companion-choice (whether the account CHOSE: the companions GET answers Felix
+//      also for an account that never chose), run with the REAL cookie the companions route writes; 11. mutants.
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -58,6 +60,7 @@ const WS = 'hooks/use-deckster-websocket-v2.ts'
 const CALL = 'hooks/use-studio-voice-call.ts'
 const SERVER = 'lib/server/avatar-pack-access.ts'
 const PROFILE = 'lib/studio-profile-companions.ts'
+const ROUTE = 'app/api/avatar/companion-choice/route.ts', COMPANIONS_ROUTE_FILE = 'app/api/avatar/companions/route.ts'
 const KSTRIP = 'scripts/studio-chat-v2-strip.mjs'
 const BTEST = 'scripts/test-studio-chat-v2-mid-b.mjs'
 const CTEST = 'scripts/test-studio-chat-v2-mid-c.mjs'
@@ -67,7 +70,7 @@ const REGISTRY = 'scripts/studio-later-changes.mjs'
 const PACKAGE = 'package.json'
 const PAGE = 'app/builder/page.tsx'
 const UNTOUCHED = [PAGE, 'lib/studio-voice-call-ui.ts', 'components/builder/chat/studio-welcome.tsx', 'components/builder/message-list.tsx', 'lib/studio-chat-v2.ts', 'lib/studio-chat-v2-thread.ts',
-  'lib/studio-chat-v2-mid-d.ts', 'components/builder/voice-call/voice-call-stage.tsx', 'components/builder/voice-call/companion-call-menu.tsx', 'lib/studio-my-companions.ts', 'lib/avatar-primary-companion.ts',
+  'lib/studio-chat-v2-mid-d.ts', 'components/builder/voice-call/voice-call-stage.tsx', 'lib/studio-my-companions.ts', 'lib/avatar-primary-companion.ts',
   'app/api/avatar/companions/route.ts', SERVER, 'components/settings/profile-companions-section.tsx', 'scripts/test-studio-chat-v2.mjs', 'scripts/test-studio-chat-v2-mid-a.mjs', 'scripts/test-studio-chat-v2-mid-d.mjs',
   KSTRIP, BTEST, CTEST, WP7B, D16, 'scripts/studio-chat-v2-mid-a-strip.mjs', 'scripts/studio-chat-v2-mid-c-strip.mjs']
 
@@ -190,6 +193,7 @@ const fakeLoad = makeLoader(fakeReact)
 const memoryStorage = (init = {}) => { const map = new Map(Object.entries(init)); return { getItem: k => (map.has(k) ? map.get(k) : null), setItem: (k, v) => { map.set(k, String(v)) }, map } }
 const throwingStorage = () => ({ getItem() { throw new Error('blocked') }, setItem() { throw new Error('blocked') } })
 const json = (status, body) => ({ status, json: async () => body })
+const CHOSE = id => ({ answered: true, id }) // the choice route's answer, read (readCompanionChoice): this id was chosen (null: nothing chosen)
 
 // ================================================================ 1. the markers
 function markerSuite(o = {}) {
@@ -197,9 +201,11 @@ function markerSuite(o = {}) {
   nomatch('// CHAT-V2-FIX-KX', CHAT_V2_FIX_K_MARKER_RE, 'the marker is a whole token'); nomatch('// CHAT-V2-FIX-M', CHAT_V2_FIX_K_MARKER_RE, "another PK-2012-P slice's marker is not this one")
   match('x // CHAT-V2-FIX-K: y', CHAT_V2_FIX_K_MARKER_RE)
   for (const other of [CHAT_V2_MARKER_RE, CHAT_V2_MID_A_MARKER_RE, CHAT_V2_MID_B_MARKER_RE, CHAT_V2_MID_C_MARKER_RE, CHAT_V2_MID_D_MARKER_RE]) nomatch('// CHAT-V2-FIX-K', other, "no older slice's matcher takes this change's lines")
-  deepEq(CHAT_V2_FIX_K_FILES, [HEADER, THREAD, WELCOME, NOTES, BOX, WS, CALL, PROFILE], 'the eight existing app files with marked lines')
-  deepEq(CHAT_V2_FIX_K_PIN_FILES, ['scripts/test-studio-chat-v2-fix-r.mjs'], 'one older proof taught, slice R\'s (slices M and R taught K\'s strip, slices A and C and the Researcher owner proof already; they are on the untouched list)')
-  deepEq(Object.keys(CHAT_V2_FIX_K_REWRITES).sort(), [HEADER, NOTES, WELCOME, PROFILE].sort(), 'four rewritten lines in four app files; everything else is inserted')
+  deepEq(CHAT_V2_FIX_K_FILES, [HEADER, THREAD, WELCOME, NOTES, BOX, WS, CALL, PROFILE, MENU], 'the nine existing app files with marked lines')
+  deepEq(CHAT_V2_FIX_K_PIN_FILES, ['scripts/test-studio-chat-v2-fix-r.mjs', 'scripts/test-studio-avatar-pack-route.mjs'], 'two older proofs taught: slice R\'s, and the pack-route proof (the choice route imports the access module); slices M and R taught K\'s strip, slices A and C and the Researcher owner proof already (they are on the untouched list)')
+  deepEq(Object.keys(CHAT_V2_FIX_K_REWRITES).sort(), [HEADER, NOTES, WELCOME, PROFILE, MENU].sort(), 'six rewritten lines in five app files; everything else is inserted')
+  eq(Object.values(CHAT_V2_FIX_K_REWRITES).flat().length, 6, '... six')
+  ok(CHAT_V2_FIX_K_NEW_FILES.includes(ROUTE), 'the choice route is a new file of this change')
   for (const rel of [...CHAT_V2_FIX_K_FILES, ...CHAT_V2_FIX_K_PIN_FILES, REGISTRY, PACKAGE]) {
     const now = text(rel), base = baseSource(rel)
     for (const [has, was] of CHAT_V2_FIX_K_REWRITES[rel] || []) {
@@ -270,17 +276,32 @@ function libSuite(o = {}) {
   eq(on.companionPhoto(OWN), `/api/avatar/pack/${OWN}/portrait-512.webp`, 'an own companion: its portrait through the pack route'); eq(on.companionPhoto(OWN, true), `/api/avatar/pack/${OWN}/portrait-512.webp`, '... small too')
   eq(on.companionPhoto('nobody'), '/companions/maya/icon-96.webp', 'anything else: Maya')
   // the account read
-  const R = (status, body) => on.readAccountCompanion(status, body)
+  const R = (status, body, choice) => on.readAccountCompanion(status, body, choice)
   deepEq(R(404, null), { settled: true, choice: null, owned: [] }, '404 (the My companions flags off, or signed out): an answer with no choice')
   for (const status of [0, 401, 500, 502, 'x', undefined]) eq(R(status, { companions: [] }).settled, false, `status ${status}: not an answer`)
   for (const body of [null, [], 'x', {}, { companions: {} }]) eq(R(200, body).settled, false, `a 200 with ${JSON.stringify(body)}: not an answer`)
   deepEq(R(200, { companions: [] }), { settled: true, choice: null, owned: [] }, 'no primary (the primary-companion flag off): no choice')
-  deepEq(R(200, { companions: [], primary_companion_id: 'felix' }), { settled: true, choice: { id: 'felix', name: 'Felix', voiceId: null }, owned: [] }, 'Felix chosen')
+  deepEq(R(200, { companions: [], primary_companion_id: 'felix' }, CHOSE('felix')), { settled: true, choice: { id: 'felix', name: 'Felix', voiceId: null }, owned: [] }, 'Felix chosen')
+  // the gap closed: a primary in the answer counts only when the choice route says it was CHOSEN (the companions GET answers Felix also for an account that never chose)
+  eq(R(200, { companions: [], primary_companion_id: 'felix' }).settled, false, 'a primary without the choice route\'s answer: not an answer (nothing is locked from it)')
+  for (const unanswered of [{ answered: false, id: null }, { answered: false, id: 'felix' }]) eq(R(200, { companions: [], primary_companion_id: 'felix' }, unanswered).settled, false, `the choice route did not answer: not an answer (${JSON.stringify(unanswered)})`)
+  deepEq(R(200, { companions: [], primary_companion_id: 'felix' }, CHOSE(null)), { settled: true, choice: null, owned: [] }, 'Felix in the answer, nothing CHOSEN: no choice (Maya)')
+  deepEq(R(200, { companions: [], primary_companion_id: 'felix' }, CHOSE('bob')).choice, { id: 'bob', name: 'Bob', voiceId: null }, 'the chosen id is the choice route\'s (names and packs from the companions list)')
+  deepEq(R(200, { companions: [] }, CHOSE('bob')).choice, null, 'no primary in the answer (the primary-companion flag off): no choice, whatever else is said')
+  deepEq(R(404, null, CHOSE('bob')), { settled: true, choice: null, owned: [] }, '404: no choice, whatever else is said')
+  const C = (status, body) => on.readCompanionChoice(status, body)
+  deepEq(C(200, { chosen: true, primary_companion_id: 'bob' }), { answered: true, id: 'bob' }, 'the choice route: chosen true, Bob')
+  deepEq(C(200, { chosen: true, primary_companion_id: OWN }), { answered: true, id: OWN }, '... an own companion')
+  for (const body of [{ chosen: false, primary_companion_id: 'felix' }, { primary_companion_id: 'felix' }, { chosen: 'true', primary_companion_id: 'felix' }, { chosen: 1, primary_companion_id: 'felix' }, { chosen: true, primary_companion_id: null }, { chosen: true, primary_companion_id: 'alice' }, { chosen: true }, {}])
+    deepEq(C(200, body), { answered: true, id: null }, `chosen false, missing or not exactly true, or no usable id: nothing chosen (Maya): ${JSON.stringify(body)}`)
+  deepEq(C(404, null), { answered: true, id: null }, 'a 404 (a flag off, or signed out): nothing chosen (Maya)')
+  for (const [status, body] of [[500, {}], [401, {}], [0, null], [200, null], [200, []], [200, 'x']]) deepEq(C(status, body), { answered: false, id: null }, `not an answer: ${status} ${JSON.stringify(body)}`)
+  eq(on.COMPANION_CHOICE_ROUTE, '/api/avatar/companion-choice', 'the route')
   const list = { companions: [{ id: OWN, displayName: ' Coach\tAria ', presenter_profile: { voice_id: 'ava', label: 'woman' } }, { id: OWN, displayName: 'Dup' }, { id: OWN2, displayName: 'Cam', presenter_profile: { voice_id: 'nope' } }, { id: 'bad', displayName: 'X' }, { id: 'u-aaaaaaaaaaaaaaaaaaaaaaaaab', displayName: '' }] }
-  deepEq(R(200, { ...list, primary_companion_id: OWN }), { settled: true, choice: { id: OWN, name: 'Coach Aria', voiceId: 'ava' }, owned: [OWN, OWN2] }, 'an own companion chosen: its listed name and voice; duplicates, bad ids and empty names left out')
-  deepEq(R(200, { ...list, primary_companion_id: OWN2 }).choice, { id: OWN2, name: 'Cam', voiceId: null }, 'a voice not in the three: none')
-  deepEq(R(200, { companions: [], primary_companion_id: OWN }).choice, null, 'an own companion not listed: no choice')
-  deepEq(R(200, { companions: [], primary_companion_id: 'alice' }).choice, null, 'an unknown id: no choice')
+  deepEq(R(200, { ...list, primary_companion_id: OWN }, CHOSE(OWN)), { settled: true, choice: { id: OWN, name: 'Coach Aria', voiceId: 'ava' }, owned: [OWN, OWN2] }, 'an own companion chosen: its listed name and voice; duplicates, bad ids and empty names left out')
+  deepEq(R(200, { ...list, primary_companion_id: OWN2 }, CHOSE(OWN2)).choice, { id: OWN2, name: 'Cam', voiceId: null }, 'a voice not in the three: none')
+  deepEq(R(200, { companions: [], primary_companion_id: OWN }, CHOSE(OWN)).choice, null, 'an own companion not listed: no choice')
+  deepEq(R(200, { companions: [], primary_companion_id: 'alice' }, CHOSE('alice')).choice, null, 'an unknown id: no choice')
   // the order
   const acct = (choice, owned = []) => ({ settled: true, choice, owned })
   const F = { id: 'felix', name: 'Felix', voiceId: null }
@@ -341,11 +362,11 @@ async function storeSuite(o = {}) {
   S.setSession('s-1')
   eq(S.get().id, 'maya', 'a conversation before the account has answered: Maya shown'); eq(on.readCompanionLock(mem, 's-1'), null, '... and NOT locked (nothing is settled)')
   const params = new URLSearchParams(); S.handshake(params, 's-1'); eq(params.toString(), '', 'the handshake carries nothing while unsettled')
-  S.setAccount(on.readAccountCompanion(200, { companions: [], primary_companion_id: 'felix' }))
+  S.setAccount(on.readAccountCompanion(200, { companions: [], primary_companion_id: 'felix' }, CHOSE('felix')))
   eq(S.get().id, 'felix', 'the account answers Felix: Felix'); deepEq(on.readCompanionLock(mem, 's-1'), { id: 'felix', name: 'Felix' }, '... and the conversation is locked to Felix')
   deepEq(seen, ['felix'], 'listeners told once, on the change')
   const first = S.get(); S.setSession('s-1'); ok(S.get() === first, 'the same object while nothing changes'); deepEq(seen, ['felix'], '... and no news')
-  S.setAccount(on.readAccountCompanion(200, { companions: [], primary_companion_id: 'bob' }))
+  S.setAccount(on.readAccountCompanion(200, { companions: [], primary_companion_id: 'bob' }, CHOSE('bob')))
   eq(S.get().id, 'felix', 'Settings change to Bob: the open conversation stays Felix')
   S.setSession('s-2'); eq(S.get().id, 'bob', 'a new conversation: Bob'); eq(on.readCompanionLock(mem, 's-2').id, 'bob', '... locked to Bob')
   S.setSession('s-1'); eq(S.get().id, 'felix', 'back to the first: Felix')
@@ -361,17 +382,30 @@ async function storeSuite(o = {}) {
   // the account read
   mem = fresh()
   const calls = []
-  let answer = json(200, { companions: [{ id: OWN, displayName: 'Aria' }], primary_companion_id: OWN })
-  const fetchFn = async (url, init) => { calls.push([url, init]); return answer }
+  let answer = json(200, { companions: [{ id: OWN, displayName: 'Aria' }], primary_companion_id: OWN }), chosen = json(200, { chosen: true, primary_companion_id: OWN })
+  const fetchFn = async (url, init) => { calls.push([url, init]); if (url === '/api/avatar/companion-choice') { if (chosen instanceof Error) throw chosen; return chosen } return answer }
   const a = S.readAccount(fetchFn), b = S.readAccount(fetchFn)
   ok(a === b, 'one read at a time'); await a
-  deepEq(calls, [['/api/avatar/companions', { method: 'GET', credentials: 'same-origin', cache: 'no-store' }]], 'GET /api/avatar/companions, same-origin, not cached')
+  const INIT = { method: 'GET', credentials: 'same-origin', cache: 'no-store' }
+  deepEq(calls, [['/api/avatar/companions', INIT], ['/api/avatar/companion-choice', INIT]], 'GET /api/avatar/companions, then (it names a primary) GET /api/avatar/companion-choice; same-origin, not cached')
   S.setSession('s-9'); eq(S.get().id, OWN, 'an own companion chosen in Settings'); eq(S.get().name, 'Aria'); eq(S.get().photo, `/api/avatar/pack/${OWN}/portrait-512.webp`)
-  await S.readAccount(fetchFn); eq(calls.length, 1, 'answered: not asked again'); await S.readAccount(fetchFn, true); eq(calls.length, 1, '... a fresh read within 3 s is skipped too')
+  await S.readAccount(fetchFn); eq(calls.length, 2, 'answered: not asked again'); await S.readAccount(fetchFn, true); eq(calls.length, 2, '... a fresh read within 3 s is skipped too')
   mem = fresh(); calls.length = 0
   await S.readAccount(async () => { throw new Error('offline') }); S.setSession('s-5'); eq(S.get().id, 'maya', 'the read failed: Maya shown'); eq(on.readCompanionLock(mem, 's-5'), null, '... nothing locked')
   answer = json(500, {}); await S.readAccount(fetchFn); eq(on.readCompanionLock(mem, 's-5'), null, 'a 500: nothing locked')
   answer = json(404, null); await S.readAccount(fetchFn); eq(on.readCompanionLock(mem, 's-5').id, 'maya', 'a 404 is an answer: Maya, locked')
+  // the gap closed: the primary-companion flag on, nothing chosen in Settings. The companions GET says Felix (its fallback); the choice route says nothing was chosen: Maya, locked, on the handshake
+  const gap = async (choiceAnswer, session) => { mem = fresh(); calls.length = 0; answer = json(200, { companions: [{ id: OWN, displayName: 'PK' }], primary_companion_id: 'felix' }); chosen = choiceAnswer; await S.readAccount(fetchFn); S.setSession(session); const p = new URLSearchParams(); S.handshake(p, session); return [S.get().id, on.readCompanionLock(mem, session)?.id ?? null, p.get('companion_id'), p.get('companion_name'), calls.map(c => c[0])] }
+  deepEq(await gap(json(200, { chosen: false, primary_companion_id: null }), 's-g1'), ['maya', 'maya', 'maya', 'Maya', ['/api/avatar/companions', '/api/avatar/companion-choice']], 'Felix in the companions GET, chosen false: Maya drawn, locked and sent (PK: Maya until they choose)')
+  deepEq(await gap(json(200, { primary_companion_id: 'felix' }), 's-g2'), ['maya', 'maya', 'maya', 'Maya', ['/api/avatar/companions', '/api/avatar/companion-choice']], '... chosen missing: Maya')
+  deepEq(await gap(json(404, null), 's-g3'), ['maya', 'maya', 'maya', 'Maya', ['/api/avatar/companions', '/api/avatar/companion-choice']], '... the choice route answers 404: Maya')
+  deepEq(await gap(json(200, { chosen: true, primary_companion_id: 'felix' }), 's-g4'), ['felix', 'felix', 'felix', 'Felix', ['/api/avatar/companions', '/api/avatar/companion-choice']], '... Felix CHOSEN: Felix')
+  deepEq(await gap(json(200, { chosen: true, primary_companion_id: OWN }), 's-g5'), [OWN, OWN, OWN, 'PK', ['/api/avatar/companions', '/api/avatar/companion-choice']], '... the own pack chosen: it, with its listed name')
+  deepEq(await gap(json(500, {}), 's-g6'), ['maya', null, null, null, ['/api/avatar/companions', '/api/avatar/companion-choice']], '... the choice route fails: Maya shown, nothing locked or sent (asked again later)')
+  deepEq(await gap(new Error('offline'), 's-g7'), ['maya', null, null, null, ['/api/avatar/companions', '/api/avatar/companion-choice']], '... the choice route unreachable: the same')
+  mem = fresh(); calls.length = 0; answer = json(200, { companions: [] }); chosen = json(200, { chosen: true, primary_companion_id: 'bob' }); await S.readAccount(fetchFn); S.setSession('s-g8')
+  deepEq([S.get().id, calls.map(c => c[0])], ['maya', ['/api/avatar/companions']], 'no primary in the companions GET (the primary-companion flag off): the choice route is not asked; Maya')
+  answer = json(404, null); mem = fresh(); calls.length = 0; await S.readAccount(fetchFn); deepEq(calls.map(c => c[0]), ['/api/avatar/companions'], 'a 404 from the companions GET: not asked either')
   await S.readAccount(null); await S.readAccount(undefined); ok(true, 'no fetch: nothing, no error')
   S.reset()
 }
@@ -391,7 +425,7 @@ async function hookSuite(o = {}) {
       const m = mount(React.createElement(Probe))
       eq(got, null, `switch off ${JSON.stringify(env)}: the call hook gets null`)
       eq(m.html(), '<i data-name="Maya"></i>', '... the parts get Maya')
-      offStore.reset(); offStore.useStorage(() => memoryStorage()); offStore.setAccount(fakeLoad(LIB, env, o).readAccountCompanion(200, { companions: [], primary_companion_id: 'felix' })); offStore.setSession('s-1'); m.draw()
+      offStore.reset(); offStore.useStorage(() => memoryStorage()); offStore.setAccount(fakeLoad(LIB, env, o).readAccountCompanion(200, { companions: [], primary_companion_id: 'felix' }, CHOSE('felix'))); offStore.setSession('s-1'); m.draw()
       eq(m.html(), '<i data-name="Maya"></i>', '... even if the store were fed, the parts do not follow it'); offStore.reset()
       await tick()
       deepEq(asked, [], '... nothing is asked for'); deepEq(root.attrs, {}, '... the page root is not marked'); deepEq(root.styles, {}, '... no photo variable')
@@ -403,7 +437,7 @@ async function hookSuite(o = {}) {
   const asked = []
   const root = fakeRoot()
   const mem = memoryStorage()
-  globalThis.window = { fetch: async (...a) => { asked.push(a); return json(200, { companions: [], primary_companion_id: 'felix' }) }, localStorage: mem }; globalThis.document = { documentElement: root }
+  globalThis.window = { fetch: async (...a) => { asked.push(a); return a[0] === '/api/avatar/companion-choice' ? json(200, { chosen: true, primary_companion_id: 'felix' }) : json(200, { companions: [], primary_companion_id: 'felix' }) }, localStorage: mem }; globalThis.document = { documentElement: root }
   try {
     const H = loadOn(ON)
     const S = fakeLoad(LIB, ON, o).studioCompanionStore
@@ -416,7 +450,7 @@ async function hookSuite(o = {}) {
     eq(got.id, 'felix', 'on: the call hook gets the conversation\'s companion'); eq(m.html(), '<i data-name="Felix"></i>', '... and so do the parts')
     eq(root.attrs['data-studio-chat-v2-companion'], 'felix', 'the page root carries it (the stylesheet reads it)'); eq(root.styles['--cv2-companion-photo'], 'url("/companions/felix/icon-64.webp")', '... and its 26 px photo')
     deepEq(JSON.parse(mem.getItem('deckster.studio.companionBySession.v1')).by['s-1'], { id: 'felix', name: 'Felix' }, 'the conversation is locked on this device')
-    eq(asked.length, 1, 'the mount\'s fresh read is skipped: the load-time read answered under 3 s ago')
+    deepEq(asked.map(a => a[0]), ['/api/avatar/companions', '/api/avatar/companion-choice'], 'the load-time read asked both; the mount\'s fresh read is skipped: it answered under 3 s ago')
     S.echo('s-1', { id: 'bob', name: 'Bob' }); m.draw()
     eq(m.html(), '<i data-name="Bob"></i>', "Director's echo reaches a drawn part"); eq(root.attrs['data-studio-chat-v2-companion'], 'bob', '... and the root mark')
     m.unmount(); deepEq(root.attrs, {}, 'unmounted: the mark is taken off'); deepEq(root.styles, {})
@@ -427,7 +461,7 @@ async function hookSuite(o = {}) {
   // server render: Maya (what the page hydrates to)
   const ssrHook = ssrLoad(HOOK, ON, o), ssrStore = ssrLoad(LIB, ON, o).studioCompanionStore
   ssrStore.reset(); const ssrMem = memoryStorage(); ssrStore.useStorage(() => ssrMem)
-  ssrStore.setAccount(ssrLoad(LIB, ON, o).readAccountCompanion(200, { companions: [], primary_companion_id: 'felix' })); ssrStore.setSession('s-ssr')
+  ssrStore.setAccount(ssrLoad(LIB, ON, o).readAccountCompanion(200, { companions: [], primary_companion_id: 'felix' }, CHOSE('felix'))); ssrStore.setSession('s-ssr')
   eq(ssrStore.get().id, 'felix', '(the store knows Felix)')
   eq(renderToStaticMarkup(React.createElement(() => React.createElement('i', { 'data-name': ssrHook.useStudioCompanion().name }))), '<i data-name="Maya"></i>', 'before the page is hydrated every part draws Maya, as the server did (no hydration mismatch); the companion follows in the first effect')
   ssrStore.reset()
@@ -496,7 +530,7 @@ function partsSuite(o = {}) {
     [{ companions: [], primary_companion_id: 'felix' }, 'felix', 'Felix', '/companions/felix/icon-96.webp', '/companions/felix/icon-64.webp'],
     [{ companions: [{ id: OWN, displayName: 'Coach Aria' }], primary_companion_id: OWN }, OWN, 'Coach Aria', `/api/avatar/pack/${OWN}/portrait-512.webp`, `/api/avatar/pack/${OWN}/portrait-512.webp`],
   ]) {
-    S.setAccount(fakeLoad(LIB, ON, o).readAccountCompanion(200, account)); S.setSession(`s-${id}`)
+    S.setAccount(fakeLoad(LIB, ON, o).readAccountCompanion(200, account, CHOSE(id))); S.setSession(`s-${id}`)
     const parts = drawParts((rel, env) => fakeLoad(rel, env, o), ON)
     const html = Object.fromEntries(Object.entries(parts).map(([k, el]) => [k, mount(el, { effects: false }).html()]))
     const photoRe = new RegExp(`src="${photo.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}"`)
@@ -548,21 +582,24 @@ function wireSuite(o = {}) {
 // ================================================================ 7. Settings' default
 async function settingsSuite(o = {}) {
   for (const [env, want] of [[ON, 'maya'], ...OFF_ENVS.map(env => [env, 'felix'])]) eq(ssrLoad(PROFILE, env, o).DEFAULT_PRIMARY_COMPANION_ID, want, `Settings' default with ${JSON.stringify(env)}: ${want}`)
-  // the server's own default is NOT changed here (its GET path lies inside older changes' strip blocks: see the report); with the primary-companion flag on it still answers Felix for an account that never chose
+  // the server's own default is NOT changed here (its GET path lies inside older changes' strip blocks); with the primary-companion flag on it still answers Felix for an account that never chose
   const A = ssrLoad(SERVER, {}, o)
   const FLAGS = { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', NEXT_PUBLIC_STUDIO_MY_COMPANIONS: 'true', NEXT_PUBLIC_STUDIO_AVATAR_PRIMARY_COMPANION_ENABLED: 'true', NEXT_PUBLIC_STUDIO_CHAT_V2: 'true' }
   const answer = await A.handleCompanions(new Request('http://studio.test/api/avatar/companions', { method: 'GET' }), { env: FLAGS, userId: async () => 'u1', profileStore: { async read() { return null }, async write() { return null } } })
-  eq((await answer.json()).primary_companion_id, 'felix', 'the server, switch on, nothing chosen: Felix (unchanged; the chat then shows Felix: a known gap, reported)')
-  // THE GAP, measured: the client cannot tell "chose Felix" from "chose nothing". The stored choice lives only in the HttpOnly profile cookie (Path=/api/avatar), and the GET answer for an
-  // account that stored Felix is the same, byte for byte and header for header, as for an account that stored nothing (resolveLivePrimaryCompanion falls back to Felix). Closing it needs one
-  // server field (see the report); until then Settings' 'felix' is drawn as Felix.
+  eq((await answer.json()).primary_companion_id, 'felix', 'the server, switch on, nothing chosen: Felix (unchanged)')
+  // WHY THE CHOICE ROUTE: the companions GET cannot tell "chose Felix" from "chose nothing". The stored choice lives only in the HttpOnly profile cookie (Path=/api/avatar), and the GET answer for an
+  // account that stored Felix is the same, byte for byte and header for header, as for an account that stored nothing (resolveLivePrimaryCompanion falls back to Felix). So the client asks
+  // GET /api/avatar/companion-choice too (routeSuite runs it with the real cookie), and a primary in the companions answer counts only when that route says it was chosen.
   for (const profile of [{}, { NEXT_PUBLIC_STUDIO_AVATAR_PRESENTER_PROFILE_ENABLED: 'true' }]) {
     const ask = stored => A.handleCompanions(new Request('http://studio.test/api/avatar/companions', { method: 'GET' }), { env: { ...FLAGS, ...profile }, userId: async () => 'u1', profileStore: { async read() { return stored }, async write() { return null } } })
     const [chose, none] = [await ask({ by_pack: {}, primary_companion_id: 'felix' }), await ask(null)]
     eq(chose.status, none.status, 'the same status'); eq([...chose.headers].join('|'), [...none.headers].join('|'), 'the same headers')
     eq(await chose.text(), await none.text(), `the same body (${Object.keys(profile).length ? 'presenter profiles on' : 'presenter profiles off'}): nothing says whether Felix was chosen`)
     const lib = ssrLoad(LIB, ON, o)
-    eq(lib.resolveCompanion({ echo: null, lock: null, account: lib.readAccountCompanion(200, JSON.parse(await (await ask(null)).text())) }).id, 'felix', 'so the chat draws Felix for both (the known gap)')
+    const nothing = JSON.parse(await (await ask(null)).text())
+    eq(lib.readAccountCompanion(200, nothing).settled, false, 'that answer alone is not taken (no lock, nothing drawn from it): the choice route decides')
+    eq(lib.resolveCompanion({ echo: null, lock: null, account: lib.readAccountCompanion(200, nothing, lib.readCompanionChoice(200, { chosen: false, primary_companion_id: null })) }).id, 'maya', 'with the choice route\'s "nothing chosen": Maya (the gap closed)')
+    eq(lib.resolveCompanion({ echo: null, lock: null, account: lib.readAccountCompanion(200, nothing, lib.readCompanionChoice(200, { chosen: true, primary_companion_id: 'felix' })) }).id, 'felix', '... with "Felix chosen": Felix')
   }
 }
 
@@ -642,6 +679,16 @@ function callBackgroundSuite(o = {}) {
   for (const [el, hidden] of [...companions, ...voices]) eq(hidden, true, `no companion or voice choice in the call: ${Object.keys(el.props).find(k => k.startsWith('data-studio-voice-cc-'))}`)
   eq(find(el => el.type === 'p' && el.children.join('') === 'Voice')[0][1], true, 'the Voice label goes with its cards')
   for (const [el, hidden] of find(el => classesOf(el).includes('studio-voice-cc-close') || classesOf(el).includes('studio-voice-cc-footer'))) eq(hidden, false, `${classesOf(el)[0]} stays`)
+  // the title says what can change (PK's rule); the dialog's name too. Off: as before, and the menu's markup is the base's byte for byte
+  eq(find(el => classesOf(el).includes('studio-voice-cc-sheet-title'))[0][0].children.join(''), 'Call background', 'the menu\'s title with the switch on: "Call background"')
+  eq(find(el => el.props?.role === 'dialog')[0][0].props['aria-label'], 'Call background', '... and the dialog\'s name')
+  const menuProps = { open: true, pack: 'maya', choices: ['maya', 'felix', 'bob'], names: {}, voiceId: 'ava', room: 'studio', darkTheme: false, onSelectCompanion: noop, onSelectVoice: noop, onSelectRoom: noop, onClose: noop }
+  const baseMenu = haveBase ? baseSource(MENU) : null
+  for (const env of OFF_ENVS) {
+    const html = renderToStaticMarkup(React.createElement(ssrLoad(MENU, env, o).CompanionCallMenu, menuProps))
+    match(html, /aria-label="Change companion"/, `off ${JSON.stringify(env)}: the dialog is "Change companion"`); match(html, /<h2 class="studio-voice-cc-sheet-title">Change companion<\/h2>/, '... its title too'); nomatch(html, /Call background/)
+    if (baseMenu !== null) eq(html, renderToStaticMarkup(React.createElement(ssrLoad(MENU, env, { ...o, [MENU]: baseMenu }).CompanionCallMenu, menuProps)), '... the base\'s markup, byte for byte')
+  }
   const pill = { type: 'button', props: { className: 'studio-voice-cc-pill', 'data-studio-voice-cc-pill': 'true', 'data-open': 'false' }, children: [] }
   eq(hidingRules(cssText).some(rule => rule(pill)), false, 'the pill that opens the menu matches no hiding rule')
   const stage = read(STAGE)
@@ -661,6 +708,107 @@ function callBackgroundSuite(o = {}) {
   deepEq([...new Set(keys)].filter(k => !['felix'].includes(k)), ['choices', 'names', 'onChooseCompanion'], 'it adds only choices, names and onChooseCompanion (nothing about the call menu or its background)')
 }
 
+// ================================================================ 10. the choice route: GET /api/avatar/companion-choice, run as Next runs it (its real file, the real lib/server/avatar-pack-access.ts), with the
+// REAL signed cookie that the companions route's own PATCH writes (its file, loaded the same way). Only next-auth's session, the auth options and the spawn list are stand-ins. The signing key is a
+// throw-away made for this run.
+function routeLoad(rel, env, o, stubs) {
+  const module = { exports: {} }
+  const require = id => {
+    if (id in stubs) return stubs[id]
+    if (id === '@/lib/server/avatar-pack-access') return ssrLoad(SERVER, {}, o)
+    if (id.startsWith('node:')) return nodeRequire(id)
+    throw new Error(`the route imports something this proof does not stand in for: ${id}`)
+  }
+  new Function('module', 'exports', 'require', 'process', compile(rel in o ? o[rel] : read(rel), rel))(module, module.exports, require, { env })
+  return module.exports
+}
+const fnText = (source, name) => { const at = source.indexOf(`\nfunction ${name}(`); return at === -1 ? null : source.slice(at + 1, source.indexOf('\n}\n', at) + 2) }
+async function routeSuite(o = {}) {
+  const KEY = crypto.randomBytes(32).toString('hex')
+  const registry = list => JSON.stringify(list.map(([id, userId, erased]) => ({ id, displayName: 'PK', owner: { userId }, ...(erased ? { erased: true } : {}) })))
+  const FULL = { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', NEXT_PUBLIC_STUDIO_MY_COMPANIONS: 'true', NEXT_PUBLIC_STUDIO_AVATAR_PRIMARY_COMPANION_ENABLED: 'true', NEXT_PUBLIC_STUDIO_CHAT_V2: 'true', NEXTAUTH_SECRET: KEY,
+    AVATAR_COMPANIONS_REGISTRY: registry([[OWN, 'u1'], [OWN2, 'u1']]) }
+  const state = { user: 'u1', throws: false, generated: null }
+  const stubs = {
+    'next-auth': { getServerSession: async () => { if (state.throws) throw new Error('no session'); return state.user ? { user: { id: state.user } } : null } },
+    '@/lib/auth-options': { authOptions: {} },
+    '@/lib/server/avatar-spawn-proxy': { listGeneratedSpawnPacks: async () => state.generated },
+  }
+  const choiceRoute = env => routeLoad(ROUTE, env, o, stubs), companionsRoute = env => routeLoad(COMPANIONS_ROUTE_FILE, env, o, stubs)
+  const source = rel => (rel in o ? o[rel] : read(rel))
+  // the file: GET only, nothing written, nothing logged; the cookie code is the companions route's, verbatim
+  const mod = choiceRoute(FULL)
+  deepEq(Object.keys(mod).sort(), ['GET', 'dynamic', 'runtime'], 'the route exports GET only (and Next\'s dynamic and runtime)')
+  eq(mod.dynamic, 'force-dynamic'); eq(mod.runtime, 'nodejs')
+  const text = source(ROUTE)
+  nomatch(text, /export (?:async )?function (?:HEAD|POST|PUT|PATCH|DELETE|OPTIONS)\b/, 'no other method handler'); nomatch(text, /Set-Cookie|console\.|\.write\(userId/i, 'it sets no cookie and logs nothing')
+  for (const name of ['readCookieValue', 'hmacDigest', 'verifyCookieToken']) { const mine = fnText(text, name); ok(mine && mine.length > 80, `${name} is in the route`); eq(mine, fnText(read(COMPANIONS_ROUTE_FILE), name), `${name} is the companions route's, verbatim (the same cookie, read and checked the same way)`) }
+  for (const name of ['COOKIE_NAME', 'COOKIE_DOMAIN', 'COOKIE_MAX_CHARS', 'COOKIE_TOKEN_RE']) { const line = read(COMPANIONS_ROUTE_FILE).split('\n').find(l => l.startsWith(`const ${name} = `)); ok(line && text.split('\n').includes(line), `${name} is the companions route's: ${line}`) }
+  match(text, /^import \{ authOptions \} from '@\/lib\/auth-options'$/m, 'the session as the companions route reads it')
+  // a real cookie, from the companions route's own PATCH
+  const save = async (id, env = FULL) => {
+    const res = await companionsRoute(env).PATCH(new Request('http://studio.test/api/avatar/companions', { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ primary_companion_id: id }) }))
+    eq(res.status, 200, `Settings saves ${id} (the companions route's PATCH)`)
+    const set = res.headers.get('set-cookie') || ''
+    match(set, /^deckster_avatar_profiles=[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+; HttpOnly; SameSite=Lax; Path=\/api\/avatar;/, '... in the HttpOnly cookie, Path=/api/avatar')
+    return set.split(';')[0]
+  }
+  const ask = async ({ cookie = null, env = FULL, method = 'GET', route = choiceRoute } = {}) => {
+    const headers = cookie ? { cookie: `theme=dark; ${cookie}; other=1` } : {}
+    const res = await route(env).GET(new Request('http://studio.test/api/avatar/companion-choice', { method, headers }))
+    return { status: res.status, headers: [...res.headers].map(h => h.join(': ')).join(' | '), body: await res.text() }
+  }
+  const ANSWER_HEADERS = 'cache-control: private, no-store | content-type: application/json'
+  const chosen = id => JSON.stringify({ chosen: id !== null, primary_companion_id: id })
+  const none = await ask()
+  deepEq(none, { status: 200, headers: ANSWER_HEADERS, body: chosen(null) }, 'nothing saved: { chosen: false, primary_companion_id: null }')
+  for (const id of ['bob', 'felix', 'maya', OWN]) {
+    const cookie = await save(id)
+    const got = await ask({ cookie })
+    deepEq(got, { status: 200, headers: ANSWER_HEADERS, body: chosen(id) }, `${id} saved in Settings: { chosen: true, primary_companion_id: ${id} }`)
+    ok(!got.body.includes(cookie.split('=')[1]) && !got.headers.includes(cookie.split('=')[1]) && !/set-cookie/i.test(got.headers), `${id}: the cookie is never echoed, no cookie is set`)
+  }
+  // the gap, through both real routes: Felix saved and nothing saved look the same to the companions GET, not to the choice route
+  const felixCookie = await save('felix')
+  const companionsGet = async cookie => (await companionsRoute(FULL).GET(new Request('http://studio.test/api/avatar/companions', { method: 'GET', headers: cookie ? { cookie } : {} }))).text()
+  eq(await companionsGet(felixCookie), await companionsGet(null), 'the companions GET: Felix saved and nothing saved, the same body (the gap)')
+  ok((await ask({ cookie: felixCookie })).body !== none.body, 'the choice route tells them apart')
+  // an own companion counts only while the companions GET still resolves to it (the same check)
+  const ownCookie = await save(OWN)
+  for (const [label, reg] of [['erased', registry([[OWN, 'u1', true]])], ['no longer listed', registry([])], ["another owner's", registry([[OWN, 'u2']])]]) {
+    eq((await ask({ cookie: ownCookie, env: { ...FULL, AVATAR_COMPANIONS_REGISTRY: reg } })).body, chosen(null), `the own companion ${label}: not chosen (the companions GET would fall back to Felix)`)
+  }
+  const ownTwoCookie = await save(OWN2)
+  state.generated = { ids: [OWN2], complete: true }
+  eq((await ask({ cookie: ownTwoCookie, env: { ...FULL, AVATAR_COMPANIONS_REGISTRY: registry([]) } })).body, chosen(OWN2), 'an own companion now among the generated packs: chosen (the companions GET resolves to it too)')
+  state.generated = null
+  // cookies that do not count
+  const bobCookie = await save('bob')
+  const sig = bobCookie.slice(-1) === 'A' ? 'B' : 'A'
+  for (const [label, cookie, env] of [['tampered', bobCookie.slice(0, -1) + sig, FULL], ['not a token', 'deckster_avatar_profiles=x', FULL], ['signed with another key', bobCookie, { ...FULL, NEXTAUTH_SECRET: KEY + 'x' }], ['no signing key', bobCookie, { ...FULL, NEXTAUTH_SECRET: '' }]]) {
+    eq((await ask({ cookie, env })).body, chosen(null), `a cookie ${label}: nothing chosen`)
+  }
+  state.user = 'u2'; eq((await ask({ cookie: bobCookie })).body, chosen(null), "another user's cookie: nothing chosen"); state.user = 'u1'
+  // the one 404, as the companions route answers: flags off, signed out, not a read
+  const REFUSE = { status: 404, headers: ANSWER_HEADERS, body: JSON.stringify({ error: 'Not found' }) }
+  for (const [label, env] of [['Studio chat off', { ...FULL, NEXT_PUBLIC_STUDIO_CHAT_V2: 'false' }], ['Studio chat unset', { ...FULL, NEXT_PUBLIC_STUDIO_CHAT_V2: undefined }], ['shell off', { ...FULL, NEXT_PUBLIC_STUDIO_V4_SHELL: 'TRUE' }],
+    ['primary-companion flag off', { ...FULL, NEXT_PUBLIC_STUDIO_AVATAR_PRIMARY_COMPANION_ENABLED: undefined }], ['My companions off', { ...FULL, NEXT_PUBLIC_STUDIO_MY_COMPANIONS: 'false' }]]) {
+    deepEq(await ask({ cookie: bobCookie, env }), REFUSE, `${label}: the one 404`)
+  }
+  state.user = null; deepEq(await ask({ cookie: bobCookie }), REFUSE, 'signed out: the one 404'); state.user = 'u1'
+  state.throws = true; deepEq(await ask({ cookie: bobCookie }), REFUSE, 'a session that cannot be read: the one 404'); state.throws = false
+  for (const method of ['POST', 'PATCH', 'DELETE']) deepEq(await ask({ cookie: bobCookie, method }), REFUSE, `${method}: the one 404 (GET only)`)
+  // end to end: the chat's store, fed by both real routes through one fetch
+  const lib = ssrLoad(LIB, ON, o), S = lib.studioCompanionStore
+  for (const [cookie, want] of [[null, 'maya'], [felixCookie, 'felix'], [bobCookie, 'bob']]) {
+    S.reset(); const mem = memoryStorage(); S.useStorage(() => mem)
+    const fetchFn = async url => { const res = await (url === '/api/avatar/companion-choice' ? choiceRoute(FULL) : companionsRoute(FULL)).GET(new Request(`http://studio.test${url}`, { method: 'GET', headers: cookie ? { cookie } : {} })); return { status: res.status, json: () => res.json() } }
+    await S.readAccount(fetchFn); S.setSession('s-e2e'); const p = new URLSearchParams(); S.handshake(p, 's-e2e')
+    deepEq([S.get().id, p.get('companion_id')], [want, want], `the chat, Settings ${cookie ? 'saved ' + want : 'never chosen (the companions GET says Felix)'}: ${want}, drawn and sent`)
+  }
+  S.reset()
+}
+
 markerSuite()
 libSuite()
 await storeSuite()
@@ -669,6 +817,7 @@ partsSuite()
 wireSuite()
 callBackgroundSuite()
 await settingsSuite()
+await routeSuite()
 cssSuite()
 
 // ================================================================ 9. mutants: each load-bearing line, changed, is caught
@@ -718,6 +867,20 @@ const mutants = [
   [PROFILE, "process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && process.env.NEXT_PUBLIC_STUDIO_CHAT_V2 === 'true' ? 'maya'", "process.env.NEXT_PUBLIC_STUDIO_CHAT_V2 === 'true' ? 'maya'", 'Maya outside the Studio shell', settingsSuite],
   [HEADER, 'import "./studio-chat-v2-companion.css" // CHAT-V2-FIX-K', 'import "./studio-chat-v2-companion.css"', 'an unmarked line', markerSuite],
   [REGISTRY, "  (await import('./studio-chat-v2-fix-k-strip.mjs')).stripChatV2FixK,", "  // (await import('./studio-chat-v2-fix-k-strip.mjs')).stripChatV2FixK,", 'the strip not registered', markerSuite],
+  [LIB, 'json.chosen === true && ', '', 'chosen not read (a Felix that was never chosen is drawn)', libSuite],
+  [LIB, 'if (status === 404) return { answered: true, id: null }', 'if (status === 404) return { answered: false, id: null }', "the choice route's 404 never settles", libSuite],
+  [LIB, 'const primary: unknown = named ? choice!.id : undefined', 'const primary: unknown = json.primary_companion_id', "the companions GET's Felix taken (the gap reopened)", libSuite],
+  [LIB, "if (named && !choice?.answered) return ACCOUNT_UNREAD // CHAT-V2-FIX-K", "if (named && !choice) return ACCOUNT_UNREAD // CHAT-V2-FIX-K", 'a failed choice read taken as "nothing chosen" (Maya locked)', storeSuite],
+  [LIB, "if (isRecord(body) && own(body, 'primary_companion_id')) {", 'if (false) {', 'the choice route never asked', storeSuite],
+  [ROUTE, 'if (!studioChatV2On(process.env) || !primaryCompanionOn(process.env)) return refuse()', 'if (!primaryCompanionOn(process.env)) return refuse()', 'the route answers with the Studio chat off', routeSuite],
+  [ROUTE, 'if (userId === null) return refuse()', '', 'the route answers a signed-out caller', routeSuite],
+  [ROUTE, 'if (STOCK_COMPANION_IDS.includes(primary)) return choiceResponse(primary)', 'return choiceResponse(primary)', "an own companion counted without the companions GET's check", routeSuite],
+  [ROUTE, "return choiceResponse(body?.primary_companion_id === primary ? primary : null)", 'return choiceResponse(primary)', 'an erased own companion counted', routeSuite],
+  [ROUTE, "|| record.uid !== userId) return null", ') return null', "another user's cookie read", routeSuite],
+  [ROUTE, 'chosen: chosen !== null', 'chosen: true', 'always "chosen"', routeSuite],
+  [ROUTE, "if (method !== 'GET' && method !== 'HEAD') return refuse()", '', 'other methods answered', routeSuite],
+  [MENU, "? 'Call background' : 'Change companion'", "? 'Change companion' : 'Change companion'", 'the menu still says "Change companion"', callBackgroundSuite],
+  [MENU, "process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && process.env.NEXT_PUBLIC_STUDIO_CHAT_V2 === 'true' ? 'Call", "process.env.NEXT_PUBLIC_STUDIO_CHAT_V2 === 'true' ? 'Call", '"Call background" outside the Studio shell', callBackgroundSuite],
   [KSTRIP, ".replace(/^.*import\\('\\.\\/studio-chat-v2-fix-[a-z]-strip\\.mjs'\\).*\\/\\/ LATER-CHANGE: DECK-1, PK-2012-P slice [A-Z]\\b.*\\n/gm, '')", '', "K's strip (slice M's line) leaves the PK-2012-P registry lines in", markerSuite],
 ]
 for (const [file, from, to, name, suite] of mutants) {

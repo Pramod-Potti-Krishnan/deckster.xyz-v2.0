@@ -758,6 +758,7 @@ ok(SRC.pack.split('\n').filter(l => l.includes('createClient(')).every(l => /^\s
 const walk = dir => fs.readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap(e => e.isDirectory() ? (['node_modules', '.next'].includes(e.name) ? [] : walk(path.join(dir, e.name))) : [path.join(dir, e.name)])
 const appFiles = ['app', 'lib', 'hooks', 'components'].flatMap(walk).filter(f => /\.(ts|tsx)$/.test(f))
 const others = appFiles.filter(f => !NEW_FILES.includes(f))
+for (const taught of ['app/api/avatar/companion-choice/route.ts']) if (others.includes(taught)) others.splice(others.indexOf(taught), 1) // CHAT-V2-FIX-K (PK-2012-P slice K, after this change): the Studio chat's companion-choice route imports the access module on purpose (handleCompanions and the flags, read-only); no other existing file does
 eq(others.filter(f => /(?:from|import|require)\s*\(?\s*['"][^'"]*server\/avatar-pack-(?:link|access)/.test(read(f))), [], 'D: no existing app file imports the new server modules (flag off, the rest of Studio is untouched)')
 eq(others.filter(f => /AVATAR_COMPANIONS_REGISTRY|AVATAR_PACK_BUCKET|AVATAR_PACK_LINK_TTL_SECONDS|AVATAR_PACK_DEV_STANDIN/.test(read(f))), [], 'D: no other file names the new server variables')
 const browserSide = others.filter(f => f.startsWith('components/') || f.startsWith('hooks/') || (f.startsWith('app/') && !f.startsWith('app/api/')) || /^lib\/(?:studio-|avatar|companion)/.test(f) || /avatar|companion/i.test(f))
