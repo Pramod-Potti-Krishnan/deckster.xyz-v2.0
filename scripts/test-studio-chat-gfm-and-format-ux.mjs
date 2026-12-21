@@ -147,6 +147,7 @@ function loadMessageList(env = {}, sourceOverrides = {}) {
       StudioChatCleanNotesAt: leaf('StudioChatCleanNotesAt'),
       StudioChatCleanOrderTail: leaf('StudioChatCleanOrderTail'),
     },
+    '@/components/builder/chat-v2/studio-chat-v2-thread': { StudioChatV2Thread: leaf('StudioChatV2Thread'), studioChatV2On: () => false }, // CHAT-V2-MID-A: PK-2012-L slice A's import, its switch off here
     './studio-director.css': {},
     './studio-chat-polish.css': {},
     './studio-chat-answered.css': {},

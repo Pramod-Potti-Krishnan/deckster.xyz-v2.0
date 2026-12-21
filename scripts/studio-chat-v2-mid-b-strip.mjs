@@ -70,8 +70,8 @@ export const CHAT_V2_MID_B_SCOPE_FILES = new Set([...CHAT_V2_MID_B_FILES, ...CHA
 /** The file without this change's lines: a taught call put back, then every marked line taken out (and this change's registry and package.json lines). Any other file is returned as it is. */
 export function stripChatV2MidB(rel, text) {
   if (typeof text !== 'string') return text
-  if (rel === REGISTRY) return text.replace(/^.*import\('\.\/studio-chat-v2-mid-b-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, PK-2012-L slice B.*\n/gm, '')
-  if (rel === 'package.json') return text.replace(/^ {4}"test:studio-chat-v2-mid-b": "node scripts\/test-studio-chat-v2-mid-b\.mjs",\n/m, '')
+  if (rel === REGISTRY) return text.replace(/^.*import\('\.\/studio-chat-v2-mid-[ab]-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, PK-2012-L slice [AB]\b.*\n/gm, '')
+  if (rel === 'package.json') return text.replace(/^ {4}"test:studio-chat-v2-mid-[ab]": "node scripts\/test-studio-chat-v2-mid-[ab]\.mjs",\n/gm, '')
   if (!CHAT_V2_MID_B_FILES.includes(rel) && !CHAT_V2_MID_B_PIN_FILES.includes(rel)) return text
   let out = text
   for (const [has, was] of CHAT_V2_MID_B_PIN_REWRITES[rel] || []) out = out.replace(has, () => was)
