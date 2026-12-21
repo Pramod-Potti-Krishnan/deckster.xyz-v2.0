@@ -6,6 +6,8 @@ import { studioWelcomeWidthProps } from "@/lib/studio-welcome-width"
 import { studioWelcomeTrimOn } from "@/lib/studio-welcome-trim" // STUDIO-WELCOME-TRIM
 import { studioDirectorMark } from "@/lib/studio-director-mark" // STUDIO-DIRECTOR-MARK-TRIM
 import { ArrowUpRight, BookOpen, Lightbulb, ListChecks, Sparkles } from "lucide-react"
+import { studioChatV2On } from "@/lib/studio-chat-v2" // CHAT-V2-MID-D
+import { StudioChatV2Welcome, StudioChatV2FirstRunStarters } from "@/components/builder/chat-v2/studio-chat-v2-welcome" // CHAT-V2-MID-D
 
 export type StudioDirectorConnectionState = "connecting" | "connected" | "disconnected" | "error"
 
@@ -109,6 +111,7 @@ function StudioGreetingText({ greeting, fallback }: { greeting: StudioWelcomeGre
 
 /** Local guidance, not a Director message. Starters only request an editable draft. */
 export function StudioWelcome({ onDraftPrompt, connectionState, busy = false, presentationContext, firstRun = false, greeting }: StudioWelcomeProps) {
+  if (studioChatV2On()) return <StudioChatV2Welcome onDraftPrompt={onDraftPrompt} connectionState={connectionState} busy={busy} presentationContext={presentationContext} firstRun={firstRun} starters={STARTERS} continuationStarters={CONTINUATION_STARTERS} widthProps={studioWelcomeWidthProps(WELCOME_WIDTH_560)} connectionLabels={CONNECTION_LABELS} /> // CHAT-V2-MID-D (NEXT_PUBLIC_STUDIO_CHAT_V2, default off; PK-2012-L slice D): the design page's welcome, drawn instead of the one below
   const continuing = Boolean(presentationContext)
   if (firstRun && !continuing) return <StudioFirstRunHead greeting={greeting} />
   const starters = continuing ? CONTINUATION_STARTERS : STARTERS
@@ -181,6 +184,7 @@ function StudioFirstRunHead({ greeting }: { greeting?: StudioWelcomeGreeting }) 
 
 /** PASS2 #2: the same starters as StudioWelcome, placed after Director's greeting. `children` is the small row of stage actions. */
 export function StudioFirstRunStarters({ onDraftPrompt, busy = false, children }: { onDraftPrompt?: (text: string) => void; busy?: boolean; children?: ReactNode }) {
+  if (studioChatV2On()) return <StudioChatV2FirstRunStarters onDraftPrompt={onDraftPrompt} busy={busy} starters={STARTERS}>{children}</StudioChatV2FirstRunStarters> // CHAT-V2-MID-D (same switch): the design page's starters
   const welcomeTrim = studioWelcomeTrimOn() // STUDIO-WELCOME-TRIM: no caption and no idle hint; the busy notice stays (it is status, not guidance)
   return (
     <section data-studio-first-run-starters="true" aria-label="Starting points">

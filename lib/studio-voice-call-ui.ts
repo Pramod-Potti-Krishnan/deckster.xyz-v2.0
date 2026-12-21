@@ -19,7 +19,10 @@ export function voiceCallFlagOn(value: string | undefined): boolean {
 
 /** A pack name is a folder under public/companions/: lower-case letters, digits and dashes only, so it can never walk out of that folder. Anything else is the default. */
 export const DEFAULT_COMPANION = 'felix'
+/** CHAT-V2-MID-D (PK-2012-L slice D; NEXT_PUBLIC_STUDIO_CHAT_V2 inside NEXT_PUBLIC_STUDIO_V4_SHELL, exact "true", default off; lib/studio-chat-v2.ts studioChatV2On, read here as literal env reads because this file stays import-free): the build's default companion with the switch on is Maya (PK: calls default to Maya; Felix, Bob and the owner's own stay selectable). Off it is DEFAULT_COMPANION, as before. */
+const chatV2CompanionDefault = (): string => (process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && process.env.NEXT_PUBLIC_STUDIO_CHAT_V2 === 'true' ? 'maya' : DEFAULT_COMPANION) // CHAT-V2-MID-D
 export function companionNameFrom(value: string | undefined): string {
+  if (!(typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(value))) return chatV2CompanionDefault() // CHAT-V2-MID-D: nothing (valid) set: the switch's default, else DEFAULT_COMPANION below as before
   return typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/.test(value) ? value : DEFAULT_COMPANION
 }
 /** The characters a person can switch between (their packs are committed under public/companions/): Felix, the default, Bob and Maya. The build's own default (NEXT_PUBLIC_STUDIO_VOICE_COMPANION) is always one of them. */
