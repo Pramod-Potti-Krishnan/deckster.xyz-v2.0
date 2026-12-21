@@ -23,6 +23,7 @@ import ts from 'typescript'
 import { CHAT_V2_MARKER_RE, CHAT_V2_FILES, stripChatV2 } from './studio-chat-v2-strip.mjs'
 import { CHAT_V2_MID_D_MARKER_RE, CHAT_V2_MID_D_FILES, CHAT_V2_MID_D_NEW_FILES, CHAT_V2_MID_D_K_STRIP, CHAT_V2_MID_D_SCOPE_FILES, stripChatV2MidD } from './studio-chat-v2-mid-d-strip.mjs'
 import { stripChatV2L2 } from './studio-chat-v2-l2-strip.mjs' // PK-2012-L2: the few lines PK's rulings changed in K's test come back first
+import { stripChatV2FixM } from './studio-chat-v2-fix-m-strip.mjs' // CHAT-V2-FIX-M (PK-2012-P slice M): the few lines slice M changed in K's test come back first
 import { stripChatV2MidB } from './studio-chat-v2-mid-b-strip.mjs' // CHAT-V2-MID-B (PK-2012-L slice B): slice B adds one marked line to K's strip and two registry lines; they come out first
 import { stripChatV2MidC } from './studio-chat-v2-mid-c-strip.mjs' // CHAT-V2-MID-C (PK-2012-L slice C): slice C adds two registry lines
 
@@ -142,7 +143,7 @@ function markerSuite(o = {}) {
   // K's strip: ONE line changed (it also takes out the PK-2012-L slices' registry lines); that is what keeps the call tile's proof (it composes K's strip with others') and K's own registry check passing
   const kStrip = CHAT_V2_MID_D_K_STRIP in o ? o[CHAT_V2_MID_D_K_STRIP] : stripChatV2MidB(CHAT_V2_MID_D_K_STRIP, read(CHAT_V2_MID_D_K_STRIP)), kBase = baseSource(CHAT_V2_MID_D_K_STRIP) // CHAT-V2-MID-B (PK-2012-L slice B): K's strip read past slice B's one marked line
   if (kBase !== null) {
-    const now = kStrip.split('\n'), was = kBase.split('\n')
+    const now = stripChatV2FixM(CHAT_V2_MID_D_K_STRIP, kStrip).split('\n'), was = kBase.split('\n') // CHAT-V2-FIX-M (PK-2012-P slice M): K's strip read past slice M's one marked line too
     eq(now.length, was.length, "K's strip has the same number of lines")
     deepEq(now.map((line, i) => (line === was[i] ? null : i)).filter(i => i !== null).length, 1, "K's strip differs from its base in exactly one line")
     match(now.find((line, i) => line !== was[i]) || '', /^ {2}if \(rel === 'scripts\/studio-later-changes\.mjs'\) return text\.replace\(.*PK-2012-K.*\)\.replace\(\/\^\.\*import.*studio-chat-v2-mid-\[a-d\]-strip.*PK-2012-L slice \[A-D\].*\/\/ PK-2012-L: /, 'and it is the registry line')
@@ -151,7 +152,7 @@ function markerSuite(o = {}) {
   nomatch(stripChatV2(REGISTRY, registryText), /PK-2012-L slice/, "K's strip takes this slice's registry lines out")
   eq(stripChatV2(REGISTRY, stripChatV2MidD(REGISTRY, registryText)), stripChatV2(REGISTRY, registryText), "the two strips agree on the registry")
   for (const rel of ['app/builder/page.tsx', 'components/builder/chat-input.tsx', WELCOME, VOICE]) ok(typeof stripChatV2(rel, 'x') === 'string', `K's strip leaves ${rel} text alone`)
-  eq(stripChatV2L2(KTEST, read(KTEST)), baseSource(KTEST) ?? read(KTEST), "K's test is untouched (PK-2012-L2's lines put back first)")
+  eq(stripChatV2L2(KTEST, stripChatV2FixM(KTEST, read(KTEST))), baseSource(KTEST) ?? read(KTEST), "K's test is untouched (PK-2012-L2's and slice M's lines put back first)") // CHAT-V2-FIX-M (PK-2012-P slice M)
 }
 
 // ================================================================ 2. the words
@@ -383,7 +384,7 @@ function cssSuite(text) {
   const rules = parseCss(css)
   const rule = (sel, media = null) => rules.find(r => r.sel === sel && r.media === media)
   ok(rules.length > 20, 'the stylesheet parsed')
-  for (const r of rules) for (const s of splitSelectors(r.sel)) ok(/data-studio-chat-v2-/.test(s), `scoped to the switch's markers: ${s}`)
+  for (const r of rules) for (const s of splitSelectors(r.sel)) ok(/data-studio-chat-v2-/.test(s) || s === '@font-face', `scoped to the switch's markers: ${s}`) // CHAT-V2-FIX-M (PK-2012-P slice M, F11): the one @font-face of the heading's face names no element
   nomatch(css, /\b(gray|grey|black)\b|#000\b|#000000|#808080|slate-|purple|violet/i, 'no grey or black, no old purple')
   const light = rule('[data-studio-chat-v2-welcome]'), dark = rule('.dark [data-studio-chat-v2-welcome]')
   ok(light && dark, 'a light block and a dark block of tokens')
@@ -398,7 +399,7 @@ function cssSuite(text) {
   eq(decl(photo, 'width'), '44px', 'Maya\'s photo 44 px'); eq(decl(photo, 'height'), '44px', '44 px'); eq(decl(photo, 'border-radius'), '999px', 'round')
   eq(decl(photo, 'box-shadow'), '0 0 0 2px var(--cv2-ring), 0 0 0 3px var(--cv2-teal2)', 'a ring of the panel colour, then a teal ring')
   const heading = rule('[data-studio-chat-v2-welcome-heading]')
-  match(decl(heading, 'font'), /^600 28px\/1\.25 "Source Serif 4", Georgia/, 'the heading: 28 px, 600, serif (PK-2012-L2)')
+  match(decl(heading, 'font'), /^400 clamp\(28px, 6\.4vw, 34px\)\/1\.12 "Instrument Serif", Georgia/, 'the heading: Instrument Serif 400, 28 to 34 px (PK-2012-P F11, which replaces PK-2012-L2\'s 28 px)') // CHAT-V2-FIX-M (PK-2012-P slice M)
   eq(decl(rule('[data-studio-chat-v2-welcome-help]'), 'font-size'), '13.5px', 'the line of help 13.5 px')
   eq(decl(rule('[data-studio-chat-v2-welcome-eyebrow]'), 'font-size'), '12px', 'the eyebrow 12 px')
   // the starters
@@ -512,7 +513,7 @@ const cssMutants = [
   ['--cv2-teal: #2f6f72;', '--cv2-teal: #3b82f6;', 'off-palette teal'],
   ['{ display: block; flex: none; width: 44px; height: 44px; }', '{ display: block; flex: none; width: 40px; height: 40px; }', 'a smaller photo box'],
   ['display: block; width: 44px; height: 44px; border-radius: 999px;', 'display: block; width: 36px; height: 36px; border-radius: 999px;', 'a 36 px photo'],
-  ['font: 600 28px/1.25 "Source Serif 4"', 'font: 600 16px/1.25 "Source Serif 4"', 'a small heading'],
+  ['font: 400 clamp(28px, 6.4vw, 34px)/1.12 "Instrument Serif"', 'font: 400 16px/1.12 "Instrument Serif"', 'a small heading'], // CHAT-V2-FIX-M (PK-2012-P slice M)
   ['min-height: 48px;', 'min-height: 30px;', 'starters below the touch size'],
   ['[data-studio-chat-v2-starter]:focus-visible { outline: 2px solid var(--cv2-teal2); outline-offset: 2px; }', '[data-studio-chat-v2-starter]:focus-visible { outline: none; }', 'no focus ring'],
   ['[data-studio-chat-v2-starter] > small { grid-column: 2; grid-row: 2; min-width: 0; font-size: 12px;', '[data-studio-chat-v2-starter] > small { grid-column: 2; grid-row: 2; min-width: 0; font-size: 10px;', 'a 10 px line under the label'],

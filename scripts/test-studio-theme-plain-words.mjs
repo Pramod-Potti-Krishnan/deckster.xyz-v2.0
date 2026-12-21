@@ -16,6 +16,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { stripChatV2FixM } from './studio-chat-v2-fix-m-strip.mjs' // CHAT-V2-FIX-M (PK-2012-P slice M): the chat's short Theme menu (a marked block in the menu) is not one of the menu's own uses
 
 const treeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = file => fs.readFileSync(path.join(treeRoot, file), 'utf8')
@@ -340,7 +341,7 @@ function menuSuite(overrides = {}) {
     check(assert.equal, ser(flatOn[i].props.children), ser(flatBase[i].props.children), `${id}: the row's children`)
   }
   // the menu holds no flag read of its own
-  const source = overrides[FILES.menu] ?? read(FILES.menu)
+  const source = stripChatV2FixM(FILES.menu, overrides[FILES.menu] ?? read(FILES.menu)) // CHAT-V2-FIX-M (PK-2012-P slice M): the marked block of the chat's short menu comes out first
   check(assert.equal, (source.match(/process\.env\.NEXT_PUBLIC_STUDIO_THEME_PLAIN_WORDS/g) ?? []).length, 0, 'the menu never reads the flag itself')
   check(assert.equal, (source.match(/themePlainDescription\(/g) ?? []).length, 2, 'two uses: the dropdown hint and the row tooltip')
   check(assert.equal, (source.match(/themeSearchText\(/g) ?? []).length, 1, 'one use: the dropdown search')

@@ -57,6 +57,7 @@ export interface StudioThemeMenuProps {
   dropdowns?: boolean
   /** J4-01 (flag NEXT_PUBLIC_STUDIO_THEME_DELETE_UNDO): undefined = flag off (nothing is rendered); null = flag on, nothing waiting; else a delete is waiting out its undo window. */
   deleteUndo?: { name: string; onUndo: () => void } | null
+  simple?: boolean // CHAT-V2-FIX-M (PK-2012-P F7/F8, NEXT_PUBLIC_STUDIO_CHAT_V2): the Studio chat's + menu asks for the short body (Deckster themes and My themes only); every other caller leaves it unset and gets the full menu
 }
 
 const DECKSTER_THEMES_COPY: ThemeDropdownCopy = { label: 'Deckster themes', help: null, placeholder: 'Search Deckster themes', singular: 'theme', plural: 'themes', groups: false }
@@ -184,6 +185,12 @@ function StudioThemeMenuView(p: StudioThemeMenuProps) {
       {p.currentProfile && p.selectedId === p.currentProfile.id && !p.themes.some(theme => theme.id === p.selectedId) && <p data-studio-theme-current="true" className="studio-theme-empty">Current theme: {p.currentProfile.name}</p>}
     </div>
   </div> : null
+  if (p.simple) { // CHAT-V2-FIX-M (PK-2012-P F7/F8): the chat's + menu body: the heading "Theme" with its close, the two pickers (Deckster themes, My themes), the lock, read-failed and empty notes. No brand colour, no "Save or set standard", no "Manage themes" (they stay on the Themes page); the view cannot leave the choices.
+    const simpleHeading = <div className="studio-theme-heading"><strong>Theme</strong><button type="button" data-studio-theme-action="close" aria-label="Close theme" onClick={p.onClose}><X aria-hidden="true" /></button></div> // CHAT-V2-FIX-M
+    const simpleDeckster = <div className="studio-theme-choices" aria-label="Deckster themes"><div className="studio-theme-library-heading"><span>Deckster themes</span></div>{row('auto', 'Auto', p.selection.mode === 'auto' && !p.selectedId, () => p.onPreset('auto'), undefined, true, presetsLocked)}{p.presets.map(preset => row(`preset:${preset.preset_id}`, preset.name, p.selection.mode === 'preset' && p.selection.preset_id === preset.preset_id && !p.selectedId, () => p.onPreset(preset.preset_id), themePlainDescription(STUDIO_THEME_PLAIN_WORDS_ENABLED, preset.preset_id, preset.description), false, presetsLocked))}</div> // CHAT-V2-FIX-M: the list variant (no popups flag), as the full menu draws it, its first group labelled "Deckster themes"
+    const simpleMine = <div className="studio-theme-library">{libraryHeading}{p.themes.map(theme => row(`saved:${theme.id}`, theme.name, p.selectedId === theme.id, () => p.onSaved(theme.id), theme.is_standard ? 'Standard theme' : undefined, false, p.locked, savedPrimaryColor(theme.theme_payload)))}{empty}{p.currentProfile && p.selectedId === p.currentProfile.id && !p.themes.some(theme => theme.id === p.selectedId) && <p data-studio-theme-current="true" className="studio-theme-empty">Current theme: {p.currentProfile.name}</p>}</div> // CHAT-V2-FIX-M: ... and its saved themes
+    return <div data-studio-theme-view="choices" data-studio-theme-simple="true" data-studio-theme-selection={p.selectedId || ''} className="studio-theme-menu">{simpleHeading}{p.dropdowns ? dropdownChoices : <>{simpleDeckster}{simpleMine}</>}{noticesAndUndo}</div> // CHAT-V2-FIX-M
+  } // CHAT-V2-FIX-M
   return <div data-studio-theme-view={p.view} data-studio-theme-selection={p.selectedId || ''} className="studio-theme-menu">
     <div className="studio-theme-heading">
       {p.view !== 'choices' && <button type="button" data-studio-theme-action="back" aria-label="Back to theme choices" onClick={() => p.onView('choices')}><ChevronLeft aria-hidden="true" /></button>}

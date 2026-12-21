@@ -341,7 +341,7 @@ function boxSuite(o = {}) {
   nomatch(stopOn, /data-studio-chat-v2-button="send"/, 'no Send beside Stop')
   nomatch(html({ sendGate: { disabled: false, 'aria-disabled': false } }), /data-studio-chat-v2-button="send"[^>]*disabled=""/, 'chat clean\'s gate frees Send while the build is held (spread after the base\'s disabled)')
   const dot = html({ sources: { ...boxProps().sources, web: false } })
-  match(dot, /data-dot="true" aria-label="Speed: Medium, 1 off"/, 'a switch off: the dot, said in the name')
+  match(dot, /data-dot="true" aria-label="Thinking mode: Medium, 1 off"/, 'a switch off: the dot, said in the name (the speed menu is "Thinking mode": PK-2012-P F5)') // CHAT-V2-FIX-M
   match(dot, /data-studio-chat-v2-dot-mark="true"/, 'the dot drawn')
   nomatch(html({ sources: { ...boxProps().sources, knowledge: false, knowledgeAccess: 'locked' } }), /data-studio-chat-v2-dot-mark/, 'Your knowledge not usable: no dot for it')
   const chips = html({ theme: { label: 'Ocean', color: '#123456', locked: false, sync: 'applied', onClear: noop }, template: { name: 'Board pack', ready: true, locked: true, onClear: noop },
@@ -377,9 +377,9 @@ function boxSuite(o = {}) {
   // the + menu open (forced open while a side picker is open)
   const plus = html({ themePicker: { ...boxProps().themePicker, open: true, label: 'Ocean' } })
   match(plus, /data-studio-chat-v2-menu="plus"[^>]*data-side="top" data-align="start"/, 'the + menu opens above, left-aligned')
-  const plusAt = ['files', 'pictures', 'theme', 'template'].map(id => at(plus, `data-studio-chat-v2-row="${id}"`))
-  deepEq([...plusAt].sort((a, b) => a - b), plusAt, 'Attach files, Add pictures, Theme, Template')
-  match(plus, /Attach files<\/span><span data-studio-chat-v2-row-note="true">PDF, Word, Excel/, 'Attach files says what it takes')
+  const plusAt = ['files', 'theme', 'template'].map(id => at(plus, `data-studio-chat-v2-row="${id}"`)) // CHAT-V2-FIX-M
+  deepEq([...plusAt].sort((a, b) => a - b), plusAt, 'Attach files, Theme, Template (no separate Add pictures row: PK-2012-P F6)') // CHAT-V2-FIX-M
+  match(plus, /Attach files<\/span><span data-studio-chat-v2-row-note="true">PDF, Word, Excel, pictures/, 'Attach files says what it takes, pictures too') // CHAT-V2-FIX-M
   ok(at(plus, 'data-studio-chat-v2-rule') < at(plus, 'data-studio-chat-v2-row="theme"'), 'a divider before Theme and Template')
   match(plus, /Theme<\/span><span data-studio-chat-v2-row-note="true">Ocean<svg data-icon="ChevronRight"/, 'Theme shows the current name ›')
   match(plus, /Template<\/span><span data-studio-chat-v2-row-note="true">None<svg/, 'Template: None ›')

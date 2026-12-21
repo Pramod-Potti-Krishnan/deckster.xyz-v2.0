@@ -4,7 +4,7 @@
 //
 // TOP (T3): Maya's photo (38 px, teal ring, a green dot while the Director socket is connected), the deck name, under it "with Maya · N slides · saved" (before a deck exists: "New deck", "with Maya"); right, in order:
 // Call, Video (the call's own start handler), History (the page's past-chats panel), New chat (the page's new-chat handler).
-// BOTTOM: one rounded box. Left a round "+" (Attach files, Add pictures; Theme and Template open the composer's existing pickers to the side). Right the speed button (four-bar meter + the speed's name),
+// BOTTOM: one rounded box. Left a round "+" (Attach files, which takes pictures too, and Add from Google Drive; Theme and Template open the composer's existing pickers to the side). Right the speed button (four-bar meter + the speed's name),
 // the microphone (starts the call, audio: the call stays the only thing in Studio that asks for the microphone) and Send (Stop while Maya builds). Chosen theme, template and files are chips inside the box.
 // SPEED: Light (L1), Medium (L2), High (L3), Extra High (L4) are the thinking levels fast, balanced, best, max (lib/studio-thinking-levels.ts; the stored and sent values are those level ids, unchanged); High and
 // Extra High are on the scale only where the existing gate puts them there
@@ -37,15 +37,14 @@ export const CHAT_V2_WORDS = {
   video: 'Video call with Maya',
   history: 'Past chats',
   newChat: 'New chat',
-  plus: 'Add files, pictures, a theme or a template',
+  plus: 'Add files, a theme or a template',
   attachFiles: 'Attach files',
-  attachNote: 'PDF, Word, Excel',
-  addPictures: 'Add pictures',
+  attachNote: 'PDF, Word, Excel, pictures',
   addDrive: 'Add from Google Drive',
   theme: 'Theme',
   template: 'Template',
   none: 'None',
-  speed: 'Speed',
+  speed: 'Thinking mode',
   advanced: 'Advanced options',
   allOn: 'All sources on',
   footnote: 'Web search is on by default. Changes apply to this deck; we remember them for next time.',
