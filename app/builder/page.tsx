@@ -7946,6 +7946,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                   {studioShell && <StudioDirectorHeader connectionState={connectionState} isLoadingSession={session.isLoadingSession} reconnectStatus={reconnectStatus}
                     onReconnect={process.env.NEXT_PUBLIC_STUDIO_CHAT_RECONNECT === 'true' ? connect : undefined}
                     actions={STUDIO_VOICE_INTERACTIVE_ENABLED ? <DirectorCallEntry call={studioDirectorCall.call} disabled={!studioDirectorCall.eligible} /> : undefined} />}
+                  {studioShell && studioChatV2On() && <StudioChatV2Header connectionState={connectionState} isLoadingSession={session.isLoadingSession} reconnectStatus={reconnectStatus} onReconnect={process.env.NEXT_PUBLIC_STUDIO_CHAT_RECONNECT === 'true' ? connect : undefined} hasDeck={Boolean(effectivePresentationUrl && (!isBlankPresentation || (slideStructure?.slides ?? []).length > 0))} deckName={slideStructure?.metadata?.main_title ?? null} slideCount={effectiveSlideCount} sessionUnsaved={STUDIO_SESSION_HYGIENE_ENABLED && isUnsavedSession} voiceCall={voiceCall.composerProps} onHistory={() => setShowChatHistory(prev => !prev)} historyOpen={showChatHistory} onNewChat={handleNewChatWrapped} actions={STUDIO_VOICE_INTERACTIVE_ENABLED ? <DirectorCallEntry call={studioDirectorCall.call} disabled={!studioDirectorCall.eligible} /> : undefined} />}{/* CHAT-V2 (NEXT_PUBLIC_STUDIO_CHAT_V2, default off; PK-2012-K): the panel's new top bar; the header above stays mounted and the stylesheet hides it */}
                   {studioShell && <StudioDirectorNotice
                     className="mx-3 mt-2"
                     notice={staleErrorNotice ? null : transportNotice?.sessionId === (currentSessionId || wsSessionId) ? transportNotice : null}
@@ -8784,3 +8785,5 @@ import { AGENT_WIRE_CONTROL_MARK, AGENT_WIRE_COPY, AGENT_WIRE_RESET, agentCardsK
 import { STUDIO_REPLACE_SLIDE_PICTURE_ENABLED } from '@/lib/studio-replace-picture' // REPLACE-PICTURE
 import { STUDIO_RESEARCH_DEFAULT_FREE, STUDIO_RESEARCH_DEFAULT_ON, researchDefaultFor } from '@/lib/studio-research-default' // RESEARCH-DEFAULT
 import { RESEARCH_BY_LEVEL_FRESH, STUDIO_RESEARCH_DEFAULT_BY_LEVEL, researchByLevel, type ResearchByLevelState } from '@/lib/studio-research-by-level' // RESEARCH-BY-LEVEL
+import { StudioChatV2Header } from '@/components/builder/chat-v2/studio-chat-v2-header' // CHAT-V2 (NEXT_PUBLIC_STUDIO_CHAT_V2, default off; PK-2012-K)
+import { studioChatV2On } from '@/lib/studio-chat-v2' // CHAT-V2

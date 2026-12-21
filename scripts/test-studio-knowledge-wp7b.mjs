@@ -14,6 +14,7 @@ import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { stripChatV2 } from './studio-chat-v2-strip.mjs' // CHAT-V2 (PK-2012-K, after this package): the Studio chat panel's bottom box marks lines in the composer; this pin reads the composer without them
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const nodeRequire = createRequire(path.join(root, 'package.json'))
@@ -386,7 +387,7 @@ await t('P. source: what the new code may and may not do', async () => {
 // PK-2012-E (NEXT_PUBLIC_STUDIO_FINISH_V2): the old Knowledge page's title line is the one line this pin lets differ (the title reads "Knowledge" with the finish switch on); undone, the page is the base's.
 const undoKnowledgeTitle = (rel, text) => rel === 'app/(app)/knowledge/page.tsx' ? text.replace('{STUDIO_SHELL && !(process.env.NEXT_PUBLIC_STUDIO_HEADINGS_V2 === "true" && process.env.NEXT_PUBLIC_STUDIO_FINISH_V2 === "true") ? "Second Brain" : "Knowledge"}{/* PK-2012-E: the title reads Knowledge with the finish switch on (it counts with the headings switch, as lib/studio-finish-v2.ts says) */}', '{STUDIO_SHELL ? "Second Brain" : "Knowledge"}') : text
   // the files this package must not touch
-  if (haveBase) for (const rel of ['lib/studio-sections-v2.ts', 'lib/knowledge-local.ts', 'lib/studio-knowledge-search.ts', 'lib/knowledge-live-server.ts', 'hooks/use-deckster-websocket-v2.ts', 'components/builder/chat-input.tsx', 'components/studio-sections-v2/knowledge/use-live-sources.ts', 'components/studio-sections-v2/knowledge/sources.tsx', 'components/studio-sections-v2/knowledge/knowledge.css', 'app/(app)/knowledge/page.tsx']) eq(undoKnowledgeTitle(rel, read(rel)), baseSource(rel), rel + ' is the base\'s')
+  if (haveBase) for (const rel of ['lib/studio-sections-v2.ts', 'lib/knowledge-local.ts', 'lib/studio-knowledge-search.ts', 'lib/knowledge-live-server.ts', 'hooks/use-deckster-websocket-v2.ts', 'components/builder/chat-input.tsx', 'components/studio-sections-v2/knowledge/use-live-sources.ts', 'components/studio-sections-v2/knowledge/sources.tsx', 'components/studio-sections-v2/knowledge/knowledge.css', 'app/(app)/knowledge/page.tsx']) eq(undoKnowledgeTitle(rel, stripChatV2(rel, read(rel))), baseSource(rel), rel + ' is the base\'s')
   match(read('package.json'), /"test:studio-knowledge-wp7b": "node scripts\/test-studio-knowledge-wp7b\.mjs"/)
 })
 
