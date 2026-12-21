@@ -31,12 +31,23 @@ export interface UtteranceTimingEnvelope {
   readonly frames: readonly UtteranceTimingFrame[]
 }
 
+export type SpeechTimingMode = 'aligned' | 'level' | 'rest'
+export type SpeechTimingFallbackReason = import('./avatar-speech-shapes').SpeechShapesFallbackReason | 'missing_cue' | 'late'
+export type SpeechTimingFallbackCounts = Readonly<Record<SpeechTimingFallbackReason, number>>
+
 export interface UtteranceTimingSignal {
   readonly utteranceId: string
   readonly durationMs: number
   readonly sampleIntervalMs: number
   readonly frames: readonly UtteranceTimingFrame[]
   readonly active: boolean
+  /** The chosen mode remains fixed from the first playing event to the end of the item. */
+  speechMode?: SpeechTimingMode
+  articulationPlan?: import('./avatar-speech-shapes').ArticulationPlanV2
+  speechShapes?: import('./avatar-speech-shapes').SpeechShapesTimeline
+  /** Numeric totals for the call at the moment this item started playing. */
+  speechFallbackCounts?: SpeechTimingFallbackCounts
+  mediaTimeSec?: () => number
   getAudioTimeMs: () => number
   getAmplitudeAt: (tMs: number) => number
 }

@@ -31,6 +31,9 @@ const nextConfig = {
   },
   // Add production optimizations
   reactStrictMode: true,
+  outputFileTracingIncludes: {
+    '/api/avatar/pilot/assets/**': ['./pilot-assets/avatar/index.json', './pilot-assets/avatar/packs.bin'],
+  },
   // Enable source maps for debugging production issues (Round 18)
   productionBrowserSourceMaps: true,
   // Redirects — preserve inbound links to renamed routes.

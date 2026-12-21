@@ -9,6 +9,8 @@ import { callMouth, CALL_MOUTH_REST, composeCompanionFace, parseCompanionFace, s
 import type { BirdMotionManifest } from '@/lib/studio/voice/bird-motion'
 import { framingPlan, type CompanionFraming } from '@/lib/studio-voice-call-ui'
 import { AVATAR_LIP_SYNC_ENABLED, NATURAL_LIP_REST, stepNaturalLipSync, type NaturalLipMemory, type UtteranceTimingSignal } from '@/lib/avatar-lip-sync' // AVATAR-FN14
+import { FALLBACK_SLIGHT_REST } from '@/lib/avatar-speech-shapes'
+import { readSpeechMouth } from './avatar-mouth-mask'
 import { AVATAR_SMOOTH_GESTURES_ENABLED } from '@/lib/avatar-gesture-motion' // AVATAR-FN14
 import { AVATAR_CLAY_SETTING_ENABLED } from '@/lib/avatar-clay-setting' // AVATAR-FN14
 import { AVATAR_THINKING_GAZE_ENABLED, resolveThinkingGaze } from '@/lib/avatar-thinking-gaze' // AVATAR-THINKING-GAZE
@@ -28,6 +30,7 @@ export interface LayeredPaintInput {
 }
 export interface LayeredPainterDeps {
   /** Fetches and decodes one piece (pack-relative path). */
+  pilotShapes?: boolean
   loadImage?: (url: string) => Promise<CanvasImageSource>
   createCanvas?: () => HTMLCanvasElement
   now?: () => number
@@ -50,17 +53,22 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
   const manifest = { ...pack.manifest, clips: {}, face } as unknown as LayeredManifest
   const images = new Map<string, CanvasImageSource>()
   const asked = new Set<string>()
+  let disposed = false
+  const closeImage = (image: CanvasImageSource) => {
+    if ('close' in image && typeof image.close === 'function') image.close()
+  }
   const pendingLoads: Promise<void>[] = [] // AVATAR-COMP1-SCENE
-  const ask = (src: string) => { if (asked.has(src)) return; asked.add(src); let done = () => {}; pendingLoads.push(new Promise<void>(r => { done = r })); void load(`${pack.base}${src}`).then(image => { images.set(src, image); done() }, () => { /* that piece stays undrawn: the body under it shows */ done() }) } // AVATAR-COMP1-SCENE
+  const ask = (src: string) => { if (asked.has(src)) return; asked.add(src); let done = () => {}; pendingLoads.push(new Promise<void>(r => { done = r })); void load(`${pack.base}${src}`).then(image => { if (disposed) closeImage(image); else images.set(src, image); done() }, () => { /* that piece stays undrawn: the body under it shows */ done() }) } // AVATAR-COMP1-SCENE
   // Every piece for every angle, up front: they are small patches, and a missing one only leaves the body showing.
   for (const kind of ['mouth', 'eyes', 'brows'] as const) for (const angle of face.angles) for (const src of Object.values(face.pieces[kind][angle] ?? {})) if (src) ask(src)
   const readyPromise = Promise.all(pendingLoads).then(() => undefined) // AVATAR-COMP1-SCENE
   const born = now()
   let memory: CallMouthMemory = CALL_MOUTH_REST
+  let fallbackMemory = FALLBACK_SLIGHT_REST
   let naturalMemory: NaturalLipMemory = NATURAL_LIP_REST // AVATAR-FN14
   let patch: HTMLCanvasElement | null = null, mask: HTMLCanvasElement | null = null
   const painter = (input: LayeredPaintInput) => {
-    const enhancedFace = AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || input.skipBreathRedraw === true // AVATAR-FN14
+    const enhancedFace = deps.pilotShapes || AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || input.skipBreathRedraw === true // AVATAR-FN14
     if (!enhancedFace) { // AVATAR-FN14
       const life = (now() - born) / 1000
       const speaking = input.scene === 'speaking'
@@ -97,7 +105,11 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
     const life = (now() - born) / 1000 // AVATAR-FN14
     const speaking = input.scene === 'speaking' // AVATAR-FN14
     let mouthSample: { mouth: import('@/lib/studio/voice/companion-face').FaceMouth; previousMouth?: import('@/lib/studio/voice/companion-face').FaceMouth; mouthMix?: number } // AVATAR-FN14
-    if (AVATAR_LIP_SYNC_ENABLED) { // AVATAR-FN14
+    if (deps.pilotShapes) {
+      const speech = readSpeechMouth(input.timingSignal ?? null, input.level, now(), speaking, Boolean(input.reduced), fallbackMemory)
+      fallbackMemory = speech.memory
+      mouthSample = speech.sample
+    } else if (AVATAR_LIP_SYNC_ENABLED) { // AVATAR-FN14
       const natural = stepNaturalLipSync({ speaking, reduced: false, nowMs: now(), level: input.level, signal: input.timingSignal ?? null }, naturalMemory) // AVATAR-FN14
       naturalMemory = natural.memory // AVATAR-FN14
       mouthSample = natural.sample // AVATAR-FN14
@@ -106,9 +118,10 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
       memory = mouth.memory // AVATAR-FN14
       mouthSample = mouth.sample // AVATAR-FN14
     } // AVATAR-FN14
-    const calmLock = AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || input.skipBreathRedraw === true // AVATAR-FN14
+    const calmLock = deps.pilotShapes || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || input.skipBreathRedraw === true // AVATAR-FN14
     const thinkingGaze = AVATAR_THINKING_GAZE_ENABLED ? resolveThinkingGaze({ scene: input.scene, timeSec: input.timeSec, reducedMotion: input.reduced }) : null // AVATAR-THINKING-GAZE
-    const plan = composeCompanionFace({ manifest, bodyFrame: input.frame, time: input.timeSec, motionTime: life, expression: sceneExpression(input.scene), mouth: mouthSample, reduced: (input.reduced && !AVATAR_LIP_SYNC_ENABLED) || (thinkingGaze !== null && !thinkingGaze.allowBlink), ...(thinkingGaze ? { eyeOverride: thinkingGaze.eyes, browOverride: thinkingGaze.brows } : {}) }) // AVATAR-THINKING-GAZE
+    const expression = deps.pilotShapes && speaking ? 'neutral' : sceneExpression(input.scene)
+    const plan = composeCompanionFace({ manifest, bodyFrame: input.frame, time: input.timeSec, motionTime: life, expression, mouth: mouthSample, reduced: (input.reduced && (deps.pilotShapes || !AVATAR_LIP_SYNC_ENABLED)) || (thinkingGaze !== null && !thinkingGaze.allowBlink), ...(thinkingGaze ? { eyeOverride: thinkingGaze.eyes, browOverride: thinkingGaze.brows } : {}) }) // AVATAR-THINKING-GAZE
     if (!plan) return // AVATAR-FN14
     const body = plan.bodies[0]! // AVATAR-FN14
     const { context: ctx, canvas, rect, bitmap } = input // AVATAR-FN14
@@ -127,7 +140,7 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
       if (typeof input.headAlpha === 'number' && input.headAlpha >= 0 && input.headAlpha < 1) ctx.globalAlpha = input.headAlpha // AVATAR-FN14
       ctx.setTransform(k, 0, 0, k, ox, oy + effectiveBreathY * k + extraOffsetY) // AVATAR-FN14
       ctx.translate(headX, headY); ctx.rotate(body.head.rot); ctx.scale(body.head.scale, body.head.scale) // AVATAR-FN14
-      for (const kind of ['mouth', 'eyes', 'brows'] as const) { // AVATAR-FN14
+      for (const kind of (deps.pilotShapes ? ['eyes', 'brows', 'mouth'] as const : ['mouth', 'eyes', 'brows'] as const)) { // AVATAR-FN14
         const layers = body.layers.filter(l => l.kind === kind && l.opacity > 0) // AVATAR-FN14
         if (!layers.length || layers.some(l => !images.has(l.src))) continue // AVATAR-FN14
         drawPatch(ctx, layers) // AVATAR-FN14
@@ -135,7 +148,7 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
     } finally { ctx.restore() } // AVATAR-FN14
     input.canvas.dataset.faceMouth = mouthSample.mouth // AVATAR-FN14
     input.canvas.dataset.faceEyes = body.layers.find(l => l.kind === 'eyes')?.src ?? '' // AVATAR-FN14
-    input.canvas.dataset.faceExpression = sceneExpression(input.scene) // AVATAR-FN14
+    input.canvas.dataset.faceExpression = expression // AVATAR-FN14
   }
   function drawPatch(ctx: CanvasRenderingContext2D, layers: CompanionFaceLayer[]) {
     const r = layers[0]!.patch, width = Math.max(1, Math.ceil(r.w)), height = Math.max(1, Math.ceil(r.h))
@@ -160,7 +173,10 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
     pc.globalCompositeOperation = 'destination-in'; pc.drawImage(mask, 0, 0); pc.globalCompositeOperation = 'source-over'
     ctx.drawImage(patch, r.x, r.y, r.w, r.h)
   }
-  ;(painter as typeof painter & { preload?: () => Promise<void>; isReady?: () => boolean }).preload = () => readyPromise // AVATAR-COMP1-SCENE
-  ;(painter as typeof painter & { preload?: () => Promise<void>; isReady?: () => boolean }).isReady = () => images.size >= asked.size // AVATAR-COMP1-SCENE
-  return painter
+  const dispose = () => {
+    disposed = true
+    for (const image of images.values()) closeImage(image)
+    images.clear()
+  }
+  return Object.assign(painter, { dispose, preload: () => readyPromise, isReady: () => images.size >= asked.size })
 }

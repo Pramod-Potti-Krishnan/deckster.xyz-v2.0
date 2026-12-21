@@ -1,0 +1,241 @@
+.pilot {
+  width: min(100%, 78rem);
+  margin-inline: auto;
+  padding: clamp(1.25rem, 4vw, 3.5rem);
+  color: hsl(var(--foreground));
+}
+
+.header {
+  margin-bottom: 1.75rem;
+}
+
+.header h1 {
+  margin: 0;
+  font-size: clamp(1.8rem, 4vw, 2.6rem);
+  font-weight: 650;
+  letter-spacing: -0.045em;
+  line-height: 1.1;
+}
+
+.header p,
+.detail {
+  margin: 0.65rem 0 0;
+  color: hsl(var(--muted-foreground));
+}
+
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(16.5rem, 21rem);
+  gap: clamp(1rem, 3vw, 2rem);
+  align-items: start;
+}
+
+.viewer,
+.controls {
+  min-width: 0;
+}
+
+.stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-block-size: clamp(18rem, 65vw, 29.5rem);
+  border: 1px solid #343444;
+  border-radius: 1rem;
+  overflow: hidden;
+  isolation: isolate;
+  color: #f6f5fa;
+  background: radial-gradient(ellipse at 50% 35%, #44405e 0%, #262538 47%, #191a25 82%);
+}
+
+.stage::before {
+  position: absolute;
+  inset: 72% 0 0;
+  z-index: -1;
+  border-top: 1px solid #ffffff10;
+  background: linear-gradient(180deg, #15152138, #10111aae);
+  content: "";
+}
+
+.stageLabel {
+  position: absolute;
+  inset: 1rem auto auto 1.1rem;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  color: #fff;
+  line-height: 1.3;
+  text-shadow: 0 1px 5px #151521;
+}
+
+.stageLabel span {
+  color: #e2ddef;
+  font-size: 0.78rem;
+}
+
+.stageStatus {
+  position: absolute;
+  inset: auto 1rem 1rem;
+  color: #e2ddef;
+  text-align: center;
+  font-size: 0.85rem;
+}
+
+.stage :global(.studio-voice-companion) {
+  position: relative;
+  display: grid;
+  place-items: center;
+  max-width: 100%;
+}
+
+.stage :global(.studio-voice-portrait) {
+  width: min(60%, 13rem);
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 50%;
+}
+
+.stage :global(.studio-voice-initials) {
+  color: #e2ddef;
+  font-weight: 650;
+}
+
+.transport {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.85rem;
+}
+
+.action,
+.utility,
+.options button,
+.presenter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.6rem;
+  border: 1px solid transparent;
+  border-radius: 0.6rem;
+  padding: 0.45rem 0.75rem;
+  font-size: 0.875rem;
+  font-weight: 560;
+  line-height: 1.2;
+}
+
+.action {
+  border-color: hsl(var(--primary));
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+}
+
+.utility {
+  border-color: hsl(var(--border));
+  background: hsl(var(--background));
+}
+
+.action:not(:disabled):hover {
+  filter: brightness(1.15);
+}
+
+.utility:not(:disabled):hover,
+.options button:not(:disabled):hover,
+.presenter:hover {
+  border-color: hsl(var(--ring));
+}
+
+.pilot button:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 3px;
+}
+
+.pilot button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.controls {
+  display: grid;
+  border: 1px solid hsl(var(--border));
+  border-radius: 1rem;
+  background: hsl(var(--card));
+}
+
+.group {
+  min-width: 0;
+  margin: 0;
+  padding: 0 1rem 1rem;
+  border: 0;
+}
+
+.group + .group {
+  padding-top: 0;
+}
+
+.group legend {
+  padding: 1rem 0 0.6rem;
+  font-size: 0.9rem;
+  font-weight: 650;
+}
+
+.cast {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.presenter {
+  flex-direction: column;
+  min-width: 0;
+  padding: 0.5rem 0.25rem;
+  background: hsl(var(--muted) / 0.38);
+}
+
+.presenter img {
+  width: clamp(1.85rem, 8vw, 3rem);
+  height: auto;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 50%;
+  background: hsl(var(--muted));
+}
+
+.options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.4rem;
+}
+
+.options button {
+  border-color: hsl(var(--border));
+  background: hsl(var(--background));
+}
+
+.options button[aria-pressed="true"],
+.presenter[aria-pressed="true"] {
+  border-color: hsl(var(--ring));
+  background: hsl(var(--accent));
+  color: hsl(var(--accent-foreground));
+}
+
+.detail,
+.status {
+  font-size: 0.82rem;
+  line-height: 1.5;
+}
+
+.status {
+  min-height: 1.35rem;
+  margin: 0.55rem 0 0;
+  color: hsl(var(--muted-foreground));
+}
+
+@media (max-width: 760px) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.65rem;
+  }
+}
