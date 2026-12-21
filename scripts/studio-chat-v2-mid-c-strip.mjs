@@ -60,6 +60,7 @@ export function stripChatV2MidC(rel, text) {
   if (typeof text !== 'string') return text
   if (rel === REGISTRY) return text.replace(/^.*import\('\.\/studio-chat-v2-(?:mid-c|fix-[a-z])-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, PK-2012-(?:L slice C|P slice [A-Z])\b.*\n/gm, '') // PK-2012-P: the registry lines of the PK-2012-P slices (fix-a to fix-z) come out here too, so the older identity checks that call this strip first need no change
   if (rel === 'package.json') return text.replace(/^ {4}"test:studio-chat-v2-(?:mid-c|fix-[a-z])": "node scripts\/test-studio-chat-v2-(?:mid-c|fix-[a-z])\.mjs",\n/gm, '') // PK-2012-P: and the package.json script lines of the PK-2012-P slices
+  if (rel === 'app/builder/page.tsx') text = text.split('\n').filter(line => !/(?<![\w-])CHAT-V2-FIX-[A-Z](?![\w-])/.test(line)).join('\n') // PK-2012-P: the page lines of the PK-2012-P slices (marked CHAT-V2-FIX-A to -Z) come out here too, as in K's strip, so slice B's and slice C's identity checks (which read the page through this strip) need no change
   if (!CHAT_V2_MID_C_FILES.includes(rel) && !CHAT_V2_MID_C_PIN_FILES.includes(rel)) return text
   let out = text
   for (const [has, was] of CHAT_V2_MID_C_PIN_REWRITES[rel] || []) out = out.replace(has, () => was)

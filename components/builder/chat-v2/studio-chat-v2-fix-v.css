@@ -1,0 +1,39 @@
+/* PK-2012-P slice V (NEXT_PUBLIC_STUDIO_CHAT_V2, default off; F1): the "Back to Maya" pill where the Slides | Director strip's band was, and the band taken away from everything else.
+   Every rule hangs off [data-studio-chat-v2-pane], which only the page's switch-on line draws (a hidden marker, or the band with the pill), or off [data-studio-chat-v2-show-canvas], the header button this change draws, so with the switch off nothing here matches anything.
+   K's tokens (--cv2-*, light and .dark) are declared again for the pill's own root, as every slice does. */
+
+[data-studio-chat-v2-pane="back"] {
+  --cv2-teal: #2f6f72; --cv2-teal2: #418587; --cv2-sage: #e8f0ed; --cv2-line: #dbe4e1; --cv2-panel: #ffffff; --cv2-ring: #ffffff;
+}
+.dark [data-studio-chat-v2-pane="back"] {
+  --cv2-teal: #83c4bd; --cv2-teal2: #83c4bd; --cv2-sage: #243034; --cv2-line: #334245; --cv2-panel: #1b2426; --cv2-ring: #1b2426;
+}
+
+/* ---- the strip's 36 px band goes with the strip: the chat, and the stage beside it in a middle-width window, start at the top, as they do in a wide window ---- */
+[data-studio-v4-shell="true"] [data-studio-v4-shell-workspace][data-studio-workspace-mode="single"]:has(> [data-studio-chat-v2-pane]) { --studio-pane-toolbar-height: 0px; }
+[data-studio-v4-shell="true"] [data-studio-workspace-mode="single"]:has(> [data-studio-chat-v2-pane]) [data-studio-inspector-switch] { top: var(--studio-pane-toolbar-height, 0px); }
+/* ---- ... except above the stage in a narrow window, where the pill sits in a 44 px band (the pill's touch target); the sideways phone stage and the phone full screen keep their own 0 (they hide the band) ---- */
+html:not([data-studio-phone-fullscreen="fallback"]):not([data-studio-phone-landscape="stage"]) [data-studio-v4-shell="true"] [data-studio-v4-shell-workspace][data-studio-workspace-mode="single"]:has(> [data-studio-chat-v2-pane="back"]) { --studio-pane-toolbar-height: 44px; }
+/* the pill is the one way back to Maya: the edge pull tab named "Director" (which the strip's presence used to hide on a phone) is not drawn beside it */
+[data-studio-v4-shell="true"] [data-studio-v4-shell-workspace]:has(> [data-studio-chat-v2-pane="back"]) [data-studio-drawer-handle="director"] { display: none; }
+
+/* ---- the band (the strip's own box: studio-workspace.css) and the pill ---- */
+[data-studio-v4-shell="true"] [data-studio-workspace-switch][data-studio-chat-v2-pane="back"] { height: 44px; padding: 0 10px; justify-content: flex-start; }
+[data-studio-v4-shell="true"] [data-studio-chat-v2-pane="back"] > [data-studio-chat-v2-back-pill] {
+  position: relative; display: inline-flex; align-items: center; gap: 8px; flex: none; max-width: 100%; height: 32px; padding: 0 14px 0 6px; margin: 0;
+  border: 1px solid var(--cv2-line); border-radius: 999px; background: var(--cv2-panel); color: var(--cv2-teal);
+  font-size: 13px; font-weight: 600; line-height: 1; white-space: nowrap; cursor: pointer; transition: background-color .12s;
+}
+[data-studio-v4-shell="true"] [data-studio-chat-v2-pane="back"] > [data-studio-chat-v2-back-pill]::after { content: ""; position: absolute; left: -6px; right: -6px; top: -6px; bottom: -6px; }
+[data-studio-v4-shell="true"] [data-studio-chat-v2-pane="back"] > [data-studio-chat-v2-back-pill]:hover { background: var(--cv2-sage); }
+[data-studio-v4-shell="true"] [data-studio-chat-v2-pane="back"] > [data-studio-chat-v2-back-pill]:focus-visible { outline: 2px solid var(--cv2-teal2); outline-offset: 2px; }
+[data-studio-v4-shell="true"] [data-studio-chat-v2-pane="back"] > [data-studio-chat-v2-back-pill] > img {
+  display: block; flex: none; width: 20px; height: 20px; border-radius: 999px; object-fit: cover; background: var(--cv2-sage);
+  box-shadow: 0 0 0 1px var(--cv2-ring), 0 0 0 2px var(--cv2-teal2);
+}
+/* ---- the one "Show canvas" in the Maya header must not squeeze the title ("New deck", "with Maya") in a phone-width chat: when the title would get less than 7.5rem, the buttons drop to a second line (right-aligned, as they were); wide enough, nothing changes. Only the header that draws this change's button matches. ---- */
+[data-studio-chat-v2-header]:has([data-studio-chat-v2-show-canvas]) { flex-wrap: wrap; row-gap: 2px; }
+[data-studio-chat-v2-header]:has([data-studio-chat-v2-show-canvas]) > [data-studio-chat-v2-heading] { flex: 1 1 7.5rem; min-width: 7.5rem; }
+[data-studio-chat-v2-header]:has([data-studio-chat-v2-show-canvas]) > [data-studio-chat-v2-actions] { margin-left: auto; }
+
+@media (forced-colors: active) { [data-studio-v4-shell="true"] [data-studio-chat-v2-pane="back"] > [data-studio-chat-v2-back-pill] { border-color: ButtonText; color: ButtonText; } }

@@ -10,7 +10,7 @@ import { getStudioDeckSaveState, subscribeStudioDeckSaveState, type StudioDeckSa
 import type { VoiceCallComposerProps } from "@/lib/studio-voice-call-ui"
 import type { DirectorReconnectStatus } from "@/lib/director-reconnect-policy"
 import type { StudioDirectorConnectionState } from "../chat/studio-welcome"
-import { STUDIO_STAGE_OPEN_GATE_ENABLED, StudioStageShowCanvas } from "../chat/studio-stage-show-canvas"
+import { StudioChatV2ShowCanvas } from "./studio-chat-v2-fix-v" // CHAT-V2-FIX-V (PK-2012-P slice V): the one "Show canvas", in place of the gate's own button
 import "./studio-chat-v2.css"
 
 const noState = (): StudioDeckSaveState => null
@@ -57,7 +57,7 @@ export function StudioChatV2Header({ connectionState, reconnectStatus, isLoading
       </span>
       <span data-studio-chat-v2-actions="true">
         {reconnect ? <button type="button" data-studio-chat-reconnect="true" data-studio-chat-v2-text-button="true" aria-label="Reconnect to Director" onClick={() => onReconnect?.()}>Reconnect</button> : null}
-        {STUDIO_STAGE_OPEN_GATE_ENABLED ? <StudioStageShowCanvas /> : null}
+        <StudioChatV2ShowCanvas />{/* CHAT-V2-FIX-V (PK-2012-P slice V, F1): the one "Show canvas": while the stage gate holds the stage back (as the gate's own button did) and, in a narrow window, whenever the chat is on show */}
         {actions}
         {voiceCall ? <>
           <button type="button" data-studio-chat-v2-icon-button="call" aria-label={CHAT_V2_WORDS.call} title={CHAT_V2_WORDS.call} disabled={callBlocked} onMouseDown={event => event.preventDefault()} onClick={() => voiceCall.onStart("audio")}><Phone {...ICON} /></button>

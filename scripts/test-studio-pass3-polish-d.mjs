@@ -163,7 +163,7 @@ function provePage(text, at = '') {
   eq(lines[containerAt].includes('role='), false, a('and the base line gives it no role (the effect sets it)'))
   const h1At = at_(/^ {10}\{STUDIO_PASS3_POLISH_D_ENABLED && <h1 className="sr-only">\{builderHeading\(slideStructure\?\.metadata\?\.main_title\)\}<\/h1>\}\{\/\* PASS3-POLISH-D \*\/\}$/)
   eq(h1At, containerAt + 1, a('the h1 is the container\'s first child line, right after its opening line'))
-  match(lines[h1At + 1], /^ {10}\{studioPopupsV2 && !workspaceLayout\.dualPane && \($/, a('and right before the base children'))
+  match(lines.slice(h1At + 1).find(line => !/(?<![\w-])CHAT-V2-FIX-[A-Z](?![\w-])/.test(line)), /^ {10}\{studioPopupsV2 && !workspaceLayout\.dualPane && \($/, a('and right before the base children')) // CHAT-V2-FIX-V (PK-2012-P slice V): the lines of the PK-2012-P slices (marked CHAT-V2-FIX-A to -Z) that may sit between are not base children
   // no other h1, main or role="main" in the page
   const rest = withoutOthers(PAGE, text).split('\n').filter(line => !marked(line)).join('\n')
   nomatch(rest, /<h1[\s>]|<main[\s>]|role=["']main["']/, a('the base page has no h1, no main element and no role="main" of its own'))
@@ -401,7 +401,7 @@ await mutant('page: the effect is called conditionally', [[PAGE, HOOK_LINE, '  i
 await mutant('page: the effect gets another ref', [[PAGE, 'useStudioPass3PolishDMain(workspaceRef)', 'useStudioPass3PolishDMain(slideRef)']])
 await mutant('page: a base line changed (role="main" typed on the container)', [[PAGE, 'data-studio-v4-shell-workspace="true" data-studio-workspace-welcome=', 'data-studio-v4-shell-workspace="true" role="main" data-studio-workspace-welcome=']])
 await mutant('page: an unmarked line added', [[PAGE, HOOK_LINE, `  const unmarked = 1\n${HOOK_LINE}`]])
-await mutant('page: the h1 moved below the base children', [[PAGE, '          ' + H1_LINE + '\n          {studioPopupsV2 && !workspaceLayout.dualPane && (', '          {studioPopupsV2 && !workspaceLayout.dualPane && (\n          ' + H1_LINE]])
+await mutant('page: the h1 moved below the base children', [[PAGE, '          ' + H1_LINE + '\n', ''], [PAGE, '          {studioShell && showStudioInspectorTabs && (', '          ' + H1_LINE + '\n          {studioShell && showStudioInspectorTabs && (']]) // CHAT-V2-FIX-V (PK-2012-P slice V): the strips are wrapped by a marked line now, so the h1 is moved past them instead of swapped with the first
 await mutant('tabs: the attribute line is in TabsTrigger', [[TABS, TABS_ATTR, ''], [TABS, '    {...props}\n  />\n))\nTabsTrigger.displayName', '    {...props}\n' + TABS_ATTR + '  />\n))\nTabsTrigger.displayName']])
 await mutant('tabs: the attribute is spread before the props (the page could override it)', [[TABS, '    {...props}\n' + TABS_ATTR, TABS_ATTR + '    {...props}\n']])
 await mutant('tabs: an attribute line without the marker', [[TABS, TABS_ATTR, '    {...deckTabsLabel(props)}\n']])
