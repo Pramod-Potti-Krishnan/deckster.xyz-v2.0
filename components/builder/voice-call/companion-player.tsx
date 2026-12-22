@@ -4,8 +4,10 @@ import React, { useEffect, useRef, useState } from 'react'
 import type { BirdMotionManifest } from '@/lib/studio/voice/bird-motion'
 import {
   BLINK_EVERY_MS, clipsForScene, framingPlan, framedBox, framingRect, initialsFor, loadCompanionPack, mouthShapeIndex, nextDelayMs, planPoseAt, portraitUrl, scenePlan, stepFrameIndex, stillFrameIndex, clipDurationSec,
-  type ClipLike, type CompanionFraming, type CompanionScene, type FramingRect,
+  type DrawPlan, type ClipLike, type CompanionFraming, type CompanionScene, type FramingRect,
 } from '@/lib/studio-voice-call-ui'
+import { checkedPilotEntry, type PilotPackContext } from '@/lib/avatar-pilot'
+import type { MouthMaskMap } from '@/lib/avatar-pilot-pack'
 import { createLayeredPainter, parsedLayeredFace } from './layered-face'
 import { AVATAR_LIP_SYNC_ENABLED, NATURAL_LIP_REST, naturalTalkFrameIndex, stepNaturalLipSync, type NaturalLipMemory, type UtteranceTimingSignal } from '@/lib/avatar-lip-sync' // AVATAR-FN14
 import { AVATAR_SMOOTH_GESTURES_ENABLED, INITIAL_POSE_BLEND_STATE, canStartGesture, nextGestureCooldownMs, stepPoseBlend, type PoseBlendState } from '@/lib/avatar-gesture-motion' // AVATAR-FN14
@@ -33,6 +35,8 @@ export interface AvatarMotionLogEntry { // AVATAR-FN14
  * a plain disc with initials. Reduced motion draws one still per scene and runs no animation loop.
  */
 export interface CompanionPlayerProps {
+  packContext?: PilotPackContext
+  pilotSpeechMode?: 'current' | 'revised'
   pack: string
   scene: CompanionScene
   /** The scene is a celebration that dances. */
@@ -65,6 +69,9 @@ export interface CompanionPlayerProps {
 }
 
 export interface LoadedPack {
+  mask?: MouthMaskMap
+  pilotSelection?: string
+  pilotMouth?: typeof import('./avatar-mouth-mask')
   manifest: BirdMotionManifest; base: string; resolve: (name: string) => string
   /** The pack's layered (v2) face section, whole and unread (Garud's locked `face` contract), or null for a v1 pack. Drawn by the v2 painter (layeredPainterFor) when it parses. */
   layered: Record<string, unknown> | null
@@ -149,7 +156,7 @@ class FrameStore {
   private readonly inflight = new Map<string, Promise<void>>() // AVATAR-COMP1-SCENE
   private disposed = false
   onLoad: (() => void) | null = null
-  constructor(private readonly pack: LoadedPack, private readonly scale: number) {}
+  constructor(private readonly pack: LoadedPack, private readonly scale: number, private readonly signal?: AbortSignal) {}
   has(id: string): boolean { return this.bitmaps.has(id) }
   get(id: string): ImageBitmap | undefined { return this.bitmaps.get(id) }
   loadedCount(): number { return this.bitmaps.size } // AVATAR-COMP1-SCENE
@@ -174,7 +181,7 @@ class FrameStore {
     if (existing) return existing // AVATAR-COMP1-SCENE
     this.pending.add(id)
     const { size } = this.pack.manifest
-    const task = fetch(`${this.pack.base}${frame.src}`, { credentials: 'same-origin' }).then(response => { if (!response.ok) throw new Error(`${response.status}`); return response.blob() }).then(blob => { // AVATAR-COMP1-SCENE
+    const task = fetch(`${this.pack.base}${frame.src}`, this.signal ? { credentials: 'same-origin', redirect: 'error', signal: this.signal } : { credentials: 'same-origin' }).then(response => { if (!response.ok) throw new Error(`${response.status}`); return response.blob() }).then(blob => { // AVATAR-COMP1-SCENE
       const width = Math.max(32, Math.round(size.width * this.scale)), height = Math.max(32, Math.round(size.height * this.scale))
       return createImageBitmap(blob, { resizeWidth: width, resizeHeight: height, resizeQuality: 'medium' }).catch(() => createImageBitmap(blob))
     }).then(bitmap => {
@@ -196,10 +203,15 @@ class FrameStore {
   }
 }
 
-export function CompanionPlayer({ pack, scene, dance, framing, tight = false, size, maxWidth, reducedMotion, getLevel, getTimingSignal, onMotionFrame, panelWidth, panelHeight, centerOffsetRatio, backgroundRoom, darkTheme, sheetOpen }: CompanionPlayerProps) { // AVATAR-CALL-ROOMS
+export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dance, framing, tight = false, size, maxWidth, reducedMotion, getLevel, getTimingSignal, onMotionFrame, panelWidth, panelHeight, centerOffsetRatio, backgroundRoom, darkTheme, sheetOpen }: CompanionPlayerProps) { // AVATAR-CALL-ROOMS
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
-  const [loaded, setLoaded] = useState<LoadedPack | null | undefined>(undefined)
+  const pilot = packContext !== undefined
+  const entry = checkedPilotEntry(pack, packContext)
+  const pilotSelection = pilot ? (entry ? entry.id + '/' + framing : 'invalid') : undefined
+  const useShapes = !!entry && pilotSpeechMode === 'revised'
+  const [catalog, setLoaded] = useState<LoadedPack | null | undefined>(undefined)
+  const loaded = catalog && catalog.pilotSelection !== pilotSelection ? undefined : catalog
   const [drawn, setDrawn] = useState(false)
   const [noPortrait, setNoPortrait] = useState<string | null>(null) // the pack whose portrait could not be shown
   const avatarEnhancedFlag = AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || AVATAR_CALL_ROOMS_ENABLED // AVATAR-CALL-ROOMS
@@ -208,12 +220,25 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
   const box = framedBox(framing, size, rect, maxWidth)
   const width = fullBleedPanel ? Math.round(panelWidth!) : box.width // AVATAR-COMP1-SCENE
   const height = fullBleedPanel ? Math.round(panelHeight!) : box.height // AVATAR-COMP1-SCENE
-  const live = useRef({ scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio, backgroundRoom, darkTheme, sheetOpen }) // AVATAR-CALL-ROOMS
-  live.current = { scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio, backgroundRoom, darkTheme, sheetOpen } // AVATAR-CALL-ROOMS
+  const live = useRef({ useShapes, scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio, backgroundRoom, darkTheme, sheetOpen }) // AVATAR-CALL-ROOMS
+  live.current = { useShapes, scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio, backgroundRoom, darkTheme, sheetOpen } // AVATAR-CALL-ROOMS
   const repaintRef = useRef<(() => void) | null>(null) // AVATAR-COMP1-SCENE
 
   useEffect(() => {
     let cancelled = false
+    if (pilot) {
+      const controller = new AbortController()
+      setLoaded(undefined)
+      setDrawn(false)
+      if (!entry) setLoaded(null)
+      else void Promise.all([import('@/lib/avatar-pilot-pack'), import('./avatar-mouth-mask')])
+        .then(async ([loader, pilotMouth]) => {
+          const result = await loader.loadPilotPack(pack, framing, entry, controller.signal)
+          if (!controller.signal.aborted) setLoaded({ ...result, pilotSelection, pilotMouth })
+        })
+        .catch(() => { if (!controller.signal.aborted) setLoaded(null) })
+      return () => controller.abort()
+    }
     if (!avatarEnhancedFlag) { // AVATAR-COMP1-SCENE
       setLoaded(undefined)
       setDrawn(false)
@@ -224,11 +249,17 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       if (result === null) setDrawn(false) // AVATAR-COMP1-SCENE
     })
     return () => { cancelled = true }
-  }, [pack, framing, avatarEnhancedFlag]) // AVATAR-COMP1-SCENE
+  }, [pack, framing, avatarEnhancedFlag, pilot, entry, pilotSelection]) // AVATAR-COMP1-SCENE
 
   useEffect(() => { // AVATAR-COMP1-SCENE
-    if (avatarEnhancedFlag) repaintRef.current?.() // AVATAR-COMP1-SCENE
-  }, [avatarEnhancedFlag, width, height, tight, centerOffsetRatio]) // AVATAR-COMP1-SCENE
+    if (avatarEnhancedFlag || pilot) repaintRef.current?.() // AVATAR-COMP1-SCENE
+  }, [avatarEnhancedFlag, pilot, width, height, tight, centerOffsetRatio]) // AVATAR-COMP1-SCENE
+
+  // Share decoded art between the two modes. A stop must repaint even when both
+  // scenes use the same body frame, otherwise the last mouth patch can persist.
+  useEffect(() => {
+    if (pilot) repaintRef.current?.()
+  }, [pilot, scene, useShapes])
 
   useEffect(() => { // AVATAR-CALL-ROOMS
     if (AVATAR_CALL_ROOMS_ENABLED) repaintRef.current?.() // AVATAR-CALL-ROOMS
@@ -247,10 +278,24 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     syncCanvasSize() // AVATAR-COMP1-SCENE
     const context = canvas.getContext('2d')
     if (!context) return
-    const avatarEnhanced = AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || AVATAR_CALL_ROOMS_ENABLED // AVATAR-CALL-ROOMS
+    const avatarEnhanced = pilot || AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || AVATAR_CALL_ROOMS_ENABLED // AVATAR-CALL-ROOMS
     const decodeScale = avatarEnhanced ? Math.min(1, Math.max(0.85, (canvas.width * 1.25) / Math.max(1, live.current.rect.sw))) : Math.min(1, (canvas.width * 1.25) / live.current.rect.sw) // AVATAR-COMP1-SCENE
-    const store = new FrameStore(loaded, decodeScale) // AVATAR-COMP1-SCENE
-    const painter = layeredPainterFor(loaded) // null: the compatibility view (the body frames only)
+    const requests = pilot ? new AbortController() : undefined
+    const store = new FrameStore(loaded, decodeScale, requests?.signal)
+    const face = pilot && parsedLayeredFace(loaded)
+    const pilotMouth = loaded.pilotMouth
+    const pilotPainter = face ? createLayeredPainter(loaded, face, {
+      get pilotShapes() { return live.current.useShapes || live.current.reducedMotion },
+      pilotMouth,
+      loadImage: async url => {
+        const response = await fetch(url, { credentials: 'same-origin', redirect: 'error', signal: requests!.signal })
+        if (!response.ok) throw new Error('Pilot patch unavailable.')
+        return createImageBitmap(await response.blob())
+      },
+    }) : null
+    const painter: LayerPainter | null = pilot ? pilotPainter : layeredPainterFor(loaded)
+    let shapeMemory = pilotMouth?.FALLBACK_SLIGHT_REST
+    const mouthPainter = loaded.mask ? pilotMouth?.createMouthMaskPainter() : null
     if (rootRef.current) rootRef.current.dataset.companionFace = painter ? 'layered' : loaded.layered ? 'compat' : 'v1'
     if (rootRef.current && (AVATAR_CLAY_SETTING_ENABLED || AVATAR_CALL_ROOMS_ENABLED) && framing !== 'disc') rootRef.current.dataset.avatarFullBleed = 'true' // AVATAR-CALL-ROOMS
     const clipOf = (name: string): ClipLike => loaded.manifest.clips[loaded.resolve(name)] ?? loaded.manifest.clips.idle_breathe!
@@ -274,13 +319,32 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     let scratchCanvas: HTMLCanvasElement | null = null // AVATAR-COMP1-SCENE
     const readSignal = (): UtteranceTimingSignal | null => { // AVATAR-FN14
       const direct = live.current.getTimingSignal?.() ?? null // AVATAR-FN14
-      if (direct) return direct // AVATAR-FN14
+      if (direct || pilot) return direct // AVATAR-FN14
       const g = globalThis as unknown as { __decksterGetUtteranceTimingSignal?: () => UtteranceTimingSignal | null } // AVATAR-FN14
       return typeof g.__decksterGetUtteranceTimingSignal === 'function' ? g.__decksterGetUtteranceTimingSignal() : null // AVATAR-FN14
     } // AVATAR-FN14
     const ask = (name: CompanionScene) => { for (const clip of clipsForScene(name)) store.ensureClip(clip); store.ensureClip('idle_breathe'); if (AVATAR_THINKING_GAZE_ENABLED && (name === 'thinking' || name === 'working')) { store.ensureClip('expr_thinking_front'); store.ensureClip('look_up'); store.ensureClip('blink') } } // AVATAR-THINKING-GAZE
     ask(currentScene)
-    if (avatarEnhanced) { // AVATAR-COMP1-SCENE
+    let pilotReady = !pilot
+    if (pilot) {
+      setDrawn(false)
+      if (rootRef.current) rootRef.current.dataset.avatarPreloadReady = 'false'
+      // Gate playback on the actual scenes, frontal references and native patches.
+      const ids = new Set([loaded.manifest.neutral, ...clipOf(loaded.manifest.talking.neutral).frames])
+      for (const name of ['idle', 'reporting', 'speaking'] as const) {
+        for (const clip of clipsForScene(name)) for (const id of clipOf(clip).frames) ids.add(id)
+      }
+      void Promise.all([pilotPainter?.preload(), ...Array.from(ids, id => store.ensureAsync(id))]).then(() => {
+        if (stopped) return
+        if ((loaded.layered && !pilotPainter?.isReady()) || !Array.from(ids).every(id => store.has(id))) {
+          setLoaded(null)
+          return
+        }
+        pilotReady = true
+        if (rootRef.current) rootRef.current.dataset.avatarPreloadReady = 'true'
+        repaintRef.current?.()
+      })
+    } else if (avatarEnhanced) {
       if (rootRef.current) rootRef.current.dataset.avatarPreloadReady = 'false' // AVATAR-COMP1-SCENE
       const facePreload = (painter as (LayerPainter & { preload?: () => Promise<void> }) | null)?.preload?.() ?? Promise.resolve() // AVATAR-COMP1-SCENE
       void Promise.all([store.preloadAll(), facePreload]).then(() => { if (!stopped && rootRef.current) rootRef.current.dataset.avatarPreloadReady = 'true' }) // AVATAR-COMP1-SCENE
@@ -377,6 +441,44 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       }
       return { id: clip.frames[pose.index] ?? loaded.manifest.neutral, clip: clipName(pose.clip) }
     }
+    const drawFrameMouth = (
+      drawable: string, now: number, plan: DrawPlan, offsetY: number, signal: UtteranceTimingSignal | null,
+    ) => {
+      if (!pilotMouth || !shapeMemory || painter) return
+      if (!live.current.useShapes) {
+        delete canvas.dataset.faceMouth
+        shapeMemory = pilotMouth.FALLBACK_SLIGHT_REST
+        return
+      }
+      canvas.dataset.faceMouth = 'closed'
+      if (currentScene !== 'speaking') {
+        shapeMemory = pilotMouth.FALLBACK_SLIGHT_REST
+        return
+      }
+      const mask = loaded.mask
+      const target = mask?.[drawable]
+      if (!mask || !target || !mouthPainter) return
+      const shape = pilotMouth.readSpeechMouth(signal, live.current.getLevel(), now, true, live.current.reducedMotion, shapeMemory)
+      shapeMemory = shape.memory
+      const clip = loaded.manifest.clips[loaded.manifest.talking[target.angle]]
+      if (!clip) return
+      const reference = (index: number) => {
+        const key = clip.frames[index]
+        const bitmap = key ? store.get(key) : undefined
+        const aperture = key ? mask[key] : undefined
+        return bitmap && aperture ? { bitmap, aperture } : null
+      }
+      const prior = reference(pilotMouth.v1SpeechShapeIndex(shape.sample.previousMouth, clip.frames.length))
+      const current = reference(pilotMouth.v1SpeechShapeIndex(shape.sample.mouth, clip.frames.length))
+      const rest = reference(0)
+      const ready = prior && current
+      if ((ready || rest) && mouthPainter(context, loaded.manifest.size, plan, offsetY, {
+        target, prior: prior && current ? prior : rest!,
+        current: prior && current ? current : rest!, blend: ready ? shape.sample.mouthMix : 1,
+      })) {
+        canvas.dataset.faceMouth = ready ? shape.sample.mouth : 'closed'
+      }
+    }
     const drawEnhanced = (id: string, now: number): boolean => { // AVATAR-FN14
       const activeRect = live.current.rect // AVATAR-COMP1-SCENE
       if (!activeRect) return false // AVATAR-COMP1-SCENE
@@ -385,7 +487,7 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       const bitmap = store.get(drawableId) // AVATAR-COMP1-SCENE
       if (!bitmap) return false // AVATAR-FN14
       const manifestSize = loaded.manifest.size // AVATAR-FN14
-      const signal = AVATAR_LIP_SYNC_ENABLED ? readSignal() : null // AVATAR-FN14
+      const signal = live.current.useShapes || AVATAR_LIP_SYNC_ENABLED ? readSignal() : null // AVATAR-FN14
       const activeRoom = useCallRooms ? normalizeCallRoom(live.current.backgroundRoom) : null // AVATAR-CALL-ROOMS
       const roomTheme = useCallRooms ? resolveCallRoomTheme(live.current.darkTheme, typeof document !== 'undefined' ? document : null) : null // AVATAR-CALL-ROOMS
       const clayTheme = !useCallRooms && useClaySetting ? resolveClaySettingTheme(typeof document !== 'undefined' ? document : null) : null // AVATAR-CALL-ROOMS
@@ -411,7 +513,7 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       } // AVATAR-FN14
       let secondPose: string | null = null // AVATAR-FN14
       let fadeAlpha = 1 // AVATAR-FN14
-      if (AVATAR_SMOOTH_GESTURES_ENABLED) { // AVATAR-FN14
+      if (AVATAR_SMOOTH_GESTURES_ENABLED && !(live.current.useShapes && currentScene === 'speaking')) { // AVATAR-FN14
         const stepped = stepPoseBlend(blendState, drawableId, now, undefined, { instant: live.current.reducedMotion }) // AVATAR-COMP1-SCENE
         blendState = stepped.state // AVATAR-FN14
         const layers = stepped.frames // AVATAR-FN14
@@ -459,6 +561,7 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
         if (plan.src.sw > 0 && plan.src.sh > 0) context.drawImage(bitmap, plan.src.sx * b, plan.src.sy * b, plan.src.sw * b, plan.src.sh * b, plan.dst.x, plan.dst.y + figureOffsetY, plan.dst.w, plan.dst.h) // AVATAR-FN14
         painter?.({ context, canvas, pack: loaded, frame: drawableId, bitmap, rect: activeRect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (now - sceneStart) / 1000, reduced: live.current.reducedMotion, timingSignal: signal, skipBreathRedraw: useClaySetting || useCallRooms, offsetY: figureOffsetY, drawPlan: seatedPlan ?? undefined }) // AVATAR-CALL-ROOMS
       } // AVATAR-FN14
+      drawFrameMouth(drawableId, now, plan, figureOffsetY, signal)
       if (useCallRooms && activeRoom && roomTheme && roomBustPlan) { // AVATAR-CALL-ROOMS
         paintCallRoomDesk(context, canvas.width, canvas.height, activeRoom, roomTheme, roomBustPlan.deskTopY, roomBustPlan.panelCenterX) // AVATAR-CALL-ROOMS
       } else if (useClaySetting && clayTheme) { // AVATAR-CALL-ROOMS
@@ -473,6 +576,11 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     const pickEnhanced = (now: number): { id: string; clip: string } => { // AVATAR-FN14
       const { scene: wanted, dance: dancing, reducedMotion: reduced } = live.current // AVATAR-FN14
       if (wanted !== currentScene) { currentScene = wanted; sceneStart = now; overlay = null; nextAccent = null; nextBlink = null; ask(wanted) } // AVATAR-FN14
+      if (pilot && wanted === 'speaking' && (live.current.useShapes || reduced)) {
+        const talk = loaded.manifest.talking.neutral
+        blendState = INITIAL_POSE_BLEND_STATE
+        return { id: clipOf(talk).frames[0] ?? loaded.manifest.neutral, clip: talk }
+      }
       const v1Thinking = pickV1Thinking(now, reduced) // AVATAR-THINKING-GAZE
       if (v1Thinking) return v1Thinking // AVATAR-THINKING-GAZE
       const plan = scenePlan(currentScene, { dance: dancing }) // AVATAR-FN14
@@ -516,12 +624,13 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
       return { id: clip.frames[pose.index] ?? loaded.manifest.neutral, clip: clipName(pose.clip) } // AVATAR-FN14
     } // AVATAR-FN14
     const paintEnhanced = (now: number, forceRedraw = false) => { // AVATAR-COMP1-SCENE
+      if (!pilotReady) return
       const resized = syncCanvasSize() // AVATAR-COMP1-SCENE
       const next = pickEnhanced(now) // AVATAR-FN14
       const drawableId = selectDrawableFrameId(next.id, lastPaintedId, loaded.manifest.neutral, fid => store.has(fid)) // AVATAR-COMP1-SCENE
       if (!drawableId) return // AVATAR-COMP1-SCENE
       const transitioning = AVATAR_SMOOTH_GESTURES_ENABLED && blendState.toId !== null && (blendState.toId !== drawableId || blendState.fromId !== null) // AVATAR-COMP1-SCENE
-      if (forceRedraw || resized || drawableId !== shownId || painter || transitioning) { // AVATAR-COMP1-SCENE
+      if (forceRedraw || resized || (live.current.useShapes && currentScene === 'speaking') || drawableId !== shownId || painter || transitioning) { // AVATAR-COMP1-SCENE
         if (drawEnhanced(drawableId, now)) setDrawn(true) // AVATAR-COMP1-SCENE
       } // AVATAR-FN14
       if (rootRef.current && next.clip !== shownClip) { shownClip = next.clip; rootRef.current.dataset.companionClip = next.clip } // AVATAR-FN14
@@ -545,23 +654,25 @@ export function CompanionPlayer({ pack, scene, dance, framing, tight = false, si
     }
     store.onLoad = () => { if (!stopped && (live.current.reducedMotion || lastPaintedId === null)) paint(performance.now()) } // AVATAR-COMP1-SCENE
     store.ensure(loaded.manifest.neutral)
-    if (live.current.reducedMotion && !AVATAR_LIP_SYNC_ENABLED) paint(performance.now()) // AVATAR-FN14
+    if (live.current.reducedMotion && (pilot || !AVATAR_LIP_SYNC_ENABLED)) paint(performance.now()) // AVATAR-FN14
     else raf = requestAnimationFrame(loop)
     // A scene change in reduced motion paints its still at once (there is no loop to notice it).
-    const watch = live.current.reducedMotion && !AVATAR_LIP_SYNC_ENABLED ? window.setInterval(() => paint(performance.now()), 200) : 0 // AVATAR-FN14
+    const watch = live.current.reducedMotion && (pilot || !AVATAR_LIP_SYNC_ENABLED) ? window.setInterval(() => paint(performance.now()), 200) : 0 // AVATAR-FN14
     return () => {
       stopped = true
       repaintRef.current = null // AVATAR-COMP1-SCENE
       cancelAnimationFrame(raf)
       if (watch) window.clearInterval(watch)
       roomBackdropCache?.clear() // AVATAR-CALL-ROOMS
+      requests?.abort()
+      pilotPainter?.dispose()
       store.dispose()
     }
-  }, [loaded, framing, reducedMotion]) // eslint-disable-line react-hooks/exhaustive-deps // AVATAR-COMP1-SCENE
+  }, [loaded, framing, reducedMotion, pilot]) // eslint-disable-line react-hooks/exhaustive-deps // AVATAR-COMP1-SCENE
 
   const ready = !!loaded && drawn
   // No usable catalog (missing, or refused by the parser): the portrait, still; the level ring around it (the stage's own in the audio call, the portrait's own in the video call) is what shows the voice. Its own failure: the initials.
-  const portrait = loaded === null && noPortrait !== pack
+  const portrait = !pilot && loaded === null && noPortrait !== pack
   return (
     <div
       ref={rootRef}

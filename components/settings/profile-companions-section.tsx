@@ -33,6 +33,7 @@ interface AccountCompanionState {
   ownedCompanions: OwnedCompanionRecord[]
   primaryCompanionId: string
   loaded: boolean
+  pilotTaoAvailable?: true
 }
 
 interface EditorDraft {
@@ -122,6 +123,7 @@ function ProfileCompanionsInner({
         ownedCompanions: result.ownedCompanions,
         primaryCompanionId: result.primaryCompanionId,
         loaded: true,
+        pilotTaoAvailable: result.pilotTaoAvailable,
       })
     })
 
@@ -145,13 +147,17 @@ function ProfileCompanionsInner({
       ? accountState.primaryCompanionId
       : DEFAULT_PRIMARY_COMPANION_ID
 
+  const pilotTaoAvailable = sessionToken !== null && accountState?.session === sessionToken &&
+    accountState.pilotTaoAvailable === true
+
   const cards = useMemo(
     () =>
       buildProfileCompanionCards({
         ownedCompanions: currentOwned,
         requestedPrimaryId: currentPrimaryId,
+        pilotTaoAvailable,
       }),
-    [currentOwned, currentPrimaryId],
+    [currentOwned, currentPrimaryId, pilotTaoAvailable],
   )
 
   const handlePreview = useCallback(
@@ -400,7 +406,11 @@ function ProfileCompanionsInner({
               </div>
 
               <div className="mt-4 flex flex-col gap-2">
-                <button
+                {card.id === 'tao' ? (
+                  <a href="/studio/avatar-pilot" className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted">
+                    Preview motion
+                  </a>
+                ) : <button
                   type="button"
                   data-companion-preview={card.id}
                   onClick={() => handlePreview(card)}
@@ -418,7 +428,7 @@ function ProfileCompanionsInner({
                       Preview
                     </>
                   )}
-                </button>
+                </button>}
 
                 {!card.isPrimary && (
                   <button

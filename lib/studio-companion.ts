@@ -6,7 +6,7 @@
 // WHICH COMPANION, in order: (1) the conversation's lock from Director (sync_response.payload.companion, once Director sends one: H's half, behind Director's own flag); (2) this device's lock for the conversation
 // (kept the first time the conversation is opened with the switch on: newest 200 conversations, localStorage); (3) the account's companion from Settings, only when the account CHOSE one (GET
 // /api/avatar/companion-choice says chosen: true; the names and packs come from GET /api/avatar/companions, whose primary_companion_id is Felix also for an account that never chose); (4) Maya. A Settings change applies to new conversations only. A companion of the owner's own (u-...) that the account no longer lists is not drawn (its pack cannot load): Maya is shown instead, the lock is kept.
-// THE WIRE (frontend half; the Director half is H's): two query params on the socket handshake, companion_id (maya | felix | bob | u- and 26 of [a-z0-9]) and companion_name (1 to 40 characters, control
+// THE WIRE (frontend half; the Director half is H's): two query params on the socket handshake, companion_id (maya | felix | bob | pilot-only tao | u- and 26 of [a-z0-9]) and companion_name (1 to 40 characters, control
 // characters out, spaces collapsed), both or neither. Sent only once the conversation's companion is settled (a lock, an echo, or an account read that has answered); Director keeps the first it is sent and echoes
 // it as sync_response.payload.companion = { id, name }.
 // IMPORT-FREE BY DESIGN: the socket hook imports it, and scripts/test-studio-chat-v2-fix-k.mjs runs it in a bare vm. The switch is read with literal process.env reads so Next inlines them. Nothing here logs.
@@ -17,6 +17,9 @@ export const studioCompanionOn = (): boolean => process.env.NEXT_PUBLIC_STUDIO_V
 export const DEFAULT_COMPANION_ID = 'maya'
 /** The cast (packs committed under public/companions/) and the name each goes by. */
 const CAST: Readonly<Record<string, string>> = Object.freeze({ maya: 'Maya', felix: 'Felix', bob: 'Bob' })
+const TAO_PORTRAIT = '/api/avatar/pilot/assets/eaae9651770bda38ce86d661fde993c3447c2f1f9b2531953e42632a38fd7ea2/tao/portrait-256.webp'
+const pilotTaoOn = (): boolean => process.env.STUDIO_AVATAR_PILOT_TAO_BUILD === 'true' &&
+  typeof window !== 'undefined' && window.location.hostname === 'deckster-xyz-uat.vercel.app'
 export const STUDIO_COMPANION_CAST: readonly string[] = Object.freeze(Object.keys(CAST))
 /** The owner's own companion: u- and 26 characters from [a-z0-9] (lib/studio-my-companions.ts USER_PACK_ID_PATTERN, the same). */
 const USER_PACK = /^u-[a-z0-9]{26}$/
@@ -42,7 +45,7 @@ export interface StudioCompanion extends CompanionLock {
 
 const own = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key)
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
-export const isCastCompanion = (value: unknown): value is string => typeof value === 'string' && own(CAST, value)
+export const isCastCompanion = (value: unknown): value is string => typeof value === 'string' && (own(CAST, value) || (value === 'tao' && pilotTaoOn()))
 export const isOwnCompanion = (value: unknown): value is string => typeof value === 'string' && USER_PACK.test(value)
 
 /** A name as Settings or Director gives it, tidied (control characters out, spaces collapsed), or null when nothing usable is left or it is longer than 40 (lib/avatar-primary-companion.ts cleanCompanionDisplayName, the same rule). */
@@ -54,13 +57,14 @@ export function cleanCompanionName(raw: unknown): string | null {
 
 /** {id, name} for a companion, or null. A cast member always goes by the cast's own name (whatever name came with it); an own companion needs a usable name. */
 export function companionLockOf(id: unknown, name?: unknown): CompanionLock | null {
-  if (isCastCompanion(id)) return { id, name: CAST[id]! }
+  if (isCastCompanion(id)) return { id, name: id === 'tao' ? 'Tao' : CAST[id]! }
   if (!isOwnCompanion(id)) return null
   const clean = cleanCompanionName(name)
   return clean ? { id, name: clean } : null
 }
 
 export function companionPhoto(id: string, small = false): string {
+  if (id === 'tao' && pilotTaoOn()) return TAO_PORTRAIT
   return isOwnCompanion(id) ? `/api/avatar/pack/${id}/portrait-512.webp` : `/companions/${isCastCompanion(id) ? id : DEFAULT_COMPANION_ID}/icon-${small ? 64 : 96}.webp`
 }
 
@@ -129,7 +133,8 @@ export function readAccountCompanion(status: unknown, json: unknown, choice?: Co
   const named = own(json, 'primary_companion_id') // CHAT-V2-FIX-K: Felix here may be the server's fallback, so the choice route decides
   if (named && !choice?.answered) return ACCOUNT_UNREAD // CHAT-V2-FIX-K
   const primary: unknown = named ? choice!.id : undefined // CHAT-V2-FIX-K
-  if (isCastCompanion(primary)) return { settled: true, choice: { id: primary, name: CAST[primary]!, voiceId: null }, owned }
+  const castChoice = isCastCompanion(primary) ? companionLockOf(primary) : null
+  if (castChoice) return { settled: true, choice: { ...castChoice, voiceId: null }, owned }
   const mine = isOwnCompanion(primary) ? listed.get(primary) : undefined
   return { settled: true, choice: mine ? { id: primary as string, name: mine.name, voiceId: mine.voiceId } : null, owned }
 }

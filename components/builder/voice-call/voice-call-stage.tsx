@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronUp, Maximize2, Mic, MicOff, Minimize2, PhoneOff, Repeat, Square, X } from 'lucide-react'
 import { CompanionPlayer } from './companion-player'
 import './voice-call.css'
+import { companionLockOf, companionPhoto } from '@/lib/studio-companion'
 import type { VoiceCallSnapshot } from '@/lib/studio-voice-call-controller'
 import {
   AUDIO_DISC_PX, AUDIO_DISC_PX_PHONE, DEFAULT_SCENE_FILE, MUTED_HINT, MUTE_LABEL, TALK_HINT, TALK_LATCHED_HINT, TRANSCRIPT_EMPTY, TRANSCRIPT_HIDE_LABEL, TRANSCRIPT_SHOW_LABEL, TRANSCRIPT_TITLE, UNMUTE_LABEL,
@@ -171,7 +172,9 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
   const [menuOpen, setMenuOpen] = useState(false) // VOICE-CALL-CC
   const [pillImgFailed, setPillImgFailed] = useState<string | null>(null) // VOICE-CALL-CC
   const [darkTheme, setDarkTheme] = useState(() => (STUDIO_VOICE_CALL_CC_ENABLED && typeof document !== 'undefined' ? document.documentElement.classList.contains('dark') : false)) // VOICE-CALL-CC
-  const art = useSceneArt(pack, live && mode === 'video')
+  // Tao's motion preview is released separately from call animation.
+  const taoPortrait = pack === 'tao' && companionLockOf(pack) ? companionPhoto(pack) : null
+  const art = useSceneArt(pack, live && mode === 'video' && !taoPortrait)
   useLevelVariable(ringRef, getLevel, live && !snapshot.reducedMotion && (snapshot.holding || snapshot.scene === 'speaking'))
   const voiceProfile = React.useSyncExternalStore(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? subscribeVoiceStageProfileBinding : noopVoiceProfileSubscribe, () => (STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? getVoiceStageProfileBinding() : null), () => (STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? getVoiceStageProfileBinding() : null)) // VOICE-PRESENTER-PROFILE
 
@@ -245,6 +248,15 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
   const ccActive = Boolean(STUDIO_VOICE_CALL_CC_ENABLED && cc) // VOICE-CALL-CC
   const questionOpen = Boolean(ccActive && cc?.question && !menuOpen) // VOICE-CALL-CC
   const sheetOpen = Boolean(ccActive && (menuOpen || questionOpen)) // VOICE-CALL-CC
+  function renderTaoPortrait(width: number) {
+    return pillImgFailed === pack ? (
+      <span role="img" aria-label={name}>{initialsFor(name)}</span>
+    ) : (
+      <img src={taoPortrait ?? undefined} alt={name} width={width} height={width}
+        className="max-w-full rounded-full object-contain"
+        onError={() => setPillImgFailed(pack)} />
+    )
+  }
   const ccSheetKind: 'menu' | 'questions' | 'none' = menuOpen ? 'menu' : questionOpen ? 'questions' : 'none' // VOICE-CALL-CC
   // STUDIO-COMP3-CALL-TILE: actor begins
   const dockSize = { height, stageWidth, panelWidth, panelHeight }
@@ -254,7 +266,7 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
       : dockSize
     return (
             <div ref={ringRef} className="studio-voice-actor" data-ring={snapshot.scene}>
-              {ccActive && cc ? (
+              {taoPortrait ? renderTaoPortrait(videoCharacterPx(height)) : ccActive && cc ? (
                 <CcCompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {})} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {})} backgroundRoom={cc.room} darkTheme={darkTheme} sheetOpen={sheetOpen} />
               ) : (
               <StageCompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {}) /* COMP12-VOICE-TIMING-WIRING */} />
@@ -297,7 +309,7 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
             >
               <span className="studio-voice-cc-pill-avatar" aria-hidden="true">
                 {pillImgFailed !== pack ? (
-                  <img src={portraitUrl(pack)} alt="" onError={() => setPillImgFailed(pack)} />
+                  <img src={taoPortrait ?? portraitUrl(pack)} alt="" onError={() => setPillImgFailed(pack)} />
                 ) : (
                   <span>{initialsFor(name)}</span>
                 )}
@@ -332,7 +344,7 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
           </div>
         </div>
         {noticeBlock}
-        {mode === 'video' && !sheetOpen ? (
+        {mode === 'video' && !sheetOpen && !taoPortrait ? (
               <button type="button" className="studio-voice-icon studio-voice-framing" data-studio-voice-framing={videoFraming} aria-pressed={videoFraming === 'full'} onClick={() => setVideoFraming(videoFraming === 'full' ? 'chest' : 'full')} aria-label={videoFraming === 'full' ? 'Show close-up' : 'Show full length'} title={videoFraming === 'full' ? 'Close-up' : 'Full length'}>
                 {videoFraming === 'full' ? <Minimize2 aria-hidden className="h-4 w-4" /> : <Maximize2 aria-hidden className="h-4 w-4" />}
               </button>
@@ -350,7 +362,7 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
             <div ref={ringRef} className="studio-voice-halo" data-ring={snapshot.scene}>
               <i className="studio-voice-ring" aria-hidden />
               <div className="studio-voice-disc">
-                <CompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing="disc" size={discPx} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} />
+                {taoPortrait ? renderTaoPortrait(discPx) : <CompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing="disc" size={discPx} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} />}
               </div>
             </div>
           )}
