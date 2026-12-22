@@ -267,10 +267,12 @@ function createStore() {
   let reading: Promise<void> | null = null
   let readAt = 0
   const echoes = new Map<string, CompanionLock>()
+  const temporaryLocks = new Map<string, CompanionLock>()
   const listeners = new Set<() => void>()
   let current: StudioCompanion = MAYA
 
-  const resolveFor = (id: string | null): StudioCompanion => resolveCompanion({ echo: id ? echoes.get(id) ?? null : null, lock: id ? readCompanionLock(storageOf(), id) : null, account })
+  const lockFor = (id: string) => readCompanionLock(storageOf(), id) ?? temporaryLocks.get(id) ?? null
+  const resolveFor = (id: string | null): StudioCompanion => resolveCompanion({ echo: id ? echoes.get(id) ?? null : null, lock: id ? lockFor(id) : null, account })
   const publish = () => {
     const next = resolveFor(session)
     if (next.id === current.id && next.name === current.name && next.from === current.from && next.voiceId === current.voiceId) return
@@ -282,18 +284,25 @@ function createStore() {
     if (!isLockableSession(id)) return null
     const echo = echoes.get(id)
     if (echo) return canUseHumanCompanion(echo.id, account) ? echo : null
-    const lock = readCompanionLock(storageOf(), id)
+    const lock = lockFor(id)
     if (lock) return canUseHumanCompanion(lock.id, account) ? lock : null
     if (!account.settled) return null
     const pick = account.choice ? { id: account.choice.id, name: account.choice.name } : { id: MAYA.id, name: MAYA.name }
     if (!canUseHumanCompanion(pick.id, account)) return null
-    writeCompanionLock(storageOf(), id, pick)
+    if (!writeCompanionLock(storageOf(), id, pick)) {
+      temporaryLocks.set(id, pick)
+      if (temporaryLocks.size > COMPANION_LOCK_MAX) temporaryLocks.delete(temporaryLocks.keys().next().value!)
+    }
     return pick
   }
 
   const api = {
     /** The companion of the conversation on screen (Maya until something is known). The same object until it changes. */
     get: (): StudioCompanion => current,
+    hasCurrentLock(id: string | null, companionId: string): boolean {
+      return isLockableSession(id) && id === session && current.id === companionId
+        && (current.from === 'lock' || current.from === 'director')
+    },
     subscribe(listener: () => void): () => void { listeners.add(listener); return () => { listeners.delete(listener) } },
     /** The conversation on screen (the call hook says, from the page's session key). It is locked once its companion is settled. */
     setSession(id: string | null | undefined): void { session = typeof id === 'string' && id ? id : null; settle(session); publish() },
@@ -328,7 +337,7 @@ function createStore() {
     echo(id: string, value: unknown): void {
       const lock = companionFromEcho(value)
       if (!lock || !isLockableSession(id) || !canUseHumanCompanion(lock.id, account)) return
-      const locked = echoes.get(id) ?? readCompanionLock(storageOf(), id)
+      const locked = echoes.get(id) ?? lockFor(id)
       if (locked && !canUseHumanCompanion(locked.id, account)) return
       echoes.set(id, lock)
       writeCompanionLock(storageOf(), id, lock, true)
@@ -342,7 +351,7 @@ function createStore() {
     },
     /** Tests: another storage, and a clean slate. */
     useStorage(fn: () => CompanionStorage | null): void { storageOf = fn },
-    reset(): void { session = null; account = ACCOUNT_UNREAD; reading = null; readAt = 0; echoes.clear(); current = MAYA; storageOf = deviceStorage },
+    reset(): void { session = null; account = ACCOUNT_UNREAD; reading = null; readAt = 0; echoes.clear(); temporaryLocks.clear(); current = MAYA; storageOf = deviceStorage },
   }
   return api
 }

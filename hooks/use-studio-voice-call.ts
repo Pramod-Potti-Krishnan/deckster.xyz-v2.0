@@ -15,6 +15,7 @@ import type { VoiceCallQuestionSheetProps } from '@/components/builder/voice-cal
 import { useStudioCompanionSession } from '@/hooks/use-studio-companion' // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2 with the Studio shell, default off): the conversation's companion
 import { checkMayaCallAvailability, isMayaVideoCallTarget, type MayaCallAvailability } from '@/lib/avatar-pilot-call'
 import { checkHumanCallAvailability, HUMAN_CALL_CAST, isHumanCallClientHost, isHumanCallId } from '@/lib/studio-human-call'
+import { isLockableSession, studioCompanionStore } from '@/lib/studio-companion'
 
 export interface UseStudioVoiceCallOptions {
   /** The Studio shell (the call needs the flag too, read here). Off: nothing is loaded, listened to, timed or asked for. */
@@ -61,6 +62,8 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
   const chatV2Companion = useStudioCompanionSession(sessionKey) // CHAT-V2-FIX-K: the conversation's companion, which the call shows (null with the switch off: the call goes on as before); this device's own pick is not used then
   const mayaTarget = enabled && isMayaVideoCallTarget(chatV2Companion?.id ?? companion)
   const humanBehaviorOn = isHumanCallClientHost()
+  const waitingForCallPresenter = Boolean(humanBehaviorOn && chatV2Companion &&
+    (!isLockableSession(sessionKey) || (chatV2Companion.from !== 'director' && chatV2Companion.from !== 'lock')))
   const stockHuman = enabled && humanBehaviorOn && isHumanCallId(chatV2Companion?.id) ? chatV2Companion.id : null
   const videoTarget = stockHuman ?? (mayaTarget ? 'maya' : null)
   const [humanAccess, setHumanAccess] = useState<{ sessionKey: string | null; target: typeof videoTarget; status: MayaCallAvailability } | null>(null)
@@ -216,6 +219,15 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
         ...(chatV2Companion ? { choices: [chatV2Companion.id], names: { ...names, [chatV2Companion.id]: chatV2Companion.name }, onChooseCompanion: () => {} } : {}), // CHAT-V2-FIX-K: no character switch during the call (one choice, so the stage draws no switch), and the companion's own name
       })
       : null,
-    composerProps: { active: snapshot.active || snapshot.starting, busy: snapshot.starting, disabled: false, onStart: mode => { void controller.startCall(mode) }, buttons: STUDIO_VOICE_CALL_BUTTONS },
+    composerProps: {
+      active: snapshot.active || snapshot.starting,
+      busy: snapshot.starting,
+      disabled: waitingForCallPresenter,
+      onStart: mode => {
+        if (humanBehaviorOn && chatV2Companion && !studioCompanionStore.hasCurrentLock(sessionKey, chatV2Companion.id)) return
+        void controller.startCall(mode)
+      },
+      buttons: STUDIO_VOICE_CALL_BUTTONS,
+    },
   }
 }

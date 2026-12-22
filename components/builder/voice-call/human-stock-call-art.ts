@@ -1,4 +1,4 @@
-import { createHumanBehaviorPlaybackSampler, HUMAN_HEAD_KINDS, type HumanTierCapabilities, type HumanBehaviorPlaybackSample } from '@/lib/avatar-human-behavior'
+import { compileHumanBehavior, createHumanBehaviorPlaybackSampler, HUMAN_HEAD_KINDS, type HumanTierCapabilities, type HumanBehaviorPlaybackSample } from '@/lib/avatar-human-behavior'
 import { humanCallTierRoot, type HumanCallId, type HumanCallTier } from '@/lib/studio-human-call'
 import { compatCatalog, type PackCatalog } from '@/lib/studio-voice-call-ui'
 import { parseBirdMotionManifest, resolveCompanionClip, type BirdMotionManifest } from '@/lib/studio/voice/bird-motion'
@@ -117,6 +117,7 @@ export async function loadHumanStockCallArt(
   const sample = createHumanBehaviorPlaybackSampler()
   let epoch = -1
   let capabilities: HumanTierCapabilities = { head: [], brows: [] }
+  let handAdmissionDeadline = 0
   const contactY = behavior.deskContactY
   return {
     rest, ready, dispose, warps,
@@ -126,8 +127,21 @@ export async function loadHumanStockCallArt(
     frame(playback: HumanBehaviorPlaybackSample | null, speaking: boolean, audible: boolean, reducedMotion: boolean) {
       if (playback && playback.identity.epoch > epoch) {
         epoch = playback.identity.epoch
+        const presentReady = loaded.has('present')
         capabilities = { head: HUMAN_HEAD_KINDS.filter(kind => loaded.has(kind)),
-          brows: ['lift'], deskRest: contactY !== undefined, hands: loaded.has('present') ? ['present'] : [] }
+          brows: ['lift'], deskRest: contactY !== undefined, hands: presentReady ? ['present'] : [] }
+        handAdmissionDeadline = !presentReady && contactY !== undefined && playback.clock.phase === 'speech'
+          ? compileHumanBehavior(playback.plan, playback.identity)?.hands.find(cue => cue.kind === 'present')?.startMs ?? 0
+          : 0
+      }
+      // Let a sequence that finished loading after speech began play at its own cue.
+      // Once that cue starts, hold the desk pose until the next utterance.
+      if (playback?.identity.epoch === epoch && handAdmissionDeadline > 0) {
+        if (playback.clock.positionMs >= handAdmissionDeadline) handAdmissionDeadline = 0
+        else if (loaded.has('present')) {
+          capabilities = { ...capabilities, hands: ['present'] }
+          handAdmissionDeadline = 0
+        }
       }
       const pose = sample(playback, capabilities, { audible: speaking || audible, reducedMotion })
       const head = pose.head

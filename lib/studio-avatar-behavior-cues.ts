@@ -5,7 +5,7 @@ type AuthoredCue = {
   head: unknown
   hands: unknown
   brows: unknown
-  contextualHands?: { kind: HumanHandKind; id: string; maxEndMs: number }
+  contextualHands?: { kind: HumanHandKind; id: string; spanMs: number; emphasis?: true }
 }
 
 export type QueuedAvatarBehavior = {
@@ -25,13 +25,33 @@ const presentationOpeners = [
   /^(?:i(?: would|['’]d)? (?:suggest|recommend)|my recommendation is|the best next step is)\s+(?!against\b|nothing\b)\p{L}/iu,
   /^(?:i(?: would|['’]d)|you (?:can|could)|let['’]s) (?:start|begin) (?:by|with)\b/iu,
   /^(?:we could|maybe we should) (?:move|replace|start|begin|use|try|add|show|lead|focus|compare|test)\b/iu,
+  /\b(?:one option|one way|another option|another approach|another way) (?:is|would be|could be|would)\b/iu,
+  /\b(?:you (?:might|could|can)|i(?: would|['’]d)) (?:open|lead|begin|start|show|compare|try|use|focus)\b/iu,
 ]
 const greeting = /^(?:(?:hello|hi|hey)(?:[,.!]| everyone\b| there\b)|welcome (?:back|everyone|to)\b|good (?:morning|afternoon|evening)\b)/iu
+const asksForInput = /(?:^|[,;:]\s*)(?:what (?:would you like|is your|are you)|which (?:would you|of (?:these|the)|\p{L}+ would you)|who (?:is|will be) (?:your|the) audience|would you (?:like|prefer)|could you (?:tell|share|choose))\b.*\?$/iu
 
-function contextualHandKind(text: string, index: number): HumanHandKind | null {
-  if (presentationOpeners.some(pattern => pattern.test(text))) return 'present'
-  if (index === 0 && greeting.test(text)) return 'welcome'
-  return null
+function contextualCue(text: string, index: number): AuthoredCue | null {
+  if (index === 0 && greeting.test(text)) {
+    return {
+      head: { kind: 'greeting', startMs: 10, endMs: 370 }, hands: [], brows: [],
+      contextualHands: { kind: 'welcome', id: 'reply-welcome', spanMs: 950 },
+    }
+  }
+  const emphasis = !presentationOpeners.some(pattern => pattern.test(text)) && !asksForInput.test(text)
+  if (emphasis && (text.endsWith('?') || text.length < 72 || text.split(/\s+/u).length < 13)) return null
+  return {
+    head: null, hands: [], brows: [],
+    contextualHands: { kind: 'present', id: `reply-present-${index}`, spanMs: 1120, ...(emphasis ? { emphasis: true } : {}) },
+  }
+}
+
+/** The call hands the floor to the user when it introduces or reads a question set. */
+export function questionHandoffCues(chunks: readonly string[]): ReadonlyMap<number, AuthoredCue> {
+  return new Map(chunks.length ? [[0, {
+    head: null, hands: [], brows: [],
+    contextualHands: { kind: 'present', id: 'offer-questions', spanMs: 900 },
+  }]] : [])
 }
 
 /** Explicit Director cues keep precedence. Otherwise use structured choices or the intent of the words spoken aloud. */
@@ -49,18 +69,15 @@ export function readAvatarBehaviorCues(frame: unknown, chunks: readonly string[]
       if (new Set(choices.map(action => action.value.trim()).filter(Boolean)).size >= 2) {
         cues.set(0, {
           head: null, hands: [], brows: [],
-          contextualHands: { kind: 'present', id: 'offer-options', maxEndMs: 1060 },
+          contextualHands: { kind: 'present', id: 'offer-options', spanMs: 900 },
         })
       }
     }
     if (frame.type === 'chat_message' && frame.payload.ephemeral !== true) {
       for (const [index, chunk] of chunks.entries()) {
-        const kind = contextualHandKind(chunk.trim(), index)
-        if (!kind) continue
-        cues.set(index, {
-          head: null, hands: [], brows: [],
-          contextualHands: { kind, id: `reply-${kind}-${index}`, maxEndMs: 1280 },
-        })
+        const cue = contextualCue(chunk.trim(), index)
+        if (!cue) continue
+        cues.set(index, cue)
         if (cues.size === 3) break
       }
     }
@@ -111,10 +128,11 @@ export function bindAvatarBehavior(
 
 function handCues(cue: AuthoredCue, durationMs: number) {
   if (!cue.contextualHands) return cue.hands
-  const { kind, id, maxEndMs } = cue.contextualHands
-  // Contextual cues belong to the opening phrase. Use the actual media duration and leave a rest tail.
-  const startMs = 160
-  const endMs = Math.min(maxEndMs, durationMs - 120)
+  const { kind, id, spanMs, emphasis } = cue.contextualHands
+  const spokenEnd = durationMs - 120
+  // Put an explanation beat inside the line. Invitations and explicit options start earlier.
+  const startMs = emphasis ? Math.max(160, Math.min(Math.round(durationMs * .25), spokenEnd - spanMs)) : 160
+  const endMs = Math.min(startMs + spanMs, spokenEnd)
   if (endMs - startMs < 520) return []
   return [{ id, kind, startMs, peakMs: Math.round((startMs + endMs) / 2), endMs }]
 }

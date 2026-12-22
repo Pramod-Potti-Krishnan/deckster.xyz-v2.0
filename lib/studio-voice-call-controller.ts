@@ -20,7 +20,7 @@ import { chatV2VoiceMayAnswer } from '@/lib/studio-chat-v2-cards' // CHAT-V2-MID
 import { voiceTtsCacheKey } from '@/lib/studio-voice-presenter-profile' // VOICE-PRESENTER-PROFILE
 import type { UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
 import type { HumanBehaviorPlaybackSample } from '@/lib/avatar-human-behavior'
-import { bindAvatarBehavior, readAvatarBehaviorCues, type QueuedAvatarBehavior } from '@/lib/studio-avatar-behavior-cues'
+import { bindAvatarBehavior, questionHandoffCues, readAvatarBehaviorCues, type QueuedAvatarBehavior } from '@/lib/studio-avatar-behavior-cues'
 import { QUESTION_CARD_SHORT_PROMPT, STUDIO_VOICE_CALL_CC_ENABLED, extractQuestionSetFromFrame, formatQuestionSetForSpeech, isReadQuestionsAloudCommand, type ActiveCallQuestion } from '@/lib/studio-voice-call-cc' // VOICE-CALL-CC
 
 export interface VoiceRecording {
@@ -488,7 +488,7 @@ export class VoiceCallController {
     this.quietSince = this.env.now() // VOICE-CALL-CC
     const turn = this.openSpeechTurn() // VOICE-CALL-CC
     this.replyLeadUntil = this.env.now() // VOICE-CALL-CC
-    for (const chunk of chunks) this.enqueue(chunk, 'reply', turn, true) // VOICE-CALL-CC
+    this.enqueueReply(chunks, turn, this.activeQuestion && this.ownsHumanBehavior() ? questionHandoffCues(chunks) : null)
     this.dispatch({ type: 'reply_done', turn }) // VOICE-CALL-CC
     this.pump() // VOICE-CALL-CC
     this.emit() // VOICE-CALL-CC
@@ -659,16 +659,7 @@ export class VoiceCallController {
     if (!sentences.length || this.speechOff) return
     const turn = this.openSpeechTurn()
     this.replyLeadUntil = this.env.now() + REPLY_LEAD_MS
-    const behavior = this.ownsHumanBehavior() ? readAvatarBehaviorCues(frame, sentences) : null
-    for (const [index, sentence] of sentences.entries()) {
-      const cue = behavior?.get(index)
-      const queued = cue ? {
-        cue,
-        sequence: ++this.behaviorSequence,
-        preRollUntil: index === 0 && !this.playing && !this.queue.length ? this.replyLeadUntil : undefined,
-      } : undefined
-      this.enqueue(sentence, 'reply', turn, true, queued)
-    }
+    this.enqueueReply(sentences, turn, this.ownsHumanBehavior() ? readAvatarBehaviorCues(frame, sentences) : null)
     this.awaiting = null
     this.dispatch({ type: 'reply_done', turn })
     this.pump()
@@ -686,7 +677,7 @@ export class VoiceCallController {
     if (!chunks.length || this.speechOff) return // VOICE-CALL-CC
     const turn = this.openSpeechTurn() // VOICE-CALL-CC
     this.replyLeadUntil = this.env.now() + REPLY_LEAD_MS // VOICE-CALL-CC
-    for (const chunk of chunks) this.enqueue(chunk, 'reply', turn, true) // VOICE-CALL-CC
+    this.enqueueReply(chunks, turn, this.ownsHumanBehavior() ? questionHandoffCues(chunks) : null)
     this.awaiting = null // VOICE-CALL-CC
     this.dispatch({ type: 'reply_done', turn }) // VOICE-CALL-CC
     this.pump() // VOICE-CALL-CC
@@ -726,6 +717,16 @@ export class VoiceCallController {
   }
 
   // ---------------------------------------------------------------------------------------------------- speech out
+
+  private enqueueReply(chunks: readonly string[], turn: number, cues: ReadonlyMap<number, QueuedAvatarBehavior['cue']> | null) {
+    for (const [index, sentence] of chunks.entries()) {
+      const cue = cues?.get(index)
+      this.enqueue(sentence, 'reply', turn, true, cue ? {
+        cue, sequence: ++this.behaviorSequence,
+        preRollUntil: index === 0 && cue.head && !this.playing && !this.queue.length ? this.replyLeadUntil : undefined,
+      } : undefined)
+    }
+  }
 
   private enqueue(text: string, kind: SpeechItem['kind'], turn: number, phased: boolean, behavior?: QueuedAvatarBehavior): void {
     const voice = this.getVoiceId?.() // VOICE-PRESENTER-PROFILE

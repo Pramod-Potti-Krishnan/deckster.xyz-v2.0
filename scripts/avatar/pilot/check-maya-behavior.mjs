@@ -9,7 +9,9 @@ import ts from 'typescript'
 const sourceRoot = fileURLToPath(new URL('../../../', import.meta.url))
 const modules = new Map()
 const offline = () => { throw new Error('Unexpected external effect') }
-const processStub = { env: { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', NEXT_PUBLIC_STUDIO_CHAT_V2: 'true' } }
+const processStub = { env: {
+  NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', NEXT_PUBLIC_STUDIO_CHAT_V2: 'true', NEXT_PUBLIC_STUDIO_VOICE_CALL_CC_ENABLED: 'true',
+} }
 
 function load(file) {
   if (modules.has(file)) return modules.get(file)
@@ -151,6 +153,11 @@ const lockedSession = 'fixture-conversation'
 studioCompanionStore.setSession(lockedSession)
 assert.equal(studioCompanionStore.get().id, 'maya')
 assert.equal(studioCompanionStore.get().from, 'lock')
+assert.equal(studioCompanionStore.hasCurrentLock(lockedSession, 'maya'), true)
+assert.equal(studioCompanionStore.hasCurrentLock('stale-session', 'maya'), false)
+studioCompanionStore.useStorage(() => null)
+studioCompanionStore.setSession('temporary-session')
+assert.equal(studioCompanionStore.hasCurrentLock('temporary-session', 'maya'), true)
 
 const choices = await fixture({ session: lockedSession })
 choices.controller.onFrame(options('choice'))
@@ -299,6 +306,58 @@ assert.equal(live.speechRequests, 3)
 assert.deepEqual(live.pose(), neutral)
 live.controller.dispose()
 assert.ok(live.preparations.every(({ signal }) => signal.aborted))
+
+const ordinary = await fixture({ durationMs: 3600 })
+const normalReply = 'A short story about a customer facing the problem gives your audience a reason to care about the data. Which audience would you like to reach?'
+ordinary.controller.onFrame(reply('normal-director-reply', undefined, normalReply))
+await ordinary.at(500)
+ordinary.media(580)
+assert.deepEqual(ordinary.pose(), neutral)
+ordinary.media(1460)
+assert.deepEqual(ordinary.pose().hands, { kind: 'present', progress: 1 })
+ordinary.media(2100)
+assert.deepEqual(ordinary.pose(), neutral)
+ordinary.endAudio()
+await ordinary.at(501)
+ordinary.media(720)
+assert.equal(ordinary.pose().hands?.kind, 'present')
+ordinary.media(1280)
+assert.deepEqual(ordinary.pose(), neutral)
+ordinary.controller.dispose()
+
+const question = await fixture({ durationMs: 1750 })
+question.controller.onFrame({
+  type: 'action_request', message_id: 'normal-question-card',
+  payload: {
+    companion_state: 'waiting', spoken: 'Who is this presentation for?',
+    prompt_text: 'Can you tell me a bit about the audience?',
+    question_set: { id: 'q-set', questions: [{ id: 'audience', text: 'Who is this presentation for?' }] },
+    actions: [{ label: 'Skip', value: 'skip_questions' }],
+  },
+})
+await question.at(500)
+assert.equal(question.plays[0].hooks.text, 'Please answer the questions below.')
+assert.equal(question.plays[0].hooks.alignHumanSpeech, true)
+question.media(610)
+assert.deepEqual(question.pose().hands, { kind: 'present', progress: 1 })
+question.media(1060)
+assert.deepEqual(question.pose(), neutral)
+question.endAudio()
+question.controller.readQuestionSetAloud()
+await question.at(501)
+question.media(610)
+assert.equal(question.pose().hands?.kind, 'present')
+question.controller.dispose()
+
+const opening = await fixture()
+opening.controller.onFrame(reply('greeting', undefined, 'Hi there!'))
+await opening.at(195)
+assert.equal(opening.pose().head?.kind, 'greeting')
+assert.equal(opening.pose().hands, null)
+await opening.at(500)
+opening.media(610)
+assert.deepEqual(opening.pose(), neutral)
+opening.controller.dispose()
 
 const audioOnly = await fixture({ mode: 'audio' })
 audioOnly.controller.onFrame(reply('audio-only', undefined, turn))
