@@ -21,11 +21,12 @@ import ts from 'typescript'
 import { stripChatV2FixV } from './studio-chat-v2-fix-v-strip.mjs' // CHAT-V2-FIX-V (PK-2012-P slice V): slice V's registry and package.json lines (and nothing else of this change's files) are put aside first, as slice M's put-back does for this change
 import { stripChatV2FixK2 } from './studio-chat-v2-fix-k2-strip.mjs' // CHAT-V2-FIX-K2 (PK-2012-P slice K2): slice K2's lines come out of every file this proof reads
 import { stripChatV2FixS } from './studio-chat-v2-fix-s-strip.mjs' // CHAT-V2-FIX-S (PK-2012-P slice S): slice S's lines come out of the files this proof reads (its registry and package.json lines, its thread lines, its lines in the older proofs it teaches)
+import { stripChatV2FixF } from './studio-chat-v2-fix-f-strip.mjs' // CHAT-V2-FIX-F (PK-2012-P slice F): slice F's lines come out of every file this proof reads
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
 // The base: origin/uat when this was built (c164634e: PK-2012-K, PK-2012-L slices A to D, L2, the PK-2012-P prep (PR 736) and slice M (PR 737)). Set STUDIO_CHAT_V2_FIX_R_BASE for another one.
 const BASE_COMMIT = process.env.STUDIO_CHAT_V2_FIX_R_BASE || 'c164634e'
-const read = rel => stripChatV2FixK2(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')) // CHAT-V2-FIX-K2 (PK-2012-P slice K2): files are read without slice K2's lines (its registry and package.json lines, and its marked lines in the strips it widened)
+const read = rel => stripChatV2FixK2(rel, stripChatV2FixF(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // CHAT-V2-FIX-K2 (PK-2012-P slice K2): files are read without slice K2's lines (its registry and package.json lines, and its marked lines in the strips it widened) // CHAT-V2-FIX-F (PK-2012-P slice F): slice F's lines come out first
 const git = args => execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
 const haveBase = (() => { try { git(['cat-file', '-e', `${BASE_COMMIT}^{commit}`]); return true } catch { return false } })()
 const baseCache = new Map()
@@ -71,7 +72,7 @@ for (const rel of CHAT_V2_FIX_R_NEW_FILES) ok(fs.existsSync(path.join(repoRoot, 
 eq(stripChatV2FixR('lib/other.ts', 'a // CHAT-V2-FIX-R\n'), 'a // CHAT-V2-FIX-R\n', 'any other file is returned as it is')
 eq(stripChatV2FixR(HISTORY, null), null, 'a missing text is returned as it is')
 if (haveBase) {
-  const read = rel => stripChatV2FixK(rel, stripChatV2FixK2(rel, stripChatV2FixS(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))) // CHAT-V2-FIX-K: in this block, files are read as they are without slice K's lines // CHAT-V2-FIX-K2 (PK-2012-P slice K2): slice K2's lines come out first // CHAT-V2-FIX-S (PK-2012-P slice S): and slice S's before them
+  const read = rel => stripChatV2FixK(rel, stripChatV2FixK2(rel, stripChatV2FixS(rel, stripChatV2FixF(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))))) // CHAT-V2-FIX-K: in this block, files are read as they are without slice K's lines // CHAT-V2-FIX-K2 (PK-2012-P slice K2): slice K2's lines come out first // CHAT-V2-FIX-S (PK-2012-P slice S): and slice S's before them // CHAT-V2-FIX-F (PK-2012-P slice F): and slice F's before those
   for (const rel of [...CHAT_V2_FIX_R_FILES, ...CHAT_V2_FIX_R_PIN_FILES, REGISTRY, PACKAGE]) {
     const base = baseSource(rel), now = stripChatV2FixV(rel, read(rel)) // CHAT-V2-FIX-V (PK-2012-P slice V): slice V's registry and package.json lines are put aside first
     ok(base !== null, `${rel} is in the base`)

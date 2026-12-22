@@ -21,6 +21,7 @@ import "./studio-chat-v2-thread.css"
 import { CHAT_V2_THREAD_WORDS } from "@/lib/studio-chat-v2-thread" // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the words under their own name, for the companion's below
 import { useStudioCompanion } from "@/hooks/use-studio-companion" // CHAT-V2-FIX-K
 import { keepRootUnscrolled, scrollViewportToEnd } from "@/components/builder/chat-v2/studio-chat-v2-fix-s" // CHAT-V2-FIX-S (PK-2012-P slice S; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the thread scrolls its viewport only, never the ScrollArea root above it
+import { CHAT_V2_TRAIL_WORDS, chatV2TrailOutlineWords, chatV2TrailSlideCount, studioChatV2Trail, type ChatV2TrailEntry } from "@/lib/studio-chat-v2-trail" // CHAT-V2-FIX-F (PK-2012-P slice F, F3; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): what the reopened deck's saved rows and Director's sync said
 
 export { studioChatV2On } from "@/lib/studio-chat-v2-thread"
 
@@ -202,6 +203,14 @@ function AskLine({ line, prompt }: { line: ChatV2AskLine; prompt: string }) {
   return <p data-studio-chat-v2-answered="earlier"><Minus size={15} {...ICON} /><span>{prompt ? `${W.earlier} · ${prompt}` : W.earlier}</span></p>
 }
 
+/** CHAT-V2-FIX-F: this session's entry in the store (null until a reopened deck is restored; the server's store is never fed). Only useState and useEffect, as slice K's hook (the older proofs' small hook runners have those two). */ // CHAT-V2-FIX-F
+function useChatV2FixFTrail(sessionId: string | null | undefined): ChatV2TrailEntry | null { // CHAT-V2-FIX-F
+  const [entry, setEntry] = useState<ChatV2TrailEntry | null>(() => studioChatV2Trail.get(sessionId)) // CHAT-V2-FIX-F
+  useEffect(() => { const sync = () => setEntry(studioChatV2Trail.get(sessionId)); sync(); return studioChatV2Trail.subscribe(sync) }, [sessionId]) // CHAT-V2-FIX-F
+  return entry // CHAT-V2-FIX-F
+} // CHAT-V2-FIX-F
+/** CHAT-V2-FIX-F: a saved outline or deck-ready frame the thread would draw as nothing, as one quiet line ("Outline · 10 slides", "Deck ready"). */ // CHAT-V2-FIX-F
+function ChatV2FixFTrailLine({ kind, words }: { kind: "outline" | "deck"; words: string }) { return <p data-studio-chat-v2-answered="trail" data-studio-chat-v2-trail={kind}>{kind === "deck" ? <Check size={15} {...ICON} /> : <Minus size={15} {...ICON} />}<span>{words}</span></p> } // CHAT-V2-FIX-F
 function ThinkingLine({ text, fading }: { text: string; fading: boolean }) {
   return <p data-studio-chat-v2-thinking="" data-fading={fading ? "true" : undefined}><Loader2 size={14} {...ICON} data-studio-chat-v2-thread-spin="" />{text}</p>
 }
@@ -351,6 +360,7 @@ export function StudioChatV2Thread(props: StudioChatV2ThreadProps) {
   const W = { ...CHAT_V2_THREAD_WORDS, maya: useStudioCompanion().name } // CHAT-V2-FIX-K: the speaker's name is the conversation's companion (shadows the module's W, whose maya is "Maya", in this component only)
   const { rows, sessionId, removedIds, fadingIds, historicalActions, building = false, restoring = false, strawmanChat = false, messagesEndRef, renderAsk, renderBulk, renderOutline, renderUndo } = props
   const now = props.now ?? Date.now
+  const chatV2FixF = useChatV2FixFTrail(sessionId) // CHAT-V2-FIX-F: this session's restore (saved row ids) and Director's sync; null until a reopened deck is restored
   const rootRef = useRef<HTMLDivElement>(null)
   // an outline gate the build moved past stays "started on its own" for this page load after the build (the policy marks it an earlier step once the deck is final)
   const autoSeen = useRef(new Set<string>())
@@ -363,12 +373,19 @@ export function StudioChatV2Thread(props: StudioChatV2ThreadProps) {
     const line = chatV2AskLine(rows, index, ask, status, { autoStarted: autoStarted.has(ask.message_id), building })
     return <AskLine line={line} prompt={typeof ask.payload?.prompt_text === "string" ? ask.payload.prompt_text : ""} />
   }
+  const chatV2FixFSaved = (frame: Row | undefined): boolean => !!frame && !!chatV2FixF?.restoredIds.has(String(frame.message_id)) // CHAT-V2-FIX-F: a frame from the saved rows (restored rows only)
+  const chatV2FixFCombined = (row: Row, ready: string | null, ask: Row | undefined, index: number): ReactNode | null => { // CHAT-V2-FIX-F: a saved outline + deck-ready pair: the outline drawn as nothing (strawman chat) and a deck-ready frame with no words of its own become quiet lines; the rest as before
+    const outlineLine = strawmanChat && chatV2FixFSaved(row.slideUpdate), deckLine = !ready && chatV2FixFSaved(row.presentationUrl) // CHAT-V2-FIX-F
+    if (!outlineLine && !deckLine) return null // CHAT-V2-FIX-F
+    return <>{outlineLine ? <ChatV2FixFTrailLine kind="outline" words={chatV2TrailOutlineWords(chatV2TrailSlideCount(row.slideUpdate))} /> : row.slideUpdate ? renderOutline(row.slideUpdate) : null}{ready ? <p data-studio-chat-v2-ready="">{ready}</p> : deckLine ? <ChatV2FixFTrailLine kind="deck" words={CHAT_V2_TRAIL_WORDS.deckReady} /> : null}{ask ? askNode(ask, index) : null}</> // CHAT-V2-FIX-F
+  } // CHAT-V2-FIX-F
   const draw = (row: Row, index: number): Drawn | null => {
     if (row.messageType === "user") return { speaker: "user", key: String(row.id), node: <UserBubble row={row} format={props.formatClock} /> }
     const key = String(row.message_id || row.id)
     if (row.type === "combined_strawman") {
       const ask = row.actionRequest as Row | undefined
       const ready = typeof row.presentationUrl?.payload?.message === "string" && row.presentationUrl.payload.message.trim() ? row.presentationUrl.payload.message.trim() : null
+      const chatV2FixFNode = chatV2FixFCombined(row, ready, ask, index); if (chatV2FixFNode) return { speaker: "maya", key, node: chatV2FixFNode } // CHAT-V2-FIX-F
       // no "ready" result card (U10, R7): Maya's own words stay, as plain text; the canvas and the toolbar show the deck
       return { speaker: "maya", key, node: <>{row.slideUpdate ? renderOutline(row.slideUpdate) : null}{ready ? <p data-studio-chat-v2-ready="">{ready}</p> : null}{ask ? askNode(ask, index) : null}</> }
     }
@@ -388,9 +405,11 @@ export function StudioChatV2Thread(props: StudioChatV2ThreadProps) {
       return { speaker: "maya", key, node: askNode(row, index) }
     }
     if (row.type === "slide_update") {
+      if (strawmanChat && row.payload?.is_blank !== true && chatV2FixFSaved(row)) return { speaker: "maya", key, node: <ChatV2FixFTrailLine kind="outline" words={chatV2TrailOutlineWords(chatV2TrailSlideCount(row))} /> } // CHAT-V2-FIX-F: a saved outline the strawman chat draws as nothing
       if (row.payload?.is_blank === true || strawmanChat) return null
       return { speaker: "maya", key, node: renderOutline(row) }
     }
+    if (row.type === "presentation_url" && chatV2FixFSaved(row)) return { speaker: "maya", key, node: <ChatV2FixFTrailLine kind="deck" words={CHAT_V2_TRAIL_WORDS.deckReady} /> } // CHAT-V2-FIX-F: a saved deck-ready frame, one quiet line
     return null // presentation_url and anything else: the deck itself is on the canvas
   }
 
@@ -425,6 +444,7 @@ export function StudioChatV2Thread(props: StudioChatV2ThreadProps) {
   return (
     <div ref={rootRef} data-studio-chat-v2-thread="true">
       {props.historyFailed ? <StudioChatV2HistoryFailed onRetry={props.historyFailed.onRetry} /> : null}
+      {chatV2FixF?.notSaved ? <p data-studio-chat-v2-gap="" data-studio-chat-v2-not-saved="" role="note"><Info size={14} {...ICON} /><span>{CHAT_V2_TRAIL_WORDS.notSaved}</span></p> : null}{/* CHAT-V2-FIX-F: neither store has this deck's earlier conversation: one quiet line at the top, in the after-reload line's look */}
       {showLoading ? <LoadingRows /> : props.welcome}
       {lastGap ? <GapLine kinds={lastGap} /> : null}
       {items.map(item => {

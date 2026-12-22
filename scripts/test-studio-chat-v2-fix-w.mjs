@@ -15,6 +15,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
+import { stripChatV2FixF } from './studio-chat-v2-fix-f-strip.mjs' // CHAT-V2-FIX-F (PK-2012-P slice F): slice F's lines come out of every file this proof reads
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
 const nodeRequire = createRequire(path.join(repoRoot, 'package.json'))
@@ -24,7 +25,7 @@ const { renderToStaticMarkup } = nodeRequire('react-dom/server')
 // The base: uat 33b713a2 (PK-2012-K, the L slices and the PK-2012-P slices R, M, V, K and K2 merged). Set STUDIO_CHAT_V2_FIX_W_BASE for another one. Other PK-2012-P slices' lines (registry, package.json, the message box) are put aside on BOTH sides
 // (dropOtherP), so a base that already has them, or one that gets them later (merged beside this change), does not matter.
 const BASE_COMMIT = process.env.STUDIO_CHAT_V2_FIX_W_BASE || '33b713a2'
-const read = rel => fs.readFileSync(path.join(repoRoot, rel), 'utf8')
+const read = rel => stripChatV2FixF(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')) // CHAT-V2-FIX-F (PK-2012-P slice F): files are read without slice F's lines (its registry and package.json lines, and its lines in the older proofs it taught, slice K2's among them)
 const git = args => execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
 const baseCache = new Map()
 function baseSource(rel) {

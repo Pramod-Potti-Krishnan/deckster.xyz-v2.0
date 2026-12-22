@@ -13,6 +13,8 @@ import { debugLog } from '@/lib/debug-log'
 import { directorHistoryTimestamp, missingDirectorUserTurns } from '@/lib/director-chat-history'
 import { missingDirectorUserTurnsPaired, pairedHistoryReplayIds } from '@/lib/director-chat-history' // CHAT-V2-FIX-R (PK-2012-P slice R, F4; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): a replayed turn that pairs with one of yours is neither added again nor saved again
 import { studioChatV2On } from '@/lib/studio-chat-v2' // CHAT-V2-FIX-R
+import { chatV2TrailFromRows, chatV2TrailHasDeck, studioChatV2Trail } from '@/lib/studio-chat-v2-trail' // CHAT-V2-FIX-F (PK-2012-P slice F, F3; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): an old deck's saved rows decide the forced replay and the "wasn't saved" line
+import { isHistoryReplayId } from '@/lib/director-chat-history' // CHAT-V2-FIX-F: a replayed turn with no twin (msg_hist_…) is saved once, not held
 import { getLayoutServiceUrl, LAYOUT_URL_CONFIG_ERROR, LAYOUT_VIEWER_URL_POLICY } from '@/lib/layout-service-client'
 import { fetchLayoutWithTicket } from '@/lib/studio-layout-api-ticket' // ROW5-BROWSER-TICKET
 import { recoverRestoredLayoutViewerUrls } from '@/lib/layout-viewer-url-policy'
@@ -54,6 +56,7 @@ export interface StudioFrontendTranscriptReceipt {
 
 /** NEXT_PUBLIC_STUDIO_SESSION_OPEN_READ_ONLY: a write that Director's frames make on their own; the persistence hook ignores the mark with the flag off. */
 const PASSIVE_WRITE = { passive: true } as const
+const CHAT_V2_FIX_F_TRAIL_WRITE = { passive: true, trail: true } as const // CHAT-V2-FIX-F: Director's replay of a turn the saved rows lack goes straight to the save queue (an opened session's quiet period neither holds it nor ends)
 
 interface UseBuilderSessionParams {
   user: any
@@ -262,6 +265,7 @@ export function useBuilderSession({
             id: m.message_id,
             text: text.substring(0, 50)
           });
+          if (studioChatV2On() && isHistoryReplayId(m.message_id)) { persistence.queueMessage({ message_id: m.message_id, session_id: currentSessionId, timestamp: m.timestamp, type: 'chat_message', payload: attachments.length > 0 ? { text, attachments } : { text } } as DirectorMessage, text, CHAT_V2_FIX_F_TRAIL_WRITE); return } // CHAT-V2-FIX-F: a replayed turn of yours with no twin is saved once now, so the trail lives in the saved rows from then on
           persistence.queueMessage({
             message_id: m.message_id,
             session_id: currentSessionId,
@@ -660,6 +664,7 @@ export function useBuilderSession({
               setIsResumedSession(false)
               debugLog('📝 Existing session but no messages - will auto-connect')
             }
+            if (studioChatV2On()) studioChatV2Trail.restored(session.id, chatV2TrailFromRows(session.messages, chatV2TrailHasDeck(session))) // CHAT-V2-FIX-F: what the saved rows hold (yours, Maya's, the deck's milestones), before the socket opens: no Maya line saved for a deck -> the socket asks Director for its history
             // A stale, adopted, failed or ambiguous load cannot issue display
             // provenance. Preserve the existing restoration/persistence path.
             if (transcriptScopeRef.current === transcriptScope
@@ -969,6 +974,7 @@ export function useBuilderSession({
     for (const msg of messages) {
       if (persistedMessageIdsRef.current.has(msg.message_id)) continue
       if (chatV2FixRPaired?.has(msg.message_id)) { persistedMessageIdsRef.current.add(msg.message_id); if ((msg as any).role === 'user') userMessageIdsRef.current.add(msg.message_id); continue } // CHAT-V2-FIX-R: a paired replay is never saved (its twin is); an unpaired one is saved once, as before
+      if (studioChatV2On() && isHistoryReplayId(msg.message_id) && msg.type === 'chat_message' && (msg as any).payload?.ephemeral !== true) { const chatV2FixFUser = (msg as any).role === 'user'; persistedMessageIdsRef.current.add(msg.message_id); if (chatV2FixFUser) userMessageIdsRef.current.add(msg.message_id); persistence.queueMessage(msg, chatV2FixFUser ? ((msg as any).payload?.text || (msg as any).content || '') : undefined, CHAT_V2_FIX_F_TRAIL_WRITE); continue } // CHAT-V2-FIX-F: an unpaired replay is saved once now (the trail write), not held until you act
 
       if ((msg as any).role === 'user') {
         const userText = (msg as any).payload?.text || (msg as any).content || '';
