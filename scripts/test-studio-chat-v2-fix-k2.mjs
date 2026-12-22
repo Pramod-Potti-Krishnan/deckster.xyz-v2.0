@@ -28,6 +28,7 @@ import ts from 'typescript'
 import {
   CHAT_V2_FIX_K2_FILES, CHAT_V2_FIX_K2_MARKER_RE, CHAT_V2_FIX_K2_PIN_FILES, CHAT_V2_FIX_K2_PIN_LINE_RE, CHAT_V2_FIX_K2_NEW_FILES, CHAT_V2_FIX_K2_REWRITES, CHAT_V2_FIX_K2_SCOPE_FILES, stripChatV2FixK2,
 } from './studio-chat-v2-fix-k2-strip.mjs'
+import { stripChatV2FixS } from './studio-chat-v2-fix-s-strip.mjs' // CHAT-V2-FIX-S (PK-2012-P slice S): slice S's lines come out of the files this proof reads (its registry and package.json lines, its thread lines, its lines in the older proofs it teaches)
 import { CHAT_V2_FIX_K_MARKER_RE, stripChatV2FixK } from './studio-chat-v2-fix-k-strip.mjs'
 import { CHAT_V2_MARKER_RE, stripChatV2 } from './studio-chat-v2-strip.mjs'
 import { CHAT_V2_MID_A_MARKER_RE } from './studio-chat-v2-mid-a-strip.mjs'
@@ -43,7 +44,7 @@ const nodeRequire = createRequire(path.join(repoRoot, 'package.json'))
 const React = nodeRequire('react')
 const { renderToStaticMarkup } = nodeRequire('react-dom/server')
 const BASE_COMMIT = process.env.STUDIO_CHAT_V2_FIX_K2_BASE || '70ec4876'
-const read = rel => stripChatV2FixW(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')) // CHAT-V2-FIX-W (PK-2012-P slice W): files are read without slice W's lines (its registry, package.json and message box lines)
+const read = rel => stripChatV2FixS(rel, stripChatV2FixW(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // CHAT-V2-FIX-W (PK-2012-P slice W): files are read without slice W's lines // CHAT-V2-FIX-S (PK-2012-P slice S): and without slice S's lines (registry, package.json, thread, and its lines in the older proofs it teaches)
 const git = args => execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
 function baseSource(rel) {
   try { git(['cat-file', '-e', `${BASE_COMMIT}^{commit}`]); return git(['show', `${BASE_COMMIT}:${rel}`]) } catch { return null }

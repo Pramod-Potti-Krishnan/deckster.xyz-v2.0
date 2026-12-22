@@ -246,6 +246,8 @@ function dropOtherP(rel, text) {
   if (rel === REGISTRY) return text.replace(/^.*import\('\.\/studio-chat-v2-fix-(?!w-)[a-z0-9]+-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, PK-2012-P slice (?!W\b)[A-Z][A-Z0-9]*\b.*\n/gm, '')
   if (rel === PACKAGE) return text.replace(/^ {4}"test:studio-chat-v2-fix-(?!w")[a-z0-9]+": "node scripts\/test-studio-chat-v2-fix-(?!w\.)[a-z0-9]+\.mjs",\n/gm, '')
   if (rel === BOX) return text.split('\n').filter(line => !OTHER_P_MARK.test(line)).join('\n')
+  // CHAT-V2-FIX-S (PK-2012-P slice S): slice S composes its strip into slice K2's proof's `read` line; put this change's own line back, then drop S's marked lines (its import) like any other slice's
+  if (rel === K2_TEST) return text.replace(/^const read = rel => stripChatV2FixS\(rel, stripChatV2FixW\(rel, (fs\.readFileSync\(path\.join\(repoRoot, rel\), 'utf8'\))\)\) \/\/ CHAT-V2-FIX-W \(PK-2012-P slice W\): files are read without slice W's lines \/\/ CHAT-V2-FIX-S.*$/m, (_, r) => `const read = rel => stripChatV2FixW(rel, ${r}) // CHAT-V2-FIX-W (PK-2012-P slice W): files are read without slice W's lines (its registry, package.json and message box lines)`).split('\n').filter(line => !OTHER_P_MARK.test(line)).join('\n')
   return text
 }
 function identitySuite(o = {}) {
@@ -289,7 +291,7 @@ function identitySuite(o = {}) {
   const k2 = text(K2_STRIP)
   match(k2, /^import \{ stripChatV2FixW \} from '\.\/studio-chat-v2-fix-w-strip\.mjs' \/\/ CHAT-V2-FIX-W/m, "slice K2's strip imports this change's (a marked line)")
   match(k2, /^  text = stripChatV2FixW\(rel, text\) \/\/ CHAT-V2-FIX-W/m, '... and calls it first (a marked line)')
-  match(text(K2_TEST), /^const read = rel => stripChatV2FixW\(rel, fs\.readFileSync\(path\.join\(repoRoot, rel\), 'utf8'\)\) \/\/ CHAT-V2-FIX-W/m, "slice K2's proof reads through this change's strip")
+  match(dropOtherP(K2_TEST, text(K2_TEST)), /^const read = rel => stripChatV2FixW\(rel, fs\.readFileSync\(path\.join\(repoRoot, rel\), 'utf8'\)\) \/\/ CHAT-V2-FIX-W/m, "slice K2's proof reads through this change's strip")
   eq(stripChatV2('scripts/studio-later-changes.mjs', "a\n  ...(await import('./studio-chat-v2-fix-w-strip.mjs')).X, // LATER-CHANGE: DECK-1, PK-2012-P slice W words (NEXT_PUBLIC_STUDIO_CHAT_V2)\nb\n"), 'a\nb\n', "K's strip takes this change's registry line out (the one-letter PK-2012-P rule)")
   for (const rel of CHAT_V2_FIX_W_NEW_FILES) { ok(fs.existsSync(path.join(repoRoot, rel)), `${rel} exists`); if (haveBase) eq(baseSource(rel), null, `${rel} is new`) }
   for (const rel of [...CHAT_V2_FIX_W_FILES, ...CHAT_V2_FIX_W_NEW_FILES, ...CHAT_V2_FIX_W_PIN_FILES, REGISTRY, PACKAGE]) { ok(CHAT_V2_FIX_W_SCOPE_FILES.has(rel), `scope: ${rel}`); ok(LATER_CHANGE_FILES.has(rel), `registered scope: ${rel}`) }
@@ -584,7 +586,7 @@ const mutants = [
   [PACKAGE, '    "test:studio-chat-v2-fix-w": "node scripts/test-studio-chat-v2-fix-w.mjs",\n', '', 'no package script', identitySuite],
   [K2_STRIP, "  text = stripChatV2FixW(rel, text) // CHAT-V2-FIX-W", "  // CHAT-V2-FIX-W", "slice K2's strip no longer takes this change's lines out", identitySuite],
   [K2_STRIP, "import { stripChatV2FixW } from './studio-chat-v2-fix-w-strip.mjs' // CHAT-V2-FIX-W", "import { stripChatV2FixW } from './studio-chat-v2-fix-w-strip.mjs'", "slice K2's strip import unmarked", identitySuite],
-  [K2_TEST, "const read = rel => stripChatV2FixW(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')) // CHAT-V2-FIX-W", "const read = rel => fs.readFileSync(path.join(repoRoot, rel), 'utf8') // CHAT-V2-FIX-W", "slice K2's proof reads the files as they are", identitySuite],
+  [K2_TEST, "stripChatV2FixW(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))", "fs.readFileSync(path.join(repoRoot, rel), 'utf8')", "slice K2's proof reads the files as they are", identitySuite],
 ]
 for (const [file, from, to, name, suite] of mutants) {
   if (suite === identitySuite && !haveBase) { console.log(`(no base commit in this clone: the mutant "${name}" is skipped)`); continue }

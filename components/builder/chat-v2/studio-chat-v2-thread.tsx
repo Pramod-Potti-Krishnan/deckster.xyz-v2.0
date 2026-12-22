@@ -20,6 +20,7 @@ import {
 import "./studio-chat-v2-thread.css"
 import { CHAT_V2_THREAD_WORDS } from "@/lib/studio-chat-v2-thread" // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the words under their own name, for the companion's below
 import { useStudioCompanion } from "@/hooks/use-studio-companion" // CHAT-V2-FIX-K
+import { keepRootUnscrolled, scrollViewportToEnd } from "@/components/builder/chat-v2/studio-chat-v2-fix-s" // CHAT-V2-FIX-S (PK-2012-P slice S; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the thread scrolls its viewport only, never the ScrollArea root above it
 
 export { studioChatV2On } from "@/lib/studio-chat-v2-thread"
 
@@ -317,12 +318,15 @@ function useStickToBottom(rootRef: RefObject<HTMLDivElement | null>, endRef: Ref
     const native = HTMLElement.prototype.scrollIntoView
     // the page and the list scroll to the end anchor when something arrives; while you read higher up, say so instead of moving you
     Object.defineProperty(end, "scrollIntoView", { configurable: true, writable: true, value: (arg?: boolean | ScrollIntoViewOptions) => { if (stuck.current) native.call(end, arg); else setShow(true) } })
+    Object.defineProperty(end, "scrollIntoView", { configurable: true, writable: true, value: (arg?: boolean | ScrollIntoViewOptions) => { if (stuck.current) scrollViewportToEnd(viewport, end, arg); else setShow(true) } }) // CHAT-V2-FIX-S: replaces the line above: the same alignment, in the viewport only (the native call also scrolled the overflow-hidden ScrollArea root: a chat opened from Past chats was drawn in a thin strip, white below)
     viewport.addEventListener("scroll", onScroll, { passive: true })
     for (const type of ["wheel", "touchmove", "pointerdown", "keydown"] as const) scope.addEventListener(type, intent, { passive: true })
+    const unpinRoot = keepRootUnscrolled(viewport) // CHAT-V2-FIX-S: the ScrollArea root (scope) never stays scrolled: put back now and whenever anything moves it (a card's own scrollIntoView, focus)
     return () => {
       delete (end as unknown as { scrollIntoView?: unknown }).scrollIntoView
       viewport.removeEventListener("scroll", onScroll)
       for (const type of ["wheel", "touchmove", "pointerdown", "keydown"] as const) scope.removeEventListener(type, intent)
+      unpinRoot() // CHAT-V2-FIX-S
     }
   }, [rootRef, endRef])
   useEffect(() => {
@@ -333,6 +337,8 @@ function useStickToBottom(rootRef: RefObject<HTMLDivElement | null>, endRef: Ref
     stuck.current = true
     setShow(false)
     const end = endRef.current
+    const viewport = rootRef.current?.closest<HTMLElement>("[data-radix-scroll-area-viewport]") // CHAT-V2-FIX-S
+    if (end && viewport) { scrollViewportToEnd(viewport, end, { behavior: "smooth", block: "end" }); return } // CHAT-V2-FIX-S: "New messages" scrolls the viewport only (the native call below stays for a thread drawn outside a ScrollArea)
     if (end) HTMLElement.prototype.scrollIntoView.call(end, { behavior: "smooth", block: "end" })
   }
   return { show, jump }
