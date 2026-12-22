@@ -32,7 +32,7 @@ if (process.argv[2] === '--check-routes') {
     if (claim instanceof Error) throw claim;
     return claim;
   };
-  const { GET } = await import('../../../app/api/avatar/pilot/maya-call/[...path]/route.ts');
+  const { GET, HEAD } = await import('../../../app/api/avatar/pilot/maya-call/[...path]/route.ts');
   const { PILOT_HOST } = await import('../../../lib/avatar-pilot.ts');
   const index = JSON.parse(readFileSync(join(output, 'index.json'), 'utf8'));
   assert.equal(sha(readFileSync(join(output, 'index.json'))), '1078adac36339b1a68a8931678599f8ff243b04fa50075b435524c8488314861');
@@ -81,9 +81,30 @@ if (process.argv[2] === '--check-routes') {
   const allowed = await req(sample, PILOT_HOST, '__Secure-next-auth.session-token=' + good);
   assert.equal(allowed.status, 200);
   assert.equal(sha(Buffer.from(await allowed.arrayBuffer())), index.files['motion/rest.webp'].sha256);
+  const probe = (parts, host, token) => HEAD(new NextRequest(`https://${host}/api/avatar/pilot/maya-call/${parts.join('/')}`, {
+    method: 'HEAD', headers: { host, ...(token ? { cookie: '__Secure-next-auth.session-token=' + token } : {}) },
+  }), { params: Promise.resolve({ path: parts }) });
+  for (const [value, expected] of [['true', 'enabled'], ['false', 'disabled'], ['TRUE', 'disabled']]) {
+    process.env.STUDIO_AVATAR_UAT_MAYA_CALL_ENABLED = value;
+    const capability = await probe(sample, PILOT_HOST, good);
+    assert.equal(capability.status, 204);
+    assert.equal(capability.headers.get('x-studio-maya-call'), expected);
+    assert.equal(capability.headers.get('cache-control'), 'private, no-store');
+    assert.equal(await capability.text(), '');
+  }
+  for (const [parts, host, token] of [[sample, PILOT_HOST, ''], [sample, PILOT_HOST, bad],
+    [sample, 'deckster.xyz', good], [['face', 'rest.webp'], PILOT_HOST, good]]) {
+    const denied = await probe(parts, host, token);
+    await missing(denied);
+    assert.equal(denied.headers.get('x-studio-maya-call'), null);
+  }
+  process.env.STUDIO_AVATAR_UAT_MAYA_CALL_ENABLED = 'true';
+  process.env.STUDIO_AVATAR_UAT_PILOT_ENABLED = 'false';
+  assert.equal((await probe(sample, PILOT_HOST, good)).headers.get('x-studio-maya-call'), 'disabled');
+  process.env.STUDIO_AVATAR_UAT_PILOT_ENABLED = 'true';
   process.env.STUDIO_AVATAR_UAT_MAYA_CALL_ENABLED = 'false';
   await missing(await req(sample, PILOT_HOST, '__Secure-next-auth.session-token=' + good));
-  console.log(JSON.stringify({ status: 'PASS', assets: checked, cookieCodec: true, networkCalls: 0 }));
+  console.log(JSON.stringify({ status: 'PASS', assets: checked, capabilityHeader: true, cookieCodec: true, networkCalls: 0 }));
   process.exit(0);
 }
 const run = process.argv[2];

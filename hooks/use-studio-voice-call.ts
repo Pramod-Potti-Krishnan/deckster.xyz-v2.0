@@ -13,7 +13,7 @@ import { STUDIO_VOICE_CALL_CC_ENABLED, getVoiceCallAnswerSubmitter, readVoiceCal
 import type { CompanionCallMenuProps } from '@/components/builder/voice-call/companion-call-menu' // VOICE-CALL-CC
 import type { VoiceCallQuestionSheetProps } from '@/components/builder/voice-call/voice-call-question-sheet' // VOICE-CALL-CC
 import { useStudioCompanionSession } from '@/hooks/use-studio-companion' // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2 with the Studio shell, default off): the conversation's companion
-import { PILOT_HOST } from '@/lib/avatar-pilot'
+import { checkMayaCallAvailability, isMayaVideoCallTarget, type MayaCallAvailability } from '@/lib/avatar-pilot-call'
 
 export interface UseStudioVoiceCallOptions {
   /** The Studio shell (the call needs the flag too, read here). Off: nothing is loaded, listened to, timed or asked for. */
@@ -58,10 +58,13 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
   const [Stage, setStage] = useState<ComponentType<VoiceCallStageProps> | null>(null)
   const [companion, setCompanion] = useState<string>(() => (STUDIO_VOICE_CALL_UI_ENABLED ? readCompanionChoice(deviceStorage(), STUDIO_VOICE_COMPANION) : STUDIO_VOICE_COMPANION)) // this device's character (Felix unless it chose Bob)
   const chatV2Companion = useStudioCompanionSession(sessionKey) // CHAT-V2-FIX-K: the conversation's companion, which the call shows (null with the switch off: the call goes on as before); this device's own pick is not used then
-  const mayaBehaviorOn = process.env.STUDIO_AVATAR_MAYA_CALL_BUILD === 'true' && STUDIO_VOICE_TIMING_SIGNAL_ENABLED &&
-    typeof window !== 'undefined' && window.location.protocol === 'https:' && window.location.host === PILOT_HOST
-  const mayaBehaviorSession = mayaBehaviorOn && chatV2Companion?.id === 'maya' &&
-    (chatV2Companion.from === 'director' || chatV2Companion.from === 'lock') ? sessionKey : null
+  const mayaTarget = enabled && isMayaVideoCallTarget(chatV2Companion?.id ?? companion)
+  const [mayaAccess, setMayaAccess] = useState<{ sessionKey: string | null; status: MayaCallAvailability } | null>(null)
+  const mayaCallAvailability = mayaTarget && mayaAccess?.sessionKey === sessionKey
+    ? mayaAccess.status : 'pending'
+  const mayaBehaviorOn = STUDIO_VOICE_TIMING_SIGNAL_ENABLED && isMayaVideoCallTarget('maya')
+  const mayaBehaviorSession = mayaBehaviorOn && mayaTarget &&
+    (chatV2Companion?.from === 'director' || chatV2Companion?.from === 'lock') ? sessionKey : null
   const mayaBehaviorSessionRef = useRef(mayaBehaviorSession)
   mayaBehaviorSessionRef.current = mayaBehaviorSession
   if (chatV2Companion && companion !== chatV2Companion.id) setCompanion(chatV2Companion.id) // CHAT-V2-FIX-K: the call's character is the conversation's; a pick from anywhere else is undone before it is drawn
@@ -81,6 +84,18 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
   if (STUDIO_VOICE_CALL_CC_ENABLED) voiceIdRef.current = ccResolvedVoiceId // VOICE-CALL-CC
   const onSelectRoom = (nextRoom: VoiceCallRoom) => { if (!STUDIO_VOICE_CALL_CC_ENABLED) return; writeVoiceCallRoom(deviceStorage(), nextRoom); setCcRoom(nextRoom) } // VOICE-CALL-CC
   const onSelectCompanion = (nextPack: string) => { if (!STUDIO_VOICE_CALL_CC_ENABLED || !choices.includes(nextPack)) return; writeCompanionChoice(deviceStorage(), nextPack, STUDIO_VOICE_COMPANION); rememberMyCompanion(deviceStorage(), COMPANION_STORAGE_KEY, nextPack, mine); setCompanion(nextPack) } // VOICE-CALL-CC
+
+  useEffect(() => {
+    if (!mayaTarget) {
+      setMayaAccess(null)
+      return
+    }
+    const checks = new AbortController()
+    void checkMayaCallAvailability(checks.signal).then(status => {
+      if (!checks.signal.aborted) setMayaAccess({ sessionKey, status })
+    })
+    return () => checks.abort()
+  }, [mayaTarget, sessionKey])
 
   useEffect(() => {
     if (!enabled) return
@@ -187,7 +202,8 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
         onRetry: () => { void controller.startCall(controller.getSnapshot().mode) }, onDismissNotice: () => controller.dismissNotice(),
         ...(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED && resolvedVoiceId ? { voiceId: resolvedVoiceId, voiceChoices: VOICE_PROFILE_CHOICES, onSelectVoice } : {}), // VOICE-PRESENTER-PROFILE
         ...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED ? { getTimingSignal: controller.getTimingSignal } : {}), // VOICE-TIMING-SIGNAL
-        ...(mayaBehaviorSession ? { getMayaCallBehavior: controller.getMayaCallBehavior } : {}),
+        ...(mayaTarget ? { mayaCallAvailability } : {}),
+        ...(mayaBehaviorSession && mayaCallAvailability === 'enabled' ? { getMayaCallBehavior: controller.getMayaCallBehavior } : {}),
         ...(STUDIO_VOICE_CALL_CC_ENABLED ? { cc: { room: ccRoom, onSelectRoom, onSelectCompanion, voiceId: ccResolvedVoiceId ?? 'ava', onSelectVoice: (nextVoice: string) => { if (!isValidStockVoiceId(nextVoice)) return; writeStoredCompanionVoice(deviceStorage(), companion, nextVoice); voiceIdRef.current = nextVoice; setVoiceOverrides(prev => ({ ...prev, [companion]: nextVoice })) }, question: snapshot.activeQuestion ?? null, readingQuestions: Boolean(snapshot.readingQuestions), onReadQuestionsAloud: () => controller.readQuestionSetAloud(), onStopReadingQuestions: () => controller.stopReadingQuestions(), onSubmitAnswers: async (text: string, displayText?: string) => { const submitter = getVoiceCallAnswerSubmitter(); const activeQ = controller.getSnapshot().activeQuestion; controller.stopReadingQuestions(); if (submitter) { const result = await submitter(text, displayText, activeQ?.answerKey); if (result !== false) controller.dismissActiveQuestion() } else { await live.current.sendTurn(text); controller.dismissActiveQuestion() } }, onActionClick: async (action: VoiceAction, messageId: string, answerKey: string) => { controller.stopReadingQuestions(); await live.current.sendAction(action, messageId, answerKey); controller.dismissActiveQuestion() }, MenuComponent: ccComponents?.Menu ?? null, QuestionSheetComponent: ccComponents?.QuestionSheet ?? null } } : {}), // VOICE-CALL-CC
         ...(chatV2Companion ? { choices: [chatV2Companion.id], names: { ...names, [chatV2Companion.id]: chatV2Companion.name }, onChooseCompanion: () => {} } : {}), // CHAT-V2-FIX-K: no character switch during the call (one choice, so the stage draws no switch), and the companion's own name
       })

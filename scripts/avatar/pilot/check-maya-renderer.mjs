@@ -111,3 +111,81 @@ assert.deepEqual(writes, [])
 warp({ mouth: 'ah' }, 1)
 assert.deepEqual(writes, [304, 4])
 console.log('Maya renderer synthetic checks passed. Both tiers, admission, cancellation, readiness, fallback, desk, jaw, brow and alpha.')
+
+// Run the actual full-body player paint effect against synthetic canvas, React refs and a
+// pre-parsed catalog. No browser, media, network or calls. The legacy neutral must never load.
+const { readFileSync } = await import('node:fs')
+const { default: ts } = await import('typescript')
+const compiled = ts.transpileModule(readFileSync(new URL('../../../' + directory + 'companion-player.tsx', import.meta.url), 'utf8'), {
+  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText
+const mayaModule = await import(file(directory + 'maya-call-art'))
+const { PILOT_REVISION, PILOT_ENTRIES, pilotAssetRoot, checkedPilotEntry } = await import(file('lib/avatar-pilot'))
+const entry = PILOT_ENTRIES.find(e => e.id === 'maya')
+const packContext = { entry, revision: PILOT_REVISION, pilot: true, service: false }
+const savedFetch = globalThis.fetch
+for (const problem of ['rest.webp', 'context', 'module', 'eyes-front-half.webp', 'mouth-front-fv.webp', 'base-patch', 'pending-patch', 'none']) {
+  const fallback = ['rest.webp', 'context', 'module'].includes(problem)
+  const effects = [], bodies = []
+  const canvas = { dataset: {}, getContext: () => ({ clearRect() {}, drawImage() {} }) }
+  const fg = { canvas: {}, clearRect() {}, drawImage(image) { bodies.push(image.url) } }
+  const refs = [canvas, { dataset: {} }]
+  const state = [{
+    pilotSelection: PILOT_REVISION + '/maya/full/maya-call',
+    manifest: { size, neutral: 'neutral', frames: { neutral: { src: 'legacy-raised.webp' } } },
+    base: pilotAssetRoot('maya') + '/motion/', layered: {},
+  }, false, null]
+  let index = 0, raf, resume
+  const hooks = {
+    useState() { const i = index++; return [state[i], value => { state[i] = value }] },
+    useEffect(effect) { effects.push(effect) },
+    useRef(value) { return { current: refs.shift() ?? value } },
+  }
+  const imports = {
+    'react': hooks,
+    'react/jsx-runtime': { jsx() {}, jsxs() {} },
+    '@/lib/avatar-pilot': { pilotAssetRoot, checkedPilotEntry },
+    '@/lib/studio-voice-call-ui': { framingRect: () => ({ sw: 768 }), framedBox: () => ({ width: 640, height: 480 }) },
+    '@/lib/avatar-call-panel-scene': { paintCallPanelDesk() {} },
+    './layered-face': {
+      parsedLayeredFace: () => ({ ...face, heads: { neutral: { angle: 'front' } } }),
+      createLayeredPainter: () => Object.assign(() => {}, { isReady: () => problem !== 'base-patch', dispose() {} }),
+    },
+    './maya-call-art': mayaModule,
+  }
+  globalThis.document = { createElement: () => ({ getContext: () => problem === 'context' ? null : fg }) }
+  globalThis.requestAnimationFrame = fn => { raf = fn; return 1 }
+  globalThis.cancelAnimationFrame = () => {}
+  globalThis.fetch = async (...args) => {
+    if (problem === 'pending-patch' && args[0].endsWith('/eyes-front-half.webp')) await new Promise(resolve => { resume = resolve })
+    return savedFetch(...args)
+  }
+  failed = problem
+  requests.length = 0
+  const exports = {}
+  Function('require', 'exports', compiled)(name => {
+    if (name === './maya-call-art' && problem === 'module') throw new Error('Synthetic chunk failure')
+    return imports[name] ?? {}
+  }, exports)
+  exports.CompanionPlayer({ pack: 'maya', scene: 'idle', framing: 'full', size: 480, getLevel: () => 0,
+    packContext, pilotCallPortrait: true, mayaCallUpgrade: true, reducedMotion: false })
+  const cleanup = effects.at(-1)()
+  raf(1)
+  assert.deepEqual(bodies, [], problem)
+  await new Promise(resolve => setImmediate(resolve))
+  raf(2)
+  assert.equal(requests.some(r => r.url.endsWith('/legacy-raised.webp')), false, problem)
+  assert.equal(state[1], !fallback, problem)
+  if (fallback) {
+    assert.equal(state[0], null, problem)
+    assert.deepEqual(bodies, [], problem)
+  } else {
+    assert.equal(canvas.dataset.mayaCallPose, 'rest', problem)
+    assert.ok(bodies.length && bodies.every(url => url === '/api/avatar/pilot/maya-call/motion/rest.webp'), problem)
+  }
+  resume?.()
+  await new Promise(resolve => setImmediate(resolve))
+  cleanup()
+  assert.equal(decoded, closed, problem)
+}
+console.log('Maya full-body idle passed for rest/context/module failure, unavailable or pending patches and normal load. No legacy bodies requested or drawn.')

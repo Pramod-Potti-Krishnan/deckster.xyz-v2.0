@@ -15,32 +15,11 @@ const read = path => readFileSync(join(root, path), 'utf8')
 const path = 'components/builder/voice-call/'
 const sampleBehavior = () => null
 const host = 'deckster-xyz-uat.vercel.app'
-const config = ts.transpileModule(read('next.config.mjs'), {
-  compilerOptions: { module:ts.ModuleKind.CommonJS, target:ts.ScriptTarget.ES2022 },
-}).outputText
-function buildValues(overrides = {}) {
-  const exports = {}
-  const env = {
-    NEXT_PUBLIC_DECKSTER_BUILD_SHA:'synthetic', VERCEL_PROJECT_PRODUCTION_URL:host,
-    STUDIO_AVATAR_UAT_MAYA_CALL_ENABLED:'true', STUDIO_AVATAR_UAT_PILOT_ENABLED:'true',
-    ...overrides,
-  }
-  Function('exports', 'require', 'process', config)(exports, () => ({}), {env})
-  return exports.default.env
-}
-assert.equal(buildValues().STUDIO_AVATAR_MAYA_CALL_BUILD, 'true')
-for (const change of [
-  { STUDIO_AVATAR_UAT_MAYA_CALL_ENABLED:undefined },
-  { STUDIO_AVATAR_UAT_MAYA_CALL_ENABLED:'TRUE' },
-  { STUDIO_AVATAR_UAT_PILOT_ENABLED:'false' },
-  { NEXT_PUBLIC_STUDIO_AVATAR_CAST_ENABLED:'true' },
-  { VERCEL_PROJECT_PRODUCTION_URL:'other.invalid' },
-]) assert.equal(buildValues(change).STUDIO_AVATAR_MAYA_CALL_BUILD, 'false')
 const enabled = {
-  NEXT_PUBLIC_STUDIO_CHAT_V2:'true', NEXT_PUBLIC_STUDIO_V4_SHELL:'true',
-  ...buildValues(),
-  NEXT_PUBLIC_STUDIO_VOICE_CALL_CC_ENABLED:'true',
+  NEXT_PUBLIC_STUDIO_CHAT_V2: 'true', NEXT_PUBLIC_STUDIO_V4_SHELL: 'true',
+  STUDIO_AVATAR_PILOT_TAO_BUILD: 'true', NEXT_PUBLIC_STUDIO_VOICE_CALL_CC_ENABLED: 'true',
 }
+assert.doesNotMatch(read('next.config.mjs'), /STUDIO_AVATAR_MAYA_CALL_BUILD/)
 const compiled = new Map()
 function fixture(env = enabled, hostname = host) {
   const modules = new Map()
@@ -99,13 +78,13 @@ function fixture(env = enabled, hostname = host) {
     store.handshake(params, key)
     return [...params]
   }
-  function stage(mode, pack = store.get().id, choices = [pack]) {
+  function stage(mode, pack = store.get().id, choices = [pack], mayaCallAvailability = 'enabled') {
     const snapshot = { active:true, starting:false, scene:'idle', chip:'Ready', mode, transcript:[],
       controls:{ end:true, stop:false, mute:true, talk:true } }
     players.length = 0
     const html = renderToStaticMarkup(React.createElement(VoiceCallStage, {
       snapshot, pack, choices, names:{ [pack]:store.get().name }, getLevel:()=>0,
-      getMayaCallBehavior:sampleBehavior,
+      getMayaCallBehavior:sampleBehavior, mayaCallAvailability,
       cc:{ room:'studio', voiceId:'ava', MenuComponent:CompanionCallMenu },
     }))
     assert(players.length <= 1)
@@ -197,7 +176,7 @@ assert.deepEqual(wire('new-chat'), expected('maya'))
 store.setSession('chat-bob')
 assert.deepEqual(wire('chat-bob'), expected('tao'))
 
-const phaseOne = fixture({...enabled, STUDIO_AVATAR_MAYA_CALL_BUILD:'false'})
+const phaseOne = fixture()
 for (const mode of ['video','audio']) {
   const still = phaseOne.stage(mode, 'tao')
   assert.equal(still.player, undefined)
@@ -216,11 +195,14 @@ const plain = fixture({...enabled, NEXT_PUBLIC_STUDIO_VOICE_CALL_CC_ENABLED:'fal
 const noMenu = plain.stage('video', 'maya')
 assert.equal(noMenu.player.packContext.entry.id, 'maya')
 assert.doesNotMatch(noMenu.html, /data-studio-voice-cc-pill|data-studio-voice-character|data-studio-voice-profile-select/)
-for (const flag of ['STUDIO_AVATAR_MAYA_CALL_BUILD','NEXT_PUBLIC_STUDIO_V4_SHELL','NEXT_PUBLIC_STUDIO_CHAT_V2']) {
-  assert.equal(fixture({...enabled,[flag]:'false'}).stage('video','maya').player.packContext, undefined)
-}
 assert.equal(fixture(enabled, 'other.invalid').stage('video','maya').player.packContext, undefined)
-assert.equal(stage('video','maya',['bob','maya']).player.packContext, undefined)
+assert.equal(stage('video','maya',['bob','maya']).player.packContext.entry.id, 'maya')
+assert.equal(stage('video','maya',['maya'],'disabled').player.packContext, undefined)
+for (const state of ['pending', 'unavailable']) {
+  const opening = stage('video','maya',['maya'],state)
+  assert.equal(opening.player, undefined)
+  assert(opening.html.includes('data-maya-call-availability="' + state + '"'))
+}
 assert.equal(stage('video','unknown').player.packContext, undefined)
 assert.equal(stage('video','felix').player.packContext, undefined)
 assert.equal(stage('video','bob',['maya']).player.packContext, undefined)
@@ -230,6 +212,7 @@ const socket = read('hooks/use-deckster-websocket-v2.ts')
 assert.match(socket, /studioCompanionStore\.handshake\(handshakeUrl\.searchParams, socketSessionId\)/)
 assert.match(socket, /parsedMessage\.type === 'sync_response' && parsedMessage\.session_id === socketSessionId\) studioCompanionStore\.echo\(socketSessionId, .*?\.companion\)/)
 const hook = read('hooks/use-studio-voice-call.ts')
+assert.match(hook, /checkMayaCallAvailability\(checks\.signal\)/)
 assert.match(hook, /chatV2Companion = useStudioCompanionSession\(sessionKey\)/)
 assert.match(hook, /choices: \[chatV2Companion\.id\]/)
 assert.match(hook, /snapshot, pack: companion,/)

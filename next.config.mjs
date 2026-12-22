@@ -24,12 +24,6 @@ const buildFingerprint = resolveBuildFingerprint()
 const nextConfig = {
   env: {
     NEXT_PUBLIC_DECKSTER_BUILD_SHA: buildFingerprint,
-    STUDIO_AVATAR_MAYA_CALL_BUILD: String(
-      process.env.STUDIO_AVATAR_UAT_MAYA_CALL_ENABLED === 'true' &&
-      process.env.STUDIO_AVATAR_UAT_PILOT_ENABLED === 'true' &&
-      process.env.NEXT_PUBLIC_STUDIO_AVATAR_CAST_ENABLED !== 'true' &&
-      process.env.VERCEL_PROJECT_PRODUCTION_URL === 'deckster-xyz-uat.vercel.app',
-    ),
     STUDIO_AVATAR_PILOT_TAO_BUILD: String(
       process.env.STUDIO_AVATAR_UAT_PILOT_ENABLED === 'true' &&
       process.env.NEXT_PUBLIC_STUDIO_AVATAR_CAST_ENABLED !== 'true' &&

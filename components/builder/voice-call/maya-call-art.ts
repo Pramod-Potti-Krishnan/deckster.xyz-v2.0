@@ -26,7 +26,7 @@ export type MayaCallArt = NonNullable<Awaited<ReturnType<typeof loadMayaCallArt>
 
 export async function loadMayaCallArt(tier: Tier, size: Size, face: CompanionFace, signal: AbortSignal) {
   const eyes = face.pieces.eyes.front, mouth = face.pieces.mouth.front
-  if (!eyes || !mouth || signal.aborted) return null
+  if (signal.aborted) return null
   const images = new Map<string, ImageBitmap>()
   let disposed = false
   const dispose = () => {
@@ -47,17 +47,26 @@ export async function loadMayaCallArt(tier: Tier, size: Size, face: CompanionFac
     images.set(key, image)
   }
   try {
-    await Promise.all([load('rest'), load('eyes-front-half', 312, 114), load('eyes-front-closed', 312, 114), load('mouth-front-fv', 220, 128)])
+    await load('rest')
     if (signal.aborted) { dispose(); return null }
   } catch {
     dispose()
     return null
   }
-  const overrides = new Map([
-    [eyes.half, images.get('eyes-front-half')!],
-    [eyes.closed, images.get('eyes-front-closed')!],
-    [mouth.fv, images.get('mouth-front-fv')!],
-  ])
+  const rest = images.get('rest')!
+  const overrides = new Map<string, ImageBitmap>()
+  async function patches() {
+    if (!eyes || !mouth) return false
+    const results = await Promise.allSettled([
+      load('eyes-front-half', 312, 114), load('eyes-front-closed', 312, 114), load('mouth-front-fv', 220, 128),
+    ])
+    if (disposed || signal.aborted) return false
+    for (const [src, key] of [[eyes.half, 'eyes-front-half'], [eyes.closed, 'eyes-front-closed'], [mouth.fv, 'mouth-front-fv']]) {
+      const image = images.get(key)
+      if (image) overrides.set(src, image)
+    }
+    return results.every(result => result.status === 'fulfilled')
+  }
   const available = new Set<string>()
   // Only a complete sequence can be sampled. The first rest and speech never wait for optional motion.
   async function sequences() {
@@ -73,7 +82,7 @@ export async function loadMayaCallArt(tier: Tier, size: Size, face: CompanionFac
     }
     return available.size === kinds.length
   }
-  const ready = sequences()
+  const ready = Promise.all([patches(), sequences()]).then(results => results.every(Boolean))
   const sample = createHumanBehaviorPlaybackSampler()
   let epoch = -1
   let capabilities: HumanTierCapabilities = { head: [], brows: [] }
@@ -97,5 +106,5 @@ export async function loadMayaCallArt(tier: Tier, size: Size, face: CompanionFac
       baked: Boolean(head && phase), brow: speaking ? pose.brows?.progress ?? 0 : 0,
     }
   }
-  return { frame, overrides, ready, dispose, warpMayaFace, mayaDeskPlan }
+  return { rest, frame, overrides, ready, dispose, warpMayaFace, mayaDeskPlan }
 }

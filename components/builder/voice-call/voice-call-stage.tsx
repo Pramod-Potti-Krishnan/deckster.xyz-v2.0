@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronUp, Maximize2, Mic, MicOff, Minimize2, PhoneOff, Repeat, Square, X } from 'lucide-react'
 import { CompanionPlayer } from './companion-player'
-import { mayaVideoCallPack } from '@/lib/avatar-pilot-call'
+import { isMayaVideoCallTarget, mayaVideoCallPack, type MayaCallAvailability } from '@/lib/avatar-pilot-call'
 import { pilotAssetRoot } from '@/lib/avatar-pilot'
 import type { HumanBehaviorPlaybackSample } from '@/lib/avatar-human-behavior'
 import './voice-call.css'
@@ -64,6 +64,7 @@ export interface VoiceCallStageProps {
   names?: Readonly<Record<string, string>> // MY-COMPANIONS
   onChooseCompanion: () => void
   getLevel: () => number
+  mayaCallAvailability?: MayaCallAvailability
   getMayaCallBehavior?: () => HumanBehaviorPlaybackSample | null
   /** The talk button goes down / comes up (hold to talk, or tap to latch and tap again to send). */
   onTalkPress: () => void
@@ -176,12 +177,14 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
   const [menuOpen, setMenuOpen] = useState(false) // VOICE-CALL-CC
   const [pillImgFailed, setPillImgFailed] = useState<string | null>(null) // VOICE-CALL-CC
   const [darkTheme, setDarkTheme] = useState(() => (STUDIO_VOICE_CALL_CC_ENABLED && typeof document !== 'undefined' ? document.documentElement.classList.contains('dark') : false)) // VOICE-CALL-CC
-  // Tao's motion preview is released separately from call animation.
-  const callPack = mode === 'video' ? mayaVideoCallPack(pack, choices) : undefined
-  const getMayaCallBehavior = (arguments[0] as VoiceCallStageProps).getMayaCallBehavior
+  const { getMayaCallBehavior, mayaCallAvailability = 'pending' } = arguments[0] as VoiceCallStageProps
+  const mayaCall = mode === 'video' && isMayaVideoCallTarget(pack)
+  const callPack = mayaCall && mayaCallAvailability === 'enabled' ? mayaVideoCallPack() : undefined
+  const mayaAwaitingArt = mayaCall && mayaCallAvailability !== 'disabled' && !callPack
   const pilotPlayer = callPack
     ? { packContext: callPack, pilotCallPortrait: true, mayaCallUpgrade: true as const, getMayaCallBehavior }
     : {}
+  // Tao's motion preview is released separately from call animation.
   const taoPortrait = !callPack && pack === 'tao' && companionLockOf(pack) ? companionPhoto(pack) : null
   const art = useSceneArt(pack, live && mode === 'video' && !taoPortrait)
   useLevelVariable(ringRef, getLevel, live && !snapshot.reducedMotion && (snapshot.holding || snapshot.scene === 'speaking'))
@@ -275,7 +278,11 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
       : dockSize
     return (
             <div ref={ringRef} className="studio-voice-actor" data-ring={snapshot.scene}>
-              {taoPortrait ? renderTaoPortrait(videoCharacterPx(height)) : ccActive && cc ? (
+              {mayaAwaitingArt ? (
+                <span role="status" data-maya-call-availability={mayaCallAvailability}>
+                  {mayaCallAvailability === 'pending' ? 'Loading Maya…' : 'Maya’s video is unavailable'}
+                </span>
+              ) : taoPortrait ? renderTaoPortrait(videoCharacterPx(height)) : ccActive && cc ? (
                 <CcCompanionPlayer pack={pack} {...pilotPlayer} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {})} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {})} backgroundRoom={cc.room} darkTheme={darkTheme} sheetOpen={sheetOpen} />
               ) : (
               <StageCompanionPlayer pack={pack} {...pilotPlayer} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {}) /* COMP12-VOICE-TIMING-WIRING */} />
