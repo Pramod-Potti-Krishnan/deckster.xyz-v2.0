@@ -92,7 +92,7 @@ function buildCookieHeader(userId: string, state: StoredPresenterProfiles, key: 
   return secure ? `${attrs}; Secure` : attrs
 }
 
-function cookieProfileStore(request: Request): PresenterProfileStore {
+function cookieProfileStore(request: NextRequest): PresenterProfileStore {
   return {
     async read(userId, req) {
       const key = process.env.NEXTAUTH_SECRET
@@ -129,11 +129,11 @@ export async function HEAD(request: NextRequest) {
   return GET(request)
 }
 
-export async function POST(request: Request) {
+export async function POST(request: NextRequest) {
   return GET(request)
 }
 
-export async function PUT(request: Request) {
+export async function PUT(request: NextRequest) {
   return GET(request)
 }
 
@@ -141,10 +141,10 @@ export async function PATCH(request: NextRequest) {
   return GET(request)
 }
 
-export async function DELETE(request: Request) {
+export async function DELETE(request: NextRequest) {
   return GET(request)
 }
 
-export async function OPTIONS(request: Request) {
+export async function OPTIONS(request: NextRequest) {
   return GET(request)
 }
