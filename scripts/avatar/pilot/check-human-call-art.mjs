@@ -6,6 +6,7 @@ import { createRequire } from 'node:module'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHumanStockFaceWarp } from '../../../components/builder/voice-call/human-stock-call-face-warp.ts'
+import { humanStockDeskPlan } from '../../../components/builder/voice-call/human-stock-call-desk.ts'
 
 const run = process.argv[2]
 const verifyRelease = process.argv[3] !== '--review-only'
@@ -175,6 +176,15 @@ for (const id of people) {
       const { deskContactY, ...reviewedPlan } = livePlan
       assert.deepEqual(reviewedPlan, plan)
       assert.equal(deskContactY, tier === 'motion' ? (421 - 12) / Math.min(586 / base.size.width, 426 / base.size.height) : undefined)
+      if (tier === 'motion') {
+        for (const [wide, top] of [[1000, 406], [320, 220]]) {
+          const desk = humanStockDeskPlan(base.size, deskContactY, wide, { deskTopY: top, panelCenterX: wide / 2 }, true)
+          const tabletopY = deskContactY - deskContactY * 15 / (421 - 12)
+          assert.ok(Math.abs(desk.oy + tabletopY * desk.k - top) < .001)
+          assert.ok(Math.abs(desk.oy + deskContactY * desk.k - desk.deskClipY) < .001)
+          assert.ok(desk.deskClipY > top)
+        }
+      }
       const liveBase = JSON.parse(runtime(`${id}/${tier}/manifest.json`))
       assert.deepEqual(liveBase.size, base.size)
       assert.equal(liveBase.neutral, base.neutral)

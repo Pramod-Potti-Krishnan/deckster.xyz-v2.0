@@ -557,9 +557,9 @@ export function CompanionPlayer({ pack, packContext, pilotCallPortrait, mayaCall
       const desk = humanArt && tier === 'motion' ? seatedPlan ?? {
         deskTopY: Math.round(canvas.height * .74), panelCenterX: canvas.width / 2,
       } : null
+      const stockDeskPlan = desk && stockArt ? stockArt.deskPlan(canvas.width, desk, framing === 'full') : null
       const plan = desk && mayaArt ? mayaArt.mayaDeskPlan(manifestSize, canvas.width, desk, framing === 'full')
-        : desk && stockArt ? stockArt.deskPlan(canvas.width, desk, framing === 'full')
-          : seatedPlan ?? framingPlan(framing, activeRect, manifestSize, canvas.width, canvas.height) // AVATAR-COMP1-SCENE
+        : stockDeskPlan ?? seatedPlan ?? framingPlan(framing, activeRect, manifestSize, canvas.width, canvas.height) // AVATAR-COMP1-SCENE
       const clayLayout = !seatedPlan && useClaySetting ? computeClaySettingLayout(canvas.width, canvas.height) : null // AVATAR-COMP1-SCENE
       const figureOffsetY = clayLayout ? Math.max(0, clayLayout.figureBottomY - (plan.dst.y + plan.dst.h)) : 0 // AVATAR-FN14
       if (useCallRooms && activeRoom && roomTheme) { // AVATAR-CALL-ROOMS
@@ -607,7 +607,7 @@ export function CompanionPlayer({ pack, packContext, pilotCallPortrait, mayaCall
             ...(stockArt ? { stockHuman: { warps: stockArt.warps, brow: pose.brow } } : {}),
           })
         }
-        const clipY = desk ? Math.min(layer.height, Math.round(desk.deskTopY + (mayaArt ? plan.dst.h * 15 / 426 : 0))) : layer.height
+        const clipY = desk ? Math.min(layer.height, Math.round(stockDeskPlan?.deskClipY ?? desk.deskTopY + plan.dst.h * 15 / 426)) : layer.height
         if (clipY > 0) context.drawImage(layer, 0, 0, layer.width, clipY, 0, 0, layer.width, clipY)
         if (mayaArt) canvas.dataset.mayaCallPose = pose.kind
         if (stockArt) canvas.dataset.humanCallPose = pose.kind

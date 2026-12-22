@@ -1,12 +1,12 @@
 import { createHumanBehaviorPlaybackSampler, HUMAN_HEAD_KINDS, type HumanTierCapabilities, type HumanBehaviorPlaybackSample } from '@/lib/avatar-human-behavior'
 import { humanCallTierRoot, type HumanCallId, type HumanCallTier } from '@/lib/studio-human-call'
-import { compatCatalog, type DrawPlan, type PackCatalog } from '@/lib/studio-voice-call-ui'
+import { compatCatalog, type PackCatalog } from '@/lib/studio-voice-call-ui'
 import { parseBirdMotionManifest, resolveCompanionClip, type BirdMotionManifest } from '@/lib/studio/voice/bird-motion'
 import { parseCompanionFace } from '@/lib/studio/voice/companion-face'
 import { createHumanStockFaceWarp } from './human-stock-call-face-warp'
+import { humanStockDeskPlan, type HumanCallDesk } from './human-stock-call-desk'
 
 type Size = { width: number; height: number }
-type Desk = { deskTopY: number; panelCenterX: number }
 type StockBehavior = {
   rest: 'rest.webp'
   deskContactY?: number
@@ -120,14 +120,8 @@ export async function loadHumanStockCallArt(
   const contactY = behavior.deskContactY
   return {
     rest, ready, dispose, warps,
-    deskPlan(width: number, { deskTopY, panelCenterX }: Desk, full: boolean): DrawPlan {
-      const contact = contactY ?? size.height
-      const span = Math.max(1, Math.min(panelCenterX, width - panelCenterX) * 2)
-      // Source contact is the approved desk cut; reserve the same headroom as the live Maya call.
-      const k = Math.min(span / size.width, deskTopY / contact) * (full ? .9 : 1)
-      const ox = panelCenterX - size.width * k / 2, oy = deskTopY - contact * k
-      return { k, ox, oy, src: { sx: 0, sy: 0, sw: size.width, sh: size.height },
-        dst: { x: ox, y: oy, w: size.width * k, h: size.height * k } }
+    deskPlan(width: number, desk: HumanCallDesk, full: boolean) {
+      return humanStockDeskPlan(size, contactY ?? size.height, width, desk, full)
     },
     frame(playback: HumanBehaviorPlaybackSample | null, speaking: boolean, audible: boolean, reducedMotion: boolean) {
       if (playback && playback.identity.epoch > epoch) {
