@@ -17,6 +17,7 @@ import { CHAT_V2_SWITCHES, CHAT_V2_WORDS, chatV2Advanced, chatV2NextSourceStep, 
 import "./studio-chat-v2.css"
 import { CHAT_V2_WORDS as CHAT_V2_MAYA_WORDS } from "@/lib/studio-chat-v2" // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the Maya words under their own name, for the companion's below
 import { companionWords, useStudioCompanion } from "@/hooks/use-studio-companion" // CHAT-V2-FIX-K
+import { chatV2FixWReadPrefs, chatV2FixWWords, chatV2FixWWritePrefs } from "@/lib/studio-chat-v2-fix-w" // CHAT-V2-FIX-W (PK-2012-P slice W; NEXT_PUBLIC_STUDIO_CHAT_V2_WEB_OFF, default off): Web search starts off, under its own storage key
 
 const ICON = { strokeWidth: 1.8, "aria-hidden": true as const }
 const NARROW_QUERY = "(max-width: 640px)"
@@ -150,6 +151,7 @@ export interface StudioChatV2BoxProps {
  * is followed: a change made here, by a chat command or anywhere else becomes this deck's choice and the last choice. "Your knowledge" is applied and followed only while its access is ready.
  */
 function useChatV2Memory(p: Pick<StudioChatV2BoxProps, "account" | "deck" | "ready" | "levels" | "sources">) {
+  const chatV2ReadPrefs = chatV2FixWReadPrefs, chatV2WritePrefs = chatV2FixWWritePrefs // CHAT-V2-FIX-W: the memory reads and writes through slice W's (the switch off: K's own, unchanged); these shadow the imports in this hook only
   const { account, deck, ready, levels, sources } = p
   const [version, setVersion] = useState(0)
   const storage = useMemo(() => { try { return typeof window !== "undefined" ? window.localStorage : null } catch { return null } }, [])
@@ -303,6 +305,7 @@ export function StudioChatV2Box(p: StudioChatV2BoxProps) {
   )
 
   const CHAT_V2_WORDS = { ...CHAT_V2_MAYA_WORDS, ...companionWords(useStudioCompanion().name) } // CHAT-V2-FIX-K: the microphone says "Talk to <the companion>" (shadows the module's words in this component only)
+  Object.assign(CHAT_V2_WORDS, chatV2FixWWords()) // CHAT-V2-FIX-W: with slice W's switch on, the Advanced footnote says Web search is off by default (nothing added with it off)
   return (
     <div {...p.rootProps} ref={setRoot} data-studio-chat-v2-box="true" data-studio-chat-v2-dragging={over ? "true" : undefined}>
       {p.above}
