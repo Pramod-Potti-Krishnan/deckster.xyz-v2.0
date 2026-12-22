@@ -13,6 +13,7 @@ import {
 const CHAT_V2_FIX_K_CALL_TITLE = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && process.env.NEXT_PUBLIC_STUDIO_CHAT_V2 === 'true' ? 'Call background' : 'Change companion' // CHAT-V2-FIX-K (PK-2012-P slice K; NEXT_PUBLIC_STUDIO_CHAT_V2 with the Studio shell, default off): in the Studio chat's call only the background can change (PK, 21 Dec), so the menu's title says so; off, as before
 
 export interface CompanionCallMenuProps {
+  backgroundOnly?: boolean
   open: boolean
   pack: string
   choices: readonly string[]
@@ -137,6 +138,7 @@ function RoomThumb({ room, dark }: { room: VoiceCallRoom; dark: boolean }) {
 }
 
 export function CompanionCallMenu({
+  backgroundOnly = false,
   open,
   pack,
   choices,
@@ -257,6 +259,7 @@ export function CompanionCallMenu({
           </button>
         </div>
 
+        {!backgroundOnly && <>
         <div className="studio-voice-cc-companions" role="group" aria-label="Companions">
           {choices.map(choice => {
             const active = choice === pack
@@ -347,6 +350,7 @@ export function CompanionCallMenu({
           </div>
         </div>
 
+        </>}
         <div className="studio-voice-cc-section">
           <p className="studio-voice-cc-section-label">Background</p>
           <div className="studio-voice-cc-rooms" role="group" aria-label="Background">

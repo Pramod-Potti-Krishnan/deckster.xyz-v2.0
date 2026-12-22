@@ -19,6 +19,8 @@ import { studioChatV2On } from '@/lib/studio-chat-v2' // CHAT-V2-MID-B (PK-2012-
 import { chatV2VoiceMayAnswer } from '@/lib/studio-chat-v2-cards' // CHAT-V2-MID-B: R10, which cards a spoken yes may press
 import { voiceTtsCacheKey } from '@/lib/studio-voice-presenter-profile' // VOICE-PRESENTER-PROFILE
 import type { UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
+import type { HumanBehaviorPlaybackSample } from '@/lib/avatar-human-behavior'
+import { bindAvatarBehavior, readAvatarBehaviorCues, type QueuedAvatarBehavior } from '@/lib/studio-avatar-behavior-cues'
 import { QUESTION_CARD_SHORT_PROMPT, STUDIO_VOICE_CALL_CC_ENABLED, extractQuestionSetFromFrame, formatQuestionSetForSpeech, isReadQuestionsAloudCommand, type ActiveCallQuestion } from '@/lib/studio-voice-call-cc' // VOICE-CALL-CC
 
 export interface VoiceRecording {
@@ -107,6 +109,8 @@ export interface VoiceCallOptions {
   isConnected(): boolean
   /** Selected stock voice id when NEXT_PUBLIC_STUDIO_VOICE_PRESENTER_PROFILE_ENABLED is on. */ // VOICE-PRESENTER-PROFILE
   getVoiceId?: () => string | undefined // VOICE-PRESENTER-PROFILE
+  /** The current conversation only while F10 has locked Maya and the UAT pilot is enabled. */
+  getMayaBehaviorSession?: () => string | null
 }
 
 /** How long a reply may take with no frame at all before the turn is given up (a build keeps sending frames, so a long build does not hit it). */
@@ -127,7 +131,19 @@ interface Awaiting {
   sendObserved: boolean
 }
 /** `phased`: the line belongs to the call's turn (the reducer enters "speaking" for it). A filler, and a progress line said while a user turn waits for its reply, do not: the turn is still "thinking". */
-interface SpeechItem { text: string; kind: 'reply' | 'filler' | 'progress'; turn: number; phased: boolean; audio: Promise<Blob | null> }
+interface SpeechItem {
+  text: string
+  kind: 'reply' | 'filler' | 'progress'
+  turn: number
+  phased: boolean
+  audio: Promise<Blob | null>
+  behavior?: {
+    queued: QueuedAvatarBehavior
+    utteranceId?: string
+    positionMs?: number
+    playback?: Omit<HumanBehaviorPlaybackSample, 'clock'>
+  }
+}
 
 export class VoiceCallController {
   private readonly env: VoiceCallEnv
@@ -136,6 +152,9 @@ export class VoiceCallController {
   private readonly sendAction: VoiceCallOptions['sendAction']
   private readonly isConnected: () => boolean
   private readonly getVoiceId?: () => string | undefined // VOICE-PRESENTER-PROFILE
+  private readonly getMayaBehaviorSession?: () => string | null
+  private mayaBehaviorSession: string | null = null
+  private behaviorSequence = 0
   private readonly player: VoicePlayer
   private readonly listeners = new Set<() => void>()
   private cs: CallState = initialCallState()
@@ -197,6 +216,7 @@ export class VoiceCallController {
     this.sendAction = options.sendAction
     this.isConnected = options.isConnected
     this.getVoiceId = options.getVoiceId // VOICE-PRESENTER-PROFILE
+    this.getMayaBehaviorSession = options.getMayaBehaviorSession
     this.player = this.env.createPlayer()
     this.snapshot = this.build()
   }
@@ -218,6 +238,39 @@ export class VoiceCallController {
 
   /** Current utterance timing signal while speaking, or null when idle or flag off. */ // VOICE-TIMING-SIGNAL
   getTimingSignal = (): UtteranceTimingSignal | null => (this.speakingNow && this.player.timingSignal ? this.player.timingSignal() : null) // VOICE-TIMING-SIGNAL
+
+  private ownsMayaBehavior(): boolean {
+    return this.mayaBehaviorSession !== null && this.getMayaBehaviorSession?.() === this.mayaBehaviorSession
+  }
+
+  getMayaCallBehavior = (): HumanBehaviorPlaybackSample | null => {
+    if (!this.active || this.disposed || this.cs.phase === 'listening' || !this.ownsMayaBehavior()) return null
+    if (this.playing) {
+      const { behavior, turn } = this.playing
+      if (!behavior?.utteranceId || turn !== this.cs.turn) return null
+      const signal = this.getTimingSignal()
+      if (!signal || signal.utteranceId !== behavior.utteranceId) return null
+      const durationMs = Math.round(signal.durationMs)
+      if (!Number.isSafeInteger(durationMs) || durationMs <= 0) return null
+      const playback = behavior.playback ??= bindAvatarBehavior(behavior.queued, 'speech', durationMs)
+      if (playback.identity.durationMs !== durationMs) return null
+      if (signal.active) {
+        const positionMs = Math.floor(signal.getAudioTimeMs())
+        if (!Number.isSafeInteger(positionMs) || positionMs < 0) return null
+        behavior.positionMs = positionMs
+      }
+      return { ...playback, clock: { phase: 'speech', positionMs: behavior.positionMs ?? -1 } }
+    }
+    const item = this.queue[0]
+    const queued = item?.behavior?.queued
+    if (item?.turn !== this.cs.turn || !queued?.cue.head || queued.preRollUntil === undefined) return null
+    const remainingMs = queued.preRollUntil - this.env.now()
+    if (!(remainingMs > 0 && remainingMs <= REPLY_LEAD_MS)) return null
+    return {
+      ...bindAvatarBehavior(queued, 'pre-speech', 1, REPLY_LEAD_MS),
+      clock: { phase: 'pre-speech', positionMs: Math.floor(REPLY_LEAD_MS - remainingMs) },
+    }
+  }
 
   /** CC-2: Allow voice selection to work standalone when STUDIO_VOICE_CALL_CC_ENABLED is on without STUDIO_VOICE_PRESENTER_PROFILE_ENABLED. */ // VOICE-CALL-CC
   setVoiceIdProvider(fn: (() => string | undefined) | undefined): void { if (STUDIO_VOICE_CALL_CC_ENABLED) (this as unknown as { getVoiceId?: () => string | undefined }).getVoiceId = fn } // VOICE-CALL-CC
@@ -253,6 +306,7 @@ export class VoiceCallController {
   /** The call button. The only place a microphone is asked for. */
   async startCall(mode: CallMode = 'audio'): Promise<void> {
     if (this.disposed || this.active || this.starting) return
+    this.mayaBehaviorSession = this.getMayaBehaviorSession?.() ?? null
     this.mode = mode
     this.starting = true
     this.notice = null
@@ -299,6 +353,7 @@ export class VoiceCallController {
   }
 
   endCall(): void {
+    this.mayaBehaviorSession = null
     if (this.disposed || (!this.active && !this.starting)) { this.starting = false; return }
     this.startToken++
     this.holding = false
@@ -597,7 +652,16 @@ export class VoiceCallController {
     if (!sentences.length || this.speechOff) return
     const turn = this.openSpeechTurn()
     this.replyLeadUntil = this.env.now() + REPLY_LEAD_MS
-    for (const sentence of sentences) this.enqueue(sentence, 'reply', turn, true)
+    const behavior = this.ownsMayaBehavior() ? readAvatarBehaviorCues(frame, sentences) : null
+    for (const [index, sentence] of sentences.entries()) {
+      const cue = behavior?.get(index)
+      const queued = cue ? {
+        cue,
+        sequence: ++this.behaviorSequence,
+        preRollUntil: index === 0 && !this.playing && !this.queue.length ? this.replyLeadUntil : undefined,
+      } : undefined
+      this.enqueue(sentence, 'reply', turn, true, queued)
+    }
     this.awaiting = null
     this.dispatch({ type: 'reply_done', turn })
     this.pump()
@@ -656,7 +720,7 @@ export class VoiceCallController {
 
   // ---------------------------------------------------------------------------------------------------- speech out
 
-  private enqueue(text: string, kind: SpeechItem['kind'], turn: number, phased: boolean): void {
+  private enqueue(text: string, kind: SpeechItem['kind'], turn: number, phased: boolean, behavior?: QueuedAvatarBehavior): void {
     const voice = this.getVoiceId?.() // VOICE-PRESENTER-PROFILE
     const cacheKey = voiceTtsCacheKey(text, voice) // VOICE-PRESENTER-PROFILE
     const cached = kind === 'filler' ? this.fillerCache.get(cacheKey) : undefined // VOICE-PRESENTER-PROFILE
@@ -675,7 +739,7 @@ export class VoiceCallController {
       }
       return null
     })
-    this.queue.push({ text, kind, turn, phased, audio })
+    this.queue.push({ text, kind, turn, phased, audio, ...(behavior ? { behavior: { queued: behavior } } : {}) })
     if (this.env.prepareSpeech) { // VOICE-CALL-CC
       void audio.then(blob => { // VOICE-CALL-CC
         if (!blob) return // VOICE-CALL-CC
@@ -697,6 +761,7 @@ export class VoiceCallController {
         onStart: () => {
           if (this.playing !== item) return
           this.speakingNow = true
+          if (item.behavior) item.behavior.utteranceId = this.player.timingSignal?.()?.utteranceId
           this.showCaption(item.text)
           this.transcript = appendTranscript(this.transcript, 'director', item.text, undefined, item.kind === 'reply' && this.joinTurn === item.turn)
           this.joinTurn = item.kind === 'reply' ? item.turn : null

@@ -4,6 +4,9 @@ import React, { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronUp, Maximize2, Mic, MicOff, Minimize2, PhoneOff, Repeat, Square, X } from 'lucide-react'
 import { CompanionPlayer } from './companion-player'
+import { mayaVideoCallPack } from '@/lib/avatar-pilot-call'
+import { pilotAssetRoot } from '@/lib/avatar-pilot'
+import type { HumanBehaviorPlaybackSample } from '@/lib/avatar-human-behavior'
 import './voice-call.css'
 import { companionLockOf, companionPhoto } from '@/lib/studio-companion'
 import type { VoiceCallSnapshot } from '@/lib/studio-voice-call-controller'
@@ -61,6 +64,7 @@ export interface VoiceCallStageProps {
   names?: Readonly<Record<string, string>> // MY-COMPANIONS
   onChooseCompanion: () => void
   getLevel: () => number
+  getMayaCallBehavior?: () => HumanBehaviorPlaybackSample | null
   /** The talk button goes down / comes up (hold to talk, or tap to latch and tap again to send). */
   onTalkPress: () => void
   onTalkRelease: () => void
@@ -173,7 +177,12 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
   const [pillImgFailed, setPillImgFailed] = useState<string | null>(null) // VOICE-CALL-CC
   const [darkTheme, setDarkTheme] = useState(() => (STUDIO_VOICE_CALL_CC_ENABLED && typeof document !== 'undefined' ? document.documentElement.classList.contains('dark') : false)) // VOICE-CALL-CC
   // Tao's motion preview is released separately from call animation.
-  const taoPortrait = pack === 'tao' && companionLockOf(pack) ? companionPhoto(pack) : null
+  const callPack = mode === 'video' ? mayaVideoCallPack(pack, choices) : undefined
+  const getMayaCallBehavior = (arguments[0] as VoiceCallStageProps).getMayaCallBehavior
+  const pilotPlayer = callPack
+    ? { packContext: callPack, pilotCallPortrait: true, mayaCallUpgrade: true as const, getMayaCallBehavior }
+    : {}
+  const taoPortrait = !callPack && pack === 'tao' && companionLockOf(pack) ? companionPhoto(pack) : null
   const art = useSceneArt(pack, live && mode === 'video' && !taoPortrait)
   useLevelVariable(ringRef, getLevel, live && !snapshot.reducedMotion && (snapshot.holding || snapshot.scene === 'speaking'))
   const voiceProfile = React.useSyncExternalStore(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? subscribeVoiceStageProfileBinding : noopVoiceProfileSubscribe, () => (STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? getVoiceStageProfileBinding() : null), () => (STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? getVoiceStageProfileBinding() : null)) // VOICE-PRESENTER-PROFILE
@@ -267,9 +276,9 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
     return (
             <div ref={ringRef} className="studio-voice-actor" data-ring={snapshot.scene}>
               {taoPortrait ? renderTaoPortrait(videoCharacterPx(height)) : ccActive && cc ? (
-                <CcCompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {})} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {})} backgroundRoom={cc.room} darkTheme={darkTheme} sheetOpen={sheetOpen} />
+                <CcCompanionPlayer pack={pack} {...pilotPlayer} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {})} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {})} backgroundRoom={cc.room} darkTheme={darkTheme} sheetOpen={sheetOpen} />
               ) : (
-              <StageCompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {}) /* COMP12-VOICE-TIMING-WIRING */} />
+              <StageCompanionPlayer pack={pack} {...pilotPlayer} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {}) /* COMP12-VOICE-TIMING-WIRING */} />
               )}
             </div>
     )
@@ -304,12 +313,12 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
               data-open={menuOpen ? 'true' : 'false'}
               aria-expanded={menuOpen}
               aria-haspopup="dialog"
-              aria-label={`Companion: ${name}. Change companion, voice, or background`}
+              aria-label={callPack ? `Call background for ${name}` : `Companion: ${name}. Change companion, voice, or background`}
               onClick={() => setMenuOpen(prev => !prev)}
             >
               <span className="studio-voice-cc-pill-avatar" aria-hidden="true">
                 {pillImgFailed !== pack ? (
-                  <img src={taoPortrait ?? portraitUrl(pack)} alt="" onError={() => setPillImgFailed(pack)} />
+                  <img src={callPack ? pilotAssetRoot(pack) + '/' + callPack.entry.portrait : taoPortrait ?? portraitUrl(pack)} alt="" onError={() => setPillImgFailed(pack)} />
                 ) : (
                   <span>{initialsFor(name)}</span>
                 )}
@@ -326,7 +335,7 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
               </button>
             ) : null}
             {!ccActive ? (<>
-            {STUDIO_VOICE_PRESENTER_PROFILE_ENABLED && voiceProfile && voiceProfile.voiceChoices.length > 0 ? ( // VOICE-PRESENTER-PROFILE
+            {!callPack && STUDIO_VOICE_PRESENTER_PROFILE_ENABLED && voiceProfile && voiceProfile.voiceChoices.length > 0 ? ( // VOICE-PRESENTER-PROFILE
               <select className="studio-voice-pack" data-studio-voice-profile-select="true" aria-label="Companion voice" value={voiceProfile.voiceId} onChange={event => voiceProfile.onSelectVoice(event.target.value)}>
                 {voiceProfile.voiceChoices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
               </select>
@@ -404,6 +413,7 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
             open={menuOpen}
             pack={pack}
             choices={choices}
+            {...(callPack ? { backgroundOnly: true } : {})}
             names={names}
             voiceId={cc.voiceId}
             room={cc.room}

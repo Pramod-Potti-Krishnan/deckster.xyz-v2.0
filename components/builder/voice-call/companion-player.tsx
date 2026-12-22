@@ -6,7 +6,9 @@ import {
   BLINK_EVERY_MS, clipsForScene, framingPlan, framedBox, framingRect, initialsFor, loadCompanionPack, mouthShapeIndex, nextDelayMs, planPoseAt, portraitUrl, scenePlan, stepFrameIndex, stillFrameIndex, clipDurationSec,
   type DrawPlan, type ClipLike, type CompanionFraming, type CompanionScene, type FramingRect,
 } from '@/lib/studio-voice-call-ui'
-import { checkedPilotEntry, type PilotPackContext } from '@/lib/avatar-pilot'
+import { checkedPilotEntry, pilotAssetRoot, type PilotPackContext } from '@/lib/avatar-pilot'
+import type { HumanBehaviorPlaybackSample } from '@/lib/avatar-human-behavior'
+import type { MayaCallArt } from './maya-call-art'
 import type { MouthMaskMap } from '@/lib/avatar-pilot-pack'
 import { createLayeredPainter, parsedLayeredFace } from './layered-face'
 import { AVATAR_LIP_SYNC_ENABLED, NATURAL_LIP_REST, naturalTalkFrameIndex, stepNaturalLipSync, type NaturalLipMemory, type UtteranceTimingSignal } from '@/lib/avatar-lip-sync' // AVATAR-FN14
@@ -36,6 +38,10 @@ export interface AvatarMotionLogEntry { // AVATAR-FN14
  */
 export interface CompanionPlayerProps {
   packContext?: PilotPackContext
+  /** Show the protected stock portrait while call art loads or if it fails. Review pages must still fail closed. */
+  pilotCallPortrait?: boolean
+  mayaCallUpgrade?: true
+  getMayaCallBehavior?: () => HumanBehaviorPlaybackSample | null
   pilotSpeechMode?: 'current' | 'revised'
   pack: string
   scene: CompanionScene
@@ -203,12 +209,13 @@ class FrameStore {
   }
 }
 
-export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dance, framing, tight = false, size, maxWidth, reducedMotion, getLevel, getTimingSignal, onMotionFrame, panelWidth, panelHeight, centerOffsetRatio, backgroundRoom, darkTheme, sheetOpen }: CompanionPlayerProps) { // AVATAR-CALL-ROOMS
+export function CompanionPlayer({ pack, packContext, pilotCallPortrait, mayaCallUpgrade, getMayaCallBehavior, pilotSpeechMode, scene, dance, framing, tight = false, size, maxWidth, reducedMotion, getLevel, getTimingSignal, onMotionFrame, panelWidth, panelHeight, centerOffsetRatio, backgroundRoom, darkTheme, sheetOpen }: CompanionPlayerProps) { // AVATAR-CALL-ROOMS
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const rootRef = useRef<HTMLDivElement | null>(null)
   const pilot = packContext !== undefined
   const entry = checkedPilotEntry(pack, packContext)
-  const pilotSelection = pilot ? (entry ? entry.id + '/' + framing : 'invalid') : undefined
+  const pilotRevision = packContext?.revision
+  const pilotSelection = pilot ? (entry ? pilotRevision + '/' + entry.id + '/' + framing : 'invalid') : undefined
   const useShapes = !!entry && pilotSpeechMode === 'revised'
   const [catalog, setLoaded] = useState<LoadedPack | null | undefined>(undefined)
   const loaded = catalog && catalog.pilotSelection !== pilotSelection ? undefined : catalog
@@ -220,8 +227,8 @@ export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dan
   const box = framedBox(framing, size, rect, maxWidth)
   const width = fullBleedPanel ? Math.round(panelWidth!) : box.width // AVATAR-COMP1-SCENE
   const height = fullBleedPanel ? Math.round(panelHeight!) : box.height // AVATAR-COMP1-SCENE
-  const live = useRef({ useShapes, scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio, backgroundRoom, darkTheme, sheetOpen }) // AVATAR-CALL-ROOMS
-  live.current = { useShapes, scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio, backgroundRoom, darkTheme, sheetOpen } // AVATAR-CALL-ROOMS
+  const live = useRef({ useShapes, getMayaCallBehavior, scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio, backgroundRoom, darkTheme, sheetOpen }) // AVATAR-CALL-ROOMS
+  live.current = { useShapes, getMayaCallBehavior, scene, dance, reducedMotion, getLevel, getTimingSignal, onMotionFrame, rect, width, height, centerOffsetRatio, backgroundRoom, darkTheme, sheetOpen } // AVATAR-CALL-ROOMS
   const repaintRef = useRef<(() => void) | null>(null) // AVATAR-COMP1-SCENE
 
   useEffect(() => {
@@ -230,7 +237,7 @@ export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dan
       const controller = new AbortController()
       setLoaded(undefined)
       setDrawn(false)
-      if (!entry) setLoaded(null)
+      if (!entry || !pilotRevision) setLoaded(null)
       else void Promise.all([import('@/lib/avatar-pilot-pack'), import('./avatar-mouth-mask')])
         .then(async ([loader, pilotMouth]) => {
           const result = await loader.loadPilotPack(pack, framing, entry, controller.signal)
@@ -249,7 +256,7 @@ export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dan
       if (result === null) setDrawn(false) // AVATAR-COMP1-SCENE
     })
     return () => { cancelled = true }
-  }, [pack, framing, avatarEnhancedFlag, pilot, entry, pilotSelection]) // AVATAR-COMP1-SCENE
+  }, [pack, framing, avatarEnhancedFlag, pilot, entry, pilotRevision, pilotSelection]) // AVATAR-COMP1-SCENE
 
   useEffect(() => { // AVATAR-COMP1-SCENE
     if (avatarEnhancedFlag || pilot) repaintRef.current?.() // AVATAR-COMP1-SCENE
@@ -324,17 +331,40 @@ export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dan
       return typeof g.__decksterGetUtteranceTimingSignal === 'function' ? g.__decksterGetUtteranceTimingSignal() : null // AVATAR-FN14
     } // AVATAR-FN14
     const ask = (name: CompanionScene) => { for (const clip of clipsForScene(name)) store.ensureClip(clip); store.ensureClip('idle_breathe'); if (AVATAR_THINKING_GAZE_ENABLED && (name === 'thinking' || name === 'working')) { store.ensureClip('expr_thinking_front'); store.ensureClip('look_up'); store.ensureClip('blink') } } // AVATAR-THINKING-GAZE
-    ask(currentScene)
+    const tier = framing === 'disc' ? 'face' : 'motion'
+    const mayaEnabled = mayaCallUpgrade === true && entry?.id === 'maya' && face
+      && face.heads[loaded.manifest.neutral]?.angle === 'front' && loaded.base === pilotAssetRoot('maya') + '/' + tier + '/'
+    let mayaArt: MayaCallArt | null = null
+    const foreground = mayaEnabled ? document.createElement('canvas').getContext('2d', { willReadFrequently: true }) : null
+    const mayaLoad = mayaEnabled && foreground && face && requests
+      ? import('./maya-call-art').then(module => module.loadMayaCallArt(tier, loaded.manifest.size, face, requests.signal))
+        .then(art => {
+          if (stopped) { art?.dispose(); return }
+          mayaArt = art
+          if (!art) return
+          void art.ready.then(complete => {
+            if (!stopped) canvas.dataset.mayaCallMotionReady = String(complete)
+          })
+        }).catch(() => undefined)
+      : null
+    if (!mayaLoad) ask(currentScene)
     let pilotReady = !pilot
     if (pilot) {
       setDrawn(false)
       if (rootRef.current) rootRef.current.dataset.avatarPreloadReady = 'false'
       // Gate playback on the actual scenes, frontal references and native patches.
-      const ids = new Set([loaded.manifest.neutral, ...clipOf(loaded.manifest.talking.neutral).frames])
-      for (const name of ['idle', 'reporting', 'speaking'] as const) {
-        for (const clip of clipsForScene(name)) for (const id of clipOf(clip).frames) ids.add(id)
+      const ids = new Set([loaded.manifest.neutral])
+      const preloadScenes = () => {
+        if (stopped || mayaArt) return
+        if (mayaLoad) ask(currentScene)
+        for (const id of clipOf(loaded.manifest.talking.neutral).frames) ids.add(id)
+        for (const name of ['idle', 'reporting', 'speaking'] as const) {
+          for (const clip of clipsForScene(name)) for (const id of clipOf(clip).frames) ids.add(id)
+        }
+        return Promise.all(Array.from(ids, id => store.ensureAsync(id)))
       }
-      void Promise.all([pilotPainter?.preload(), ...Array.from(ids, id => store.ensureAsync(id))]).then(() => {
+      const scenesReady = mayaLoad ? mayaLoad.then(preloadScenes) : preloadScenes()
+      void Promise.all([scenesReady, pilotPainter?.preload(), store.ensureAsync(loaded.manifest.neutral)]).then(() => {
         if (stopped) return
         if ((loaded.layered && !pilotPainter?.isReady()) || !Array.from(ids).every(id => store.has(id))) {
           setLoaded(null)
@@ -487,13 +517,18 @@ export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dan
       const bitmap = store.get(drawableId) // AVATAR-COMP1-SCENE
       if (!bitmap) return false // AVATAR-FN14
       const manifestSize = loaded.manifest.size // AVATAR-FN14
-      const signal = live.current.useShapes || AVATAR_LIP_SYNC_ENABLED ? readSignal() : null // AVATAR-FN14
+      const signal = mayaArt || live.current.useShapes || AVATAR_LIP_SYNC_ENABLED ? readSignal() : null // AVATAR-FN14
       const activeRoom = useCallRooms ? normalizeCallRoom(live.current.backgroundRoom) : null // AVATAR-CALL-ROOMS
       const roomTheme = useCallRooms ? resolveCallRoomTheme(live.current.darkTheme, typeof document !== 'undefined' ? document : null) : null // AVATAR-CALL-ROOMS
       const clayTheme = !useCallRooms && useClaySetting ? resolveClaySettingTheme(typeof document !== 'undefined' ? document : null) : null // AVATAR-CALL-ROOMS
       const roomBustPlan = useCallRooms ? computeCallRoomBustPlan(loaded.manifest, canvas.width, canvas.height, { hasLayeredFace: Boolean(painter), centerOffsetRatio: live.current.centerOffsetRatio, framing: framing === 'full' ? 'full' : 'chest', sheetOpen: Boolean(live.current.sheetOpen) }) : null // AVATAR-CALL-ROOMS
       const seatedPlan = roomBustPlan ?? (useClaySetting ? computeSeatedBustPlan(loaded.manifest, canvas.width, canvas.height, { hasLayeredFace: Boolean(painter), centerOffsetRatio: live.current.centerOffsetRatio, framing: framing === 'full' ? 'full' : 'chest' }) : null) // AVATAR-CALL-ROOMS
-      const plan = seatedPlan ?? framingPlan(framing, activeRect, manifestSize, canvas.width, canvas.height) // AVATAR-COMP1-SCENE
+      const desk = mayaArt && tier === 'motion' ? seatedPlan ?? {
+        deskTopY: Math.round(canvas.height * .74), panelCenterX: canvas.width / 2,
+      } : null
+      const plan = mayaArt && desk
+        ? mayaArt.mayaDeskPlan(manifestSize, canvas.width, desk, framing === 'full')
+        : seatedPlan ?? framingPlan(framing, activeRect, manifestSize, canvas.width, canvas.height) // AVATAR-COMP1-SCENE
       const clayLayout = !seatedPlan && useClaySetting ? computeClaySettingLayout(canvas.width, canvas.height) : null // AVATAR-COMP1-SCENE
       const figureOffsetY = clayLayout ? Math.max(0, clayLayout.figureBottomY - (plan.dst.y + plan.dst.h)) : 0 // AVATAR-FN14
       if (useCallRooms && activeRoom && roomTheme) { // AVATAR-CALL-ROOMS
@@ -513,7 +548,36 @@ export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dan
       } // AVATAR-FN14
       let secondPose: string | null = null // AVATAR-FN14
       let fadeAlpha = 1 // AVATAR-FN14
-      if (AVATAR_SMOOTH_GESTURES_ENABLED && !(live.current.useShapes && currentScene === 'speaking')) { // AVATAR-FN14
+      if (mayaArt && foreground && pilotPainter) {
+        if (desk) {
+          if (activeRoom && roomTheme) paintCallRoomDesk(context, canvas.width, canvas.height, activeRoom, roomTheme, desk.deskTopY, desk.panelCenterX)
+          else paintCallPanelDesk(context, canvas.width, canvas.height, clayTheme ?? (live.current.darkTheme ? 'dark' : 'light'), desk.panelCenterX)
+        }
+        const speaking = currentScene === 'speaking'
+        const level = live.current.getLevel()
+        const pose = mayaArt.frame(live.current.getMayaCallBehavior?.() ?? null, speaking, Boolean(signal?.active) || level > .025, live.current.reducedMotion)
+        const layer = foreground.canvas
+        if (layer.width !== canvas.width) layer.width = canvas.width
+        if (layer.height !== canvas.height) layer.height = canvas.height
+        foreground.clearRect(0, 0, layer.width, layer.height)
+        foreground.drawImage(pose.bitmap, plan.src.sx, plan.src.sy, plan.src.sw, plan.src.sh, plan.dst.x, plan.dst.y, plan.dst.w, plan.dst.h)
+        if (pose.baked) {
+          canvas.dataset.faceMouth = 'closed'
+          canvas.dataset.faceEyes = ''
+          canvas.dataset.faceExpression = 'neutral'
+        } else {
+          const mediaMs = signal?.active ? signal.getAudioTimeMs() : NaN
+          pilotPainter({
+            context: foreground, canvas, frame: loaded.manifest.neutral, bitmap: pose.bitmap, rect: activeRect,
+            framing, scene: currentScene, level, timeSec: (Number.isFinite(mediaMs) ? mediaMs : now - sceneStart) / 1000,
+            reduced: live.current.reducedMotion, timingSignal: signal, skipBreathRedraw: true, drawPlan: plan,
+            maya: { art: mayaArt, brow: pose.brow },
+          })
+        }
+        const clipY = desk ? Math.min(layer.height, Math.round(desk.deskTopY + plan.dst.h * 15 / 426)) : layer.height
+        if (clipY > 0) context.drawImage(layer, 0, 0, layer.width, clipY, 0, 0, layer.width, clipY)
+        canvas.dataset.mayaCallPose = pose.kind
+      } else if (AVATAR_SMOOTH_GESTURES_ENABLED && !(live.current.useShapes && currentScene === 'speaking')) { // AVATAR-FN14
         const stepped = stepPoseBlend(blendState, drawableId, now, undefined, { instant: live.current.reducedMotion }) // AVATAR-COMP1-SCENE
         blendState = stepped.state // AVATAR-FN14
         const layers = stepped.frames // AVATAR-FN14
@@ -562,9 +626,9 @@ export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dan
         painter?.({ context, canvas, pack: loaded, frame: drawableId, bitmap, rect: activeRect, framing, scene: currentScene, level: live.current.getLevel(), timeSec: (now - sceneStart) / 1000, reduced: live.current.reducedMotion, timingSignal: signal, skipBreathRedraw: useClaySetting || useCallRooms, offsetY: figureOffsetY, drawPlan: seatedPlan ?? undefined }) // AVATAR-CALL-ROOMS
       } // AVATAR-FN14
       drawFrameMouth(drawableId, now, plan, figureOffsetY, signal)
-      if (useCallRooms && activeRoom && roomTheme && roomBustPlan) { // AVATAR-CALL-ROOMS
+      if (!desk && useCallRooms && activeRoom && roomTheme && roomBustPlan) { // AVATAR-CALL-ROOMS
         paintCallRoomDesk(context, canvas.width, canvas.height, activeRoom, roomTheme, roomBustPlan.deskTopY, roomBustPlan.panelCenterX) // AVATAR-CALL-ROOMS
-      } else if (useClaySetting && clayTheme) { // AVATAR-CALL-ROOMS
+      } else if (!desk && useClaySetting && clayTheme) { // AVATAR-CALL-ROOMS
         if (seatedPlan) paintCallPanelDesk(context, canvas.width, canvas.height, clayTheme, seatedPlan.panelCenterX) // AVATAR-COMP1-SCENE
         else paintClaySettingDesk(context, canvas.width, canvas.height, clayTheme) // AVATAR-FN14
       } // AVATAR-COMP1-SCENE
@@ -575,7 +639,8 @@ export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dan
     } // AVATAR-FN14
     const pickEnhanced = (now: number): { id: string; clip: string } => { // AVATAR-FN14
       const { scene: wanted, dance: dancing, reducedMotion: reduced } = live.current // AVATAR-FN14
-      if (wanted !== currentScene) { currentScene = wanted; sceneStart = now; overlay = null; nextAccent = null; nextBlink = null; ask(wanted) } // AVATAR-FN14
+      if (wanted !== currentScene) { currentScene = wanted; sceneStart = now; overlay = null; nextAccent = null; nextBlink = null; if (!mayaArt) ask(wanted) } // AVATAR-FN14
+      if (mayaArt) return { id: loaded.manifest.neutral, clip: 'idle_breathe' }
       if (pilot && wanted === 'speaking' && (live.current.useShapes || reduced)) {
         const talk = loaded.manifest.talking.neutral
         blendState = INITIAL_POSE_BLEND_STATE
@@ -665,14 +730,19 @@ export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dan
       if (watch) window.clearInterval(watch)
       roomBackdropCache?.clear() // AVATAR-CALL-ROOMS
       requests?.abort()
+      mayaArt?.dispose()
+      delete canvas.dataset.mayaCallPose
+      delete canvas.dataset.mayaCallMotionReady
       pilotPainter?.dispose()
       store.dispose()
     }
-  }, [loaded, framing, reducedMotion, pilot]) // eslint-disable-line react-hooks/exhaustive-deps // AVATAR-COMP1-SCENE
+  }, [loaded, framing, reducedMotion, pilot, mayaCallUpgrade, entry]) // eslint-disable-line react-hooks/exhaustive-deps // AVATAR-COMP1-SCENE
 
   const ready = !!loaded && drawn
   // No usable catalog (missing, or refused by the parser): the portrait, still; the level ring around it (the stage's own in the audio call, the portrait's own in the video call) is what shows the voice. Its own failure: the initials.
-  const portrait = !pilot && loaded === null && noPortrait !== pack
+  const pilotStill = pilotCallPortrait && entry && pilotRevision && !ready
+    ? pilotAssetRoot(pack) + '/' + entry.portrait : null
+  const portrait = noPortrait === pack ? null : !pilot && loaded === null ? portraitUrl(pack) : pilotStill
   return (
     <div
       ref={rootRef}
@@ -688,7 +758,7 @@ export function CompanionPlayer({ pack, packContext, pilotSpeechMode, scene, dan
       aria-label={`${pack} the companion`}
     >
       {loaded ? <canvas ref={canvasRef} style={{ width, height, opacity: ready ? 1 : 0 }} aria-hidden /> : null}
-      {portrait ? <img className="studio-voice-portrait" src={portraitUrl(pack)} alt="" draggable={false} onError={() => setNoPortrait(pack)} /> : null}
+      {portrait ? <img className="studio-voice-portrait" src={portrait} alt="" draggable={false} onError={() => setNoPortrait(pack)} /> : null}
       {!ready && !portrait ? <span className="studio-voice-initials" aria-hidden>{initialsFor(pack)}</span> : null}
     </div>
   )

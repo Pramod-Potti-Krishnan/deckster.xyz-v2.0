@@ -14,7 +14,9 @@ import { AVATAR_CLAY_SETTING_ENABLED } from '@/lib/avatar-clay-setting' // AVATA
 import { AVATAR_THINKING_GAZE_ENABLED, resolveThinkingGaze } from '@/lib/avatar-thinking-gaze' // AVATAR-THINKING-GAZE
 
 export interface LayeredPack { manifest: BirdMotionManifest; base: string; layered: Record<string, unknown> | null }
+type MayaArt = import('./maya-call-art').MayaCallArt
 export interface LayeredPaintInput {
+  maya?: { art: MayaArt; brow: number }
   context: CanvasRenderingContext2D; canvas: HTMLCanvasElement
   frame: string; bitmap: CanvasImageSource & { width: number; height: number }
   rect: { sx: number; sy: number; sw: number; sh: number }
@@ -118,10 +120,15 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
       memory = mouth.memory // AVATAR-FN14
       mouthSample = mouth.sample // AVATAR-FN14
     } // AVATAR-FN14
+    if (input.maya && (!speaking || input.reduced)) {
+      memory = CALL_MOUTH_REST
+      naturalMemory = NATURAL_LIP_REST
+      mouthSample = { mouth: 'closed' }
+    }
     const calmLock = deps.pilotShapes || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || input.skipBreathRedraw === true // AVATAR-FN14
-    const thinkingGaze = AVATAR_THINKING_GAZE_ENABLED ? resolveThinkingGaze({ scene: input.scene, timeSec: input.timeSec, reducedMotion: input.reduced }) : null // AVATAR-THINKING-GAZE
-    const expression = deps.pilotShapes && speaking ? 'neutral' : sceneExpression(input.scene)
-    const plan = composeCompanionFace({ manifest, bodyFrame: input.frame, time: input.timeSec, motionTime: life, expression, mouth: mouthSample, reduced: (input.reduced && (deps.pilotShapes || !AVATAR_LIP_SYNC_ENABLED)) || (thinkingGaze !== null && !thinkingGaze.allowBlink), ...(thinkingGaze ? { eyeOverride: thinkingGaze.eyes, browOverride: thinkingGaze.brows } : {}) }) // AVATAR-THINKING-GAZE
+    const thinkingGaze = !input.maya && AVATAR_THINKING_GAZE_ENABLED ? resolveThinkingGaze({ scene: input.scene, timeSec: input.timeSec, reducedMotion: input.reduced }) : null // AVATAR-THINKING-GAZE
+    const expression = input.maya || (deps.pilotShapes && speaking) ? 'neutral' : sceneExpression(input.scene)
+    const plan = composeCompanionFace({ manifest, bodyFrame: input.frame, time: input.timeSec, motionTime: life, expression, mouth: mouthSample, reduced: (input.reduced && (Boolean(input.maya) || deps.pilotShapes || !AVATAR_LIP_SYNC_ENABLED)) || (thinkingGaze !== null && !thinkingGaze.allowBlink), ...(thinkingGaze ? { eyeOverride: thinkingGaze.eyes, browOverride: thinkingGaze.brows } : {}) }) // AVATAR-THINKING-GAZE
     if (!plan) return // AVATAR-FN14
     const body = plan.bodies[0]! // AVATAR-FN14
     const { context: ctx, canvas, rect, bitmap } = input // AVATAR-FN14
@@ -140,17 +147,20 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
       if (typeof input.headAlpha === 'number' && input.headAlpha >= 0 && input.headAlpha < 1) ctx.globalAlpha = input.headAlpha // AVATAR-FN14
       ctx.setTransform(k, 0, 0, k, ox, oy + effectiveBreathY * k + extraOffsetY) // AVATAR-FN14
       ctx.translate(headX, headY); ctx.rotate(body.head.rot); ctx.scale(body.head.scale, body.head.scale) // AVATAR-FN14
-      for (const kind of (deps.pilotShapes ? ['eyes', 'brows', 'mouth'] as const : ['mouth', 'eyes', 'brows'] as const)) { // AVATAR-FN14
+      for (const kind of (input.maya || deps.pilotShapes ? ['eyes', 'brows', 'mouth'] as const : ['mouth', 'eyes', 'brows'] as const)) { // AVATAR-FN14
         const layers = body.layers.filter(l => l.kind === kind && l.opacity > 0) // AVATAR-FN14
         if (!layers.length || layers.some(l => !images.has(l.src))) continue // AVATAR-FN14
-        drawPatch(ctx, layers) // AVATAR-FN14
+        drawPatch(ctx, layers, input.maya?.art.overrides) // AVATAR-FN14
       } // AVATAR-FN14
     } finally { ctx.restore() } // AVATAR-FN14
+    if (input.maya && speaking && !input.reduced) {
+      input.maya.art.warpMayaFace(ctx, { k, ox, oy }, face.heads[input.frame]!, mouthSample, input.maya.brow)
+    }
     input.canvas.dataset.faceMouth = mouthSample.mouth // AVATAR-FN14
     input.canvas.dataset.faceEyes = body.layers.find(l => l.kind === 'eyes')?.src ?? '' // AVATAR-FN14
     input.canvas.dataset.faceExpression = expression // AVATAR-FN14
   }
-  function drawPatch(ctx: CanvasRenderingContext2D, layers: CompanionFaceLayer[]) {
+  function drawPatch(ctx: CanvasRenderingContext2D, layers: CompanionFaceLayer[], overrides?: ReadonlyMap<string, ImageBitmap>) {
     const r = layers[0]!.patch, width = Math.max(1, Math.ceil(r.w)), height = Math.max(1, Math.ceil(r.h))
     patch ??= make(); mask ??= make()
     if (patch.width !== width) patch.width = width; if (patch.height !== height) patch.height = height
@@ -159,7 +169,7 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
     if (!pc || !mc) return
     pc.clearRect(0, 0, width, height)
     // Weighted sum on transparent scratch keeps opaque skin through the 70 ms mouth crossfade (Garud).
-    layers.forEach((layer, index) => { pc.globalCompositeOperation = index ? 'lighter' : 'source-over'; pc.globalAlpha = layer.opacity; pc.drawImage(images.get(layer.src)!, 0, 0, width, height) })
+    layers.forEach((layer, index) => { pc.globalCompositeOperation = index ? 'lighter' : 'source-over'; pc.globalAlpha = layer.opacity; pc.drawImage(overrides?.get(layer.src) ?? images.get(layer.src)!, 0, 0, width, height) })
     pc.globalAlpha = 1
     mc.globalCompositeOperation = 'source-over'; mc.clearRect(0, 0, width, height); mc.fillStyle = '#fff'; mc.fillRect(0, 0, width, height)
     const feather = Math.max(0, Math.min(layers[0]!.feather, Math.min(width, height) / 2))
