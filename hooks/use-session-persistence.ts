@@ -34,6 +34,7 @@ export interface SessionMetadataUpdates {
 /** NEXT_PUBLIC_STUDIO_SESSION_OPEN_READ_ONLY: `passive` marks a write that Director's frames or the page's own reconcile make on their own (see lib/studio-open-read-only.ts). Ignored with the flag off. */
 export interface SessionWriteOptions {
   passive?: boolean;
+  trail?: boolean; // CHAT-V2-FIX-F (PK-2012-P slice F, F3; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): Director's replay of a turn the saved rows lack, saved now: an opened session's quiet period neither holds it nor ends. Set only by hooks/use-builder-session.ts, only with the switch on
 }
 
 export interface SessionPersistenceOptions {
@@ -129,6 +130,7 @@ export function useSessionPersistence(options: SessionPersistenceOptions) {
     if (!currentSessionId || !ownerUserId || message.session_id !== currentSessionId) return;
 
     sessionCache.appendMessage(message, userText);
+    if (options?.trail !== true) // CHAT-V2-FIX-F: a trail write (made only with the switch on) skips the quiet period's hold and release below; every other write goes through it exactly as before (the reconnect's own re-sends stay held)
     if (STUDIO_SESSION_OPEN_READ_ONLY_ENABLED && openQuietRef.current && isOpenQuiet(openQuietRef.current, currentSessionId)) {
       if (options?.passive) {
         if (openQuietHoldMessage(openQuietRef.current, currentSessionId, message, userText)) return;

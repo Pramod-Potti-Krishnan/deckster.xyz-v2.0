@@ -36,6 +36,7 @@ import { applyFinalSyncRecovery } from '@/lib/director-sync-recovery';
 import { mergeDirectorChatHistory } from '@/lib/director-chat-history';
 import { historyReplayClientTimestamp, isPairedAssistantReplay } from '@/lib/director-chat-history'; // CHAT-V2-FIX-R (PK-2012-P slice R, F4; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): a replay's own time, and a replayed Maya line already in the thread is not added twice
 import { studioChatV2On } from '@/lib/studio-chat-v2'; // CHAT-V2-FIX-R
+import { studioChatV2Trail } from '@/lib/studio-chat-v2-trail'; // CHAT-V2-FIX-F (PK-2012-P slice F, F3; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): a reopened deck whose saved rows hold none of Maya's lines asks Director for its history; Director's sync says whether it has one
 import { projectVerifiedOutlineReplay } from '@/lib/director-history-presentation';
 import { STUDIO_VOICE_INTERACTIVE_ENABLED } from '@/lib/studio-voice-interactive';
 import {
@@ -1767,6 +1768,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       handshakeUrl.searchParams.set('session_id', socketSessionId);
       handshakeUrl.searchParams.set('user_id', socketUserId);
       handshakeUrl.searchParams.set('skip_history', skipHistory);
+      if (studioChatV2On() && studioChatV2Trail.wantsHistory(socketSessionId)) handshakeUrl.searchParams.set('skip_history', 'false'); // CHAT-V2-FIX-F: computed from the restored rows, not only this tab's cache: Director replays its history (slice R's pairing keeps it single); asked until Director's sync answers
       handshakeUrl.searchParams.set('message_count', String(totalMessageCount));
       handshakeUrl.searchParams.set('build_control_capability', '1');
       if (studioCompanionOn()) studioCompanionStore.handshake(handshakeUrl.searchParams, socketSessionId); // CHAT-V2-FIX-K: companion_id and companion_name, both or neither, once the conversation's companion is settled (Director keeps the first it is sent)
@@ -2102,6 +2104,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
               if (rows) transportCallbacksRef.current.onJobsSync?.(rows, { sessionId: socketSessionId, isCurrent: isCurrentSocket });
             }
             if (studioCompanionOn() && parsedMessage.type === 'sync_response' && parsedMessage.session_id === socketSessionId) studioCompanionStore.echo(socketSessionId, (parsedMessage.payload as { companion?: unknown } | null | undefined)?.companion); // CHAT-V2-FIX-K: Director's lock (sync_response.payload.companion = { id, name }) wins; the frame carries on as before
+            if (studioChatV2On() && parsedMessage.type === 'sync_response' && parsedMessage.session_id === socketSessionId) studioChatV2Trail.synced(socketSessionId, parsedMessage.payload); // CHAT-V2-FIX-F: Director's own history count (payload.message_count) for the "wasn't saved" line; the frame carries on as before
             // FLOW-CONTROL (NEXT_PUBLIC_STUDIO_FLOW_FOCUS, default off): the stage follows the slide Director built or changed. The frames that name a slide (isFlowFocusFrameType) are shown to the page's flow hook here
             // FLOW-CONTROL: (flowBus.focus), for this socket's session only, ahead of every other handling: deck_mutation (a restored deck too: its raw deck_restored, which the checks below drop unless chat undo is on),
             // FLOW-CONTROL: change_recorded (which the bulk-edit route below consumes), slide_built, slide_ready and slide_update. It drops a message_id it has seen. Nothing else changes: the frame carries on exactly as before.
