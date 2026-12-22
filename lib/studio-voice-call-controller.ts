@@ -38,9 +38,9 @@ export interface VoiceMic {
   close(): void
 }
 export interface VoicePlayer {
-  play(audio: Blob, hooks: { onStart(): void; onEnd(): void; onError(): void; text?: string; alignMayaSpeech?: boolean }): void
-  warmMayaSpeech?(): void
-  prepareMayaSpeech?(audio: Blob, text: string, signal: AbortSignal): void
+  play(audio: Blob, hooks: { onStart(): void; onEnd(): void; onError(): void; text?: string; alignHumanSpeech?: boolean }): void
+  warmHumanSpeech?(): void
+  prepareHumanSpeech?(audio: Blob, text: string, signal: AbortSignal): void
   stop(): void
   /** Called inside the call button's click: the browser lets audio play from then on (an audio context that is created or resumed outside a user gesture can stay suspended). */
   prime?(): void
@@ -112,8 +112,8 @@ export interface VoiceCallOptions {
   /** Selected stock voice id when NEXT_PUBLIC_STUDIO_VOICE_PRESENTER_PROFILE_ENABLED is on. */ // VOICE-PRESENTER-PROFILE
   getVoiceId?: () => string | undefined // VOICE-PRESENTER-PROFILE
   /** The current conversation only while F10 has locked Maya and the UAT pilot is enabled. */
-  getMayaBehaviorSession?: () => string | null
-  isMayaBehaviorEnabled?: () => boolean
+  getHumanBehaviorSession?: () => string | null
+  isHumanBehaviorEnabled?: () => boolean
 }
 
 /** How long a reply may take with no frame at all before the turn is given up (a build keeps sending frames, so a long build does not hit it). */
@@ -155,9 +155,9 @@ export class VoiceCallController {
   private readonly sendAction: VoiceCallOptions['sendAction']
   private readonly isConnected: () => boolean
   private readonly getVoiceId?: () => string | undefined // VOICE-PRESENTER-PROFILE
-  private readonly getMayaBehaviorSession?: () => string | null
-  private readonly isMayaBehaviorEnabled?: () => boolean
-  private mayaBehaviorSession: string | null = null
+  private readonly getHumanBehaviorSession?: () => string | null
+  private readonly isHumanBehaviorEnabled?: () => boolean
+  private humanBehaviorSession: string | null = null
   private behaviorSequence = 0
   private readonly player: VoicePlayer
   private readonly listeners = new Set<() => void>()
@@ -220,8 +220,8 @@ export class VoiceCallController {
     this.sendAction = options.sendAction
     this.isConnected = options.isConnected
     this.getVoiceId = options.getVoiceId // VOICE-PRESENTER-PROFILE
-    this.getMayaBehaviorSession = options.getMayaBehaviorSession
-    this.isMayaBehaviorEnabled = options.isMayaBehaviorEnabled
+    this.getHumanBehaviorSession = options.getHumanBehaviorSession
+    this.isHumanBehaviorEnabled = options.isHumanBehaviorEnabled
     this.player = this.env.createPlayer()
     this.snapshot = this.build()
   }
@@ -244,13 +244,13 @@ export class VoiceCallController {
   /** Current utterance timing signal while speaking, or null when idle or flag off. */ // VOICE-TIMING-SIGNAL
   getTimingSignal = (): UtteranceTimingSignal | null => (this.speakingNow && this.player.timingSignal ? this.player.timingSignal() : null) // VOICE-TIMING-SIGNAL
 
-  private ownsMayaBehavior(): boolean {
-    return this.mayaBehaviorSession !== null && this.getMayaBehaviorSession?.() === this.mayaBehaviorSession
-      && this.isMayaBehaviorEnabled?.() !== false
+  private ownsHumanBehavior(): boolean {
+    return this.humanBehaviorSession !== null && this.getHumanBehaviorSession?.() === this.humanBehaviorSession
+      && this.isHumanBehaviorEnabled?.() !== false
   }
 
-  getMayaCallBehavior = (): HumanBehaviorPlaybackSample | null => {
-    if (!this.active || this.disposed || this.cs.phase === 'listening' || !this.ownsMayaBehavior()) return null
+  getHumanCallBehavior = (): HumanBehaviorPlaybackSample | null => {
+    if (!this.active || this.disposed || this.cs.phase === 'listening' || !this.ownsHumanBehavior()) return null
     if (this.playing) {
       const { behavior, turn } = this.playing
       if (!behavior?.utteranceId || turn !== this.cs.turn) return null
@@ -312,13 +312,13 @@ export class VoiceCallController {
   /** The call button. The only place a microphone is asked for. */
   async startCall(mode: CallMode = 'audio'): Promise<void> {
     if (this.disposed || this.active || this.starting) return
-    this.mayaBehaviorSession = mode === 'video' ? this.getMayaBehaviorSession?.() ?? null : null
+    this.humanBehaviorSession = mode === 'video' ? this.getHumanBehaviorSession?.() ?? null : null
     this.mode = mode
     this.starting = true
     this.notice = null
     const token = ++this.startToken
     this.player.prime?.() // inside the click: the speaker is unlocked now, not at the first sentence
-    if (this.ownsMayaBehavior()) this.player.warmMayaSpeech?.()
+    if (this.ownsHumanBehavior()) this.player.warmHumanSpeech?.()
     this.emit()
     const failure = !this.env.secureContext() ? 'InsecureContext' : !this.env.hasMic() ? 'Unsupported' : null
     if (failure) return this.micFailed(failure)
@@ -360,7 +360,7 @@ export class VoiceCallController {
   }
 
   endCall(): void {
-    this.mayaBehaviorSession = null
+    this.humanBehaviorSession = null
     if (this.disposed || (!this.active && !this.starting)) { this.starting = false; return }
     this.startToken++
     this.holding = false
@@ -659,7 +659,7 @@ export class VoiceCallController {
     if (!sentences.length || this.speechOff) return
     const turn = this.openSpeechTurn()
     this.replyLeadUntil = this.env.now() + REPLY_LEAD_MS
-    const behavior = this.ownsMayaBehavior() ? readAvatarBehaviorCues(frame, sentences) : null
+    const behavior = this.ownsHumanBehavior() ? readAvatarBehaviorCues(frame, sentences) : null
     for (const [index, sentence] of sentences.entries()) {
       const cue = behavior?.get(index)
       const queued = cue ? {
@@ -747,10 +747,10 @@ export class VoiceCallController {
       return null
     })
     this.queue.push({ text, kind, turn, phased, audio, ...(behavior ? { behavior: { queued: behavior } } : {}) })
-    if (this.ownsMayaBehavior()) {
+    if (this.ownsHumanBehavior()) {
       void audio.then(blob => {
-        if (blob && !ctl.signal.aborted && this.active && this.ownsMayaBehavior()) {
-          this.player.prepareMayaSpeech?.(blob, text, ctl.signal)
+        if (blob && !ctl.signal.aborted && this.active && this.ownsHumanBehavior()) {
+          this.player.prepareHumanSpeech?.(blob, text, ctl.signal)
         }
       })
     }
@@ -772,7 +772,7 @@ export class VoiceCallController {
       if (!blob) { this.playing = null; this.pump(); return }
       this.player.play(blob, {
         text: item.text, // VOICE-CALL-CC
-        alignMayaSpeech: this.ownsMayaBehavior(),
+        alignHumanSpeech: this.ownsHumanBehavior(),
         onStart: () => {
           if (this.playing !== item) return
           this.speakingNow = true

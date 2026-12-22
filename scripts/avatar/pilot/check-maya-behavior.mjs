@@ -87,7 +87,7 @@ async function fixture({ durationMs = 1500, session = 'fixture-conversation', en
     },
     stop() { current = timing = null },
     level: offline,
-    prepareMayaSpeech(audio, text, signal) { preparations.push({audio, text, signal}) },
+    prepareHumanSpeech(audio, text, signal) { preparations.push({audio, text, signal}) },
     timingSignal: () => timing,
   }
   const controller = new VoiceCallController({
@@ -103,8 +103,8 @@ async function fixture({ durationMs = 1500, session = 'fixture-conversation', en
       transcribe: offline,
     },
     sendTurn: offline, sendAction: offline, isConnected: () => true,
-    getMayaBehaviorSession: () => session,
-    isMayaBehaviorEnabled: () => enabled,
+    getHumanBehaviorSession: () => session,
+    isHumanBehaviorEnabled: () => enabled,
   })
   const sample = createHumanBehaviorPlaybackSampler()
   await controller.startCall(mode)
@@ -132,7 +132,7 @@ async function fixture({ durationMs = 1500, session = 'fixture-conversation', en
     session(value) { session = value },
     capability(value) { enabled = value },
     pose(capabilities = motion, reducedMotion = false) {
-      const playback = controller.getMayaCallBehavior()
+      const playback = controller.getHumanCallBehavior()
       return sample(playback, capabilities, { audible: playback?.clock.phase === 'speech', reducedMotion })
     },
   }
@@ -178,7 +178,7 @@ const retiredChoice = choices.plays[0]
 choices.controller.stop()
 retiredChoice.hooks.onStart()
 retiredChoice.hooks.onEnd()
-assert.equal(choices.controller.getMayaCallBehavior(), null)
+assert.equal(choices.controller.getHumanCallBehavior(), null)
 assert.deepEqual(choices.pose(), neutral)
 choices.controller.dispose()
 
@@ -197,7 +197,7 @@ assert.equal(cue.pose().brows.kind, 'lift')
 cue.media(860)
 assert.deepEqual(cue.pose(), neutral)
 cue.endAudio()
-assert.equal(cue.controller.getMayaCallBehavior(), null)
+assert.equal(cue.controller.getHumanCallBehavior(), null)
 const neutralLine = 'The document is available in this chat.'
 cue.controller.onFrame(reply('next-no-behavior', undefined, neutralLine))
 await cue.at(1000)
@@ -233,13 +233,13 @@ stale.endAudio()
 stale.controller.onFrame(options('item-b'))
 await stale.at(1000)
 stale.useSignal(first.signal)
-assert.equal(stale.controller.getMayaCallBehavior(), null)
+assert.equal(stale.controller.getHumanCallBehavior(), null)
 stale.useSignal(stale.plays[1].signal)
 stale.media(610)
 assert.equal(stale.pose().hands.progress, 1)
 stale.controller.pttDown()
 assert.equal(stale.controller.getSnapshot().phase, 'listening')
-assert.equal(stale.controller.getMayaCallBehavior(), null)
+assert.equal(stale.controller.getHumanCallBehavior(), null)
 assert.deepEqual(stale.pose(), neutral)
 stale.plays[1].hooks.onStart()
 assert.deepEqual(stale.pose(), neutral)
@@ -250,10 +250,10 @@ other.controller.onFrame(options('other-presenter'))
 await other.at(500)
 other.media(610)
 other.session('later-conversation')
-assert.equal(other.controller.getMayaCallBehavior(), null)
+assert.equal(other.controller.getHumanCallBehavior(), null)
 assert.deepEqual(other.pose(), neutral)
 assert.equal(other.plays.length, 1)
-assert.equal(other.plays[0].hooks.alignMayaSpeech, false)
+assert.equal(other.plays[0].hooks.alignHumanSpeech, false)
 assert.equal(other.preparations.length, 0)
 other.controller.dispose()
 
@@ -283,7 +283,7 @@ const turn = 'Here are two ways to start your business. First, test a small offe
 live.controller.onFrame(reply('ordinary-reply', undefined, turn))
 await live.at(500)
 for (const index of [0, 1, 2]) {
-  assert.equal(live.plays[index].hooks.alignMayaSpeech, true)
+  assert.equal(live.plays[index].hooks.alignHumanSpeech, true)
   assert.equal(live.preparations[index].audio, live.plays[index].audio)
   assert.match(live.preparations[index].text, /^(Here|First|Second)\b/)
   live.media(100)
@@ -303,9 +303,9 @@ assert.ok(live.preparations.every(({ signal }) => signal.aborted))
 const audioOnly = await fixture({ mode: 'audio' })
 audioOnly.controller.onFrame(reply('audio-only', undefined, turn))
 await audioOnly.at(500)
-assert.equal(audioOnly.plays[0].hooks.alignMayaSpeech, false)
+assert.equal(audioOnly.plays[0].hooks.alignHumanSpeech, false)
 assert.equal(audioOnly.preparations.length, 0)
-assert.equal(audioOnly.controller.getMayaCallBehavior(), null)
+assert.equal(audioOnly.controller.getHumanCallBehavior(), null)
 audioOnly.controller.dispose()
 
 console.log('Maya behavior passed: actual queue, scoped speech preparation, ordinary contextual replies, desk returns, neutral gaps, stop and preemption.')

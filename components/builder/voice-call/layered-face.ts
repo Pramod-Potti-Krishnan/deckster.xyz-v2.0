@@ -19,6 +19,7 @@ export interface LayeredPack { manifest: BirdMotionManifest; base: string; layer
 type MayaArt = import('./maya-call-art').MayaCallArt
 export interface LayeredPaintInput {
   maya?: { art: MayaArt; brow: number }
+  stockHuman?: { warps: ReturnType<typeof import('./human-stock-call-face-warp').createHumanStockFaceWarp>; brow: number }
   context: CanvasRenderingContext2D; canvas: HTMLCanvasElement
   frame: string; bitmap: CanvasImageSource & { width: number; height: number }
   rect: { sx: number; sy: number; sw: number; sh: number }
@@ -72,6 +73,7 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
   let naturalMemory: NaturalLipMemory = NATURAL_LIP_REST // AVATAR-FN14
   let patch: HTMLCanvasElement | null = null, mask: HTMLCanvasElement | null = null
   const painter = (input: LayeredPaintInput) => {
+    const reviewedHuman = Boolean(input.maya || input.stockHuman)
     const enhancedFace = deps.pilotShapes || AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || input.skipBreathRedraw === true // AVATAR-FN14
     if (!enhancedFace) { // AVATAR-FN14
       const life = (now() - born) / 1000
@@ -109,7 +111,7 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
     const life = (now() - born) / 1000 // AVATAR-FN14
     const speaking = input.scene === 'speaking' // AVATAR-FN14
     let mouthSample: { mouth: import('@/lib/studio/voice/companion-face').FaceMouth; previousMouth?: import('@/lib/studio/voice/companion-face').FaceMouth; mouthMix?: number } // AVATAR-FN14
-    if ((input.maya || deps.pilotShapes) && pilotMouth && fallbackMemory) {
+    if ((reviewedHuman || deps.pilotShapes) && pilotMouth && fallbackMemory) {
       const speech = pilotMouth.readSpeechMouth(input.timingSignal ?? null, input.level, now(), speaking, Boolean(input.reduced), fallbackMemory)
       fallbackMemory = speech.memory
       mouthSample = speech.sample
@@ -122,15 +124,15 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
       memory = mouth.memory // AVATAR-FN14
       mouthSample = mouth.sample // AVATAR-FN14
     } // AVATAR-FN14
-    if (input.maya && (!speaking || input.reduced)) {
+    if (reviewedHuman && (!speaking || input.reduced)) {
       memory = CALL_MOUTH_REST
       naturalMemory = NATURAL_LIP_REST
       mouthSample = { mouth: 'closed' }
     }
     const calmLock = deps.pilotShapes || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || input.skipBreathRedraw === true // AVATAR-FN14
-    const thinkingGaze = !input.maya && AVATAR_THINKING_GAZE_ENABLED ? resolveThinkingGaze({ scene: input.scene, timeSec: input.timeSec, reducedMotion: input.reduced }) : null // AVATAR-THINKING-GAZE
-    const expression = input.maya || (deps.pilotShapes && speaking) ? 'neutral' : sceneExpression(input.scene)
-    const plan = composeCompanionFace({ manifest, bodyFrame: input.frame, time: input.timeSec, motionTime: life, expression, mouth: mouthSample, reduced: (input.reduced && (Boolean(input.maya) || deps.pilotShapes || !AVATAR_LIP_SYNC_ENABLED)) || (thinkingGaze !== null && !thinkingGaze.allowBlink), ...(thinkingGaze ? { eyeOverride: thinkingGaze.eyes, browOverride: thinkingGaze.brows } : {}) }) // AVATAR-THINKING-GAZE
+    const thinkingGaze = !reviewedHuman && AVATAR_THINKING_GAZE_ENABLED ? resolveThinkingGaze({ scene: input.scene, timeSec: input.timeSec, reducedMotion: input.reduced }) : null // AVATAR-THINKING-GAZE
+    const expression = reviewedHuman || (deps.pilotShapes && speaking) ? 'neutral' : sceneExpression(input.scene)
+    const plan = composeCompanionFace({ manifest, bodyFrame: input.frame, time: input.timeSec, motionTime: life, expression, mouth: mouthSample, reduced: (input.reduced && (reviewedHuman || deps.pilotShapes || !AVATAR_LIP_SYNC_ENABLED)) || (thinkingGaze !== null && !thinkingGaze.allowBlink), ...(thinkingGaze ? { eyeOverride: thinkingGaze.eyes, browOverride: thinkingGaze.brows } : {}) }) // AVATAR-THINKING-GAZE
     if (!plan) return // AVATAR-FN14
     const body = plan.bodies[0]! // AVATAR-FN14
     const { context: ctx, canvas, rect, bitmap } = input // AVATAR-FN14
@@ -140,6 +142,9 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
     const headX = calmLock ? body.head.x - plan.headDrift.x : body.head.x // AVATAR-FN14
     const headY = calmLock ? body.head.y - plan.headDrift.y : body.head.y // AVATAR-FN14
     const extraOffsetY = typeof input.offsetY === 'number' && Number.isFinite(input.offsetY) ? input.offsetY : 0 // AVATAR-FN14
+    const stockWarp = speaking && !input.reduced ? input.stockHuman : undefined
+    const stockWarpPlan = { k, ox, oy: oy + effectiveBreathY * k + extraOffsetY }
+    stockWarp?.warps.jaw(ctx, stockWarpPlan, mouthSample)
     ctx.save() // AVATAR-FN14
     try { // AVATAR-FN14
       if (effectiveBreathY) { // AVATAR-FN14
@@ -149,21 +154,24 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
       if (typeof input.headAlpha === 'number' && input.headAlpha >= 0 && input.headAlpha < 1) ctx.globalAlpha = input.headAlpha // AVATAR-FN14
       ctx.setTransform(k, 0, 0, k, ox, oy + effectiveBreathY * k + extraOffsetY) // AVATAR-FN14
       ctx.translate(headX, headY); ctx.rotate(body.head.rot); ctx.scale(body.head.scale, body.head.scale) // AVATAR-FN14
-      for (const kind of (input.maya || deps.pilotShapes ? ['eyes', 'brows', 'mouth'] as const : ['mouth', 'eyes', 'brows'] as const)) { // AVATAR-FN14
+      for (const kind of (reviewedHuman || deps.pilotShapes ? ['eyes', 'brows', 'mouth'] as const : ['mouth', 'eyes', 'brows'] as const)) { // AVATAR-FN14
         const layers = body.layers.filter(l => l.kind === kind && l.opacity > 0) // AVATAR-FN14
         if (!layers.length || layers.some(l => !images.has(l.src))) continue // AVATAR-FN14
         drawPatch(ctx, layers, input.maya?.art.overrides) // AVATAR-FN14
       } // AVATAR-FN14
     } finally { ctx.restore() } // AVATAR-FN14
+    stockWarp?.warps.brow(ctx, stockWarpPlan, stockWarp.brow)
     if (input.maya && speaking && !input.reduced) {
       const signal = input.timingSignal
       const tongue = signal?.active && signal.speechMode === 'aligned'
         ? sampleMayaTongueLift(signal.articulationPlan, signal.mediaTimeSec?.(), mouthSample) : 0
       input.maya.art.warpMayaFace(ctx, { k, ox, oy }, face.heads[input.frame]!, mouthSample, input.maya.brow, tongue)
     }
-    if (input.maya) {
+    if (reviewedHuman) {
       const signal = input.timingSignal
-      input.canvas.dataset.mayaSpeechTiming = speaking && signal?.active && !input.reduced ? signal.speechMode ?? 'rest' : 'rest'
+      const timing = speaking && signal?.active && !input.reduced ? signal.speechMode ?? 'rest' : 'rest'
+      if (input.maya) input.canvas.dataset.mayaSpeechTiming = timing
+      else input.canvas.dataset.humanSpeechTiming = timing
     }
     input.canvas.dataset.faceMouth = mouthSample.mouth // AVATAR-FN14
     input.canvas.dataset.faceEyes = body.layers.find(l => l.kind === 'eyes')?.src ?? '' // AVATAR-FN14

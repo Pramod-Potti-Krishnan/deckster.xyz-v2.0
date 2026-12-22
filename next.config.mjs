@@ -39,6 +39,9 @@ const nextConfig = {
   outputFileTracingIncludes: {
     '/api/avatar/pilot/assets/**': ['./pilot-assets/avatar/index.json', './pilot-assets/avatar/packs.bin'],
     '/api/avatar/pilot/maya-call/**': ['./pilot-assets/maya-call/index.json', './pilot-assets/maya-call/packs.bin'],
+    '/api/avatar/pilot/human-call/**': ['./pilot-assets/human-call/index.json', './pilot-assets/human-call/*.bin'],
+    '/api/avatar/companions': ['./pilot-assets/human-call/index.json', './pilot-assets/human-call/*.bin'],
+    '/api/avatar/companion-choice': ['./pilot-assets/human-call/index.json', './pilot-assets/human-call/*.bin'],
   },
   // Enable source maps for debugging production issues (Round 18)
   productionBrowserSourceMaps: true,

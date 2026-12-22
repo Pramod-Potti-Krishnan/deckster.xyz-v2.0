@@ -8,7 +8,7 @@ import type { ArticulationPlanV2 } from './avatar-speech-shapes'
 import { DEFAULT_TIMING_SAMPLE_INTERVAL_MS, STUDIO_VOICE_TIMING_SIGNAL_ENABLED, createUtteranceTimingSignal, extractAmplitudeEnvelope, mixChannelsToMono, publishUtteranceTimingSignal, type UtteranceTimingEnvelope, type UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
 
 type AudioContextCtor = typeof AudioContext
-type MayaArticulation = ReturnType<typeof import('./studio-maya-articulation').createMayaArticulationClient>
+type HumanArticulation = ReturnType<typeof import('./studio-human-articulation').createHumanArticulationClient>
 
 function audioContextCtor(): AudioContextCtor | null {
   if (typeof window === 'undefined') return null
@@ -116,15 +116,15 @@ function createPlayer(): VoicePlayer {
   let timingActive = false // VOICE-TIMING-SIGNAL
   let playToken = 0
   let timingUtteranceSeq = 0
-  let articulation: Promise<MayaArticulation | null> | undefined
-  const loadArticulation = () => articulation ??= import('./studio-maya-articulation')
-    .then(module => module.createMayaArticulationClient()).catch(() => null)
-  let mayaPreparations = new WeakMap<Blob, {
+  let articulation: Promise<HumanArticulation | null> | undefined
+  const loadArticulation = () => articulation ??= import('./studio-human-articulation')
+    .then(module => module.createHumanArticulationClient()).catch(() => null)
+  let humanPreparations = new WeakMap<Blob, {
     readonly text: string
     readonly envelope: Promise<UtteranceTimingEnvelope | null>
     readonly plan: Promise<ArticulationPlanV2 | null>
   }>()
-  let mayaPlaybackAbort: AbortController | undefined
+  let humanPlaybackAbort: AbortController | undefined
   let alignmentTimer: number | undefined
   const readLevel = () => { if (!analyser || !bytes) return 0; analyser.getByteTimeDomainData(bytes as Uint8Array<ArrayBuffer>); return rmsByteTimeDomain(bytes) }
 
@@ -144,8 +144,8 @@ function createPlayer(): VoicePlayer {
     }
   }
 
-  function prepareMayaSpeech(blob: Blob, text: string, signal: AbortSignal) {
-    if (signal.aborted || mayaPreparations.get(blob)?.text === text) return
+  function prepareHumanSpeech(blob: Blob, text: string, signal: AbortSignal) {
+    if (signal.aborted || humanPreparations.get(blob)?.text === text) return
     const compiler = loadArticulation()
     const decoded = readPcm(blob).catch(() => null)
     const envelope = decoded.then(result => result && !signal.aborted
@@ -156,7 +156,7 @@ function createPlayer(): VoicePlayer {
       const client = await compiler
       return input && client && compiler === articulation ? client.plan(text, input.pcm, input.sampleRate, signal) : null
     }).catch(() => null)
-    mayaPreparations.set(blob, { text, envelope, plan })
+    humanPreparations.set(blob, { text, envelope, plan })
   }
 
   function clearTimingSignal() {
@@ -223,17 +223,17 @@ function createPlayer(): VoicePlayer {
       element()
       if (audioContext?.state === 'suspended') void audioContext.resume().catch(() => {})
     },
-    warmMayaSpeech() {
+    warmHumanSpeech() {
       const compiler = loadArticulation()
       void compiler.then(client => { if (compiler === articulation) client?.warm() })
     },
-    prepareMayaSpeech,
+    prepareHumanSpeech,
     play(blob, hooks) {
       const el = element()
       const token = ++playToken
       release()
       clearTimingSignal()
-      const maya = hooks.alignMayaSpeech === true && Boolean(hooks.text)
+      const maya = hooks.alignHumanSpeech === true && Boolean(hooks.text)
       const start = (plan: ArticulationPlanV2 | null, envelope: Promise<UtteranceTimingEnvelope | null>) => {
         if (token !== playToken) return
         url = URL.createObjectURL(blob)
@@ -242,8 +242,8 @@ function createPlayer(): VoicePlayer {
           if (token !== playToken) return
           ++playToken
           el.onplaying = el.onended = el.onerror = null
-          mayaPlaybackAbort?.abort()
-          mayaPlaybackAbort = undefined
+          humanPlaybackAbort?.abort()
+          humanPlaybackAbort = undefined
           clearTimingSignal()
           release()
           fn()
@@ -268,15 +268,15 @@ function createPlayer(): VoicePlayer {
         return
       }
 
-      let prepared = mayaPreparations.get(blob)
+      let prepared = humanPreparations.get(blob)
       if (prepared?.text !== hooks.text) {
-        mayaPlaybackAbort = new AbortController()
-        prepareMayaSpeech(blob, hooks.text, mayaPlaybackAbort.signal)
-        prepared = mayaPreparations.get(blob)
+        humanPlaybackAbort = new AbortController()
+        prepareHumanSpeech(blob, hooks.text, humanPlaybackAbort.signal)
+        prepared = humanPreparations.get(blob)
       }
       if (!prepared) { start(null, Promise.resolve(null)); return }
       const { plan, envelope } = prepared
-      mayaPreparations.delete(blob)
+      humanPreparations.delete(blob)
       let awaitingPlan = true
       const startOnce = (ready: ArticulationPlanV2 | null) => {
         if (!awaitingPlan || token !== playToken) return
@@ -293,9 +293,9 @@ function createPlayer(): VoicePlayer {
       ++playToken
       if (alignmentTimer !== undefined) window.clearTimeout(alignmentTimer)
       alignmentTimer = undefined
-      mayaPlaybackAbort?.abort()
-      mayaPlaybackAbort = undefined
-      mayaPreparations = new WeakMap()
+      humanPlaybackAbort?.abort()
+      humanPlaybackAbort = undefined
+      humanPreparations = new WeakMap()
       const compiler = articulation
       articulation = undefined
       void compiler?.then(client => client?.stop())

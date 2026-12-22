@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom'
 import { ChevronDown, ChevronUp, Maximize2, Mic, MicOff, Minimize2, PhoneOff, Repeat, Square, X } from 'lucide-react'
 import { CompanionPlayer } from './companion-player'
 import { isMayaVideoCallTarget, mayaVideoCallPack, type MayaCallAvailability } from '@/lib/avatar-pilot-call'
+import { humanCallPortrait, isHumanCallId, type HumanCallAvailability } from '@/lib/studio-human-call'
 import { pilotAssetRoot } from '@/lib/avatar-pilot'
 import type { HumanBehaviorPlaybackSample } from '@/lib/avatar-human-behavior'
 import './voice-call.css'
@@ -64,7 +65,8 @@ export interface VoiceCallStageProps {
   onChooseCompanion: () => void
   getLevel: () => number
   mayaCallAvailability?: MayaCallAvailability
-  getMayaCallBehavior?: () => HumanBehaviorPlaybackSample | null
+  humanCallAvailability?: HumanCallAvailability
+  getHumanCallBehavior?: () => HumanBehaviorPlaybackSample | null
   /** The talk button goes down / comes up (hold to talk, or tap to latch and tap again to send). */
   onTalkPress: () => void
   onTalkRelease: () => void
@@ -176,16 +178,22 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
   const [menuOpen, setMenuOpen] = useState(false) // VOICE-CALL-CC
   const [pillImgFailed, setPillImgFailed] = useState<string | null>(null) // VOICE-CALL-CC
   const [darkTheme, setDarkTheme] = useState(() => (STUDIO_VOICE_CALL_CC_ENABLED && typeof document !== 'undefined' ? document.documentElement.classList.contains('dark') : false)) // VOICE-CALL-CC
-  const { getMayaCallBehavior, mayaCallAvailability = 'pending' } = arguments[0] as VoiceCallStageProps
+  const { getHumanCallBehavior, mayaCallAvailability = 'pending', humanCallAvailability } = arguments[0] as VoiceCallStageProps
   const mayaCall = mode === 'video' && isMayaVideoCallTarget(pack)
   const callPack = mayaCall && mayaCallAvailability === 'enabled' ? mayaVideoCallPack() : undefined
   const mayaAwaitingArt = mayaCall && mayaCallAvailability !== 'disabled' && !callPack
-  const pilotPlayer = callPack
-    ? { packContext: callPack, pilotCallPortrait: true, mayaCallUpgrade: true as const, getMayaCallBehavior }
+  const stockHuman = humanCallAvailability && isHumanCallId(pack) ? pack : null
+  const stockVideo = mode === 'video' && humanCallAvailability === 'enabled' ? stockHuman : null
+  const stockAwaitingArt = mode === 'video' && stockHuman && !stockVideo
+  const pilotPlayer = stockVideo
+    ? { stockHumanCall: stockVideo, pilotCallPortrait: true, getHumanCallBehavior }
+    : callPack
+    ? { packContext: callPack, pilotCallPortrait: true, mayaCallUpgrade: true as const, getHumanCallBehavior }
     : {}
   // Tao's motion preview is released separately from call animation.
   const taoPortrait = !callPack && pack === 'tao' && companionLockOf(pack) ? companionPhoto(pack) : null
-  const art = useSceneArt(pack, live && mode === 'video' && !taoPortrait)
+  const stillPortrait = taoPortrait || (stockHuman && humanCallAvailability === 'enabled' ? humanCallPortrait(stockHuman) : null)
+  const art = useSceneArt(pack, live && mode === 'video' && !taoPortrait && !stockHuman)
   useLevelVariable(ringRef, getLevel, live && !snapshot.reducedMotion && (snapshot.holding || snapshot.scene === 'speaking'))
   const voiceProfile = React.useSyncExternalStore(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? subscribeVoiceStageProfileBinding : noopVoiceProfileSubscribe, () => (STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? getVoiceStageProfileBinding() : null), () => (STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? getVoiceStageProfileBinding() : null)) // VOICE-PRESENTER-PROFILE
 
@@ -259,11 +267,11 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
   const ccActive = Boolean(STUDIO_VOICE_CALL_CC_ENABLED && cc) // VOICE-CALL-CC
   const questionOpen = Boolean(ccActive && cc?.question && !menuOpen) // VOICE-CALL-CC
   const sheetOpen = Boolean(ccActive && (menuOpen || questionOpen)) // VOICE-CALL-CC
-  function renderTaoPortrait(width: number) {
+  function renderStillPortrait(width: number) {
     return pillImgFailed === pack ? (
       <span role="img" aria-label={name}>{initialsFor(name)}</span>
     ) : (
-      <img src={taoPortrait ?? undefined} alt={name} width={width} height={width}
+      <img src={stillPortrait ?? undefined} alt={name} width={width} height={width}
         className="max-w-full rounded-full object-contain"
         onError={() => setPillImgFailed(pack)} />
     )
@@ -281,7 +289,11 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
                 <span role="status" data-maya-call-availability={mayaCallAvailability}>
                   {mayaCallAvailability === 'pending' ? 'Loading Maya…' : 'Maya’s video is unavailable'}
                 </span>
-              ) : taoPortrait ? renderTaoPortrait(videoCharacterPx(height)) : ccActive && cc ? (
+              ) : stockAwaitingArt ? (
+                <span role="status" data-human-call-availability={humanCallAvailability}>
+                  {humanCallAvailability === 'pending' ? `Loading ${name}…` : `${name}’s video is unavailable`}
+                </span>
+              ) : taoPortrait ? renderStillPortrait(videoCharacterPx(height)) : ccActive && cc ? (
                 <CcCompanionPlayer pack={pack} {...pilotPlayer} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(getTimingSignal ? { getTimingSignal } : {})} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {})} backgroundRoom={cc.room} darkTheme={darkTheme} sheetOpen={sheetOpen} />
               ) : (
               <StageCompanionPlayer pack={pack} {...pilotPlayer} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {}) /* COMP12-VOICE-TIMING-WIRING */} />
@@ -377,7 +389,7 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
             <div ref={ringRef} className="studio-voice-halo" data-ring={snapshot.scene}>
               <i className="studio-voice-ring" aria-hidden />
               <div className="studio-voice-disc">
-                {taoPortrait ? renderTaoPortrait(discPx) : <CompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing="disc" size={discPx} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} />}
+                {stillPortrait ? renderStillPortrait(discPx) : <CompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing="disc" size={discPx} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} />}
               </div>
             </div>
           )}

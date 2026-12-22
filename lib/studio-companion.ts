@@ -6,7 +6,7 @@
 // WHICH COMPANION, in order: (1) the conversation's lock from Director (sync_response.payload.companion, once Director sends one: H's half, behind Director's own flag); (2) this device's lock for the conversation
 // (kept the first time the conversation is opened with the switch on: newest 200 conversations, localStorage); (3) the account's companion from Settings, only when the account CHOSE one (GET
 // /api/avatar/companion-choice says chosen: true; the names and packs come from GET /api/avatar/companions, whose primary_companion_id is Felix also for an account that never chose); (4) Maya. A Settings change applies to new conversations only. A companion of the owner's own (u-...) that the account no longer lists is not drawn (its pack cannot load): Maya is shown instead, the lock is kept.
-// THE WIRE (frontend half; the Director half is H's): two query params on the socket handshake, companion_id (maya | felix | bob | pilot-only tao | u- and 26 of [a-z0-9]) and companion_name (1 to 40 characters, control
+// THE WIRE (frontend half; the Director half is H's): two query params on the socket handshake, companion_id (stock, authorized pilot stock, or u- and 26 of [a-z0-9]) and companion_name (1 to 40 characters, control
 // characters out, spaces collapsed), both or neither. Sent only once the conversation's companion is settled (a lock, an echo, or an account read that has answered); Director keeps the first it is sent and echoes
 // it as sync_response.payload.companion = { id, name }.
 // IMPORT-FREE BY DESIGN: the socket hook imports it, and scripts/test-studio-chat-v2-fix-k.mjs runs it in a bare vm. The switch is read with literal process.env reads so Next inlines them. Nothing here logs.
@@ -17,9 +17,25 @@ export const studioCompanionOn = (): boolean => process.env.NEXT_PUBLIC_STUDIO_V
 export const DEFAULT_COMPANION_ID = 'maya'
 /** The cast (packs committed under public/companions/) and the name each goes by. */
 const CAST: Readonly<Record<string, string>> = Object.freeze({ maya: 'Maya', felix: 'Felix', bob: 'Bob' })
+export const RELEASED_HUMAN_COMPANIONS = Object.freeze({
+  arjun: { name: 'Arjun', voice: 'andrew' },
+  gabe: { name: 'Gabe', voice: 'andrew' },
+  kofi: { name: 'Kofi', voice: 'andrew' },
+  hana: { name: 'Hana', voice: 'ava' },
+  noor: { name: 'Noor', voice: 'ava' },
+  lucia: { name: 'Lucia', voice: 'ava' },
+  dottie: { name: 'Dottie', voice: 'alloy' },
+} as const)
+export type ReleasedHumanCompanionId = keyof typeof RELEASED_HUMAN_COMPANIONS
+export const RELEASED_HUMAN_COMPANION_IDS = Object.freeze(Object.keys(RELEASED_HUMAN_COMPANIONS) as ReleasedHumanCompanionId[])
+export function releasedHumanCompanionPortrait(id: ReleasedHumanCompanionId): string {
+  return `/api/avatar/pilot/human-call/${id}/portrait-256.webp`
+}
 const TAO_PORTRAIT = '/api/avatar/pilot/assets/eaae9651770bda38ce86d661fde993c3447c2f1f9b2531953e42632a38fd7ea2/tao/portrait-256.webp'
 const pilotTaoOn = (): boolean => process.env.STUDIO_AVATAR_PILOT_TAO_BUILD === 'true' &&
   typeof window !== 'undefined' && window.location.hostname === 'deckster-xyz-uat.vercel.app'
+export const isHumanCompanionUatOrigin = (): boolean =>
+  typeof window !== 'undefined' && window.location.origin === 'https://deckster-xyz-uat.vercel.app'
 export const STUDIO_COMPANION_CAST: readonly string[] = Object.freeze(Object.keys(CAST))
 /** The owner's own companion: u- and 26 characters from [a-z0-9] (lib/studio-my-companions.ts USER_PACK_ID_PATTERN, the same). */
 const USER_PACK = /^u-[a-z0-9]{26}$/
@@ -46,6 +62,8 @@ export interface StudioCompanion extends CompanionLock {
 const own = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key)
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
 export const isCastCompanion = (value: unknown): value is string => typeof value === 'string' && (own(CAST, value) || (value === 'tao' && pilotTaoOn()))
+export const isReleasedHumanCompanionId = (value: unknown): value is ReleasedHumanCompanionId =>
+  typeof value === 'string' && own(RELEASED_HUMAN_COMPANIONS, value)
 export const isOwnCompanion = (value: unknown): value is string => typeof value === 'string' && USER_PACK.test(value)
 
 /** A name as Settings or Director gives it, tidied (control characters out, spaces collapsed), or null when nothing usable is left or it is longer than 40 (lib/avatar-primary-companion.ts cleanCompanionDisplayName, the same rule). */
@@ -57,6 +75,7 @@ export function cleanCompanionName(raw: unknown): string | null {
 
 /** {id, name} for a companion, or null. A cast member always goes by the cast's own name (whatever name came with it); an own companion needs a usable name. */
 export function companionLockOf(id: unknown, name?: unknown): CompanionLock | null {
+  if (isReleasedHumanCompanionId(id)) return { id, name: RELEASED_HUMAN_COMPANIONS[id].name }
   if (isCastCompanion(id)) return { id, name: id === 'tao' ? 'Tao' : CAST[id]! }
   if (!isOwnCompanion(id)) return null
   const clean = cleanCompanionName(name)
@@ -64,6 +83,7 @@ export function companionLockOf(id: unknown, name?: unknown): CompanionLock | nu
 }
 
 export function companionPhoto(id: string, small = false): string {
+  if (isReleasedHumanCompanionId(id) && isHumanCompanionUatOrigin()) return releasedHumanCompanionPortrait(id)
   if (id === 'tao' && pilotTaoOn()) return TAO_PORTRAIT
   return isOwnCompanion(id) ? `/api/avatar/pack/${id}/portrait-512.webp` : `/companions/${isCastCompanion(id) ? id : DEFAULT_COMPANION_ID}/icon-${small ? 64 : 96}.webp`
 }
@@ -76,29 +96,29 @@ export const MAYA: StudioCompanion = view({ id: DEFAULT_COMPANION_ID, name: CAST
 // ---- the account read (Settings) ---------------------------------------------------------------------------------------------------------------------------------
 /** What GET /api/avatar/companions said: not yet (or it failed: no lock is taken from it), or an answer (a choice, or none: Maya), with the own companions the account still has. */
 export type AccountCompanionRead =
-  | { settled: false; choice: (CompanionLock & { voiceId: string | null }) | null; owned: readonly string[] }
-  | { settled: true; choice: (CompanionLock & { voiceId: string | null }) | null; owned: readonly string[] }
+  { settled: boolean; choice: (CompanionLock & { voiceId: string | null }) | null; owned: readonly string[]; pilotHumanAvailable?: true }
 export const ACCOUNT_UNREAD: AccountCompanionRead = Object.freeze({ settled: false, choice: null, owned: Object.freeze([]) as readonly string[] })
 const VOICES = ['andrew', 'ava', 'alloy']
 
 /** GET /api/avatar/companion-choice read strictly (CHAT-V2-FIX-K). 404 (a flag off, or signed out) is an answer: nothing chosen. 200: the id when chosen is exactly true and the id is a cast member or an
  *  own companion; chosen false, missing or anything else: nothing chosen. Any other status or body: not an answer. */
 export interface CompanionChoiceRead { answered: boolean; id: string | null } // CHAT-V2-FIX-K
-export function readCompanionChoice(status: unknown, json: unknown): CompanionChoiceRead { // CHAT-V2-FIX-K
+export function readCompanionChoice(status: unknown, json: unknown, pilotHumanAvailable = false): CompanionChoiceRead { // CHAT-V2-FIX-K
   if (status === 404) return { answered: true, id: null }
   if (status !== 200 || !isRecord(json)) return { answered: false, id: null }
   const id = json.primary_companion_id
-  return { answered: true, id: json.chosen === true && (isCastCompanion(id) || isOwnCompanion(id)) ? id : null }
+  const humanAllowed = pilotHumanAvailable && isHumanCompanionUatOrigin() && isReleasedHumanCompanionId(id)
+  return { answered: true, id: json.chosen === true && (isCastCompanion(id) || isOwnCompanion(id) || humanAllowed) ? id : null }
 }
 // GET /api/avatar/companion-choice, asked and read: the ONE place that asks it (the store below and Settings' Companions section both call it). Never throws: no fetch, a network error or any answer // CHAT-V2-FIX-K2
 // readCompanionChoice does not take is { answered: false }. `fetchFn` is the page's fetch unless a test hands in its own. // CHAT-V2-FIX-K2
-export async function fetchCompanionChoice(fetchFn?: CompanionFetch | null): Promise<CompanionChoiceRead> { // CHAT-V2-FIX-K2
+export async function fetchCompanionChoice(fetchFn?: CompanionFetch | null, pilotHumanAvailable = false): Promise<CompanionChoiceRead> { // CHAT-V2-FIX-K2
   try { // CHAT-V2-FIX-K2
     const get = fetchFn ?? (typeof globalThis !== 'undefined' && typeof globalThis.fetch === 'function' ? (globalThis.fetch.bind(globalThis) as unknown as CompanionFetch) : null) // CHAT-V2-FIX-K2
     if (typeof get !== 'function') return { answered: false, id: null } // CHAT-V2-FIX-K2
     const asked = await get(COMPANION_CHOICE_ROUTE, { method: 'GET', credentials: 'same-origin', cache: 'no-store' }) // CHAT-V2-FIX-K2
     const askedStatus = asked && typeof asked.status === 'number' ? asked.status : 0 // CHAT-V2-FIX-K2
-    return readCompanionChoice(askedStatus, askedStatus === 200 ? await asked.json() : null) // CHAT-V2-FIX-K2
+    return readCompanionChoice(askedStatus, askedStatus === 200 ? await asked.json() : null, pilotHumanAvailable) // CHAT-V2-FIX-K2
   } catch { return { answered: false, id: null } } // CHAT-V2-FIX-K2
 } // CHAT-V2-FIX-K2
 // The primary companion Settings' Companions section draws. The companions GET answers Felix both for "chose Felix" and for "chose nothing", so with the Studio chat on the choice route decides, the // CHAT-V2-FIX-K2
@@ -109,9 +129,9 @@ export function settingsPrimaryCompanionId(serverPrimaryId: string, choice: Comp
 } // CHAT-V2-FIX-K2
 // Settings' read of the account's companions (any { ok, primaryCompanionId }), with the primary the chat will use. Switch off: the same promise back, nothing asked. On: one more GET (the choice route) once the // CHAT-V2-FIX-K2
 // companions answered, and only for an answer that was ok (a failed read keeps its own default). // CHAT-V2-FIX-K2
-export function withCompanionChoice<T extends { ok: boolean; primaryCompanionId: string }>(pending: Promise<T>, fetchFn?: CompanionFetch | null): Promise<T> { // CHAT-V2-FIX-K2
+export function withCompanionChoice<T extends { ok: boolean; primaryCompanionId: string; pilotHumanAvailable?: true }>(pending: Promise<T>, fetchFn?: CompanionFetch | null): Promise<T> { // CHAT-V2-FIX-K2
   if (!studioCompanionOn()) return pending // CHAT-V2-FIX-K2
-  return pending.then(async result => (result && result.ok ? { ...result, primaryCompanionId: settingsPrimaryCompanionId(result.primaryCompanionId, await fetchCompanionChoice(fetchFn)) } : result)) // CHAT-V2-FIX-K2
+  return pending.then(async result => (result && result.ok ? { ...result, primaryCompanionId: settingsPrimaryCompanionId(result.primaryCompanionId, await fetchCompanionChoice(fetchFn, result.pilotHumanAvailable)) } : result)) // CHAT-V2-FIX-K2
 } // CHAT-V2-FIX-K2
 
 /** The route's answer read strictly. 404 (the My companions flags off, or signed out) is an answer: no choice. 200: the companion the account CHOSE (`choice`, the choice route's answer, decides when
@@ -133,20 +153,34 @@ export function readAccountCompanion(status: unknown, json: unknown, choice?: Co
   const named = own(json, 'primary_companion_id') // CHAT-V2-FIX-K: Felix here may be the server's fallback, so the choice route decides
   if (named && !choice?.answered) return ACCOUNT_UNREAD // CHAT-V2-FIX-K
   const primary: unknown = named ? choice!.id : undefined // CHAT-V2-FIX-K
+  const pilotHumanAvailable = studioCompanionOn() && isHumanCompanionUatOrigin() && json.pilot_human_available === true
+  if (pilotHumanAvailable && isReleasedHumanCompanionId(primary)) {
+    const { name, voice } = RELEASED_HUMAN_COMPANIONS[primary]
+    return { settled: true, choice: { id: primary, name, voiceId: voice }, owned, pilotHumanAvailable: true }
+  }
+  const capability = pilotHumanAvailable ? { pilotHumanAvailable: true as const } : {}
   const castChoice = isCastCompanion(primary) ? companionLockOf(primary) : null
-  if (castChoice) return { settled: true, choice: { ...castChoice, voiceId: null }, owned }
+  if (castChoice) return { settled: true, choice: { ...castChoice, voiceId: null }, owned, ...capability }
   const mine = isOwnCompanion(primary) ? listed.get(primary) : undefined
-  return { settled: true, choice: mine ? { id: primary as string, name: mine.name, voiceId: mine.voiceId } : null, owned }
+  return { settled: true, choice: mine ? { id: primary as string, name: mine.name, voiceId: mine.voiceId } : null, owned, ...capability }
+}
+
+function canUseHumanCompanion(id: string, account: AccountCompanionRead): boolean {
+  return !isReleasedHumanCompanionId(id) ||
+    (account.settled && account.pilotHumanAvailable === true && studioCompanionOn() && isHumanCompanionUatOrigin())
 }
 
 // ---- which companion ---------------------------------------------------------------------------------------------------------------------------------------------
 export function resolveCompanion(input: { echo?: CompanionLock | null; lock?: CompanionLock | null; account: AccountCompanionRead }): StudioCompanion {
-  const drawable = (lock: CompanionLock): boolean => !isOwnCompanion(lock.id) || !input.account.settled || input.account.owned.includes(lock.id)
-  const voiceOf = (id: string): string | null => (input.account.choice && input.account.choice.id === id ? input.account.choice.voiceId : null)
+  const drawable = (lock: CompanionLock): boolean => canUseHumanCompanion(lock.id, input.account) &&
+    (!isOwnCompanion(lock.id) || !input.account.settled || input.account.owned.includes(lock.id))
+  const voiceOf = (id: string): string | null => isReleasedHumanCompanionId(id)
+    ? RELEASED_HUMAN_COMPANIONS[id].voice
+    : input.account.choice && input.account.choice.id === id ? input.account.choice.voiceId : null
   const locked = input.echo ? { lock: input.echo, from: 'director' as const } : input.lock ? { lock: input.lock, from: 'lock' as const } : null
   if (locked) return drawable(locked.lock) ? view(locked.lock, locked.from, voiceOf(locked.lock.id)) : MAYA
   const choice = input.account.choice
-  return choice ? view(choice, 'settings', choice.voiceId) : MAYA
+  return choice && drawable(choice) ? view(choice, 'settings', voiceOf(choice.id)) : MAYA
 }
 
 // ---- this device's lock per conversation -------------------------------------------------------------------------------------------------------------------------
@@ -189,9 +223,10 @@ export function writeCompanionLock(storage: CompanionStorage | null | undefined,
 
 // ---- the wire ----------------------------------------------------------------------------------------------------------------------------------------------------
 /** The two handshake params for a settled companion (both or none). */
-export function companionHandshake(lock: CompanionLock | null | undefined): { companion_id: string; companion_name: string } | null {
+export function companionHandshake(lock: CompanionLock | null | undefined, humanAuthorized = false): { companion_id: string; companion_name: string } | null {
   const clean = lock ? companionLockOf(lock.id, lock.name) : null
-  return clean ? { companion_id: clean.id, companion_name: clean.name } : null
+  if (!clean || (isReleasedHumanCompanionId(clean.id) && (!humanAuthorized || !studioCompanionOn() || !isHumanCompanionUatOrigin()))) return null
+  return { companion_id: clean.id, companion_name: clean.name }
 }
 /** Director's echo (sync_response.payload.companion = { id, name }), read strictly; anything else is no echo. */
 export function companionFromEcho(value: unknown): CompanionLock | null {
@@ -246,11 +281,12 @@ function createStore() {
   const settle = (id: string | null): CompanionLock | null => {
     if (!isLockableSession(id)) return null
     const echo = echoes.get(id)
-    if (echo) return echo
+    if (echo) return canUseHumanCompanion(echo.id, account) ? echo : null
     const lock = readCompanionLock(storageOf(), id)
-    if (lock) return lock
+    if (lock) return canUseHumanCompanion(lock.id, account) ? lock : null
     if (!account.settled) return null
     const pick = account.choice ? { id: account.choice.id, name: account.choice.name } : { id: MAYA.id, name: MAYA.name }
+    if (!canUseHumanCompanion(pick.id, account)) return null
     writeCompanionLock(storageOf(), id, pick)
     return pick
   }
@@ -278,7 +314,7 @@ function createStore() {
           const body = status === 200 ? await response.json() : null
           let choice: CompanionChoiceRead | undefined // CHAT-V2-FIX-K: asked only when the answer names a primary (the primary-companion flag on)
           if (isRecord(body) && own(body, 'primary_companion_id')) { // CHAT-V2-FIX-K
-            choice = await fetchCompanionChoice(fetchFn) // CHAT-V2-FIX-K2: the one reader of the choice route (Settings' Companions section asks the same way)
+            choice = await fetchCompanionChoice(fetchFn, body.pilot_human_available === true) // CHAT-V2-FIX-K2
           } // CHAT-V2-FIX-K
           const read = readAccountCompanion(status, body, choice)
           if (read.settled) next = read
@@ -291,14 +327,16 @@ function createStore() {
     /** Director's echo for a conversation: it wins, and becomes this device's lock too. */
     echo(id: string, value: unknown): void {
       const lock = companionFromEcho(value)
-      if (!lock || !isLockableSession(id)) return
+      if (!lock || !isLockableSession(id) || !canUseHumanCompanion(lock.id, account)) return
+      const locked = echoes.get(id) ?? readCompanionLock(storageOf(), id)
+      if (locked && !canUseHumanCompanion(locked.id, account)) return
       echoes.set(id, lock)
       writeCompanionLock(storageOf(), id, lock, true)
       if (id === session) publish()
     },
     /** The handshake's two params for this socket's conversation, once its companion is settled (it is locked then); nothing while it is not. */
     handshake(params: { set(name: string, value: string): void }, id: string): void {
-      const wire = companionHandshake(settle(id))
+      const wire = companionHandshake(settle(id), account.pilotHumanAvailable === true)
       if (wire) { params.set('companion_id', wire.companion_id); params.set('companion_name', wire.companion_name) }
       if (id === session) publish()
     },

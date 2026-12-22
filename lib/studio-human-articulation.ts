@@ -4,7 +4,7 @@ const MAX_CLIP_SECONDS = 18
 const MAX_CLIP_CHARACTERS = 420
 
 /** The worker exists only while the authorized Maya video call is using articulation. */
-export function createMayaArticulationClient() {
+export function createHumanArticulationClient() {
   let worker: Worker | undefined
   let unavailable = false
   let sequence = 0
@@ -20,7 +20,7 @@ export function createMayaArticulationClient() {
   function getWorker() {
     if (worker || unavailable) return worker
     try {
-      const current = new Worker(new URL('./studio-maya-articulation.worker.ts', import.meta.url))
+      const current = new Worker(new URL('./studio-human-articulation.worker.ts', import.meta.url))
       worker = current
       current.onmessage = ({ data }: MessageEvent<{ id: number; plan: ArticulationPlanV2 | null }>) => {
         const finish = pending.get(data.id)

@@ -22,11 +22,30 @@ import {
   type OwnedCompanionRecord,
   type PresenterPace,
   type PresenterType,
+  type ProfileCompanionBase,
   type ProfileCompanionCard,
   type ProfileCompanionsFetch,
   type ProfileVoiceId,
 } from "@/lib/studio-profile-companions"
-import { withCompanionChoice } from "@/lib/studio-companion" // CHAT-V2-FIX-K2: with the Studio chat on, nothing chosen is Maya here too (the same answer the chat reads)
+import {
+  isHumanCompanionUatOrigin,
+  releasedHumanCompanionPortrait,
+  RELEASED_HUMAN_COMPANION_IDS,
+  RELEASED_HUMAN_COMPANIONS,
+  studioCompanionOn,
+  withCompanionChoice,
+} from "@/lib/studio-companion"
+
+const NO_HUMAN_PROFILES: readonly ProfileCompanionBase[] = []
+const HUMAN_PROFILES: readonly ProfileCompanionBase[] = RELEASED_HUMAN_COMPANION_IDS.map((id) => {
+  const { name, voice } = RELEASED_HUMAN_COMPANIONS[id]
+  return {
+    id, name, kind: "stock", voiceId: voice,
+    voiceLabel: PROFILE_VOICE_OPTIONS.find((option) => option.id === voice)?.label ?? "",
+    portraitUrl: releasedHumanCompanionPortrait(id),
+    presenterProfile: null,
+  }
+})
 
 interface AccountCompanionState {
   session: symbol
@@ -34,6 +53,7 @@ interface AccountCompanionState {
   primaryCompanionId: string
   loaded: boolean
   pilotTaoAvailable?: true
+  pilotHumanAvailable?: true
 }
 
 interface EditorDraft {
@@ -73,6 +93,7 @@ function ProfileCompanionsInner({
   // Fresh symbol per authenticated account: immediately clears prior account's private companions
   // during render before effect cleanup runs (AV-G5.6 privacy guard).
   const sessionToken = useMemo(() => (accountId === null ? null : Symbol()), [accountId])
+  const humanProfiles = studioCompanionOn() && isHumanCompanionUatOrigin() ? HUMAN_PROFILES : NO_HUMAN_PROFILES
 
   const [accountState, setAccountState] = useState<AccountCompanionState | null>(null)
   const [savingPrimaryId, setSavingPrimaryId] = useState<string | null>(null)
@@ -116,7 +137,7 @@ function ProfileCompanionsInner({
     }
 
     let active = true
-    void withCompanionChoice(fetchProfileCompanions(fetchImpl), fetchImpl).then((result) => { // CHAT-V2-FIX-K2: the same read; with the Studio chat on, the primary is what the chat will use (Maya until chosen)
+    void withCompanionChoice(fetchProfileCompanions(fetchImpl, humanProfiles), fetchImpl).then((result) => { // CHAT-V2-FIX-K2: the same read; with the Studio chat on, the primary is what the chat will use (Maya until chosen)
       if (!active) return
       setAccountState({
         session: sessionToken,
@@ -124,13 +145,14 @@ function ProfileCompanionsInner({
         primaryCompanionId: result.primaryCompanionId,
         loaded: true,
         pilotTaoAvailable: result.pilotTaoAvailable,
+        pilotHumanAvailable: result.pilotHumanAvailable,
       })
     })
 
     return () => {
       active = false
     }
-  }, [sessionToken, fetchImpl, stopPreview])
+  }, [sessionToken, fetchImpl, humanProfiles, stopPreview])
 
   useEffect(() => {
     return () => {
@@ -149,6 +171,8 @@ function ProfileCompanionsInner({
 
   const pilotTaoAvailable = sessionToken !== null && accountState?.session === sessionToken &&
     accountState.pilotTaoAvailable === true
+  const pilotHumanCards = sessionToken !== null && accountState?.session === sessionToken &&
+    accountState.pilotHumanAvailable === true ? humanProfiles : NO_HUMAN_PROFILES
 
   const cards = useMemo(
     () =>
@@ -156,8 +180,9 @@ function ProfileCompanionsInner({
         ownedCompanions: currentOwned,
         requestedPrimaryId: currentPrimaryId,
         pilotTaoAvailable,
+        pilotHumanCards,
       }),
-    [currentOwned, currentPrimaryId, pilotTaoAvailable],
+    [currentOwned, currentPrimaryId, pilotTaoAvailable, pilotHumanCards],
   )
 
   const handlePreview = useCallback(
@@ -201,7 +226,7 @@ function ProfileCompanionsInner({
       setSavingPrimaryId(card.id)
       setErrorMessage("")
       setStatusMessage("")
-      const res = await savePrimaryCompanion(card.id, fetchImpl)
+      const res = await savePrimaryCompanion(card.id, fetchImpl, pilotHumanCards)
       setSavingPrimaryId(null)
       if (!res.ok) {
         setErrorMessage(res.error || "Could not save your primary companion. Please try again.")
@@ -220,7 +245,7 @@ function ProfileCompanionsInner({
       })
       setStatusMessage(`${card.name} is now your primary companion.`)
     },
-    [savingPrimaryId, sessionToken, fetchImpl, currentOwned],
+    [savingPrimaryId, sessionToken, fetchImpl, currentOwned, pilotHumanCards],
   )
 
   const openEditor = useCallback((card: ProfileCompanionCard) => {

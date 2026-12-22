@@ -240,6 +240,7 @@ export function buildProfileCompanionCards(input: {
   ownedCompanions?: readonly OwnedCompanionRecord[] | null
   requestedPrimaryId?: string | null
   pilotTaoAvailable?: boolean
+  pilotHumanCards?: readonly ProfileCompanionBase[]
 }): ProfileCompanionCard[] {
   const privateCards: ProfileCompanionBase[] = []
   const seen = new Set<string>(STOCK_ID_SET)
@@ -261,7 +262,7 @@ export function buildProfileCompanionCards(input: {
   }
 
   const stock = input.pilotTaoAvailable ? [...STOCK_PROFILE_COMPANIONS, TAO_PROFILE] : STOCK_PROFILE_COMPANIONS
-  const all: ProfileCompanionBase[] = [...stock, ...privateCards]
+  const all: ProfileCompanionBase[] = [...stock, ...(input.pilotHumanCards ?? []), ...privateCards]
   const requested = typeof input.requestedPrimaryId === 'string' ? input.requestedPrimaryId : null
   const primaryId =
     requested && all.some((card) => card.id === requested)
@@ -290,10 +291,12 @@ export interface FetchProfileCompanionsResult {
   primaryCompanionId: string
   defaultPresenterProfile: CompanionPresenterProfile | null
   pilotTaoAvailable?: true
+  pilotHumanAvailable?: true
 }
 
 export async function fetchProfileCompanions(
   fetchImpl?: ProfileCompanionsFetch | null,
+  pilotHumanCards: readonly ProfileCompanionBase[] = [],
 ): Promise<FetchProfileCompanionsResult> {
   const empty: FetchProfileCompanionsResult = {
     ok: false,
@@ -320,10 +323,13 @@ export async function fetchProfileCompanions(
     const rec = body as Record<string, unknown>
     const ownedCompanions = parseOwnedCompanions(rec.companions)
     const rawPrimary = rec.primary_companion_id ?? rec.primaryCompanionId
+    const pilotHumanAvailable = pilotHumanCards.length > 0 && rec.pilot_human_available === true
+    const ordinaryPrimary = isValidCompanionId(rawPrimary) &&
+      (isStockCompanionId(rawPrimary) || ownedCompanions.some((c) => c.id === rawPrimary))
+    const humanPrimary = pilotHumanAvailable && typeof rawPrimary === 'string' && pilotHumanCards.some(card => card.id === rawPrimary)
     const primaryCompanionId =
       (rawPrimary !== 'tao' || rec.pilot_tao_available === true) &&
-      isValidCompanionId(rawPrimary) &&
-      (isStockCompanionId(rawPrimary) || ownedCompanions.some((c) => c.id === rawPrimary))
+      typeof rawPrimary === 'string' && (ordinaryPrimary || humanPrimary)
         ? rawPrimary
         : DEFAULT_PRIMARY_COMPANION_ID
     const defaultPresenterProfile = sanitizePresenterProfile(
@@ -335,6 +341,7 @@ export async function fetchProfileCompanions(
       primaryCompanionId,
       defaultPresenterProfile,
       ...(rec.pilot_tao_available === true ? { pilotTaoAvailable: true } : {}),
+      ...(pilotHumanAvailable ? { pilotHumanAvailable: true } : {}),
     }
   } catch {
     return empty
@@ -350,8 +357,10 @@ export interface SavePrimaryCompanionResult {
 export async function savePrimaryCompanion(
   companionId: string,
   fetchImpl?: ProfileCompanionsFetch | null,
+  pilotHumanCards: readonly ProfileCompanionBase[] = [],
 ): Promise<SavePrimaryCompanionResult> {
-  if (!isValidCompanionId(companionId)) {
+  const humanPrimary = pilotHumanCards.some(card => card.id === companionId)
+  if (!isValidCompanionId(companionId) && !humanPrimary) {
     return {
       ok: false,
       primaryCompanionId: DEFAULT_PRIMARY_COMPANION_ID,
@@ -386,15 +395,20 @@ export async function savePrimaryCompanion(
       }
     }
     let savedId = companionId
+    let humanConfirmed = false
     try {
       const body = await res.json()
       if (body && typeof body === 'object' && !Array.isArray(body)) {
         const rec = body as Record<string, unknown>
         const returned = rec.primary_companion_id ?? rec.primaryCompanionId
+        humanConfirmed = humanPrimary && returned === companionId
         if (isValidCompanionId(returned)) savedId = returned
       }
     } catch {
       // Accept 200/204 without JSON body using requested companionId
+    }
+    if (humanPrimary && !humanConfirmed) {
+      return { ok: false, primaryCompanionId: DEFAULT_PRIMARY_COMPANION_ID, error: 'Could not save your primary companion. Please try again.' }
     }
     return { ok: true, primaryCompanionId: savedId }
   } catch {

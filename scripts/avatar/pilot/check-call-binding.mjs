@@ -84,7 +84,7 @@ function fixture(env = enabled, hostname = host) {
     players.length = 0
     const html = renderToStaticMarkup(React.createElement(VoiceCallStage, {
       snapshot, pack, choices, names:{ [pack]:store.get().name }, getLevel:()=>0,
-      getMayaCallBehavior:sampleBehavior, mayaCallAvailability,
+      getHumanCallBehavior:sampleBehavior, mayaCallAvailability,
       cc:{ room:'studio', voiceId:'ava', MenuComponent:CompanionCallMenu },
     }))
     assert(players.length <= 1)
@@ -145,7 +145,7 @@ for (const id of Object.keys(labels)) {
     assert.equal(player.pack, 'maya')
     assert.equal(player.pilotCallPortrait, true)
     assert.equal(player.mayaCallUpgrade, true)
-    assert.equal(player.getMayaCallBehavior, sampleBehavior)
+    assert.equal(player.getHumanCallBehavior, sampleBehavior)
     assert.equal(player.framing, 'chest')
     assert.equal(player.pilotSpeechMode, undefined)
     const context = player.packContext
