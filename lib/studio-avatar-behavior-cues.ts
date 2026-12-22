@@ -1,11 +1,11 @@
-import type { HumanBehaviorPlaybackSample } from './avatar-human-behavior'
+import type { HumanBehaviorPlaybackSample, HumanHandKind } from './avatar-human-behavior'
 import { actionsFromFrame } from './studio-voice-call-ui'
 
 type AuthoredCue = {
   head: unknown
   hands: unknown
   brows: unknown
-  presentsOptions?: true
+  contextualHands?: { kind: HumanHandKind; id: string; maxEndMs: number }
 }
 
 export type QueuedAvatarBehavior = {
@@ -14,7 +14,27 @@ export type QueuedAvatarBehavior = {
   preRollUntil?: number
 }
 
-/** An optional Director extension. Only intact, ordered cues for the exact speech chunks are admitted. */
+const presentationOpeners = [
+  // Explicit alternatives or a sequence of steps.
+  /^(?:here are|(?:we|you) have|there are)\s+(?:two|three|four|[2-4]|several|some|a (?:few|couple of))\s+(?:\p{L}+\s+){0,2}(?:options|ways|approaches|choices|steps|alternatives)\b/iu,
+  /^you can (?:either|choose between)\b/iu,
+  /^(?:first|second|third|next|finally)[,:]\s+\p{L}/iu,
+  /^(?:the )?(?:one|another|first|second|third|next|final) (?:option|approach|step|way|choice) (?:is|would be|could be)\b/iu,
+  /^(?:option|step) (?:one|two|three|four|[1-4])(?:[,:]| (?:is|would be|could be)\b)/iu,
+  // A specific recommendation, including a proposed way to start.
+  /^(?:i(?: would|['’]d)? (?:suggest|recommend)|my recommendation is|the best next step is)\s+(?!against\b|nothing\b)\p{L}/iu,
+  /^(?:i(?: would|['’]d)|you (?:can|could)|let['’]s) (?:start|begin) (?:by|with)\b/iu,
+  /^(?:we could|maybe we should) (?:move|replace|start|begin|use|try|add|show|lead|focus|compare|test)\b/iu,
+]
+const greeting = /^(?:(?:hello|hi|hey)(?:[,.!]| everyone\b| there\b)|welcome (?:back|everyone|to)\b|good (?:morning|afternoon|evening)\b)/iu
+
+function contextualHandKind(text: string, index: number): HumanHandKind | null {
+  if (presentationOpeners.some(pattern => pattern.test(text))) return 'present'
+  if (index === 0 && greeting.test(text)) return 'welcome'
+  return null
+}
+
+/** Explicit Director cues keep precedence. Otherwise use structured choices or the intent of the words spoken aloud. */
 export function readAvatarBehaviorCues(frame: unknown, chunks: readonly string[]): ReadonlyMap<number, AuthoredCue> {
   const cues = new Map<number, AuthoredCue>()
   if (!record(frame) || frame.role !== 'assistant'
@@ -27,7 +47,21 @@ export function readAvatarBehaviorCues(frame: unknown, chunks: readonly string[]
       && frame.payload.question_set === undefined) {
       const choices = actionsFromFrame(frame)?.filter(action => !action.requires_input) ?? []
       if (new Set(choices.map(action => action.value.trim()).filter(Boolean)).size >= 2) {
-        cues.set(0, { head: null, hands: [], brows: [], presentsOptions: true })
+        cues.set(0, {
+          head: null, hands: [], brows: [],
+          contextualHands: { kind: 'present', id: 'offer-options', maxEndMs: 1060 },
+        })
+      }
+    }
+    if (frame.type === 'chat_message' && frame.payload.ephemeral !== true) {
+      for (const [index, chunk] of chunks.entries()) {
+        const kind = contextualHandKind(chunk.trim(), index)
+        if (!kind) continue
+        cues.set(index, {
+          head: null, hands: [], brows: [],
+          contextualHands: { kind, id: `reply-${kind}-${index}`, maxEndMs: 1280 },
+        })
+        if (cues.size === 3) break
       }
     }
     return cues
@@ -76,10 +110,11 @@ export function bindAvatarBehavior(
 }
 
 function handCues(cue: AuthoredCue, durationMs: number) {
-  if (!cue.presentsOptions) return cue.hands
-  // Fit one desk-to-desk beat inside the first spoken chunk and leave its end at rest.
+  if (!cue.contextualHands) return cue.hands
+  const { kind, id, maxEndMs } = cue.contextualHands
+  // Contextual cues belong to the opening phrase. Use the actual media duration and leave a rest tail.
   const startMs = 160
-  const endMs = Math.min(1060, durationMs - 120)
+  const endMs = Math.min(maxEndMs, durationMs - 120)
   if (endMs - startMs < 520) return []
-  return [{ id: 'offer-options', kind: 'present', startMs, peakMs: Math.round((startMs + endMs) / 2), endMs }]
+  return [{ id, kind, startMs, peakMs: Math.round((startMs + endMs) / 2), endMs }]
 }

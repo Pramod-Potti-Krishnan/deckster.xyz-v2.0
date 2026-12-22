@@ -49,9 +49,9 @@ const options = id => ({
     actions: [{ label: 'First', value: 'first' }, { label: 'Second', value: 'second' }],
   },
 })
-const reply = (id, extension) => ({
+const reply = (id, extension, line = spoken) => ({
   type: 'chat_message', role: 'assistant', message_id: id,
-  payload: { companion_state: 'reporting', spoken, ...(extension === undefined ? {} : { avatar_behavior: extension }) },
+  payload: { companion_state: 'reporting', spoken: line, ...(extension === undefined ? {} : { avatar_behavior: extension }) },
 })
 const authored = {
   schema: 1,
@@ -63,15 +63,16 @@ const authored = {
   }],
 }
 
-async function fixture({ durationMs = 1500, session = 'fixture-conversation' } = {}) {
+async function fixture({ durationMs = 1500, session = 'fixture-conversation', enabled = true, mode = 'video' } = {}) {
   let wall = 0
   let current = null
   let timing = null
   let speechRequests = 0
+  const preparations = []
   const plays = []
   const player = {
     play(_audio, hooks) {
-      const item = { hooks, startedAt: wall, positionMs: 0, active: true }
+      const item = { hooks, startedAt: wall, positionMs: 0, active: true, audio: _audio }
       item.signal = {
         utteranceId: 'synthetic-' + (plays.length + 1), durationMs,
         frames: [], sampleIntervalMs: 10,
@@ -86,6 +87,7 @@ async function fixture({ durationMs = 1500, session = 'fixture-conversation' } =
     },
     stop() { current = timing = null },
     level: offline,
+    prepareMayaSpeech(audio, text, signal) { preparations.push({audio, text, signal}) },
     timingSignal: () => timing,
   }
   const controller = new VoiceCallController({
@@ -102,11 +104,12 @@ async function fixture({ durationMs = 1500, session = 'fixture-conversation' } =
     },
     sendTurn: offline, sendAction: offline, isConnected: () => true,
     getMayaBehaviorSession: () => session,
+    isMayaBehaviorEnabled: () => enabled,
   })
   const sample = createHumanBehaviorPlaybackSampler()
-  await controller.startCall('video')
+  await controller.startCall(mode)
   return {
-    controller, plays,
+    controller, plays, preparations,
     get speechRequests() { return speechRequests },
     async at(ms) {
       wall = ms
@@ -127,6 +130,7 @@ async function fixture({ durationMs = 1500, session = 'fixture-conversation' } =
     },
     useSignal(signal) { timing = signal },
     session(value) { session = value },
+    capability(value) { enabled = value },
     pose(capabilities = motion, reducedMotion = false) {
       const playback = controller.getMayaCallBehavior()
       return sample(playback, capabilities, { audible: playback?.clock.phase === 'speech', reducedMotion })
@@ -194,7 +198,8 @@ cue.media(860)
 assert.deepEqual(cue.pose(), neutral)
 cue.endAudio()
 assert.equal(cue.controller.getMayaCallBehavior(), null)
-cue.controller.onFrame(reply('next-no-behavior'))
+const neutralLine = 'The document is available in this chat.'
+cue.controller.onFrame(reply('next-no-behavior', undefined, neutralLine))
 await cue.at(1000)
 cue.media(560)
 assert.deepEqual(cue.pose(), neutral)
@@ -248,6 +253,8 @@ other.session('later-conversation')
 assert.equal(other.controller.getMayaCallBehavior(), null)
 assert.deepEqual(other.pose(), neutral)
 assert.equal(other.plays.length, 1)
+assert.equal(other.plays[0].hooks.alignMayaSpeech, false)
+assert.equal(other.preparations.length, 0)
 other.controller.dispose()
 
 const moved = await fixture()
@@ -266,6 +273,39 @@ assert.equal(readAvatarBehaviorCues({ ...options('non-assistant'), role: 'user' 
 const incomplete = options('requires-input')
 incomplete.payload.actions[1].requires_input = true
 assert.equal(readAvatarBehaviorCues(incomplete, [spoken]).size, 0)
-assert.equal(readAvatarBehaviorCues(reply('narration'), [spoken]).size, 0)
+assert.equal(readAvatarBehaviorCues(reply('narration', undefined, neutralLine), [neutralLine]).size, 0)
 
-console.log('Maya behavior passed: actual queue and pose sampler, native-clock fixture, qualified present, neutral gaps, stop and preemption.')
+// A normal reporting reply can produce three contextual beats with rests. Opening a video
+// while UAT capability is pending must not lock out capability after it resolves.
+const live = await fixture({ durationMs: 3300, enabled: false })
+live.capability(true)
+const turn = 'Here are two ways to start your business. First, test a small offer with people you know. Second, ask what they heard before you build the deck.'
+live.controller.onFrame(reply('ordinary-reply', undefined, turn))
+await live.at(500)
+for (const index of [0, 1, 2]) {
+  assert.equal(live.plays[index].hooks.alignMayaSpeech, true)
+  assert.equal(live.preparations[index].audio, live.plays[index].audio)
+  assert.match(live.preparations[index].text, /^(Here|First|Second)\b/)
+  live.media(100)
+  assert.deepEqual(live.pose(), neutral)
+  live.media(720)
+  assert.deepEqual(live.pose(), { head: null, hands: { kind: 'present', progress: 1 }, brows: null })
+  live.media(1280)
+  assert.deepEqual(live.pose(), neutral)
+  live.endAudio()
+  await live.at(510 + index)
+}
+assert.equal(live.speechRequests, 3)
+assert.deepEqual(live.pose(), neutral)
+live.controller.dispose()
+assert.ok(live.preparations.every(({ signal }) => signal.aborted))
+
+const audioOnly = await fixture({ mode: 'audio' })
+audioOnly.controller.onFrame(reply('audio-only', undefined, turn))
+await audioOnly.at(500)
+assert.equal(audioOnly.plays[0].hooks.alignMayaSpeech, false)
+assert.equal(audioOnly.preparations.length, 0)
+assert.equal(audioOnly.controller.getMayaCallBehavior(), null)
+audioOnly.controller.dispose()
+
+console.log('Maya behavior passed: actual queue, scoped speech preparation, ordinary contextual replies, desk returns, neutral gaps, stop and preemption.')

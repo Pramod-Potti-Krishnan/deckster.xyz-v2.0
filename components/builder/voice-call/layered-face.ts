@@ -8,9 +8,11 @@
 import { callMouth, CALL_MOUTH_REST, composeCompanionFace, parseCompanionFace, sceneExpression, type CallMouthMemory, type CompanionFace, type CompanionFaceLayer, type BirdMotionManifest as LayeredManifest } from '@/lib/studio/voice-v2'
 import type { BirdMotionManifest } from '@/lib/studio/voice/bird-motion'
 import { framingPlan, type CompanionFraming } from '@/lib/studio-voice-call-ui'
-import { AVATAR_LIP_SYNC_ENABLED, NATURAL_LIP_REST, stepNaturalLipSync, type NaturalLipMemory, type UtteranceTimingSignal } from '@/lib/avatar-lip-sync' // AVATAR-FN14
+import { AVATAR_LIP_SYNC_ENABLED, NATURAL_LIP_REST, stepNaturalLipSync, type NaturalLipMemory } from '@/lib/avatar-lip-sync' // AVATAR-FN14
 import { AVATAR_SMOOTH_GESTURES_ENABLED } from '@/lib/avatar-gesture-motion' // AVATAR-FN14
 import { AVATAR_CLAY_SETTING_ENABLED } from '@/lib/avatar-clay-setting' // AVATAR-FN14
+import { sampleMayaTongueLift } from '@/lib/avatar-speech-shapes'
+import type { UtteranceTimingSignal } from '@/lib/studio-voice-timing'
 import { AVATAR_THINKING_GAZE_ENABLED, resolveThinkingGaze } from '@/lib/avatar-thinking-gaze' // AVATAR-THINKING-GAZE
 
 export interface LayeredPack { manifest: BirdMotionManifest; base: string; layered: Record<string, unknown> | null }
@@ -107,7 +109,7 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
     const life = (now() - born) / 1000 // AVATAR-FN14
     const speaking = input.scene === 'speaking' // AVATAR-FN14
     let mouthSample: { mouth: import('@/lib/studio/voice/companion-face').FaceMouth; previousMouth?: import('@/lib/studio/voice/companion-face').FaceMouth; mouthMix?: number } // AVATAR-FN14
-    if (deps.pilotShapes && pilotMouth && fallbackMemory) {
+    if ((input.maya || deps.pilotShapes) && pilotMouth && fallbackMemory) {
       const speech = pilotMouth.readSpeechMouth(input.timingSignal ?? null, input.level, now(), speaking, Boolean(input.reduced), fallbackMemory)
       fallbackMemory = speech.memory
       mouthSample = speech.sample
@@ -154,7 +156,14 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
       } // AVATAR-FN14
     } finally { ctx.restore() } // AVATAR-FN14
     if (input.maya && speaking && !input.reduced) {
-      input.maya.art.warpMayaFace(ctx, { k, ox, oy }, face.heads[input.frame]!, mouthSample, input.maya.brow)
+      const signal = input.timingSignal
+      const tongue = signal?.active && signal.speechMode === 'aligned'
+        ? sampleMayaTongueLift(signal.articulationPlan, signal.mediaTimeSec?.(), mouthSample) : 0
+      input.maya.art.warpMayaFace(ctx, { k, ox, oy }, face.heads[input.frame]!, mouthSample, input.maya.brow, tongue)
+    }
+    if (input.maya) {
+      const signal = input.timingSignal
+      input.canvas.dataset.mayaSpeechTiming = speaking && signal?.active && !input.reduced ? signal.speechMode ?? 'rest' : 'rest'
     }
     input.canvas.dataset.faceMouth = mouthSample.mouth // AVATAR-FN14
     input.canvas.dataset.faceEyes = body.layers.find(l => l.kind === 'eyes')?.src ?? '' // AVATAR-FN14

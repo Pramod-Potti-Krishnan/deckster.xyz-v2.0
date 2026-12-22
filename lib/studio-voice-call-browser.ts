@@ -4,9 +4,11 @@ import { pickRecorderMime, rmsByteTimeDomain } from '@/lib/studio/voice'
 import { createVoiceRouterPort, type VoiceRouterPort } from '@/lib/studio-voice-call-router'
 import { VOICE_WAV_RATE, encodeWavPcm16, mixToMono, resampleLinear } from '@/lib/studio-voice-call-ui'
 import type { VoiceCallEnv, VoiceMic, VoicePlayer, VoiceRecording } from '@/lib/studio-voice-call-controller'
-import { DEFAULT_TIMING_SAMPLE_INTERVAL_MS, STUDIO_VOICE_TIMING_SIGNAL_ENABLED, createUtteranceTimingSignal, extractAmplitudeEnvelope, mixChannelsToMono, publishUtteranceTimingSignal, type UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
+import type { ArticulationPlanV2 } from './avatar-speech-shapes'
+import { DEFAULT_TIMING_SAMPLE_INTERVAL_MS, STUDIO_VOICE_TIMING_SIGNAL_ENABLED, createUtteranceTimingSignal, extractAmplitudeEnvelope, mixChannelsToMono, publishUtteranceTimingSignal, type UtteranceTimingEnvelope, type UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
 
 type AudioContextCtor = typeof AudioContext
+type MayaArticulation = ReturnType<typeof import('./studio-maya-articulation').createMayaArticulationClient>
 
 function audioContextCtor(): AudioContextCtor | null {
   if (typeof window === 'undefined') return null
@@ -112,39 +114,89 @@ function createPlayer(): VoicePlayer {
   let url: string | null = null
   let timingSignalState: UtteranceTimingSignal | null = null // VOICE-TIMING-SIGNAL
   let timingActive = false // VOICE-TIMING-SIGNAL
-  let timingPlayToken = 0 // VOICE-TIMING-SIGNAL
-  let timingUtteranceSeq = 0 // VOICE-TIMING-SIGNAL
-  const readLevel = () => { if (!analyser || !bytes) return 0; analyser.getByteTimeDomainData(bytes as Uint8Array<ArrayBuffer>); return rmsByteTimeDomain(bytes) } // VOICE-TIMING-SIGNAL
-  const clearTimingSignal = () => { if (!STUDIO_VOICE_TIMING_SIGNAL_ENABLED) return; timingPlayToken++; timingActive = false; if (timingSignalState) { timingSignalState = null; publishUtteranceTimingSignal(null) } } // VOICE-TIMING-SIGNAL
-  const startTimingSignal = (blob: Blob, el: HTMLAudioElement) => { // VOICE-TIMING-SIGNAL
-    if (!STUDIO_VOICE_TIMING_SIGNAL_ENABLED) return // VOICE-TIMING-SIGNAL
-    const token = ++timingPlayToken // VOICE-TIMING-SIGNAL
-    const utteranceId = `utt-${++timingUtteranceSeq}` // VOICE-TIMING-SIGNAL
-    timingActive = false // VOICE-TIMING-SIGNAL
-    const readAudioTimeMs = () => (Number.isFinite(el.currentTime) && el.currentTime >= 0 ? el.currentTime * 1000 : 0) // VOICE-TIMING-SIGNAL
-    const isSignalActive = () => timingActive && timingPlayToken === token // VOICE-TIMING-SIGNAL
-    timingSignalState = createUtteranceTimingSignal({ utteranceId, frames: [], durationMs: 0, sampleIntervalMs: DEFAULT_TIMING_SAMPLE_INTERVAL_MS, getAudioTimeMs: readAudioTimeMs, fallbackLevel: readLevel, isActive: isSignalActive }) // VOICE-TIMING-SIGNAL
-    const decode = async () => { // VOICE-TIMING-SIGNAL
-      const Ctx = audioContextCtor() // VOICE-TIMING-SIGNAL
-      const decoder = audioContext ?? (Ctx ? new Ctx() : null) // VOICE-TIMING-SIGNAL
-      if (!decoder || typeof blob.arrayBuffer !== 'function') return // VOICE-TIMING-SIGNAL
-      try { // VOICE-TIMING-SIGNAL
-        const ab = await blob.arrayBuffer() // VOICE-TIMING-SIGNAL
-        if (token !== timingPlayToken) return // VOICE-TIMING-SIGNAL
-        const decoded = await decoder.decodeAudioData(ab.slice(0)) // VOICE-TIMING-SIGNAL
-        if (token !== timingPlayToken) return // VOICE-TIMING-SIGNAL
-        const channels: Float32Array[] = [] // VOICE-TIMING-SIGNAL
-        for (let i = 0; i < decoded.numberOfChannels; i++) channels.push(decoded.getChannelData(i)) // VOICE-TIMING-SIGNAL
-        const env = extractAmplitudeEnvelope(mixChannelsToMono(channels), decoded.sampleRate, DEFAULT_TIMING_SAMPLE_INTERVAL_MS) // VOICE-TIMING-SIGNAL
-        if (token !== timingPlayToken) return // VOICE-TIMING-SIGNAL
-        timingSignalState = createUtteranceTimingSignal({ utteranceId, frames: env.frames, durationMs: env.durationMs, sampleIntervalMs: env.sampleIntervalMs, getAudioTimeMs: readAudioTimeMs, fallbackLevel: readLevel, isActive: isSignalActive }) // VOICE-TIMING-SIGNAL
-        if (timingActive) publishUtteranceTimingSignal(timingSignalState) // VOICE-TIMING-SIGNAL
-      } catch { /* best-effort decode; fallbackLevel remains active without stalling playback */ } finally { // VOICE-TIMING-SIGNAL
-        if (!audioContext) void decoder.close().catch(() => {}) // VOICE-TIMING-SIGNAL
-      } // VOICE-TIMING-SIGNAL
-    } // VOICE-TIMING-SIGNAL
-    void decode() // VOICE-TIMING-SIGNAL
-  } // VOICE-TIMING-SIGNAL
+  let playToken = 0
+  let timingUtteranceSeq = 0
+  let articulation: Promise<MayaArticulation | null> | undefined
+  const loadArticulation = () => articulation ??= import('./studio-maya-articulation')
+    .then(module => module.createMayaArticulationClient()).catch(() => null)
+  let mayaPreparations = new WeakMap<Blob, {
+    readonly text: string
+    readonly envelope: Promise<UtteranceTimingEnvelope | null>
+    readonly plan: Promise<ArticulationPlanV2 | null>
+  }>()
+  let mayaPlaybackAbort: AbortController | undefined
+  let alignmentTimer: number | undefined
+  const readLevel = () => { if (!analyser || !bytes) return 0; analyser.getByteTimeDomainData(bytes as Uint8Array<ArrayBuffer>); return rmsByteTimeDomain(bytes) }
+
+  async function readPcm(blob: Blob) {
+    const Ctx = audioContextCtor()
+    const ownContext = !audioContext && Ctx ? new Ctx() : null
+    const decoder = audioContext ?? ownContext
+    if (!decoder) return null
+    try {
+      const decoded = await decoder.decodeAudioData(await blob.arrayBuffer())
+      const channels = Array.from({ length: decoded.numberOfChannels }, (_, index) => decoded.getChannelData(index))
+      return { pcm: mixChannelsToMono(channels), sampleRate: decoded.sampleRate }
+    } catch {
+      return null
+    } finally {
+      if (ownContext) void ownContext.close().catch(() => {})
+    }
+  }
+
+  function prepareMayaSpeech(blob: Blob, text: string, signal: AbortSignal) {
+    if (signal.aborted || mayaPreparations.get(blob)?.text === text) return
+    const compiler = loadArticulation()
+    const decoded = readPcm(blob).catch(() => null)
+    const envelope = decoded.then(result => result && !signal.aborted
+      ? extractAmplitudeEnvelope(result.pcm, result.sampleRate, DEFAULT_TIMING_SAMPLE_INTERVAL_MS) : null)
+    const plan = envelope.then(async result => {
+      if (!result || signal.aborted) return null
+      const input = await decoded
+      const client = await compiler
+      return input && client && compiler === articulation ? client.plan(text, input.pcm, input.sampleRate, signal) : null
+    }).catch(() => null)
+    mayaPreparations.set(blob, { text, envelope, plan })
+  }
+
+  function clearTimingSignal() {
+    timingActive = false
+    if (!timingSignalState) return
+    timingSignalState = null
+    if (STUDIO_VOICE_TIMING_SIGNAL_ENABLED) publishUtteranceTimingSignal(null)
+  }
+
+  function startTimingSignal(el: HTMLAudioElement, token: number, envelope: Promise<UtteranceTimingEnvelope | null>, maya: boolean, plan: ArticulationPlanV2 | null) {
+    if (!maya && !STUDIO_VOICE_TIMING_SIGNAL_ENABLED) return
+    const utteranceId = `utt-${++timingUtteranceSeq}`
+    const readAudioTimeMs = () => (Number.isFinite(el.currentTime) && el.currentTime >= 0 ? el.currentTime * 1000 : 0)
+    const isSignalActive = () => timingActive && playToken === token && (!maya || (!el.paused && !el.ended))
+    const signalFor = (decoded?: UtteranceTimingEnvelope) => {
+      const signal = createUtteranceTimingSignal({
+        utteranceId, frames: decoded?.frames ?? [], durationMs: decoded?.durationMs ?? 0,
+        sampleIntervalMs: decoded?.sampleIntervalMs, getAudioTimeMs: readAudioTimeMs,
+        fallbackLevel: readLevel, isActive: isSignalActive,
+      })
+      if (!maya) return signal
+      return {
+        ...signal,
+        get active() { return isSignalActive() },
+        get durationMs() {
+          if (plan) return plan.durationMs
+          return Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : decoded?.durationMs ?? 0
+        },
+        mediaTimeSec: () => el.currentTime,
+        speechMode: plan ? 'aligned' as const : 'level' as const,
+        ...(plan ? { articulationPlan: plan } : {}),
+      }
+    }
+    timingSignalState = signalFor()
+    void envelope.then(decoded => {
+      if (!decoded || token !== playToken) return
+      timingSignalState = signalFor(decoded)
+      if (timingActive && STUDIO_VOICE_TIMING_SIGNAL_ENABLED) publishUtteranceTimingSignal(timingSignalState)
+    }).catch(() => {})
+  }
   const release = () => { if (url) { URL.revokeObjectURL(url); url = null } }
   const element = (): HTMLAudioElement => {
     if (audio) return audio
@@ -171,20 +223,83 @@ function createPlayer(): VoicePlayer {
       element()
       if (audioContext?.state === 'suspended') void audioContext.resume().catch(() => {})
     },
+    warmMayaSpeech() {
+      const compiler = loadArticulation()
+      void compiler.then(client => { if (compiler === articulation) client?.warm() })
+    },
+    prepareMayaSpeech,
     play(blob, hooks) {
       const el = element()
+      const token = ++playToken
       release()
-      url = URL.createObjectURL(blob)
-      startTimingSignal(blob, el) // VOICE-TIMING-SIGNAL
-      const done = (fn: () => void) => () => { el.onplaying = el.onended = el.onerror = null; clearTimingSignal(); release(); fn() } // VOICE-TIMING-SIGNAL
-      el.onplaying = () => { el.onplaying = null; if (STUDIO_VOICE_TIMING_SIGNAL_ENABLED) { timingActive = true; if (timingSignalState) publishUtteranceTimingSignal(timingSignalState) }; hooks.onStart() } // VOICE-TIMING-SIGNAL
-      el.onended = done(hooks.onEnd)
-      el.onerror = done(hooks.onError)
-      el.src = url
-      void el.play().catch(() => { el.onplaying = el.onended = el.onerror = null; clearTimingSignal(); release(); hooks.onError() }) // VOICE-TIMING-SIGNAL
+      clearTimingSignal()
+      const maya = hooks.alignMayaSpeech === true && Boolean(hooks.text)
+      const start = (plan: ArticulationPlanV2 | null, envelope: Promise<UtteranceTimingEnvelope | null>) => {
+        if (token !== playToken) return
+        url = URL.createObjectURL(blob)
+        startTimingSignal(el, token, envelope, maya, plan)
+        const done = (fn: () => void) => () => {
+          if (token !== playToken) return
+          ++playToken
+          el.onplaying = el.onended = el.onerror = null
+          mayaPlaybackAbort?.abort()
+          mayaPlaybackAbort = undefined
+          clearTimingSignal()
+          release()
+          fn()
+        }
+        el.onplaying = () => {
+          if (token !== playToken) return
+          el.onplaying = null
+          timingActive = true
+          if (timingSignalState && STUDIO_VOICE_TIMING_SIGNAL_ENABLED) publishUtteranceTimingSignal(timingSignalState)
+          hooks.onStart()
+        }
+        el.onended = done(hooks.onEnd)
+        el.onerror = done(hooks.onError)
+        el.src = url
+        void el.play().catch(done(hooks.onError))
+      }
+      if (!maya || !hooks.text) {
+        const envelope = STUDIO_VOICE_TIMING_SIGNAL_ENABLED ? readPcm(blob).then(input =>
+          input && extractAmplitudeEnvelope(input.pcm, input.sampleRate, DEFAULT_TIMING_SAMPLE_INTERVAL_MS),
+        ).catch(() => null) : Promise.resolve(null)
+        start(null, envelope)
+        return
+      }
+
+      let prepared = mayaPreparations.get(blob)
+      if (prepared?.text !== hooks.text) {
+        mayaPlaybackAbort = new AbortController()
+        prepareMayaSpeech(blob, hooks.text, mayaPlaybackAbort.signal)
+        prepared = mayaPreparations.get(blob)
+      }
+      if (!prepared) { start(null, Promise.resolve(null)); return }
+      const { plan, envelope } = prepared
+      mayaPreparations.delete(blob)
+      let awaitingPlan = true
+      const startOnce = (ready: ArticulationPlanV2 | null) => {
+        if (!awaitingPlan || token !== playToken) return
+        awaitingPlan = false
+        window.clearTimeout(alignmentTimer)
+        alignmentTimer = undefined
+        start(ready, envelope)
+      }
+      // Late alignment must never change mouth modes mid-utterance.
+      alignmentTimer = window.setTimeout(() => startOnce(null), 550)
+      void plan.then(startOnce)
     },
     stop() {
-      clearTimingSignal() // VOICE-TIMING-SIGNAL
+      ++playToken
+      if (alignmentTimer !== undefined) window.clearTimeout(alignmentTimer)
+      alignmentTimer = undefined
+      mayaPlaybackAbort?.abort()
+      mayaPlaybackAbort = undefined
+      mayaPreparations = new WeakMap()
+      const compiler = articulation
+      articulation = undefined
+      void compiler?.then(client => client?.stop())
+      clearTimingSignal()
       if (!audio) return
       audio.onplaying = audio.onended = audio.onerror = null
       audio.pause()
@@ -198,7 +313,7 @@ function createPlayer(): VoicePlayer {
       return rmsByteTimeDomain(bytes)
     },
     timingSignal() { // VOICE-TIMING-SIGNAL
-      return STUDIO_VOICE_TIMING_SIGNAL_ENABLED ? timingSignalState : null // VOICE-TIMING-SIGNAL
+      return timingSignalState // VOICE-TIMING-SIGNAL
     }, // VOICE-TIMING-SIGNAL
   }
 }

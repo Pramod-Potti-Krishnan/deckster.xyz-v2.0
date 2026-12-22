@@ -17,7 +17,6 @@ import {
 } from '@/lib/studio-voice-call-ui'
 import { STUDIO_VOICE_PRESENTER_PROFILE_ENABLED, getVoiceStageProfileBinding, subscribeVoiceStageProfileBinding, type VoiceProfileChoice } from '@/lib/studio-voice-presenter-profile' // VOICE-PRESENTER-PROFILE
 import type { UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
-import { STUDIO_VOICE_TIMING_SIGNAL_ENABLED } from '@/lib/studio-voice-timing' // COMP12-VOICE-TIMING-WIRING
 const AVATAR_CLAY_SETTING_ENABLED = process.env.NEXT_PUBLIC_STUDIO_AVATAR_CLAY_SETTING_ENABLED === 'true' // COMP12-VOICE-TIMING-WIRING
 type FullBleedCompanionPlayerProps = React.ComponentProps<typeof CompanionPlayer> & { panelWidth?: number; panelHeight?: number; centerOffsetRatio?: number } // COMP12-VOICE-TIMING-WIRING
 const StageCompanionPlayer = CompanionPlayer as React.ComponentType<FullBleedCompanionPlayerProps> // COMP12-VOICE-TIMING-WIRING
@@ -283,9 +282,9 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
                   {mayaCallAvailability === 'pending' ? 'Loading Maya…' : 'Maya’s video is unavailable'}
                 </span>
               ) : taoPortrait ? renderTaoPortrait(videoCharacterPx(height)) : ccActive && cc ? (
-                <CcCompanionPlayer pack={pack} {...pilotPlayer} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {})} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {})} backgroundRoom={cc.room} darkTheme={darkTheme} sheetOpen={sheetOpen} />
+                <CcCompanionPlayer pack={pack} {...pilotPlayer} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(getTimingSignal ? { getTimingSignal } : {})} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {})} backgroundRoom={cc.room} darkTheme={darkTheme} sheetOpen={sheetOpen} />
               ) : (
-              <StageCompanionPlayer pack={pack} {...pilotPlayer} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {}) /* COMP12-VOICE-TIMING-WIRING */} />
+              <StageCompanionPlayer pack={pack} {...pilotPlayer} scene={snapshot.scene} dance={snapshot.dance} framing={videoFraming} tight={phone} size={videoCharacterPx(height)} maxWidth={stageWidth > 0 ? stageWidth - 16 : undefined} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} {...(fullBleedVideo ? { panelWidth, panelHeight, centerOffsetRatio } : {}) /* COMP12-VOICE-TIMING-WIRING */} />
               )}
             </div>
     )
@@ -378,7 +377,7 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
             <div ref={ringRef} className="studio-voice-halo" data-ring={snapshot.scene}>
               <i className="studio-voice-ring" aria-hidden />
               <div className="studio-voice-disc">
-                {taoPortrait ? renderTaoPortrait(discPx) : <CompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing="disc" size={discPx} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED && getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} />}
+                {taoPortrait ? renderTaoPortrait(discPx) : <CompanionPlayer pack={pack} scene={snapshot.scene} dance={snapshot.dance} framing="disc" size={discPx} reducedMotion={snapshot.reducedMotion} getLevel={getLevel} {...(getTimingSignal ? { getTimingSignal } : {}) /* COMP12-VOICE-TIMING-WIRING */} />}
               </div>
             </div>
           )}

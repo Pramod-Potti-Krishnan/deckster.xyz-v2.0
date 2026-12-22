@@ -96,6 +96,7 @@ export interface ArticulationPlanV2 {
   readonly confidence: number
   readonly events: readonly ArticulationEventV2[]
   readonly status: 'aligned' | SpeechShapesFallbackReason
+  readonly tongueContacts?: readonly { readonly fromMs: number; readonly toMs: number }[]
   readonly diagnostics: {
     readonly denseContacts: number
     readonly denseReleases: number
@@ -1540,6 +1541,7 @@ export function compileArticulationPlan(
   confidence: number,
   pcm: Float32Array | readonly number[],
   sampleRate: number,
+  options?: { humanDetail?: boolean },
 ): ArticulationPlanV2 {
   const durationSec = pcm.length / sampleRate
   if (!Number.isFinite(durationSec) || durationSec <= 0) return restArticulationPlan(0, confidence, 'empty_audio')
@@ -1550,6 +1552,9 @@ export function compileArticulationPlan(
     const toMs = Math.min(durationMs, Math.round(segment.endSec * 1000))
     return { fromMs, toMs, phone: segment.phone, specs: shapeForPhone(segment.phone).map(spec => softenQuietOpening(spec, segment, features)) }
   }).filter(phone => phone.toMs > phone.fromMs)
+  const tongueContacts = options?.humanDetail
+    ? phones.filter(({ phone }) => phone === 'L').map(({ fromMs, toMs }) => ({ fromMs, toMs }))
+    : []
 
   const { sustained, short: shortQuiet } = acousticRestWindows(pcm, sampleRate, durationMs)
   const quiet = [...sustained]
@@ -1579,6 +1584,7 @@ export function compileArticulationPlan(
     const first = phone.specs[0]?.mouth
     if (first === 'mbp' || first === 'fv') {
       const soundFromMs = phone.fromMs
+      const previousPhone = phones[index - 1]
       let soundToMs = phone.toMs
       // Only contiguous contacts can share a visual event and an acoustic window.
       while (phones[index + 1]?.specs[0]?.mouth === first && phones[index + 1]!.fromMs === soundToMs) {
@@ -1586,7 +1592,10 @@ export function compileArticulationPlan(
         if (rest && rest.fromMs <= soundToMs) break
         soundToMs = phones[++index]!.toMs
       }
-      const earliestMs = Math.max(soundFromMs - articulationLeadMs, lastProtectedSpeechMs + 1)
+      // Keep the visible airflow of a preceding TH before closing both lips.
+      const leadMs = options?.humanDetail && first === 'mbp' && previousPhone?.phone === 'TH'
+        && previousPhone.toMs === soundFromMs ? 25 : articulationLeadMs
+      const earliestMs = Math.max(soundFromMs - leadMs, lastProtectedSpeechMs + 1)
       const atMs = articulationStart(rests, earliestMs, soundFromMs, soundToMs)
       if (atMs === null) {
         suppressedContacts++
@@ -1672,6 +1681,31 @@ export function compileArticulationPlan(
 
   calmArticulation(ordered, durationMs)
   settleUnmappedRestTails(ordered, phones, shortQuiet)
+  if (options?.humanDetail) {
+    for (const [index, phone] of phones.entries()) {
+      const previous = phones[index - 1]
+      const next = phones[index + 1]
+      const terminalSibilant = ['S', 'Z'].includes(phone.phone) && phone.toMs - phone.fromMs >= 150
+        && previous && ['AH0', 'IH0'].includes(previous.phone) && (!next || next.phone === 'SIL')
+      const beforeClosure = phone.phone === 'TH' && next?.specs[0]?.mouth === 'mbp' && phone.toMs - phone.fromMs >= 65
+      if (!terminalSibilant && !beforeClosure) continue
+      const atMs = phone.fromMs - (terminalSibilant ? 19 : 24)
+      const slot = ordered.findIndex(({ event }) => event.atMs > atMs)
+      if (slot < 1) continue
+      const earlier = ordered[slot - 1]!.event
+      const later = ordered[slot]!.event
+      if (earlier.kind === 'rest' || earlier.kind === 'contact'
+        || atMs - earlier.atMs < Math.max(32, earlier.blendMs)
+        || later.atMs - atMs < 42
+        || (earlier.kind === 'release' && atMs < earlier.soundToMs)
+        || !((terminalSibilant && later.kind === 'rest' && Math.abs(later.atMs - phone.toMs) <= 35)
+          || (beforeClosure && later.kind === 'contact' && later.soundFromMs === next?.fromMs))) continue
+      ordered.splice(slot, 0, {
+        event: { atMs, blendMs: 37, shape: terminalSibilant ? 'ee' : 'slight', kind: 'vowel' },
+        priority: 2,
+      })
+    }
+  }
   // Refine only after selection, so no alignment, calm or release decision
   // uses the earlier boundary. Exclude SIL-only and short-tail rest starts.
   const acousticStarts = new Set(sustained.map(rest => rest.fromMs))
@@ -1701,6 +1735,7 @@ export function compileArticulationPlan(
   })
   return {
     schema: 2, durationMs, confidence, events, status: 'aligned',
+    ...(tongueContacts.length ? { tongueContacts } : {}),
     diagnostics: { denseContacts, denseReleases, suppressedContacts, suppressedReleases },
   }
 }
@@ -1719,12 +1754,35 @@ function restArticulationPlan(durationSec: number, confidence: number, status: S
 /** Build V2 for a queued item with the same input validation, aligner and fallback reasons as COMP-1. */
 export function buildArticulationPlan(
   text: string, pcm: Float32Array | readonly number[], sampleRate: number, dict?: CompactCmuDict | null,
+  options?: { humanDetail?: boolean },
 ): ArticulationPlanV2 {
   const aligned = alignSpeech(text, pcm, sampleRate, dict)
   if ('fallbackReason' in aligned) {
     return restArticulationPlan(aligned.durationSec, aligned.confidence, aligned.fallbackReason)
   }
-  return compileArticulationPlan(aligned.segments, aligned.features, aligned.confidence, pcm, sampleRate)
+  return compileArticulationPlan(aligned.segments, aligned.features, aligned.confidence, pcm, sampleRate, options)
+}
+
+export function sampleMayaTongueLift(
+  plan: ArticulationPlanV2 | null | undefined,
+  timeSec: number | undefined,
+  sample: { mouth: string; previousMouth?: string; mouthMix?: number },
+): number {
+  if (!plan?.tongueContacts?.length || plan.status !== 'aligned' || typeof timeSec !== 'number'
+    || !Number.isFinite(timeSec) || timeSec < 0 || timeSec * 1000 >= plan.durationMs
+    || sample.mouth === 'closed' || sample.mouth === 'mbp' || sample.mouth === 'fv') return 0
+  const mix = sample.mouthMix ?? 1
+  const openness = sample.mouth === 'ah' ? mix : sample.previousMouth === 'ah' ? 1 - mix : 0
+  if (openness < .65) return 0
+  const timeMs = timeSec * 1000
+  const contact = plan.tongueContacts.find(({ fromMs, toMs }) => timeMs >= fromMs && timeMs < toMs + 78)
+  if (!contact) return 0
+  const edge = (value: number) => {
+    const t = Math.max(0, Math.min(1, value))
+    return t * t * (3 - 2 * t)
+  }
+  const amount = 6.5 * edge((timeMs - contact.fromMs) / 13) * (1 - edge((timeMs - contact.toMs) / 78)) * openness
+  return amount >= .3 ? amount : 0
 }
 
 // ---------------------------------------------------------------------------

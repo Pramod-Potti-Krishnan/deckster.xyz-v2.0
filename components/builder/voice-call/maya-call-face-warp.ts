@@ -25,13 +25,13 @@ function jawShift(x: number, y: number, down: number) {
   return (lo + hi) / 2 - y
 }
 
-/** Work only on two small disjoint windows of the newly painted transparent foreground. */
+/** Work only on small disjoint windows of the newly painted transparent foreground. */
 export function warpMayaFace(ctx: CanvasRenderingContext2D, plan: { k: number; ox: number; oy: number },
-  head: FaceHead, mouth: Mouth, brow: number) {
+  head: FaceHead, mouth: Mouth, brow: number, tongue = 0) {
   const k = plan.k * head.scale, px = plan.ox + plan.k * head.x, py = plan.oy + plan.k * head.y
   if (!Number.isFinite(k) || k <= 0 || head.angle !== 'front') return
   const co = Math.cos(head.rot), si = Math.sin(head.rot)
-  function region(kind: 'jaw' | 'brow', amount: number, left: number, right: number, top: number, bottom: number) {
+  function region(kind: 'jaw' | 'brow' | 'tongue', amount: number, left: number, right: number, top: number, bottom: number) {
     const corners = [[left, top], [left, bottom], [right, top], [right, bottom]]
     const xs = corners.map(([x, y]) => px + k * (co * x - si * y))
     const ys = corners.map(([x, y]) => py + k * (si * x + co * y))
@@ -42,7 +42,7 @@ export function warpMayaFace(ctx: CanvasRenderingContext2D, plan: { k: number; o
     if (w < 3 || h < 3) return
     const image = ctx.getImageData(x0, y0, w, h)
     const out = image.data, src = out.slice()
-    const floor = kind === 'jaw' ? 236 : 248
+    const floor = kind === 'jaw' ? 236 : kind === 'tongue' ? 250 : 248
     let changed = false
     for (let row = 0; row < h; row++) for (let col = 0; col < w; col++) {
       const p = (row * w + col) * 4
@@ -54,9 +54,15 @@ export function warpMayaFace(ctx: CanvasRenderingContext2D, plan: { k: number; o
       if (kind === 'jaw') {
         move = jawShift(x, y, amount * (1 - smooth((Math.abs(x) - 24) / 82)) * skin(src[p + 3]))
         if (Math.abs(move * k) < .015) continue
-      } else {
+      } else if (kind === 'brow') {
         move = Math.min(bottom - y - .5, amount * smooth((143 - Math.abs(x)) / 25) * smooth((y - top) / 20) * smooth((bottom - y) / 14))
         if (move <= .01) continue
+      } else {
+        const radius = Math.hypot((x + 2) / 28, (y - 91) / 11)
+        const edge = smooth((1 - radius) / .56)
+        move = Math.min(bottom - y - 1, amount * edge)
+        if (move <= .01) continue
+        weight = edge * .78
       }
       const sx = col - move * k * si, sy = row + move * k * co
       const ix = Math.floor(sx), iy = Math.floor(sy)
@@ -78,4 +84,7 @@ export function warpMayaFace(ctx: CanvasRenderingContext2D, plan: { k: number; o
   const down = prior + (depth[mouth.mouth] - prior) * clamp(mouth.mouthMix ?? 1)
   if (down >= .01) region('jaw', down, -106, 106, 127, 224)
   if (4.2 * brow > .03) region('brow', 4.2 * clamp(brow), -143, 143, -173, -108)
+  if (tongue >= .3 && mouth.mouth !== 'closed' && mouth.mouth !== 'mbp' && mouth.mouth !== 'fv') {
+    region('tongue', Math.min(tongue, 6.5), -30, 26, 80, 102)
+  }
 }

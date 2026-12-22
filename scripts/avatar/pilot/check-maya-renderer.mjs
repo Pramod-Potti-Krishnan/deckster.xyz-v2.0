@@ -104,12 +104,16 @@ const ctx = { canvas: { width: 400, height: 420 },
     writes.push(y)
   },
 }
-const warp = (mouth, brow) => warpMayaFace(ctx, { k: 1, ox: 0, oy: 0 }, head, mouth, brow)
+const warp = (mouth, brow, tongue) => warpMayaFace(ctx, { k: 1, ox: 0, oy: 0 }, head, mouth, brow, tongue)
 warp({ mouth: 'closed' }, 0)
 warp({ mouth: 'ah', previousMouth: 'mbp', mouthMix: 0 }, 0)
 assert.deepEqual(writes, [])
 warp({ mouth: 'ah' }, 1)
 assert.deepEqual(writes, [304, 4])
+warp({ mouth: 'mbp' }, 0, 6.5)
+assert.deepEqual(writes, [304, 4])
+warp({ mouth: 'ah' }, 0, 6.5)
+assert.deepEqual(writes, [304, 4, 304, 257])
 console.log('Maya renderer synthetic checks passed. Both tiers, admission, cancellation, readiness, fallback, desk, jaw, brow and alpha.')
 
 // Run the actual full-body player paint effect against synthetic canvas, React refs and a
