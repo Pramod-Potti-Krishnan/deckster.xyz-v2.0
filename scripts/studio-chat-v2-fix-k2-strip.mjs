@@ -9,6 +9,7 @@
 // The older strips and proofs that read the registry and package.json (or the files slice K proved untouched) are taught with marked lines of their own (CHAT_V2_FIX_K2_PIN_FILES), each put back by REWRITES or removed here.
 // How the older pins reach it: this change REGISTERS its files and this strip (scripts/studio-later-changes.mjs, two lines). Plain node, no imports, nothing read from disk or git here.
 
+import { stripChatV2FixW } from './studio-chat-v2-fix-w-strip.mjs' // CHAT-V2-FIX-W (PK-2012-P slice W): slice W's lines come out of every file the older proofs read through this strip (they all read through it; slice W's strip is plain node too)
 export const CHAT_V2_FIX_K2_FLAG = 'NEXT_PUBLIC_STUDIO_CHAT_V2'
 export const CHAT_V2_FIX_K2_MARKER = 'CHAT-V2-FIX-K2'
 /** The marker as a WHOLE token: CHAT-V2-FIX-K2 is this change's; CHAT-V2-FIX-K, CHAT-V2-FIX-M, CHAT-V2-MID-C and CHAT-V2-FIX-K2X are not. */
@@ -73,6 +74,7 @@ export const CHAT_V2_FIX_K2_SCOPE_FILES = new Set([...CHAT_V2_FIX_K2_FILES, ...C
 /** The file without this change's lines: a rewritten line put back, then every marked line taken out (and this change's two registry lines and one package.json line). Any other file is returned as it is. */
 export function stripChatV2FixK2(rel, text) {
   if (typeof text !== 'string') return text
+  text = stripChatV2FixW(rel, text) // CHAT-V2-FIX-W (PK-2012-P slice W): slice W's registry, package.json and box lines come out first, so every proof that reads through this strip sees the files without them
   if (rel === REGISTRY) return text.replace(/^.*import\('\.\/studio-chat-v2-fix-k2-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, PK-2012-P slice K2\b.*\n/gm, '')
   if (rel === 'package.json') return text.replace(/^ {4}"test:studio-chat-v2-fix-k2": "node scripts\/test-studio-chat-v2-fix-k2\.mjs",\n/gm, '')
   if (!CHAT_V2_FIX_K2_FILES.includes(rel) && !CHAT_V2_FIX_K2_PIN_FILES.includes(rel)) return text
