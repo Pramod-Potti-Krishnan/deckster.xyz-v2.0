@@ -192,6 +192,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-chat-v2-fix-k-strip.mjs')).CHAT_V2_FIX_K_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-P slice K one companion per conversation, chosen in Settings (NEXT_PUBLIC_STUDIO_CHAT_V2)
   ...(await import('./studio-chat-v2-fix-k2-strip.mjs')).CHAT_V2_FIX_K2_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-P slice K2 Settings' Companions section shows the companion the chat uses: Maya until chosen (NEXT_PUBLIC_STUDIO_CHAT_V2)
   ...(await import('./studio-chat-v2-fix-w-strip.mjs')).CHAT_V2_FIX_W_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-P slice W Studio chat Advanced options: Web search off by default, behind NEXT_PUBLIC_STUDIO_CHAT_V2_WEB_OFF (NEXT_PUBLIC_STUDIO_CHAT_V2)
+  ...(await import('./studio-chat-v2-fix-s-strip.mjs')).CHAT_V2_FIX_S_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-P slice S Studio chat thread scrolls its viewport only, never the ScrollArea root (NEXT_PUBLIC_STUDIO_CHAT_V2)
   // one line per later change, above this comment
 ])
 
@@ -476,6 +477,7 @@ export const LATER_STRIPS = [
   (await import('./studio-chat-v2-fix-k-strip.mjs')).stripChatV2FixK, // LATER-CHANGE: DECK-1, PK-2012-P slice K one companion per conversation, chosen in Settings (NEXT_PUBLIC_STUDIO_CHAT_V2)
   (await import('./studio-chat-v2-fix-k2-strip.mjs')).stripChatV2FixK2, // LATER-CHANGE: DECK-1, PK-2012-P slice K2 Settings' Companions section shows the companion the chat uses: Maya until chosen (NEXT_PUBLIC_STUDIO_CHAT_V2)
   (await import('./studio-chat-v2-fix-w-strip.mjs')).stripChatV2FixW, // LATER-CHANGE: DECK-1, PK-2012-P slice W Studio chat Advanced options: Web search off by default, behind NEXT_PUBLIC_STUDIO_CHAT_V2_WEB_OFF (NEXT_PUBLIC_STUDIO_CHAT_V2)
+  (await import('./studio-chat-v2-fix-s-strip.mjs')).stripChatV2FixS, // LATER-CHANGE: DECK-1, PK-2012-P slice S Studio chat thread scrolls its viewport only, never the ScrollArea root (NEXT_PUBLIC_STUDIO_CHAT_V2)
   // one line per later change, above this comment
 ]
 
