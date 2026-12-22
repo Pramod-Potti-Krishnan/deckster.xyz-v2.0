@@ -4,6 +4,8 @@
 // Presenter profile overrides are stored in an HMAC-SHA256 signed HttpOnly owner-bound cookie (never logged).
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { getServerSession } from 'next-auth'
+import type { NextRequest } from 'next/server'
+import { canAccessAvatarPilot } from '@/lib/server/avatar-pilot-access'
 import { authOptions } from '@/lib/auth-options'
 import {
   handleCompanions,
@@ -108,9 +110,10 @@ function cookieProfileStore(request: Request): PresenterProfileStore {
   }
 }
 
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
   return handleCompanions(request, {
     env: process.env,
+    pilotTaoAvailable: () => canAccessAvatarPilot(request),
     userId: async () => {
       const session = await getServerSession(authOptions)
       const user = session?.user as { id?: unknown } | undefined
@@ -122,7 +125,7 @@ export async function GET(request: Request) {
   })
 }
 
-export async function HEAD(request: Request) {
+export async function HEAD(request: NextRequest) {
   return GET(request)
 }
 
@@ -134,7 +137,7 @@ export async function PUT(request: Request) {
   return GET(request)
 }
 
-export async function PATCH(request: Request) {
+export async function PATCH(request: NextRequest) {
   return GET(request)
 }
 

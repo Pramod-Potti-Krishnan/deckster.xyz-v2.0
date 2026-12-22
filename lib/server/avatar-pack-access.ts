@@ -57,6 +57,7 @@ export interface AccessDeps {
   profileStore?: PresenterProfileStore
   listGenerated?: (userId: string) => Promise<{ ids: readonly string[]; complete: boolean } | null>
   confirmErased?: () => string | null
+  pilotTaoAvailable?: () => Promise<boolean>
 }
 export interface PackDeps extends AccessDeps {
   /** The minter, or a function that builds it from the environment (called only once the caller is known to own the pack, so a signer is never built for anyone else). */
@@ -174,7 +175,7 @@ function isStockCompanionId(value: unknown): value is string {
 }
 
 function isValidPrimaryCompanionId(value: unknown): value is string {
-  return isStockCompanionId(value) || (typeof value === 'string' && PACK_ID_PATTERN.test(value))
+  return value === 'tao' || isStockCompanionId(value) || (typeof value === 'string' && PACK_ID_PATTERN.test(value))
 }
 
 function resolveLivePrimaryCompanion(storedPrimary: unknown, ownedLive: readonly { id: string }[]): string {
@@ -420,6 +421,7 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
   const userId = await sessionUserId(deps)
   if (userId === null) return refuse()
   const stored = await readStoredProfiles(deps.profileStore, userId, request)
+  const pilotTaoAvailable = primaryOn && (await deps.pilotTaoAvailable?.()) === true
   if (isReadMethod(request)) {
     const registry = registryFromEnv(deps.env)
     const companions: CompanionView[] = profileOn
@@ -461,7 +463,12 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
     }
     const payload: Record<string, unknown> = { companions }
     if (profileOn) payload.default_presenter_profile = stored.default_profile ?? neutralProfile()
-    if (primaryOn) payload.primary_companion_id = resolveLivePrimaryCompanion(stored.primary_companion_id, companions)
+    if (primaryOn) {
+      payload.primary_companion_id = pilotTaoAvailable && stored.primary_companion_id === 'tao'
+        ? 'tao'
+        : resolveLivePrimaryCompanion(stored.primary_companion_id, companions)
+      if (pilotTaoAvailable) payload.pilot_tao_available = true
+    }
     const response = new Response(JSON.stringify(payload), {
       status: 200,
       headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' },
@@ -479,7 +486,7 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
     if (!primaryOn) return badProfile()
     if (hasId || hasProfile || hasDefault) return badPrimary()
     const candidate = body.primary_companion_id
-    if (!isStockCompanionId(candidate)) {
+    if (!isStockCompanionId(candidate) && !(candidate === 'tao' && pilotTaoAvailable)) {
       if (typeof candidate !== 'string' || !PACK_ID_PATTERN.test(candidate)) return badPrimary()
       const ownedPrimary = registryFromEnv(deps.env).find(entry => entry.id === candidate)
       if (!ownedPrimary || ownedPrimary.erased || ownedPrimary.owner.userId !== userId) return refuse()

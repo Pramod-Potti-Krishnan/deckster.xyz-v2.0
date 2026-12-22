@@ -124,10 +124,20 @@ export const STOCK_PROFILE_COMPANIONS: readonly ProfileCompanionBase[] = [
   },
 ]
 
+const TAO_PROFILE: ProfileCompanionBase = {
+  id: 'tao',
+  name: 'Tao',
+  kind: 'stock',
+  voiceId: null,
+  voiceLabel: '',
+  portraitUrl: '/api/avatar/pilot/assets/eaae9651770bda38ce86d661fde993c3447c2f1f9b2531953e42632a38fd7ea2/tao/portrait-256.webp',
+  presenterProfile: null,
+}
+
 const STOCK_ID_SET = new Set<string>(STOCK_PROFILE_COMPANIONS.map((item) => item.id))
 
-export function isStockCompanionId(value: unknown): value is 'felix' | 'bob' | 'maya' {
-  return typeof value === 'string' && STOCK_ID_SET.has(value)
+export function isStockCompanionId(value: unknown): value is 'felix' | 'bob' | 'maya' | 'tao' {
+  return typeof value === 'string' && (value === 'tao' || STOCK_ID_SET.has(value))
 }
 
 export function isUserCompanionId(value: unknown): value is string {
@@ -229,6 +239,7 @@ export function parseOwnedCompanions(raw: unknown): OwnedCompanionRecord[] {
 export function buildProfileCompanionCards(input: {
   ownedCompanions?: readonly OwnedCompanionRecord[] | null
   requestedPrimaryId?: string | null
+  pilotTaoAvailable?: boolean
 }): ProfileCompanionCard[] {
   const privateCards: ProfileCompanionBase[] = []
   const seen = new Set<string>(STOCK_ID_SET)
@@ -249,7 +260,8 @@ export function buildProfileCompanionCards(input: {
     })
   }
 
-  const all: ProfileCompanionBase[] = [...STOCK_PROFILE_COMPANIONS, ...privateCards]
+  const stock = input.pilotTaoAvailable ? [...STOCK_PROFILE_COMPANIONS, TAO_PROFILE] : STOCK_PROFILE_COMPANIONS
+  const all: ProfileCompanionBase[] = [...stock, ...privateCards]
   const requested = typeof input.requestedPrimaryId === 'string' ? input.requestedPrimaryId : null
   const primaryId =
     requested && all.some((card) => card.id === requested)
@@ -277,6 +289,7 @@ export interface FetchProfileCompanionsResult {
   ownedCompanions: OwnedCompanionRecord[]
   primaryCompanionId: string
   defaultPresenterProfile: CompanionPresenterProfile | null
+  pilotTaoAvailable?: true
 }
 
 export async function fetchProfileCompanions(
@@ -308,6 +321,7 @@ export async function fetchProfileCompanions(
     const ownedCompanions = parseOwnedCompanions(rec.companions)
     const rawPrimary = rec.primary_companion_id ?? rec.primaryCompanionId
     const primaryCompanionId =
+      (rawPrimary !== 'tao' || rec.pilot_tao_available === true) &&
       isValidCompanionId(rawPrimary) &&
       (isStockCompanionId(rawPrimary) || ownedCompanions.some((c) => c.id === rawPrimary))
         ? rawPrimary
@@ -320,6 +334,7 @@ export async function fetchProfileCompanions(
       ownedCompanions,
       primaryCompanionId,
       defaultPresenterProfile,
+      ...(rec.pilot_tao_available === true ? { pilotTaoAvailable: true } : {}),
     }
   } catch {
     return empty

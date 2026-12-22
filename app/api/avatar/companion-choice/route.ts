@@ -8,6 +8,8 @@
 // may export only its handlers, and that route is held by older changes' strips, so it is not edited); scripts/test-studio-chat-v2-fix-k.mjs proves the copies equal the originals.
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { getServerSession } from 'next-auth'
+import type { NextRequest } from 'next/server'
+import { canAccessAvatarPilot } from '@/lib/server/avatar-pilot-access'
 import { authOptions } from '@/lib/auth-options'
 import {
   handleCompanions,
@@ -91,7 +93,7 @@ function choiceResponse(chosen: string | null): Response {
   return new Response(JSON.stringify({ chosen: chosen !== null, primary_companion_id: chosen }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' } })
 }
 
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
   if (!studioChatV2On(process.env) || !primaryCompanionOn(process.env)) return refuse()
   const method = typeof request?.method === 'string' ? request.method.toUpperCase() : ''
   if (method !== 'GET' && method !== 'HEAD') return refuse()
@@ -106,6 +108,7 @@ export async function GET(request: Request) {
   if (userId === null) return refuse()
   const primary = storedPrimary(request, userId)
   if (primary === null) return choiceResponse(null)
+  if (primary === 'tao') return choiceResponse(await canAccessAvatarPilot(request) ? primary : null)
   if (STOCK_COMPANION_IDS.includes(primary)) return choiceResponse(primary)
   // An own companion counts only while the companions GET itself still resolves to it (owned, live: the same check, not a copy of it).
   try {
