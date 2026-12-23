@@ -1,7 +1,7 @@
 // DECK-1 (23 Dec 2026; web-guard contract addition A, CHIEF CA2-651): when Studio itself put ready-made words in the message box, the message it sends says so (data.app_text), so that Director does not count those words as typed by
 // the person. This change adds its OWN build flag: NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED (exact "true", default off, build-time). With it off nothing changes: every added line is flag-gated and the lines that are not (the module's own
-// calls in the page and the composer) return at once and hold nothing.
-// Every line this change adds to an EXISTING app file carries the marker APP-TEXT-MARK (matched as a whole token) and is a pure insertion: no line of the Builder page, the socket hook, the composer or the hand-over hook is rewritten
+// calls in the page, the composer and the composer draft hook) return at once, hold nothing and touch no storage.
+// Every line this change adds to an EXISTING app file carries the marker APP-TEXT-MARK (matched as a whole token) and is a pure insertion: no line of the Builder page, the socket hook, the composer, the hand-over hook or the composer draft hook is rewritten
 // (the Builder page's hand-over line is a second, marked line above the base's). Taking the marked lines out gives the base's file byte for byte; scripts/test-studio-app-text.mjs proves it against BASE_COMMIT. The only rewritten lines
 // are the `read` lines of the older proofs this change teaches (APP_TEXT_PIN_FILES), put back by exact text from APP_TEXT_REWRITES.
 // How the older pins reach it: this change REGISTERS its files, its strip and its .env.example block (scripts/studio-later-changes.mjs, three lines). Plain node, no imports, nothing read from disk or git here.
