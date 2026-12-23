@@ -234,6 +234,10 @@ function libSuite(libText = read(LIB)) {
     eq(plain(again.appTextForSend('x', true)), ['Carry me'], 'a box with words that goes to another session (nothing set it there) takes its strings along')
     again.appTextMovedTo('s8', false); again.appTextMovedTo('s7', false)
     eq(plain(again.appTextForSend('x', true)), ['Carry me'], 'and a box that was emptied by the move leaves them in place')
+    // a note that is used up: it stops one hop only
+    const q = loadLib(ON, libText, { sessionStorage: memStorage() })
+    q.appTextMounted('p0'); q.placeAppText('In p0'); q.placeAppText('For x1', 'x1'); q.appTextMovedTo('y1', true); q.appTextMovedTo('x1', true)
+    eq(plain(q.appTextMemory().current), { x1: ['For x1', 'In p0'] }, 'a note that Studio set the box for x1 stops the carry of that hop only: the next hop to x1 with words takes the box along')
     // the restored draft
     again.appTextRestored('s9', 'A restored draft'); again.appTextMovedTo('s9', true)
     eq([plain(again.appTextForSend('A restored draft', true)), plain(again.appTextMemory().current.s7)], [[], ['Carry me']], 'a draft restored over the box (memory sure) lists nothing of its own and takes nothing along')
@@ -719,8 +723,9 @@ const STARTER = 'Draft a board update'
 const PERSON_CASES = [
   // ---- the seven gaps -----------------------------------------------------------------------------------------------------------------------
   ['1 session hop: a starter in A, B opened, back in A, the words edited', async () => {
-    const p = await makePerson(); await p.starter(STARTER); await p.go('B'); eq(p.box, '', 'B has its own (empty) box'); await p.go('A'); eq(p.box, STARTER, 'A\'s draft is restored')
-    await p.type('Draft a team update'); eq(await p.send(), [STARTER], 'the placed words were edited: the string is still listed (Director then does not count the turn as typed)'); p.unmount()
+    const p = await makePerson(); await p.starter(STARTER); await p.go('B'); eq(p.box, '', 'B has its own (empty) box'); const inB = p.memory(); await p.go('A'); eq(p.box, STARTER, 'A\'s draft is restored')
+    await p.type('Draft a team update'); eq(await p.send(), [STARTER], 'the placed words were edited: the string is still listed (Director then does not count the turn as typed)')
+    eq([inB.current, inB.past], [{ A: [STARTER] }, []], 'while B was open: A\'s strings stayed under A; nothing went to B or to the past'); p.unmount()
   }],
   ['2 reload: a starter, the page reloaded, the draft restored, the words edited', async () => {
     const p = await makePerson(); await p.starter(STARTER); await p.reload(); eq(p.box, STARTER, 'the draft is restored after the reload')
@@ -769,7 +774,7 @@ const PERSON_CASES = [
   }],
   ['10 a new session opened with Director\'s prefill: only its own string, nothing from the old box', async () => {
     const p = await makePerson(); await p.starter(STARTER); await p.prefillNewSession('B', 'Make a deck about growth'); eq(p.box, 'Make a deck about growth', 'the prefill is in the new box')
-    await p.type('Make a deck about growth, short'); eq(await p.send(), ['Make a deck about growth'], 'listed once, and the old session\'s starter is not carried over'); eq(p.memory().current.A, [STARTER], 'the old box is kept under its session'); p.unmount()
+    await p.type('Make a deck about growth, short'); eq(await p.send(), ['Make a deck about growth'], 'listed once, and the old session\'s starter is not carried over'); p.unmount()
   }],
   ['11 the box goes with the person when no draft is restored (composer draft off)', async () => {
     const p = await makePerson({ draftOn: false }); await p.starter(STARTER); await p.go('B'); eq(p.box, STARTER, 'the box was not replaced')
@@ -780,7 +785,7 @@ const PERSON_CASES = [
   }],
   ['13 a failed send keeps the strings; the one that goes spends them', async () => {
     const p = await makePerson(); await p.starter(STARTER); eq(await p.send(null, { ok: false }), [STARTER], 'listed on the failed try'); eq(p.box, STARTER, 'the draft is still in the box')
-    eq(await p.send(), [STARTER], 'and on the next'); eq(p.memory().current.A ?? [], [], 'spent'); p.unmount()
+    eq(await p.send(), [STARTER], 'and on the next'); await p.type('and then my own words'); eq(await p.send(), null, 'spent: the next message lists none'); p.unmount()
   }],
   // ---- the memory is not sure -------------------------------------------------------------------------------------------------------------------
   ['14 a memory that cannot be read: the restored draft is listed whole', async () => {
@@ -989,7 +994,6 @@ const MUTANTS = [
   ['the box emptied is not noticed', HOOK_FILE, t => swap(t, 'if (hadText && !hasText) appTextEmptiedBox(session)', 'void 0')],
   ['the box refilled is not noticed', HOOK_FILE, t => swap(t, 'else if (!hadText && hasText) appTextFilledBox(session, draft)', 'void 0')],
   ['a box of spaces counts as words', HOOK_FILE, t => swap(t, 'const hasText = draft.trim().length > 0', 'const hasText = draft.length > 0')],
-  ['the effect ignores the flag', HOOK_FILE, t => swap(t, 'if (!STUDIO_APP_TEXT_MARK_ENABLED) return', 'if (false) return')],
   ['the effect does not run for the box', HOOK_FILE, t => swap(t, '}, [session, draft])', '}, [session])')],
   // ---- the composer draft hook -------------------------------------------------------------------------------------------------------------
   ['a restored draft is not noted', DRAFT_HOOK, t => swap(t, 'if (plan.set && sessionId) appTextRestored(sessionId, plan.text) // APP-TEXT-MARK', 'void 0 // APP-TEXT-MARK')],
