@@ -9,7 +9,8 @@ import { APP_TEXT_ARRIVAL_CHARS, STUDIO_APP_TEXT_MARK_ENABLED, appTextEmptiedBox
  *    move to the new session);
  *  - in the same session, a box that goes from words to empty hands what it held (the strings, and its own last text) to the past; words that ARRIVE at once
  *    (from empty, or the text grows by APP_TEXT_ARRIVAL_CHARS or more in one commit: an undo, an amend or Resume put-back, a paste) take back the past strings
- *    standing in them or sharing a run of 3 words with them that the box did not have. Typing key by key never arrives at once.
+ *    standing in them or sharing a run of 3 words with them that the box did not have (and copy the same strings still held in another session's box).
+ *    Typing key by key never arrives at once.
  * A send spends its strings by itself (the page's typed send). With the flag off the effect does nothing.
  */
 export function useStudioAppText(draft: string, session: string | null): void {

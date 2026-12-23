@@ -310,6 +310,23 @@ function libSuite(libText = read(LIB)) {
     const cutLong = long.slice(0, 1000).trim()
     const longPast = L.appTextEmptied(L.appTextPlaced(L.EMPTY_APP_TEXT, long, 'replace', 'a'), 'a', long)
     eq([past(longPast).length, cur(L.appTextRefilled(longPast, cutLong, 'a')).length], [1, 1], 'a placed text of over 1000 characters, cut at 1000 by Resume and put back: the string comes back (the cut text does not hold it, but shares runs with it)')
+    // a part of the words still held in another session's box, arriving here
+    const SEVEN = 'Make a deck about growth in Europe'
+    const holdA = L.appTextPlaced(L.EMPTY_APP_TEXT, SEVEN, 'replace', 'a')
+    const copiedTo = L.appTextRefilled(holdA, 'a deck about growth', 'b')
+    eq([cur(copiedTo, 'b'), cur(copiedTo, 'a'), past(copiedTo)], [[SEVEN], [SEVEN], []], 'a part (4 of 7 words) of what another session\'s box holds arrives here: the string is copied into this box, the other box keeps its own')
+    eq(cur(L.appTextRefilled(holdA, 'a deck', 'b'), 'b'), [], 'two words of it: nothing')
+    eq(cur(L.appTextRefilled(holdA, 'a deck about growth', 'a'), 'a'), [SEVEN], 'the same session: its own strings are as they were')
+    eq(cur(L.appTextRefilled(holdA, 'a deck about growth now', 'b', 'a deck about growth'), 'b'), [], 'runs the box already had: nothing')
+    eq(cur(L.appTextRefilled(holdA, `${SEVEN.toUpperCase()}!`, 'b'), 'b'), [SEVEN], 'the whole string (letter case alike) arriving in another session: copied too')
+    {
+      const S1 = 'Alpha beta gamma delta', S2 = 'Unrelated own string here', S3 = 'Epsilon zeta eta theta'
+      let mixed = L.appTextPlaced(L.EMPTY_APP_TEXT, S1, 'replace', 'a')
+      mixed = L.appTextPlaced(mixed, S3, 'replace', 'c'); mixed = L.appTextEmptied(mixed, 'c')
+      mixed = L.appTextPlaced(mixed, S2, 'replace', 'b')
+      const got = L.appTextRefilled(mixed, 'alpha beta gamma and epsilon zeta eta', 'b')
+      eq([cur(got, 'b'), cur(got, 'a'), past(got)], [[S2, S3, S1], [S1], []], 'this session\'s own strings first, then the past strings (they leave the past), then the copies of the others\' (those keep theirs)')
+    }
     // the bus remembers the words of the box send
     const bus = loadLib(ON, libText, { sessionStorage: memStorage() }); bus.appTextMounted('s1')
     bus.placeAppText(P); eq(plain(bus.appTextForSend(T, true)), [P], 'the edited box sends the string')
@@ -1029,8 +1046,22 @@ const PERSON_CASES = [
     const p = await makePerson(); await p.starter(PLACED); eq(await p.send(), [PLACED], 'the starter sent')
     await p.type('Draft a board of my own thoughts'); eq(await p.send(), [PLACED], 'pasted words that share a run of 3 words with the starter: the starter is listed (not counted as typed)'); p.unmount()
   }],
+  // ---- placed text still unsent in one session, a PART of it arriving in another ------------------------------------------------------------------------
+  ['29 PLACED IN A, HOP TO B, A PART (4 of its 7 words) PASTED IN B: not counted as typed; A keeps its own', async () => {
+    const SEVEN = 'Make a deck about growth in Europe'
+    const p = await makePerson(); await p.starter(SEVEN); await p.go('B'); eq(p.box, '', 'B is empty')
+    await p.type('a deck about growth'); eq(await p.send(), [SEVEN], 'the part pasted in B (from an empty box): the string is listed (Director cannot find it: the turn is not counted as typed)')
+    await p.go('A'); eq(p.box, SEVEN, 'back in A: its draft'); eq(await p.send(), [SEVEN, 'a deck about growth'], 'A\'s own message afterwards still lists its string (and the pasted words that left B\'s box stand inside it: Director then cannot count the turn, a lost search and never a leak)')
+    const q = await makePerson(); await q.starter(SEVEN); await q.go('B'); await q.typeKeys('notes: '); await q.type('notes: a deck about growth')
+    eq(await q.send(), [SEVEN], 'the same pasted into a box that holds some words (it grew by 19 characters at once): listed'); p.unmount(); q.unmount()
+  }],
+  ['30 PLACED IN A, HOP TO B, THE SAME WORDS TYPED BY HAND IN B (key by key): still counts as typed', async () => {
+    const p = await makePerson(); await p.starter('Make a deck about growth in Europe'); await p.go('B')
+    await p.typeKeys('a deck about growth'); eq(await p.send(), null, 'typed key by key: nothing listed')
+    await p.typeKeys('notes: '); await p.typeKeys('notes: a deck about growth'); eq(await p.send(), null, 'with words in front, key by key: nothing listed'); p.unmount()
+  }],
   // ---- the flag off -----------------------------------------------------------------------------------------------------------------------------
-  ['29 flag off: no storage key, nothing listed, the storage is never read for it', async () => {
+  ['31 flag off: no storage key, nothing listed, the storage is never read for it', async () => {
     const p = await makePerson({ env: {} }); const gets = []
     const original = p.world.sessionStorage.getItem; p.world.sessionStorage.getItem = key => { gets.push(key); return original(key) }
     await p.starter(STARTER); await p.go('B'); await p.go('A'); await p.type('Draft a team update'); eq(await p.send(), null, 'no app_text')
@@ -1180,7 +1211,7 @@ const MUTANTS = [
   ['an emptied box forgets its strings', LIB, t => swap(t, 'withBox(store, key, [], [...had, ...boxTextLeaving(had, boxText)])', 'withBox(store, key, [], [])')],
   ['a spent string is forgotten, not put in the past', LIB, t => swap(t, '[...spent, ...boxTextLeaving(had, boxText)])', '[])')],
   ['a send spends every string of the box', LIB, t => swap(t, 'had.filter(item => !sent.includes(item)), [...spent', '[], [...spent')],
-  ['a refilled box takes nothing back', LIB, t => swap(t, 'const back = store.past.filter(item => isUsable(item) && (stands(words, item) || shares(item)))', 'const back: string[] = []')],
+  ['a refilled box takes nothing back', LIB, t => swap(t, 'const back = store.past.filter(found)', 'const back: string[] = []')],
   ['a refilled box leaves the string in the past too', LIB, t => swap(t, 'next.past.filter(item => !(back.includes(item) && inBox.has(item)))', 'next.past')],
   ['a carried box is copied, not moved', LIB, t => swap(t, 'const without = withBox(store, a, [])', 'const without = store')],
   ['a carried box loses the strings of the box it joins', LIB, t => swap(t, 'return withBox({ current: without.current, past: store.past }, b, [...boxOf(store, b), ...boxOf(store, a)])', 'return withBox({ current: without.current, past: store.past }, b, [...boxOf(store, a)])')],
@@ -1194,7 +1225,7 @@ const MUTANTS = [
   ['a string is not found when \\r\\n is read as \\n', LIB, t => swap(t, "text.replace(/\\r\\n?/g, '\\n').trim()", "text.trim()")],
   ['a lone \\r is not read as a line break', LIB, t => swap(t, "text.replace(/\\r\\n?/g, '\\n').trim()", "text.replace(/\\r\\n/g, '\\n').trim()")],
   ['the string is found only exactly in a message (past and boxes)', LIB, t => swap(t, 'isUsable(item) && message.includes(compared(item))', 'isUsable(item) && message.includes(item)')],
-  ['a refilled box finds a string only exactly', LIB, t => swap(t, 'const back = store.past.filter(item => isUsable(item) && (stands(words, item) || shares(item)))', 'const back = store.past.filter(item => isUsable(item) && (stands(words, item)))')],
+  ['a refilled box finds a string only by standing in the words', LIB, t => swap(t, 'isUsable(item) && (stands(words, item) || shares(item))', 'isUsable(item) && (stands(words, item))')],
   ['the message is not put through the comparison form', LIB, t => swap(t, 'const words = compared(message)', 'const words = message')],
   ['the text of a refilled box is not put through the comparison form', LIB, t => swap(t, 'const words = compared(text)', 'const words = text')],
   ['the original string is not what is listed', LIB, t => swap(t, 'for (const item of store.past) if (stands(words, item)) out.push(item)', 'for (const item of store.past) if (stands(words, item)) out.push(compared(item))')],
@@ -1223,6 +1254,9 @@ const MUTANTS = [
   ['a clear takes no words of the box', LIB, t => swap(t, 'appTextEmptied(held(), key, takeBoxText(key))', 'appTextEmptied(held(), key)')],
   ['the hook\'s emptied box takes no words', LIB, t => swap(t, 'change(appTextEmptied(held(), session, text))', 'change(appTextEmptied(held(), session))')],
   ['the hook\'s arrival forgets what the box held', LIB, t => swap(t, 'appTextRefilled(held(), text, session, before)', 'appTextRefilled(held(), text, session)')],
+  ['the strings held in another session are not looked at', LIB, t => swap(t, 'for (const [other, box] of store.current) if (other !== key) for (const item of box) if (found(item)) copied.push(item)', 'void 0')],
+  ['the strings of another session must stand exactly', LIB, t => swap(t, 'for (const item of box) if (found(item)) copied.push(item)', 'for (const item of box) if (isUsable(item) && stands(words, item)) copied.push(item)')],
+  ['the strings of another session are found but not copied', LIB, t => swap(t, '...back, ...copied])', '...back])')],
   ['the record forgets "unsure"', LIB, t => swap(t, '...(unsure ? { u: 1 } : {}), ', '')],
   ['another version of the record is accepted', LIB, t => swap(t, 'data.v !== 1', 'false')],
   ['a record with a number in its past is accepted', LIB, t => swap(t, 'if (!strings(data.past)) return null', 'void 0')],

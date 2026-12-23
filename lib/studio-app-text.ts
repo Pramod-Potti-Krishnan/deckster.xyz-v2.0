@@ -35,8 +35,9 @@
  * longer stand in the edited words, so (a) a box that held strings hands its own last text to the past too, when it has 2 words or more and is not one of the
  * strings (a single short word would be cut out of the middle of other words); (b) words that ARRIVE in a box at once (it was empty, or the text grew by
  * APP_TEXT_ARRIVAL_CHARS or more in one commit, same session) take back every past string that stands in them or shares a run of 3 words in a row with them
- * (letter case and white space ignored) that the box did not have before. Typing one key at a time never arrives at once, so words typed by hand after a
- * starter's first words stay typed; a paste that shares a run is listed (the safe side). Both live in the stored lists, so a reload keeps them.
+ * (letter case and white space ignored) that the box did not have before. The same goes for a string still held in ANOTHER session's box (copied, that box
+ * keeps its own). Typing one key at a time never arrives at once, so words typed by hand after a starter's first words stay typed; a paste that shares a run is
+ * listed (the safe side). Both live in the stored lists, so a reload keeps them.
  * Storage that cannot be read, or is not whole, marks the memory UNSURE for the tab: every composer draft restored after that is listed whole, as one string.
  * So does a first use (no record of ours) with a composer draft already stored in the tab: nobody can prove the person typed those words.
  * A string is FOUND in a message with \r\n and \r read as \n and both ends trimmed (the message sent is trimmed; an amend restore gives trimmed text); the string LISTED is
@@ -165,17 +166,22 @@ export function appTextSpent(store: AppTextStore, sent: readonly string[] | unde
 /**
  * Words arrived in the box of `session` at once (`before`: what the box held, '' when it was empty): every past string that stands in the new text, or that shares a
  * run of 3 words in a row with it that the box did not have before, is back in the box (an undo, an amend put-back, a Resume put-back cut at 1000 characters), so that
- * editing it later still leaves it listed. Typing key by key never comes here with a run of 3 words, so words typed after a starter's first words stay typed.
+ * editing it later still leaves it listed. The same two tests look at every OTHER session's box: a string found there is copied into this box (a part of the words
+ * still sitting unsent in another session, pasted here) and that box keeps its own; this session's own strings are not touched. Typing key by key never comes here with a run of 3 words, so words typed after a starter's first words stay typed.
  */
 export function appTextRefilled(store: AppTextStore, text: string, session: string | null, before: string = ''): AppTextStore {
   const words = compared(text)
   const had = runsOf(before)
   const arrived = new Set([...runsOf(text)].filter(run => !had.has(run)))
   const shares = (item: string): boolean => { if (arrived.size === 0) return false; for (const run of runsOf(item)) if (arrived.has(run)) return true; return false }
-  const back = store.past.filter(item => isUsable(item) && (stands(words, item) || shares(item)))
-  if (back.length === 0) return store
+  const found = (item: string): boolean => isUsable(item) && (stands(words, item) || shares(item))
   const key = appTextKey(session)
-  const next = withBox(store, key, [...boxOf(store, key), ...back])
+  const back = store.past.filter(found)
+  // A part of what another session's box still holds, pasted here: those strings are COPIED into this box (that box keeps its own).
+  const copied: string[] = []
+  for (const [other, box] of store.current) if (other !== key) for (const item of box) if (found(item)) copied.push(item)
+  if (back.length === 0 && copied.length === 0) return store
+  const next = withBox(store, key, [...boxOf(store, key), ...back, ...copied])
   const inBox = new Set(boxOf(next, key))
   return { current: next.current, past: next.past.filter(item => !(back.includes(item) && inBox.has(item))) }
 }
