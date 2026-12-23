@@ -31,6 +31,12 @@
  * to another session (no draft restored over it) takes its strings with it. A box that goes from empty to words holding a past string takes the string
  * back (an undo, an amend restore), so that editing it afterwards still leaves it listed. Emptying a box moves its strings to the past; it never happens
  * at mount, nor in the commit where the session changes.
+ * EDITED placed text that leaves the box and comes back (sent, emptied, taken by Resume, then an undo or a put-back; Resume cuts at 1000 characters): the strings no
+ * longer stand in the edited words, so (a) a box that held strings hands its own last text to the past too, when it has 2 words or more and is not one of the
+ * strings (a single short word would be cut out of the middle of other words); (b) words that ARRIVE in a box at once (it was empty, or the text grew by
+ * APP_TEXT_ARRIVAL_CHARS or more in one commit, same session) take back every past string that stands in them or shares a run of 3 words in a row with them
+ * (letter case and white space ignored) that the box did not have before. Typing one key at a time never arrives at once, so words typed by hand after a
+ * starter's first words stay typed; a paste that shares a run is listed (the safe side). Both live in the stored lists, so a reload keeps them.
  * Storage that cannot be read, or is not whole, marks the memory UNSURE for the tab: every composer draft restored after that is listed whole, as one string.
  * So does a first use (no record of ours) with a composer draft already stored in the tab: nobody can prove the person typed those words.
  * A string is FOUND in a message with \r\n and \r read as \n and both ends trimmed (the message sent is trimmed; an amend restore gives trimmed text); the string LISTED is
@@ -50,6 +56,10 @@ export const APP_TEXT_PAST_KEPT = 50
 export const APP_TEXT_SESSIONS_KEPT = 100
 /** The one sessionStorage key (versioned). */
 export const APP_TEXT_STORAGE_KEY = 'deckster_studio_app_text_v1'
+/** Words that arrive in the box at once (a paste, an undo, a put-back line, a dictation), not typed key by key: the box was empty, or its text grew by this many characters or more in one commit. */
+export const APP_TEXT_ARRIVAL_CHARS = 12
+/** Words in a row that the arrived text and a past string must share for the string to come back into the box. */
+const SHARED_RUN = 3
 /** The start of the keys the composer draft keeps its stored words under (lib/studio-composer-draft.ts). A draft stored before this memory existed has words nobody can prove were typed. */
 export const APP_TEXT_DRAFT_KEY_PREFIX = 'deckster_composer_draft_v1_'
 /** The key of a box with no session id yet. */
@@ -69,6 +79,26 @@ const isUsable = (text: unknown): text is string => typeof text === 'string' && 
 const compared = (text: string): string => text.replace(/\r\n?/g, '\n').trim()
 /** The string `item` stands in `message` (both already put through `compared`). */
 const stands = (message: string, item: string): boolean => isUsable(item) && message.includes(compared(item))
+
+/** The words of a text, for comparing: line breaks and any white space alike, letter case ignored. */
+const wordsOf = (text: string): string[] => compared(text).toLowerCase().split(/\s+/).filter(Boolean)
+/** Every run of SHARED_RUN words in a row of a text. */
+function runsOf(text: string): Set<string> {
+  const words = wordsOf(text)
+  const runs = new Set<string>()
+  for (let at = 0; at + SHARED_RUN <= words.length; at++) runs.add(words.slice(at, at + SHARED_RUN).join(' '))
+  return runs
+}
+/**
+ * The box's own last text, when a box that held placed strings leaves (sent, emptied, taken by Resume): a person may have edited the placed words, so the strings
+ * no longer stand in the text, and an undo or a put-back brings the EDITED text back. Kept in the past (whole, never cut) so that it is found then.
+ * Only a text of 2 words or more that is not one of the strings (a single short word listed would be cut out of the middle of other words).
+ */
+function boxTextLeaving(had: readonly string[], boxText: unknown): string[] {
+  if (had.length === 0 || !isUsable(boxText) || wordsOf(boxText).length < 2) return []
+  const same = compared(boxText)
+  return had.some(item => compared(item) === same) ? [] : [boxText]
+}
 
 /** The key of a session: its id, or one shared key for a box with no id yet ('new' is no id). */
 export const appTextKey = (session: string | null | undefined): string => (typeof session === 'string' && session && session !== 'new' ? session : NO_SESSION)
@@ -115,25 +145,34 @@ export function appTextPlaced(store: AppTextStore, text: unknown, mode: 'replace
   return mode === 'append' ? withBox(store, key, [...had, text]) : withBox(store, key, [text], had.filter(item => item !== text))
 }
 
-/** After the box of `session` was emptied: everything it held has left it (to the past). */
-export function appTextEmptied(store: AppTextStore, session: string | null): AppTextStore {
+/** After the box of `session` was emptied: everything it held has left it (to the past), and so has the box's own last text `boxText` (see boxTextLeaving). */
+export function appTextEmptied(store: AppTextStore, session: string | null, boxText?: string): AppTextStore {
   const key = appTextKey(session)
-  return store.current.has(key) ? withBox(store, key, [], boxOf(store, key)) : store
+  if (!store.current.has(key)) return store
+  const had = boxOf(store, key)
+  return withBox(store, key, [], [...had, ...boxTextLeaving(had, boxText)])
 }
 
-/** After a successful send of `sent` from the box of `session`: the strings that went are spent (to the past); one placed since stays. */
-export function appTextSpent(store: AppTextStore, sent: readonly string[] | undefined, session: string | null): AppTextStore {
+/** After a successful send of `sent` from the box of `session`: the strings that went are spent (to the past, with the box's own last text `boxText`: see boxTextLeaving); one placed since stays. */
+export function appTextSpent(store: AppTextStore, sent: readonly string[] | undefined, session: string | null, boxText?: string): AppTextStore {
   if (!sent || sent.length === 0) return store
   const key = appTextKey(session)
   const had = boxOf(store, key)
   const spent = had.filter(item => sent.includes(item))
-  return spent.length === 0 ? store : withBox(store, key, had.filter(item => !sent.includes(item)), spent)
+  return spent.length === 0 ? store : withBox(store, key, had.filter(item => !sent.includes(item)), [...spent, ...boxTextLeaving(had, boxText)])
 }
 
-/** The box of `session` went from empty to `text`: every past string standing in it is back in the box (an undo, a put-back line), so that editing it later still leaves it listed. */
-export function appTextRefilled(store: AppTextStore, text: string, session: string | null): AppTextStore {
+/**
+ * Words arrived in the box of `session` at once (`before`: what the box held, '' when it was empty): every past string that stands in the new text, or that shares a
+ * run of 3 words in a row with it that the box did not have before, is back in the box (an undo, an amend put-back, a Resume put-back cut at 1000 characters), so that
+ * editing it later still leaves it listed. Typing key by key never comes here with a run of 3 words, so words typed after a starter's first words stay typed.
+ */
+export function appTextRefilled(store: AppTextStore, text: string, session: string | null, before: string = ''): AppTextStore {
   const words = compared(text)
-  const back = store.past.filter(item => stands(words, item))
+  const had = runsOf(before)
+  const arrived = new Set([...runsOf(text)].filter(run => !had.has(run)))
+  const shares = (item: string): boolean => { if (arrived.size === 0) return false; for (const run of runsOf(item)) if (arrived.has(run)) return true; return false }
+  const back = store.past.filter(item => isUsable(item) && (stands(words, item) || shares(item)))
   if (back.length === 0) return store
   const key = appTextKey(session)
   const next = withBox(store, key, [...boxOf(store, key), ...back])
@@ -211,6 +250,8 @@ let unsure = false
 let pageKey = NO_SESSION
 /** The session whose box Studio's own code just set (a placement, a restored draft): a hop to it takes no box along. */
 let boxSetFor: string | null = null
+/** The words of the box of a session as the last box send took them (appTextForSend with the box's own text): what leaves with the box when that send goes. */
+let lastBoxText: { key: string; text: string } | null = null
 
 function storageOrNull(): Storage | null {
   try { return typeof window === 'undefined' ? null : window.sessionStorage } catch { return null }
@@ -279,19 +320,30 @@ export function appendAppText(text: string): void {
 /** The strings to send with `message`; `isBoxText`: it is the words of the box of the page's session (or of `session`). Empty with the flag off. */
 export function appTextForSend(message: string, isBoxText: boolean, session?: string | null): string[] {
   if (!STUDIO_APP_TEXT_MARK_ENABLED) return []
-  return appTextFor(held(), message, isBoxText, session === undefined ? pageKey : session)
+  const key = appTextKey(session === undefined ? pageKey : session)
+  if (isBoxText) lastBoxText = { key, text: message }
+  return appTextFor(held(), message, isBoxText, key)
+}
+
+/** The words the box of `key` held when its last box send was built (and forget them), for what leaves with the box. */
+function takeBoxText(key: string): string | undefined {
+  const text = lastBoxText && lastBoxText.key === key ? lastBoxText.text : undefined
+  lastBoxText = null
+  return text
 }
 
 /** The message with these strings went out from the box of the page's session (or of `session`): they are spent. */
 export function appTextSent(sent: readonly string[] | undefined, session?: string | null): void {
   if (!STUDIO_APP_TEXT_MARK_ENABLED) return
-  change(appTextSpent(held(), sent, session === undefined ? pageKey : session))
+  const key = appTextKey(session === undefined ? pageKey : session)
+  change(appTextSpent(held(), sent, key, takeBoxText(key)))
 }
 
 /** The box of `session` (default: the page's) is empty: what it held has left it. */
 export function clearAppText(session?: string | null): void {
   if (!STUDIO_APP_TEXT_MARK_ENABLED) return
-  change(appTextEmptied(held(), session === undefined ? pageKey : session))
+  const key = appTextKey(session === undefined ? pageKey : session)
+  change(appTextEmptied(held(), key, takeBoxText(key)))
 }
 
 /** A manual deck's message goes to a new session: the new session's box holds what the source's did. */
@@ -326,16 +378,16 @@ export function appTextMovedTo(session: string | null, boxHasText: boolean): voi
   if (from !== pageKey && boxHasText && !set) change(appTextCarried(current, from, pageKey))
 }
 
-/** The page's hook: the box of `session` went from words to empty (never at mount, never in the commit where the session changes). */
-export function appTextEmptiedBox(session: string | null): void {
+/** The page's hook: the box of `session` went from words (`text`: the words it held) to empty (never at mount, never in the commit where the session changes). */
+export function appTextEmptiedBox(session: string | null, text?: string): void {
   if (!STUDIO_APP_TEXT_MARK_ENABLED) return
-  change(appTextEmptied(held(), session))
+  change(appTextEmptied(held(), session, text))
 }
 
-/** The page's hook: the box of `session` went from empty to `text`. */
-export function appTextFilledBox(session: string | null, text: string): void {
+/** The page's hook: words arrived in the box of `session` at once: it was empty, or `text` grew by APP_TEXT_ARRIVAL_CHARS or more (`before`: the words it held). */
+export function appTextFilledBox(session: string | null, text: string, before?: string): void {
   if (!STUDIO_APP_TEXT_MARK_ENABLED) return
-  change(appTextRefilled(held(), text, session))
+  change(appTextRefilled(held(), text, session, before))
 }
 
 /** What the page's memory holds, for the proof. */
