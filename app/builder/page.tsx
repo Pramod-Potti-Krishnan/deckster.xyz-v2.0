@@ -2042,9 +2042,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     value: inputMessage,
     setValue: setInputMessage,
   })
-  useStudioAppText(inputMessage, currentSessionId) // APP-TEXT-MARK: forgets what Studio placed when the box is emptied or the session changes (flag off: does nothing)
   const builderOptionsRestoredSessionRef = useRef<string | null>(null)
   const skipBuilderOptionsPersistRef = useRef<string | null>(null)
+  useStudioAppText(inputMessage, currentSessionId) // APP-TEXT-MARK: forgets what Studio placed when the box is emptied or the session changes (flag off: does nothing)
   const builderOptionsScope = builderCacheOwner && currentSessionId && currentSessionId !== 'new'
     ? getBuilderSessionOptionsKey(builderCacheOwner, currentSessionId)
     : null

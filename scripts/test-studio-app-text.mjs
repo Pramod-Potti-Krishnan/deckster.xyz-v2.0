@@ -496,7 +496,7 @@ function sourceSuite() {
   // each put-back text is in the page exactly once and what it puts back is not marked
   for (const [has, was] of strip.APP_TEXT_REWRITES[PAGE]) { eq(page.split(has).length - 1, 1, 'a put-back line is in the page once'); ok(!strip.APP_TEXT_MARKER_RE.test(was), 'and what it puts back carries no marker') }
   // the older proofs this change teaches: one marked import, the read line wrapped INNERMOST, its old text put back by the strip
-  eq(strip.APP_TEXT_PIN_FILES.length, 13, 'thirteen older proofs are taught')
+  eq(strip.APP_TEXT_PIN_FILES.length, 15, 'fifteen older proofs are taught')
   eq(Object.keys(strip.APP_TEXT_REWRITES).filter(rel => rel !== PAGE).sort(), [...strip.APP_TEXT_PIN_FILES].sort(), 'each taught proof has its put-back lines, and nothing else does')
   for (const rel of strip.APP_TEXT_PIN_FILES) {
     const text = read(rel), lines = text.split('\n')

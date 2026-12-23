@@ -84,6 +84,14 @@ export const APP_TEXT_REWRITES = {
     ["const read = rel => stripAppText(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above",
       "const read = rel => fs.readFileSync(path.join(repoRoot, rel), 'utf8')"],
   ],
+  'scripts/test-studio-chat-v2-fix-m.mjs': [
+    ["const read = rel => stripChatV2FixK2(rel, stripAppText(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // CHAT-V2-FIX-K2 (PK-2012-P slice K2): files are read without slice K2's lines (its registry and package.json lines, and its marked lines in the strips it widened) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above",
+      "const read = rel => stripChatV2FixK2(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')) // CHAT-V2-FIX-K2 (PK-2012-P slice K2): files are read without slice K2's lines (its registry and package.json lines, and its marked lines in the strips it widened)"],
+  ],
+  'scripts/test-studio-row5-browser-ticket.mjs': [
+    ["const read = rel => stripAppText(rel, fs.readFileSync(path.join(root, rel), 'utf8')) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above",
+      "const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')"],
+  ],
   [PAGE]: [
     ['options: { ...(deckIdentityRef.current ? { deckIdentity: deckIdentityRef.current } : {}), ...appTextOnly(prefill) } }); return }',
       'options: { ...(deckIdentityRef.current ? { deckIdentity: deckIdentityRef.current } : {}) } }); return }'],
@@ -108,6 +116,8 @@ export const APP_TEXT_PIN_FILES = [
   'scripts/test-studio-researcher-owner-proof.mjs',
   'scripts/test-studio-chat-v2-fix-v.mjs',
   'scripts/test-studio-chat-v2.mjs',
+  'scripts/test-studio-chat-v2-fix-m.mjs',
+  'scripts/test-studio-row5-browser-ticket.mjs',
 ]
 
 /** New files (no base text to put back). */
