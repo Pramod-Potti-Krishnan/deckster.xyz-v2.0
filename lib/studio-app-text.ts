@@ -3,75 +3,160 @@
  * message it sends says so, so that Director does not count those words as typed by the person (web-guard contract, addition A:
  * kn/contract/web-guard-contract.md, CHIEF CA2-651).
  *
+ * THE RULE THAT SHAPES EVERYTHING: words Studio placed but did not name in data.app_text count as TYPED at Director, and typed words may go into a web
+ * search. So every doubt ends as "not typed": a string is listed when it might be in the message, and a list Director cannot match makes the whole turn
+ * not count as typed (the cost is a search the person did not get, never a search made of words the person did not write).
+ *
  * THE WIRE: user_message.data.app_text, a list of the exact strings Studio placed in the box for this message. Present only when the flag is on AND
- * Studio placed something; otherwise the message is the base's, byte for byte. Studio never judges what Director does with it: with the person's edits
- * around or inside a placed string the string is still listed (Director cuts what it finds exactly, and does not count a turn whose string it cannot find).
+ * there is something to list; otherwise the message is the base's, byte for byte. Studio never judges what Director does with a string: with the person's
+ * edits around or inside it the string is still listed (Director cuts what it finds exactly, and does not count a turn whose string it cannot find).
+ * Strings are NEVER cut or trimmed. There is no cap on the wire list: Director takes at most 50 and counts a turn with more as malformed (not typed),
+ * so a box keeps up to 51 and sends all of them; more than 50 ends as "not counted", never as "typed".
  *
- * WHAT STUDIO PLACES (each is one call in the page or the composer): Director's session_directive.prefill_prompt (put in the box, or auto-sent), a brief
- * staged from a saved template or a workflow starter, a starter the welcome offers, a "/" command's pre-filled words, and the fixed line of the template
- * ingest. A "replace" placement leaves the box holding exactly that text (older strings have left it, so the memory is that one string); an "append" placement
- * adds to what the box holds (the memory grows). The person's own typing, a spoken turn, a mention token and a button's label are not placed text.
+ * WHAT STUDIO PLACES (each is one call in the page, the composer or the hand-over hook): Director's session_directive.prefill_prompt (put in the box, or
+ * auto-sent), a brief staged from a saved template or a workflow starter, a starter the welcome offers, a "/" command's pre-filled words, and the fixed
+ * line of the template ingest. A "replace" placement leaves the box holding exactly that text; an "append" placement adds to what the box holds.
+ * The person's own typing, a spoken turn, a mention token and a button's label are not placed text.
  *
- * THE MEMORY lives here, per page, in this module (the composer is deep in the tree, like the chat-commands bus). It is kept until the message is sent
- * (exactly the strings that went), the box is emptied, or the session changes. A send that fails keeps it (the draft is still in the box).
+ * THE MEMORY is two lists, kept in this module and in sessionStorage (one key, versioned, best effort, never throws), so a reload or a hop to another
+ * session finds it again:
+ *   current[session]  the strings placed in that session's box since it was last emptied or sent. ALWAYS listed for a message that is that box's text,
+ *                     found in it or not (an edited string then makes Director not count the turn).
+ *   past              every string that left a box (emptied, sent, replaced by a newer placement, over the 51 a box keeps). Never forgotten while the page or
+ *                     tab lives (the newest 50 are kept). Listed ONLY when the exact string stands in the message being sent.
+ * appTextForSend(message, isBoxText) = (the box's current, when the message is the box's text) + every string of past and of every session's current
+ * that stands exactly in the message, each once. That one rule covers an undo of the emptied box, the flow-control amend that puts a sent line back, a
+ * manual-deck hand-over and a spoken turn.
+ * A session change drops nothing (the strings stay under their session, as the composer draft stays under its session); a box that goes with the person
+ * to another session (no draft restored over it) takes its strings with it. A box that goes from empty to words holding a past string takes the string
+ * back (an undo, an amend restore), so that editing it afterwards still leaves it listed. Emptying a box moves its strings to the past; it never happens
+ * at mount, nor in the commit where the session changes.
+ * Storage that cannot be read, or is not whole, marks the memory UNSURE for the tab: every composer draft restored after that is listed whole, as one string.
  *
- * LIMITS: at most APP_TEXT_MAX_STRINGS strings (the newest are kept); a string is NEVER cut. One longer than APP_TEXT_LONG_STRING characters goes whole (a cut
- * string would leave its tail looking typed).
- *
- * IMPORT-FREE BY DESIGN (the proof loads this file into a bare function scope). Flag off: every function below returns at once and holds nothing.
+ * IMPORT-FREE BY DESIGN (the proof loads this file into a bare function scope). Flag off: every function below returns at once, reads and writes no
+ * storage, and holds nothing.
  */
 
 export const STUDIO_APP_TEXT_MARK_ENABLED = process.env.NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED === 'true'
 
-/** At most this many strings on one message (the newest). */
-export const APP_TEXT_MAX_STRINGS = 10
-/** The size the contract names for one string. Longer ones are not cut: they go whole. */
-export const APP_TEXT_LONG_STRING = 20000
+/** A box keeps up to this many strings and sends all of them: Director takes 50, and more makes the turn not count as typed. */
+export const APP_TEXT_KEEP_PER_BOX = 51
+/** The strings that have left a box, newest kept. */
+export const APP_TEXT_PAST_KEPT = 50
+/** The sessions whose box strings are kept (past that, the oldest session's strings go to the past). */
+export const APP_TEXT_SESSIONS_KEPT = 100
+/** The one sessionStorage key (versioned). */
+export const APP_TEXT_STORAGE_KEY = 'deckster_studio_app_text_v1'
+/** The key of a box with no session id yet. */
+const NO_SESSION = '*'
 
-export interface AppTextMemory {
-  /** The session the strings were placed in (null: not known yet). */
-  session: string | null
-  strings: readonly string[]
+export interface AppTextStore {
+  /** Per session (see appTextKey): the strings placed in that box since it was last emptied or sent. */
+  readonly current: ReadonlyMap<string, readonly string[]>
+  /** Strings that left a box, oldest first. */
+  readonly past: readonly string[]
 }
 
-export const EMPTY_APP_TEXT: AppTextMemory = { session: null, strings: [] }
+export const EMPTY_APP_TEXT: AppTextStore = { current: new Map(), past: [] }
 
 const isUsable = (text: unknown): text is string => typeof text === 'string' && text.trim().length > 0
-const sameSession = (a: string | null, b: string | null) => a === null || b === null || a === b
 
-/** A list of strings as the wire holds it: only non-blank strings, each once (the first), the newest APP_TEXT_MAX_STRINGS, none cut. Empty when there is nothing. */
+/** The key of a session: its id, or one shared key for a box with no id yet ('new' is no id). */
+export const appTextKey = (session: string | null | undefined): string => (typeof session === 'string' && session && session !== 'new' ? session : NO_SESSION)
+
+/** A list of strings as the wire holds it: only non-blank strings, each once (the first), in order, none cut or trimmed, no cap. Empty when there is nothing. */
 export function appTextList(strings: unknown): string[] {
   if (!Array.isArray(strings)) return []
   const seen = new Set<string>()
   const out: string[] = []
   for (const item of strings) if (isUsable(item) && !seen.has(item)) { seen.add(item); out.push(item) }
-  return out.slice(-APP_TEXT_MAX_STRINGS)
+  return out
 }
 
-/** The memory after Studio placed `text`. `mode` 'replace': the box now holds exactly `text`. 'append': `text` was added to what the box held. A blank text places nothing. */
-export function appTextPlaced(memory: AppTextMemory, text: unknown, mode: 'replace' | 'append', session: string | null): AppTextMemory {
-  if (!isUsable(text)) return memory
-  const kept = mode === 'append' && sameSession(memory.session, session) ? memory.strings : []
-  return { session: session ?? memory.session, strings: appTextList([...kept, text]) }
+/** The past with `add` as its newest strings (each string once), the newest APP_TEXT_PAST_KEPT kept. */
+function pastWith(past: readonly string[], add: readonly string[]): string[] {
+  const more = appTextList(add)
+  return appTextList([...past.filter(item => !more.includes(item)), ...more]).slice(-APP_TEXT_PAST_KEPT)
 }
 
-/** The strings that belong on a message sent from `session` (none from another session). */
-export function appTextForSession(memory: AppTextMemory, session: string | null): string[] {
-  return sameSession(memory.session, session) ? appTextList(memory.strings) : []
+const boxOf = (store: AppTextStore, key: string): readonly string[] => store.current.get(key) ?? []
+
+/** The store with `key`'s box set to `list` (over 51: the oldest go to the past) and `gone` added to the past. An empty box is no entry. */
+function withBox(store: AppTextStore, key: string, list: readonly string[], gone: readonly string[] = []): AppTextStore {
+  const all = appTextList(list)
+  const kept = all.slice(Math.max(0, all.length - APP_TEXT_KEEP_PER_BOX))
+  const over = all.slice(0, all.length - kept.length)
+  const current = new Map(store.current)
+  current.delete(key)
+  if (kept.length > 0) current.set(key, kept)
+  let past = pastWith(store.past, [...gone, ...over])
+  while (current.size > APP_TEXT_SESSIONS_KEPT) {
+    const oldest = current.keys().next().value as string
+    past = pastWith(past, current.get(oldest) ?? [])
+    current.delete(oldest)
+  }
+  return { current, past }
 }
 
-/** The memory after a successful send of `sent`: those strings are spent, anything placed since stays. */
-export function appTextSpent(memory: AppTextMemory, sent: readonly string[] | undefined): AppTextMemory {
-  if (!sent || sent.length === 0) return memory
-  const strings = memory.strings.filter(item => !sent.includes(item))
-  return strings.length === memory.strings.length ? memory : { session: memory.session, strings }
+/** After Studio placed `text`. `mode` 'replace': the box now holds exactly `text` (the older strings go to the past). 'append': `text` was added to what the box holds. A blank text places nothing. */
+export function appTextPlaced(store: AppTextStore, text: unknown, mode: 'replace' | 'append', session: string | null): AppTextStore {
+  if (!isUsable(text)) return store
+  const key = appTextKey(session)
+  const had = boxOf(store, key)
+  return mode === 'append' ? withBox(store, key, [...had, text]) : withBox(store, key, [text], had.filter(item => item !== text))
 }
 
-/** The memory when the page is on `session` now: another session's strings are gone (the first assignment, from no session to one, is not a move). */
-export function appTextOnSession(memory: AppTextMemory, session: string | null): AppTextMemory {
-  if (session === null || memory.session === session) return memory
-  if (memory.session === null) return memory.strings.length === 0 ? memory : { session, strings: memory.strings }
-  return EMPTY_APP_TEXT
+/** After the box of `session` was emptied: everything it held has left it (to the past). */
+export function appTextEmptied(store: AppTextStore, session: string | null): AppTextStore {
+  const key = appTextKey(session)
+  return store.current.has(key) ? withBox(store, key, [], boxOf(store, key)) : store
+}
+
+/** After a successful send of `sent` from the box of `session`: the strings that went are spent (to the past); one placed since stays. */
+export function appTextSpent(store: AppTextStore, sent: readonly string[] | undefined, session: string | null): AppTextStore {
+  if (!sent || sent.length === 0) return store
+  const key = appTextKey(session)
+  const had = boxOf(store, key)
+  const spent = had.filter(item => sent.includes(item))
+  return spent.length === 0 ? store : withBox(store, key, had.filter(item => !sent.includes(item)), spent)
+}
+
+/** The box of `session` went from empty to `text`: every past string standing in it is back in the box (an undo, a put-back line), so that editing it later still leaves it listed. */
+export function appTextRefilled(store: AppTextStore, text: string, session: string | null): AppTextStore {
+  const back = store.past.filter(item => isUsable(item) && text.includes(item))
+  if (back.length === 0) return store
+  const key = appTextKey(session)
+  const next = withBox(store, key, [...boxOf(store, key), ...back])
+  const inBox = new Set(boxOf(next, key))
+  return { current: next.current, past: next.past.filter(item => !(back.includes(item) && inBox.has(item))) }
+}
+
+/** The box (words in it) went with the person from session `from` to session `to`: the strings go with it. */
+export function appTextCarried(store: AppTextStore, from: string | null, to: string | null): AppTextStore {
+  const [a, b] = [appTextKey(from), appTextKey(to)]
+  if (a === b || !store.current.has(a)) return store
+  const without = withBox(store, a, [])
+  return withBox({ current: without.current, past: store.past }, b, [...boxOf(store, b), ...boxOf(store, a)])
+}
+
+/** A copy of `from`'s box in `to` (a manual deck's message moves to a new session; the source keeps its box). */
+export function appTextCopied(store: AppTextStore, from: string | null, to: string | null): AppTextStore {
+  const [a, b] = [appTextKey(from), appTextKey(to)]
+  if (a === b || !store.current.has(a)) return store
+  return withBox(store, b, [...boxOf(store, b), ...boxOf(store, a)])
+}
+
+/**
+ * The strings that go on a message. `isBoxText`: the message is the words of the box of `session` (then everything placed in that box is listed, found in
+ * the message or not). Whatever the message is, every string of the past and of every session's box that stands exactly in it is listed too.
+ */
+export function appTextFor(store: AppTextStore, message: unknown, isBoxText: boolean, session: string | null): string[] {
+  const out: string[] = isBoxText ? [...boxOf(store, appTextKey(session))] : []
+  if (typeof message === 'string' && message.length > 0) {
+    for (const item of store.past) if (isUsable(item) && message.includes(item)) out.push(item)
+    for (const box of store.current.values()) for (const item of box) if (isUsable(item) && message.includes(item)) out.push(item)
+  }
+  return appTextList(out)
 }
 
 /** What the socket hook adds to a built user_message.data, in place: `app_text` when the options carry any string, nothing otherwise. */
@@ -81,47 +166,160 @@ export function addAppTextField(data: Record<string, unknown>, appText: unknown)
   return data
 }
 
+// ---- the stored form --------------------------------------------------------------------------------------------------------------------------
+
+/** The stored text of a store: {"v":1,"u":1?,"current":[[session,[strings]]],"past":[strings]}. `unsure`: the memory of some composer drafts of this tab was lost. */
+export function appTextSerialized(store: AppTextStore, unsure: boolean): string {
+  return JSON.stringify({ v: 1, ...(unsure ? { u: 1 } : {}), current: [...store.current], past: store.past })
+}
+
+/** The store a stored text holds (and whether it says unsure), or null when it is not a whole version-1 record. */
+export function appTextParsed(raw: unknown): { store: AppTextStore; unsure: boolean } | null {
+  if (typeof raw !== 'string') return null
+  try {
+    const data = JSON.parse(raw) as { v?: unknown; u?: unknown; current?: unknown; past?: unknown }
+    if (!data || typeof data !== 'object' || data.v !== 1 || !Array.isArray(data.current) || !Array.isArray(data.past)) return null
+    const strings = (value: unknown): value is string[] => Array.isArray(value) && value.every(item => typeof item === 'string')
+    if (!strings(data.past)) return null
+    const current = new Map<string, readonly string[]>()
+    for (const entry of data.current) {
+      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || !strings(entry[1])) return null
+      const list = appTextList(entry[1])
+      if (list.length > 0) current.set(entry[0], list.slice(Math.max(0, list.length - APP_TEXT_KEEP_PER_BOX)))
+    }
+    return { store: { current, past: appTextList(data.past).slice(-APP_TEXT_PAST_KEPT) }, unsure: data.u === 1 }
+  } catch {
+    return null
+  }
+}
+
 // ---- the page's memory (one per page; the flag is read first in every function) -----------------------------------------------------------------
 
-let memory: AppTextMemory = EMPTY_APP_TEXT
-let pageSession: string | null = null
+let store: AppTextStore | null = null
+let unsure = false
+let pageKey = NO_SESSION
+/** The session whose box Studio's own code just set (a placement, a restored draft): a hop to it takes no box along. */
+let boxSetFor: string | null = null
+
+function storageOrNull(): Storage | null {
+  try { return typeof window === 'undefined' ? null : window.sessionStorage } catch { return null }
+}
+
+function save(): void {
+  const storage = storageOrNull()
+  if (!storage || !store) return
+  try {
+    storage.setItem(APP_TEXT_STORAGE_KEY, appTextSerialized(store, unsure))
+  } catch {
+    // Not saved: after a reload the drafts of this tab have a memory that is not whole. Say so here, and (a tiny record replaces the big one) in the storage.
+    unsure = true
+    try { storage.setItem(APP_TEXT_STORAGE_KEY, appTextSerialized(EMPTY_APP_TEXT, true)) } catch { /* nothing more can be done */ }
+  }
+}
+
+/** The memory, read back from sessionStorage the first time anything asks (before any effect can change it). */
+function held(): AppTextStore {
+  if (store) return store
+  store = EMPTY_APP_TEXT
+  const storage = storageOrNull()
+  if (!storage) return store
+  let raw: string | null
+  try { raw = storage.getItem(APP_TEXT_STORAGE_KEY) } catch { unsure = true; return store }
+  if (raw === null) { save(); return store }
+  const parsed = appTextParsed(raw)
+  if (!parsed) { unsure = true; save(); return store }
+  store = parsed.store
+  unsure = parsed.unsure
+  return store
+}
+
+function change(next: AppTextStore): void {
+  if (next === store) return
+  store = next
+  save()
+}
 
 /** Studio put `text` in the box and the box now holds exactly that (a prefill, a starter, a staged brief). `session` only when the page has not moved to it yet (a new session's prefill). */
 export function placeAppText(text: string, session?: string | null): void {
   if (!STUDIO_APP_TEXT_MARK_ENABLED) return
-  memory = appTextPlaced(memory, text, 'replace', session === undefined ? pageSession : session)
+  const key = session === undefined ? pageKey : appTextKey(session)
+  change(appTextPlaced(held(), text, 'replace', key))
+  boxSetFor = key
 }
 
 /** Studio added `text` to what the box already holds (a "/" command's pre-filled words). */
 export function appendAppText(text: string): void {
   if (!STUDIO_APP_TEXT_MARK_ENABLED) return
-  memory = appTextPlaced(memory, text, 'append', pageSession)
+  change(appTextPlaced(held(), text, 'append', pageKey))
 }
 
-/** The strings to send with the message the box holds (empty with the flag off). */
-export function appTextForSend(): string[] {
-  return STUDIO_APP_TEXT_MARK_ENABLED ? appTextForSession(memory, pageSession) : []
+/** The strings to send with `message`; `isBoxText`: it is the words of the box of the page's session (or of `session`). Empty with the flag off. */
+export function appTextForSend(message: string, isBoxText: boolean, session?: string | null): string[] {
+  if (!STUDIO_APP_TEXT_MARK_ENABLED) return []
+  return appTextFor(held(), message, isBoxText, session === undefined ? pageKey : session)
 }
 
-/** The message with these strings went out: they are spent. */
-export function appTextSent(sent: readonly string[] | undefined): void {
-  if (STUDIO_APP_TEXT_MARK_ENABLED) memory = appTextSpent(memory, sent)
-}
-
-/** The box is empty (or the page is going away): nothing is remembered. */
-export function clearAppText(): void {
-  memory = EMPTY_APP_TEXT
-}
-
-/** The page tells the module which session it is on (the hook below); another session's strings are dropped. */
-export function appTextSessionIs(session: string | null): void {
+/** The message with these strings went out from the box of the page's session (or of `session`): they are spent. */
+export function appTextSent(sent: readonly string[] | undefined, session?: string | null): void {
   if (!STUDIO_APP_TEXT_MARK_ENABLED) return
-  memory = appTextOnSession(memory, session)
-  pageSession = session
+  change(appTextSpent(held(), sent, session === undefined ? pageKey : session))
 }
 
-/** What the memory holds, for the proof. */
-export const appTextMemory = (): AppTextMemory => memory
+/** The box of `session` (default: the page's) is empty: what it held has left it. */
+export function clearAppText(session?: string | null): void {
+  if (!STUDIO_APP_TEXT_MARK_ENABLED) return
+  change(appTextEmptied(held(), session === undefined ? pageKey : session))
+}
+
+/** A manual deck's message goes to a new session: the new session's box holds what the source's did. */
+export function appTextHandoff(from: string | null, to: string | null): void {
+  if (!STUDIO_APP_TEXT_MARK_ENABLED) return
+  change(appTextCopied(held(), from, to))
+}
+
+/** The composer draft put the stored text of `session` back in the box. With a memory that is not whole, the whole text is one string (unsure = not typed). */
+export function appTextRestored(session: string | null, text: string): void {
+  if (!STUDIO_APP_TEXT_MARK_ENABLED) return
+  const current = held()
+  boxSetFor = appTextKey(session)
+  if (unsure && isUsable(text)) change(appTextPlaced(current, text, 'replace', session))
+}
+
+/** The page's hook, at mount: the page is on `session` (nothing is cleared). */
+export function appTextMounted(session: string | null): void {
+  if (!STUDIO_APP_TEXT_MARK_ENABLED) return
+  held()
+  pageKey = appTextKey(session)
+}
+
+/** The page's hook: the page moved to `session`. `boxHasText`: the box holds words in this commit (it goes along, unless Studio's own code set it for `session`). */
+export function appTextMovedTo(session: string | null, boxHasText: boolean): void {
+  if (!STUDIO_APP_TEXT_MARK_ENABLED) return
+  const current = held()
+  const from = pageKey
+  pageKey = appTextKey(session)
+  const set = boxSetFor === pageKey
+  boxSetFor = null
+  if (from !== pageKey && boxHasText && !set) change(appTextCarried(current, from, pageKey))
+}
+
+/** The page's hook: the box of `session` went from words to empty (never at mount, never in the commit where the session changes). */
+export function appTextEmptiedBox(session: string | null): void {
+  if (!STUDIO_APP_TEXT_MARK_ENABLED) return
+  change(appTextEmptied(held(), session))
+}
+
+/** The page's hook: the box of `session` went from empty to `text`. */
+export function appTextFilledBox(session: string | null, text: string): void {
+  if (!STUDIO_APP_TEXT_MARK_ENABLED) return
+  change(appTextRefilled(held(), text, session))
+}
+
+/** What the page's memory holds, for the proof. */
+export const appTextMemory = (): { current: Record<string, string[]>; past: string[]; unsure: boolean; session: string } => {
+  const now = STUDIO_APP_TEXT_MARK_ENABLED ? held() : EMPTY_APP_TEXT
+  return { current: Object.fromEntries([...now.current].map(([key, list]) => [key, [...list]])), past: [...now.past], unsure, session: pageKey }
+}
 
 /** The send option for a message Studio wrote whole (an auto-sent prefill, the template ingest's fixed line): the text itself is app text. Nothing with the flag off. */
 export const appTextOnly = (text: string): { appText?: string[] } => (STUDIO_APP_TEXT_MARK_ENABLED ? { appText: appTextList([text]) } : {})

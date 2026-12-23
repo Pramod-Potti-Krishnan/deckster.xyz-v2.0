@@ -3,15 +3,20 @@
 //   lib/studio-app-text.ts (the pure rules and the page's memory), hooks/use-studio-app-text.ts (keeps the memory in step with the box), marked lines in app/builder/page.tsx,
 //   components/builder/chat/studio-chat-commands.tsx and hooks/use-deckster-websocket-v2.ts, and the .env.example block.
 //
-//   A. The module, function by function: the flag, the list (blank, repeat, the newest ten, no string ever cut, a long one whole), place / append, the session, spent, the wire field, the memory with the flag on and off.
-//   B. The hook with real React effects: the box emptied, the session changed, the first session assigned, the page going away, the flag off.
-//   C. The REAL socket hook, base and this tree: flag off puts the same bytes on the socket as uat for the same sends (appText in the options or not); flag on adds data.app_text only when something was placed.
+//   A. The module, function by function: the flag, the list (blank, repeat, no cap, no string ever cut, a long one whole), place (replace / append), emptied, spent, refilled, carried, copied, what a message carries,
+//      the limits (51 in a box, 50 past, 100 sessions), the stored form, the memory in a page with a sessionStorage (written at once, read back by another page load, "unsure" when it cannot be read), flag off.
+//   B. The hook with real effects: nothing cleared at mount, nothing in the commit where the session changes, a box emptied (to the past), a box refilled (an undo), a box that goes with the person, the first id of a new session.
+//   C. The REAL socket hook, base and this tree: flag off puts the same bytes on the socket as uat for the same sends (appText in the options or not); flag on adds data.app_text only when something was listed, whole, never cut.
 //   D. The REAL page code (taken out of app/builder/page.tsx by its syntax tree, run with the real module): Director's prefill (put in the box, auto-sent two ways), the staged brief, a starter, the template ingest line, the
-//      brief handed over again after a failed send, and the typed send itself (the box's own words carry the strings; a voice turn or a draft that is not the box's carries none; a failed send keeps them).
+//      typed send (the box's own words carry the box's strings; any message carries the string that stands in it; spent only by the box's own message that went), the manual deck's hand-over effect.
+//   H. The REAL hand-over hook: a brief put back in the box after a failed send is held again.
 //   E. The REAL composer: a "/" command's pre-filled words are appended to the memory.
-//   F. The sources: every site where Studio puts text in the box is accounted for, every marked line is an insertion that carries the marker (two documented put-backs), stripping gives uat's files byte for byte, the gates,
+//   S. THE PERSON'S SIDE (the real composer-draft hook, this change's hook and module, the page's own typed send / starter / hand-over effect, a fake sessionStorage that survives a reload): a session hop, a reload, an undo,
+//      a flow-control put-back, a manual deck's hand-over, more than ten strings, a spoken turn; the person's own words kept; a starter sent and typed again; a memory that cannot be read; the flag off.
+//      APP_TEXT_CASES=1 prints one line per case (to see which cases a different tree fails).
+//   F. The sources: every site where Studio puts text in the box is accounted for, every marked line is an insertion that carries the marker, stripping gives uat's files byte for byte, the gates,
 //      .env.example, the registry, the scope, no secrets.
-//   G. MUTANTS: every one of them must be caught by A-F.
+//   G. MUTANTS: every one of them must be caught.
 //
 //   node scripts/test-studio-app-text.mjs
 //
@@ -72,9 +77,9 @@ function compile(text, fileName) {
   return out.outputText
 }
 // The module is import-free: a bare function scope, a fake process, nothing to require.
-function loadLib(env = ON, text = read(LIB)) {
+function loadLib(env = ON, text = read(LIB), win = undefined) {
   const module = { exports: {} }
-  new Function('module', 'exports', 'require', 'process', compile(text, LIB))(module, module.exports, () => { throw new Error('the module must stay import-free') }, { env })
+  new Function('module', 'exports', 'require', 'process', 'window', compile(text, LIB))(module, module.exports, () => { throw new Error('the module must stay import-free') }, { env }, win)
   return module.exports
 }
 // Read one repo file as `text` while `fn` runs (the loader reads files through fs).
@@ -91,46 +96,99 @@ const LONG = 'L'.repeat(25000)
 // ============================================================================================================================================
 // A. The module
 // ============================================================================================================================================
+const KEY = 'deckster_studio_app_text_v1'
+const snap = store => ({ current: Object.fromEntries([...store.current].map(([key, list]) => [key, [...list]])), past: [...store.past] })
+function memStorage(options = {}) {
+  const map = new Map(), log = []
+  return {
+    map, log,
+    getItem(key) { log.push(['get', key]); if (options.throwGet) throw new Error('blocked'); return map.has(key) ? map.get(key) : null },
+    setItem(key, value) { log.push(['set', key]); if (options.throwSet && options.throwSet(String(value))) throw new Error('quota'); map.set(key, String(value)) },
+    removeItem(key) { log.push(['remove', key]); map.delete(key) },
+  }
+}
+const record = (current = [], past = [], unsure = false) => JSON.stringify({ v: 1, ...(unsure ? { u: 1 } : {}), current, past })
 function libSuite(libText = read(LIB)) {
   for (const [name, env] of SPELLINGS) eq(loadLib(env, libText).STUDIO_APP_TEXT_MARK_ENABLED, false, `flag off: ${name}`)
   const L = loadLib(ON, libText)
   eq(L.STUDIO_APP_TEXT_MARK_ENABLED, true, 'flag on: the string "true"')
-  eq([L.APP_TEXT_MAX_STRINGS, L.APP_TEXT_LONG_STRING], [10, 20000], 'ten strings, 20,000 characters named by the contract')
+  eq([L.APP_TEXT_KEEP_PER_BOX, L.APP_TEXT_PAST_KEPT, L.APP_TEXT_SESSIONS_KEPT, L.APP_TEXT_STORAGE_KEY], [51, 50, 100, KEY], 'a box keeps 51 (Director takes 50: more is "not typed"), the past 50, 100 sessions, one versioned key')
+  eq([L.appTextKey('s1'), L.appTextKey(null), L.appTextKey(undefined), L.appTextKey('new'), L.appTextKey('')], ['s1', '*', '*', '*', '*'], 'a session\'s key is its id; no id (or "new") is one shared key')
 
   // -- the list ---------------------------------------------------------------------------------------------------------------------------
   eq(plain(L.appTextList(['a', 'b'])), ['a', 'b'], 'a list keeps its order')
   eq(plain(L.appTextList(['a', '', '  ', null, 7, undefined, {}, 'b', 'a'])), ['a', 'b'], 'blank and non-string entries go, a repeat is kept once (the first)')
   eq([plain(L.appTextList(null)), plain(L.appTextList('abc')), plain(L.appTextList({ 0: 'a' })), plain(L.appTextList(undefined))], [[], [], [], []], 'anything that is not a list is nothing')
   eq(plain(L.appTextList(['  padded  ', 'tail '])), ['  padded  ', 'tail '], 'a string is exact: its spaces are its own (a cut or a trim would not be found in the text)')
-  const twelve = Array.from({ length: 12 }, (_, i) => `s${i + 1}`)
-  eq(plain(L.appTextList(twelve)), twelve.slice(2), 'more than ten: the newest ten')
+  const sixty = Array.from({ length: 60 }, (_, i) => `s${i + 1}`)
+  eq(plain(L.appTextList(sixty)), sixty, 'no cap on the list: sixty strings are sixty (Director counts a turn with more than 50 as not typed)')
   eq(L.appTextList([LONG])[0], LONG, 'a string longer than 20,000 characters goes whole, never cut')
   eq(L.appTextList([LONG, 'x'])[0].length, 25000, 'and stays whole beside others')
   const before = ['a', 'a', 'b']; L.appTextList(before); eq(before, ['a', 'a', 'b'], 'the list given is not changed')
 
-  // -- placed, per session, spent ---------------------------------------------------------------------------------------------------------
-  const m0 = L.EMPTY_APP_TEXT
-  eq(plain(L.appTextPlaced(m0, 'Hello', 'replace', 's1')), { session: 's1', strings: ['Hello'] }, 'a placement is remembered with its session')
-  eq(plain(L.appTextPlaced(L.appTextPlaced(m0, 'A', 'replace', 's1'), 'B', 'replace', 's1').strings), ['B'], 'replace: the box holds exactly the new text, the earlier one has left it')
-  eq(plain(L.appTextPlaced(L.appTextPlaced(m0, 'A', 'append', 's1'), 'B', 'append', 's1').strings), ['A', 'B'], 'append: the memory grows')
-  eq(plain(L.appTextPlaced(L.appTextPlaced(m0, 'A', 'append', 's1'), 'A', 'append', 's1').strings), ['A'], 'the same string twice is one entry')
-  eq(plain(L.appTextPlaced(L.appTextPlaced(m0, 'A', 'append', 's1'), 'B', 'append', 's2')), { session: 's2', strings: ['B'] }, 'append in another session starts again')
-  eq(L.appTextPlaced(L.appTextPlaced(m0, 'A', 'replace', 's1'), '   ', 'replace', 's1').strings.length, 1, 'a blank text places nothing')
-  eq(L.appTextPlaced(m0, null, 'replace', 's1'), m0, 'a non-string places nothing (the same memory comes back)')
-  eq(plain(L.appTextPlaced(m0, 'A', 'append', null)), { session: null, strings: ['A'] }, 'a placement before any session is known is kept')
-  const eleven = Array.from({ length: 11 }, (_, i) => `p${i + 1}`).reduce((memory, text) => L.appTextPlaced(memory, text, 'append', 's1'), m0)
-  eq(plain(eleven.strings), Array.from({ length: 10 }, (_, i) => `p${i + 2}`), 'eleven appends: the newest ten')
-  eq(L.appTextPlaced(m0, LONG, 'replace', 's1').strings[0], LONG, 'a long string is placed whole')
-  const one = L.appTextPlaced(m0, 'A', 'replace', 's1')
-  eq([plain(L.appTextForSession(one, 's1')), plain(L.appTextForSession(one, 's2')), plain(L.appTextForSession(one, null))], [['A'], [], ['A']], 'a message carries only its own session\'s strings (an unknown session is not another one)')
-  eq(plain(L.appTextForSession(L.appTextPlaced(m0, 'A', 'replace', null), 's9')), ['A'], 'strings placed before a session was known go with the first message of it')
-  const two = L.appTextPlaced(L.appTextPlaced(m0, 'A', 'append', 's1'), 'B', 'append', 's1')
-  eq(plain(L.appTextSpent(two, ['A']).strings), ['B'], 'spent: only the strings that went; one placed since stays')
-  eq([L.appTextSpent(two, []), L.appTextSpent(two, undefined), L.appTextSpent(two, ['zzz'])], [two, two, two], 'spent with nothing, or with a string not held: the same memory')
-  eq(plain(L.appTextSpent(two, ['A', 'B']).strings), [], 'spent: all of them')
-  eq([L.appTextOnSession(two, 's1'), plain(L.appTextOnSession(two, 's2')), L.appTextOnSession(two, null)], [two, plain(L.EMPTY_APP_TEXT), two], 'session: the same keeps, another one forgets, an unknown one (null) is not a move')
-  eq(plain(L.appTextOnSession(L.appTextPlaced(m0, 'A', 'replace', null), 's5')), { session: 's5', strings: ['A'] }, 'the first assignment (no session, then one) is not a move: the strings stay, now with that session')
-  eq(plain(L.appTextOnSession(m0, 's5')), plain(m0), 'nothing held, nothing to forget')
+  // -- placed: replace and append ---------------------------------------------------------------------------------------------------------
+  const S0 = L.EMPTY_APP_TEXT
+  eq(snap(L.appTextPlaced(S0, 'Hello', 'replace', 's1')), { current: { s1: ['Hello'] }, past: [] }, 'a placement is kept under its session')
+  const replaced = L.appTextPlaced(L.appTextPlaced(S0, 'A', 'replace', 's1'), 'B', 'replace', 's1')
+  eq(snap(replaced), { current: { s1: ['B'] }, past: ['A'] }, 'replace: the box holds exactly the new text; the older string goes to the past, not away')
+  eq(snap(L.appTextPlaced(replaced, 'B', 'replace', 's1')), snap(replaced), 'replace with the same text: nothing moves')
+  const appended = L.appTextPlaced(L.appTextPlaced(S0, 'A', 'append', 's1'), 'B', 'append', 's1')
+  eq(snap(appended), { current: { s1: ['A', 'B'] }, past: [] }, 'append: the box\'s list grows')
+  eq(snap(L.appTextPlaced(appended, 'A', 'append', 's1')).current.s1, ['A', 'B'], 'the same string twice is one entry')
+  eq(snap(L.appTextPlaced(L.appTextPlaced(S0, 'A', 'append', 's1'), 'B', 'append', 's2')), { current: { s1: ['A'], s2: ['B'] }, past: [] }, 'another session has its own box')
+  eq(L.appTextPlaced(appended, '   ', 'replace', 's1') === appended && L.appTextPlaced(appended, null, 'append', 's1') === appended && L.appTextPlaced(appended, 7, 'append', 's1') === appended, true, 'a blank or non-string text places nothing (the same store comes back)')
+  eq(snap(L.appTextPlaced(S0, 'A', 'append', null)), { current: { '*': ['A'] }, past: [] }, 'a placement before any session id is kept under the no-id key')
+  const many = Array.from({ length: 12 }, (_, i) => `p${i + 1}`).reduce((store, text) => L.appTextPlaced(store, text, 'append', 's1'), S0)
+  eq(snap(many).current.s1.length, 12, 'twelve appends: all twelve (no cap of ten)')
+  const over = Array.from({ length: 53 }, (_, i) => `p${i + 1}`).reduce((store, text) => L.appTextPlaced(store, text, 'append', 's1'), S0)
+  eq([snap(over).current.s1.length, snap(over).current.s1[0], snap(over).current.s1.at(-1), snap(over).past], [51, 'p3', 'p53', ['p1', 'p2']], '53 appends: the box keeps the newest 51 and the two oldest are in the past (a list of 51 is sent whole: Director counts it as not typed)')
+  eq(L.appTextPlaced(S0, LONG, 'replace', 's1').current.get('s1')[0], LONG, 'a long string is placed whole')
+
+  // -- emptied, spent, refilled -----------------------------------------------------------------------------------------------------------
+  eq(snap(L.appTextEmptied(appended, 's1')), { current: {}, past: ['A', 'B'] }, 'emptied: what the box held has left it, to the past, in order')
+  ok(L.appTextEmptied(appended, 's2') === appended && L.appTextEmptied(S0, 's1') === S0, 'emptied: a box that holds nothing changes nothing')
+  eq(snap(L.appTextSpent(appended, ['A'], 's1')), { current: { s1: ['B'] }, past: ['A'] }, 'spent: only the strings that went leave the box (to the past); one placed since stays')
+  ok(L.appTextSpent(appended, [], 's1') === appended && L.appTextSpent(appended, undefined, 's1') === appended && L.appTextSpent(appended, ['zzz'], 's1') === appended && L.appTextSpent(appended, ['A'], 's2') === appended, 'spent with nothing, with a string not held, or from another session: the same store')
+  eq(snap(L.appTextSpent(appended, ['A', 'B'], 's1')), { current: {}, past: ['A', 'B'] }, 'spent: all of them')
+  const gone = { current: new Map([['s1', ['B']]]), past: ['Q', 'A', 'Z'] }
+  eq(snap(L.appTextRefilled(gone, 'my A is here', 's1')), { current: { s1: ['B', 'A'] }, past: ['Q', 'Z'] }, 'refilled: a past string that stands in the new words is back in the box (an undo)')
+  ok(L.appTextRefilled(gone, 'nothing of it', 's1') === gone, 'refilled with no past string in the words: the same store')
+  ok(L.appTextRefilled({ current: new Map(), past: ['  '] }, '   x', 's1').current.size === 0, 'a blank past string is never taken back')
+
+  // -- carried, copied --------------------------------------------------------------------------------------------------------------------
+  const two = { current: new Map([['a', ['A']], ['b', ['B']]]), past: ['P'] }
+  eq(snap(L.appTextCarried(two, 'a', 'b')), { current: { b: ['B', 'A'] }, past: ['P'] }, 'carried: the box went with the person: a\'s strings join b\'s, a has none left, the past is as it was')
+  ok(L.appTextCarried(two, 'a', 'a') === two && L.appTextCarried(two, 'z', 'b') === two, 'carried: the same session, or a box with nothing: the same store')
+  eq(snap(L.appTextCarried({ current: new Map([['*', ['A']]]), past: [] }, null, 's5')), { current: { s5: ['A'] }, past: [] }, 'the first id of a new session takes the no-id box along')
+  eq(snap(L.appTextCopied(two, 'a', 'c')), { current: { a: ['A'], b: ['B'], c: ['A'] }, past: ['P'] }, 'copied: the source keeps its box, the new session holds a copy')
+  ok(L.appTextCopied(two, 'z', 'c') === two && L.appTextCopied(two, 'a', 'a') === two, 'copied: nothing to copy, the same store')
+
+  // -- what a message carries -------------------------------------------------------------------------------------------------------------
+  const st = { current: new Map([['s1', ['Box A', 'Box B ']], ['s2', ['Other session']]]), past: ['Old past', '  ', 'Box A'] }
+  eq(plain(L.appTextFor(st, 'whatever the person typed', true, 's1')), ['Box A', 'Box B '], 'the box\'s own text carries every string placed in it, found in the text or not')
+  eq(plain(L.appTextFor(st, 'whatever the person typed', false, 's1')), [], 'any other message (a spoken turn) carries none that is not standing in it')
+  eq(plain(L.appTextFor(st, 'a spoken Old past and Other session now', false, 's1')), ['Old past', 'Other session'], 'a string of the past or of another session\'s box that stands exactly in the message is listed')
+  eq(plain(L.appTextFor(st, 'Box A and old past', true, 's1')), ['Box A', 'Box B '], 'a string in the box and in the past is listed once')
+  eq(plain(L.appTextFor(st, 'old past', true, 's1')), ['Box A', 'Box B '], 'standing in the message is exact: the case matters')
+  eq(plain(L.appTextFor(st, 'Other session', true, 's9')), ['Other session'], 'a box with no strings of its own: only what stands in the message')
+  eq([plain(L.appTextFor(st, '', true, 's2')), plain(L.appTextFor(st, undefined, true, 's2')), plain(L.appTextFor(L.EMPTY_APP_TEXT, 'x', true, 's1'))], [['Other session'], ['Other session'], []], 'no message text: the box\'s strings only; nothing held: nothing')
+
+  // -- the limits of the memory -----------------------------------------------------------------------------------------------------------
+  const sixtyPast = sixty.reduce((store, text) => L.appTextEmptied(L.appTextPlaced(store, text, 'replace', 's1'), 's1'), S0)
+  eq([snap(sixtyPast).past.length, snap(sixtyPast).past[0], snap(sixtyPast).past.at(-1)], [50, 's11', 's60'], 'the past keeps the newest 50')
+  const sessions = Array.from({ length: 101 }, (_, i) => `x${i + 1}`).reduce((store, id) => L.appTextPlaced(store, `text of ${id}`, 'replace', id), S0)
+  eq([sessions.current.size, sessions.current.has('x1'), sessions.current.has('x101'), sessions.past], [100, false, true, ['text of x1']], '101 sessions: the oldest session\'s strings go to the past (still listed when they stand in a message)')
+
+  // -- the stored form --------------------------------------------------------------------------------------------------------------------
+  eq(L.appTextSerialized(L.EMPTY_APP_TEXT, false), record(), 'the empty record')
+  eq(L.appTextSerialized(two, true), record([['a', ['A']], ['b', ['B']]], ['P'], true), 'the record names sessions, strings and "unsure"')
+  const parsed = L.appTextParsed(L.appTextSerialized(two, true))
+  eq([snap(parsed.store), parsed.unsure], [snap(two), true], 'a stored record reads back whole')
+  eq(L.appTextParsed(record([['a', ['A', 'A', ' ']], ['b', []]], ['P'])).store.current.get('a').length, 1, 'a stored list is cleaned the same way (a repeat, a blank) and an empty box is no entry')
+  for (const [what, raw] of [['nothing', null], ['not text', 7], ['not JSON', '{nope'], ['a bare word', 'x'], ['an empty object', '{}'], ['another version', '{"v":2,"current":[],"past":[]}'], ['current as an object', '{"v":1,"current":{},"past":[]}'],
+    ['a pair of one', '{"v":1,"current":[["s"]],"past":[]}'], ['a number in a box', '{"v":1,"current":[["s",[1]]],"past":[]}'], ['a number in the past', '{"v":1,"current":[],"past":[1]}'], ['a box that is not a list', '{"v":1,"current":[["s","x"]],"past":[]}'], ['null', 'null']]) {
+    eq(L.appTextParsed(raw), null, `a stored record that is not whole is refused: ${what}`)
+  }
 
   // -- the wire field ---------------------------------------------------------------------------------------------------------------------
   const data = { text: 'hi' }
@@ -138,30 +196,97 @@ function libSuite(libText = read(LIB)) {
   eq(plain(data), { text: 'hi', app_text: ['A', 'B'] }, 'data.app_text: the exact strings')
   for (const none of [undefined, null, [], [''], ['  '], 'abc', [1, null], {}]) eq(plain(L.addAppTextField({ text: 'hi' }, none)), { text: 'hi' }, `no field for ${JSON.stringify(none)}`)
   eq(L.addAppTextField({}, [LONG]).app_text[0].length, 25000, 'a long string goes on the wire whole')
-  eq(plain(L.addAppTextField({}, twelve).app_text), twelve.slice(2), 'twelve strings on the wire: the newest ten')
+  eq(plain(L.addAppTextField({}, sixty).app_text), sixty, 'sixty strings on the wire: all sixty, never cut to fit (Director then counts the turn as not typed)')
   eq(plain(L.appTextOnly('Make a deck')), { appText: ['Make a deck'] }, 'a message Studio wrote whole: the text is the one string')
   eq(plain(L.appTextOnly('  ')), { appText: [] }, 'a blank one lists nothing')
   for (const [name, env] of SPELLINGS) eq(plain(loadLib(env, libText).appTextOnly('Make a deck')), {}, `appTextOnly with the flag off (${name}): nothing`)
 
-  // -- the page's memory, flag on ---------------------------------------------------------------------------------------------------------
-  const on = loadLib(ON, libText)
-  eq(plain(on.appTextForSend()), [], 'nothing placed: nothing to send')
-  on.appTextSessionIs('s1')
-  on.placeAppText('Prefill A'); eq(plain(on.appTextForSend()), ['Prefill A'], 'placed in the page\'s session')
-  on.placeAppText('Starter B'); eq(plain(on.appTextForSend()), ['Starter B'], 'a second placement replaces the box: only the new text')
-  on.appendAppText('Add a slide after slide 3 about '); eq(plain(on.appTextForSend()), ['Starter B', 'Add a slide after slide 3 about '], 'a command\'s words are appended')
-  on.appTextSent(['Starter B']); eq(plain(on.appTextForSend()), ['Add a slide after slide 3 about '], 'the strings that went are spent')
-  on.appTextSessionIs('s2'); eq(plain(on.appTextForSend()), [], 'another session: forgotten')
-  on.placeAppText('For the new one', 's3'); on.appTextSessionIs('s3'); eq(plain(on.appTextForSend()), ['For the new one'], 'a placement for a session the page has not moved to yet survives the move to it')
-  on.appTextSessionIs('s4'); eq(plain(on.appTextForSend()), [], 'and goes with the next move')
-  on.placeAppText('Again'); on.clearAppText(); eq([plain(on.appTextForSend()), plain(on.appTextMemory().strings)], [[], []], 'cleared')
-  on.placeAppText('   '); eq(plain(on.appTextMemory().strings), [], 'a blank placement is nothing')
+  // -- the page's memory, flag on, with the storage ----------------------------------------------------------------------------------------
+  {
+    const storage = memStorage()
+    const on = loadLib(ON, libText, { sessionStorage: storage })
+    const forSend = (text, box = true) => plain(on.appTextForSend(text, box))
+    eq(storage.log.length, 0, 'nothing touches the storage before the page asks')
+    on.appTextMounted('s1')
+    eq([storage.map.get(KEY), storage.log.map(item => item[0])], [record(), ['get', 'set']], 'the first look reads the key and, finding none, writes the empty record (a key that is missing later means the memory was lost)')
+    eq(forSend('x'), [], 'nothing placed: nothing to send')
+    on.placeAppText('Prefill A'); eq(forSend('Prefill A and mine'), ['Prefill A'], 'placed in the page\'s session')
+    eq(storage.map.get(KEY), record([['s1', ['Prefill A']]]), 'and stored at once')
+    on.placeAppText('Starter B'); eq([forSend('Starter B'), plain(on.appTextMemory().past)], [['Starter B'], ['Prefill A']], 'a second placement replaces the box: the older string is in the past')
+    eq(forSend('typed over it'), ['Starter B'], 'the box\'s own words list the string even when it is no longer in them')
+    eq(forSend('a spoken Prefill A now', false), ['Prefill A'], 'a past string standing in a spoken message is listed')
+    on.appendAppText('Add a slide after slide 3 about '); eq(forSend('x'), ['Starter B', 'Add a slide after slide 3 about '], 'a command\'s words are appended')
+    on.appTextSent(['Starter B']); eq(forSend('x'), ['Add a slide after slide 3 about '], 'the strings that went are spent: they leave the box')
+    eq(plain(on.appTextMemory().past).includes('Starter B'), true, 'to the past')
+    on.appTextMovedTo('s2', false); eq([forSend('x'), plain(on.appTextMemory().current)], [[], { s1: ['Add a slide after slide 3 about '] }], 'another session: its own box is empty, the first box is kept under its session')
+    on.appTextMovedTo('s1', false); eq(forSend('x'), ['Add a slide after slide 3 about '], 'back: the strings are there')
+    on.placeAppText('For the new one', 's3'); on.appTextMovedTo('s3', true)
+    eq([forSend('x'), plain(on.appTextMemory().current.s1)], [['For the new one'], ['Add a slide after slide 3 about ']], 'a placement for a session the page has not moved to yet, then the move to it with the box set by Studio: nothing is carried along')
+    on.clearAppText(); eq([forSend('x'), plain(on.appTextMemory().past).includes('For the new one')], [[], true], 'cleared: to the past')
+    on.placeAppText('   '); eq(Object.keys(on.appTextMemory().current).includes('s3'), false, 'a blank placement is nothing')
+    // another page load: the same storage, the same memory
+    const again = loadLib(ON, libText, { sessionStorage: storage })
+    again.appTextMounted('s1')
+    eq(plain(again.appTextMemory().current), plain(on.appTextMemory().current), 'a reload reads the same memory back')
+    eq(plain(again.appTextMemory().past), plain(on.appTextMemory().past), 'and the same past')
+    // hop with the box: the strings go with it
+    again.placeAppText('Carry me'); again.appTextMovedTo('s7', true)
+    eq(plain(again.appTextForSend('x', true)), ['Carry me'], 'a box with words that goes to another session (nothing set it there) takes its strings along')
+    again.appTextMovedTo('s8', false); again.appTextMovedTo('s7', false)
+    eq(plain(again.appTextForSend('x', true)), ['Carry me'], 'and a box that was emptied by the move leaves them in place')
+    // the restored draft
+    again.appTextRestored('s9', 'A restored draft'); again.appTextMovedTo('s9', true)
+    eq([plain(again.appTextForSend('A restored draft', true)), plain(again.appTextMemory().current.s7)], [[], ['Carry me']], 'a draft restored over the box (memory sure) lists nothing of its own and takes nothing along')
+    // the handoff
+    again.appTextHandoff('s7', 's20'); eq([plain(again.appTextForSend('x', true, 's20')), plain(again.appTextForSend('x', true, 's7'))], [['Carry me'], ['Carry me']], 'a hand-over copies the source\'s box to the new session')
+    again.appTextHandoff('s7', 's20'); eq(plain(again.appTextForSend('x', true, 's20')), ['Carry me'], 'twice is the same')
+    again.appTextSent(['Carry me'], 's20'); eq([plain(again.appTextForSend('x', true, 's20')), plain(again.appTextForSend('x', true, 's7'))], [[], ['Carry me']], 'sent from the new session: it leaves that box only')
+    again.clearAppText('s7'); eq(plain(again.appTextForSend('x', true, 's7')), [], 'cleared for a named session')
+  }
 
-  // -- flag off: nothing is held, nothing is sent -----------------------------------------------------------------------------------------
+  // -- the memory is not sure ---------------------------------------------------------------------------------------------------------------
+  for (const [what, make] of [
+    ['a record that is not JSON', () => { const s = memStorage(); s.map.set(KEY, '{broken'); return s }],
+    ['a record of another version', () => { const s = memStorage(); s.map.set(KEY, '{"v":9}'); return s }],
+    ['a storage that refuses to be read', () => memStorage({ throwGet: true })],
+    ['a storage that refuses the first write', () => memStorage({ throwSet: () => true })],
+    ['a record that says so', () => { const s = memStorage(); s.map.set(KEY, record([], [], true)); return s }],
+  ]) {
+    const storage = make()
+    const U = loadLib(ON, libText, { sessionStorage: storage })
+    U.appTextMounted('s1')
+    eq(U.appTextMemory().unsure, true, `${what}: the memory is not sure`)
+    U.appTextRestored('s1', 'The draft that came back')
+    eq(plain(U.appTextForSend('The draft that came back edited', true)), ['The draft that came back'], `${what}: a restored draft is listed whole, as one string`)
+    U.appTextRestored('s1', '   ')
+    eq(plain(U.appTextForSend('x', true)), ['The draft that came back'], `${what}: a blank restore changes nothing`)
+  }
+  {
+    const storage = memStorage({ throwSet: value => value.length > 80 })
+    const U = loadLib(ON, libText, { sessionStorage: storage })
+    U.appTextMounted('s1')
+    eq(U.appTextMemory().unsure, false, 'a storage that takes small records is sure at first')
+    U.placeAppText('A string long enough that the stored record no longer fits in the storage at all')
+    eq([U.appTextMemory().unsure, storage.map.get(KEY)], [true, record([], [], true)], 'a write that does not fit: unsure, and a tiny record that says so replaces the old one')
+    eq(plain(U.appTextForSend('x', true)), ['A string long enough that the stored record no longer fits in the storage at all'], 'the memory in the page is still whole')
+    const next = loadLib(ON, libText, { sessionStorage: storage }); next.appTextMounted('s1')
+    eq(next.appTextMemory().unsure, true, 'and the next page load reads "unsure" from it')
+    storage.map.set(KEY, record([['s1', ['Kept']]]))
+    const sure = loadLib(ON, libText, { sessionStorage: storage }); sure.appTextMounted('s1'); sure.appTextRestored('s1', 'A typed draft')
+    eq([sure.appTextMemory().unsure, plain(sure.appTextForSend('A typed draft', true))], [false, ['Kept']], 'a sure memory with no strings for a draft: the typed draft is not listed')
+  }
+  {
+    const none = loadLib(ON, libText)
+    none.appTextMounted('s1'); none.placeAppText('No storage at all')
+    eq([plain(none.appTextForSend('x', true)), none.appTextMemory().unsure], [['No storage at all'], false], 'no storage (a server, a blocked window): the memory lives in the page and is not "unsure" (the composer draft cannot be restored either)')
+  }
+
+  // -- flag off: nothing is held, nothing is sent, the storage is never touched ----------------------------------------------------------------
   for (const [name, env] of SPELLINGS) {
-    const off = loadLib(env, libText)
-    off.appTextSessionIs('s1'); off.placeAppText('A'); off.appendAppText('B'); off.appTextSent(['A'])
-    eq([plain(off.appTextForSend()), plain(off.appTextMemory())], [[], plain(off.EMPTY_APP_TEXT)], `flag off (${name}): the page's calls hold nothing and send nothing`)
+    const storage = memStorage({ throwGet: true, throwSet: () => true })
+    const off = loadLib(env, libText, { sessionStorage: storage })
+    off.appTextMounted('s1'); off.placeAppText('A'); off.appendAppText('B'); off.appTextSent(['A']); off.clearAppText(); off.appTextHandoff('s1', 's2'); off.appTextRestored('s1', 'x'); off.appTextMovedTo('s2', true); off.appTextEmptiedBox('s2'); off.appTextFilledBox('s2', 'x')
+    eq([plain(off.appTextForSend('A', true)), plain(off.appTextMemory().current), storage.log.length], [[], {}, 0], `flag off (${name}): every call holds nothing, sends nothing and never touches the storage`)
   }
 }
 
@@ -169,41 +294,56 @@ function libSuite(libText = read(LIB)) {
 // B. The hook (real effects on the offline React host)
 // ============================================================================================================================================
 async function hookSuite(texts = {}) {
-  const make = env => {
+  const make = (env, preload) => {
     const world = createEnvironment({ processEnv: { ...BASE_ENV, ...env } })
+    if (preload) world.sessionStorage.setItem(KEY, preload)
     const loader = createModuleLoader({ root, globals: world.globals, stubs: { react: React } })
-    return withFileText({ [LIB]: texts[LIB] ?? null, [HOOK_FILE]: texts[HOOK_FILE] ?? null }, () => ({ lib: loader.load(LIB), hook: loader.load(HOOK_FILE) }))
+    return { world, ...withFileText({ [LIB]: texts[LIB] ?? null, [HOOK_FILE]: texts[HOOK_FILE] ?? null }, () => ({ lib: loader.load(LIB), hook: loader.load(HOOK_FILE) })) }
   }
-  async function mount(env) {
-    const { lib, hook } = make(env)
+  async function mount(env, preload, initial = { draft: '', session: null }) {
+    const { world, lib, hook } = make(env, preload)
     let setProps
-    function Probe() { const [props, set] = React.useState({ draft: '', session: null }); setProps = set; hook.useStudioAppText(props.draft, props.session); return null }
+    function Probe() { const [props, set] = React.useState(initial); setProps = set; hook.useStudioAppText(props.draft, props.session); return null }
     const rootNode = new Root(); rootNode.setElement(React.createElement(Probe))
     const settle = async () => { for (let quiet = 0, rounds = 0; quiet < 2; rounds++) { if (rounds > 80) throw new Error('did not settle'); await macrotask(); quiet = rootNode.flush() ? 0 : quiet + 1 } }
     await settle()
-    return { lib, set: async props => { setProps(previous => ({ ...previous, ...props })); await settle() }, held: () => plain(lib.appTextMemory().strings), unmount: () => rootNode.unmount() }
+    const memory = () => plain(lib.appTextMemory())
+    return { world, lib, set: async props => { setProps(previous => ({ ...previous, ...props })); await settle() }, current: () => memory().current, past: () => memory().past, unmount: () => rootNode.unmount() }
   }
   { // flag on
-    const h = await mount(ON)
-    await h.set({ draft: 'x', session: 's1' })
-    h.lib.placeAppText('Brief A'); eq(h.held(), ['Brief A'], 'placed')
-    await h.set({ draft: 'Brief A and my own words' }); eq(h.held(), ['Brief A'], 'the person types around it: still held')
-    await h.set({ draft: '' }); eq(h.held(), [], 'the box is emptied: forgotten')
-    h.lib.placeAppText('Brief B'); await h.set({ draft: 'Brief B' }); eq(h.held(), ['Brief B'], 'placed together with the box taking it: held')
-    await h.set({ draft: '   ' }); eq(h.held(), [], 'a box of spaces is empty')
-    h.lib.placeAppText('Brief C'); await h.set({ draft: 'Brief C' }); await h.set({ session: 's2' }); eq(h.held(), [], 'the session changes: forgotten')
-    h.lib.placeAppText('Brief D', 's3'); await h.set({ draft: 'Brief D', session: 's3' }); eq(h.held(), ['Brief D'], 'a prefill placed for the new session, then the move to it: held')
-    await h.set({ session: null }); eq(h.held(), ['Brief D'], 'no session for a moment is not a move')
-    await h.set({ draft: 'Brief D plus', session: 's3' }); eq(h.held(), ['Brief D'], 'the same session again: held')
-    h.unmount(); eq(h.held(), [], 'the page goes away: forgotten')
-    const g = await mount(ON)
-    g.lib.placeAppText('Before any session'); await g.set({ draft: 'Before any session' }); await g.set({ session: 's1' }); eq(g.held(), ['Before any session'], 'the first assignment (no session, then one) is not a move')
-    await g.set({ session: 's2' }); eq(g.held(), [], 'but the next one is'); g.unmount()
+    const h = await mount(ON, record([['s1', ['Kept brief']]], ['An older one']), { draft: '', session: 's1' })
+    eq([h.current(), h.past()], [{ s1: ['Kept brief'] }, ['An older one']], 'at mount the memory is read back and an empty box clears nothing (a reload starts with an empty box that the composer draft is about to fill)')
+    await h.set({ draft: 'Kept brief' }); eq(h.current(), { s1: ['Kept brief'] }, 'the box is filled with words (the draft put back): the memory is as it was')
+    await h.set({ draft: 'Kept brief and my own words' }); eq(h.current(), { s1: ['Kept brief'] }, 'the person types around it: still held')
+    await h.set({ draft: '' }); eq([h.current(), h.past()], [{}, ['An older one', 'Kept brief']], 'the box is emptied (same session): what it held goes to the past, not away')
+    await h.set({ draft: 'oops, Kept brief' }); eq([h.current(), h.past()], [{ s1: ['Kept brief'] }, ['An older one']], 'an undo: words that hold a past string put it back in the box, whatever the person does to it next')
+    await h.set({ draft: '   ' }); eq([h.current(), h.past()], [{}, ['An older one', 'Kept brief']], 'a box of spaces is empty')
+    await h.set({ draft: 'typed from nothing' }); eq([h.current(), h.past()], [{}, ['An older one', 'Kept brief']], 'words typed into an empty box hold no past string: nothing comes back')
+    h.lib.placeAppText('Brief C'); await h.set({ draft: 'Brief C' }); eq(h.current(), { s1: ['Brief C'] }, 'placed together with the box taking it: held')
+    await h.set({ session: 's2', draft: '' }); eq(h.current(), { s1: ['Brief C'] }, 'the session changes with the box emptied in the same commit: nothing is cleared (the strings stay under their session, as the composer draft stays under it)')
+    await h.set({ session: 's1', draft: 'Brief C' }); eq(h.current(), { s1: ['Brief C'] }, 'back, the draft restored: the strings are there')
+    await h.set({ session: 's3' }); eq(h.current(), { s3: ['Brief C'] }, 'a box with words that goes to another session (no draft restored over it) takes its strings along')
+    h.lib.placeAppText('Brief D', 's4'); await h.set({ draft: 'Brief D', session: 's4' }); eq(h.current(), { s3: ['Brief C'], s4: ['Brief D'] }, 'a prefill placed for the new session, then the move to it: held there, nothing carried from the old one')
+    h.lib.appTextRestored('s5', 'Restored draft'); await h.set({ draft: 'Restored draft', session: 's5' }); eq(h.current(), { s3: ['Brief C'], s4: ['Brief D'] }, 'a draft restored over the box in the move: nothing carried either')
+    await h.set({ session: null, draft: 'Restored draft' }); await h.set({ draft: 'Restored draft' })
+    h.lib.appendAppText('Typed in a new chat after: '); await h.set({ draft: 'Restored draft Typed in a new chat after: ' }); await h.set({ session: 's6' })
+    eq(h.current()['s6'], ['Typed in a new chat after: '], 'the first id of a new session (no id, then one) takes the box along')
+    h.unmount(); eq(h.current()['s6'], ['Typed in a new chat after: '], 'the page going away forgets nothing')
+    eq(JSON.parse(h.world.sessionStorage.getItem(KEY)).current.length >= 3, true, 'and it is in the storage')
+  }
+  { // never at mount, even for a box that is empty
+    const h = await mount(ON, record([['s1', ['Reloaded']]]), { draft: '', session: 's1' })
+    await h.set({ draft: '' })
+    eq(h.current(), { s1: ['Reloaded'] }, 'a reload (empty box, then the draft put back): the strings are not cleared by the empty box at mount')
+    await h.set({ draft: 'Reloaded' }); await h.set({ draft: 'Reloaded, changed' }); eq(h.current(), { s1: ['Reloaded'] }, 'and the draft put back and edited: still listed')
+    h.unmount()
   }
   for (const [name, env] of SPELLINGS) { // flag off
     const h = await mount(env)
-    await h.set({ draft: 'x', session: 's1' }); h.lib.placeAppText('Brief A'); await h.set({ draft: '' }); await h.set({ session: 's2' })
-    eq([h.held(), plain(h.lib.appTextForSend())], [[], []], `flag off (${name}): the effects do nothing and nothing is held`)
+    h.world.sessionStorage.getItem = () => { throw new Error('the storage must not be read with the flag off') }
+    h.world.sessionStorage.setItem = () => { throw new Error('the storage must not be written with the flag off') }
+    await h.set({ draft: 'x', session: 's1' }); h.lib.placeAppText('Brief A'); await h.set({ draft: '' }); await h.set({ session: 's2', draft: 'y' }); await h.set({ draft: '' })
+    eq([h.current(), plain(h.lib.appTextForSend('Brief A', true))], [{}, []], `flag off (${name}): the effect does nothing, nothing is held, the storage is not touched`)
     h.unmount()
   }
 }
@@ -247,12 +387,12 @@ async function socketSuite({ ws = read(WS), lib = null } = {}) {
   // -- flag off (every way of being off): the same bytes as uat, with strings in the options and the page's memory loaded -----------------------
   if (baseHook) for (const [name, env] of SPELLINGS) {
     const base = await mountSocketHook({ env, hookText: baseHook }), head = await mountSocketHook({ env, hookText: ws, libText: lib })
-    head.lib.appTextSessionIs(null); head.lib.placeAppText('Held in the page')
+    head.lib.appTextMounted(null); head.lib.placeAppText('Held in the page')
     for (const args of SENDS) { await base.send(...args); await head.send(...args) }
     eq(head.sent(), base.sent(), `flag off (${name}): the head hook puts the same bytes on the socket as uat for ${SENDS.length} sends, strings or not`)
     if (name === 'unset') { const hash = frames => crypto.createHash('sha256').update(frames.join('\n')).digest('hex'); eq(hash(head.sent()), hash(base.sent()), 'flag off: the sha256 of every frame sent is uat\'s'); if (announce) console.log(`flag off: ${head.sent().length} frames on the socket, sha256 ${hash(head.sent()).slice(0, 16)} for both the head hook and uat's`) }
     ok(head.frames().length === SENDS.length && head.frames().every(frame => !('app_text' in frame.data)), `flag off (${name}): no app_text`)
-    eq(plain(head.lib.appTextForSend()), [], `flag off (${name}): the page's memory holds nothing`)
+    eq(plain(head.lib.appTextForSend('Held in the page', true)), [], `flag off (${name}): the page's memory holds nothing`)
     base.unmount(); head.unmount()
   }
   // -- flag on ------------------------------------------------------------------------------------------------------------------------------
@@ -268,7 +408,8 @@ async function socketSuite({ ws = read(WS), lib = null } = {}) {
     eq(head.sent()[0], offBase.sent()[0], 'a send with nothing placed is uat\'s bytes even with the flag on')
   }
   for (const [what, appText, expected] of [['an empty list', [], undefined], ['blank strings', ['', '  '], undefined], ['not a list', 'abc', undefined], ['wrong kinds', [1, null, {}], undefined],
-    ['a repeat', ['a', 'a', 'b'], ['a', 'b']], ['twelve', Array.from({ length: 12 }, (_, i) => `s${i + 1}`), Array.from({ length: 10 }, (_, i) => `s${i + 3}`)]]) {
+    ['a repeat', ['a', 'a', 'b'], ['a', 'b']], ['twelve (no cap of ten)', Array.from({ length: 12 }, (_, i) => `s${i + 1}`), Array.from({ length: 12 }, (_, i) => `s${i + 1}`)],
+    ['sixty (never cut to fit: Director counts more than 50 as not typed)', Array.from({ length: 60 }, (_, i) => `s${i + 1}`), Array.from({ length: 60 }, (_, i) => `s${i + 1}`)]]) {
     await head.send('probe', undefined, undefined, { appText })
     eq(head.frames().at(-1).data.app_text, expected, `flag on: ${what}`)
   }
@@ -289,10 +430,20 @@ const parsePage = text => ts.createSourceFile(PAGE, text, ts.ScriptTarget.Latest
 function walkFind(node, predicate) { let found = null; const visit = n => { if (found) return; if (predicate(n)) { found = n; return } ts.forEachChild(n, visit) }; visit(node); return found }
 const callNamed = (source, name, test = () => true) => { const calls = extract.findCalls(source, name).filter(test); if (!calls.length) throw new Error(`page: no ${name}(...) call matches`); return calls }
 const arrow = (source, node, label) => extract.compile(node, source, label)
+// The page's effect that sends a manual deck's stored request once the new session is open: its code, and the names it reads.
+const handoffEffect = page => arrow(page, callNamed(page, 'useEffect', call => /sendMessage\(pending\.text/.test(call.arguments[0].getText(page)))[0].arguments[0], 'handoff effect')
+function handoffScope(lib, id, text, sent, extra = {}) {
+  const pending = { new_session_id: id, idempotency_key: 'key-1', text, file_count: 0, attachments: [], store_name: null, deep_research: false, web_search: false, extended_generation: false, use_knowledge_graph: false, theme: null, template_mode: false, template_id: null }
+  const noop = Object.fromEntries(['setSessionStoreName', 'setResearchEnabled', 'setWebSearchEnabled', 'setExtendedGenerationEnabled', 'setKnowledgeGraphEnabled', 'clearAllFiles', 'setInputMessage'].map(name => [name, () => {}]))
+  return scopeOf(lib, { isReady: true, currentSessionId: id, window: { sessionStorage: {} }, studioShell: false, readPendingHandoff: () => pending, handoffSubmissionInFlightRef: { current: new Set() }, pendingHandoffMemoryRef: { current: null },
+    clearPendingHandoff() {}, sendMessage: (...args) => { sent.push(args); return true }, deckIdentity: null, Date, attachmentsFromPayload: () => [], STUDIO_RESEARCH_DEFAULT_BY_LEVEL: false,
+    session: { userMessageIdsRef: { current: new Set() }, userMessageContentMapRef: { current: new Map() }, setUserMessages() {}, hasTitleFromUserMessageRef: { current: false } },
+    fetch: () => Promise.resolve({ ok: true, json: async () => ({}) }), ...noop, ...extra })
+}
 async function pageSuite(pageText = read(PAGE), libText = read(LIB)) {
   const page = parsePage(pageText)
   const libOn = () => loadLib(ON, libText)
-  const withScope = (lib, extra) => ({ STUDIO_APP_TEXT_MARK_ENABLED: lib.STUDIO_APP_TEXT_MARK_ENABLED, appTextForSend: lib.appTextForSend, appTextSent: lib.appTextSent, placeAppText: lib.placeAppText, appendAppText: lib.appendAppText, appTextOnly: lib.appTextOnly, console, ...extra })
+  const withScope = scopeOf
 
   // -- the typed send ---------------------------------------------------------------------------------------------------------------------
   const makeTyped = arrow(page, extract.findVariableInitializer(page, 'sendTypedTurn'), 'sendTypedTurn')
@@ -306,30 +457,38 @@ async function pageSuite(pageText = read(PAGE), libText = read(LIB)) {
     const result = await makeTyped(scope)(options)
     return { result, calls }
   }
+  const L = lib => plain(lib.appTextForSend('', true))
   {
-    const lib = libOn(); lib.appTextSessionIs('s1'); lib.placeAppText('Prefill A')
+    const lib = libOn(); lib.appTextMounted('s1'); lib.placeAppText('Prefill A')
     const got = await typed({ lib, draft: 'Prefill A and mine', text: 'Prefill A and mine' })
     eq([got.result, plain(got.calls.sent[0][3])], [true, { deepResearch: false, appText: ['Prefill A'] }], 'the box\'s own words go with the strings placed in it, the other options as they were')
-    eq(plain(lib.appTextForSend()), [], 'and once the bytes went, those strings are spent')
+    eq([L(lib), plain(lib.appTextMemory().past)], [[], ['Prefill A']], 'and once the bytes went, those strings are spent: they leave the box and are in the past')
     const second = await typed({ lib, draft: 'next', text: 'next' })
     eq(plain(second.calls.sent[0][3]), { deepResearch: false, appText: [] }, 'the next message carries none')
+    const again = await typed({ lib, draft: 'again: Prefill A', text: 'again: Prefill A' })
+    eq(plain(again.calls.sent[0][3].appText), ['Prefill A'], 'but the same words typed again are listed: the exact string stands in the message (unsure = not typed)')
   }
   {
-    const lib = libOn(); lib.appTextSessionIs('s1'); lib.placeAppText('Prefill A')
+    const lib = libOn(); lib.appTextMounted('s1'); lib.placeAppText('Prefill A')
     const got = await typed({ lib, draft: '  Prefill A  ', text: 'Prefill A' })
     eq(plain(got.calls.sent[0][3].appText), ['Prefill A'], 'the draft is the box\'s words when it is the message trimmed (a handed-over request sent again)')
-    lib.placeAppText('Prefill A')
+    lib.placeAppText('Prefill A'); lib.placeAppText('Starter B')
     const voice = await typed({ lib, draft: 'something typed', text: 'a spoken turn' })
-    eq([plain(voice.calls.sent[0][3]), plain(lib.appTextForSend())], [{ deepResearch: false }, ['Prefill A']], 'a message that is not the box\'s words (a voice turn) carries none and spends none')
+    eq([plain(voice.calls.sent[0][3]), L(lib)], [{ deepResearch: false, appText: [] }, ['Starter B']], 'a message that is not the box\'s words (a voice turn) and holds no placed string carries none and spends none')
+    const spoken = await typed({ lib, draft: 'something typed', text: 'a spoken Prefill A now' })
+    eq([plain(spoken.calls.sent[0][3].appText), L(lib)], [['Prefill A'], ['Starter B']], 'one that holds a placed string (now in the past) lists it; the box\'s strings stay in the box (it is not the box\'s message, so nothing is spent)')
+    const inBox = await typed({ lib, draft: 'Starter B edited', text: 'Starter B edited' })
+    eq([plain(inBox.calls.sent[0][3].appText), L(lib)], [['Starter B', 'Prefill A'].filter(item => item === 'Starter B'), []], 'the box\'s own message lists the box\'s strings')
+    lib.placeAppText('Prefill A')
     const failed = await typed({ lib, draft: 'Prefill A', text: 'Prefill A', sends: false })
-    eq([failed.result, failed.calls.toasts, plain(failed.calls.sent[0][3].appText), plain(lib.appTextForSend())], [false, 1, ['Prefill A'], ['Prefill A']], 'a send that did not go keeps them (the draft is still in the box)')
+    eq([failed.result, failed.calls.toasts, plain(failed.calls.sent[0][3].appText), L(lib)], [false, 1, ['Prefill A'], ['Prefill A']], 'a send that did not go keeps them (the draft is still in the box)')
     const thrown = await typed({ lib, draft: 'Prefill A', text: 'Prefill A', throws: true })
-    eq([thrown.result, plain(lib.appTextForSend())], [false, ['Prefill A']], 'a send that threw keeps them too')
+    eq([thrown.result, L(lib)], [false, ['Prefill A']], 'a send that threw keeps them too')
     const stale = await typed({ lib, draft: 'Prefill A', text: 'Prefill A', current: false })
-    eq([stale.result, plain(lib.appTextForSend())], [false, []], 'bytes that went out are spent even when the page has moved on')
+    eq([stale.result, L(lib)], [false, []], 'bytes that went out are spent even when the page has moved on')
   }
   {
-    const lib = loadLib({}, libText); lib.appTextSessionIs('s1'); lib.placeAppText('Prefill A')
+    const lib = loadLib({}, libText); lib.appTextMounted('s1'); lib.placeAppText('Prefill A')
     const counted = { forSend: 0, sent: 0 }
     const scope = withScope(lib, { appTextForSend: () => { counted.forSend++; return ['x'] }, appTextSent: () => { counted.sent++ }, gdriveLinkedIdsRef: { current: null }, submittedDraft: 'Prefill A', messageText: 'Prefill A', fileCount: 0,
       sendMessageWhenConnected: async (...args) => { counted.args = args; return true }, mayDispatchSubmission: () => true, isCurrentSubmission: () => true, isCurrentActionIntent: () => true, toast() {} })
@@ -350,29 +509,29 @@ async function pageSuite(pageText = read(PAGE), libText = read(LIB)) {
     return calls
   }
   for (const handoff of [true, false]) {
-    const lib = libOn(); lib.appTextSessionIs('old')
+    const lib = libOn(); lib.appTextMounted('old')
     const calls = directive({ lib, handoff, payload: { directive: 'new_session', prefill_prompt: '  Make a deck about growth  ', auto_send: true }, identity: { company: 'Acme' } })
     const options = handoff ? calls.arm[0].options : calls.sends[0][3]
     eq(plain(options), { deckIdentity: { company: 'Acme' }, appText: ['Make a deck about growth'] }, `an auto-sent prefill (${handoff ? 'sent on the new session\'s socket' : 'sent at once'}) is Studio's whole message: the (trimmed) text is app text, the identity as before`)
-    eq([handoff ? calls.arm[0].text : calls.sends[0][0], calls.input, plain(lib.appTextForSend())], ['Make a deck about growth', [], []], 'the text is the one sent, nothing is put in the box, nothing is held')
+    eq([handoff ? calls.arm[0].text : calls.sends[0][0], calls.input, plain(lib.appTextForSend('', true))], ['Make a deck about growth', [], []], 'the text is the one sent, nothing is put in the box, nothing is held')
     const bare = directive({ lib, handoff, payload: { directive: 'new_session', prefill_prompt: 'Make a deck', auto_send: true } })
     eq(plain(handoff ? bare.arm[0].options : bare.sends[0][3]), { appText: ['Make a deck'] }, 'without an identity the options are the strings alone')
     const other = directive({ lib, handoff, payload: { directive: 'something_else', prefill_prompt: 'x', auto_send: true } })
     eq([other.new, other.arm.length, other.sends.length], [0, 0, 0], 'another directive does nothing')
   }
   {
-    const lib = libOn(); lib.appTextSessionIs('old'); lib.placeAppText('Stale from the old session')
+    const lib = libOn(); lib.appTextMounted('old'); lib.placeAppText('Stale from the old session')
     const calls = directive({ lib, payload: { directive: 'new_session', prefill_prompt: 'Brief for the new deck' } })
     eq([calls.input, calls.new, calls.arm.length, calls.sends.length], [['Brief for the new deck'], 1, 0, 0], 'a prefill without auto_send goes in the box, nothing is sent')
-    eq([plain(lib.appTextMemory()), plain(lib.appTextForSend())], [{ session: 'new-sess', strings: ['Brief for the new deck'] }, []], 'it is held for the NEW session (the page is not on it yet)')
-    lib.appTextSessionIs('new-sess'); eq(plain(lib.appTextForSend()), ['Brief for the new deck'], 'and still held once the page has moved to it (the stale string went with the old session)')
+    eq([plain(lib.appTextMemory().current), plain(lib.appTextForSend('', true))], [{ old: ['Stale from the old session'], 'new-sess': ['Brief for the new deck'] }, ['Stale from the old session']], 'it is held for the NEW session (the page is not on it yet, so the page\'s own box still lists its own string); the old session keeps its own')
+    lib.appTextMovedTo('new-sess', true); eq(plain(lib.appTextForSend('', true)), ['Brief for the new deck'], 'and held once the page has moved to it (the box was set by Studio: nothing from the old box comes along)')
   }
   for (const handoff of [true, false]) {
-    const lib = loadLib({}, libText); lib.appTextSessionIs('old')
+    const lib = loadLib({}, libText); lib.appTextMounted('old')
     const calls = directive({ lib, handoff, payload: { directive: 'new_session', prefill_prompt: 'Make a deck', auto_send: true }, identity: { company: 'Acme' } })
     eq(plain(handoff ? calls.arm[0].options : calls.sends[0][3]), { deckIdentity: { company: 'Acme' } }, `flag off: the auto-sent options are uat's (${handoff ? 'handoff' : 'direct'})`)
     const box = directive({ lib, payload: { directive: 'new_session', prefill_prompt: 'Brief' } })
-    eq([box.input, plain(lib.appTextMemory())], [['Brief'], plain(lib.EMPTY_APP_TEXT)], 'flag off: the box is filled and nothing is held')
+    eq([box.input, plain(lib.appTextMemory().current)], [['Brief'], {}], 'flag off: the box is filled and nothing is held')
   }
 
   // -- the staged brief --------------------------------------------------------------------------------------------------------------------------
@@ -384,13 +543,13 @@ async function pageSuite(pageText = read(PAGE), libText = read(LIB)) {
         window: { sessionStorage: { removeItem: () => { calls.removed++ } } }, draftKey: id => id, authScopeUserId: 'u1', setWorkflowBrief: value => calls.brief.push(value) }))(useBrief)
       return calls
     }
-    const lib = libOn(); lib.appTextSessionIs('s1')
+    const lib = libOn(); lib.appTextMounted('s1')
     const used = run(lib, true, 'A saved template brief')
-    eq([used.input, plain(lib.appTextForSend()), used.brief], [['A saved template brief'], ['A saved template brief'], [null]], 'a staged brief used: in the box, held as app text')
+    eq([used.input, plain(lib.appTextForSend('', true)), used.brief], [['A saved template brief'], ['A saved template brief'], [null]], 'a staged brief used: in the box, held as app text')
     const kept = run(libOn(), false, 'Another brief'); eq([kept.input, kept.brief], [[], [null]], 'a brief kept out is not placed')
-    const lib2 = libOn(); lib2.appTextSessionIs('s1'); run(lib2, false, 'Another brief'); eq(plain(lib2.appTextForSend()), [], 'and holds nothing')
-    const lib3 = libOn(); lib3.appTextSessionIs('s1'); run(lib3, true, null); eq(plain(lib3.appTextForSend()), [], 'no staged brief: nothing')
-    const offLib = loadLib({}, libText); const off = run(offLib, true, 'A saved template brief'); eq([off.input, plain(offLib.appTextMemory())], [['A saved template brief'], plain(offLib.EMPTY_APP_TEXT)], 'flag off: the box is filled and nothing is held')
+    const lib2 = libOn(); lib2.appTextMounted('s1'); run(lib2, false, 'Another brief'); eq(plain(lib2.appTextForSend('', true)), [], 'and holds nothing')
+    const lib3 = libOn(); lib3.appTextMounted('s1'); run(lib3, true, null); eq(plain(lib3.appTextForSend('', true)), [], 'no staged brief: nothing')
+    const offLib = loadLib({}, libText); const off = run(offLib, true, 'A saved template brief'); eq([off.input, plain(offLib.appTextMemory().current)], [['A saved template brief'], {}], 'flag off: the box is filled and nothing is held')
   }
 
   // -- a starter ---------------------------------------------------------------------------------------------------------------------------------
@@ -402,11 +561,11 @@ async function pageSuite(pageText = read(PAGE), libText = read(LIB)) {
       make(withScope(lib, { inputMessage, setWorkflowBrief: text => calls.brief.push(text), setInputMessage: text => calls.input.push(text), requestAnimationFrame: fn => fn(), textareaRef: { current: { focus() {} } } }))('Draft a board update')
       return calls
     }
-    const lib = libOn(); lib.appTextSessionIs('s1')
-    const empty = run(lib, '   '); eq([empty.input, empty.brief, plain(lib.appTextForSend())], [['Draft a board update'], [], ['Draft a board update']], 'a starter into an empty box: in the box, held')
-    const lib2 = libOn(); lib2.appTextSessionIs('s1')
-    const busy = run(lib2, 'my own words'); eq([busy.input, busy.brief, plain(lib2.appTextForSend())], [[], ['Draft a board update'], []], 'a starter while the box has words waits as the brief card: nothing placed yet, nothing held')
-    const offLib = loadLib({}, libText); const off = run(offLib, ''); eq([off.input, plain(offLib.appTextMemory())], [['Draft a board update'], plain(offLib.EMPTY_APP_TEXT)], 'flag off: the box is filled and nothing is held')
+    const lib = libOn(); lib.appTextMounted('s1')
+    const empty = run(lib, '   '); eq([empty.input, empty.brief, plain(lib.appTextForSend('', true))], [['Draft a board update'], [], ['Draft a board update']], 'a starter into an empty box: in the box, held')
+    const lib2 = libOn(); lib2.appTextMounted('s1')
+    const busy = run(lib2, 'my own words'); eq([busy.input, busy.brief, plain(lib2.appTextForSend('', true))], [[], ['Draft a board update'], []], 'a starter while the box has words waits as the brief card: nothing placed yet, nothing held')
+    const offLib = loadLib({}, libText); const off = run(offLib, ''); eq([off.input, plain(offLib.appTextMemory().current)], [['Draft a board update'], {}], 'flag off: the box is filled and nothing is held')
   }
 
   // -- the template ingest line ---------------------------------------------------------------------------------------------------------------------
@@ -417,6 +576,18 @@ async function pageSuite(pageText = read(PAGE), libText = read(LIB)) {
     ok(page.getFullText().includes(`const messageText = '${line}'`), 'the ingest line is the fixed words the options name')
     eq(plain(make(withScope(libOn(), { ingestUploadRef: { storage_path: 'p' }, messageText: line }))), { templateIngest: true, ingestUploadRef: { storage_path: 'p' }, appText: [line] }, 'the template ingest message is Studio\'s whole text')
     eq(plain(make(withScope(loadLib({}, libText), { ingestUploadRef: { storage_path: 'p' }, messageText: line }))), { templateIngest: true, ingestUploadRef: { storage_path: 'p' } }, 'flag off: the options are uat\'s')
+  }
+  // -- the hand-over effect (a manual deck's request sent in the new session) -------------------------------------------------------------------
+  {
+    const make = handoffEffect(page)
+    const run = (lib, id, text) => { const sent = []; make(handoffScope(lib, id, text, sent))(); return sent }
+    const lib = libOn(); lib.appTextMounted('A'); lib.placeAppText('Brief in the source box'); lib.appTextHandoff('A', 'B'); lib.placeAppText('Placed in the source after the copy')
+    const sent = run(lib, 'B', 'edited words')
+    eq([plain(sent[0][3].appText), plain(lib.appTextMemory().current)], [['Brief in the source box'], { A: ['Placed in the source after the copy'] }], 'the request goes with the strings of the NEW session\'s box (copied from the source), and that box is spent after it went')
+    const off = loadLib({}, libText); off.appTextMounted('A'); off.placeAppText('Brief'); off.appTextHandoff('A', 'B')
+    const offSent = run(off, 'B', 'Brief')
+    eq([Object.keys(offSent[0][3]).includes('appText'), plain(off.appTextMemory().current)], [false, {}], 'flag off: the options carry no appText key and nothing is held')
+    ok(callNamed(page, 'appTextHandoff').length === 1 && /pendingHandoffMemoryRef\.current = pendingSubmission\n\s*appTextHandoff\(sourceSessionId, newSessionId\) \/\/ APP-TEXT-MARK/.test(pageText), 'the page copies the source box when the pending submission is made, right after it is stored')
   }
   // -- the hook's mount and the other sends -------------------------------------------------------------------------------------------------------
   eq(callNamed(page, 'useStudioAppText').map(call => call.arguments.map(arg => arg.getText(page))), [['inputMessage', 'currentSessionId']], 'the page mounts the hook once, with the box and the session')
@@ -432,7 +603,7 @@ async function handoffSuite(texts = {}) {
     const world = createEnvironment({ processEnv: { ...BASE_ENV, NEXT_PUBLIC_STUDIO_NEW_DECK_HANDOFF_SEND: 'true', ...env } })
     const loader = createModuleLoader({ root, globals: world.globals, stubs: { react: React } })
     const { lib, hook } = withFileText({ [LIB]: texts[LIB] ?? null, [HANDOFF_HOOK]: texts[HANDOFF_HOOK] ?? null }, () => ({ lib: loader.load(LIB), hook: loader.load(HANDOFF_HOOK) }))
-    lib.appTextSessionIs(currentSessionId)
+    lib.appTextMounted(currentSessionId)
     const put = [], toasts = []
     let arm
     function Probe() {
@@ -444,7 +615,7 @@ async function handoffSuite(texts = {}) {
     for (let quiet = 0, rounds = 0; quiet < 2; rounds++) { if (rounds > 40) throw new Error('did not settle'); await macrotask(); quiet = rootNode.flush() ? 0 : quiet + 1 }
     arm({ sessionId, text: 'The brief that did not go', bubbleId: 'b1', options: {} })
     await macrotask()
-    const held = plain(lib.appTextMemory().strings)
+    const held = plain(lib.appTextMemory().current[currentSessionId] ?? [])
     rootNode.unmount()
     return { put, toasts, held }
   }
@@ -466,33 +637,201 @@ async function composerSuite(read = null) {
   for (const flag of ['true', undefined]) {
     const c = await mountComposer({ root, env: { [FLAG]: flag }, read })
     const lib = c.loader.load(LIB)
-    lib.appTextSessionIs(null)
+    lib.appTextMounted(null)
     if (flag) lib.placeAppText('Earlier placement')
     await c.type('/add')
     ok(c.labels().length > 0, 'the "/" menu lists commands')
     await c.key('Enter')
     const text = c.text()
     ok(/^Add a slide after slide \d+ about $/.test(text), `the add-slide command pre-fills its words (${JSON.stringify(text)})`)
-    eq(plain(lib.appTextMemory().strings), flag ? ['Earlier placement', text] : [], flag ? 'flag on: the command\'s exact words are appended to what is held' : 'flag off: nothing is held')
+    eq(plain(lib.appTextMemory().current['*'] ?? []), flag ? ['Earlier placement', text] : [], flag ? 'flag on: the command\'s exact words are appended to what is held' : 'flag off: nothing is held')
     c.unmount()
   }
+}
+
+// ============================================================================================================================================
+// S. The person's side: the real composer-draft hook, this change's hook and module, the page's own typed send / starter / hand-over effect, and a real
+//    (fake) sessionStorage that survives a reload. Each case is something a person does; what goes on the wire as data.app_text is what is asserted.
+// ============================================================================================================================================
+const DRAFT_HOOK = 'hooks/use-studio-composer-draft.ts'
+const scopeOf = (lib, extra) => ({ ...lib, console, ...extra })
+const DRAFT_KEY = session => `deckster_composer_draft_v1_u1_${session}`
+let personOver = {} // the changed texts of the mutant being run
+async function makePerson({ env = ON, draftOn = true, preload = {}, session = 'A' } = {}) {
+  const texts = personOver.texts ?? {}, pageText = personOver.page ?? read(PAGE)
+  const world = createEnvironment({ processEnv: { ...BASE_ENV, ...env } })
+  for (const [key, value] of Object.entries(preload)) world.sessionStorage.setItem(key, value)
+  const page = parsePage(pageText)
+  const makeTyped = arrow(page, extract.findVariableInitializer(page, 'sendTypedTurn'), 'sendTypedTurn')
+  const makeClear = arrow(page, extract.findVariableInitializer(page, 'clearSubmittedComposer'), 'clearSubmittedComposer')
+  const makeStarter = arrow(page, extract.jsxAttributes(page, 'MessageList').onDraftPrompt.node, 'onDraftPrompt')
+  const makeEffect = handoffEffect(page)
+  const me = { world, box: '', session, lib: null, setBox: null, setSession: null }
+  let rootNode
+  const settle = async () => { for (let quiet = 0, rounds = 0; quiet < 2; rounds++) { if (rounds > 80) throw new Error('did not settle'); await macrotask(); quiet = rootNode.flush() ? 0 : quiet + 1 } }
+  async function boot() {
+    const loader = createModuleLoader({ root, globals: world.globals, stubs: { react: React } })
+    const loaded = withFileText(texts, () => ({ lib: loader.load(LIB), appHook: loader.load(HOOK_FILE), draftHook: loader.load(DRAFT_HOOK) }))
+    me.lib = loaded.lib
+    function Page() { // the page's own order: the composer draft first, then this change's hook
+      const [box, setBox] = React.useState('')
+      const [current, setCurrent] = React.useState(me.session)
+      me.box = box; me.session = current; me.setBox = setBox; me.setSession = setCurrent
+      loaded.draftHook.useStudioComposerDraft({ enabled: draftOn, owner: 'u1', sessionId: current, value: box, setValue: setBox })
+      loaded.appHook.useStudioAppText(box, current)
+      return null
+    }
+    rootNode = new Root(); rootNode.setElement(React.createElement(Page))
+    await settle()
+  }
+  const wire = list => { const out = me.lib.addAppTextField({}, list).app_text; return out === undefined ? null : plain(out) }
+  me.settle = settle
+  me.type = async text => { me.setBox(text); await settle() }
+  me.go = async next => { me.setSession(next); await settle() }
+  me.starter = async text => { makeStarter(scopeOf(me.lib, { inputMessage: me.box, setWorkflowBrief() {}, setInputMessage: me.setBox, requestAnimationFrame: fn => fn(), textareaRef: { current: { focus() {} } } }))(text); await settle() }
+  me.slash = async text => { me.lib.appendAppText(text); me.setBox(me.box + text); await settle() }
+  me.prefillNewSession = async (id, text) => { // the page's directive: a new chat (no session id, an empty box), then Director's prefill in the box of the NEW session, then its id
+    me.setBox(''); me.setSession(null); await settle(); me.setBox(text); me.lib.placeAppText(text, id); me.setSession(id); await settle()
+  }
+  me.reload = async () => { rootNode.unmount(); me.box = ''; await boot() } // a new page load: new modules, a box that starts empty, the same sessionStorage and URL
+  me.send = async (override = null, { ok = true } = {}) => { // the page's handleSendMessage: the real typed send, then the real clearing of the box
+    const submittedDraft = me.box, messageText = (override ?? me.box).trim(), sent = []
+    const scope = scopeOf(me.lib, { gdriveLinkedIdsRef: { current: null }, submittedDraft, messageText, fileCount: 0,
+      sendMessageWhenConnected: async (...args) => { sent.push(args); return ok }, mayDispatchSubmission: () => true, isCurrentSubmission: () => true, isCurrentActionIntent: () => true, toast() {} })
+    const result = await makeTyped(scope)({ deepResearch: false })
+    if (result) makeClear(scopeOf(me.lib, { submittedDraft, messageText, setInputMessage: me.setBox, submittedAction: null, isCurrentActionIntent: () => true, setPendingActionInput() {}, attachedFiles: [], removeFile() {} }))()
+    await settle()
+    return wire(sent[0][3].appText)
+  }
+  me.startHandoff = async id => { me.lib.appTextHandoff?.(me.session, id); me.setBox(''); me.setSession(id); await settle() } // handleStartHandoffSession: the pending submission, then the new session with an empty box
+  me.handoffSend = (text, id) => { // the page's effect that sends the stored request in the new session
+    const sent = []
+    makeEffect(handoffScope(me.lib, id, text, sent, { setInputMessage: me.setBox }))()
+    return wire(sent[0][3].appText)
+  }
+  me.memory = () => plain(me.lib.appTextMemory())
+  me.unmount = () => rootNode.unmount()
+  await boot()
+  return me
+}
+
+const STARTER = 'Draft a board update'
+const PERSON_CASES = [
+  // ---- the seven gaps -----------------------------------------------------------------------------------------------------------------------
+  ['1 session hop: a starter in A, B opened, back in A, the words edited', async () => {
+    const p = await makePerson(); await p.starter(STARTER); await p.go('B'); eq(p.box, '', 'B has its own (empty) box'); await p.go('A'); eq(p.box, STARTER, 'A\'s draft is restored')
+    await p.type('Draft a team update'); eq(await p.send(), [STARTER], 'the placed words were edited: the string is still listed (Director then does not count the turn as typed)'); p.unmount()
+  }],
+  ['2 reload: a starter, the page reloaded, the draft restored, the words edited', async () => {
+    const p = await makePerson(); await p.starter(STARTER); await p.reload(); eq(p.box, STARTER, 'the draft is restored after the reload')
+    await p.type('Draft a team update'); eq(await p.send(), [STARTER], 'listed from the stored memory'); p.unmount()
+  }],
+  ['3 undo: the box emptied, then Cmd+Z, then (a) sent as it is, (b) edited', async () => {
+    const p = await makePerson(); await p.starter(STARTER); await p.type(''); await p.type(STARTER); eq(await p.send(), [STARTER], 'undone and sent as it was: listed')
+    await p.starter(STARTER); await p.type(''); await p.type(STARTER); await p.type('Draft a team update'); eq(await p.send(), [STARTER], 'undone, then edited: still listed'); p.unmount()
+  }],
+  ['4 flow-control amend: the sent line put back in the emptied box, then edited', async () => {
+    const p = await makePerson(); await p.starter(STARTER); eq(await p.send(), [STARTER], 'sent')
+    eq(p.box, '', 'the box is empty'); p.setBox(value => (value.trim() ? value : STARTER)); await p.settle() // use-studio-flow-control.ts: setDraft(value => (value.trim() ? value : text))
+    eq(p.box, STARTER, 'put back'); await p.type('Draft a team update'); eq(await p.send(), [STARTER], 'edited after the put-back: listed'); p.unmount()
+  }],
+  ['5 manual deck hand-over to a new session (the message is the box, edited since a string was placed)', async () => {
+    const p = await makePerson(); await p.starter(STARTER); await p.type('Draft a team update')
+    await p.startHandoff('B'); eq(p.box, '', 'the new session opens with an empty box')
+    eq(p.handoffSend('Draft a team update', 'B'), [STARTER], 'the stored request goes out with the strings of the source box'); eq(p.memory().current.B ?? [], [], 'and the new box is spent')
+    const q = await makePerson(); await q.starter(STARTER); await q.startHandoff('B'); eq(q.handoffSend(STARTER, 'B'), [STARTER], 'unedited: listed'); p.unmount(); q.unmount()
+  }],
+  ['6 more than ten strings', async () => {
+    const p = await makePerson(); const texts = Array.from({ length: 12 }, (_, i) => `Command ${i + 1} about `)
+    for (const text of texts) await p.slash(text)
+    eq(await p.send(), texts, 'twelve strings: all twelve (no cap of ten)')
+    for (let i = 0; i < 60; i++) await p.slash(`Part ${i + 1} `)
+    const list = await p.send(); eq([list.length, list.slice(0, 51)[0], list[50]], [60, 'Part 10 ', 'Part 60 '], 'sixty strings in the box: the 51 it keeps and the nine that stand in the message (they left the box, they are in the past): 60, more than Director takes (50), so the turn is "not counted", never "typed"')
+    p.unmount()
+  }],
+  ['7 a message that is not the box\'s text but holds a placed string (a spoken turn)', async () => {
+    const p = await makePerson(); await p.starter(STARTER); await p.slash('Another command ')
+    eq(await p.send(`please ${STARTER} now`), [STARTER], 'only the string that stands in the message is listed (the other, not in it, is not)')
+    await p.type('my words, after the spoken turn'); eq(await p.send(), [STARTER, 'Another command '], 'the box still holds both (the spoken turn spent nothing of it): its own message lists both'); p.unmount()
+  }],
+  // ---- what must stay as it was ---------------------------------------------------------------------------------------------------------------
+  ['8 the person\'s own words are not taken away: typed in A, B opened, back, sent', async () => {
+    const p = await makePerson(); await p.type('my own words about the market'); await p.go('B'); await p.go('A'); eq(p.box, 'my own words about the market', 'restored')
+    eq(await p.send(), null, 'no app_text'); p.unmount()
+  }],
+  ['9 the same message typed after a starter was sent and never used: only listed when the exact string stands in it', async () => {
+    const p = await makePerson(); await p.starter(STARTER); eq(await p.send(), [STARTER], 'the starter sent')
+    await p.type('Write a board update'); eq(await p.send(), null, 'other words: nothing listed')
+    await p.type('Draft a board updat'); eq(await p.send(), null, 'one letter short: nothing listed')
+    await p.type(STARTER); eq(await p.send(), [STARTER], 'the exact words typed again: listed (unsure = not typed)')
+    await p.type(`please ${STARTER}, and add a chart`); eq(await p.send(), [STARTER], 'the exact string inside longer words: listed')
+    p.unmount()
+  }],
+  ['10 a new session opened with Director\'s prefill: only its own string, nothing from the old box', async () => {
+    const p = await makePerson(); await p.starter(STARTER); await p.prefillNewSession('B', 'Make a deck about growth'); eq(p.box, 'Make a deck about growth', 'the prefill is in the new box')
+    await p.type('Make a deck about growth, short'); eq(await p.send(), ['Make a deck about growth'], 'listed once, and the old session\'s starter is not carried over'); eq(p.memory().current.A, [STARTER], 'the old box is kept under its session'); p.unmount()
+  }],
+  ['11 the box goes with the person when no draft is restored (composer draft off)', async () => {
+    const p = await makePerson({ draftOn: false }); await p.starter(STARTER); await p.go('B'); eq(p.box, STARTER, 'the box was not replaced')
+    await p.type('Draft a team update'); eq(await p.send(), [STARTER], 'the strings went with it'); p.unmount()
+  }],
+  ['12 a box emptied and typed again does not list what is gone', async () => {
+    const p = await makePerson(); await p.starter(STARTER); await p.type(''); await p.type('my own words'); eq(await p.send(), null, 'nothing listed'); p.unmount()
+  }],
+  ['13 a failed send keeps the strings; the one that goes spends them', async () => {
+    const p = await makePerson(); await p.starter(STARTER); eq(await p.send(null, { ok: false }), [STARTER], 'listed on the failed try'); eq(p.box, STARTER, 'the draft is still in the box')
+    eq(await p.send(), [STARTER], 'and on the next'); eq(p.memory().current.A ?? [], [], 'spent'); p.unmount()
+  }],
+  // ---- the memory is not sure -------------------------------------------------------------------------------------------------------------------
+  ['14 a memory that cannot be read: the restored draft is listed whole', async () => {
+    for (const bad of ['{broken', '{"v":7}', record([], [], true)]) {
+      const p = await makePerson({ preload: { [KEY]: bad, [DRAFT_KEY('A')]: 'Words that came back from the draft' } })
+      eq(p.box, 'Words that came back from the draft', 'the draft is restored'); await p.type('Words that came back from the draft, edited'); eq(await p.send(), ['Words that came back from the draft'], `unsure (${bad.slice(0, 12)}): the whole restored draft is one string`); p.unmount()
+    }
+  }],
+  ['15 a memory that is whole and holds nothing for the draft: the typed draft is not listed', async () => {
+    for (const good of [undefined, record(), record([['Z', ['Elsewhere']]], ['Gone'])]) {
+      const p = await makePerson({ preload: { ...(good === undefined ? {} : { [KEY]: good }), [DRAFT_KEY('A')]: 'Words I typed before the reload' } })
+      eq(p.box, 'Words I typed before the reload', 'the draft is restored'); eq(await p.send(), null, 'typed words are not listed'); p.unmount()
+    }
+  }],
+  // ---- the flag off -----------------------------------------------------------------------------------------------------------------------------
+  ['16 flag off: no storage key, nothing listed, the storage is never read for it', async () => {
+    const p = await makePerson({ env: {} }); const gets = []
+    const original = p.world.sessionStorage.getItem; p.world.sessionStorage.getItem = key => { gets.push(key); return original(key) }
+    await p.starter(STARTER); await p.go('B'); await p.go('A'); await p.type('Draft a team update'); eq(await p.send(), null, 'no app_text')
+    await p.type(''); await p.type(STARTER); await p.slash('x '); await p.reload(); await p.send()
+    eq([Object.keys(p.world.sessionStorage.dump()).filter(key => /app_text/.test(key)), gets.filter(key => /app_text/.test(key))], [[], []], 'no key written, none read'); p.unmount()
+  }],
+]
+async function personSuite(over = {}) {
+  personOver = { texts: Object.fromEntries([LIB, HOOK_FILE, DRAFT_HOOK].filter(rel => typeof over[rel] === 'string').map(rel => [rel, over[rel]])), page: over[PAGE] }
+  const each = process.env.APP_TEXT_CASES === '1'
+  const failures = []
+  try {
+    for (const [name, run] of PERSON_CASES) {
+      try { await run(); if (each) console.log(`CASE PASS ${name}`) } catch (error) { if (!each) throw error; failures.push(name); console.log(`CASE FAIL ${name}: ${String(error.message).split('\n').slice(0, 4).join(' | ').slice(0, 300)}`) }
+    }
+  } finally { personOver = {} }
+  if (failures.length) throw new Error(`${failures.length} of ${PERSON_CASES.length} cases failed`)
 }
 
 // ============================================================================================================================================
 // F. The sources
 // ============================================================================================================================================
 function sourceSuite() {
-  const lib = read(LIB), hookFile = read(HOOK_FILE), ws = read(WS), page = read(PAGE), commands = read(COMMANDS)
+  const lib = read(LIB), hookFile = read(HOOK_FILE), ws = read(WS), page = read(PAGE), commands = read(COMMANDS), draftHook = read(DRAFT_HOOK)
   ok(!/^\s*import\s/m.test(lib), 'the module is import-free')
   ok(lib.includes(`process.env.${FLAG} === 'true'`), 'the flag is read statically, exact "true"')
   ok(hookFile.includes("from '@/lib/studio-app-text'") && /useEffect\(/.test(hookFile), 'the hook is a thin file over the module')
   const markers = text => text.split('\n').filter(line => strip.APP_TEXT_MARKER_RE.test(line))
   eq([markers(ws).length, markers(commands).length], [4, 2], 'the socket hook has four marked lines (import, two types, the field), the composer two (import, the command)')
-  eq(markers(page).length, 11, 'the page has eleven marked lines (two imports, the hook, the hand-over line, the direct prefill, the prefill placed, the brief, the starter, the ingest line, the two of the typed send)')
+  eq(markers(page).length, 14, 'the page has fourteen marked lines (two imports, the hook, the hand-over line, the direct prefill, the prefill placed, the brief, the starter, the ingest line, the two of the typed send, the three of the manual hand-over)')
   eq(markers(read(HANDOFF_HOOK)).length, 2, 'the hand-over hook has two (the import and the call after the brief is put back)')
+  eq(markers(draftHook).length, 2, 'the composer draft hook has two (the import and the note that a draft was put back)')
   // every use of the module's names outside the module itself is a marked line
-  const names = /\b(placeAppText|appendAppText|appTextForSend|appTextSent|appTextOnly|useStudioAppText|STUDIO_APP_TEXT_MARK_ENABLED|addAppTextField)\b/
-  for (const [rel, text] of [[PAGE, page], [WS, ws], [COMMANDS, commands], [HANDOFF_HOOK, read(HANDOFF_HOOK)]]) {
+  const names = /\b(placeAppText|appendAppText|appTextForSend|appTextSent|appTextOnly|useStudioAppText|STUDIO_APP_TEXT_MARK_ENABLED|addAppTextField|appTextHandoff|clearAppText|appTextRestored)\b/
+  for (const [rel, text] of [[PAGE, page], [WS, ws], [COMMANDS, commands], [HANDOFF_HOOK, read(HANDOFF_HOOK)], [DRAFT_HOOK, draftHook]]) {
     const loose = text.split('\n').filter(line => names.test(line) && !strip.APP_TEXT_MARKER_RE.test(line))
     eq(loose, [], `${rel}: every line that uses the module is marked`)
   }
@@ -505,6 +844,8 @@ function sourceSuite() {
   ok(/setInputMessage\(prefill\)\n.*placeAppText\(prefill, session\.currentSessionIdRef\.current\) \/\/ APP-TEXT-MARK/.test(around(page, 'setInputMessage(prefill)', 1, 0)), 'the prefill in the box is placed right after, for the new session')
   ok(/setInputMessage\(workflowBrief\)\n.*placeAppText\(workflowBrief\) \/\/ APP-TEXT-MARK/.test(around(page, 'setInputMessage(workflowBrief)', 1, 0)), 'the staged brief is placed right after')
   ok(/placeAppText\(text\) \/\/ APP-TEXT-MARK/.test(around(page, 'else { setInputMessage(text); requestAnimationFrame', 0, 3)), 'the starter is placed on the same branch that fills the box')
+  ok(/const plan = planComposerDraftRestore\([^\n]*\)\n.*if \(plan\.set && sessionId\) appTextRestored\(sessionId, plan\.text\) \/\/ APP-TEXT-MARK/.test(draftHook), 'the composer draft hook notes a restored draft right after it plans it (the one place a stored draft goes back in the box)')
+  ok(/latestRef\.current\.setDraft\(value => \(value\.trim\(\) \? value : text\)\)/.test(read('hooks/use-studio-flow-control.ts')), 'the flow-control put-back of a sent line is still the one the refill of an emptied box covers')
   const commandSets = commands.split('\n').filter(line => /input\.setText\(/.test(line)).map(line => line.trim())
   eq(commandSets.filter(line => /resolution\.text/.test(line)).length, 1, 'the composer fills the box with a command\'s words in one place')
   ok(/input\.setText\(`\$\{before\}\$\{resolution\.text\}`\)\n.*appendAppText\(resolution\.text\) \/\/ APP-TEXT-MARK/.test(around(commands, 'resolution.text}`)', 1, 0)), 'and appends exactly those words')
@@ -523,6 +864,7 @@ function sourceSuite() {
   }
   // the older proofs this change teaches: one marked import, the read line wrapped INNERMOST, its old text put back by the strip
   eq(strip.APP_TEXT_PIN_FILES.length, 15, 'fifteen older proofs are taught')
+  eq(strip.APP_TEXT_FILES.length, 5, 'five existing app files carry marked lines')
   eq(Object.keys(strip.APP_TEXT_REWRITES).sort(), [...strip.APP_TEXT_PIN_FILES].sort(), 'each taught proof has its put-back lines, and nothing else does')
   for (const rel of strip.APP_TEXT_PIN_FILES) {
     const text = read(rel), lines = text.split('\n')
@@ -536,7 +878,8 @@ function sourceSuite() {
   }
   // the gates
   ok(/if \(STUDIO_APP_TEXT_MARK_ENABLED\) addAppTextField\(/.test(ws), 'the socket hook gates the field on the flag')
-  ok(/STUDIO_APP_TEXT_MARK_ENABLED && submittedDraft\.trim\(\) === messageText\) options =/.test(page) && /STUDIO_APP_TEXT_MARK_ENABLED && success === true\) appTextSent\(/.test(page), 'the typed send gates both lines on the flag')
+  ok(/if \(STUDIO_APP_TEXT_MARK_ENABLED\) options = \{ \.\.\.options, appText: appTextForSend\(messageText, submittedDraft\.trim\(\) === messageText\) \}/.test(page) && /STUDIO_APP_TEXT_MARK_ENABLED && success === true && submittedDraft\.trim\(\) === messageText\) appTextSent\(/.test(page), 'the typed send gates both lines on the flag; the box\'s own message gets the box\'s strings, and spends them only when it went')
+  ok(/appText: appTextForSend\(pending\.text, true, pending\.new_session_id\)/.test(page) && /\n    clearAppText\(pending\.new_session_id\) \/\/ APP-TEXT-MARK/.test(page), 'the manual deck\'s request is the new session\'s box text, and that box is spent once it went')
   // .env.example, the registry, package.json, scope
   const env = read(ENV_EXAMPLE)
   ok(env.includes(strip.APP_TEXT_ENV_BLOCK) && env.split(`${FLAG}="false"`).length === 2, '.env.example carries the block, once, default "false"')
@@ -552,32 +895,38 @@ function sourceSuite() {
     if (changed.length > 0) eq([...allowed].filter(file => !changed.includes(file)), [], 'and every file of this change is in it')
   }
   // no credential-shaped text in what this change adds
-  const added = [lib, hookFile, ...markers(page), ...markers(ws), ...markers(commands), strip.APP_TEXT_ENV_BLOCK].join('\n')
+  const added = [lib, hookFile, ...markers(page), ...markers(ws), ...markers(commands), ...markers(draftHook), ...markers(read(HANDOFF_HOOK)), strip.APP_TEXT_ENV_BLOCK].join('\n')
   const SECRET_SHAPES = [['s', 'k-[A-Za-z0-9]{16,}'], ['AKIA[0-9A-Z]{16}'], ['-----BEGIN [A-Z ]*PRIVATE KEY'], ['eyJ[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}']].map(parts => new RegExp(parts.join('')))
   ok(SECRET_SHAPES.every(shape => !shape.test(added)), 'no credential-shaped literal in what this change adds')
 }
 
 // ============================================================================================================================================
-// run A-F
+// run A-F, S
 // ============================================================================================================================================
-const ROUTES = { [LIB]: ['lib', 'hook', 'page', 'handoff'], [HOOK_FILE]: ['hook'], [WS]: ['socket'], [PAGE]: ['page'], [COMMANDS]: ['composer'], [HANDOFF_HOOK]: ['handoff'] }
-async function all(over = {}, which = ['lib', 'hook', 'socket', 'page', 'handoff', 'composer']) {
+const ROUTES = { [LIB]: ['lib', 'hook', 'page', 'handoff', 'person'], [HOOK_FILE]: ['hook', 'person'], [DRAFT_HOOK]: ['person'], [WS]: ['socket'], [PAGE]: ['page', 'person'], [COMMANDS]: ['composer'], [HANDOFF_HOOK]: ['handoff'] }
+async function all(over = {}, which = ['lib', 'hook', 'socket', 'page', 'handoff', 'composer', 'person']) {
   if (which.includes('lib')) libSuite(over[LIB])
   if (which.includes('hook')) await hookSuite({ [LIB]: over[LIB] ?? null, [HOOK_FILE]: over[HOOK_FILE] ?? null })
   if (which.includes('socket')) await socketSuite({ ws: over[WS] ?? read(WS), lib: over[LIB] ?? null })
   if (which.includes('page')) await pageSuite(over[PAGE] ?? read(PAGE), over[LIB] ?? read(LIB))
   if (which.includes('handoff')) await handoffSuite({ [LIB]: over[LIB] ?? null, [HANDOFF_HOOK]: over[HANDOFF_HOOK] ?? null })
   if (which.includes('composer')) await composerSuite(over[COMMANDS] ? (rel, text) => (rel === COMMANDS ? over[COMMANDS] : text) : null)
+  if (which.includes('person')) await personSuite(over)
 }
 const results = []
 async function attempt(label, fn) { try { await fn(); results.push([label, null]); console.log(`PASS ${label}`) } catch (error) { results.push([label, error]); console.log(`FAIL ${label}: ${String(error.message).split('\n').slice(0, 6).join(' | ')}`) } }
 
+if (process.env.APP_TEXT_CASES === '1') { // only the person's side, one line per case (to see which cases fail on another tree)
+  await attempt('S. the person\'s side', () => personSuite())
+  release(); process.exit(results.some(([, error]) => error) ? 1 : 0)
+}
 await attempt('A. the module', () => libSuite())
 await attempt('B. the hook', () => hookSuite())
 await attempt('C. the real socket hook', () => socketSuite())
 await attempt('D. the real page code', () => pageSuite())
 await attempt('H. the real hand-over hook', () => handoffSuite())
 await attempt('E. the real composer', () => composerSuite())
+await attempt('S. the person\'s side', () => personSuite())
 await attempt('F. the sources', () => sourceSuite())
 
 // ============================================================================================================================================
@@ -585,51 +934,108 @@ await attempt('F. the sources', () => sourceSuite())
 // ============================================================================================================================================
 const swap = (text, from, to) => { if (!text.includes(from)) throw new Error(`mutant anchor not found: ${from.slice(0, 60)}`); return text.replace(from, () => to) }
 const MUTANTS = [
+  // ---- the module ------------------------------------------------------------------------------------------------------------------------------
   ['the flag counts for any value', LIB, t => swap(t, "=== 'true'", "!== 'false'")],
-  ['the oldest ten are kept, not the newest', LIB, t => swap(t, 'out.slice(-APP_TEXT_MAX_STRINGS)', 'out.slice(0, APP_TEXT_MAX_STRINGS)')],
-  ['a long string is cut', LIB, t => swap(t, 'out.push(item)', 'out.push(item.slice(0, APP_TEXT_LONG_STRING))')],
-  ['strings are trimmed', LIB, t => swap(t, 'out.push(item)', 'out.push(item.trim())')],
+  ['a string is trimmed', LIB, t => swap(t, 'out.push(item)', 'out.push(item.trim())')],
   ['a repeat is kept twice', LIB, t => swap(t, '!seen.has(item)', 'true')],
-  ['append starts again', LIB, t => swap(t, "mode === 'append' && sameSession(memory.session, session) ? memory.strings : []", '[]')],
-  ['replace keeps the older strings', LIB, t => swap(t, "mode === 'append' && sameSession", "sameSession")],
-  ['another session\'s strings are sent', LIB, t => swap(t, 'return sameSession(memory.session, session) ? appTextList(memory.strings) : []', 'return appTextList(memory.strings)')],
-  ['a send spends every string', LIB, t => swap(t, 'memory.strings.filter(item => !sent.includes(item))', '[]')],
-  ['a move to another session keeps the strings', LIB, t => swap(t, 'return EMPTY_APP_TEXT\n}', 'return memory\n}')],
-  ['the first assignment forgets', LIB, t => swap(t, 'if (memory.session === null) return', 'if (memory.session === null) return EMPTY_APP_TEXT || ')],
+  ['the list is cut to ten again', LIB, t => swap(t, 'out.push(item) }\n  return out\n}', 'out.push(item) }\n  return out.slice(-10)\n}')],
+  ['a box keeps 50, not 51', LIB, t => swap(t, 'APP_TEXT_KEEP_PER_BOX = 51', 'APP_TEXT_KEEP_PER_BOX = 50')],
+  ['the strings over the box limit are forgotten', LIB, t => swap(t, 'pastWith(store.past, [...gone, ...over])', 'pastWith(store.past, [...gone])')],
+  ['a replaced string is forgotten, not put in the past', LIB, t => swap(t, "withBox(store, key, [text], had.filter(item => item !== text))", 'withBox(store, key, [text], [])')],
+  ['append starts again', LIB, t => swap(t, "mode === 'append' ? withBox(store, key, [...had, text])", "mode === 'append' ? withBox(store, key, [text])")],
+  ['an emptied box forgets its strings', LIB, t => swap(t, 'withBox(store, key, [], boxOf(store, key))', 'withBox(store, key, [], [])')],
+  ['a spent string is forgotten, not put in the past', LIB, t => swap(t, 'withBox(store, key, had.filter(item => !sent.includes(item)), spent)', 'withBox(store, key, had.filter(item => !sent.includes(item)), [])')],
+  ['a send spends every string of the box', LIB, t => swap(t, 'had.filter(item => !sent.includes(item)), spent)', '[], spent)')],
+  ['a refilled box takes nothing back', LIB, t => swap(t, 'const back = store.past.filter(item => isUsable(item) && text.includes(item))', 'const back: string[] = []')],
+  ['a refilled box leaves the string in the past too', LIB, t => swap(t, 'next.past.filter(item => !(back.includes(item) && inBox.has(item)))', 'next.past')],
+  ['a carried box is copied, not moved', LIB, t => swap(t, 'const without = withBox(store, a, [])', 'const without = store')],
+  ['a carried box loses the strings of the box it joins', LIB, t => swap(t, 'return withBox({ current: without.current, past: store.past }, b, [...boxOf(store, b), ...boxOf(store, a)])', 'return withBox({ current: without.current, past: store.past }, b, [...boxOf(store, a)])')],
+  ['the box\'s strings are listed for any message', LIB, t => swap(t, 'const out: string[] = isBoxText ? [...boxOf(store, appTextKey(session))] : []', 'const out: string[] = [...boxOf(store, appTextKey(session))]')],
+  ['the box\'s strings are never listed', LIB, t => swap(t, 'const out: string[] = isBoxText ? [...boxOf(store, appTextKey(session))] : []', 'const out: string[] = []')],
+  ['the past is not read', LIB, t => swap(t, 'for (const item of store.past) if (isUsable(item) && message.includes(item)) out.push(item)', 'void 0')],
+  ['another session\'s box is not read', LIB, t => swap(t, 'for (const box of store.current.values()) for (const item of box) if (isUsable(item) && message.includes(item)) out.push(item)', 'void 0')],
+  ['every past string is listed', LIB, t => swap(t, 'for (const item of store.past) if (isUsable(item) && message.includes(item))', 'for (const item of store.past) if (isUsable(item))')],
+  ['standing in the message ignores the case', LIB, t => swap(t, 'for (const item of store.past) if (isUsable(item) && message.includes(item))', 'for (const item of store.past) if (isUsable(item) && message.toLowerCase().includes(item.toLowerCase()))')],
+  ['the record forgets "unsure"', LIB, t => swap(t, '...(unsure ? { u: 1 } : {}), ', '')],
+  ['another version of the record is accepted', LIB, t => swap(t, 'data.v !== 1', 'false')],
+  ['a record with a number in its past is accepted', LIB, t => swap(t, 'if (!strings(data.past)) return null', 'void 0')],
+  ['a record that is not whole counts as sure', LIB, t => swap(t, 'if (!parsed) { unsure = true; save(); return store }', 'if (!parsed) { save(); return store }')],
+  ['a storage that cannot be read counts as sure', LIB, t => swap(t, 'catch { unsure = true; return store }', 'catch { return store }')],
+  ['a write that failed counts as sure', LIB, t => swap(t, 'unsure = true\n    try { storage.setItem', 'try { storage.setItem')],
+  ['a missing key is not written', LIB, t => swap(t, 'if (raw === null) { save(); return store }', 'if (raw === null) return store')],
+  ['an unsure restore lists nothing', LIB, t => swap(t, 'if (unsure && isUsable(text)) change(', 'if (false) change(')],
+  ['a sure restore lists the whole draft', LIB, t => swap(t, 'if (unsure && isUsable(text)) change(', 'if (isUsable(text)) change(')],
+  ['a restored draft is not noted', LIB, t => swap(t, 'boxSetFor = appTextKey(session)\n  if (unsure', 'if (unsure')],
+  ['a placement is not noted', LIB, t => swap(t, "change(appTextPlaced(held(), text, 'replace', key))\n  boxSetFor = key", "change(appTextPlaced(held(), text, 'replace', key))")],
+  ['the note is never used up', LIB, t => swap(t, 'boxSetFor = null\n  if (from !== pageKey', 'if (from !== pageKey')],
+  ['a box with words is not carried', LIB, t => swap(t, 'if (from !== pageKey && boxHasText && !set) change(appTextCarried(current, from, pageKey))', 'void 0')],
+  ['a box set by Studio is carried too', LIB, t => swap(t, 'boxHasText && !set)', 'boxHasText)')],
+  ['an empty box is carried too', LIB, t => swap(t, 'boxHasText && !set)', '!set)')],
+  ['mount clears the box', LIB, t => swap(t, 'held()\n  pageKey = appTextKey(session)\n}', 'change(appTextEmptied(held(), session))\n  pageKey = appTextKey(session)\n}')],
+  ['a move to another session clears the old box', LIB, t => swap(t, 'const from = pageKey\n  pageKey = appTextKey(session)', 'const from = pageKey\n  change(appTextEmptied(current, from))\n  pageKey = appTextKey(session)')],
+  ['the hand-over copies nothing', LIB, t => swap(t, 'change(appTextCopied(held(), from, to))', 'void 0')],
+  ['the send takes the page\'s session, not the one named', LIB, t => swap(t, 'return appTextFor(held(), message, isBoxText, session === undefined ? pageKey : session)', 'return appTextFor(held(), message, isBoxText, pageKey)')],
+  ['the past is not capped', LIB, t => swap(t, '...more]).slice(-APP_TEXT_PAST_KEPT)', '...more])')],
+  ['the past keeps the oldest', LIB, t => swap(t, '...more]).slice(-APP_TEXT_PAST_KEPT)', '...more]).slice(0, APP_TEXT_PAST_KEPT)')],
+  ['sessions are not capped', LIB, t => swap(t, 'while (current.size > APP_TEXT_SESSIONS_KEPT)', 'while (false)')],
   ['the field is added when empty', LIB, t => swap(t, 'if (list.length > 0) data.app_text = list', 'data.app_text = list')],
   ['the page\'s placement ignores the flag', LIB, t => swap(t, 'export function placeAppText(text: string, session?: string | null): void {\n  if (!STUDIO_APP_TEXT_MARK_ENABLED) return', 'export function placeAppText(text: string, session?: string | null): void {\n  if (false) return')],
   ['appTextOnly ignores the flag', LIB, t => swap(t, '(STUDIO_APP_TEXT_MARK_ENABLED ? { appText: appTextList([text]) } : {})', '({ appText: appTextList([text]) })')],
-  ['the box emptied is not noticed', HOOK_FILE, t => swap(t, 'if (STUDIO_APP_TEXT_MARK_ENABLED && !draft.trim()) clearAppText()', 'void 0')],
-  ['the session is not told to the module', HOOK_FILE, t => swap(t, 'appTextSessionIs(session)', 'void session')],
-  ['the page going away is not noticed', HOOK_FILE, t => swap(t, 'useEffect(() => () => clearAppText(), [])', 'void 0')],
-  ['a box of spaces counts as words', HOOK_FILE, t => swap(t, '!draft.trim()', "draft === ''")],
+  // ---- the hook ------------------------------------------------------------------------------------------------------------------------------
+  ['mount clears an empty box', HOOK_FILE, t => swap(t, 'if (!before) { appTextMounted(session); return }', 'if (!before) { appTextMounted(session); appTextEmptiedBox(session); return }')],
+  ['mount does not tell the module the session', HOOK_FILE, t => swap(t, 'if (!before) { appTextMounted(session); return }', 'if (!before) return')],
+  ['the commit where the session changes clears the old box', HOOK_FILE, t => swap(t, 'appTextMovedTo(session, hasText); return', 'appTextMovedTo(session, hasText); if (!hasText) appTextEmptiedBox(before.session); return')],
+  ['a session change is treated as the same session', HOOK_FILE, t => swap(t, 'if (before.session !== session) { appTextMovedTo(session, hasText); return }', '')],
+  ['the box emptied is not noticed', HOOK_FILE, t => swap(t, 'if (hadText && !hasText) appTextEmptiedBox(session)', 'void 0')],
+  ['the box refilled is not noticed', HOOK_FILE, t => swap(t, 'else if (!hadText && hasText) appTextFilledBox(session, draft)', 'void 0')],
+  ['a box of spaces counts as words', HOOK_FILE, t => swap(t, 'const hasText = draft.trim().length > 0', 'const hasText = draft.length > 0')],
+  ['the effect ignores the flag', HOOK_FILE, t => swap(t, 'if (!STUDIO_APP_TEXT_MARK_ENABLED) return', 'if (false) return')],
+  ['the effect does not run for the box', HOOK_FILE, t => swap(t, '}, [session, draft])', '}, [session])')],
+  // ---- the composer draft hook -------------------------------------------------------------------------------------------------------------
+  ['a restored draft is not noted', DRAFT_HOOK, t => swap(t, 'if (plan.set && sessionId) appTextRestored(sessionId, plan.text) // APP-TEXT-MARK', 'void 0 // APP-TEXT-MARK')],
+  ['a restored draft is noted for no session', DRAFT_HOOK, t => swap(t, 'appTextRestored(sessionId, plan.text)', 'appTextRestored(null, plan.text)')],
+  // ---- the socket hook -----------------------------------------------------------------------------------------------------------------------
   ['the field goes out with the flag off', WS, t => swap(t, 'if (STUDIO_APP_TEXT_MARK_ENABLED) addAppTextField', 'if (true) addAppTextField')],
   ['the field takes the wrong option', WS, t => swap(t, 'options?.appText); // APP-TEXT-MARK: data.app_text', 'options?.appTexts); // APP-TEXT-MARK: data.app_text')],
   ['the field is never added', WS, t => swap(t, 'if (STUDIO_APP_TEXT_MARK_ENABLED) addAppTextField(message.data as unknown as Record<string, unknown>, options?.appText);', 'void 0;')],
-  ['the typed send attaches strings to every message', PAGE, t => swap(t, 'STUDIO_APP_TEXT_MARK_ENABLED && submittedDraft.trim() === messageText) options', 'STUDIO_APP_TEXT_MARK_ENABLED) options')],
-  ['the typed send never spends', PAGE, t => swap(t, 'if (STUDIO_APP_TEXT_MARK_ENABLED && success === true) appTextSent(options?.appText)', 'void 0')],
-  ['the typed send spends before it knows', PAGE, t => swap(t, 'STUDIO_APP_TEXT_MARK_ENABLED && success === true) appTextSent', 'STUDIO_APP_TEXT_MARK_ENABLED) appTextSent')],
-  ['the typed send never attaches', PAGE, t => swap(t, 'options = { ...options, appText: appTextForSend() }', 'void 0')],
+  // ---- the page ------------------------------------------------------------------------------------------------------------------------------
+  ['every message is taken for the box\'s own', PAGE, t => swap(t, 'appTextForSend(messageText, submittedDraft.trim() === messageText) }', 'appTextForSend(messageText, true) }')],
+  ['no message is taken for the box\'s own', PAGE, t => swap(t, 'appTextForSend(messageText, submittedDraft.trim() === messageText) }', 'appTextForSend(messageText, false) }')],
+  ['the typed send never attaches', PAGE, t => swap(t, 'options = { ...options, appText: appTextForSend(messageText, submittedDraft.trim() === messageText) }', 'void 0')],
+  ['the typed send attaches with the flag off', PAGE, t => swap(t, 'if (STUDIO_APP_TEXT_MARK_ENABLED) options = {', 'if (true) options = {')],
+  ['the typed send never spends', PAGE, t => swap(t, 'appTextSent(options?.appText)', 'void 0')],
+  ['a message that is not the box\'s spends the box\'s strings', PAGE, t => swap(t, 'success === true && submittedDraft.trim() === messageText) appTextSent', 'success === true) appTextSent')],
+  ['the typed send spends before it knows', PAGE, t => swap(t, 'STUDIO_APP_TEXT_MARK_ENABLED && success === true && submittedDraft.trim() === messageText) appTextSent', 'STUDIO_APP_TEXT_MARK_ENABLED && submittedDraft.trim() === messageText) appTextSent')],
   ['the prefill in the box is not placed', PAGE, t => swap(t, 'placeAppText(prefill, session.currentSessionIdRef.current)', 'void 0')],
   ['the prefill is placed for the old session', PAGE, t => swap(t, 'placeAppText(prefill, session.currentSessionIdRef.current)', 'placeAppText(prefill)')],
   ['the handoff send does not name the text', PAGE, t => swap(t, '...appTextOnly(prefill) } }); return } // APP-TEXT-MARK', ' } }); return } // APP-TEXT-MARK')],
   ['the handoff line names the wrong text', PAGE, t => swap(t, '...appTextOnly(prefill) } }); return } // APP-TEXT-MARK', '...appTextOnly(`${prefill}!`) } }); return } // APP-TEXT-MARK')],
   ['the direct send does not name the text', PAGE, t => swap(t, '...appTextOnly(prefill), // APP-TEXT-MARK: Director wrote', '// APP-TEXT-MARK: Director wrote')],
-  ['the brief put back is not held', HANDOFF_HOOK, t => swap(t, 'placeAppText(handoff.text) // APP-TEXT-MARK', 'void 0 // APP-TEXT-MARK')],
-  ['the brief put back is held with the wrong text', HANDOFF_HOOK, t => swap(t, 'placeAppText(handoff.text) // APP-TEXT-MARK', 'placeAppText(handoff.text.trim() + "!") // APP-TEXT-MARK')],
   ['the staged brief is not placed', PAGE, t => swap(t, 'placeAppText(workflowBrief)', 'void 0')],
   ['a starter is placed while it waits as a card', PAGE, t => swap(t, 'if (!inputMessage.trim()) placeAppText(text)', 'placeAppText(text)')],
   ['a starter is not placed', PAGE, t => swap(t, 'if (!inputMessage.trim()) placeAppText(text)', 'void 0')],
   ['the template ingest line does not name itself', PAGE, t => swap(t, '...appTextOnly(messageText), // APP-TEXT-MARK: Studio wrote', '// APP-TEXT-MARK: Studio wrote')],
   ['the hook is not mounted', PAGE, t => swap(t, 'useStudioAppText(inputMessage, currentSessionId)', 'void 0')],
-  ['a command\'s words replace what is held', COMMANDS, t => swap(t, 'appendAppText(resolution.text)', 'void 0')],
+  ['the manual deck does not copy the source box', PAGE, t => swap(t, 'appTextHandoff(sourceSessionId, newSessionId) // APP-TEXT-MARK', 'void 0 // APP-TEXT-MARK')],
+  ['the manual deck copies the wrong way', PAGE, t => swap(t, 'appTextHandoff(sourceSessionId, newSessionId)', 'appTextHandoff(newSessionId, sourceSessionId)')],
+  ['the hand-over send names no strings', PAGE, t => swap(t, '...(STUDIO_APP_TEXT_MARK_ENABLED ? { appText: appTextForSend(pending.text, true, pending.new_session_id) } : {}),', '')],
+  ['the hand-over send is not the box\'s text', PAGE, t => swap(t, 'appTextForSend(pending.text, true, pending.new_session_id)', 'appTextForSend(pending.text, false, pending.new_session_id)')],
+  ['the hand-over send reads the page\'s box, not the new session\'s', PAGE, t => swap(t, 'appTextForSend(pending.text, true, pending.new_session_id)', 'appTextForSend(pending.text, true)')],
+  ['the hand-over send ignores the flag', PAGE, t => swap(t, '...(STUDIO_APP_TEXT_MARK_ENABLED ? { appText: appTextForSend(pending.text, true, pending.new_session_id) } : {}),', '...{ appText: appTextForSend(pending.text, true, pending.new_session_id) },')],
+  ['the new session\'s box is not spent', PAGE, t => swap(t, 'clearAppText(pending.new_session_id) // APP-TEXT-MARK', 'void 0 // APP-TEXT-MARK')],
+  ['the page\'s box is spent, not the new session\'s', PAGE, t => swap(t, 'clearAppText(pending.new_session_id) // APP-TEXT-MARK', 'clearAppText() // APP-TEXT-MARK')],
+  // ---- the hand-over hook and the composer ----------------------------------------------------------------------------------------------------
+  ['the brief put back is not held', HANDOFF_HOOK, t => swap(t, 'placeAppText(handoff.text) // APP-TEXT-MARK', 'void 0 // APP-TEXT-MARK')],
+  ['the brief put back is held with the wrong text', HANDOFF_HOOK, t => swap(t, 'placeAppText(handoff.text) // APP-TEXT-MARK', 'placeAppText(handoff.text.trim() + "!") // APP-TEXT-MARK')],
+  ['a command\'s words are not held', COMMANDS, t => swap(t, 'appendAppText(resolution.text)', 'void 0')],
 ]
 announce = false
 const cleanFailed = results.some(([, error]) => error)
 for (const [name, rel, mutate] of MUTANTS) {
   if (cleanFailed) { console.log(`SKIPPED mutant (the clean run failed first): ${name}`); continue }
-  let caught = false, why = ''
-  try { await all({ [rel]: mutate(read(rel)) }, ROUTES[rel]) } catch (error) { caught = true; why = String(error.message).split('\n')[0].slice(0, 110) }
+  let caught = false, why = '', mutated = null
+  try { mutated = mutate(read(rel)) } catch (error) { results.push([`mutant anchor: ${name}`, error]); console.log(`BROKEN mutant (its anchor is gone): ${name}`); continue }
+  try { await all({ [rel]: mutated }, ROUTES[rel]) } catch (error) { caught = true; why = String(error.message).split('\n')[0].slice(0, 110) }
   checks++
   console.log(`${caught ? 'CAUGHT' : 'SURVIVED'} mutant: ${name}${process.env.APP_TEXT_WHY ? `  <- ${why}` : ''}`)
   if (!caught) results.push([`mutant survived: ${name}`, new Error('survived')])
@@ -644,6 +1050,8 @@ const SOURCE_MUTANTS = [
   ['a taught proof is not taught', 'scripts/test-studio-chat-v2-mid-d.mjs', text => text.split('\n').filter(line => !/stripAppText/.test(line)).join('\n')],
   ['the registry line goes', REGISTRY, text => text.split('\n').filter(line => !/studio-app-text-strip\.mjs'\)\)\.stripAppText/.test(line)).join('\n')],
   ['the page gains a stray line', PAGE, text => text.replace('useStudioAppText(inputMessage, currentSessionId) // APP-TEXT-MARK', 'useStudioAppText(inputMessage, currentSessionId) // APP-TEXT-MARK\n  void 0')],
+  ['the composer draft hook gains a stray line', DRAFT_HOOK, text => `${text}\nvoid 0\n`],
+  ['the flow-control put-back changes', 'hooks/use-studio-flow-control.ts', text => swap(text, 'setDraft(value => (value.trim() ? value : text))', 'setDraft(value => text)')],
 ]
 for (const [name, rel, edit] of SOURCE_MUTANTS) {
   let caught = false, why = ''

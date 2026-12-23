@@ -17,18 +17,21 @@ export const APP_TEXT_ENV_BLOCK = `# STUDIO APP TEXT MARK (DECK-1, web-guard con
 # wire and every screen is what it was. Build-time value: change it on Vercel and redeploy. On: when Studio itself put ready-made words in the message box
 # (Director's new-deck prefill, a brief staged from a saved template or workflow starter, a starter from the welcome, a "/" command's pre-filled words) or
 # sent a message it wrote whole (an auto-sent prefill, the template ingest line), the user_message carries data.app_text: the exact strings Studio placed,
-# so that Director does not count them as typed by the person. Only when something was placed; the person's own words are never listed. Off: no field.
+# so that Director does not count them as typed by the person. Only when something was placed; the person's own words are never listed. The memory of what
+# was placed is kept per session and in sessionStorage, so a hop to another session, a reload or an undo does not make placed words look typed. Off: no
+# field and no storage access.
 NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED="false"
 `
 
 const PAGE = 'app/builder/page.tsx'
 const HOOK = 'hooks/use-deckster-websocket-v2.ts'
 const HANDOFF_HOOK = 'hooks/use-studio-new-deck-handoff-send.ts'
+const DRAFT_HOOK = 'hooks/use-studio-composer-draft.ts'
 const COMMANDS = 'components/builder/chat/studio-chat-commands.tsx'
 const REGISTRY = 'scripts/studio-later-changes.mjs'
 
 /** Existing files that get marked lines (pure insertions). */
-export const APP_TEXT_FILES = [PAGE, HOOK, COMMANDS, HANDOFF_HOOK]
+export const APP_TEXT_FILES = [PAGE, HOOK, COMMANDS, HANDOFF_HOOK, DRAFT_HOOK]
 
 /** [the text a line has now, the text it had before] for the read line of each older proof this change teaches (put back before the marked lines come out). */
 export const APP_TEXT_REWRITES = {

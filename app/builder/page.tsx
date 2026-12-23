@@ -229,7 +229,7 @@ import { useSaveSessionOnFirstAction } from '@/hooks/use-save-session-on-first-a
 import { useStudioComposeJobFailsafe } from '@/hooks/use-studio-compose-job-failsafe'
 import { useStudioComposerDraft } from '@/hooks/use-studio-composer-draft'
 import { useStudioAppText } from '@/hooks/use-studio-app-text' // APP-TEXT-MARK (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED; default off): the memory of the words Studio itself put in the box, kept in step with the box
-import { STUDIO_APP_TEXT_MARK_ENABLED, appTextForSend, appTextOnly, appTextSent, placeAppText } from '@/lib/studio-app-text' // APP-TEXT-MARK
+import { STUDIO_APP_TEXT_MARK_ENABLED, appTextForSend, appTextHandoff, appTextOnly, appTextSent, clearAppText, placeAppText } from '@/lib/studio-app-text' // APP-TEXT-MARK
 import { useTextLabsGeneration, type TextLabsGenerationResult } from '@/hooks/use-textlabs-generation'
 import { useKnowledgeGraph } from '@/hooks/use-knowledge-graph'
 import { useQuota } from '@/hooks/use-quota'
@@ -6333,7 +6333,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
 
       const sendTypedTurn = async (options: Parameters<typeof sendMessageWhenConnected>[3]) => {
         if (gdriveLinkedIdsRef.current) options = { ...options, linkedItemIds: gdriveLinkedIdsRef.current } // GDRIVE-COMPOSER: linked_item_ids on handleSendMessage's three typed build sends, added here so their option literals stay the base's (#608 hook; dropped there with the session-links flag off)
-        if (STUDIO_APP_TEXT_MARK_ENABLED && submittedDraft.trim() === messageText) options = { ...options, appText: appTextForSend() } // APP-TEXT-MARK: the message is the box's own words: the strings Studio placed in it go with it (a voice turn or a draft that is not the box's carries none)
+        if (STUDIO_APP_TEXT_MARK_ENABLED) options = { ...options, appText: appTextForSend(messageText, submittedDraft.trim() === messageText) } // APP-TEXT-MARK: the box's own words carry everything Studio placed in the box; any message carries each string Studio placed that stands exactly in it (a voice turn, an undo, an amend restore)
         let success = false
         try {
           success = await sendMessageWhenConnected(messageText, undefined, fileCount,
@@ -6341,7 +6341,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         } catch (error) {
           console.warn('Could not send Director message:', error)
         }
-        if (STUDIO_APP_TEXT_MARK_ENABLED && success === true) appTextSent(options?.appText) // APP-TEXT-MARK: the bytes went out, so those strings are spent; a send that did not go keeps them (the words are still in the box)
+        if (STUDIO_APP_TEXT_MARK_ENABLED && success === true && submittedDraft.trim() === messageText) appTextSent(options?.appText) // APP-TEXT-MARK: the box's own words went out, so the strings of the box are spent; a send that did not go keeps them (the words are still in the box), and a message that is not the box's (a spoken turn) spends none
         if (!isCurrentSubmission()) return false
         if (success !== true) {
           if (!isCurrentActionIntent()) return false
@@ -6793,6 +6793,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         ...(hasTemplateOverrides ? { element_overrides: templateOverrides } : {}),
       }
       pendingHandoffMemoryRef.current = pendingSubmission
+      appTextHandoff(sourceSessionId, newSessionId) // APP-TEXT-MARK: the new session's box holds what the source's held (flag off: does nothing)
       try {
         savePendingHandoff(window.sessionStorage, pendingSubmission)
       } catch (error) {
@@ -6898,11 +6899,13 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       // without widening the handoff contract.
       ...(deckIdentity ? { deckIdentity } : {}),
       handoffIdempotencyKey: pending.idempotency_key,
+      ...(STUDIO_APP_TEXT_MARK_ENABLED ? { appText: appTextForSend(pending.text, true, pending.new_session_id) } : {}), // APP-TEXT-MARK: this message is the new session's box text
     })
     if (!sent) {
       handoffSubmissionInFlightRef.current.delete(submissionKey)
       return
     }
+    clearAppText(pending.new_session_id) // APP-TEXT-MARK: the message went out from the new session's box: what that box held has left it (flag off: does nothing)
 
     if (studioShell) {
       const retained = markStudioHandoffSubmitted(pending, {
