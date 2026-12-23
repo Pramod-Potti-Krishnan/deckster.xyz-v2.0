@@ -28,10 +28,9 @@ import {
   stripStudioRow5BrowserTicket,
 } from './studio-row5-browser-ticket-strip.mjs'
 import * as registry from './studio-later-changes.mjs'
-import { stripAppText } from './studio-app-text-strip.mjs' // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out of every file this proof reads, before any other change's
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = rel => stripAppText(rel, fs.readFileSync(path.join(root, rel), 'utf8')) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above
+const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
 
 const LIB_REL = 'lib/studio-layout-api-ticket.ts'

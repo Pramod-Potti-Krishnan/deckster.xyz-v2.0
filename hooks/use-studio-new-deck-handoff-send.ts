@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { SendUserMessageOptions } from '@/hooks/use-deckster-websocket-v2'
 import type { UserChatMessage } from '@/lib/user-message-attachments'
+import { placeAppText } from '@/lib/studio-app-text' // APP-TEXT-MARK (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED; default off)
 
 /**
  * NEXT_PUBLIC_STUDIO_NEW_DECK_HANDOFF_SEND (exact "true", default off, build-time): Director's new_session directive (MDC P4, K3) with
@@ -61,6 +62,7 @@ export function useStudioNewDeckHandoffSend(options: StudioNewDeckHandoffSendOpt
     setUserMessages(prev => prev.filter(message => message.id !== handoff.bubbleId))
     if (!restore) return
     setInputMessage(handoff.text)
+    placeAppText(handoff.text) // APP-TEXT-MARK: the brief is back in the box as Studio's words (flag off: does nothing)
     toast({
       title: "Couldn't reach the Director",
       description: 'Your message was not sent — the connection dropped and could not be reopened. It is still in the box; try again.',

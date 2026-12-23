@@ -1,8 +1,9 @@
 // DECK-1 (23 Dec 2026; web-guard contract addition A, CHIEF CA2-651): when Studio itself put ready-made words in the message box, the message it sends says so (data.app_text), so that Director does not count those words as typed by
 // the person. This change adds its OWN build flag: NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED (exact "true", default off, build-time). With it off nothing changes: every added line is flag-gated and the lines that are not (the module's own
 // calls in the page and the composer) return at once and hold nothing.
-// Every line this change adds to an EXISTING file carries the marker APP-TEXT-MARK (matched as a whole token), and is a pure insertion, except the two lines of the Builder page named in APP_TEXT_REWRITES (a long call that gains one
-// argument), which are put back by exact text. Taking the marked lines out (after the two put-backs) gives the base's file byte for byte; scripts/test-studio-app-text.mjs proves it against BASE_COMMIT.
+// Every line this change adds to an EXISTING app file carries the marker APP-TEXT-MARK (matched as a whole token) and is a pure insertion: no line of the Builder page, the socket hook, the composer or the hand-over hook is rewritten
+// (the Builder page's hand-over line is a second, marked line above the base's). Taking the marked lines out gives the base's file byte for byte; scripts/test-studio-app-text.mjs proves it against BASE_COMMIT. The only rewritten lines
+// are the `read` lines of the older proofs this change teaches (APP_TEXT_PIN_FILES), put back by exact text from APP_TEXT_REWRITES.
 // How the older pins reach it: this change REGISTERS its files, its strip and its .env.example block (scripts/studio-later-changes.mjs, three lines). Plain node, no imports, nothing read from disk or git here.
 
 export const APP_TEXT_FLAG = 'NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED'
@@ -22,13 +23,14 @@ NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED="false"
 
 const PAGE = 'app/builder/page.tsx'
 const HOOK = 'hooks/use-deckster-websocket-v2.ts'
+const HANDOFF_HOOK = 'hooks/use-studio-new-deck-handoff-send.ts'
 const COMMANDS = 'components/builder/chat/studio-chat-commands.tsx'
 const REGISTRY = 'scripts/studio-later-changes.mjs'
 
 /** Existing files that get marked lines (pure insertions). */
-export const APP_TEXT_FILES = [PAGE, HOOK, COMMANDS]
+export const APP_TEXT_FILES = [PAGE, HOOK, COMMANDS, HANDOFF_HOOK]
 
-/** [the text a line has now, the text it had before] for the two lines of the page that are not pure insertions, and for the read line of each older proof this change teaches (put back before the marked lines come out). */
+/** [the text a line has now, the text it had before] for the read line of each older proof this change teaches (put back before the marked lines come out). */
 export const APP_TEXT_REWRITES = {
   'scripts/test-studio-chat-v2-fix-f.mjs': [
     ["const read = rel => stripAppText(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above",
@@ -88,15 +90,9 @@ export const APP_TEXT_REWRITES = {
     ["const read = rel => stripChatV2FixK2(rel, stripAppText(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // CHAT-V2-FIX-K2 (PK-2012-P slice K2): files are read without slice K2's lines (its registry and package.json lines, and its marked lines in the strips it widened) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above",
       "const read = rel => stripChatV2FixK2(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')) // CHAT-V2-FIX-K2 (PK-2012-P slice K2): files are read without slice K2's lines (its registry and package.json lines, and its marked lines in the strips it widened)"],
   ],
-  'scripts/test-studio-row5-browser-ticket.mjs': [
-    ["const read = rel => stripAppText(rel, fs.readFileSync(path.join(root, rel), 'utf8')) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above",
-      "const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')"],
-  ],
-  [PAGE]: [
-    ['options: { ...(deckIdentityRef.current ? { deckIdentity: deckIdentityRef.current } : {}), ...appTextOnly(prefill) } }); return }',
-      'options: { ...(deckIdentityRef.current ? { deckIdentity: deckIdentityRef.current } : {}) } }); return }'],
-    ['connectionGeneration, sendMessageWhenConnected, setInputMessage: text => { setInputMessage(text); placeAppText(text) }, setUserMessages: session.setUserMessages, toast })',
-      'connectionGeneration, sendMessageWhenConnected, setInputMessage, setUserMessages: session.setUserMessages, toast })'],
+  'scripts/test-studio-chat-v2-mid-b.mjs': [
+    ["const read = rel => stripChatV2FixK2(rel, stripAppText(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // CHAT-V2-FIX-K2 (PK-2012-P slice K2): files are read without slice K2's lines (its registry and package.json lines, and its marked lines in the strips it widened) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above",
+      "const read = rel => stripChatV2FixK2(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')) // CHAT-V2-FIX-K2 (PK-2012-P slice K2): files are read without slice K2's lines (its registry and package.json lines, and its marked lines in the strips it widened)"],
   ],
 }
 
@@ -117,7 +113,7 @@ export const APP_TEXT_PIN_FILES = [
   'scripts/test-studio-chat-v2-fix-v.mjs',
   'scripts/test-studio-chat-v2.mjs',
   'scripts/test-studio-chat-v2-fix-m.mjs',
-  'scripts/test-studio-row5-browser-ticket.mjs',
+  'scripts/test-studio-chat-v2-mid-b.mjs',
 ]
 
 /** New files (no base text to put back). */
@@ -131,7 +127,7 @@ export const APP_TEXT_NEW_FILES = [
 /** Every file this change's commit touches: what the older scope checks skip once the registry names it (scripts/studio-later-changes.mjs, LATER_CHANGE_FILES). */
 export const APP_TEXT_SCOPE_FILES = new Set([...APP_TEXT_FILES, ...APP_TEXT_PIN_FILES, ...APP_TEXT_NEW_FILES, REGISTRY, 'package.json', '.env.example'])
 
-/** The file without this change's lines: the two put-backs, then every marked line (and this change's registry lines, package.json line and .env.example block). Any other file is returned as it is. */
+/** The file without this change's lines: the put-backs of the taught proofs' read lines, then every marked line (and this change's registry lines, package.json line and .env.example block). Any other file is returned as it is. */
 export function stripAppText(rel, text) {
   if (typeof text !== 'string') return text
   if (rel === REGISTRY) return text.replace(/^.*import\('\.\/studio-app-text-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, Studio app text mark\b.*\n/gm, '')

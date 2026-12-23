@@ -55,6 +55,7 @@ const HOOK_FILE = 'hooks/use-studio-app-text.ts'
 const WS = 'hooks/use-deckster-websocket-v2.ts'
 const PAGE = 'app/builder/page.tsx'
 const COMMANDS = 'components/builder/chat/studio-chat-commands.tsx'
+const HANDOFF_HOOK = 'hooks/use-studio-new-deck-handoff-send.ts'
 const ENV_EXAMPLE = '.env.example'
 const REGISTRY = 'scripts/studio-later-changes.mjs'
 const FLAG = 'NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED'
@@ -374,19 +375,6 @@ async function pageSuite(pageText = read(PAGE), libText = read(LIB)) {
     eq([box.input, plain(lib.appTextMemory())], [['Brief'], plain(lib.EMPTY_APP_TEXT)], 'flag off: the box is filled and nothing is held')
   }
 
-  // -- a brief handed back to the box after a send that did not go ------------------------------------------------------------------------------
-  {
-    const call = callNamed(page, 'useStudioNewDeckHandoffSend')[0]
-    const prop = call.arguments[0].properties.find(item => item.name?.getText(page) === 'setInputMessage')
-    const make = arrow(page, prop.initializer ?? prop, 'handoff setInputMessage')
-    const lib = libOn(); lib.appTextSessionIs('s1'); const put = []
-    make(withScope(lib, { setInputMessage: text => put.push(text) }))('The brief that did not go')
-    eq([put, plain(lib.appTextForSend())], [['The brief that did not go'], ['The brief that did not go']], 'a brief put back in the box after a failed hand-over is held again')
-    const off = loadLib({}, libText); const put2 = []
-    make(withScope(off, { setInputMessage: text => put2.push(text) }))('x')
-    eq([put2, plain(off.appTextMemory())], [['x'], plain(off.EMPTY_APP_TEXT)], 'flag off: it only puts the text back')
-  }
-
   // -- the staged brief --------------------------------------------------------------------------------------------------------------------------
   {
     const make = arrow(page, extract.findVariableInitializer(page, 'resolveWorkflowBrief'), 'resolveWorkflowBrief')
@@ -437,6 +425,41 @@ async function pageSuite(pageText = read(PAGE), libText = read(LIB)) {
 }
 
 // ============================================================================================================================================
+// H. The REAL hand-over hook: a brief put back in the box after a send that did not go is held again
+// ============================================================================================================================================
+async function handoffSuite(texts = {}) {
+  async function run(env, { sessionId, currentSessionId }) {
+    const world = createEnvironment({ processEnv: { ...BASE_ENV, NEXT_PUBLIC_STUDIO_NEW_DECK_HANDOFF_SEND: 'true', ...env } })
+    const loader = createModuleLoader({ root, globals: world.globals, stubs: { react: React } })
+    const { lib, hook } = withFileText({ [LIB]: texts[LIB] ?? null, [HANDOFF_HOOK]: texts[HANDOFF_HOOK] ?? null }, () => ({ lib: loader.load(LIB), hook: loader.load(HANDOFF_HOOK) }))
+    lib.appTextSessionIs(currentSessionId)
+    const put = [], toasts = []
+    let arm
+    function Probe() {
+      arm = hook.useStudioNewDeckHandoffSend({ currentSessionId, wsSessionId: currentSessionId, socketSessionId: currentSessionId, connected: true, connectionGeneration: 1, sendMessageWhenConnected: async () => true,
+        setInputMessage: text => put.push(text), setUserMessages: () => {}, toast: notice => toasts.push(notice.title) })
+      return null
+    }
+    const rootNode = new Root(); rootNode.setElement(React.createElement(Probe))
+    for (let quiet = 0, rounds = 0; quiet < 2; rounds++) { if (rounds > 40) throw new Error('did not settle'); await macrotask(); quiet = rootNode.flush() ? 0 : quiet + 1 }
+    arm({ sessionId, text: 'The brief that did not go', bubbleId: 'b1', options: {} })
+    await macrotask()
+    const held = plain(lib.appTextMemory().strings)
+    rootNode.unmount()
+    return { put, toasts, held }
+  }
+  // the hand-over for the session the page is still on is refused at once: the brief goes back in the box with the typed turn's notice
+  const on = await run(ON, { sessionId: 's1', currentSessionId: 's1' })
+  eq([on.put, on.toasts, on.held], [['The brief that did not go'], ["Couldn't reach the Director"], ['The brief that did not go']], 'a brief put back in the box after a refused hand-over is held again, once, as Studio\'s words')
+  const none = await run(ON, { sessionId: null, currentSessionId: 's1' })
+  eq([none.put, none.held], [['The brief that did not go'], ['The brief that did not go']], 'and when there is no session to hand it to')
+  for (const [name, env] of SPELLINGS) {
+    const off = await run(env, { sessionId: 's1', currentSessionId: 's1' })
+    eq([off.put, off.toasts, off.held], [['The brief that did not go'], ["Couldn't reach the Director"], []], `flag off (${name}): the hook does what uat's does and holds nothing`)
+  }
+}
+
+// ============================================================================================================================================
 // E. The REAL composer
 // ============================================================================================================================================
 async function composerSuite(read = null) {
@@ -465,20 +488,20 @@ function sourceSuite() {
   ok(hookFile.includes("from '@/lib/studio-app-text'") && /useEffect\(/.test(hookFile), 'the hook is a thin file over the module')
   const markers = text => text.split('\n').filter(line => strip.APP_TEXT_MARKER_RE.test(line))
   eq([markers(ws).length, markers(commands).length], [4, 2], 'the socket hook has four marked lines (import, two types, the field), the composer two (import, the command)')
-  eq(markers(page).length, 10, 'the page has ten marked lines (two imports, the hook, the direct prefill, the prefill placed, the brief, the starter, the ingest line, the two of the typed send)')
-  // every use of the module's names outside the module itself is a marked line or one of the two put-back lines
+  eq(markers(page).length, 11, 'the page has eleven marked lines (two imports, the hook, the hand-over line, the direct prefill, the prefill placed, the brief, the starter, the ingest line, the two of the typed send)')
+  eq(markers(read(HANDOFF_HOOK)).length, 2, 'the hand-over hook has two (the import and the call after the brief is put back)')
+  // every use of the module's names outside the module itself is a marked line
   const names = /\b(placeAppText|appendAppText|appTextForSend|appTextSent|appTextOnly|useStudioAppText|STUDIO_APP_TEXT_MARK_ENABLED|addAppTextField)\b/
-  const putBack = new Set(strip.APP_TEXT_REWRITES[PAGE].map(([has]) => has))
-  for (const [rel, text] of [[PAGE, page], [WS, ws], [COMMANDS, commands]]) {
-    const loose = text.split('\n').filter(line => names.test(line) && !strip.APP_TEXT_MARKER_RE.test(line) && ![...putBack].some(has => line.includes(has)))
+  for (const [rel, text] of [[PAGE, page], [WS, ws], [COMMANDS, commands], [HANDOFF_HOOK, read(HANDOFF_HOOK)]]) {
+    const loose = text.split('\n').filter(line => names.test(line) && !strip.APP_TEXT_MARKER_RE.test(line))
     eq(loose, [], `${rel}: every line that uses the module is marked`)
   }
   // every site that puts words in the box is accounted for
   const setCalls = page.split('\n').map((line, i) => ({ line, i })).filter(({ line }) => /\bsetInputMessage\(/.test(line)).map(({ line }) => line.trim())
   const placing = setCalls.filter(line => !/setInputMessage\((''|""|current =>|e\.target)/.test(line) && !/setInputMessage\(\s*\)/.test(line))
-  eq(placing.length, 4, `the page puts text in the box in four places (the prefill, a brief handed back after a failed send, the staged brief, a starter): ${placing.join(' | ')}`)
-  eq(placing.filter(line => line.includes('setInputMessage: text => { setInputMessage(text); placeAppText(text) }')).length, 1, 'the one that is a prop (the hand-over hook\'s restore) places what it puts back')
+  eq(placing.length, 3, `the page puts text in the box in three places (the prefill, the staged brief, a starter): ${placing.join(' | ')}`)
   const around = (text, needle, forward, back) => { const lines = text.split('\n'); const at = lines.findIndex(line => line.includes(needle)); return at < 0 ? '' : lines.slice(Math.max(0, at - back), at + forward + 1).join('\n') }
+  ok(/setInputMessage\(handoff\.text\)\n.*placeAppText\(handoff\.text\) \/\/ APP-TEXT-MARK/.test(around(read(HANDOFF_HOOK), 'setInputMessage(handoff.text)', 1, 0)), 'the hand-over hook places the brief it puts back, right after')
   ok(/setInputMessage\(prefill\)\n.*placeAppText\(prefill, session\.currentSessionIdRef\.current\) \/\/ APP-TEXT-MARK/.test(around(page, 'setInputMessage(prefill)', 1, 0)), 'the prefill in the box is placed right after, for the new session')
   ok(/setInputMessage\(workflowBrief\)\n.*placeAppText\(workflowBrief\) \/\/ APP-TEXT-MARK/.test(around(page, 'setInputMessage(workflowBrief)', 1, 0)), 'the staged brief is placed right after')
   ok(/placeAppText\(text\) \/\/ APP-TEXT-MARK/.test(around(page, 'else { setInputMessage(text); requestAnimationFrame', 0, 3)), 'the starter is placed on the same branch that fills the box')
@@ -493,11 +516,14 @@ function sourceSuite() {
   }
   eq(strip.stripAppText('lib/other.ts', 'x'), 'x', 'any other file is returned as it is')
   for (const rel of strip.APP_TEXT_FILES) ok(strip.stripAppText(rel, read(rel)) !== read(rel), `${rel}: the strip takes something out`)
-  // each put-back text is in the page exactly once and what it puts back is not marked
-  for (const [has, was] of strip.APP_TEXT_REWRITES[PAGE]) { eq(page.split(has).length - 1, 1, 'a put-back line is in the page once'); ok(!strip.APP_TEXT_MARKER_RE.test(was), 'and what it puts back carries no marker') }
+  // no line of an app file is rewritten: against uat the diff holds only added lines (the older proofs read diffs too)
+  if (hasBase) for (const rel of strip.APP_TEXT_FILES) {
+    const removed = git('diff', '--unified=0', strip.APP_TEXT_BASE_COMMIT, '--', rel).split('\n').filter(line => line.startsWith('-') && !line.startsWith('---'))
+    eq(removed, [], `${rel}: no line of uat's file is changed or removed (pure insertions)`)
+  }
   // the older proofs this change teaches: one marked import, the read line wrapped INNERMOST, its old text put back by the strip
   eq(strip.APP_TEXT_PIN_FILES.length, 15, 'fifteen older proofs are taught')
-  eq(Object.keys(strip.APP_TEXT_REWRITES).filter(rel => rel !== PAGE).sort(), [...strip.APP_TEXT_PIN_FILES].sort(), 'each taught proof has its put-back lines, and nothing else does')
+  eq(Object.keys(strip.APP_TEXT_REWRITES).sort(), [...strip.APP_TEXT_PIN_FILES].sort(), 'each taught proof has its put-back lines, and nothing else does')
   for (const rel of strip.APP_TEXT_PIN_FILES) {
     const text = read(rel), lines = text.split('\n')
     eq(lines.filter(line => /^import \{ stripAppText \} from '\.\/studio-app-text-strip\.mjs' \/\/ APP-TEXT-MARK/.test(line)).length, 1, `${rel}: one marked import`)
@@ -534,12 +560,13 @@ function sourceSuite() {
 // ============================================================================================================================================
 // run A-F
 // ============================================================================================================================================
-const ROUTES = { [LIB]: ['lib', 'hook', 'page'], [HOOK_FILE]: ['hook'], [WS]: ['socket'], [PAGE]: ['page'], [COMMANDS]: ['composer'] }
-async function all(over = {}, which = ['lib', 'hook', 'socket', 'page', 'composer']) {
+const ROUTES = { [LIB]: ['lib', 'hook', 'page', 'handoff'], [HOOK_FILE]: ['hook'], [WS]: ['socket'], [PAGE]: ['page'], [COMMANDS]: ['composer'], [HANDOFF_HOOK]: ['handoff'] }
+async function all(over = {}, which = ['lib', 'hook', 'socket', 'page', 'handoff', 'composer']) {
   if (which.includes('lib')) libSuite(over[LIB])
   if (which.includes('hook')) await hookSuite({ [LIB]: over[LIB] ?? null, [HOOK_FILE]: over[HOOK_FILE] ?? null })
   if (which.includes('socket')) await socketSuite({ ws: over[WS] ?? read(WS), lib: over[LIB] ?? null })
   if (which.includes('page')) await pageSuite(over[PAGE] ?? read(PAGE), over[LIB] ?? read(LIB))
+  if (which.includes('handoff')) await handoffSuite({ [LIB]: over[LIB] ?? null, [HANDOFF_HOOK]: over[HANDOFF_HOOK] ?? null })
   if (which.includes('composer')) await composerSuite(over[COMMANDS] ? (rel, text) => (rel === COMMANDS ? over[COMMANDS] : text) : null)
 }
 const results = []
@@ -549,6 +576,7 @@ await attempt('A. the module', () => libSuite())
 await attempt('B. the hook', () => hookSuite())
 await attempt('C. the real socket hook', () => socketSuite())
 await attempt('D. the real page code', () => pageSuite())
+await attempt('H. the real hand-over hook', () => handoffSuite())
 await attempt('E. the real composer', () => composerSuite())
 await attempt('F. the sources', () => sourceSuite())
 
@@ -584,9 +612,11 @@ const MUTANTS = [
   ['the typed send never attaches', PAGE, t => swap(t, 'options = { ...options, appText: appTextForSend() }', 'void 0')],
   ['the prefill in the box is not placed', PAGE, t => swap(t, 'placeAppText(prefill, session.currentSessionIdRef.current)', 'void 0')],
   ['the prefill is placed for the old session', PAGE, t => swap(t, 'placeAppText(prefill, session.currentSessionIdRef.current)', 'placeAppText(prefill)')],
-  ['the handoff send does not name the text', PAGE, t => swap(t, ', ...appTextOnly(prefill) } }); return }', ' } }); return }')],
+  ['the handoff send does not name the text', PAGE, t => swap(t, '...appTextOnly(prefill) } }); return } // APP-TEXT-MARK', ' } }); return } // APP-TEXT-MARK')],
+  ['the handoff line names the wrong text', PAGE, t => swap(t, '...appTextOnly(prefill) } }); return } // APP-TEXT-MARK', '...appTextOnly(`${prefill}!`) } }); return } // APP-TEXT-MARK')],
   ['the direct send does not name the text', PAGE, t => swap(t, '...appTextOnly(prefill), // APP-TEXT-MARK: Director wrote', '// APP-TEXT-MARK: Director wrote')],
-  ['the brief put back is not held', PAGE, t => swap(t, 'setInputMessage: text => { setInputMessage(text); placeAppText(text) }', 'setInputMessage')],
+  ['the brief put back is not held', HANDOFF_HOOK, t => swap(t, 'placeAppText(handoff.text) // APP-TEXT-MARK', 'void 0 // APP-TEXT-MARK')],
+  ['the brief put back is held with the wrong text', HANDOFF_HOOK, t => swap(t, 'placeAppText(handoff.text) // APP-TEXT-MARK', 'placeAppText(handoff.text.trim() + "!") // APP-TEXT-MARK')],
   ['the staged brief is not placed', PAGE, t => swap(t, 'placeAppText(workflowBrief)', 'void 0')],
   ['a starter is placed while it waits as a card', PAGE, t => swap(t, 'if (!inputMessage.trim()) placeAppText(text)', 'placeAppText(text)')],
   ['a starter is not placed', PAGE, t => swap(t, 'if (!inputMessage.trim()) placeAppText(text)', 'void 0')],
