@@ -194,6 +194,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-chat-v2-fix-w-strip.mjs')).CHAT_V2_FIX_W_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-P slice W Studio chat Advanced options: Web search off by default, behind NEXT_PUBLIC_STUDIO_CHAT_V2_WEB_OFF (NEXT_PUBLIC_STUDIO_CHAT_V2)
   ...(await import('./studio-chat-v2-fix-s-strip.mjs')).CHAT_V2_FIX_S_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-P slice S Studio chat thread scrolls its viewport only, never the ScrollArea root (NEXT_PUBLIC_STUDIO_CHAT_V2)
   ...(await import('./studio-chat-v2-fix-f-strip.mjs')).CHAT_V2_FIX_F_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-P slice F an old deck reopened keeps its earlier conversation: Director's history asked for, replays saved once, a quiet line when none was saved (NEXT_PUBLIC_STUDIO_CHAT_V2)
+  ...(await import('./studio-app-text-strip.mjs')).APP_TEXT_SCOPE_FILES, // LATER-CHANGE: DECK-1, Studio app text mark: the exact words Studio put in the message box go with the message as data.app_text (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
   // one line per later change, above this comment
 ])
 
@@ -310,6 +311,7 @@ export const LATER_ENV_BLOCKS = [
   (await import('./studio-g-pay-1-strip.mjs')).STUDIO_G_PAY_1_ENV_BLOCK, // LATER-CHANGE: OWNER-G, G-PAY-1 (CA2-258) own-companion generation payment gate, shortfall checkout, exact-once refund and webhook idempotency (NEXT_PUBLIC_STUDIO_COMPANION_PAYMENT_ENABLED / STUDIO_COMPANION_PAYMENT_ENABLED)
   (await import('./studio-comp3-tile-strip.mjs')).STUDIO_COMP3_TILE_ENV_BLOCK, // LATER-CHANGE: OWNER-G, CA2-231 COMP-3 floating presenter tile and per-deck opt-in switches (NEXT_PUBLIC_STUDIO_COMP3_FLOATING_TILE_ENABLED)
   (await import('./studio-comp4-helper-strip.mjs')).STUDIO_COMP4_HELPER_ENV_BLOCK, // LATER-CHANGE: OWNER-G, CA2-231 COMP-4 companion as published-deck Q&A helper (NEXT_PUBLIC_STUDIO_COMP4_HELPER_QA_ENABLED)
+  (await import('./studio-app-text-strip.mjs')).APP_TEXT_ENV_BLOCK, // LATER-CHANGE: DECK-1, Studio app text mark (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
   // one line per later change, above this comment
 ]
 
@@ -480,6 +482,7 @@ export const LATER_STRIPS = [
   (await import('./studio-chat-v2-fix-w-strip.mjs')).stripChatV2FixW, // LATER-CHANGE: DECK-1, PK-2012-P slice W Studio chat Advanced options: Web search off by default, behind NEXT_PUBLIC_STUDIO_CHAT_V2_WEB_OFF (NEXT_PUBLIC_STUDIO_CHAT_V2)
   (await import('./studio-chat-v2-fix-s-strip.mjs')).stripChatV2FixS, // LATER-CHANGE: DECK-1, PK-2012-P slice S Studio chat thread scrolls its viewport only, never the ScrollArea root (NEXT_PUBLIC_STUDIO_CHAT_V2)
   (await import('./studio-chat-v2-fix-f-strip.mjs')).stripChatV2FixF, // LATER-CHANGE: DECK-1, PK-2012-P slice F an old deck reopened keeps its earlier conversation: Director's history asked for, replays saved once, a quiet line when none was saved (NEXT_PUBLIC_STUDIO_CHAT_V2)
+  (await import('./studio-app-text-strip.mjs')).stripAppText, // LATER-CHANGE: DECK-1, Studio app text mark (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
   // one line per later change, above this comment
 ]
 
