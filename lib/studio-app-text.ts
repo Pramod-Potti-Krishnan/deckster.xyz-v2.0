@@ -32,6 +32,9 @@
  * back (an undo, an amend restore), so that editing it afterwards still leaves it listed. Emptying a box moves its strings to the past; it never happens
  * at mount, nor in the commit where the session changes.
  * Storage that cannot be read, or is not whole, marks the memory UNSURE for the tab: every composer draft restored after that is listed whole, as one string.
+ * So does a first use (no record of ours) with a composer draft already stored in the tab: nobody can prove the person typed those words.
+ * A string is FOUND in a message with \r\n and \r read as \n and both ends trimmed (the message sent is trimmed; an amend restore gives trimmed text); the string LISTED is
+ * always the original.
  *
  * IMPORT-FREE BY DESIGN (the proof loads this file into a bare function scope). Flag off: every function below returns at once, reads and writes no
  * storage, and holds nothing.
@@ -47,6 +50,8 @@ export const APP_TEXT_PAST_KEPT = 50
 export const APP_TEXT_SESSIONS_KEPT = 100
 /** The one sessionStorage key (versioned). */
 export const APP_TEXT_STORAGE_KEY = 'deckster_studio_app_text_v1'
+/** The start of the keys the composer draft keeps its stored words under (lib/studio-composer-draft.ts). A draft stored before this memory existed has words nobody can prove were typed. */
+export const APP_TEXT_DRAFT_KEY_PREFIX = 'deckster_composer_draft_v1_'
 /** The key of a box with no session id yet. */
 const NO_SESSION = '*'
 
@@ -60,6 +65,10 @@ export interface AppTextStore {
 export const EMPTY_APP_TEXT: AppTextStore = { current: new Map(), past: [] }
 
 const isUsable = (text: unknown): text is string => typeof text === 'string' && text.trim().length > 0
+/** How a string is compared with a message: \r\n and \r read as \n (a textarea turns them into \n), the ends trimmed (the message that is sent is trimmed). Only for finding a string; the string that is LISTED is always the original. */
+const compared = (text: string): string => text.replace(/\r\n?/g, '\n').trim()
+/** The string `item` stands in `message` (both already put through `compared`). */
+const stands = (message: string, item: string): boolean => isUsable(item) && message.includes(compared(item))
 
 /** The key of a session: its id, or one shared key for a box with no id yet ('new' is no id). */
 export const appTextKey = (session: string | null | undefined): string => (typeof session === 'string' && session && session !== 'new' ? session : NO_SESSION)
@@ -123,7 +132,8 @@ export function appTextSpent(store: AppTextStore, sent: readonly string[] | unde
 
 /** The box of `session` went from empty to `text`: every past string standing in it is back in the box (an undo, a put-back line), so that editing it later still leaves it listed. */
 export function appTextRefilled(store: AppTextStore, text: string, session: string | null): AppTextStore {
-  const back = store.past.filter(item => isUsable(item) && text.includes(item))
+  const words = compared(text)
+  const back = store.past.filter(item => stands(words, item))
   if (back.length === 0) return store
   const key = appTextKey(session)
   const next = withBox(store, key, [...boxOf(store, key), ...back])
@@ -153,8 +163,9 @@ export function appTextCopied(store: AppTextStore, from: string | null, to: stri
 export function appTextFor(store: AppTextStore, message: unknown, isBoxText: boolean, session: string | null): string[] {
   const out: string[] = isBoxText ? [...boxOf(store, appTextKey(session))] : []
   if (typeof message === 'string' && message.length > 0) {
-    for (const item of store.past) if (isUsable(item) && message.includes(item)) out.push(item)
-    for (const box of store.current.values()) for (const item of box) if (isUsable(item) && message.includes(item)) out.push(item)
+    const words = compared(message)
+    for (const item of store.past) if (stands(words, item)) out.push(item)
+    for (const box of store.current.values()) for (const item of box) if (stands(words, item)) out.push(item)
   }
   return appTextList(out)
 }
@@ -217,6 +228,18 @@ function save(): void {
   }
 }
 
+/** Whether the storage holds a composer draft (or cannot be asked): then, with no record of ours, those words may be Studio's and nobody can prove otherwise. */
+function draftStored(storage: Storage): boolean {
+  try {
+    if (typeof storage.length !== 'number' || typeof storage.key !== 'function') return true
+    for (let index = 0; index < storage.length; index++) {
+      const key = storage.key(index)
+      if (typeof key === 'string' && key.startsWith(APP_TEXT_DRAFT_KEY_PREFIX)) return true
+    }
+    return false
+  } catch { return true }
+}
+
 /** The memory, read back from sessionStorage the first time anything asks (before any effect can change it). */
 function held(): AppTextStore {
   if (store) return store
@@ -225,7 +248,7 @@ function held(): AppTextStore {
   if (!storage) return store
   let raw: string | null
   try { raw = storage.getItem(APP_TEXT_STORAGE_KEY) } catch { unsure = true; return store }
-  if (raw === null) { save(); return store }
+  if (raw === null) { unsure = draftStored(storage); save(); return store }
   const parsed = appTextParsed(raw)
   if (!parsed) { unsure = true; save(); return store }
   store = parsed.store
