@@ -228,6 +228,8 @@ import { useBuilderSession } from '@/hooks/use-builder-session'
 import { useSaveSessionOnFirstAction } from '@/hooks/use-save-session-on-first-action'
 import { useStudioComposeJobFailsafe } from '@/hooks/use-studio-compose-job-failsafe'
 import { useStudioComposerDraft } from '@/hooks/use-studio-composer-draft'
+import { useStudioAppText } from '@/hooks/use-studio-app-text' // APP-TEXT-MARK (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED; default off): the memory of the words Studio itself put in the box, kept in step with the box
+import { STUDIO_APP_TEXT_MARK_ENABLED, appTextForSend, appTextHandoff, appTextOnly, appTextSent, clearAppText, placeAppText } from '@/lib/studio-app-text' // APP-TEXT-MARK
 import { useTextLabsGeneration, type TextLabsGenerationResult } from '@/hooks/use-textlabs-generation'
 import { useKnowledgeGraph } from '@/hooks/use-knowledge-graph'
 import { useQuota } from '@/hooks/use-quota'
@@ -2042,6 +2044,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   })
   const builderOptionsRestoredSessionRef = useRef<string | null>(null)
   const skipBuilderOptionsPersistRef = useRef<string | null>(null)
+  useStudioAppText(inputMessage, currentSessionId) // APP-TEXT-MARK: forgets what Studio placed when the box is emptied or the session changes (flag off: does nothing)
   const builderOptionsScope = builderCacheOwner && currentSessionId && currentSessionId !== 'new'
     ? getBuilderSessionOptionsKey(builderCacheOwner, currentSessionId)
     : null
@@ -2733,14 +2736,17 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         const ts = Date.now()
         session.setUserMessages(prev => [...prev, { id: `user-nd-${ts}`, text: prefill, timestamp: ts }])
         // NEXT_PUBLIC_STUDIO_NEW_DECK_HANDOFF_SEND: the brief goes out once the NEW session's socket is open, exactly once (the hook below). Off: the send below, as before.
+        if (STUDIO_APP_TEXT_MARK_ENABLED && STUDIO_NEW_DECK_HANDOFF_SEND_ENABLED) { armNewDeckHandoffSend({ sessionId: session.currentSessionIdRef.current, text: prefill, bubbleId: `user-nd-${ts}`, options: { ...(deckIdentityRef.current ? { deckIdentity: deckIdentityRef.current } : {}), ...appTextOnly(prefill) } }); return } // APP-TEXT-MARK: Director wrote the whole brief; the same hand-over with the text named as app text (flag off: the line below, as before)
         if (STUDIO_NEW_DECK_HANDOFF_SEND_ENABLED) { armNewDeckHandoffSend({ sessionId: session.currentSessionIdRef.current, text: prefill, bubbleId: `user-nd-${ts}`, options: { ...(deckIdentityRef.current ? { deckIdentity: deckIdentityRef.current } : {}) } }); return }
         // Dedupe (I-D/F1): upstream's sendMessageWhenConnected owns the
         // closed-socket case — it reconnects, waits for OPEN, then sends.
         void sendMessageWhenConnected(prefill, undefined, undefined, {
           ...(deckIdentityRef.current ? { deckIdentity: deckIdentityRef.current } : {}),
+          ...appTextOnly(prefill), // APP-TEXT-MARK: Director wrote the whole message
         })
       } else if (prefill) {
         setInputMessage(prefill)
+        placeAppText(prefill, session.currentSessionIdRef.current) // APP-TEXT-MARK: Director's prefill in the box of the NEW session
       }
     },
     // NEXT_PUBLIC_CHAT_THEME_CHANGE / NEXT_PUBLIC_CHAT_EXPORT: the runner of Director's theme_directive / export_directive. Both off: not passed.
@@ -5018,6 +5024,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const resolveWorkflowBrief = (useBrief: boolean) => {
     if (useBrief && workflowBrief) {
       setInputMessage(workflowBrief)
+      placeAppText(workflowBrief) // APP-TEXT-MARK: the staged brief (a saved template's or a workflow starter's; the person may have typed it there, it is all counted as Studio's)
       setShowChat(true)
       selectWorkspacePane('chat')
       requestAnimationFrame(() => textareaRef.current?.focus())
@@ -5748,6 +5755,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     const success = sendMessage(messageText, undefined, undefined, {
       templateIngest: true,
       ingestUploadRef,
+      ...appTextOnly(messageText), // APP-TEXT-MARK: Studio wrote the whole message
     })
 
     if (!success) {
@@ -6325,6 +6333,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
 
       const sendTypedTurn = async (options: Parameters<typeof sendMessageWhenConnected>[3]) => {
         if (gdriveLinkedIdsRef.current) options = { ...options, linkedItemIds: gdriveLinkedIdsRef.current } // GDRIVE-COMPOSER: linked_item_ids on handleSendMessage's three typed build sends, added here so their option literals stay the base's (#608 hook; dropped there with the session-links flag off)
+        if (STUDIO_APP_TEXT_MARK_ENABLED) options = { ...options, appText: appTextForSend(messageText, submittedDraft.trim() === messageText) } // APP-TEXT-MARK: the box's own words carry everything Studio placed in the box; any message carries each string Studio placed that stands exactly in it (a voice turn, an undo, an amend restore)
         let success = false
         try {
           success = await sendMessageWhenConnected(messageText, undefined, fileCount,
@@ -6332,6 +6341,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         } catch (error) {
           console.warn('Could not send Director message:', error)
         }
+        if (STUDIO_APP_TEXT_MARK_ENABLED && success === true && submittedDraft.trim() === messageText) appTextSent(options?.appText) // APP-TEXT-MARK: the box's own words went out, so the strings of the box are spent; a send that did not go keeps them (the words are still in the box), and a message that is not the box's (a spoken turn) spends none
         if (!isCurrentSubmission()) return false
         if (success !== true) {
           if (!isCurrentActionIntent()) return false
@@ -6783,6 +6793,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         ...(hasTemplateOverrides ? { element_overrides: templateOverrides } : {}),
       }
       pendingHandoffMemoryRef.current = pendingSubmission
+      appTextHandoff(sourceSessionId, newSessionId) // APP-TEXT-MARK: the new session's box holds what the source's held (flag off: does nothing)
       try {
         savePendingHandoff(window.sessionStorage, pendingSubmission)
       } catch (error) {
@@ -6888,11 +6899,13 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       // without widening the handoff contract.
       ...(deckIdentity ? { deckIdentity } : {}),
       handoffIdempotencyKey: pending.idempotency_key,
+      ...(STUDIO_APP_TEXT_MARK_ENABLED ? { appText: appTextForSend(pending.text, true, pending.new_session_id) } : {}), // APP-TEXT-MARK: this message is the new session's box text
     })
     if (!sent) {
       handoffSubmissionInFlightRef.current.delete(submissionKey)
       return
     }
+    clearAppText(pending.new_session_id) // APP-TEXT-MARK: the message went out from the new session's box: what that box held has left it (flag off: does nothing)
 
     if (studioShell) {
       const retained = markStudioHandoffSubmitted(pending, {
@@ -8004,6 +8017,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                         {...(studioShell && process.env.NEXT_PUBLIC_STUDIO_WELCOME_POLISH === 'true' ? { studioWelcomeGreeting: { name: user?.name ?? null } } : {})}
                         connectionState={studioShell ? undefined : connected ? 'connected' : connecting ? 'connecting' : wsError ? 'error' : 'disconnected'}
                         onDraftPrompt={text => {
+                          if (!inputMessage.trim()) placeAppText(text) // APP-TEXT-MARK: a starter goes straight into an empty box (into a box with words it waits as the brief card, placed when used)
                           if (inputMessage.trim()) setWorkflowBrief(text)
                           else { setInputMessage(text); requestAnimationFrame(() => textareaRef.current?.focus()) }
                         }}

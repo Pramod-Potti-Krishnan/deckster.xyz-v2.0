@@ -53,9 +53,10 @@ import { stripBulkEditUndo } from './studio-bulk-edit-undo-strip.mjs' // stacked
 import { STACKED_PASS3_FILES } from './studio-library-manage-harness.mjs'
 import { stripLaunchWording } from './studio-launch-wording-strip.mjs' // NEXT_PUBLIC_STUDIO_LAUNCH_WORDING (launched wording): its flag-gated edits come out first, before every older change's strip
 import { stripComposeEntitlement } from './studio-compose-entitlement-strip.mjs' // stacked after #475: Add Slide compose signs its user puts its .env.example block between this one and # PASS2 ADMIN
+import { stripAppText } from './studio-app-text-strip.mjs' // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out of every file this proof reads, before any other change's
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = rel => stripLaunchWording(rel, fs.readFileSync(path.join(root, rel), 'utf8'))
+const read = rel => stripLaunchWording(rel, stripAppText(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above
 const readWithoutComposeEntitlement = rel => stripComposeEntitlement(rel, read(rel)) // stacked after #475: Add Slide compose signs its user (STUDIO_COMPOSE_ENTITLEMENT_ENABLED) adds lines to .env.example and the compose route only; this reads a file without them
 const sha = text => crypto.createHash('sha256').update(text).digest('hex')
 const plain = value => JSON.parse(JSON.stringify(value === undefined ? null : value))
@@ -568,7 +569,7 @@ async function staticChecks() {
   })
   await check('page and .env.example: one import, one hook call after the session hook, one flag branch in onSessionDirective; the flag documented once, right before # PASS2 ADMIN', () => {
     const stripThumbnailLastGood = (rel, text) => stripThumbnailLastGoodOwn(rel, stripBulkEditUndo(rel, text)) // stacked after #475: the thumbnail last good strip and, inside it, the bulk edit + chat undo strip (both later PRs' lines); the read below is unchanged
-    const read = rel => stripComposeEntitlement(rel, rel === ENV ? stripVersionHistoryDeckOnly(rel, stripPublishReviewFit(rel, stripPaymentsOpenSoon(rel, stripDuplicateCopyTitle(rel, stripThumbnailLastGood(rel, fs.readFileSync(path.join(root, rel), 'utf8')))))) : fs.readFileSync(path.join(root, rel), 'utf8')) // stacked after #475: the later .env.example blocks (NEXT_PUBLIC_STUDIO_PUBLISH_REVIEW_FIT, NEXT_PUBLIC_STUDIO_VERSION_HISTORY_DECK_ONLY, STUDIO_COMPOSE_ENTITLEMENT_ENABLED) come out first, so this block is still right before # PASS2 ADMIN // stacked after #475: so does the payments open soon block (NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON)
+    const read = rel => stripComposeEntitlement(rel, rel === ENV ? stripVersionHistoryDeckOnly(rel, stripPublishReviewFit(rel, stripPaymentsOpenSoon(rel, stripDuplicateCopyTitle(rel, stripThumbnailLastGood(rel, stripAppText(rel, fs.readFileSync(path.join(root, rel), 'utf8'))))))) : stripAppText(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // stacked after #475: the later .env.example blocks (NEXT_PUBLIC_STUDIO_PUBLISH_REVIEW_FIT, NEXT_PUBLIC_STUDIO_VERSION_HISTORY_DECK_ONLY, STUDIO_COMPOSE_ENTITLEMENT_ENABLED) come out first, so this block is still right before # PASS2 ADMIN // stacked after #475: so does the payments open soon block (NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above
     const page = read(PAGE)
     assert.equal((page.match(/^import \{ STUDIO_NEW_DECK_HANDOFF_SEND_ENABLED, useStudioNewDeckHandoffSend \} from '@\/hooks\/use-studio-new-deck-handoff-send'$/gm) || []).length, 1)
     assert.equal((page.match(/useStudioNewDeckHandoffSend\(/g) || []).length, 1)

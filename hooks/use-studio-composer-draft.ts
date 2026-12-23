@@ -10,6 +10,7 @@ import {
   writeComposerDraft,
   type ComposerDraftStorage,
 } from '@/lib/studio-composer-draft'
+import { appTextRestored } from '@/lib/studio-app-text' // APP-TEXT-MARK (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED; default off): which words Studio placed in the box a restored draft holds
 
 export interface UseStudioComposerDraftOptions {
   enabled: boolean
@@ -43,6 +44,7 @@ export function useStudioComposerDraft({ enabled, owner, sessionId, value, setVa
     restoredKeyRef.current = key
     if (!key) return
     const plan = planComposerDraftRestore(previous, key, valueRef.current, readComposerDraft(sessionStorageOrNull(), key))
+    if (plan.set && sessionId) appTextRestored(sessionId, plan.text) // APP-TEXT-MARK: a draft put back in the box (a reload, a return to a session); the memory of what Studio placed in it is found again, or the whole draft is listed (flag off: does nothing)
     if (plan.set) {
       // The box is about to change; the write for THIS commit would save the old text (or the empty box a reload starts with) over it.
       skipWriteKeyRef.current = key

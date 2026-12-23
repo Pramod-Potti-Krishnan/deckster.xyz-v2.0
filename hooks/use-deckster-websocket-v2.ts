@@ -63,6 +63,7 @@ import { STUDIO_THINKING_LEVELS_ENABLED, type ThinkingLevel } from '@/lib/studio
 import { STUDIO_RESEARCH_SWITCH_ENABLED, researchOnWire } from '@/lib/studio-research-switch'; // RESEARCH-SWITCH (NEXT_PUBLIC_STUDIO_RESEARCH_SWITCH; default off)
 import { STUDIO_KNOWLEDGE_SEARCH_ON, knowledgeMessageFields, knowledgeSearchFrame, knowledgeSearchSession, type LocalDoc } from '@/lib/studio-knowledge-search'; // KNOWLEDGE-SEARCH (NEXT_PUBLIC_STUDIO_KNOWLEDGE_SEARCH with the Studio shell; default off)
 import { linkedItemIdsField } from '@/lib/connectors-gdrive-session-links';
+import { STUDIO_APP_TEXT_MARK_ENABLED, addAppTextField } from '@/lib/studio-app-text'; // APP-TEXT-MARK (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED; default off): data.app_text, the exact strings Studio itself put in the box
 import { studioCompanionOn, studioCompanionStore } from '@/lib/studio-companion'; // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2 with the Studio shell, default off): the conversation's companion on the handshake, and Director's echo of it
 import {
   buildControlEndpointFromWsUrl,
@@ -639,12 +640,14 @@ export interface UserMessage {
     thinking_level?: ThinkingLevel; // THINKING-LEVELS: the level the person picked (auto, fast, balanced, best, max; Best and Max run as Balanced for now, and build_mode carries the route that runs), additive: Director's logs show it (DIRECTOR-2 reads it; today Director ignores it); omitted unless the flag is on
     research?: 'on' | 'off'; // RESEARCH-SWITCH: the Research switch's state, additive (DIRECTOR-2 / KNOWLEDGE-3 read it; today Director ignores it): "on" when web search or deep research is on, else "off", always agreeing with web_search / deep_research below; sent only when the flag is on, absent = today's
     local_docs?: LocalDoc[]; knowledge?: { leave_out: string[]; keep_older: string[] }; // KNOWLEDGE-SEARCH: the browser's folder (top three files for the brief) on a typed message, and the person's choices on the plan's accept; both absent unless the flag is on
+    app_text?: string[]; // APP-TEXT-MARK: the exact strings Studio itself placed in the message box for this message (Director does not count them as typed); present only with the flag on and something placed
   };
 }
 
 export interface SendUserMessageOptions {
   /** P4-15 slice 3: Drive library item ids linked to this chat ([] clears). Dropped unless the session-links flag is on. */
   linkedItemIds?: string[];
+  appText?: readonly string[]; // APP-TEXT-MARK: the strings Studio placed in the box for this message (data.app_text); dropped unless the flag is on
   localDocs?: LocalDoc[]; // KNOWLEDGE-SEARCH: set by lib/knowledge-local.ts just before a typed send; dropped unless the flag is on
   /** Compact transcript echo for composed answers (Director stores it). */
   displayText?: string;
@@ -3601,6 +3604,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       if (BULK_EDIT_UNDO_CLIENT_CAPS.length > 0) addBulkEditUndoCaps(message.data as unknown as Record<string, unknown>); // BULK-EDIT-UNDO: bulk_edit1 / undo1 in client_caps, each with its own flag. Off: nothing.
       if (STUDIO_CHAT_COMMANDS_ENABLED) addChatCommandsFields(message.data as unknown as Record<string, unknown>, text); // CHAT-COMMANDS: mentions2 / commands1 in client_caps, the picked file / template / theme references whose token is still in the text, and the command hint. Off: nothing.
       if (CHAT_PARITY_CAPS.length > 0) addChatParityCaps(message.data as unknown as Record<string, unknown>); // CHAT-PARITY: themes1 / identity1 / templates1, after #522's element_edit1 / notes1, the bulk-edit caps and #532's mentions2 / commands1: the last caps line in client_caps, each with its own flag. Off: nothing.
+      if (STUDIO_APP_TEXT_MARK_ENABLED) addAppTextField(message.data as unknown as Record<string, unknown>, options?.appText); // APP-TEXT-MARK: data.app_text, the exact strings Studio placed in the box for this message, only when there are some. Off: nothing.
       if (typeof STUDIO_VOICE_CALL_UI_ENABLED !== 'undefined' && STUDIO_VOICE_CALL_UI_ENABLED) addVoiceCallFields(message.data as unknown as Record<string, unknown>, text); // VOICE-CALL: only the one armed voice turn (its exact words) gets data.mode "voice" and the cap voice1, after every other cap. Off, or any other message: nothing. (The typeof lets the older proofs that run buildUserMessage in a bare sandbox read this line without naming the flag there.)
       if (STUDIO_AGENT_MODE_ENABLED && (message.data as unknown as Record<string, unknown>).mode === 'voice' && message.data.build_mode === 'agent') message.data.build_mode = 'standard'; // AGENT-MODE-WIRE: PK ruling, a voice turn never starts an Agent run: one marked mode "voice" never carries build_mode "agent" (the page already gave it "standard"; this is the last line, for a send that got past it), so Director's opt-in is dropped, never kept or set. Flags off: nothing.
       return message;
