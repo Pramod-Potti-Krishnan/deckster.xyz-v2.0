@@ -20,6 +20,7 @@ import {
   type MentionSource, type MentionTrigger, type Resolution, type RunAction,
 } from '@/lib/studio-chat-commands'
 import { STUDIO_CHAT_COMMANDS_ENABLED, registerCommand, registerMention } from '@/lib/studio-chat-commands-wire'
+import { appendAppText } from '@/lib/studio-app-text' // APP-TEXT-MARK (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED; default off)
 import { useSyncExternalStore } from 'react' // CHAT-PARITY-VIEWER
 import { ChatParityRows } from '@/components/builder/chat/studio-chat-parity-viewer-menu' // CHAT-PARITY-VIEWER
 import { parityRows, runParity, subscribeViewerState, viewerStateSnapshot, type ParityEnv, type ParityResult, type ParityRow } from '@/lib/studio-chat-parity-viewer' // CHAT-PARITY-VIEWER
@@ -236,6 +237,7 @@ export function useStudioChatCommands(input: StudioChatCommandsInput): StudioCha
       registerCommand(resolution.command, resolution.pattern)
       setNote(null)
       input.setText(`${before}${resolution.text}`)
+      appendAppText(resolution.text) // APP-TEXT-MARK: the command's own pre-filled words were added to the box (Director does not count them as typed)
       focusEnd()
       return
     }
