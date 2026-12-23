@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url'
 import { stripResearcherOwnerProof } from './studio-researcher-owner-proof-strip.mjs'
 import { stripKnowledgeSearch } from './studio-knowledge-search-strip.mjs' // LATER-CHANGES: registry read (KNOWLEDGE-SEARCH): the Studio chat search moment (stacked after this change) marks lines in the hook; this proof reads the hook as the change before left it
+import { stripAppText } from './studio-app-text-strip.mjs' // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out of every file this proof reads, before any other change's
 
 const ROUTE = 'app/api/director/ws-token/route.ts'
 const HOOK = 'hooks/use-deckster-websocket-v2.ts'
@@ -440,7 +441,7 @@ async function main() {
   assertSame(cleanFrames(slow), [refresh(1), message], 'a closed socket cannot inherit a pending frame or turn')
 
   for (const file of [ROUTE, HOOK]) {
-    const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8').split('\n').filter(line => !/(?<![\w-])CHAT-V2-FIX-[A-Z](?![\w-])/.test(line)).join('\n') // CHAT-V2-FIX-R (PK-2012-P slice R): the hook's lines of the PK-2012-P slices (marked CHAT-V2-FIX-<letter>, pure insertions) come out first
+    const source = stripAppText(file, readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')).split('\n').filter(line => !/(?<![\w-])CHAT-V2-FIX-[A-Z](?![\w-])/.test(line)).join('\n') // CHAT-V2-FIX-R (PK-2012-P slice R): the hook's lines of the PK-2012-P slices (marked CHAT-V2-FIX-<letter>, pure insertions) come out first // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above
     const base = execFileSync('git', ['show', `54c5f70e0e02d5c43811b409d4d9bc358826ca37:${file}`], { cwd: root, encoding: 'utf8' })
     assert.equal(stripResearcherOwnerProof(file, stripKnowledgeSearch(file, source)) === base, true, `${file} strip restores the original source bytes`)
   }

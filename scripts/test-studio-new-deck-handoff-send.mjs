@@ -53,9 +53,10 @@ import { stripBulkEditUndo } from './studio-bulk-edit-undo-strip.mjs' // stacked
 import { STACKED_PASS3_FILES } from './studio-library-manage-harness.mjs'
 import { stripLaunchWording } from './studio-launch-wording-strip.mjs' // NEXT_PUBLIC_STUDIO_LAUNCH_WORDING (launched wording): its flag-gated edits come out first, before every older change's strip
 import { stripComposeEntitlement } from './studio-compose-entitlement-strip.mjs' // stacked after #475: Add Slide compose signs its user puts its .env.example block between this one and # PASS2 ADMIN
+import { stripAppText } from './studio-app-text-strip.mjs' // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out of every file this proof reads, before any other change's
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = rel => stripLaunchWording(rel, fs.readFileSync(path.join(root, rel), 'utf8'))
+const read = rel => stripLaunchWording(rel, stripAppText(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above
 const readWithoutComposeEntitlement = rel => stripComposeEntitlement(rel, read(rel)) // stacked after #475: Add Slide compose signs its user (STUDIO_COMPOSE_ENTITLEMENT_ENABLED) adds lines to .env.example and the compose route only; this reads a file without them
 const sha = text => crypto.createHash('sha256').update(text).digest('hex')
 const plain = value => JSON.parse(JSON.stringify(value === undefined ? null : value))
