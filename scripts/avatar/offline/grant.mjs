@@ -42,6 +42,15 @@ await check(409,{resolve:async()=>({...rights,active:true})})
 await check(503,{resolve:async()=>({...rights,costLimit:0})})
 await check(503,{socketUrl:socketUrl+'?key=x'})
 assert.equal(tickets,0)
+// A tick elapsing between validation and issue must not reject a fresh ticket.
+const delayed=await check(200,{issue:async input=>{t+=1;return deps.issue(input)}})
+gateway.open(delayed,binding,t,director).close()
+for(const lifetime of [0,-1,30001]){
+ await check(503,{issue:async()=>({status:200,value:{socketUrl,grant:'a'.repeat(36),expiresAt:t+lifetime}})})
+}
+for(const shift of [30000,-1]){
+ await check(503,{issue:async()=>{t+=shift;return {status:200,value:{socketUrl,grant:'b'.repeat(36),expiresAt:t+30000}}}})
+}
 const expired=await check(200);t+=30000
 assert.throws(()=>gateway.open(expired,binding,t,director))
 const other=await check(200);assert.throws(()=>gateway.open(other,{...binding,presenter:'bob'},t,director))

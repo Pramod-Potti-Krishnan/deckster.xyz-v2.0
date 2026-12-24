@@ -27,9 +27,24 @@ for(const capture of ['hold','hands_free']){
   stage='interrupt'
   await ask()
   await page.locator('canvas[data-scene-pose=present]').waitFor()
+  await button('Stop').evaluate(b=>b.addEventListener('click',()=>{
+    const start=performance.now()
+    window.cutProof={}
+    const read=()=>{
+      const c=document.querySelector('canvas[data-scene-id=gabe]')
+      if(c?.dataset.sceneMouth==='closed')window.cutProof.closedMs??=Math.ceil(performance.now()-start)
+      if(c?.dataset.scenePose==='rest')window.cutProof.restMs??=Math.ceil(performance.now()-start)
+      if(performance.now()-start<900)requestAnimationFrame(read)
+      else window.cutProof.done=true
+    }
+    requestAnimationFrame(read)
+  },{once:true,capture:true}))
   await button('Stop').click()
   await page.waitForFunction(()=>window.reviewTrace.guided.cancelled===1)
   assert.equal((await stats()).confirmed,0)
+  await page.waitForFunction(()=>window.cutProof?.done)
+  const cut=await page.evaluate(()=>window.cutProof)
+  assert(cut.closedMs<=100 && cut.restMs<=700)
   await page.locator('canvas[data-scene-pose=rest][data-scene-mouth=closed]').waitFor({timeout:700})
   for(let i=1;i<=3;i++){
     stage='follow-up-'+i
@@ -40,10 +55,10 @@ for(const capture of ['hold','hands_free']){
   const record=await stats()
   assert.deepEqual(record,{grants:1,commits:4,director:2,admitted:4,complete:3,cancelled:1,confirmed:3,standardSends:0,failures:0})
   assert.equal(errors.length,0)
-  console.log(JSON.stringify({capture,pass:true,...record}))
+  console.log(JSON.stringify({capture,pass:true,cut,...record}))
  }catch(e){
    failures++
-   console.log(JSON.stringify({capture,stage,pass:false,errors,code:e.name,detail:await page.locator('main').innerText().then(s=>s.slice(-340)),...await stats().catch(()=>({}))}))
+   console.log(JSON.stringify({capture,stage,pass:false,errors,code:e.name,cut:await page.evaluate(()=>window.cutProof),...await stats().catch(()=>({}))}))
  }finally{await page.close()}
 }
 }finally{await browser.close()}

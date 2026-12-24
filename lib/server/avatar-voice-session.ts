@@ -54,11 +54,14 @@ export async function sessionGrant(request:Request,deps?:GrantDependencies):Prom
    const socket=new URL(deps.socketUrl)
    if(socket.protocol!=='wss:'||socket.username||socket.password||socket.search||socket.hash||
       socket.pathname!=='/v1/studio/voice/realtime')return answer(503)
-   const now=deps.now()
+   const requestedAt=deps.now()
    const result=await deps.issue({...identity,...lock,...body,origin:deps.origin})
    if(result.status!==200)return answer(result.status===409?409:503)
    const {socketUrl,expiresAt,grant}=result.value
-   if(socketUrl!==deps.socketUrl||!Number.isSafeInteger(expiresAt)||expiresAt<=deps.now()||
+   // The Router mints the grant after the request. Compare its remaining
+   // lifetime at receipt, never add time to the issuer's expiry.
+   const now=deps.now()
+   if(now<requestedAt||now-requestedAt>=30000||socketUrl!==deps.socketUrl||!Number.isSafeInteger(expiresAt)||expiresAt<=now||
       expiresAt-now>30000||!/^[-a-zA-Z0-9_]{32,256}$/.test(grant))return answer(503)
    return answer(200,{v:1,socketUrl,expiresAt,grant})
  }catch{return answer(503)}
