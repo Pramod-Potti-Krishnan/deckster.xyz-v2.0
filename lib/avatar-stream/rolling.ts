@@ -1,5 +1,6 @@
 import {
   alignPhonesViterbi, compileArticulationPlan, extractSpeechFeatures, phoneDurationMs, tokenizeSpokenWords,
+  SPEECH_SHAPES_HOLD_SEC, SPEECH_SHAPES_STRONG_SEC,
   wordsToPhones, SPEECH_SHAPES_CONF_THRESHOLD, type ArticulationEventV2, type ArticulationPlanV2, type CompactCmuDict,
 } from '../avatar-speech-shapes'
 import { RATE } from './protocol'
@@ -117,19 +118,40 @@ export class RollingPlan {
       if (span && span.to === from) span.to = window.to
       else this.aligned.push({ from, to: window.to })
     }
+    // A corrected prefix can flip back to the previous vowel after only
+    // one frame. Only optional vowels can be deferred. Never defer a rest,
+    // protected opening or contact, or carry a fallback pose into alignment.
+    const openingFits = (time: number, shape: ArticulationEventV2['shape']) => {
+      const current = this.events.at(-1)!
+      if (window.degraded || (current.kind !== 'release' && current.kind !== 'vowel')
+        || !this.supports(current.atMs)) return true
+      if (this.events.at(-2)?.shape === shape && time - current.atMs < 120) return false
+      const minimum = current.shape === 'slight' ? SPEECH_SHAPES_HOLD_SEC : SPEECH_SHAPES_STRONG_SEC
+      return current.kind !== 'release' || time - current.atMs >= 1000 * minimum
+    }
     // A word may turn from provisional to aligned after its onset was
     // frozen. Catch up at the first mutable sample only if it is still audible.
     const boundary = window.events.findIndex(event => event.atMs >= from)
     const active = boundary < 0 ? window.events.at(-1) : window.events[boundary - 1]
     if (active && !window.events.some(event => event.atMs === from)
       && active.shape !== this.events.at(-1)?.shape && this.events.at(-1)!.atMs < from) {
-      if (active.kind === 'rest' || active.kind === 'vowel' ||
+      // A release can be in the frozen prefix of a newly arrived window while
+      // the previous window still holds the contact. Resume only its remaining
+      // opening, never a release from an unrelated or degraded interval.
+      const prior = this.events.at(-1)!
+      const release = !window.degraded && active.kind === 'release' && prior.kind === 'contact'
+        && active.soundFromMs < prior.soundToMs && prior.soundFromMs < active.soundToMs
+        && from >= Math.max(active.soundToMs, prior.soundToMs) - 20
+        && window.events.some(contact => contact.kind === 'contact' && contact.shape === prior.shape
+          && contact.soundFromMs === active.soundFromMs && contact.soundToMs === active.soundToMs)
+      if (release || active.kind === 'rest' || (active.kind === 'vowel' && openingFits(from, active.shape)) ||
         (active.kind === 'contact' && active.soundFromMs <= from && active.soundToMs > from + 20)) {
-        this.events.push({ ...active, atMs: from, blendMs: Math.min(20, active.blendMs) })
+        const limit = boundary < 0 ? window.to : window.events[boundary]!.atMs
+        this.events.push({ ...active, atMs: from, blendMs: Math.min(20, active.blendMs, limit - from) })
       }
     }
     for (const event of window.events) {
-      if (event.atMs < from || event.atMs >= window.to) continue
+      if (event.atMs < from || event.atMs >= window.to || (event.kind === 'vowel' && !openingFits(event.atMs, event.shape))) continue
       const previous = this.events.at(-1)!
       const changed = event.shape !== previous.shape || event.kind === 'contact' || event.kind === 'release'
       if (event.atMs > previous.atMs && changed) {

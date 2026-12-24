@@ -274,6 +274,54 @@ plan.merge({ from: 0,to: 190,events: [],degraded: true,confidence: 15 },50)
 assert.equal(plan.degradedMs(190),30)
 assert.equal(plan.supports(158),true)
 assert.equal(plan.supports(169),false)
+// The following acoustic window can arrive after the old plan has already
+// committed its closure. Recover the opening only after the freeze horizon.
+for (const shape of ['mbp','fv']) {
+  const contact = { atMs:40, kind:'contact', shape, blendMs:15, soundFromMs:70, soundToMs:154 }
+  const release = { atMs:134, kind:'release', shape:'ah', blendMs:40, soundFromMs:70, soundToMs:154 }
+  function update(cues, degraded=false) {
+    const track = new RollingPlan()
+    track.merge({from:0,to:158,events:[contact],degraded:false,confidence:.4},0)
+    const locked = track.snapshot(158)
+    track.merge({from:0,to:350,events:cues,degraded,confidence:degraded?15:.4},150)
+    const events=track.snapshot(350).events
+    assert.deepEqual(events.filter(c=>c.atMs<170),locked.events)
+    return events
+  }
+  assert.deepEqual(update([contact,release]).at(-1),{...release, atMs:170, blendMs:20})
+  const following={...contact,atMs:177,soundFromMs:200,soundToMs:240}
+  const dense=update([contact,release,following])
+  assert.deepEqual(dense.at(-2),{...release,atMs:170,blendMs:7})
+  assert.deepEqual(dense.at(-1),following)
+  for (const cues of [[release],[{...contact,shape:shape==='mbp'?'fv':'mbp'},release],
+    [contact,{...release,soundFromMs:140}], [contact,{...release,soundToMs:230}]]) {
+    assert.equal(update(cues).at(-1).kind,'contact')
+  }
+  assert.equal(update([contact,release],true).at(-1).kind,'contact')
+  const closed={atMs:170,shape:'closed',kind:'rest',blendMs:0}
+  assert.deepEqual(update([contact,release,closed]).at(-1),closed)
+}
+
+// Optional vowel reversals are distinct from protected releases and rests.
+{
+  const track = new RollingPlan()
+  const event = (atMs,shape) => ({...vowel(atMs),shape})
+  const push = (events,heard=0,to=420,degraded=false) =>
+    track.merge({from:0,to,events,degraded,confidence:degraded?15:.4},heard)
+  push([event(30,'oh'),event(130,'ah')])
+  push([event(30,'oh'),event(130,'ah'),event(175,'oh')],170)
+  assert.equal(track.snapshot(420).events.at(-1).shape,'ah')
+  push([event(30,'oh'),event(130,'ah'),event(250,'oh')],170)
+  assert.equal(track.snapshot(420).events.at(-1).shape,'oh')
+  const cut={kind:'rest',shape:'closed',atMs:260,blendMs:0}
+  push([cut],240)
+  assert.deepEqual(track.snapshot(420).events.at(-1),cut)
+  const next=event(440,'ah')
+  push([event(300,'ah'),event(400,'slight')],280,430,true)
+  push([next],420,650)
+  assert.deepEqual(track.snapshot(650).events.at(-1),next)
+}
+
 
 const cue = readAvatarBehaviorCues(report(), [line]).get(0)
 assert(cue)
