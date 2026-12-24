@@ -1,0 +1,5 @@
+{
+ "extends":"../../../tsconfig.json",
+ "compilerOptions":{"incremental":false,"types":["node","react","react-dom"],"baseUrl":"../../..","paths":{"@/*":["./*"]},"target":"ES2022"},
+ "include":["./*.tsx","../scene/*.tsx","../../../lib/avatar-*.ts","../../../lib/avatar-stream/*.ts","../../../app/api/avatar/**/*.ts","../../../components/studio-avatar-spawn/*.tsx","../../../components/publish/floating-presenter-tile.tsx","../../../components/builder/voice-call/*.tsx","../../../hooks/use-studio-voice-call.ts","../../../components/settings/profile-companions-section.tsx","../../../types/*.d.ts","../../../next-env.d.ts"]
+}
