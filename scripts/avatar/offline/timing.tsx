@@ -85,13 +85,25 @@ function frozenAcousticScore(frames:Paint[], audio:{rms:number[];durationMs:numb
 }
 
 function metrics(frames: Paint[], events: readonly ArticulationEventV2[], duration: number) {
+  const display:Paint[]=[];let cursor=0
+  for(let t=0;t<duration;t+=1000/60) {
+    while(cursor+1<frames.length&&frames[cursor+1].mediaMs<=t)cursor++
+    const frame=frames.length&&frames[0].mediaMs<=t?frames[cursor]:null
+    display.push(frame?{...frame,mediaMs:t}:{mediaMs:t,wallMs:0,mouth:'unknown',raster:null,amplitude:0,mode:'rest',heardSamples:null})
+  }
   const changes: Paint[] = []
-  for (const frame of frames) if (!changes.length || changes[changes.length-1].mouth !== frame.mouth) changes.push(frame)
+  for (const frame of display) if (!changes.length || changes[changes.length-1].mouth !== frame.mouth) changes.push(frame)
   let peak = 0, left = 1, reversals = 0
   for (let i=0;i<changes.length;i++) {
     while (left <= i && changes[i].mediaMs-changes[left].mediaMs >= 1000) left++
     if (i > 0) peak = Math.max(peak, i-left+1)
     if (i>=2 && changes[i].mouth===changes[i-2].mouth && changes[i].mediaMs-changes[i-2].mediaMs<=120) reversals++
+  }
+  let shortHolds100=0,shortSlightHolds180=0
+  for(let i=0;i<changes.length;i++) {
+    const item=changes[i],until=i+1<changes.length?changes[i+1].mediaMs:duration,hold=until-item.mediaMs
+    if(item.mouth!=='closed'&&item.mouth!=='unknown'&&hold<100-1e-6)shortHolds100++
+    if(item.mouth==='slight'&&hold<180-1e-6)shortSlightHolds180++
   }
   const contacts = events.filter((event): event is Extract<ArticulationEventV2,{kind:'contact'}> => event.kind==='contact')
   const lags: number[] = []; let missed=0
@@ -101,7 +113,7 @@ function metrics(frames: Paint[], events: readonly ArticulationEventV2[], durati
   }
   const quiet = frames.filter(frame => frame.amplitude <= .015)
   const closed = quiet.filter(frame => frame.mouth==='closed').length
-  return { transitions: Math.max(0,changes.length-1), meanChangesPerSecond: duration>0 ? Math.max(0,changes.length-1)*1000/duration : null,
+  return { displayGridHz:60,shortHolds100,shortSlightHolds180Diagnostic:shortSlightHolds180,transitions: Math.max(0,changes.length-1), meanChangesPerSecond: duration>0 ? Math.max(0,changes.length-1)*1000/duration : null,
     peakChangesPerSecond: peak, reversals120ms: reversals,
     plannedContacts:contacts.length, missedPlannedContacts:missed, maxAbsPlannedContactLagMs:lags.length ? Math.max(...lags.map(Math.abs)) : null,
     quietFrames:quiet.length, quietClosedRatio:quiet.length ? closed/quiet.length : null,
@@ -221,7 +233,7 @@ export function Timing() {
           await wait(controlMode ? 10000 : 200)
           capturing.current=false
           if (replaySource==='stream') {events=[...rolling.current.events.values()];duration=Math.max(duration,rolling.current.duration)}
-          const result = metrics(paints.current,events,duration)
+          const result = metrics(paints.current,events,decoded.durationMs)
           const frozen=frozenAcousticScore(paints.current,decoded)
           const alignedFrames=paints.current.filter(frame=>frame.mode==='aligned').length
           const fallbackFrames=paints.current.filter(frame=>frame.mode!=='aligned' && frame.mode!=='preroll').length
@@ -230,7 +242,7 @@ export function Timing() {
           const pauseFrames=rest.current.filter(frame=>frame.phase==='pause'), idleFrames=rest.current.filter(frame=>frame.phase==='idle')
           const controlResult=controlMode?{pauseStarted,pauseResumed,pauseFrames:pauseFrames.length,pauseClosed:pauseFrames.every(frame=>frame.mouth==='closed'),idleFrames:idleFrames.length,idleClosed:idleFrames.every(frame=>frame.mouth==='closed'),idleMouthRasters:new Set(idleFrames.map(frame=>frame.raster).filter(value=>value!==null)).size}:null
           const reasons:string[]=[]
-          if(controlMode&&(!pauseStarted||!pauseResumed||!pauseFrames.length||!controlResult?.pauseClosed||!idleFrames.length||!controlResult?.idleClosed))reasons.push('pause_or_idle')
+          if(controlMode&&(!pauseStarted||!pauseResumed||!pauseFrames.length||!controlResult?.pauseClosed||!idleFrames.length||!controlResult?.idleClosed||controlResult.idleMouthRasters!==1))reasons.push('pause_or_idle')
           if(earChanges.current)reasons.push('outside_mouth_change')
           if (!started || (replaySource==='prepared' ? mode!=='aligned' : alignedFrames===0)) reasons.push('alignment')
           if (workerWarm && preparationMs!==null && preparationMs>=50) reasons.push('worker_over_50ms')
@@ -248,6 +260,7 @@ export function Timing() {
           if (frozen.unknownSamples) reasons.push('unobserved_paint')
           if (result.meanChangesPerSecond !== null && result.meanChangesPerSecond>5) reasons.push('mean_cadence')
           if (result.peakChangesPerSecond>6 || result.reversals120ms) reasons.push('peak_or_reversal')
+          if (result.shortHolds100) reasons.push('hold_short')
           const fvContacts=events.filter(event=>event.kind==='contact'&&event.shape==='fv').length
           const controlApplicable=mutant==='none'?null:mutant==='drop-fv'?fvContacts>0:mutant==='stale'?staleAt.current>0&&idleFrames.length>0:mutant==='ear'?paints.current.length>0:true
           const controlDetected=mutant==='none'?null:mutant==='delay'?reasons.includes('acoustic_lag')||reasons.includes('planned_contact_lag'):mutant==='drop-fv'?fvContacts>0&&result.missedPlannedContacts>0:mutant==='stale'?!!controlResult&&!controlResult.idleClosed:earChanges.current>0
@@ -257,7 +270,7 @@ export function Timing() {
             trace:paints.current.map(frame=>[Math.round(frame.mediaMs),frame.mouth,frame.raster,Number(frame.amplitude.toFixed(4)),frame.mode,frame.heardSamples]),
             contacts:events.filter((event): event is Extract<ArticulationEventV2,{kind:'contact'}> => event.kind==='contact').map(event=>({atMs:event.atMs,soundFromMs:event.soundFromMs,soundToMs:event.soundToMs,shape:event.shape})),
             scope:'instrumented actual paint and media clock; 3×3 mouth-region hash is diagnostic, not independent visual approval',acceptance:'HELD',
-            held:['independent audible contacts and listening','full-mask pixel registration and negative controls','pause/idle and four negative controls']}
+            held:['independent audible contacts and listening','full-mask pixel registration and negative controls','full-canvas idle motion and soft-hold classification']}
         } finally { capturing.current=false;abort.abort();if (!completed) player.current?.stop();busy=false }
       },
     }
