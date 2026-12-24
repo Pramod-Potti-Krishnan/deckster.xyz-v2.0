@@ -6,6 +6,10 @@ type Support = 'branch' | 'wide-branch' | 'ledge' | 'floor'
 type Foot = readonly [left: number, right: number, bottom: number]
 type Bounds = readonly [left: number, top: number, right: number, bottom: number]
 
+// Native x coordinates of the protected center and the outer y limit of the gesture.
+// Only the sides change height. A side kept inside [left, right] stays at the center seam.
+type SilhouetteEdge = readonly [left: number, right: number, outerY: number]
+
 export interface SceneRig {
   support: Support
   rest: string
@@ -14,6 +18,8 @@ export interface SceneRig {
   /** Edges of the moving torso band. The speaking head and planted feet use rest pixels. */
   shoulders: number
   hips: number
+  raisedTips?: SilhouetteEdge
+  foldedTips?: SilhouetteEdge
   present: readonly string[]
   welcome: readonly string[]
   motion: Bounds
@@ -33,24 +39,29 @@ export const sceneRigs: Readonly<Record<string, SceneRig>> = {
   bob: {
     support: 'branch', rest: 'neutral', feet: [[244, 345, 702], [407, 512, 704]],
     eyes: 195, shoulders: 278, hips: 584, present: ['wing_right_1', 'wing_right_2', 'wing_right_3', 'present_1', 'present_2', 'present_3', 'present_4'], welcome: ['welcome_1', 'welcome_2', 'welcome_3', 'welcome_4'],
+    foldedTips: [300, 465, 633],
     motion: [50, 96, 690, 706], face: [0, 91, 607, 627], faceEyes: 250, faceCenter: 285, faceChin: 406,
     hash: '2acbbb4c5cf7322359988f555734959992e26c0c0f55373a08acd0ed147c1a45',
   },
   sage: {
     support: 'branch', rest: 'neutral', feet: [[268, 354, 703], [438, 525, 703]],
     eyes: 240, shoulders: 335, hips: 591, present: ['present_1', 'present_2', 'present_3', 'present_4'], welcome: ['welcome_1', 'welcome_2', 'welcome_3', 'welcome_4'],
+    raisedTips: [207, 561, 247], foldedTips: [304, 464, 656],
     motion: [72, 92, 689, 705], face: [33, 147, 722, 727], faceEyes: 380, faceCenter: 357, faceChin: 537,
     hash: 'c33df31df1cc760bbc6b71d2527963f56f05b325fac74b204969eef21b66b15c',
   },
   ember: {
     support: 'wide-branch', rest: 'neutral', feet: [[278, 363, 691], [392, 503, 702]],
     eyes: 255, shoulders: 334, hips: 580, present: ['present_1', 'present_2', 'present_3'], welcome: ['welcome_1', 'welcome_2', 'welcome_3'],
+    // Only open below the left wing. The other side carries the long resting tail.
+    raisedTips: [257, 527, 281], foldedTips: [324, 768, 644],
     motion: [143, 134, 733, 705], face: [243, 203, 762, 827], faceEyes: 398, faceCenter: 408, faceChin: 538,
     hash: '53e7a04fd0f84f4a78d639d9fd383c2de317bf5e4d9924e2e6f96404cf505cce',
   },
   rook: {
     support: 'branch', rest: 'neutral', feet: [[239, 365, 704], [392, 518, 704]],
     eyes: 199, shoulders: 295, hips: 587, present: ['present_1', 'present_2'], welcome: ['welcome_1', 'welcome_2'],
+    raisedTips: [262, 512, 249], foldedTips: [303, 469, 632],
     motion: [99, 94, 720, 705], face: [28, 116, 612, 652], faceEyes: 282, faceCenter: 307, faceChin: 426,
     hash: '46835a0f62901c7792b7aa332ccd8fe519614a7a0d232ad6c06131cd66fdc906',
   },
@@ -63,30 +74,35 @@ export const sceneRigs: Readonly<Record<string, SceneRig>> = {
   vera: {
     support: 'branch', rest: 'neutral', feet: [[252, 374, 704], [397, 519, 704]],
     eyes: 190, shoulders: 276, hips: 582, present: ['present_1', 'present_2'], welcome: ['welcome_1', 'welcome_2'],
+    raisedTips: [280, 488, 240], foldedTips: [320, 449, 618],
     motion: [81, 96, 689, 706], face: [68, 115, 590, 652], faceEyes: 267, faceCenter: 321, faceChin: 391,
     hash: 'aca2ec201398fa1a10dbd986bf3281ce4227930d2983e12af1140606573b79a7',
   },
   juno: {
     support: 'branch', rest: 'neutral', feet: [[230, 370, 705], [401, 541, 705]],
     eyes: 233, shoulders: 316, hips: 582, present: ['present_1', 'present_2', 'present_3'], welcome: ['welcome_1', 'welcome_2', 'welcome_3'],
+    raisedTips: [232, 536, 265], foldedTips: [276, 491, 626],
     motion: [37, 91, 726, 706], face: [9, 90, 749, 689], faceEyes: 312, faceCenter: 357, faceChin: 461,
     hash: '1b5e0b1bf355eb3b265d3db1bcd793be67d3357a75855dcf2495282e076d93df',
   },
   felix: {
     support: 'floor', rest: 'hold_calm', feet: [[257, 350, 705], [416, 508, 705]],
     eyes: 292, shoulders: 372, hips: 560, present: ['invite_hold'], welcome: ['welcome_1', 'welcome_2'],
+    raisedTips: [282, 496, 336],
     motion: [189, 134, 604, 705], face: [37, 21, 597, 487], faceEyes: 278, faceCenter: 306, faceChin: 427,
     hash: '168a15475d717d7c2751cd70c51dc52f20f0ac484cc9bcc66579e64ec4e0e406',
   },
   tao: {
     support: 'floor', rest: 'neutral', feet: [[263, 370, 705], [399, 506, 705]],
     eyes: 263, shoulders: 366, hips: 554, present: ['welcome_1', 'invite_hold'], welcome: ['welcome_1', 'welcome_2'],
+    raisedTips: [284, 483, 347],
     motion: [198, 133, 575, 705], face: [89, 40, 565, 501], faceEyes: 248, faceCenter: 329, faceChin: 414,
     hash: '213d7aa073c4544119a71f7fe05d4a9bf6c1034e59dd2ea5227881317d69cf5c',
   },
   ollie: {
     support: 'floor', rest: 'neutral', feet: [[252, 359, 705], [400, 509, 704]],
     eyes: 243, shoulders: 355, hips: 555, present: ['welcome_1', 'invite_hold'], welcome: ['welcome_1', 'welcome_2'],
+    raisedTips: [256, 509, 331],
     motion: [164, 132, 599, 705], face: [77, 40, 578, 501], faceEyes: 216, faceCenter: 327, faceChin: 373,
     hash: '33f9adbdcf698ee76ffccc1c1e5ee9d95958c047f8225ad96912a91d705d504e',
   },
@@ -99,6 +115,7 @@ export const sceneRigs: Readonly<Record<string, SceneRig>> = {
   ziggy: {
     support: 'floor', rest: 'neutral', feet: [[253, 360, 705], [403, 512, 705]],
     eyes: 288, shoulders: 399, hips: 570, present: ['welcome_1', 'invite_hold'], welcome: ['welcome_1', 'welcome_2'],
+    raisedTips: [240, 528, 350],
     motion: [142, 130, 617, 705], face: [42, 37, 659, 530], faceEyes: 286, faceCenter: 357, faceChin: 455,
     hash: '5d3ff6515be8734647fbd19889b66c97c032d88089ef1077a8613abd743ccd52',
   },

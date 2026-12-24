@@ -1,5 +1,5 @@
 import { fetchAvatarAsset, loadCastSource } from '@/lib/avatar-cast'
-import { checkedScene, paintSupport, sceneCamera, type CheckedScene, type ScenePack } from '@/lib/avatar-scene'
+import { checkedScene, paintSupport, sceneCamera, type CheckedScene, type SceneRig, type ScenePack } from '@/lib/avatar-scene'
 import { createHumanBehaviorPlaybackSampler } from '@/lib/avatar-human-behavior'
 import { loadCompanionPack, scopedPackRoot, type CompanionPackContext, type CompanionFraming } from '@/lib/studio-voice-call-ui'
 import { parseBirdMotionManifest, resolveCompanionClip, type BirdMotionManifest } from '@/lib/studio/voice/bird-motion'
@@ -50,15 +50,46 @@ type LiveScene = Pick<CompanionPlayerProps, 'getTimingSignal' | 'getHumanCallBeh
 const capabilities = { head: [], brows: [], deskRest: true, hands: ['present', 'welcome'] } as const
 
 /**
- * Pin the head, mouth registration and feet to the calm pose. Only the authored
- * wing/paw band changes. Complementary opacity at the two seams avoids exposed
- * shoulders, doubled feet and background bleed through opaque feathers.
+ * Keep the original blend across the neck and pelvis. At the sides the moving
+ * artwork must reach above raised thumbs and below the last folded feather.
+ * Otherwise a horizontal cut truncates the gesture AND keeps the resting tip.
+ * Coordinates and feathering are native pixels, independent of output DPR.
  */
-function registeredBody(size: BirdMotionManifest['size'], scene: CheckedScene,
+function gestureMatte(width: number, height: number, rig: CheckedScene['rig']) {
+  const matte = document.createElement('canvas')
+  matte.width = width
+  matte.height = height
+  const ctx = matte.getContext('2d')
+  if (!ctx) throw new Error('Canvas unavailable.')
+  const pixels = ctx.createImageData(width, height)
+  const { shoulders, hips, raisedTips, foldedTips } = rig
+  const reach = (x: number, edge: SceneRig['raisedTips']) =>
+    edge ? Math.min(1, Math.max(0, edge[0] - x, x - edge[1]) / 36) : 0
+  for (let x = 0; x < width; x++) {
+    const above = reach(x + .5, raisedTips)
+    const below = reach(x + .5, foldedTips)
+    const top = shoulders + above * ((raisedTips?.[2] ?? shoulders) - shoulders)
+    const bottom = hips + below * ((foldedTips?.[2] ?? hips) - hips)
+    // Keep the broad blend over clothing. Shorter outer fades fall in empty
+    // space so neither the old silhouette nor a translucent fingertip remains.
+    const rise = 24 - above * 8
+    const fall = 38 - below * 22
+    for (let y = Math.floor(top); y < Math.ceil(bottom); y++) {
+      const alpha = Math.max(0, Math.min(1, (y + .5 - top) / rise, (bottom - y - .5) / fall))
+      pixels.data[(y * width + x) * 4 + 3] = Math.round(255 * alpha)
+    }
+  }
+  ctx.putImageData(pixels, 0, 0)
+  return matte
+}
+
+/** Shared by the call canvas and the isolated, transparent silhouette proof. */
+export function registeredBody(size: BirdMotionManifest['size'], scene: CheckedScene,
   bitmap: (key: string) => ImageBitmap) {
   const { width, height } = size
   let result: HTMLCanvasElement | undefined
   let body: HTMLCanvasElement | undefined
+  let matte: HTMLCanvasElement | undefined
   let previous: string | undefined
   return (key: string) => {
     const resting = bitmap(scene.rest)
@@ -78,19 +109,13 @@ function registeredBody(size: BirdMotionManifest['size'], scene: CheckedScene,
     if (key === scene.rest) return result
     art.globalCompositeOperation = 'source-over'
     art.clearRect(0, 0, width, height)
-    const { shoulders, hips } = scene.rig
-    const matte = art.createLinearGradient(0, 0, 0, height)
-    matte.addColorStop(shoulders / height, 'transparent')
-    matte.addColorStop((shoulders + 24) / height, 'black')
-    matte.addColorStop((hips - 38) / height, 'black')
-    matte.addColorStop(hips / height, 'transparent')
+    // Compute once per loaded pack and only after its first real gesture.
+    matte ??= gestureMatte(width, height, scene.rig)
     art.drawImage(bitmap(key), 0, 0, width, height)
     art.globalCompositeOperation = 'destination-in'
-    art.fillStyle = matte
-    art.fillRect(0, 0, width, height)
+    art.drawImage(matte, 0, 0)
     context.globalCompositeOperation = 'destination-out'
-    context.fillStyle = matte
-    context.fillRect(0, 0, width, height)
+    context.drawImage(matte, 0, 0)
     context.globalCompositeOperation = 'lighter'
     context.drawImage(body, 0, 0)
     return result
