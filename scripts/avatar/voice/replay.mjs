@@ -9,6 +9,8 @@ import { execFileSync } from 'node:child_process'
 import { local } from './load.mjs'
 import { guard } from './resources.mjs'
 import { AnchorProbe } from './anchors.mjs'
+import { prefixCompiler } from './tracker.mjs'
+import { ConflictProof } from './conflict.mjs'
 
 const speech = local('lib/avatar-speech-shapes.ts')
 const rolling = local('lib/avatar-stream/rolling.ts')
@@ -123,7 +125,104 @@ function samples(wav, at) {
   return Float32Array.from({ length: (wav.length - at - 8) / 2 }, (_, i) => wav.readInt16LE(at + 8 + 2 * i) / 32768)
 }
 
-function simulate(pcm, text, delay, mode) {
+/**
+ * Compare once by shape and timing. In a tie the earlier still-available
+ * event wins. Count the same timing tolerances for contacts and openings.
+ */
+function compareEvents(baseline, rolling, kind) {
+  const expected = baseline.status === 'aligned' ? baseline.events.filter(event => event.kind === kind) : []
+  const observed = rolling.events.filter(event => event.kind === kind)
+  const differences = []
+  let followed = 0
+  for (const cue of expected) {
+    const index = observed.findIndex(event =>
+      event.shape === cue.shape && Math.abs(event.atMs-cue.atMs) <= 80)
+    if (index < 0) continue
+    const [actual] = observed.splice(index,1)
+    differences.push(actual.atMs-cue.atMs)
+    if (kind === 'contact' && rolling.events.some(event =>
+      event.kind === 'release' && event.atMs > actual.atMs && event.atMs <= actual.atMs+180)) followed++
+  }
+  return {
+    total:expected.length, matched:differences.length, near:differences.filter(value=>Math.abs(value) <= 40).length,
+    delay:differences.reduce((sum,value)=>sum+value,0), absolute:differences.reduce((sum,value)=>sum+Math.abs(value),0),
+    extra:observed.length, followed,
+  }
+}
+
+function mustReject(receiver, frame) {
+  const before = receiver.samples
+  let rejected = false
+  try { receiver.push(frame) } catch (error) { rejected = error.message === 'protocol' }
+  need(rejected && receiver.samples === before)
+}
+
+// Stop after output has begun, while the worklet still owns future samples.
+// Inject a packet and final control that were already queued before the stop.
+// A separate clock retains only the frame watermark delivered at cancellation.
+function stopProbe(pcm) {
+  const scope = { epoch:1, turn:2, part:1 }
+  const receiver = new MediaPart(scope)
+  const clock = new AudibleClock(24_000)
+  let Processor
+  let messages = 0
+  const device = {
+    currentFrame:0, sampleRate:24_000,
+    AudioWorkletProcessor:class {
+      port = { postMessage(span) { messages++; clock.add(span) }, close(){} }
+    },
+    registerProcessor(_id, ctor) { Processor = ctor },
+  }
+  runInNewContext(processorCode,device)
+  const output = new Processor({processorOptions:{ target:1920 }})
+  const send = data => output.port.onmessage({data})
+  const mono = new Float32Array(128)
+  const channels = [[mono]]
+  const source = Int16Array.from(pcm,n=>Math.round(n*32768))
+  const queue = Math.min(15,Math.floor(source.length/480)-1)
+  need(queue >= 6)
+  for (let index = 0; index < queue; index++) {
+    const first = index*480
+    send(receiver.push(mediaFrame(scope,index,first,source.subarray(first,first+480))))
+  }
+  const deadline = Math.min(1920,Math.floor(receiver.samples/2))
+  while (device.currentFrame < deadline) {
+    need(output.process([],channels))
+    device.currentFrame += mono.length
+  }
+  const heard = clock.at(device.currentFrame).heard
+  need(heard === device.currentFrame && heard > 0 && heard < receiver.samples)
+  const messagesAtCut = messages
+  send('stop')
+  receiver.invalidate()
+  const remaining = source.subarray(receiver.samples, receiver.samples+480)
+  mustReject(receiver,mediaFrame(scope,queue,receiver.samples,remaining))
+  let rejectedControl = false
+  try {
+    receiver.control({ ...scope, type:'part_end', totalSamples:receiver.samples })
+  } catch (error) {
+    rejectedControl = error.message === 'protocol'
+  }
+  need(rejectedControl)
+  mono.fill(0)
+  need(!output.process([],channels) && mono.every(value => value === 0))
+  need(messages === messagesAtCut && clock.at(device.currentFrame+4800).heard === heard)
+  return {cuts:1, latePackets:1, lateEnds:1, verifiedWatermarks:1}
+}
+
+function simulate(pcm, text, delay, mode, track = false) {
+  const compile = track ? prefixCompiler() : rolling.analyzeWindow
+  const control = mode === 'paced' && delay === 0
+  let rejectedDuplicates = 0
+  let rejectedLateFrames = 0
+  let verifiedEndStops = 0
+  let firstPart
+  let speechMarkers = 0
+  let supportedSpeechMarkers = 0
+  let arrivingContacts = 0
+  let arrivingReleases = 0
+  let passedContacts = 0
+  let transientContacts = 0
   const plan = new rolling.RollingPlan()
   const source = Int16Array.from(pcm, n => Math.max(-32768, Math.min(32767,Math.round(n * 32768))))
   const receiver = new MediaPart({ epoch:1, turn:1, part:1 })
@@ -174,12 +273,27 @@ function simulate(pcm, text, delay, mode) {
     const step = frame / 24
     device.currentFrame = frame
     if (pending && readyAt <= step) {
+      const cutoff = heard ? Math.ceil(heard/24)+20 : 0
+      for (const event of pending.events) {
+        if (event.kind === 'contact') {
+          arrivingContacts++
+          if (event.soundToMs < cutoff) passedContacts++
+          else if (event.atMs < cutoff) transientContacts++
+        }
+        if (event.kind === 'release') arrivingReleases++
+      }
       plan.merge(pending, heard / 24)
       pending = undefined
     }
     while (to < pcm.length && due(next) <= step) {
       const batch = source.subarray(to, to + 480)
-      send(receiver.push(mediaFrame(receiver.scope,next,to,batch)))
+      const packet = mediaFrame(receiver.scope,next,to,batch)
+      send(receiver.push(packet))
+      if (control && next === 0) firstPart = packet
+      if (control && next === 4) {
+        mustReject(receiver,packet)
+        rejectedDuplicates++
+      }
       to = receiver.samples
       if (to === pcm.length) send('end')
       next++
@@ -189,7 +303,9 @@ function simulate(pcm, text, delay, mode) {
       const first = Math.max(0, Math.floor(heard / 240)*240-7680)
       const prefix = delay === null ? '' : words.filter((_, i) => i * fullMs / words.length + delay <= Math.max(step,to/24 - 20)).join('')
       const started = performance.now()
-      const update = rolling.analyzeWindow({ pcm: pcm.subarray(first,to), text: prefix, offsetMs: first/24, final: to === pcm.length && delay !== null && prefix === text },dict)
+      const input = { pcm: pcm.subarray(first,to), text:prefix, offsetMs:first/24,
+        final:to === pcm.length && delay !== null && prefix === text }
+      const update = compile(input, dict, rolling.analyzeWindow) ?? rolling.analyzeWindow({ ...input, text:'' },dict)
       const took = performance.now() - started
       renderMs += took
       compilerMs = Math.max(compilerMs, took)
@@ -217,16 +333,42 @@ function simulate(pcm, text, delay, mode) {
         onset = (frame+i)/24
       }
     }
+    // Independent of the dynamic plan, compare only at samples that have
+    // reached the device. Absolute power uses the same threshold as quiet QA.
+    for (let i=first; i<first+span.written; i++) {
+      if (i % 240) continue
+      let power = 0
+      const start = Math.max(0,i-480)
+      const end = Math.min(i+480,pcm.length)
+      for (let sample=start;sample<end;sample++) power += pcm[sample]**2
+      if (power >= (end-start)*10**-4.5) {
+        speechMarkers++
+        if (plan.supports(i/24)) supportedSpeechMarkers++
+      }
+    }
     heard = cursor.heard
     played += span.written
     count++
     if (heard < first + span.written) lateMs += (first + span.written - heard)/24
   }
   need(heard === pcm.length && played === pcm.length && !open && !byteErrors)
+  if (control) {
+    const watermark = heard
+    receiver.control({ ...receiver.scope, type:'part_end', totalSamples:heard })
+    receiver.invalidate()
+    mustReject(receiver,firstPart)
+    rejectedLateFrames++
+    send('stop')
+    quantum.fill(0)
+    need(!output.process([],buffers) && quantum.every(value => value === 0))
+    need(clock.at(device.currentFrame+quantum.length*2).heard === watermark)
+    verifiedEndStops++
+  }
   need(firstContent !== null && firstMs !== null)
   const silenceAdjusted = onset - firstContent/24
   need(Math.abs(silenceAdjusted - firstMs) <= 0.01 || underruns>0)
-  return { dropped, repeated, byteErrors, count, extraMs: silenceAdjusted, highestBacklog, totalInput:source.length, lateMs, supportedWindows, silentWindows, compilerMs, plan: plan.snapshot(Math.ceil(fullMs)), firstMs, underruns, renderMs, degradedMs: plan.degradedMs(fullMs) }
+  return { dropped, repeated, byteErrors, count, rejectedDuplicates, rejectedLateFrames, verifiedEndStops,
+    speechMarkers, supportedSpeechMarkers, arrivingContacts, arrivingReleases, passedContacts, transientContacts, onsetMs:onset, contentMs:firstContent/24, extraMs: silenceAdjusted, highestBacklog, totalInput:source.length, lateMs, supportedWindows, silentWindows, compilerMs, plan: plan.snapshot(Math.ceil(fullMs)), firstMs, underruns, renderMs, degradedMs: plan.degradedMs(fullMs) }
 }
 
 function localApproved() {
@@ -246,11 +388,21 @@ function readBank() {
   const rows = JSON.parse(bytes.toString('utf8'))
   need(Array.isArray(rows) && rows.length === 36)
   bytes.fill(0)
+  const inputs = new Set()
+  const profiles = [0,0,0]
   for (const row of rows) {
+    need(Number.isInteger(row.group) && row.group >= 0 && row.group < 3)
+    profiles[row.group]++
+    need(!inputs.has(row.digest))
+    inputs.add(row.digest)
     const wave = Buffer.from(row.validated, 'base64')
+    const native = Buffer.from(row.native,'base64')
+    need(native.readUInt32LE(24) === 24000)
+    need(createHash('sha256').update(native).digest('hex') === row.rateDigest)
     need(wave.readUInt32LE(24) === 16000)
     need(createHash('sha256').update(wave).digest('hex') === row.digest)
   }
+  need(profiles.every(count => count === 12) && new Set(rows.map(row => row.text)).size === 12)
   return { capture:{ items:rows }, approved:{items:[]}, lines:rows.map(row => row.text) }
 }
 
@@ -261,14 +413,40 @@ async function main() {
   if (noMedia) {
     const sampleCounters = new Float32Array(24005)
     sampleCounters[160] = 1
+    const cue = { atMs:80, kind:'contact', shape:'mbp' }
+    const reference = { status:'aligned',events:[cue,{...cue,atMs:160},{...cue,shape:'fv',atMs:330}] }
+    const trial = compareEvents(reference,{events:[{...cue,atMs:120},{...cue,shape:'fv',atMs:411}]},'contact')
+    need(trial.matched===1 && trial.total===3 && trial.near===1 && trial.extra===1)
+    const protectedTimeline = { schema:2,status:'aligned',confidence:0,durationMs:500,events:[
+      {kind:'rest',atMs:0,shape:'closed',blendMs:0},
+      {kind:'contact',atMs:100,shape:'mbp',blendMs:10,soundFromMs:150,soundToMs:230},
+      {kind:'release',atMs:210,shape:'slight',blendMs:40,soundFromMs:150,soundToMs:230},
+      {kind:'contact',atMs:260,shape:'mbp',blendMs:20,soundFromMs:310,soundToMs:380},
+      {kind:'rest',atMs:380,shape:'closed',blendMs:0},
+    ] }
+    const proof = new ConflictProof()
+    proof.add(sampleCounters,24000,protectedTimeline,protectedTimeline)
+    need(proof.toJSON().visibleBothAndRapid===1)
+    const interrupted = stopProbe(sampleCounters)
     const results = []
+    const checker = prefixCompiler()
+    const noEnergy = checker({pcm:new Float32Array(24000),text:'Pause. ',offsetMs:0,final:false},dict,rolling.analyzeWindow)
+    need(noEnergy === null)
+    // An arbitrary unsigned device counter exercises the open-boundary branch.
+    for (let i = 0; i < sampleCounters.length; i++) sampleCounters[i] = i%127 / 128
+    const input = {pcm:sampleCounters, text:'A synthetic counter. ',offsetMs:0,final:false}
+    const initial = checker(input,dict,rolling.analyzeWindow)
+    const continuation = checker({...input,offsetMs:100},dict,rolling.analyzeWindow)
+    need([initial,continuation].every(update => !update || update.confidence < speech.SPEECH_SHAPES_CONF_THRESHOLD))
+    sampleCounters.fill(0)
+    sampleCounters[160] = 1
     for (const mode of ['paced','jitter','burst','stall','early']) {
-      const run = simulate(sampleCounters, 'Synthetic fixture only.', 0, mode)
+      const run = simulate(sampleCounters, 'Synthetic fixture only.', 0, mode,process.argv.includes('--probe'))
       results.push({ mode, count:run.count, frames: run.totalInput, dropped:run.dropped,
-        repeated:run.repeated, duplicatePower:run.byteErrors, underruns:run.underruns, firstMs:run.firstMs })
+        repeated:run.repeated, rejectedDuplicates:run.rejectedDuplicates, rejectedLateFrames:run.rejectedLateFrames, verifiedEndStops:run.verifiedEndStops, duplicatePower:run.byteErrors, underruns:run.underruns, firstMs:run.firstMs })
     }
     guard()
-    process.stdout.write(JSON.stringify({ schema:1, synthetic:true, results })+'\n')
+    process.stdout.write(JSON.stringify({ schema:2, synthetic:true, interrupted, results })+'\n')
     return
   }
   need(!process.env.VOICE_MINI_SOURCE_ONLY)
@@ -277,10 +455,18 @@ async function main() {
   const seen = new Set()
   const results = grid.map(() => [])
   const streaming = []
+  const stops = []
   const warm = []
   const anchors = new AnchorProbe()
+  const conflicts = new ConflictProof()
   const priors = [.05,.1,.2,.25,.375,.5,.6,.75,1].map(weight => ({ weight, recovered: 0, controlsAligned: 0, boundaryDriftOver20: 0, protected: 0 }))
   const run = process.argv.includes('--stream')
+  const probe = process.argv.includes('--probe')
+  const paired = process.argv.includes('--paired')
+  const controls = process.argv.includes('--mismatch')
+  need(!paired || (piped && !probe && controls))
+  need(!controls || piped)
+  const alternatives = [...new Set(lines)]
   const first = Number(process.env.VOICE_FIRST ?? 0)
   if (process.argv.includes('--push-bank')) {
     need(!piped && process.env.VOICE_TRANSIENT_PIPE === 'approved-local-session' && process.stdout.isTTY === undefined
@@ -302,11 +488,16 @@ async function main() {
       const native = decode(bytes, 24000)
       const group = capture.voices.indexOf(row.voice)
       need(group >= 0 && group < 3)
-      rows.push({ group, lineIndex: rows.length, text:row.text, validated:wav.toString('base64'), native:native.toString('base64'), digest:label.sha256 })
+      rows.push({
+        group, lineIndex: rows.length, text:row.text,
+        validated:wav.toString('base64'), native:native.toString('base64'),
+        digest:label.sha256, rateDigest:createHash('sha256').update(native).digest('hex'),
+      })
     }
     guard()
     // Descriptor three must be a dedicated pipe/socket supplied by the QA
     // operator. This branch refuses regular files and terminal destinations.
+    need(rows.length === 36 && seen.size === 36)
     const payload = Buffer.from(JSON.stringify(rows))
     let sent = 0
     while (sent < payload.length) sent += writeSync(3, payload, sent, payload.length-sent)
@@ -372,6 +563,8 @@ async function main() {
     if (full.status === 'aligned') {
       const notes = full.events
       const referencePlan = speech.buildArticulationPlan(row.text, pcm, 16_000, dict, { humanDetail:true, preserveReference:true })
+      const numericDigest = piped ? row.digest : approved.items.find(entry=>entry.id===id).sha256
+      conflicts.add(pcm,16000,referencePlan,full,numericDigest)
       const anticipation = speech.buildArticulationPlan(row.text, pcm, 16_000, dict, { humanDetail:true, retainLead:true })
       for (const [i,fps] of grid.entries()) {
         referenceScores[i].push(score(referencePlan, pcm,16000,fps))
@@ -442,40 +635,57 @@ async function main() {
       }
     }
     if (!run) continue
-    // Re-decode only after the source passes its pinned native-rate verification.
+    // Convert only after the source passes its pinned native-rate verification.
     const native = piped ? Buffer.from(row.native,'base64') : decode(Buffer.from(row.base64, 'base64'), 24_000)
     const at = native.indexOf('data')
     need(at > 0 && native.readUInt32LE(24) === 24_000)
     const converted = samples(native, at)
+    stops.push(stopProbe(converted))
     const baseline = speech.buildArticulationPlan(row.text, converted, 24_000, dict, { humanDetail: true })
-    for (const [delay, mode] of [[-100, 'paced'],[0, 'paced'],[300, 'paced'],[null, 'paced'],[0,'jitter'],[0,'burst'],[0,'stall'],[0,'early']]) {
+    const scenarios = [[-100,'paced'],[0,'paced'],[300,'paced'],[null,'paced'],
+      [0,'jitter'],[0,'burst'],[0,'stall'],[0,'early']]
+    if (controls) scenarios.push([0,'wrong'])
+    const compilers = paired ? [false,true] : [probe]
+    for (const [delay, mode] of scenarios) {
+      if (mode === 'paced' && delay === -100) guard()
       if (subset && (mode !== 'paced' || delay !== 0)) continue
-      const play = simulate(converted, row.text, delay, mode)
-      const rowScore = score(play.plan, converted, 24_000, 60)
-      const reference = baseline.status === 'aligned' ? baseline.events.filter(event => event.kind === 'contact') : []
-      const available = play.plan.events.filter(event => event.kind === 'contact')
-      let hits = 0
-      for (const referenceCue of reference) {
-        const index = available.findIndex(cue => cue.shape === referenceCue.shape && Math.abs(cue.atMs - referenceCue.atMs) <= 80)
-        if (index < 0) continue
-        available.splice(index,1)
-        hits++
+      const script = mode === 'wrong' ? alternatives[(alternatives.indexOf(row.text)+1)%alternatives.length] : row.text
+      if (mode === 'wrong') need(script && script !== row.text)
+      for (const track of compilers) {
+        const play = simulate(converted, script, delay, mode, track)
+        const rowScore = score(play.plan, converted, 24_000, 60)
+        const contacts = compareEvents(baseline,play.plan,'contact')
+        const releases = compareEvents(baseline,play.plan,'release')
+        streaming.push({
+          method: track ? 'prefix':'live',
+          group: piped ? row.group : capture.voices.indexOf(row.voice),
+          ...rowScore, delay, mode, firstMs:play.firstMs, underruns:play.underruns,
+          byteErrors: play.byteErrors, totalInput:play.totalInput, count:play.count, extraMs:play.extraMs,
+          supportedWindows: play.supportedWindows, silentWindows: play.silentWindows, compilerMs: play.compilerMs,
+          dropped: play.dropped, duplicated: play.repeated,
+          degradedMs: Math.round(play.degradedMs), heardMs: Math.round(converted.length / 24),
+          reference:contacts.total, matched:contacts.matched, near:contacts.near, releases:contacts.followed,
+          plannedOnUnsupported:baseline.status === 'aligned' ? 0 : contacts.extra,
+          planContactMisses:contacts.total-contacts.matched, onsetMs:play.onsetMs, contentMs:play.contentMs,
+          zeroPlanHits:Number(contacts.total>0 && !contacts.matched),
+          contactSignedMs:contacts.delay, contactErrorMs:contacts.absolute,
+          releaseCount:releases.total, releaseHits:releases.matched, releaseNear:releases.near,
+          releaseSignedMs:releases.delay, releaseErrorMs:releases.absolute, releaseExtras:releases.extra,
+          rejectedDuplicates:play.rejectedDuplicates, rejectedLateFrames:play.rejectedLateFrames, verifiedEndStops:play.verifiedEndStops,
+          speechMarkers:play.speechMarkers, supportedSpeechMarkers:play.supportedSpeechMarkers,
+          arrivingContacts:play.arrivingContacts, arrivingReleases:play.arrivingReleases,
+          passedContacts:play.passedContacts, transientContacts:play.transientContacts,
+          unmatched:contacts.extra, baselineAligned: baseline.status === 'aligned' ? 1 : 0,
+        })
       }
-      streaming.push({
-        group: piped ? row.group : capture.voices.indexOf(row.voice),
-        ...rowScore, delay, mode, firstMs:play.firstMs, underruns:play.underruns,
-        byteErrors: play.byteErrors, totalInput:play.totalInput, count:play.count, extraMs:play.extraMs,
-        supportedWindows: play.supportedWindows, silentWindows: play.silentWindows, compilerMs: play.compilerMs,
-        dropped: play.dropped, duplicated: play.repeated,
-        degradedMs: Math.round(play.degradedMs), heardMs: Math.round(converted.length / 24),
-        reference: reference.length, matched: hits,
-        unmatched: available.length, baselineAligned: baseline.status === 'aligned' ? 1 : 0,
-      })
     }
   }
   guard()
   const stats = (rows) => Object.fromEntries([
     'dropped','duplicated','underruns','degradedMs','heardMs','matched','unmatched','reference','baselineAligned','supportedWindows','silentWindows','totalInput','byteErrors','count',
+    'contactSignedMs','contactErrorMs','releaseCount','releaseHits','releaseNear','releaseSignedMs','releaseErrorMs','releaseExtras',
+    'near','releases','plannedOnUnsupported','planContactMisses','zeroPlanHits','speechMarkers','supportedSpeechMarkers','arrivingContacts','arrivingReleases',
+    'passedContacts','transientContacts','rejectedDuplicates','rejectedLateFrames','verifiedEndStops',
   ].map(key => [key,rows.reduce((n,r) => n+r[key],0)]))
   const percentile = (array, p) => array.toSorted((a,b) => a-b)[Math.max(0,Math.ceil(array.length*p)-1)]
   process.stdout.write(JSON.stringify({
@@ -485,7 +695,7 @@ async function main() {
       timeOrigin:'performance.now',deviceHz:24000,deviceQuantum:128,headphoneDelayMeasured:false,
       liveVoiceApproved:false,connectedTurns:0,castPixelReplays:0,licensedLines:12,voices:3 },
     provisional: 'plan-only', timingMs: { cold: warm[0], p50: percentile(warm.slice(1),.5), p95: percentile(warm.slice(1),.95), worst: Math.max(...warm.slice(1)) },
-    priors, layers, margin, anchors,
+    priors, layers, margin, anchors, conflicts,
     original: referenceScores.map(rows => aggregate(rows)),
     preserveLead: anticipatedScores.map(rows => aggregate(rows)),
     shortGaps: shortGaps.length,
@@ -512,8 +722,17 @@ async function main() {
     minimumSeparationMs: bounds.length ? Math.min(...bounds.map(pair => pair.width)) : null,
     minimumReversalBoundMs: bounds.length ? Math.min(...bounds.filter(pair=>pair.identical).map(pair => pair.window)) : null,
     shortestObligationMs: prior.length ? Math.min(...prior.map(row => row.headroom)) : null,
-    streaming: streaming.length ? { cases: streaming.length, firstP95Ms: percentile(streaming.map(row => row.firstMs),.95),
+    streaming: streaming.length ? { candidate:paired ? 'paired' : probe ? 'open prefix, overlap prior' : 'production window',
+      cases: streaming.length, firstP95Ms: percentile(streaming.map(row => row.firstMs),.95),
       ...stats(streaming),
+      cancellation: Object.fromEntries(['cuts','latePackets','lateEnds','verifiedWatermarks'].map(key =>
+        [key,stops.reduce((sum,row)=>sum+row[key],0)])),
+      deviceCounters: {
+        detectorDbFS:-45, detectorHopMs:10, detectorWindowMs:40, pacedBufferMs:80, stallDurationMs:250,
+        jitterMs:[0,40,-40,20,0,-30,30], firstContentMinimumAmplitude:.0057,
+        baselineContactComparisonMs:80, nearContactComparisonMs:40, checkedDelayedTextAtMs:[-100,0,300,null],
+        acousticWitnessesVerified:false, speechLabelsIndependentlyVerified:false,
+      },
       normalized: {
         source: '24k verified stock PCM',
         observedDevice: false,
@@ -521,13 +740,19 @@ async function main() {
         forcedControlOnly: true,
       },
       stockProfiles: [0,1,2].map(group => {
-        const rows = streaming.filter(row=>row.group===group && row.mode==='paced' && row.delay===0)
+        const rows = streaming.filter(row=>row.group===group && row.mode==='paced' && row.delay===0 && row.method===(probe?'prefix':'live'))
         return { group, cases:rows.length,...stats(rows) }
       }),
-      scenarios: [...new Set(streaming.map(row => row.mode + '/' + row.delay))].map(key => {
-        const rows = streaming.filter(row => row.mode + '/' + row.delay === key)
+      scenarios: [...new Set(streaming.map(row => row.method+'/'+row.mode + '/' + row.delay))].map(key => {
+        const rows = streaming.filter(row => row.method+'/'+row.mode + '/' + row.delay === key)
         return { key, cases:rows.length, ...stats(rows),
           firstMeanMs:rows.reduce((n,r) => n+r.firstMs,0)/rows.length,
+          overloadCases:rows.filter(row=>row.extraMs>150).length,
+          contentLocalP50Ms:percentile(rows.map(row=>row.extraMs),.5),
+          contentLocalWorstMs:Math.max(...rows.map(row=>row.extraMs)),
+          contentP50Ms:percentile(rows.map(row=>row.onsetMs),.5),
+          contentP95Ms:percentile(rows.map(row=>row.onsetMs),.95),
+          contentWorstMs:Math.max(...rows.map(row=>row.onsetMs)),
           firstP50Ms:percentile(rows.map(row=>row.firstMs),.5),
           audibleLocalP95Ms:percentile(rows.map(row=>row.extraMs),.95), p95Ms: percentile(rows.map(r => r.firstMs),.95), maxWorkerComputeMs: Math.max(...rows.map(r => r.compilerMs)), worstMs: Math.max(...rows.map(r=>r.firstMs)) }
       }) } : null,

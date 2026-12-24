@@ -56,3 +56,49 @@ The harness compares each rendered sample to the next authorized input sample,
 plus a separate source watermark check. The observed arrival time includes the
 initial media buffer and packet schedule. Actual wall-clock startup, acoustic
 output, jitter, module loading and raster fidelity require separate measurement.
+
+## Prefix experiment
+
+Keep the evaluator in the QA checkout. `--stream --mismatch --paired` expects a licensed
+pipe with all 36 approved rows. Both arms use the same 320 ms history, text arrival
+schedule, freeze horizon, quiet envelope, confidence cutoff, source clock and playback
+worklet. The worker simulation accounts for each observed compiler duration before
+letting an update change the plan. A frame budget overrun can cause an update to miss
+its chance. This models the compute boundary only.
+
+- `live` calls the shipped rolling compiler. `prefix` runs an experiment in
+  `tracker.mjs`. It uses open phone boundaries for unfinished speech, checks
+  agreement with its previous overlapping phones and admits an unfinished
+  closure only after at least 20 ms of acoustic evidence. The normal worker
+  has no import path to the experiment.
+- Each recording is also tested against the next distinct approved stock
+  text in input order. Track supported signal time and resulting contacts on
+  that mismatch. A contact that happens to coincide with the full plan in a
+  wrong-text row is a negative control.
+- Check every scheduled output sample, plus a separate cut with queued samples.
+  Count duplicate packet rejections, late packets, late part-end controls, and
+  watermark preservation. The stop check observes the worklet boundary.
+- `near` is the subset of one-use 80 ms contact matches within 40 ms. A
+  `releases` count means a later release within 180 ms exists. It cannot
+  establish release quality. `speechMarkers` uses 10 ms samples of 40 ms RMS
+  windows at −45 dBFS. Each support decision is read at playout. Totals
+  include quiet time in the separate degradation metric.
+- A whole-sentence fallback has no confident reference. Keep its attempted
+  contacts in `plannedOnUnsupported`. The added-buffer timer starts at the
+  first packet. `contentP95Ms` includes the recording's leading quiet.
+  `audibleLocalP95Ms` subtracts that leading interval.
+
+## Fixed-grid conflict receipt
+
+The native replay emits `conflicts` from the approved 16 kHz inputs. It retains the
+shortest same-contact return, the shortest return with all three events supported
+under both policies at 24, 30 and 60 Hz, and the shortest such return supported
+by a local two-sided power excursion. The numerical scorer keeps its original
+event-ownership rule. Print the pose sequence separately so that previous-side
+blends are visible in the diagnosis. The absolute acoustic energy probe never
+changes an alignment or an eligibility decision.
+
+Each reference key is HMAC-SHA256 using the 32 approved digest bytes and the
+ASCII string `a04-local-v1/firstStartMs/secondEndMs` with integer endpoints
+inserted. The diagnostic receipt keeps only aggregate counts, reference keys
+and timestamp grids. A listener must label audible events independently.
