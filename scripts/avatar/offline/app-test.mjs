@@ -63,15 +63,6 @@ while(queue.length){
   })
   await page.evaluate(()=>{
     const qa=window.avatarTest
-    const record=qa.metric
-    qa.timeline=[]
-    qa.metric=event=>{
-      const {stage,atMs,value}=event
-      if(['audio_ready','aligned','fallback','playing','first_pcm','first_audible','degraded_ms','buffer_ms','ended','interrupted','error'].includes(stage)){
-        qa.timeline.push([stage,Math.round(atMs),Math.round(performance.now()),Number.isFinite(value)?Math.round(value):null])
-      }
-      return record(event)
-    }
     const observer=new MutationObserver(()=>{
       const c=document.querySelector('canvas[data-scene-ready=true]')
       if(!c||c.dataset.sceneMouth==='closed'||c.dataset.sceneTiming==='rest')return
@@ -127,7 +118,8 @@ while(queue.length){
   const record=await report()
   const beats=playback.poses.filter((p,i,a)=>p!==initial&&a[i-1]===initial).length
   const sound=record.state.metrics
-  const correctMode=record.state.mode===mode&&(mode==='stream'?sound.first_pcm?.count===3&&!sound.error:!sound.first_pcm&&sound.playing?.count===3)
+  const observed=record.state.timeline.filter(([name])=>name==='playing').length===3&&Number.isFinite(record.state.firstMotion)
+  const correctMode=observed&&record.state.mode===mode&&(mode==='stream'?sound.first_pcm?.count===3&&!sound.error:!sound.first_pcm&&sound.playing?.count===3)
   const bodyMoved=playback.bodyPixels.some(hash=>hash!==playback.bodyPixels[0])
   const deskMotion=initial!=='rest'||(playback.bodyPixels.at(-1)===playback.bodyPixels[0]&&
     (playback.awayMs>=2000&&playback.awayMs<=3000))

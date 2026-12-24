@@ -8,10 +8,14 @@
     sessionStorage.setItem('avatarQAPlayback',selected)
   state.mode=sessionStorage.getItem('avatarQAPlayback')==='stream'?'stream':'standard'
   state.metrics={}
-  state.metric=({stage,atMs})=>{
+  state.timeline=[]
+  state.metric=({stage,atMs,value})=>{
     if(!/^[a-z_]{1,24}$/.test(stage)||!Number.isFinite(atMs))return
     const line=state.metrics[stage]??={count:0,firstMs:Math.round(atMs)}
     line.count++
+    if(state.timeline.length<256&&['audio_ready','aligned','fallback','playing','first_pcm','first_audible','degraded_ms','buffer_ms','ended','interrupted','error'].includes(stage)){
+      state.timeline.push([stage,Math.round(atMs),Math.round(performance.now()),Number.isFinite(value)?Math.round(value):null])
+    }
   }
   window.avatarTest = state
   // Real audio capture adapter, MediaRecorder and WAV conversion, with a stock
