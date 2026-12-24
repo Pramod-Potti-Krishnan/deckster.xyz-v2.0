@@ -5,6 +5,9 @@
 // Built dark behind NEXT_PUBLIC_STUDIO_COMP3_FLOATING_TILE_ENABLED (default OFF).
 // Uses ONLY @/ imports + react + lucide-react so published-viewer proofs load cleanly.
 
+import type { CompanionPlayerProps } from '@/components/builder/voice-call/companion-player'
+import { computeTileBoundsForSlide } from '@/lib/avatar-tile-playback'
+import type { DeckMediaTrack } from '@/lib/avatar-deck-playback'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Maximize2, Minimize2, Pause, Play, X } from 'lucide-react'
 import {
@@ -31,25 +34,15 @@ import {
 } from '@/lib/studio-comp3-floating-tile'
 import '@/components/publish/floating-presenter-tile.css'
 
-type CompanionPlayerDynamicProps = {
-  pack: string
-  scene: 'idle' | 'listening' | 'thinking' | 'speaking'
-  dance: boolean
-  framing: 'disc' | 'chest' | 'full'
-  size: number
-  maxWidth?: number
-  tight?: boolean
-  reducedMotion: boolean
-  getLevel: () => number
-  panelWidth?: number
-  panelHeight?: number
-  backgroundRoom?: Comp3Room
-  darkTheme?: boolean
+type CompanionPlayerComponent = React.ComponentType<CompanionPlayerProps>
+
+interface DeckTilePlayback extends DeckMediaTrack {
+  presenter: Pick<CompanionPlayerProps, 'scenePack' | 'packContext' | 'stockHumanCall' | 'mayaCallUpgrade'>
+  onHide: () => void
 }
 
-type CompanionPlayerComponent = React.ComponentType<CompanionPlayerDynamicProps>
-
 export interface FloatingPresenterTileProps {
+  playback?: DeckTilePlayback
   /** Deck slug or session identifier used for per-deck AV-G8 opt-in lookup */
   deckKey: string
   /** Optional companion display name (defaults to "Felix") */
@@ -87,6 +80,7 @@ function detectDocumentDarkTheme(): boolean {
 
 export function FloatingPresenterTile({
   deckKey,
+  playback,
   companionName = 'Felix',
   companionId = 'felix',
   caption,
@@ -127,11 +121,16 @@ export function FloatingPresenterTile({
   const [darkTheme, setDarkTheme] = useState<boolean>(() =>
     typeof darkThemeOverride === 'boolean' ? darkThemeOverride : detectDocumentDarkTheme(),
   )
-  const [playing, setPlaying] = useState<boolean>(false)
+  const [localPlaying, setPlaying] = useState<boolean>(false)
+  const playing = playback ? playback.playing : localPlaying
   const [hidden, setHidden] = useState<boolean>(false)
   const [tileSize, setTileSize] = useState<TileSize>(() =>
-    computeDefaultTileSizeForSlide(slideRect.width),
+    playback ? computeTileBoundsForSlide(slideRect.width).defaultSize : computeDefaultTileSizeForSlide(slideRect.width),
   )
+  const mediaTile = Boolean(playback)
+  useEffect(() => {
+    if (mediaTile) setTileSize(computeTileBoundsForSlide(slideRect.width).defaultSize)
+  }, [slideRect.width, mediaTile])
   const [userCorner, setUserCorner] = useState<TileCorner | null>(null)
   const [userMinimized, setUserMinimized] = useState<boolean | null>(null)
   const [dragOffset, setDragOffset] = useState<{ x: number; y: number } | null>(null)
@@ -200,40 +199,33 @@ export function FloatingPresenterTile({
   }, [excludedRects, qaOpen, slideRect.width, slideRect.height])
 
   const placement = useMemo(
-    () =>
-      pickEmptiestCorner(
-        slideRect,
-        contentRects,
-        tileSize,
-        TILE_CORNER_MARGIN_PX,
-        effectiveExcludedRects,
-      ),
+    () => pickEmptiestCorner(slideRect, contentRects, tileSize, TILE_CORNER_MARGIN_PX, effectiveExcludedRects),
     [slideRect, contentRects, tileSize, effectiveExcludedRects],
   )
-
-  const activeCorner: TileCorner = useMemo(
-    () =>
-      resolveActiveTileCorner({
-        userCorner,
-        placementCorner: placement.corner,
-        slideRect,
-        tileSize,
-        marginPx: TILE_CORNER_MARGIN_PX,
-        excludedRects: effectiveExcludedRects,
-      }),
-    [userCorner, placement.corner, slideRect, tileSize, effectiveExcludedRects],
-  )
-  const minimized: boolean = userMinimized !== null ? userMinimized : placement.startMinimized
-
-  const chipSize = useMemo(
-    () => clampTileChipSize(TILE_CHIP_MAX_SIZE),
-    [],
-  )
-
-  const activeRect = useMemo<TileRect>(() => {
-    const size = minimized ? chipSize : tileSize
-    return cornerRectForSlide(slideRect, activeCorner, size, TILE_CORNER_MARGIN_PX)
-  }, [slideRect, activeCorner, minimized, chipSize, tileSize])
+  const activeCorner = resolveActiveTileCorner({
+    userCorner,
+    placementCorner: placement.corner,
+    slideRect,
+    tileSize,
+    marginPx: TILE_CORNER_MARGIN_PX,
+    excludedRects: effectiveExcludedRects,
+  })
+  const minimized = playback ? userMinimized === true || placement.startMinimized
+    : userMinimized !== null ? userMinimized : placement.startMinimized
+  const chipSize = mediaTile
+    ? { width: Math.max(1, Math.min(TILE_CHIP_MAX_SIZE.width, slideRect.width - 48)), height: 56 }
+    : clampTileChipSize(TILE_CHIP_MAX_SIZE)
+  const size = minimized ? chipSize : tileSize
+  // A dragged corner may be free on one slide and occupied on the next.
+  // A chip can also fit where the full tile did not, so check its real footprint.
+  const clear = (box: TileRect) => ![...contentRects, ...effectiveExcludedRects].some(obstacle =>
+    box.x < obstacle.x + obstacle.width && box.x + box.width > obstacle.x &&
+    box.y < obstacle.y + obstacle.height && box.y + box.height > obstacle.y)
+  const usableCorner = mediaTile ? [activeCorner, placement.corner, 'bottom-right', 'bottom-left', 'top-left', 'top-right']
+    .find(key => clear(cornerRectForSlide(slideRect, key as TileCorner, size, TILE_CORNER_MARGIN_PX))) as TileCorner | undefined
+    : activeCorner
+  const safeCorner = usableCorner ?? placement.corner
+  const activeRect = cornerRectForSlide(slideRect, safeCorner, size, TILE_CORNER_MARGIN_PX)
 
   const settingGeometry = useMemo(
     () => computeTileSettingGeometry(tileSize),
@@ -259,7 +251,11 @@ export function FloatingPresenterTile({
     }
   }, [shouldRender, hidden, minimized, PlayerComp])
 
-  const getPresenterLevel = useCallback(() => (playing ? 0.35 : 0), [playing])
+  const getPresenterLevel = useCallback(() => {
+    const signal = playback?.getTimingSignal()
+    if (playback) return signal?.active ? signal.getAmplitudeAt(signal.getAudioTimeMs()) : 0
+    return playing ? .35 : 0
+  }, [playing, playback])
 
   const handleDragPointerDown = useCallback(
     (event: React.PointerEvent<HTMLDivElement>) => {
@@ -325,10 +321,13 @@ export function FloatingPresenterTile({
     (event: React.PointerEvent<HTMLButtonElement>) => {
       const origin = resizeOriginRef.current
       if (!origin || origin.pointerId !== event.pointerId) return
-      const deltaX = event.clientX - origin.startX
-      setTileSize(resizeTileAspectLocked(origin.startSize, deltaX, slideRect.width))
+      const deltaX = (event.clientX - origin.startX) * (mediaTile && safeCorner?.endsWith('right') ? -1 : 1)
+      const requested = resizeTileAspectLocked(origin.startSize, deltaX, slideRect.width)
+      const { minSize, maxSize } = computeTileBoundsForSlide(slideRect.width)
+      const width = Math.max(minSize.width, Math.min(maxSize.width, origin.startSize.width + deltaX))
+      setTileSize(mediaTile ? { width, height: Math.round(width*9/16) } : requested)
     },
-    [slideRect.width],
+    [slideRect.width, mediaTile, safeCorner],
   )
 
   const handleResizePointerUp = useCallback((event: React.PointerEvent<HTMLButtonElement>) => {
@@ -337,8 +336,11 @@ export function FloatingPresenterTile({
     resizeOriginRef.current = null
   }, [])
 
-  if (!shouldRender || hidden) {
-    return null
+  if (!shouldRender || hidden) return null
+  if (playback && !usableCorner) {
+    return <button type="button" className="comp3-tile-chip" onClick={playback.toggle}>
+      {companionName} · AI presenter · {playing ? 'Pause' : 'Play'}
+    </button>
   }
 
   const displayX = dragOffset ? dragOffset.x : activeRect.x
@@ -351,9 +353,10 @@ export function FloatingPresenterTile({
     <div
       ref={rootRef}
       data-studio-comp3-tile="root"
-      data-comp3-corner={activeCorner}
+      data-comp3-corner={safeCorner}
       data-comp3-minimized={minimized ? 'true' : 'false'}
       data-comp3-room={room}
+      data-comp3-media={playback ? 'recording' : undefined}
       data-comp3-theme={darkTheme ? 'dark' : 'light'}
       data-comp3-playing={playing ? 'true' : 'false'}
       style={{
@@ -381,6 +384,7 @@ export function FloatingPresenterTile({
             type="button"
             className="comp3-chip-expand"
             onClick={() => setUserMinimized(false)}
+            disabled={mediaTile && placement.startMinimized}
             aria-label="Expand presenter"
           >
             <Maximize2 size={12} aria-hidden />
@@ -404,7 +408,7 @@ export function FloatingPresenterTile({
                 <button
                   type="button"
                   className="comp3-tile-btn"
-                  onClick={() => setPlaying((prev) => !prev)}
+                  onClick={() => playback ? playback.toggle() : setPlaying((prev) => !prev)}
                   aria-label={playing ? 'Pause narration' : 'Play narration'}
                   title={playing ? 'Pause narration' : 'Play narration'}
                 >
@@ -422,7 +426,7 @@ export function FloatingPresenterTile({
                 <button
                   type="button"
                   className="comp3-tile-btn"
-                  onClick={() => setHidden(true)}
+                  onClick={() => { playback?.onHide(); setHidden(true) }}
                   aria-label="Hide presenter"
                   title="Hide presenter"
                 >
@@ -437,10 +441,13 @@ export function FloatingPresenterTile({
             >
               {PlayerComp ? (
                 <PlayerComp
+                  {...(playback?.presenter ?? {})}
+                  getTimingSignal={playback?.getTimingSignal}
+                  getHumanCallBehavior={playback?.getHumanCallBehavior}
                   pack={companionId}
                   scene={playing ? 'speaking' : 'idle'}
                   dance={false}
-                  framing="chest"
+                  framing={playback ? 'full' : 'chest'}
                   size={tileSize.height}
                   maxWidth={tileSize.width}
                   reducedMotion={false}
@@ -451,6 +458,7 @@ export function FloatingPresenterTile({
                   darkTheme={darkTheme}
                 />
               ) : (
+                playback ? <span role="status">Loading presenter…</span> :
                 <div className="comp3-tile-fallback-portrait" aria-hidden="true">
                   <span className="comp3-tile-avatar-disc">{initialLetter}</span>
                 </div>
