@@ -145,7 +145,7 @@ function handCues(cue: AuthoredCue, durationMs: number, streamedStartMs?: number
 /** One-shot admission on an arrived, still matching phrase. Future words and
  * estimated part duration must not trigger a gesture on their own. */
 export function bindStreamingBeat(
-  queued: QueuedAvatarBehavior, sentence: string, received: string, positionMs: number, bufferedThroughMs: number,
+  queued: QueuedAvatarBehavior, sentence: string, received: string, positionMs: number, bufferedThroughMs: number, complete = true,
 ) {
   const prefix = received.trim()
   if (!prefix || !sentence.startsWith(prefix)) return
@@ -162,9 +162,11 @@ export function bindStreamingBeat(
     }
     if (id.startsWith('offer-') && prefix.split(/\s+/u).length < 3) return
     const startMs = Math.max(160, positionMs + 20)
-    // At least a confirmed rise and recovery. A short tail stays still.
+    // Confirm the whole rise before admission. An unfinished part can carry
+    // the easing tail into its next packet. Only heard samples advance it.
     if (bufferedThroughMs - startMs < 920) return
-    return bindAvatarBehavior({ ...queued, streamedStartMs: startMs }, 'speech', Math.min(bufferedThroughMs, startMs + 1520))
+    const end = startMs + queued.cue.contextualHands.spanMs + 120
+    return bindAvatarBehavior({ ...queued, streamedStartMs: startMs }, 'speech', complete ? Math.min(bufferedThroughMs, end) : end)
   }
   // Authored tracks require an exact matching phrase and audio support.
   if (prefix !== sentence.trim() || !Array.isArray(queued.cue.hands)) return

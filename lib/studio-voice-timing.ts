@@ -40,6 +40,7 @@ export interface UtteranceTimingSignal {
   /** Centered raw-power silence independent of normalized motion level. */
   isSilentAt?: (ms: number) => boolean
   readonly stream?: boolean
+  readonly streamComplete?: boolean
   readonly degradedMs?: number
   getHeardSamples?: () => number
   streamedText?: () => string

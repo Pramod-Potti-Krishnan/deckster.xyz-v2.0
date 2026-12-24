@@ -54,10 +54,12 @@ export type HumanBehaviorPlaybackSample = {
   readonly identity: HumanBehaviorIdentity
   readonly plan: unknown
   /** The caller freezes the appropriate clock on pause or buffer and clears it on cancellation. */
+  readonly streaming?: boolean
   readonly clock: HumanBehaviorClock
 }
 
 export type HumanBehaviorPose = {
+  readonly returning?: true
   readonly head: Track<HumanHeadKind> | null
   readonly hands: Track<HumanHandKind> | null
   readonly brows: Track<HumanBrowKind> | null
@@ -166,7 +168,8 @@ export function sampleHumanBehavior(
 }
 
 /** Admit a completed plan once per playback epoch, including when the player is restarted or seeks. */
-export function createHumanBehaviorPlaybackSampler() {
+export function createHumanBehaviorPlaybackSampler(now: () => number = () => performance.now()) {
+  let release: { hand: Track<HumanHandKind>; at: number } | null = null
   let epoch = -1
   let active: BehaviorPlanV1 | null = null
   let headConsumed = false
@@ -177,8 +180,18 @@ export function createHumanBehaviorPlaybackSampler() {
   ): HumanBehaviorPose => {
     if (!playback) {
       active = null
+      // Keep only the last rendered limb weight, never the old turn or its
+      // audio. A truncated rise must reverse from here without a new peak.
+      if (release && !options.reducedMotion && capabilities.deskRest && capabilities.hands?.includes(release.hand.kind)) {
+        const t = Math.max(0, now() - release.at) / 440
+        if (t < 1) return { ...neutral, returning: true, hands: {
+          kind: release.hand.kind, progress: release.hand.progress * (1 - t*t*(3 - 2*t)),
+        } }
+      }
+      release = null
       return neutral
     }
+    release = null
     const { identity, clock } = playback
     if (!integer(identity.epoch) || identity.epoch < epoch) return neutral
     if (identity.epoch > epoch) {
@@ -198,6 +211,8 @@ export function createHumanBehaviorPlaybackSampler() {
       headConsumed = true
     }
     if (clock.phase === 'pre-speech' && headConsumed) return neutral
-    return sampleHumanBehavior(active, { ...clock, reducedMotion: reduced }, capabilities)
+    const pose = sampleHumanBehavior(active, { ...clock, reducedMotion: reduced }, capabilities)
+    if (playback.streaming && pose.hands) release = { hand: pose.hands, at: now() }
+    return pose
   }
 }

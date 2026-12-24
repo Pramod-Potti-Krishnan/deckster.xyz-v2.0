@@ -115,10 +115,11 @@ export function createStockScene(
     const speaking = Boolean(signal?.active)
     const { sample: shape, memory: next } = readSpeechMouth(signal, live.getLevel(), now, speaking, live.reducedMotion, memory, true)
     memory = next
-    const { hands } = sample(live.getHumanCallBehavior?.() ?? null, capabilities, {
+    const playback = live.getHumanCallBehavior?.() ?? null
+    const { hands, returning } = sample(playback, capabilities, {
       audible: speaking, reducedMotion: live.reducedMotion || scene.tier === 'face',
     })
-    const sequence = hands && speaking ? scene[hands.kind] : []
+    const sequence = hands && (speaking || returning || playback?.streaming) ? scene[hands.kind] : []
     const pose = hands && sequence.length && hands.progress > 0
       ? sequence[Math.min(sequence.length-1, Math.floor(hands.progress * sequence.length))]!
       : scene.rest

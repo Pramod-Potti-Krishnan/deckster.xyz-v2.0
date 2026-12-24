@@ -35,7 +35,7 @@ const { AudibleClock, adjustBuffer } = local('lib/avatar-stream/clock.ts')
 const { RollingPlan, analyzeWindow } = local('lib/avatar-stream/rolling.ts')
 const { OfflineDirector, OfflineSessionRoute } = local('lib/avatar-stream/rehearsal.ts')
 const { bindStreamingBeat, readAvatarBehaviorCues } = local('lib/studio-avatar-behavior-cues.ts')
-const { compileHumanBehavior } = local('lib/avatar-human-behavior.ts')
+const { compileHumanBehavior, createHumanBehaviorPlaybackSampler } = local('lib/avatar-human-behavior.ts')
 const off = () => { throw new Error('unexpected external effect') }
 const flush = () => new Promise(done => setImmediate(done))
 
@@ -288,6 +288,28 @@ assert.equal(admitted.plan.hands[0].startMs,160)
 assert.equal(bindStreamingBeat(queued, line, 'Changed sentence.', 0, 1800),undefined)
 assert(action.hands[0].peakMs - action.hands[0].startMs >= 400)
 assert(action.hands[0].endMs - action.hands[0].peakMs <= 700)
+
+{
+  assert.equal(bindStreamingBeat(queued, line, line, 0, 1079, false),undefined)
+  const live = bindStreamingBeat(queued, line, line, 0, 1080, false)
+  assert.equal(live.plan.hands[0].endMs,1560)
+  assert.equal(bindStreamingBeat(queued, line, line, 0, 1080, true).plan.hands[0].endMs,960)
+  let now=0
+  const sample=createHumanBehaviorPlaybackSampler(()=>now)
+  const caps={deskRest:true,hands:['present'],head:[],brows:[]}
+  const options={audible:true,reducedMotion:false}
+  const item={...live,streaming:true,clock:{phase:'speech',positionMs:860}}
+  assert.equal(sample(item,caps,options).hands.progress,1)
+  now=1250
+  assert.equal(sample(item,caps,options).hands.progress,1)
+  now+=220
+  const tail=sample(null,caps,options)
+  assert.equal(tail.hands.progress,0.5)
+  assert(!tail.brows&&!tail.head&&tail.returning)
+  now+=220
+  assert.equal(sample(null,caps,options).hands,null)
+  assert.equal(sample(item,caps,options).hands,null)
+}
 
 let time = 0
 const lock = { origin: 'https://localhost', session: 'example', conversationId: 'example', presenter: 'stock', limit: 20 }

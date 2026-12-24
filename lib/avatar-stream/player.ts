@@ -107,6 +107,7 @@ export class StreamOutput {
     this.signal = {
       ...envelope,
       stream: true,
+      get streamComplete() { return owner.ended },
       getAmplitudeAt: ms => owner.volumeAt(ms),
       isSilentAt: ms => quietInRing(owner.recent, owner.part.samples, ms, owner.ended),
       streamedText: () => owner.draft,

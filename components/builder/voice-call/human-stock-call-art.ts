@@ -145,7 +145,7 @@ export async function loadHumanStockCallArt(
       }
       const pose = sample(playback, capabilities, { audible: speaking || audible, reducedMotion })
       const head = pose.head
-      const hand = speaking ? pose.hands : null
+      const hand = speaking || pose.returning || playback?.streaming ? pose.hands : null
       const frames = head ? behavior.head[head.kind] : hand ? behavior.hands.present : undefined
       const weight = head ? Math.sin(Math.PI * head.progress) ** 2 : hand?.progress ?? 0
       const index = frames ? Math.round(weight * frames.length) : 0

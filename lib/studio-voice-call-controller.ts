@@ -289,18 +289,18 @@ export class VoiceCallController {
         if (!signal.active) {
           // A stalled call holds its existing sample and starts no new beat.
           if (!behavior.playback || behavior.positionMs === undefined) return null
-          return { ...behavior.playback, clock: { phase: 'speech', positionMs: behavior.positionMs } }
+          return { ...behavior.playback, streaming: true, clock: { phase: 'speech', positionMs: behavior.positionMs } }
         }
         if (!behavior.playback && this.env.now() + 20 - this.lastBeatMs < 3000) return null
         const positionMs = Math.floor(signal.getAudioTimeMs())
         const firstBeat = !behavior.playback
         const playback = behavior.playback ??= bindStreamingBeat(
-          behavior.queued, this.playing.text, signal.streamedText?.() ?? '', positionMs, durationMs,
+          behavior.queued, this.playing.text, signal.streamedText?.() ?? '', positionMs, durationMs, signal.streamComplete,
         )
         if (!playback) return null
         if (firstBeat) this.lastBeatMs = this.env.now() + Math.max(20, 160 - positionMs)
         behavior.positionMs = positionMs
-        return { ...playback, clock: { phase: 'speech', positionMs } }
+        return { ...playback, streaming: true, clock: { phase: 'speech', positionMs } }
       }
       if (this.readyPlayback && !behavior.playback && behavior.queued.cue.contextualHands) {
         const start = this.env.now() - signal.getAudioTimeMs() + 160

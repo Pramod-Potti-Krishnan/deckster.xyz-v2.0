@@ -97,7 +97,7 @@ export async function loadMayaCallArt(tier: Tier, size: Size, face: CompanionFac
     }
     const pose = sample(playback, capabilities, { audible: speaking || audible, reducedMotion })
     const head = pose.head
-    const gesture = speaking ? pose.hands : null
+    const gesture = speaking || pose.returning || playback?.streaming ? pose.hands : null
     const phase = head ? Math.round(10 * Math.sin(Math.PI * head.progress) ** 2)
       : gesture ? Math.round(4 * gesture.progress) : 0
     const kind = phase ? (head ?? gesture)!.kind : 'rest'

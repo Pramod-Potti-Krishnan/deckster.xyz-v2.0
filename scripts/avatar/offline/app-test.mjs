@@ -108,7 +108,7 @@ while(queue.length){
   const correctMode=record.state.mode===mode&&(mode==='stream'?sound.first_pcm?.count===3&&!sound.error:!sound.first_pcm&&sound.playing?.count===3)
   const bodyMoved=playback.bodyPixels.some(hash=>hash!==playback.bodyPixels[0])
   const deskMotion=initial!=='rest'||(playback.bodyPixels.at(-1)===playback.bodyPixels[0]&&
-    (mode==='stream'||(playback.awayMs>=2000&&playback.awayMs<=3000)))
+    (playback.awayMs>=2000&&playback.awayMs<=3000))
   const pass=correctMode&&bodyMoved&&deskMotion&&record.state.played===3&&record.state.turns===1&&!record.state.errors.length&&!errors.length&&!record.refusals.some(path=>/:(?:\/api\/avatar|\/companions|\/api\/studio\/voice|\/avatar-stream|\/speech-shapes|\/_next\/static)\//.test(path))&&beats===2&&
    playback.pixels>3&&playback.mouths>3&&playback.poses.at(-1)===initial&&playback.final==='closed'
   if(!pass)fail++
