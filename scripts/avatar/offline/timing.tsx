@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { CompanionPlayer, type CompanionPlayerProps } from '@/components/builder/voice-call/companion-player'
 import { assetRoot, loadCastSource, type CastSource } from '@/lib/avatar-cast'
-import { SCENE_REVISION } from '@/lib/avatar-scene'
+import { SCENE_REVISION, sceneCamera, sceneRigs } from '@/lib/avatar-scene'
 import { mayaVideoCallPack } from '@/lib/avatar-pilot-call'
 import { isHumanCallId } from '@/lib/studio-human-call'
 import { browserVoiceEnv } from '@/lib/studio-voice-call-browser'
@@ -14,8 +14,12 @@ type Case = { id: string; tier: Tier; voice: 'ava' | 'andrew' | 'alloy'; lineInd
 type Row = { lineIndex: number; text: string }
 type Paint = { mediaMs: number; wallMs: number; mouth: string; raster: number | null; amplitude: number; mode:string; heardSamples:number|null }
 type Recordings = Map<number, string>
-const replaySource = new URLSearchParams(location.search).get('source') === 'stream' ? 'stream' : 'prepared'
+const query = new URLSearchParams(location.search)
+const replaySource = query.get('source') === 'stream' ? 'stream' : 'prepared'
+const controlMode = query.get('controls') === '1'
+const mutant = query.get('mutant') || 'none'
 const workerDurations:number[] = []
+const acousticCache = new Map<string,{rms:number[];durationMs:number}>()
 const shapes = new Set(['closed','slight','ah','ee','oh','oo','fv','mbp'])
 const wait = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 async function until(predicate: () => boolean, ms: number, code: string) {
@@ -35,6 +39,49 @@ window.Worker = class extends NativeWorker {
     if (message && typeof message === 'object' && 'pcm' in message) { worker.sent++; worker.started = performance.now() }
     super.postMessage(message, transferOrOptions as StructuredSerializeOptions)
   }
+}
+
+async function acoustic(blob:Blob, sha:string) {
+  const cached=acousticCache.get(sha); if(cached)return cached
+  const context=new AudioContext()
+  try {
+    const decoded=await context.decodeAudioData(await blob.arrayBuffer())
+    const channels=Array.from({length:decoded.numberOfChannels},(_,i)=>decoded.getChannelData(i))
+    const pcm=new Float32Array(decoded.length)
+    for (const channel of channels) for(let i=0;i<pcm.length;i++)pcm[i]+=channel[i]/channels.length
+    const rms:number[]=[], rate=decoded.sampleRate, half=Math.floor(.02*rate)
+    for(let k=0;k*.01<pcm.length/rate;k++) {
+      const center=Math.floor(k*.01*rate),lo=Math.max(0,center-half),hi=Math.min(pcm.length,center+half)
+      let power=0;for(let i=lo;i<hi;i++)power+=pcm[i]*pcm[i]
+      rms.push(hi>lo?Math.sqrt(power/(hi-lo)):0)
+    }
+    const result={rms,durationMs:pcm.length/rate*1000};acousticCache.set(sha,result);return result
+  } finally {await context.close()}
+}
+function frozenAcousticScore(frames:Paint[], audio:{rms:number[];durationMs:number}) {
+  const openness:Record<string,number>={closed:0,mbp:0,slight:.3,fv:.3,ah:1,ee:1,oh:1,oo:1}
+  const sampled:string[]=[];let fi=0, unknown=0, silent=0,closed=0,run=-1,pauseViolations=0
+  for(let i=0;i<audio.rms.length;i++) {
+    const t=i*10
+    while(fi+1<frames.length&&frames[fi+1].mediaMs<=t)fi++
+    const shape=frames.length && t>=frames[0].mediaMs ? frames[fi].mouth : 'unknown';sampled.push(shape)
+    if (!(shape in openness)) unknown++
+    if(audio.rms[i]<10**(-45/20)) {
+      silent++;if(shape==='closed')closed++;if(run<0)run=i
+      if(i-run>=15 && shape!=='closed')pauseViolations++
+    } else run=-1
+  }
+  let best:{lagMs:number;correlation:number}|null=null
+  for(let lag=-50;lag<=50;lag++) {
+    let n=0,sx=0,sy=0,sxx=0,syy=0,sxy=0
+    for(let i=Math.max(0,-lag);i<Math.min(audio.rms.length,audio.rms.length-lag);i++) {
+      const y=openness[sampled[i+lag]];if(y===undefined)continue
+      const x=audio.rms[i];n++;sx+=x;sy+=y;sxx+=x*x;syy+=y*y;sxy+=x*y
+    }
+    const denom=Math.sqrt((n*sxx-sx*sx)*(n*syy-sy*sy))
+    if(denom>0){const correlation=(n*sxy-sx*sy)/denom;if(!best||correlation>best.correlation)best={lagMs:lag*10,correlation}}
+  }
+  return {durationMs:audio.durationMs,silentSamples:silent,quietClosedRatio:silent?closed/silent:null,pauseViolationSamples:pauseViolations,lagMs:best?.lagMs ?? null,correlation:best?.correlation ?? null,unknownSamples:unknown}
 }
 
 function metrics(frames: Paint[], events: readonly ArticulationEventV2[], duration: number) {
@@ -67,12 +114,21 @@ export function Timing() {
   const player = useRef<VoicePlayer | null>(null)
   const paints = useRef<Paint[]>([])
   const capturing = useRef(false)
+  const phase = useRef<'play'|'pause'|'idle'>('play')
+  const rest = useRef<{phase:string;mouth:string;raster:number|null;wallMs:number}[]>([])
+  const media = useRef<HTMLAudioElement|null>(null)
+  const lastSignal = useRef<ReturnType<NonNullable<VoicePlayer['timingSignal']>>>(null)
+  const staleAt = useRef(0)
+  const earChanges = useRef(0)
   const observed = useRef<{mouth:string;raster:number|null} | null>(null)
   const rolling = useRef<{duration:number;events:Map<string,ArticulationEventV2>}>({duration:0,events:new Map()})
   const [selected, select] = useState<{id:string;tier:Tier;source:CastSource} | null>(null)
   const [state, setState] = useState('loading')
   useEffect(() => {
     let alive=true, busy=false
+    const OriginalAudio=window.Audio
+    const ObservedAudio = class extends OriginalAudio { constructor(src?:string) {super(src);media.current=this} }
+    window.Audio=ObservedAudio as typeof Audio
     const instrumented=window as unknown as {__avatarTimingObserve?: (data:any)=>void}
     instrumented.__avatarTimingObserve = data => {
       if (!capturing.current || !data?.ok || !data.context) return
@@ -111,7 +167,7 @@ export function Timing() {
       return {source,lines}
     })
     const api = {
-      ready: async () => { const {source,lines}=await ready; return {source:replaySource, revision:source.revision, ids:source.entries.map(e=>e.id), tiers:['motion','face'], voices:['ava','andrew','alloy'], lineIndices:[...lines.keys()].sort((a,b)=>a-b)} },
+      ready: async () => { const {source,lines}=await ready; return {source:replaySource, controls:controlMode, mutant, revision:source.revision, ids:source.entries.map(e=>e.id), tiers:['motion','face'], voices:['ava','andrew','alloy'], lineIndices:[...lines.keys()].sort((a,b)=>a-b)} },
       run: async (item: Case) => {
         if (busy) throw new Error('case_busy')
         busy=true
@@ -121,6 +177,7 @@ export function Timing() {
           const {source,lines}=await ready
           if (!source.entries.some(entry=>entry.id===item.id) || !['motion','face'].includes(item.tier) ||
               !['ava','andrew','alloy'].includes(item.voice) || !Number.isInteger(item.lineIndex) || !lines.has(item.lineIndex)) throw new Error('case_invalid')
+          if (!['none','delay','drop-fv','stale','ear'].includes(mutant) || (controlMode && replaySource==='stream') || (mutant==='stale'&&!controlMode) || (mutant==='ear'&&(item.id!=='tao'||item.tier!=='motion'))) throw new Error('control_invalid')
           const text=lines.get(item.lineIndex)!
           flushSync(()=>select({id:item.id,tier:item.tier,source}))
           await until(()=>!!host.current?.querySelector('[data-studio-voice-companion="pack"] canvas'), 20000, 'painter_unavailable')
@@ -131,45 +188,69 @@ export function Timing() {
           const blob=await response.blob(); if (!blob.size) throw new Error('audio_empty')
           const hash=await crypto.subtle.digest('SHA-256',await blob.arrayBuffer())
           const audioSha256=Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,'0')).join('')
-          const speaker=player.current!; const prior=worker.received, firstWorker=workerDurations.length
+          const decoded=await acoustic(blob,audioSha256)
+          const speaker=player.current!; const prior=worker.received, firstWorker=workerDurations.length, workerWarm=worker.sent>0
           if (replaySource==='prepared') {
             speaker.prepareHumanSpeech?.(blob,text,abort.signal)
             await until(()=>worker.received>prior || worker.failed,15000,'alignment_timeout')
             if (worker.failed) throw new Error('worker_failed')
           }
           const preparationMs=replaySource==='prepared'?worker.elapsedMs:null
-          paints.current=[];rolling.current={duration:0,events:new Map()};capturing.current=true
+          paints.current=[];rest.current=[];earChanges.current=0;lastSignal.current=null;staleAt.current=0;phase.current='play';rolling.current={duration:0,events:new Map()};capturing.current=true
           let events: readonly ArticulationEventV2[] = [], duration=0, mode='rest', started=false
           const streamingMetrics:Record<string,number>={}
+          let pauseStarted=false,pauseResumed=false,pauseTimer:ReturnType<typeof setTimeout>|undefined
           await new Promise<void>((resolve,reject) => {
             const timer=setTimeout(()=>reject(new Error('audio_timeout')),25000)
             speaker.play(blob,{text,alignHumanSpeech:true,readyPlayback:true,stream:replaySource==='stream',
               measure(stage,value){if(typeof value==='number'&&Number.isFinite(value))streamingMetrics[stage]=value;else streamingMetrics[stage]=(streamingMetrics[stage]??0)+1},
-              onStart(){started=true;const signal=speaker.timingSignal?.();mode=signal?.speechMode ?? 'rest';duration=signal?.durationMs ?? 0;events=signal?.articulationPlan?.events ?? []},
-              onEnd(){clearTimeout(timer);resolve()},onError(){clearTimeout(timer);reject(new Error('audio_failed'))}})
+              onStart(){started=true;const signal=speaker.timingSignal?.();mode=signal?.speechMode ?? 'rest';duration=signal?.durationMs ?? 0;events=signal?.articulationPlan?.events ?? [];const open=events.find(event=>event.kind==='vowel');staleAt.current=open?open.atMs+open.blendMs+20:0
+                if(controlMode) pauseTimer=setTimeout(()=>{void (async()=>{
+                  const element=media.current;if(!element)throw new Error('pause_unavailable')
+                  phase.current='pause';element.pause();pauseStarted=true
+                  await wait(5000);if(abort.signal.aborted)return
+                  phase.current='play';await element.play();pauseResumed=true
+                })().catch(()=>reject(new Error('pause_resume_failed')))},Math.max(200,Math.min(900,duration/3)))
+              },
+              onEnd(){clearTimeout(timer);if(pauseTimer)clearTimeout(pauseTimer);resolve()},onError(){clearTimeout(timer);if(pauseTimer)clearTimeout(pauseTimer);reject(new Error('audio_failed'))}})
           })
+          phase.current='idle'
+          await wait(controlMode ? 10000 : 200)
           capturing.current=false
-          await wait(200)
           if (replaySource==='stream') {events=[...rolling.current.events.values()];duration=Math.max(duration,rolling.current.duration)}
           const result = metrics(paints.current,events,duration)
+          const frozen=frozenAcousticScore(paints.current,decoded)
           const alignedFrames=paints.current.filter(frame=>frame.mode==='aligned').length
           const fallbackFrames=paints.current.filter(frame=>frame.mode!=='aligned').length
           const heard=paints.current.filter(frame=>frame.heardSamples!==null)
           const clockSkewSamples=heard.length?Math.max(...heard.map(frame=>Math.abs(frame.heardSamples!-frame.mediaMs*24))):null
+          const pauseFrames=rest.current.filter(frame=>frame.phase==='pause'), idleFrames=rest.current.filter(frame=>frame.phase==='idle')
+          const controlResult=controlMode?{pauseStarted,pauseResumed,pauseFrames:pauseFrames.length,pauseClosed:pauseFrames.every(frame=>frame.mouth==='closed'),idleFrames:idleFrames.length,idleClosed:idleFrames.every(frame=>frame.mouth==='closed'),idleMouthRasters:new Set(idleFrames.map(frame=>frame.raster).filter(value=>value!==null)).size}:null
           const reasons:string[]=[]
+          if(controlMode&&(!pauseStarted||!pauseResumed||!pauseFrames.length||!controlResult?.pauseClosed||!idleFrames.length||!controlResult?.idleClosed))reasons.push('pause_or_idle')
+          if(earChanges.current)reasons.push('outside_mouth_change')
           if (!started || (replaySource==='prepared' ? mode!=='aligned' : alignedFrames===0)) reasons.push('alignment')
-          if (preparationMs!==null && preparationMs>=50) reasons.push('worker_over_50ms')
+          if (workerWarm && preparationMs!==null && preparationMs>=50) reasons.push('worker_over_50ms')
           if (replaySource==='stream' && (fallbackFrames>0 || (streamingMetrics.degraded_ms ?? 0)>0)) reasons.push('stream_degraded')
           if (replaySource==='stream' && (clockSkewSamples===null || clockSkewSamples>1)) reasons.push('stream_clock')
           if (!paints.current.length) reasons.push('no_painted_frames')
           if (result.distinctMouths<2 || result.distinctRasters<2) reasons.push('frozen_or_unobserved')
           if (result.missedPlannedContacts) reasons.push('planned_contact_missed')
           if (result.maxAbsPlannedContactLagMs !== null && result.maxAbsPlannedContactLagMs>80) reasons.push('planned_contact_lag')
-          if (result.quietClosedRatio !== null && result.quietClosedRatio<.95) reasons.push('quiet_closure')
+          const diagnosticReasons:string[]=[]
+          if (result.quietClosedRatio !== null && result.quietClosedRatio<.95) diagnosticReasons.push('raw_quiet_closure')
+          if (frozen.quietClosedRatio===null || frozen.quietClosedRatio<.95) reasons.push('silence_share')
+          if (frozen.pauseViolationSamples) reasons.push('pause_over_150ms')
+          if (frozen.lagMs===null || Math.abs(frozen.lagMs)>80) reasons.push('acoustic_lag')
+          if (frozen.unknownSamples) reasons.push('unobserved_paint')
           if (result.meanChangesPerSecond !== null && result.meanChangesPerSecond>5) reasons.push('mean_cadence')
           if (result.peakChangesPerSecond>6 || result.reversals120ms) reasons.push('peak_or_reversal')
+          const fvContacts=events.filter(event=>event.kind==='contact'&&event.shape==='fv').length
+          const controlApplicable=mutant==='none'?null:mutant==='drop-fv'?fvContacts>0:mutant==='stale'?staleAt.current>0&&idleFrames.length>0:mutant==='ear'?paints.current.length>0:true
+          const controlDetected=mutant==='none'?null:mutant==='delay'?reasons.includes('acoustic_lag')||reasons.includes('planned_contact_lag'):mutant==='drop-fv'?fvContacts>0&&result.missedPlannedContacts>0:mutant==='stale'?!!controlResult&&!controlResult.idleClosed:earChanges.current>0
+          if(mutant!=='none'&&(!controlApplicable||!controlDetected))reasons.push('negative_control_undetected')
           completed=true
-          return {schema:1,source:replaySource,case:{...item},revision:source.revision,audioSha256,mode,durationMs:duration,workerMs:preparationMs,workerWindows:workerDurations.slice(firstWorker),alignedFrames,fallbackFrames,clockSkewSamples,streamingMetrics,paintedFrames:paints.current.length,...result,reasons,
+          return {schema:1,source:replaySource,controls:controlMode,mutant,controlApplicable,controlDetected,controlResult,earChangedPixels:earChanges.current,case:{...item},revision:source.revision,audioSha256,mode,durationMs:duration,workerMs:preparationMs,workerWarm,frozen,diagnosticReasons,workerWindows:workerDurations.slice(firstWorker),alignedFrames,fallbackFrames,clockSkewSamples,streamingMetrics,paintedFrames:paints.current.length,...result,reasons,
             trace:paints.current.map(frame=>[Math.round(frame.mediaMs),frame.mouth,frame.raster,Number(frame.amplitude.toFixed(4)),frame.mode,frame.heardSamples]),
             contacts:events.filter((event): event is Extract<ArticulationEventV2,{kind:'contact'}> => event.kind==='contact').map(event=>({atMs:event.atMs,soundFromMs:event.soundFromMs,soundToMs:event.soundToMs,shape:event.shape})),
             scope:'instrumented actual paint and media clock; 3×3 mouth-region hash is diagnostic, not independent visual approval',acceptance:'HELD',
@@ -179,20 +260,38 @@ export function Timing() {
     }
     Object.assign(window,{avatarTiming:api})
     ready.catch(()=>{if(alive)setState('unavailable')})
-    return ()=>{alive=false;capturing.current=false;player.current?.stop();delete instrumented.__avatarTimingObserve;delete (window as unknown as {avatarTiming?:unknown}).avatarTiming}
+    return ()=>{alive=false;capturing.current=false;player.current?.stop();if(window.Audio===ObservedAudio)window.Audio=OriginalAudio;delete instrumented.__avatarTimingObserve;delete (window as unknown as {avatarTiming?:unknown}).avatarTiming}
   },[])
   const observe: NonNullable<CompanionPlayerProps['onMotionFrame']> = entry => {
-    if (!capturing.current || entry.audioTimeMs === null || !Number.isFinite(entry.audioTimeMs)) return
+    if (!capturing.current) return
+    if (phase.current !== 'play') {
+      const painted=observed.current;observed.current=null
+      rest.current.push({phase:phase.current,mouth:painted?.mouth ?? 'unknown',raster:painted?.raster ?? null,wallMs:performance.now()});return
+    }
+    if (entry.audioTimeMs === null || !Number.isFinite(entry.audioTimeMs)) return
     const canvas=host.current?.querySelector('canvas'), speaker=player.current
     if (!canvas || !speaker) return
     const painted=observed.current;observed.current=null
     const raster=painted?.raster ?? null
     const signal=speaker.timingSignal?.(), mouth=painted && shapes.has(painted.mouth)?painted.mouth:'unknown'
+    if(signal)lastSignal.current=signal
+    if(mutant==='ear' && selected?.id==='tao' && selected.tier==='motion') {
+      const ctx=canvas.getContext('2d')!, rig=sceneRigs.tao
+      const camera=sceneCamera(rig,'motion',canvas.width,canvas.height,{width:768,height:768})
+      const x=Math.floor(camera.plan.ox+292*camera.plan.k),y=Math.floor(camera.plan.oy+180*camera.plan.k)
+      if(x>=0&&y>=0&&x<canvas.width&&y<canvas.height) {
+        const before=ctx.getImageData(x,y,1,1),after=new ImageData(new Uint8ClampedArray(before.data),1,1)
+        after.data[0]^=255;ctx.putImageData(after,x,y)
+        const actual=ctx.getImageData(x,y,1,1).data
+        if(actual.some((value,i)=>value!==before.data[i]))earChanges.current++
+      }
+    }
     if (replaySource==='stream' && signal) {
       rolling.current.duration=Math.max(rolling.current.duration,signal.durationMs)
       for(const event of signal.articulationPlan?.events ?? []) rolling.current.events.set(JSON.stringify(event),event)
     }
-    paints.current.push({mediaMs:entry.audioTimeMs,wallMs:performance.now(),mouth,raster,amplitude:signal?.getAmplitudeAt(entry.audioTimeMs) ?? 0,mode:signal?.speechMode ?? 'rest',heardSamples:signal?.getHeardSamples?.() ?? null})
+    const actualMs=signal?.getAudioTimeMs() ?? entry.audioTimeMs
+    paints.current.push({mediaMs:actualMs,wallMs:performance.now(),mouth,raster,amplitude:signal?.getAmplitudeAt(actualMs) ?? 0,mode:signal?.speechMode ?? 'rest',heardSamples:signal?.getHeardSamples?.() ?? null})
   }
   let props: Partial<CompanionPlayerProps> = {}
   if (selected) {
@@ -205,6 +304,18 @@ export function Timing() {
     <div ref={host}>{selected && <CompanionPlayer key={selected.id+'/'+selected.tier} {...props} pack={selected.id} scene="speaking"
       framing={selected.tier==='face'?'chest':'full'} size={380} maxWidth={500} panelWidth={500} panelHeight={380}
       dance={false} reducedMotion={false} getLevel={()=>player.current?.level() ?? 0}
-      getTimingSignal={()=>player.current?.timingSignal?.() ?? null} onMotionFrame={observe}/>}</div>
+      getTimingSignal={()=>{
+        const signal=player.current?.timingSignal?.() ?? null
+        if(mutant==='stale'&&phase.current==='idle'&&lastSignal.current&&staleAt.current>0) {
+          const retained=Object.create(lastSignal.current)
+          Object.defineProperties(retained,{active:{value:true},getAudioTimeMs:{value:()=>staleAt.current},mediaTimeSec:{value:()=>staleAt.current/1000}})
+          return retained
+        }
+        if(!signal||mutant==='none'||mutant==='ear'||mutant==='stale')return signal
+        const altered=Object.create(signal)
+        if(mutant==='delay')Object.defineProperties(altered,{getAudioTimeMs:{value:()=>Math.max(0,signal.getAudioTimeMs()-120)},mediaTimeSec:{value:()=>Math.max(0,(signal.mediaTimeSec?.() ?? signal.getAudioTimeMs()/1000)-.12)}})
+        if(mutant==='drop-fv'&&signal.articulationPlan)Object.defineProperty(altered,'articulationPlan',{value:{...signal.articulationPlan,events:signal.articulationPlan.events.map(event=>event.kind==='contact'&&event.shape==='fv'?{...event,shape:'slight'}:event)}})
+        return altered
+      }} onMotionFrame={observe}/>}</div>
   </main>
 }
