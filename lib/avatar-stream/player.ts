@@ -178,6 +178,7 @@ export class StreamOutput {
   }
 
   private tick = () => {
+    if (this.cancellation.signal.aborted) return
     const now = performance.now()
     const state = this.read()
     if (!this.markedOnset && state.heard > this.firstAudible) {
