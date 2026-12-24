@@ -2,7 +2,8 @@
  * Inputs via environment only. No source, transcript, path, clip, feature vector
  * or per-word alignment is ever written. The parent custodian owns the inputs.
  */
-import { readFileSync } from 'node:fs'
+import { readFileSync, fstatSync, writeSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { local } from './load.mjs'
@@ -13,6 +14,11 @@ const speech = local('lib/avatar-speech-shapes.ts')
 const rolling = local('lib/avatar-stream/rolling.ts')
 const dict = speech.parseCompactCmuDict(readFileSync('public/speech-shapes/cmudict/cmudict.compact.txt', 'utf8'))
 const grid = [24, 30, 60]
+const { MediaPart, mediaFrame } = local('lib/avatar-stream/protocol.ts')
+const { AudibleClock } = local('lib/avatar-stream/clock.ts')
+const processorCode = readFileSync('public/avatar-stream/pcm.js','utf8')
+const taskOrigin = performance.now()
+const clockStart = Date.now()
 
 function need(ok) { if (!ok) throw new Error('fixture') }
 function score(plan, pcm, rate, fps) {
@@ -119,6 +125,29 @@ function samples(wav, at) {
 
 function simulate(pcm, text, delay, mode) {
   const plan = new rolling.RollingPlan()
+  const source = Int16Array.from(pcm, n => Math.max(-32768, Math.min(32767,Math.round(n * 32768))))
+  const receiver = new MediaPart({ epoch:1, turn:1, part:1 })
+  const clock = new AudibleClock(24000)
+  let Processor, span
+  const device = {
+    currentFrame:0, sampleRate:24000,
+    AudioWorkletProcessor: class {
+      port = { postMessage(event){span=event; clock.add(event)}, close(){} }
+    },
+    registerProcessor(_id, ctor){Processor=ctor},
+  }
+  runInNewContext(processorCode,device)
+  const output = new Processor({ processorOptions: { target:1920 } })
+  const send = data => output.port.onmessage({data})
+  const quantum = new Float32Array(128)
+  const buffers = [[quantum]]
+  let seenGap = false
+  let onset = null
+  let firstContent = null
+  let count = 0
+  let byteErrors = 0
+  let lateMs = 0
+  let highestBacklog = 0
   const words = text.match(/\S+\s*/gu)
   let to = 0
   let heard = 0
@@ -128,7 +157,6 @@ function simulate(pcm, text, delay, mode) {
   let supportedWindows = 0
   let silentWindows = 0
   let compilerMs = 0
-  let buffered = false
   let lastUpdate = -1
   let renderMs = 0
   const size = mode === 'burst' ? 6 : mode === 'early' ? 56 : 1
@@ -139,13 +167,26 @@ function simulate(pcm, text, delay, mode) {
   let dropped = 0
   let repeated = 0
   const fullMs = pcm.length / 24
-  for (let step = 0; step < fullMs + 2000 && heard < pcm.length; step += 10) {
+  let open = true
+  let readyAt = 0
+  let pending
+  for (let frame = 0; frame < pcm.length + 48_000 && open; frame += 128) {
+    const step = frame / 24
+    device.currentFrame = frame
+    if (pending && readyAt <= step) {
+      plan.merge(pending, heard / 24)
+      pending = undefined
+    }
     while (to < pcm.length && due(next) <= step) {
-      to = Math.min(pcm.length, to + 480)
+      const batch = source.subarray(to, to + 480)
+      send(receiver.push(mediaFrame(receiver.scope,next,to,batch)))
+      to = receiver.samples
+      if (to === pcm.length) send('end')
       next++
     }
-    if (to && (to === pcm.length ? lastUpdate !== to : to - lastUpdate >= 960)) {
-      const first = Math.max(0, heard - 7680)
+    highestBacklog = Math.max(highestBacklog, to - heard)
+    if (!pending && to && (to === pcm.length ? lastUpdate !== to : to - lastUpdate >= 960)) {
+      const first = Math.max(0, Math.floor(heard / 240)*240-7680)
       const prefix = delay === null ? '' : words.filter((_, i) => i * fullMs / words.length + delay <= Math.max(step,to/24 - 20)).join('')
       const started = performance.now()
       const update = rolling.analyzeWindow({ pcm: pcm.subarray(first,to), text: prefix, offsetMs: first/24, final: to === pcm.length && delay !== null && prefix === text },dict)
@@ -154,31 +195,85 @@ function simulate(pcm, text, delay, mode) {
       compilerMs = Math.max(compilerMs, took)
       if (!update.degraded) supportedWindows++
       if (update.degraded && update.events.every(cue => cue.kind === 'rest')) silentWindows++
-      plan.merge(update, heard / 24)
+      pending = update
+      readyAt = step + took
       lastUpdate = to
     }
-    if (to - heard >= 1920 || to === pcm.length) buffered = true
-    if (buffered && to === heard) { underruns++; buffered = false }
-    if (!buffered) continue
-    if (firstMs === null) firstMs = step
-    const advanced = Math.min(240, to - heard)
-    if (played < heard) dropped += heard - played
-    if (played > heard) repeated += played - heard
-    heard += advanced
-    played += advanced
+    span = null
+    quantum.fill(0)
+    open = output.process([],buffers)
+    if (!span) continue
+    if (span.starved && !seenGap) underruns++
+    seenGap = span.starved
+    if (span.written && firstMs === null) firstMs = step
+    const cursor = clock.at(frame + quantum.length)
+    const first = span.first / 24_000
+    if (first > played) dropped += first - played
+    if (first < played) repeated += played-first
+    for (let i=0; i<span.written; i++) {
+      if (quantum[i] * 32768 !== source[first+i]) byteErrors++
+      if (firstContent === null && Math.abs(quantum[i]) >= .0057) {
+        firstContent = first + i
+        onset = (frame+i)/24
+      }
+    }
+    heard = cursor.heard
+    played += span.written
+    count++
+    if (heard < first + span.written) lateMs += (first + span.written - heard)/24
   }
-  need(heard === pcm.length && played === pcm.length)
-  return { dropped, repeated, supportedWindows, silentWindows, compilerMs, plan: plan.snapshot(Math.ceil(fullMs)), firstMs, underruns, renderMs, degradedMs: plan.degradedMs(fullMs) }
+  need(heard === pcm.length && played === pcm.length && !open && !byteErrors)
+  need(firstContent !== null && firstMs !== null)
+  const silenceAdjusted = onset - firstContent/24
+  need(Math.abs(silenceAdjusted - firstMs) <= 0.01 || underruns>0)
+  return { dropped, repeated, byteErrors, count, extraMs: silenceAdjusted, highestBacklog, totalInput:source.length, lateMs, supportedWindows, silentWindows, compilerMs, plan: plan.snapshot(Math.ceil(fullMs)), firstMs, underruns, renderMs, degradedMs: plan.degradedMs(fullMs) }
 }
 
-async function main() {
-  guard()
+function localApproved() {
   const capture = JSON.parse(readFileSync(process.env.STOCK_BANK, 'utf8'))
   const manifest = readFileSync(process.env.STOCK_DIGESTS)
   need(createHash('sha256').update(manifest).digest('hex') === '34145ebfa413b8219dd4420f7b5ff0ca4d1aaf27c0564abbc7c138d070e9080f')
   const approved = JSON.parse(manifest)
   const lines = readFileSync(process.env.STOCK_LINES,'utf8').trim().split(/\r?\n/u)
   need(lines.length === 12 && capture.items.length === 36 && approved.items.length === 36 && capture.failedCount === 0)
+  return { capture, approved, lines }
+}
+
+function readBank() {
+  need(fstatSync(0).isFIFO() || fstatSync(0).isSocket())
+  const bytes = readFileSync(0)
+  need(bytes.length > 0 && bytes.length < 64*1024*1024)
+  const rows = JSON.parse(bytes.toString('utf8'))
+  need(Array.isArray(rows) && rows.length === 36)
+  bytes.fill(0)
+  for (const row of rows) {
+    const wave = Buffer.from(row.validated, 'base64')
+    need(wave.readUInt32LE(24) === 16000)
+    need(createHash('sha256').update(wave).digest('hex') === row.digest)
+  }
+  return { capture:{ items:rows }, approved:{items:[]}, lines:rows.map(row => row.text) }
+}
+
+async function main() {
+  guard()
+  const piped = process.env.VOICE_MINI_LICENSED_STDIN === 'true'
+  const noMedia = process.argv.includes('--emulated-clock')
+  if (noMedia) {
+    const sampleCounters = new Float32Array(24005)
+    sampleCounters[160] = 1
+    const results = []
+    for (const mode of ['paced','jitter','burst','stall','early']) {
+      const run = simulate(sampleCounters, 'Synthetic fixture only.', 0, mode)
+      results.push({ mode, count:run.count, frames: run.totalInput, dropped:run.dropped,
+        repeated:run.repeated, duplicatePower:run.byteErrors, underruns:run.underruns, firstMs:run.firstMs })
+    }
+    guard()
+    process.stdout.write(JSON.stringify({ schema:1, synthetic:true, results })+'\n')
+    return
+  }
+  need(!process.env.VOICE_MINI_SOURCE_ONLY)
+  const stock = piped ? readBank() : localApproved()
+  const { capture, approved, lines } = stock
   const seen = new Set()
   const results = grid.map(() => [])
   const streaming = []
@@ -187,6 +282,37 @@ async function main() {
   const priors = [.05,.1,.2,.25,.375,.5,.6,.75,1].map(weight => ({ weight, recovered: 0, controlsAligned: 0, boundaryDriftOver20: 0, protected: 0 }))
   const run = process.argv.includes('--stream')
   const first = Number(process.env.VOICE_FIRST ?? 0)
+  if (process.argv.includes('--push-bank')) {
+    need(!piped && process.env.VOICE_TRANSIENT_PIPE === 'approved-local-session' && process.stdout.isTTY === undefined
+      && (fstatSync(3).isFIFO() || fstatSync(3).isSocket()))
+    const rows = []
+    for (const row of capture.items) {
+      if (seen.size % 6 === 0) guard()
+      const id = row.voice + '-' + String(row.lineIndex + 1).padStart(2,'0')
+      const label = approved.items.find(entry => entry.id === id)
+      need(label && !seen.has(id) && row.text === lines[row.lineIndex])
+      seen.add(id)
+      const bytes = Buffer.from(row.base64,'base64')
+      const wav = decode(bytes)
+      const at = wav.indexOf('data')
+      need(at > 0)
+      wav.writeUInt32LE(wav.length-8,4)
+      wav.writeUInt32LE(wav.length-at-8,at+4)
+      need(createHash('sha256').update(wav).digest('hex')===label.sha256)
+      const native = decode(bytes, 24000)
+      const group = capture.voices.indexOf(row.voice)
+      need(group >= 0 && group < 3)
+      rows.push({ group, lineIndex: rows.length, text:row.text, validated:wav.toString('base64'), native:native.toString('base64'), digest:label.sha256 })
+    }
+    guard()
+    // Descriptor three must be a dedicated pipe/socket supplied by the QA
+    // operator. This branch refuses regular files and terminal destinations.
+    const payload = Buffer.from(JSON.stringify(rows))
+    let sent = 0
+    while (sent < payload.length) sent += writeSync(3, payload, sent, payload.length-sent)
+    payload.fill(0)
+    return
+  }
   const limit = Number(process.env.VOICE_COUNT ?? 36)
   const subset = process.argv.includes('--paced-only')
   need(Number.isSafeInteger(first) && Number.isSafeInteger(limit) && first >= 0 && limit > 0 && first + limit <= 36)
@@ -203,15 +329,16 @@ async function main() {
   const reference = []
   for (const row of capture.items.slice(first, first + limit)) {
     if (run ? seen.size % 3 === 0 : seen.size % 6 === 0) guard()
-    const id = row.voice + '-' + String(row.lineIndex + 1).padStart(2,'0')
+    const id = piped ? seen.size + 1 : row.voice + '-' + String(row.lineIndex + 1).padStart(2,'0')
     need(!seen.has(id) && row.text === lines[row.lineIndex])
     seen.add(id)
-    const pcm = pcmFor(row, approved.items.find(entry => entry.id === id))
+    const verified = piped ? Buffer.from(row.validated,'base64') : null
+    const pcm = piped ? samples(verified,verified.indexOf('data')) : pcmFor(row, approved.items.find(entry => entry.id === id))
     const started = performance.now()
     const full = speech.buildArticulationPlan(row.text, pcm, 16_000, dict, { humanDetail: true })
     warm.push(performance.now() - started)
-    if (process.argv.includes('--anchors')) anchors.run(pcm,row.text,lines,dict)
-    if (process.argv.includes('--duration-prior') && full.status !== 'aligned') {
+    if (!piped && process.argv.includes('--anchors')) anchors.run(pcm,row.text,lines,dict)
+    if (!piped && process.argv.includes('--duration-prior') && full.status !== 'aligned') {
       const features = speech.extractSpeechFeatures(pcm, 16000)
       const entries = speech.wordsToPhones(speech.tokenizeSpokenWords(row.text), dict)
       const negative = speech.wordsToPhones(speech.tokenizeSpokenWords(lines[(row.lineIndex + 1) % lines.length]), dict)
@@ -316,7 +443,7 @@ async function main() {
     }
     if (!run) continue
     // Re-decode only after the source passes its pinned native-rate verification.
-    const native = decode(Buffer.from(row.base64, 'base64'), 24_000)
+    const native = piped ? Buffer.from(row.native,'base64') : decode(Buffer.from(row.base64, 'base64'), 24_000)
     const at = native.indexOf('data')
     need(at > 0 && native.readUInt32LE(24) === 24_000)
     const converted = samples(native, at)
@@ -335,7 +462,9 @@ async function main() {
         hits++
       }
       streaming.push({
+        group: piped ? row.group : capture.voices.indexOf(row.voice),
         ...rowScore, delay, mode, firstMs:play.firstMs, underruns:play.underruns,
+        byteErrors: play.byteErrors, totalInput:play.totalInput, count:play.count, extraMs:play.extraMs,
         supportedWindows: play.supportedWindows, silentWindows: play.silentWindows, compilerMs: play.compilerMs,
         dropped: play.dropped, duplicated: play.repeated,
         degradedMs: Math.round(play.degradedMs), heardMs: Math.round(converted.length / 24),
@@ -346,11 +475,15 @@ async function main() {
   }
   guard()
   const stats = (rows) => Object.fromEntries([
-    'dropped','duplicated','underruns','degradedMs','heardMs','matched','unmatched','reference','baselineAligned','supportedWindows','silentWindows',
+    'dropped','duplicated','underruns','degradedMs','heardMs','matched','unmatched','reference','baselineAligned','supportedWindows','silentWindows','totalInput','byteErrors','count',
   ].map(key => [key,rows.reduce((n,r) => n+r[key],0)]))
   const percentile = (array, p) => array.toSorted((a,b) => a-b)[Math.max(0,Math.ceil(array.length*p)-1)]
   process.stdout.write(JSON.stringify({
     recordings: seen.size, fallback: seen.size-results[0].length,
+    scope:'compiled timing and virtual-device worklet; renderer and hardware excluded',
+    measurement: { timestampUtc:new Date(clockStart).toISOString(), monotonicElapsedMs:Math.round(performance.now()-taskOrigin),
+      timeOrigin:'performance.now',deviceHz:24000,deviceQuantum:128,headphoneDelayMeasured:false,
+      liveVoiceApproved:false,connectedTurns:0,castPixelReplays:0,licensedLines:12,voices:3 },
     provisional: 'plan-only', timingMs: { cold: warm[0], p50: percentile(warm.slice(1),.5), p95: percentile(warm.slice(1),.95), worst: Math.max(...warm.slice(1)) },
     priors, layers, margin, anchors,
     original: referenceScores.map(rows => aggregate(rows)),
@@ -381,9 +514,22 @@ async function main() {
     shortestObligationMs: prior.length ? Math.min(...prior.map(row => row.headroom)) : null,
     streaming: streaming.length ? { cases: streaming.length, firstP95Ms: percentile(streaming.map(row => row.firstMs),.95),
       ...stats(streaming),
+      normalized: {
+        source: '24k verified stock PCM',
+        observedDevice: false,
+        provider: false,
+        forcedControlOnly: true,
+      },
+      stockProfiles: [0,1,2].map(group => {
+        const rows = streaming.filter(row=>row.group===group && row.mode==='paced' && row.delay===0)
+        return { group, cases:rows.length,...stats(rows) }
+      }),
       scenarios: [...new Set(streaming.map(row => row.mode + '/' + row.delay))].map(key => {
         const rows = streaming.filter(row => row.mode + '/' + row.delay === key)
-        return { key, ...stats(rows), p95Ms: percentile(rows.map(r => r.firstMs),.95), maxWorkerComputeMs: Math.max(...rows.map(r => r.compilerMs)), worstMs: Math.max(...rows.map(r=>r.firstMs)) }
+        return { key, cases:rows.length, ...stats(rows),
+          firstMeanMs:rows.reduce((n,r) => n+r.firstMs,0)/rows.length,
+          firstP50Ms:percentile(rows.map(row=>row.firstMs),.5),
+          audibleLocalP95Ms:percentile(rows.map(row=>row.extraMs),.95), p95Ms: percentile(rows.map(r => r.firstMs),.95), maxWorkerComputeMs: Math.max(...rows.map(r => r.compilerMs)), worstMs: Math.max(...rows.map(r=>r.firstMs)) }
       }) } : null,
   }) + '\n')
 }

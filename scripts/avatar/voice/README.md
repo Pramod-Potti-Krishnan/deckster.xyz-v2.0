@@ -37,3 +37,22 @@ The aggregate runner keeps the unmodified reference alignment and a separate den
 The acoustic alternative searches for sustained low-level regions at speech-marked phrase breaks, aligns clauses separately and evaluates the worst clause at the fixed gate. The secondary probe uses the closest supported pause between two words in the unmodified path. Independent checks look for a closure followed by a burst. Director and hold controls do not provide time labels to the visual compiler. Every mismatch trial and unsupported boundary is retained in the aggregate result. No forced pronunciation map, fixture delay, threshold change or auxiliary agreement rule is used in the shipped V2 aligner.
 
 A dense synthetic example uses an M closure from 200 to 250 ms, a slight opening through 290 ms and P closure from 290 to 360 ms. A visible return inside the second closure limits the slight hold to less than 110 ms even at zero anticipation. The 120 ms reversal and 180 ms slight opening limits cannot both hold on this sound sequence. Retaining the contacts and counting any reversal is the current policy. A timing review must decide whether a dense protected sequence warrants a future exception.
+
+## Licensed numerical session
+
+The two-host adapter must use an approved isolated session with core dumps disabled.
+The source host authenticates all approved PCM hashes and paired stock lines before transmission.
+It writes only to a dedicated FIFO or socket on inherited descriptor 3. The receiver
+consumes a pipe and checks the native hashes again. No media, sub-item timestamps,
+ambient input, machine names, paths or response text belong in the receipt.
+A failed check or resource floor invalidates the affected replay.
+The synthetic clock control can run independently with `--emulated-clock`.
+
+The rolling study uses complete native recordings only in the sender. It gives
+the same compiler a moving 320 ms history, the arrived forward buffer and the
+arrived prefix, then models compiler latency using measured elapsed work. The
+production worklet processes 128-device-frame quanta in a local JS realm at 24 kHz.
+The harness compares each rendered sample to the next authorized input sample,
+plus a separate source watermark check. The observed arrival time includes the
+initial media buffer and packet schedule. Actual wall-clock startup, acoustic
+output, jitter, module loading and raster fidelity require separate measurement.

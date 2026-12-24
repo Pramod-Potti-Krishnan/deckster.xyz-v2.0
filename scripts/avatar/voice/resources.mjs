@@ -5,7 +5,7 @@ export function guard() {
   const disk = statfsSync('.')
   if (disk.bavail * disk.bsize < 8 * 2 ** 30) throw new Error('disk floor')
   if (process.platform !== 'darwin') return
-  if (process.env.VOICE_MINI_SOURCE_ONLY === 'true') {
+  if (process.env.VOICE_MINI_SOURCE_ONLY === 'true' || process.env.VOICE_MINI_LICENSED_STDIN === 'true') {
     const pressure = execFileSync('/usr/bin/memory_pressure', ['-Q'], { encoding: 'utf8' })
     const current = pressure.match(/free percentage:\s*(\d+)%/i)
     if (!current || Number(current[1]) < 25) throw new Error('memory floor')
