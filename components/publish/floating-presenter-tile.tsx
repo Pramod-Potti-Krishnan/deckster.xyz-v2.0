@@ -37,6 +37,7 @@ import '@/components/publish/floating-presenter-tile.css'
 type CompanionPlayerComponent = React.ComponentType<CompanionPlayerProps>
 
 interface DeckTilePlayback extends DeckMediaTrack {
+  ready?: boolean
   presenter: Pick<CompanionPlayerProps, 'scenePack' | 'packContext' | 'stockHumanCall' | 'mayaCallUpgrade'>
   onHide: () => void
 }
@@ -338,7 +339,7 @@ export function FloatingPresenterTile({
 
   if (!shouldRender || hidden) return null
   if (playback && !usableCorner) {
-    return <button type="button" className="comp3-tile-chip" onClick={playback.toggle}>
+    return <button type="button" className="comp3-tile-chip" disabled={playback.ready === false} onClick={playback.toggle}>
       {companionName} · AI presenter · {playing ? 'Pause' : 'Play'}
     </button>
   }
@@ -409,6 +410,7 @@ export function FloatingPresenterTile({
                   type="button"
                   className="comp3-tile-btn"
                   onClick={() => playback ? playback.toggle() : setPlaying((prev) => !prev)}
+                  disabled={playback?.ready === false}
                   aria-label={playing ? 'Pause narration' : 'Play narration'}
                   title={playing ? 'Pause narration' : 'Play narration'}
                 >

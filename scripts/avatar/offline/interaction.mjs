@@ -134,6 +134,7 @@ try{
    await btn('Next').click();await layout()
    await btn('Next').click()
    await p.locator('.comp3-tile-chip').waitFor()
+   await p.locator('button.primary:enabled').waitFor()
    await p.locator('.comp3-tile-chip').click()
    await p.waitForFunction(()=>document.querySelector('audio').currentTime>.12)
    await p.locator('.comp3-tile-chip').click()

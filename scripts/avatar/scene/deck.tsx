@@ -217,7 +217,7 @@ export function DeckReplay() {
         {boxes && deck && !hidden && <FloatingPresenterTile deckKey="offline-example" flagEnabledOverride={true}
           optInOverride={optIn} slideRectOverride={boxes.slide} contentRects={boxes.content} qaOpen={open}
           companionId={deck.actor.id} companionName={deck.actor.displayName}
-          playback={{presenter:deck.presenter,playing,toggle:()=>void toggle(),getTimingSignal:()=>timing ?? null,
+          playback={{presenter:deck.presenter,ready:Boolean(timing),playing,toggle:()=>void toggle(),getTimingSignal:()=>timing ?? null,
             getHumanCallBehavior:()=>gestures?.() ?? null,onHide:()=>setHidden(true)}}/>}
       </div>
       {open && <aside className="stock-deck-chat">
