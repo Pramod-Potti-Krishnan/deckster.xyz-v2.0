@@ -65,7 +65,8 @@ while(queue.length){
   const [initial,lips]=await canvas.evaluate(c=>[c.dataset.scenePose,c.dataset.sceneMouth])
   assert.deepEqual(await page.evaluate(()=>window.avatarTest.first),{id,pose:initial,mouth:'closed'})
   assert.equal(lips,'closed')
-  assert(['rest','neutral'].includes(initial))
+  const desk = ['gabe','maya','arjun','kofi','hana','noor','lucia','dottie'].includes(id)
+  assert.equal(initial, desk ? 'rest' : id === 'felix' ? 'hold_calm' : 'neutral')
   stage='capture'
   await page.getByRole('button',{name:'Hold to talk',exact:true}).click({delay:950})
   await page.waitForFunction(()=>window.avatarTest.transcribed===1)
