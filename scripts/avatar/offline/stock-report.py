@@ -15,6 +15,7 @@ def load(file):
     return data
 assert len(sys.argv) in (1,2)
 latest = len(sys.argv)==2
+if latest: output=root/'after'
 board = load('board-final' if latest else 'board-all')
 prepared = load('app-standard-final' if latest else 'app-10')
 stream = load('app-stream-final' if latest else 'app-9')
