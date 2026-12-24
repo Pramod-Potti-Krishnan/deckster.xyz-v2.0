@@ -13,12 +13,32 @@ import './deck.css'
 
 type Recording = Awaited<ReturnType<typeof prepareDeckRecording>>
 type Line = {lineIndex:number;text:string}
-const layouts = [
-  {title:'A question to start',copy:'Listen to the opening line, then move to the explanation.',line:11},
-  {title:'A closer look',copy:'Pause to check the speaker. Replay the line at your own pace.',line:7},
-  {title:'Your turn',copy:'Open questions to hear a recorded answer.',line:10},
-  {title:'All four corners occupied',copy:'The presenter folds into a compact control.',line:11},
+const questions = [
+  { text:'How did revenue compare with plan?', line:1 },
+  { text:'What does the first chart show?', line:5 },
+  { text:'How could we show all three sites?', line:10 },
+  { text:'Which page would you keep?', line:11 },
 ]
+const layouts = [
+  { title:'Picking a page', copy:questions[3].text, line:11 },
+  { title:'Revenue and plan', copy:questions[0].text, line:1 },
+  { title:'Three sites', copy:questions[2].text, line:10 },
+  { title:'The first chart', copy:questions[1].text, line:5 },
+]
+type Turn = 'slide' | 'question' | 'answer'
+
+function readPosition() {
+  const params = new URLSearchParams(location.search)
+  const slide = Number(params.get('slide'))-1
+  const ask = Number(params.get('ask'))
+  const turn = params.get('turn')
+  return {
+    index:Number.isInteger(slide) && layouts[slide] ? slide : 0,
+    question:questions.find(row=>row.line===ask) ?? questions[0],
+    turn:turn === 'answer' || turn === 'question' ? turn : 'slide',
+    open:params.get('panel') === 'open' || turn === 'question' || turn === 'answer',
+  } as const
+}
 const optIn = { presenterEnabled:true, helperEnabled:true }
 
 async function resolveDeck() {
@@ -45,9 +65,11 @@ async function resolveDeck() {
 
 export function DeckReplay() {
   const [deck,setDeck] = useState<Awaited<ReturnType<typeof resolveDeck>>>()
-  const [index,setIndex] = useState(0)
-  const [open,setOpen] = useState(false)
-  const [answer,setAnswer] = useState(false)
+  const [initial] = useState(readPosition)
+  const [index,setIndex] = useState(initial.index)
+  const [open,setOpen] = useState(initial.open)
+  const [question,setQuestion] = useState(initial.question)
+  const [mode,setMode] = useState<Turn>(initial.turn)
   const [playing,setPlaying] = useState(false)
   const [error,setError] = useState('')
   const [hidden,setHidden] = useState(false)
@@ -60,7 +82,20 @@ export function DeckReplay() {
   const generation = useRef(0)
   const [epoch,setEpoch] = useState(0)
   const layout = layouts[index]
-  const line = deck?.lines.find(row => row.lineIndex === (answer ? 6 : layout.line))
+  const sample = mode === 'answer' ? question.line : mode === 'question' ? 6 : layout.line
+  const line = deck?.lines.find(row => row.lineIndex === sample)
+  const spokenQuestion = deck?.lines.find(row => row.lineIndex === 6)
+  const returning = useRef(0)
+
+  useEffect(()=>{
+    const params = new URLSearchParams({slide:String(index+1)})
+    if (open) {
+      params.set('panel','open')
+      params.set('ask',String(question.line))
+      params.set('turn',mode)
+    }
+    history.replaceState(null,'','/deck?' + params)
+  },[index,open,question,mode])
 
   useEffect(()=>{
     let active = true
@@ -109,6 +144,12 @@ export function DeckReplay() {
       media.defaultPlaybackRate=deck.speed
       media.load()
       media.playbackRate=deck.speed
+      // A fresh slide starts at zero. Returning from the panel restores the
+      // previous narration position, on the element used by the new plan.
+      if (mode === 'slide' && returning.current > 0) {
+        media.currentTime = Math.min(returning.current, ready.timing.durationMs / 1000)
+        setPosition(media.currentTime)
+      }
       setRecording(ready)
     }
     void load().catch(()=>{if(!signal.aborted)setError('Local narration unavailable. Check the matching recording and worker.')})
@@ -119,7 +160,7 @@ export function DeckReplay() {
       media.load()
       if(resource)URL.revokeObjectURL(resource)
     }
-  },[deck,line,index,entry])
+  },[deck,line,index,entry,mode])
   const gestures = useMemo(()=>recording && deckGestures(recording,epoch),[recording,epoch])
   const pause = () => { element.current?.pause(); setPlaying(false) }
   const toggle = async ()=>{
@@ -133,23 +174,32 @@ export function DeckReplay() {
       setError('The recording could not play. Retry this slide.')
     }
   }
-  const change = (next:number,question=false)=>{
+  const change = (next:number, turn:Turn='slide')=>{
+    if (index !== next || (turn === 'slide' && mode === 'slide')) returning.current = 0
+    else if (mode === 'slide') returning.current = element.current?.currentTime ?? 0
     pause()
     setRecording(undefined)
     setPosition(0)
     setIndex(next)
-    setAnswer(question)
+    setMode(turn)
     setEntry(n=>n+1)
   }
+  const toggleChat = () => {
+    if (!open) pause()
+    else if (mode !== 'slide') change(index)
+    setOpen(!open)
+  }
   const timing = recording?.timing
+  const ended = timing && position >= timing.durationMs/1000 - .05
+  const playLabel = mode === 'answer' ? 'Play answer' : mode === 'question' ? 'Play question' : 'Play narration'
   return <main className="stock-deck" data-deck-actor={deck?.actor.id} data-deck-voice={deck?.voice} data-deck-pace={deck?.pace}>
-    <header><a href="/">← Studio review</a><h1>Conversation starters</h1>
-      <button onClick={()=>setOpen(v=>!v)} aria-expanded={open}>{open?'Close questions':'Questions'}</button>
+    <header><a href="/">← Studio review</a><h1>Project review</h1>
+      <button onClick={toggleChat} aria-expanded={open}>{open?'Close questions':'Questions'}</button>
     </header>
     <div className="stock-deck-workspace" data-chat={open}>
       <div className="stock-deck-page" data-layout={index} ref={canvas}>
         <section data-deck-content>
-          <small>CONVERSATIONS · {index+1} / {layouts.length}</small>
+          <small>PROJECT REVIEW · {index+1} / {layouts.length}</small>
           <h2>{layout.title}</h2>
           <p>{layout.copy}</p>
         </section>
@@ -163,10 +213,26 @@ export function DeckReplay() {
       </div>
       {open && <aside className="stock-deck-chat">
         <h2>Questions</h2>
-        <p>Recorded handoff</p>
-        <button onClick={()=>change(index,true)}>Ask the recorded question</button>
-        {answer && <>
-          <p>{line?.text}</p>
+        <label>Choose a question
+          <select value={question.line} onChange={event=>{
+            const next=questions.find(row=>row.line===Number(event.target.value))
+            if (!next) return
+            if (mode !== 'slide') change(index)
+            setQuestion(next)
+          }}>
+            {questions.map(row=><option key={row.line} value={row.line}>{row.text}</option>)}
+          </select>
+        </label>
+        <p>{question.text}</p>
+        <button className="primary" onClick={()=>change(index,'answer')}>Ask the recorded question</button>
+        <details>
+          <summary>Spoken question card</summary>
+          <p>{spokenQuestion?.text}</p>
+          <button onClick={()=>change(index,'question')}>Load spoken question</button>
+        </details>
+        {mode !== 'slide' && <>
+          {mode === 'answer' && <p>{line?.text}</p>}
+          {playing && <button onClick={pause}>Interrupt</button>}
           <button onClick={()=>change(index)}>Back to slide narration</button>
         </>}
       </aside>}
@@ -177,7 +243,7 @@ export function DeckReplay() {
     <div className="stock-deck-transport">
       <button onClick={()=>change(index-1)} disabled={!index}>Previous</button>
       <button onClick={()=>change(index+1)} disabled={index===layouts.length-1}>Next</button>
-      <button className="primary" disabled={!timing} onClick={()=>void toggle()}>{playing?'Pause':position>=(timing?.durationMs??0)/1000-.05?'Replay':answer?'Play answer':'Play narration'}</button>
+      <button className="primary" disabled={!timing} onClick={()=>void toggle()}>{playing?'Pause':ended?'Replay':playLabel}</button>
       <button disabled={!timing} onClick={()=>{pause(); if(element.current)element.current.currentTime=0;setPosition(0)}}>Restart</button>
       <input type="range" aria-label="Narration position" min={0} max={(timing?.durationMs??0)/1000} step={.01}
         disabled={!timing} value={position} onChange={event=>{
@@ -191,9 +257,9 @@ export function DeckReplay() {
       {hidden && <button onClick={()=>setHidden(false)}>Show presenter</button>}
     </div>
     <div className="stock-deck-caption" data-clock={timing?.speechMode || 'preparing'}>
-      <strong>{deck?.actor.displayName ?? 'Presenter'} · {answer?'Recorded answer':'Narration'}</strong>
+      <strong>{deck?.actor.displayName ?? 'Presenter'} · {mode==='answer'?'Recorded answer':mode==='question'?'Recorded question':'Narration'}</strong>
       <p>{line?.text}</p>
     </div>
-    <footer>Offline sample · local recordings · {timing?.speechMode || 'preparing'} · presentation and Q&amp;A opt-ins remain off for published decks</footer>
+    <footer>Slide {index+1} · Offline sample · local recordings · {timing?.speechMode || 'preparing'} · presentation and Q&amp;A opt-ins remain off for published decks</footer>
   </main>
 }
