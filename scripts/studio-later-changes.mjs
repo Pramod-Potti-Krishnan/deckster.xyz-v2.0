@@ -196,6 +196,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-chat-v2-fix-f-strip.mjs')).CHAT_V2_FIX_F_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-P slice F an old deck reopened keeps its earlier conversation: Director's history asked for, replays saved once, a quiet line when none was saved (NEXT_PUBLIC_STUDIO_CHAT_V2)
   ...(await import('./studio-app-text-strip.mjs')).APP_TEXT_SCOPE_FILES, // LATER-CHANGE: DECK-1, Studio app text mark: the exact words Studio put in the message box go with the message as data.app_text (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
   // one line per later change, above this comment
+  ...(await import('./avatar/offline/strip-candidate.mjs')).AVATAR_CANDIDATE_SCOPE_FILES, // LATER-CHANGE: AVATAR, offline cast and owner-session compatibility
 ])
 
 export const LATER_ENV_BLOCKS = [
@@ -484,6 +485,7 @@ export const LATER_STRIPS = [
   (await import('./studio-chat-v2-fix-f-strip.mjs')).stripChatV2FixF, // LATER-CHANGE: DECK-1, PK-2012-P slice F an old deck reopened keeps its earlier conversation: Director's history asked for, replays saved once, a quiet line when none was saved (NEXT_PUBLIC_STUDIO_CHAT_V2)
   (await import('./studio-app-text-strip.mjs')).stripAppText, // LATER-CHANGE: DECK-1, Studio app text mark (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
   // one line per later change, above this comment
+  (await import('./avatar/offline/strip-candidate.mjs')).stripAvatarCandidate, // LATER-CHANGE: AVATAR, offline cast and owner-session compatibility
 ]
 
 const lineStart = (text, at) => at === 0 || text[at - 1] === '\n'

@@ -38,6 +38,7 @@ export interface HttpSpawnClientOptions {
   now?: () => number
   random?: () => number
   baseUrl?: string
+  staged?: boolean
 }
 
 function browserStorage(): MockStorage | null {
@@ -64,18 +65,19 @@ function mapBuildingProgress(rawProgress: unknown): number {
 }
 
 /** Map a sanitized /api/avatar/spawn/[id] response into the UI's SpawnJob shape. */
-export function mapProxyStatusToSpawnJob(raw: unknown): SpawnJob {
+export function mapProxyStatusToSpawnJob(raw: unknown, staged = false): SpawnJob {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error('invalid_spawn_response')
   }
   const obj = raw as Record<string, unknown>
   const id = typeof obj.id === 'string' && obj.id.length > 0 ? obj.id : null
   const status = typeof obj.status === 'string' ? obj.status : null
-  if (!id || !status) throw new Error('invalid_spawn_response')
+  if (!id || !status || (staged && !/^[A-Za-z0-9_-]{1,128}$/.test(id))) throw new Error('invalid_spawn_response')
 
   if (status === 'failed') {
     const failureObj = obj.failure as { code?: unknown } | null | undefined
     const code = typeof failureObj?.code === 'string' && failureObj.code ? failureObj.code : 'spawn_failed'
+    if (staged) return { id, stage: 'failed', progress: 0, candidates: [], refusal: null, packId: null, packBaseUrl: null, failure: code }
     throw new Error(code)
   }
 
@@ -86,6 +88,10 @@ export function mapProxyStatusToSpawnJob(raw: unknown): SpawnJob {
     return { id, stage: 'refused', progress: 0, candidates: [], refusal: code, packId: null, packBaseUrl: null }
   }
 
+  if (staged && status === 'awaiting_review') {
+    if (typeof obj.reviewToken !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(obj.reviewToken)) throw new Error('invalid_spawn_response')
+    return { id, stage: 'review', progress: 95, candidates: [], refusal: null, packId: null, packBaseUrl: null, reviewToken: obj.reviewToken }
+  }
   let stage: SpawnStage
   let progress: number
   if (status === 'intake') {
@@ -99,7 +105,7 @@ export function mapProxyStatusToSpawnJob(raw: unknown): SpawnJob {
     progress = STAGE_PROGRESS.pick
   } else if (status === 'body' || status === 'face' || status === 'pictures_done' || status === 'pack') {
     stage = 'building'
-    progress = mapBuildingProgress(obj.progress)
+    progress = staged ? Math.floor(95 * Math.max(0, Math.min(157, Number(obj.progress) || 0)) / 157) : mapBuildingProgress(obj.progress)
   } else if (status === 'ready') {
     stage = 'ready'
     progress = STAGE_PROGRESS.ready
@@ -113,7 +119,9 @@ export function mapProxyStatusToSpawnJob(raw: unknown): SpawnJob {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return
       const c = item as Record<string, unknown>
       if (typeof c.id === 'string' && c.id && typeof c.previewUrl === 'string' && c.previewUrl) {
-        candidates.push({ id: c.id, previewUrl: c.previewUrl, label: `Option ${index + 1}` })
+        if (staged && !/^[A-Za-z0-9_-]{1,64}$/.test(c.id)) return
+        const previewUrl = staged ? `/api/avatar/spawn/${id}/candidates/${c.id}` : c.previewUrl
+        candidates.push({ id: c.id, previewUrl, label: `Option ${index + 1}` })
       }
     })
   }
@@ -130,7 +138,11 @@ export function mapProxyStatusToSpawnJob(raw: unknown): SpawnJob {
     }
   }
 
-  return { id, stage, progress, candidates, refusal: null, packId, packBaseUrl }
+  if (staged && ((stage === 'pick' && (candidates.length !== 3 || new Set(candidates.map(choice => choice.id)).size !== 3)) ||
+      (stage === 'ready' && !packId))) throw new Error('invalid_spawn_response')
+  return { id, stage, progress, candidates, refusal: null, packId, packBaseUrl,
+    ...(staged && (status === 'pictures_done' || status === 'pack') ? { finishing: true } : {}),
+  }
 }
 
 export class HttpSpawnClient implements SpawnClient {
@@ -141,6 +153,7 @@ export class HttpSpawnClient implements SpawnClient {
   private readonly now: () => number
   private readonly random: (() => number) | undefined
   private readonly baseUrl: string
+  private readonly staged: boolean
   private readonly pendingConsents = new Map<string, ConsentRecord>()
   private readonly readyJobs = new Map<string, SpawnJob>()
   private readonly jobIdByPackId = new Map<string, string>()
@@ -152,7 +165,8 @@ export class HttpSpawnClient implements SpawnClient {
     this.userId = options.userId
     this.tenantId = options.tenantId ?? 'deckster'
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis)
-    this.storage = options.storage === undefined ? browserStorage() : options.storage
+    this.staged = options.staged === true
+    this.storage = this.staged ? null : options.storage === undefined ? browserStorage() : options.storage
     this.now = options.now ?? (() => Date.now())
     this.random = options.random
     this.baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '')
@@ -208,11 +222,32 @@ export class HttpSpawnClient implements SpawnClient {
 
     const res = await this.fetchImpl(`${this.baseUrl}/api/avatar/spawn`, {
       method: 'POST',
+      ...(this.staged ? { headers: { 'Idempotency-Key': globalThis.crypto.randomUUID() }, credentials: 'same-origin' as const, redirect: 'error' as const } : {}),
       body: form,
     })
     if (!res.ok) throw new Error(`spawn_create_failed_${res.status}`)
     const data = (await res.json()) as Record<string, unknown>
-    return this.trackJob(mapProxyStatusToSpawnJob(data))
+    return this.trackJob(mapProxyStatusToSpawnJob(data, this.staged))
+  }
+
+  async getCurrentJob(): Promise<SpawnJob | null> {
+    const response = await this.fetchImpl(`${this.baseUrl}/api/avatar/spawn/current`, {
+      method: 'GET', cache: 'no-store', redirect: 'error', credentials: 'same-origin',
+    })
+    if (response.status === 404) return null
+    if (!response.ok) throw new Error(`spawn_status_failed_${response.status}`)
+    return this.trackJob(mapProxyStatusToSpawnJob(await response.json(), true))
+  }
+
+  async decideReview(job: SpawnJob, decision: 'approve' | 'reject'): Promise<SpawnJob> {
+    if (job.stage !== 'review' || !job.reviewToken) throw new Error('wrong_stage')
+    const response = await this.fetchImpl(`${this.baseUrl}/api/avatar/spawn/${encodeURIComponent(job.id)}/review`, {
+      method: 'POST', cache: 'no-store', redirect: 'error', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reviewToken: job.reviewToken, decision }),
+    })
+    if (!response.ok) throw new Error(`spawn_review_failed_${response.status}`)
+    return this.trackJob(mapProxyStatusToSpawnJob(await response.json(), true))
   }
 
   async getJob(jobId: string): Promise<SpawnJob | null> {
@@ -222,7 +257,7 @@ export class HttpSpawnClient implements SpawnClient {
     })
     if (res.status === 404) return null
     if (!res.ok) throw new Error(`spawn_status_failed_${res.status}`)
-    return this.trackJob(mapProxyStatusToSpawnJob(await res.json()))
+    return this.trackJob(mapProxyStatusToSpawnJob(await res.json(), this.staged))
   }
 
   async pickMaster(jobId: string, candidateId: string): Promise<SpawnJob> {
@@ -232,7 +267,7 @@ export class HttpSpawnClient implements SpawnClient {
       body: JSON.stringify({ candidate: candidateId }),
     })
     if (!res.ok) throw new Error(`spawn_pick_failed_${res.status}`)
-    return this.trackJob(mapProxyStatusToSpawnJob(await res.json()))
+    return this.trackJob(mapProxyStatusToSpawnJob(await res.json(), this.staged))
   }
 
   async cancelJob(jobId: string): Promise<boolean> {

@@ -107,16 +107,38 @@ export function parseMyCompanions(json: unknown): MyCompanion[] {
 export interface MyCompanionsResponse { status: number; json(): Promise<unknown> }
 export type MyCompanionsFetch = (input: string, init?: { method?: 'GET'; credentials?: 'same-origin'; cache?: 'no-store' }) => Promise<MyCompanionsResponse>
 
-/** The list, or null when it could not be had (no fetch, a network error, any status but 200, a body that is not JSON or not the list's shape). Never throws. The page tells an empty list from a failure with it. */
-export async function loadMyCompanions(fetchFn: MyCompanionsFetch | null | undefined): Promise<MyCompanion[] | null> {
+export interface MyCompanionSession {
+  mine: MyCompanion[]
+  /** A missing field means that no explicit owner primary was returned. */
+  primary: string | null
+}
+
+/** Load owner choices and the primary from the same fresh owner-scoped response. */
+export async function loadMyCompanionSession(
+  fetchFn: MyCompanionsFetch | null | undefined,
+  stockIds: readonly string[] = PRIMARY_STOCK_IDS,
+): Promise<MyCompanionSession | null> {
   try {
     if (typeof fetchFn !== 'function') return null
     const response = await fetchFn(COMPANIONS_ROUTE, { method: 'GET', credentials: 'same-origin', cache: 'no-store' })
     if (!response || response.status !== 200) return null
-    return companionsOf(await response.json())
+    const body = await response.json()
+    if (!isRecord(body)) return null
+    const mine = companionsOf(body)
+    if (!mine) return null
+    const rawPrimary = body.primary_companion_id
+    const primary = body.primary_companion_explicit === false || !hasOwn(body, 'primary_companion_id') ? null :
+      typeof rawPrimary === 'string' && (stockIds.includes(rawPrimary) || mine.some(entry => entry.id === rawPrimary))
+        ? rawPrimary
+        : 'felix'
+    return { mine, primary }
   } catch {
     return null
   }
+}
+
+export async function loadMyCompanions(fetchFn: MyCompanionsFetch | null | undefined): Promise<MyCompanion[] | null> {
+  return (await loadMyCompanionSession(fetchFn))?.mine ?? null
 }
 
 /** The owner's companions, or [] on ANY failure (the call simply offers the cast). Never throws. */
@@ -241,8 +263,8 @@ export async function saveCompanionPresenterProfile(
 
 const PRIMARY_STOCK_IDS: readonly string[] = ['felix', 'bob', 'maya']
 
-function isPrimaryCompanionChoice(value: unknown): value is string {
-  return typeof value === 'string' && (PRIMARY_STOCK_IDS.includes(value) || isUserPackId(value))
+function isPrimaryCompanionChoice(value: unknown, stockIds: readonly string[]): value is string {
+  return typeof value === 'string' && (stockIds.includes(value) || isUserPackId(value))
 }
 
 export interface SavePrimaryCompanionResult {
@@ -255,9 +277,10 @@ export interface SavePrimaryCompanionResult {
 export async function savePrimaryCompanion(
   fetchFn: SavePresenterProfileFetch | null | undefined,
   primaryCompanionId: unknown,
+  stockIds: readonly string[] = PRIMARY_STOCK_IDS,
 ): Promise<SavePrimaryCompanionResult> {
   try {
-    if (typeof fetchFn !== 'function' || !isPrimaryCompanionChoice(primaryCompanionId)) {
+    if (typeof fetchFn !== 'function' || !isPrimaryCompanionChoice(primaryCompanionId, stockIds)) {
       return { ok: false, status: 0 }
     }
     const response = await fetchFn(COMPANIONS_ROUTE, {
@@ -272,7 +295,7 @@ export async function savePrimaryCompanion(
     const json = await response.json()
     if (!isRecord(json) || !hasOwn(json, 'primary_companion_id')) return { ok: false, status }
     const saved = json.primary_companion_id
-    if (!isPrimaryCompanionChoice(saved)) return { ok: false, status }
+    if (!isPrimaryCompanionChoice(saved, stockIds)) return { ok: false, status }
     return { ok: true, status, primary_companion_id: saved }
   } catch {
     return { ok: false, status: 0 }

@@ -48,9 +48,9 @@ export function readCompanionChoice(storage: CompanionStorage | null | undefined
     return typeof stored === 'string' && companionChoices(fallback).includes(stored) ? stored : fallback
   } catch { return fallback }
 }
-export function writeCompanionChoice(storage: CompanionStorage | null | undefined, name: string, fallback: string): boolean {
+export function writeCompanionChoice(storage: CompanionStorage | null | undefined, name: string, fallback: string, stockIds?: readonly string[]): boolean {
   try {
-    if (!storage || !companionChoices(fallback).includes(name)) return false
+    if (!storage || (stockIds ? !stockIds.includes(name) || /^u-[a-z0-9]{26}$/.test(name) : !companionChoices(fallback).includes(name))) return false
     storage.setItem(COMPANION_STORAGE_KEY, name)
     return true
   } catch { return false }
@@ -517,13 +517,20 @@ function faceCatalogPointer(raw: unknown): string | null {
 }
 
 /** One catalog of a pack, parsed: the manifest, the layered face section when it has one (kept for the v2 renderer, never drawn today) and the folder its frame files are in. */
-export interface PackCatalog<T> { manifest: T; layered: Record<string, unknown> | null; base: string }
+export interface PackCatalog<T> {
+  manifest: T
+  layered: Record<string, unknown> | null
+  base: string
+  revision?: string
+  mask?: MouthMaskMap
+}
 /**
  * A pack's catalog for this framing, parsed by the core through the compatibility view. The whole character (`/companions/<pack>/motion/manifest.json`) always; for the audio disc the Face catalog when the pack has one and it
  * loads: a v1 pack points at it from its manifest (`motion/face/manifest.json`), a v2 pack keeps its native Face catalog at the pack's root (`face/manifest.json`, self-contained, picked explicitly: the two are never combined).
  * A Face catalog that is missing or refused leaves the whole character, cropped. null when the whole character cannot be read or is refused: the caller draws the pack's portrait instead. Never throws. Pure: `fetchJson` and `parse` are the caller's.
  */
-export async function loadCompanionPack<T>(pack: string, framing: CompanionFraming, fetchJson: (url: string) => Promise<unknown>, parse: (raw: unknown) => T): Promise<PackCatalog<T> | null> {
+export async function loadCompanionPack<T>(pack: string, framing: CompanionFraming, fetchJson: (url: string) => Promise<unknown>, parse: (raw: unknown) => T, context?: CompanionPackContext): Promise<PackCatalog<T> | null> {
+  if (context) return loadScopedCompanionPack(pack, framing, fetchJson, parse, context)
   const root = `${packRoot(pack)}/motion/` // MY-COMPANIONS: a user pack's through the pack route
   const read = (url: string) => loadCatalog(url, fetchJson, raw => { const view = compatCatalog(raw); return { manifest: parse(view.catalog), layered: view.layered, pointer: faceCatalogPointer(view.catalog) } })
   try {
@@ -928,4 +935,202 @@ export function progressCaption(text: string | null, scene: CompanionScene): str
   const cut = line.slice(0, 80)
   const space = cut.lastIndexOf(' ')
   return `${(space > 40 ? cut.slice(0, space) : cut).replace(/[\s,;:.-]+$/, '')}…`
+}
+
+
+/** A checked cast row and, for owner packs only, this session's current list. */
+export interface CompanionPackContext {
+  entry?: {
+    id: string
+    motion: 'motion/manifest.json'
+    face: 'motion/face/manifest.json' | 'face/manifest.json'
+    rig: 'frames' | 'layers'
+    mask: 'mouth-map.json' | null
+  }
+  revision?: string | null
+  service?: boolean
+  mine?: readonly { id: string; packBaseUrl: string }[]
+  signal?: AbortSignal
+}
+
+export interface MouthMaskTarget {
+  angle: 'neutral' | 'left' | 'right'
+  cx: number
+  cy: number
+  rx: number
+  ry: number
+  rotation: number
+}
+
+export type MouthMaskMap = Record<string, MouthMaskTarget>
+
+export function isCastRevision(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+}
+
+export function castReleaseRoot(revision: string, service: boolean): string {
+  if (!isCastRevision(revision)) return ''
+  return `${service ? '/api/avatar/cast' : '/companions/cast'}/${revision}`
+}
+
+/** Public stock paths only. Owner pack roots come from the active session list. */
+export function assetRoot(id: string, revision: string | null | undefined, service: boolean): string {
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(id) || /^u-[a-z0-9]{26}$/.test(id)) return ''
+  const release = revision && castReleaseRoot(revision, service)
+  return release ? `${release}/${id}` : COMPANION_CHOICES.includes(id) ? `/companions/${id}` : ''
+}
+
+export function scopedPackRoot(id: string, context: CompanionPackContext): string {
+  if (/^u-[a-z0-9]{26}$/.test(id)) {
+    const expected = `/api/avatar/pack/${id}`
+    return context.mine?.some(entry => entry.id === id && entry.packBaseUrl === expected) ? expected : ''
+  }
+  if (isCastRevision(context.revision) && context.entry?.id === id) {
+    return assetRoot(id, context.revision, context.service === true)
+  }
+  return assetRoot(id, null, false)
+}
+
+function sameJson(first: unknown, second: unknown): boolean {
+  if (first === second) return true
+  if (Array.isArray(first) && Array.isArray(second)) {
+    return first.length === second.length && first.every((value, index) => sameJson(value, second[index]))
+  }
+  return isRecord(first) && isRecord(second) &&
+    Object.keys(first).length === Object.keys(second).length &&
+    Object.entries(first).every(([key, value]) =>
+      Object.prototype.hasOwnProperty.call(second, key) && sameJson(value, second[key]))
+}
+
+const castVisemes = ['closed', 'slight', 'ah', 'ee', 'oh', 'oo', 'fv', 'mbp', 'smile']
+const maxTransferBytes = 8 * 1024 * 1024
+
+function isPackTransfer(raw: unknown, id: string, tier: 'motion' | 'face'): raw is Record<string, unknown> {
+  return isRecord(raw) && raw.bird === id && raw.version === 1 && raw.packBudgetMiB === 8 &&
+    (tier === 'face' ? raw.variant === 'face' : raw.variant === undefined) &&
+    Number.isSafeInteger(raw.totalBytes) && Number(raw.totalBytes) > 0 && Number(raw.totalBytes) <= maxTransferBytes &&
+    isRecord(raw.frames) && raw.uniqueFrames === Object.keys(raw.frames).length &&
+    isRecord(raw.clips) && sameJson(raw.visemes, castVisemes)
+}
+
+function compatibleRecords(
+  base: Record<string, unknown>,
+  sidecar: Record<string, unknown>,
+  required: readonly string[],
+): boolean {
+  return Object.entries(sidecar).every(([key, extra]) => {
+    if (!Object.prototype.hasOwnProperty.call(base, key)) return true
+    const known = base[key]
+    return isRecord(known) && isRecord(extra) &&
+      required.every(field => Object.prototype.hasOwnProperty.call(extra, field) && sameJson(known[field], extra[field])) &&
+      Object.entries(extra).every(([field, value]) => Object.prototype.hasOwnProperty.call(known, field)
+        ? sameJson(known[field], value) : true)
+  })
+}
+
+function joinCastTier(
+  base: Record<string, unknown>,
+  sidecar: unknown,
+  id: string,
+  tier: 'motion' | 'face',
+  transferBytes: unknown,
+): Record<string, unknown> {
+  if (!isPackTransfer(sidecar, id, tier) || sidecar.totalBytes !== transferBytes ||
+      sidecar.companion !== undefined ||
+      !['size', 'anchor', 'neutral', 'visemes', 'talking', 'crop', 'nativeCanvas']
+        .every(key => sameJson(base[key], sidecar[key]))) throw new Error('Companion catalog has a different tier.')
+  const { frames, clips } = base as { frames: Record<string, unknown>; clips: Record<string, unknown> }
+  const extraFrames = sidecar.frames as Record<string, unknown>
+  const extraClips = sidecar.clips as Record<string, unknown>
+  if (!compatibleRecords(frames, extraFrames, ['src', 'bbox', 'sourceHash']) ||
+      !compatibleRecords(clips, extraClips, ['frames', 'fps'])) {
+    throw new Error('Companion catalog conflicts with its base.')
+  }
+  const mergedFrames = { ...extraFrames, ...frames }
+  return { ...base, frames: mergedFrames, clips: { ...extraClips, ...clips }, uniqueFrames: Object.keys(mergedFrames).length }
+}
+
+function readMouthMask(raw: unknown, tier: 'motion' | 'face', frameKeys: readonly string[]): MouthMaskMap | undefined {
+  if (!isRecord(raw) || raw.schema !== 1 || !isRecord(raw.tiers)) return
+  const entries = raw.tiers[tier]
+  if (!isRecord(entries)) return
+  const result: MouthMaskMap = Object.create(null)
+  for (const key of frameKeys) {
+    const value = entries[key]
+    if (!isRecord(value)) return
+    const { angle, cx, cy, rx, ry, rotation } = value
+    if (angle !== 'neutral' && angle !== 'left' && angle !== 'right') return
+    const finite = (item: unknown): item is number => typeof item === 'number' && Number.isFinite(item)
+    if (!finite(cx) || !finite(cy) || !finite(rx) || !finite(ry) || !finite(rotation) || rx <= 0 || ry <= 0) return
+    result[key] = { angle, cx, cy, rx, ry, rotation }
+  }
+  return result
+}
+
+async function loadScopedCompanionPack<T>(
+  pack: string,
+  framing: CompanionFraming,
+  fetchJson: (url: string) => Promise<unknown>,
+  parse: (raw: unknown) => T,
+  context: CompanionPackContext,
+): Promise<PackCatalog<T> | null> {
+  const root = scopedPackRoot(pack, context)
+  const { entry, revision, signal } = context
+  if (!root || signal?.aborted) return null
+  const read = async (url: string) => {
+    if (signal?.aborted) throw new Error('Presenter selection changed.')
+    const raw = await fetchJson(url)
+    if (signal?.aborted) throw new Error('Presenter selection changed.')
+    return raw
+  }
+  if (!entry || entry.id !== pack || !isCastRevision(revision)) {
+    const result = await loadCompanionPack(pack, framing, read, parse)
+    return signal?.aborted ? null : result
+  }
+
+  const readTier = async (tier: 'motion' | 'face'): Promise<PackCatalog<T>> => {
+    const path = entry[tier]
+    const expectedFace = entry.rig === 'layers' ? 'face/manifest.json' : 'motion/face/manifest.json'
+    if (path !== (tier === 'motion' ? 'motion/manifest.json' : expectedFace)) throw new Error('Invalid cast path.')
+    const url = `${root}/${path}`
+    const base = url.slice(0, url.lastIndexOf('/') + 1)
+    const raw = await read(url)
+    if (!isPackTransfer(raw, pack, tier)) throw new Error('Invalid cast manifest.')
+    const view = compatCatalog(raw)
+    if (Boolean(view.layered) !== (entry.rig === 'layers')) throw new Error('Invalid presenter rig.')
+    if (tier === 'motion' && entry.rig === 'frames' && faceCatalogPointer(view.catalog) !== 'face/manifest.json') {
+      throw new Error('Invalid native Face path.')
+    }
+    let manifest = parse(view.catalog)
+    let frameKeys = Object.keys(raw.frames as Record<string, unknown>)
+    const pointer = raw.companion
+    if (entry.rig === 'frames' && isRecord(pointer) && pointer.manifest === 'companion.json') {
+      try {
+        const merged = joinCastTier(raw, await read(base + pointer.manifest), pack, tier, pointer.totalBytes)
+        manifest = parse(merged)
+        frameKeys = Object.keys(merged.frames as Record<string, unknown>)
+      } catch { /* Keep a playable base when its sidecar is absent or invalid. */ }
+    }
+    let mask: MouthMaskMap | undefined
+    if (entry.rig === 'frames' && entry.mask === 'mouth-map.json' && !signal?.aborted) {
+      try {
+        mask = readMouthMask(await read(`${root}/${entry.mask}`), tier, frameKeys)
+      } catch { /* Frame playback remains available in closed rest. */ }
+    }
+    return { manifest, layered: view.layered, base, revision: revision!, ...(mask ? { mask } : {}) }
+  }
+
+  if (framing === 'disc') {
+    try {
+      const face = await readTier('face')
+      return signal?.aborted ? null : face
+    } catch { /* Try cropped motion when the native Face tier is unavailable. */ }
+  }
+  if (signal?.aborted) return null
+  try {
+    const motion = await readTier('motion')
+    return signal?.aborted ? null : motion
+  } catch {
+    return null
+  }
 }

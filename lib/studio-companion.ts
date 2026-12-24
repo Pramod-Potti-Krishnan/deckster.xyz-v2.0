@@ -16,7 +16,21 @@ export const studioCompanionOn = (): boolean => process.env.NEXT_PUBLIC_STUDIO_V
 
 export const DEFAULT_COMPANION_ID = 'maya'
 /** The cast (packs committed under public/companions/) and the name each goes by. */
-const CAST: Readonly<Record<string, string>> = Object.freeze({ maya: 'Maya', felix: 'Felix', bob: 'Bob' })
+// F10 is import-free. Keep this allowlist in sync with avatar-cast's validated catalog.
+export const callCastRevision = studioCompanionOn() &&
+  process.env.NEXT_PUBLIC_STUDIO_VOICE_CALL === 'true' &&
+  process.env.NEXT_PUBLIC_STUDIO_AVATAR_CAST_ENABLED === 'true' &&
+  /^[0-9a-f]{64}$/.test(process.env.NEXT_PUBLIC_STUDIO_AVATAR_CAST_REVISION ?? '')
+    ? process.env.NEXT_PUBLIC_STUDIO_AVATAR_CAST_REVISION!
+    : null
+const CAST: Readonly<Record<string, string>> = Object.freeze({
+  maya: 'Maya', felix: 'Felix', bob: 'Bob',
+  ...(callCastRevision ? {
+    sage: 'Sage', ember: 'Ember', rook: 'Rook', penny: 'Penny', vera: 'Vera', juno: 'Juno',
+    tao: 'Tao', ollie: 'Ollie', clover: 'Clover', ziggy: 'Ziggy',
+    arjun: 'Arjun', gabe: 'Gabe', kofi: 'Kofi', hana: 'Hana', noor: 'Noor', lucia: 'Lucia', dottie: 'Dottie',
+  } : {}),
+})
 export const RELEASED_HUMAN_COMPANIONS = Object.freeze({
   arjun: { name: 'Arjun', voice: 'andrew' },
   gabe: { name: 'Gabe', voice: 'andrew' },
@@ -83,6 +97,7 @@ export function companionLockOf(id: unknown, name?: unknown): CompanionLock | nu
 }
 
 export function companionPhoto(id: string, small = false): string {
+  if (callCastRevision && isCastCompanion(id)) return `/companions/cast/${callCastRevision}/${id}/portrait-256.webp`
   if (isReleasedHumanCompanionId(id) && isHumanCompanionUatOrigin()) return releasedHumanCompanionPortrait(id)
   if (id === 'tao' && pilotTaoOn()) return TAO_PORTRAIT
   return isOwnCompanion(id) ? `/api/avatar/pack/${id}/portrait-512.webp` : `/companions/${isCastCompanion(id) ? id : DEFAULT_COMPANION_ID}/icon-${small ? 64 : 96}.webp`
@@ -166,7 +181,7 @@ export function readAccountCompanion(status: unknown, json: unknown, choice?: Co
 }
 
 function canUseHumanCompanion(id: string, account: AccountCompanionRead): boolean {
-  return !isReleasedHumanCompanionId(id) ||
+  return Boolean(callCastRevision) || !isReleasedHumanCompanionId(id) ||
     (account.settled && account.pilotHumanAvailable === true && studioCompanionOn() && isHumanCompanionUatOrigin())
 }
 
@@ -225,7 +240,7 @@ export function writeCompanionLock(storage: CompanionStorage | null | undefined,
 /** The two handshake params for a settled companion (both or none). */
 export function companionHandshake(lock: CompanionLock | null | undefined, humanAuthorized = false): { companion_id: string; companion_name: string } | null {
   const clean = lock ? companionLockOf(lock.id, lock.name) : null
-  if (!clean || (isReleasedHumanCompanionId(clean.id) && (!humanAuthorized || !studioCompanionOn() || !isHumanCompanionUatOrigin()))) return null
+  if (!clean || (!callCastRevision && isReleasedHumanCompanionId(clean.id) && (!humanAuthorized || !studioCompanionOn() || !isHumanCompanionUatOrigin()))) return null
   return { companion_id: clean.id, companion_name: clean.name }
 }
 /** Director's echo (sync_response.payload.companion = { id, name }), read strictly; anything else is no echo. */
@@ -308,6 +323,12 @@ function createStore() {
     setSession(id: string | null | undefined): void { session = typeof id === 'string' && id ? id : null; settle(session); publish() },
     /** The account's answer. The conversation on screen is locked by it if it had no lock yet. */
     setAccount(read: AccountCompanionRead): void { account = read; if (read.settled) readAt = Date.now(); settle(session); publish() },
+    /** Invalidate the short account cache after an acknowledged Settings write. Existing chat locks survive. */
+    async primaryChanged(fetchFn: CompanionFetch | null): Promise<void> {
+      if (reading) await reading
+      readAt = 0
+      await api.readAccount(fetchFn, true)
+    },
     /** GET /api/avatar/companions (and, when it names a primary, GET /api/avatar/companion-choice), once at a time. `fresh`: read again (the Builder came back from Settings) unless a read answered in the last 3 s. Never throws. */
     readAccount(fetchFn: CompanionFetch | null | undefined, fresh = false): Promise<void> {
       if (reading) return reading

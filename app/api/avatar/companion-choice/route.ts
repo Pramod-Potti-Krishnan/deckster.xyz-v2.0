@@ -11,7 +11,7 @@ import { getServerSession } from 'next-auth'
 import type { NextRequest } from 'next/server'
 import { canAccessAvatarPilot } from '@/lib/server/avatar-pilot-access'
 import { canAccessHumanCall } from '@/lib/server/human-call-assets'
-import { RELEASED_HUMAN_COMPANION_IDS, isReleasedHumanCompanionId } from '@/lib/studio-companion'
+import { callCastRevision, STUDIO_COMPANION_CAST, RELEASED_HUMAN_COMPANION_IDS, isReleasedHumanCompanionId } from '@/lib/studio-companion'
 import { authOptions } from '@/lib/auth-options'
 import {
   handleCompanions,
@@ -70,7 +70,7 @@ function verifyCookieToken(token: string, userId: string, key: string): StoredPr
     if (!decoded || typeof decoded !== 'object' || Array.isArray(decoded)) return null
     const record = decoded as { v?: unknown; uid?: unknown; d?: unknown; p?: unknown; c?: unknown }
     if (record.v !== 1 || typeof record.uid !== 'string' || record.uid !== userId) return null
-    return sanitizeStoredProfiles({ default_profile: record.d, by_pack: record.p, primary_companion_id: record.c }, RELEASED_HUMAN_COMPANION_IDS)
+    return sanitizeStoredProfiles({ default_profile: record.d, by_pack: record.p, primary_companion_id: record.c }, STUDIO_COMPANION_CAST.concat(RELEASED_HUMAN_COMPANION_IDS))
   } catch {
     return null
   }
@@ -110,6 +110,7 @@ export async function GET(request: NextRequest) {
   if (userId === null) return refuse()
   const primary = storedPrimary(request, userId)
   if (primary === null) return choiceResponse(null)
+  if (callCastRevision && STUDIO_COMPANION_CAST.includes(primary)) return choiceResponse(primary)
   if (primary === 'tao') return choiceResponse(await canAccessAvatarPilot(request) ? primary : null)
   if (isReleasedHumanCompanionId(primary)) return choiceResponse(await canAccessHumanCall(request) ? primary : null)
   if (STOCK_COMPANION_IDS.includes(primary)) return choiceResponse(primary)

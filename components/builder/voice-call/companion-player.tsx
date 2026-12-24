@@ -3,6 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { createStockScene, loadScenePack } from './avatar-scene-stock'
 import { faceCamera, type CheckedScene, type ScenePack } from '@/lib/avatar-scene'
+import { paintClock } from '@/lib/avatar-paint-clock'
 import type { UtteranceTimingSignal as MediaSignal } from '@/lib/studio-voice-timing'
 import type { SpeechShape } from '@/lib/avatar-speech-shapes'
 import { compatCatalog, type CompanionPackContext } from '@/lib/studio-voice-call-ui'
@@ -636,7 +637,7 @@ export function CompanionPlayer({ pack, packContext, scenePack, faceTier, assetB
         canvas.dataset.faceMouth = ready ? shape.sample.mouth : 'closed'
       }
     }
-    const drawEnhanced = (id: string, now: number): boolean => { // AVATAR-FN14
+    const drawEnhanced = (id: string, now: number, signal: MediaSignal | null): boolean => { // AVATAR-FN14
       const activeRect = live.current.rect // AVATAR-COMP1-SCENE
       if (!activeRect) return false // AVATAR-COMP1-SCENE
       const humanArt = mayaArt ?? stockArt
@@ -645,7 +646,6 @@ export function CompanionPlayer({ pack, packContext, scenePack, faceTier, assetB
       const bitmap = humanArt?.rest ?? store.get(drawableId) // AVATAR-COMP1-SCENE
       if (!bitmap) return false // AVATAR-FN14
       const manifestSize = loaded.manifest.size // AVATAR-FN14
-      const signal = humanArt || live.current.useShapes || AVATAR_LIP_SYNC_ENABLED ? readSignal() : null // AVATAR-FN14
       const activeRoom = useCallRooms ? normalizeCallRoom(live.current.backgroundRoom) : null // AVATAR-CALL-ROOMS
       const roomTheme = useCallRooms ? resolveCallRoomTheme(live.current.darkTheme, typeof document !== 'undefined' ? document : null) : null // AVATAR-CALL-ROOMS
       const clayTheme = !useCallRooms && useClaySetting ? resolveClaySettingTheme(typeof document !== 'undefined' ? document : null) : null // AVATAR-CALL-ROOMS
@@ -683,7 +683,7 @@ export function CompanionPlayer({ pack, packContext, scenePack, faceTier, assetB
           else paintCallPanelDesk(context, canvas.width, canvas.height, clayTheme ?? (live.current.darkTheme ? 'dark' : 'light'), desk.panelCenterX)
         }
         const speaking = currentScene === 'speaking'
-        const level = live.current.getLevel()
+        const level = signal?.getAmplitudeAt(signal.getAudioTimeMs()) ?? 0
         const pose = humanArt.frame(lastPaintedId === null ? null : live.current.getHumanCallBehavior?.() ?? null, speaking, Boolean(signal?.active) || level > .025, live.current.reducedMotion)
         const layer = foreground.canvas
         if (layer.width !== canvas.width) layer.width = canvas.width
@@ -831,11 +831,15 @@ export function CompanionPlayer({ pack, packContext, scenePack, faceTier, assetB
     const paintEnhanced = (now: number, forceRedraw = false) => { // AVATAR-COMP1-SCENE
       if (!pilotReady || (reviewedCall && (!(mayaArt || stockArt) || !foreground || !pilotPainter))) return
       const resized = syncCanvasSize() // AVATAR-COMP1-SCENE
+      // One sample per animation frame for both the body compositor and the mouth.
+      const signal = renderScene || mayaArt || stockArt
+        ? paintClock(readSignal())
+        : live.current.useShapes || AVATAR_LIP_SYNC_ENABLED ? readSignal() : null
       if (renderScene) {
         const room = normalizeCallRoom(live.current.backgroundRoom)
         const theme = resolveCallRoomTheme(live.current.darkTheme, document)
         roomBackdropCache?.draw(context, room, theme, canvas.width, canvas.height)
-        renderScene(context, live.current, now, theme === 'dark')
+        renderScene(context, { ...live.current, getTimingSignal: () => signal, getLevel: () => signal?.getAmplitudeAt(signal.getAudioTimeMs()) ?? 0 }, now, theme === 'dark')
         if (rootRef.current) {
           rootRef.current.dataset.avatarRoom = room
           rootRef.current.dataset.avatarRoomTheme = theme
@@ -864,7 +868,7 @@ export function CompanionPlayer({ pack, packContext, scenePack, faceTier, assetB
       if (!drawableId) return // AVATAR-COMP1-SCENE
       const transitioning = AVATAR_SMOOTH_GESTURES_ENABLED && blendState.toId !== null && (blendState.toId !== drawableId || blendState.fromId !== null) // AVATAR-COMP1-SCENE
       if (forceRedraw || resized || (live.current.useShapes && currentScene === 'speaking') || drawableId !== shownId || painter || transitioning) { // AVATAR-COMP1-SCENE
-        if (drawEnhanced(drawableId, now)) setDrawn(true) // AVATAR-COMP1-SCENE
+        if (drawEnhanced(drawableId, now, signal)) setDrawn(true) // AVATAR-COMP1-SCENE
       } // AVATAR-FN14
       if (rootRef.current && next.clip !== shownClip) { shownClip = next.clip; rootRef.current.dataset.companionClip = next.clip } // AVATAR-FN14
     } // AVATAR-FN14

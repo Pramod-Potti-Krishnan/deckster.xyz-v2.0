@@ -1,0 +1,125 @@
+.dialog {
+  box-sizing: border-box;
+  width: min(960px, calc(100vw - 32px));
+  max-width: none;
+  max-height: calc(100dvh - 32px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--ss-line, #d8deea);
+  border-radius: 18px;
+  background: var(--ss-panel, #fff);
+  color: var(--ss-text, #172033);
+  box-shadow: 0 24px 80px #10182838;
+}
+.dialog::backdrop { background: #141c32a6; }
+.picker { display: flex; flex-direction: column; min-width: 0; padding: 16px; color: inherit; }
+.header, .actions, .current, .search, .tags, .tags span, .footer {
+  display: flex;
+  align-items: center;
+}
+.header { justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.headingGroup { min-width: 0; }
+.headingGroup h2 { margin: 0 0 6px; font-size: 1.125rem; font-weight: 650; line-height: 1.2; }
+.actions { gap: 6px; flex-shrink: 0; }
+.current { gap: 8px; min-width: 0; font-size: .875rem; font-weight: 620; }
+.current small { display: block; font-size: .75rem; font-weight: 500; }
+.current[data-previewing="true"] .portrait img { animation: preview 1100ms ease-in-out 2; }
+@keyframes preview {
+  0%, 100% { transform: translateY(0) rotate(0); }
+  50% { transform: translateY(-3px) rotate(-4deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .current[data-previewing="true"] .portrait img { animation: none; }
+}
+.action, .close {
+  min-height: 44px;
+  border: 1px solid var(--ss-line, #d8deea);
+  border-radius: 9px;
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+  background: var(--ss-panel, #fff);
+  color: var(--ss-text, #172033);
+  cursor: pointer;
+  font-size: .8125rem;
+  font-weight: 620;
+}
+.close { min-width: 44px; }
+.search {
+  min-height: 44px;
+  gap: 8px;
+  padding: 0 12px;
+  border: 1px solid var(--ss-line, #d8deea);
+  border-radius: 10px;
+  background: var(--ss-panel, #fff);
+  color: var(--ss-text, #172033);
+}
+.search svg { flex-shrink: 0; }
+.search input { width: 100%; min-width: 0; background: transparent; border: 0; outline: none; color: inherit; font: inherit; font-size: .875rem; }
+.search:focus-within, .action:focus-visible, .close:focus-visible, .list:focus-visible {
+  outline: 2px solid #6266ef;
+  outline-offset: 2px;
+}
+.status { font-size: .8125rem; }
+.status:not(:empty) { margin-top: 10px; }
+.list {
+  min-width: 0;
+  min-height: 0;
+  max-height: min(54dvh, 460px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin-top: 10px;
+  padding: 4px;
+  border-radius: 8px;
+  scrollbar-gutter: stable;
+}
+.group { margin-bottom: 12px; }
+.label { font-size: .8125rem; font-weight: 650; margin: 0 0 6px 1px; }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: 50px;
+  padding: 4px;
+  border: 1px solid var(--ss-line, #d8deea);
+  border-radius: 9px;
+  cursor: pointer;
+}
+.option:hover, .option[aria-selected="true"] {
+  border-color: #7779e6;
+  background: color-mix(in srgb, #7779e6 12%, transparent);
+}
+.list:focus-visible .option[data-cursor="true"] { outline: 2px solid #6266ef; outline-offset: 1px; }
+.portrait {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+  overflow: hidden;
+  border-radius: 7px;
+  background: color-mix(in srgb, #7779e6 14%, transparent);
+  font-size: .8125rem;
+  font-weight: 650;
+}
+.portrait img { width: 100%; height: 100%; object-fit: contain; }
+.optionCopy, .name { min-width: 0; overflow-wrap: anywhere; }
+.name { display: block; font-size: .8125rem; font-weight: 620; line-height: 1.2; }
+.tags { flex-wrap: wrap; gap: 2px 5px; font-size: .6875rem; line-height: 1.2; }
+.tags span { gap: 3px; }
+.footer { justify-content: flex-end; padding-top: 10px; }
+
+@media (min-width: 1024px) {
+  .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .option { gap: 9px; padding: 6px; }
+}
+@media (max-width: 480px) {
+  .dialog { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); }
+  .picker { padding: 12px; }
+  .option { gap: 5px; }
+  .current { font-size: .8125rem; }
+}

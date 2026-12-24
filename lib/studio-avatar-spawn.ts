@@ -36,12 +36,15 @@ export interface SpawnCandidate { id: string; previewUrl: string; label: string 
 export interface SpawnJob {
   id: string
   /** The stage the job is at, or "refused" (then `refusal` says why and nothing more happens). */
-  stage: SpawnStage | 'refused'
+  stage: SpawnStage | 'refused' | 'review' | 'failed'
   progress: number
   candidates: SpawnCandidate[]
   refusal: RefusalCode | null
   packId: string | null
   packBaseUrl: string | null
+  reviewToken?: string
+  failure?: string
+  finishing?: boolean
 }
 export interface ConsentRecord { version: string; acceptedAt: string; items: string[] }
 export interface EraseReceipt { id: string; erased: boolean }
@@ -327,7 +330,7 @@ const MAX_PHOTO_BYTES = 15 * 1024 * 1024
 const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/heic', 'image/heif']
 const TIMED_STAGES: readonly SpawnStage[] = ['intake', 'masters', 'building']
 
-interface InternalJob extends SpawnJob { consent: ConsentRecord; refuseWith: RefusalCode | null; timer: unknown }
+interface InternalJob extends SpawnJob { stage: SpawnStage | 'refused'; consent: ConsentRecord; refuseWith: RefusalCode | null; timer: unknown }
 
 function browserStorage(): MockStorage | null {
   try {

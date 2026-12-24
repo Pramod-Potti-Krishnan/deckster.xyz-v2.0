@@ -2,6 +2,10 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Lock, Play, Square, SlidersHorizontal, Check } from "lucide-react"
+import { AvatarPicker } from "@/components/builder/voice-call/avatar-picker"
+import { assetRoot, loadCastSource, type CastSource } from "@/lib/avatar-cast"
+import { preferred, savePreference, type StockPreference } from "@/lib/avatar-stock-preferences"
+import { stockCompanionDefaultVoiceId } from "@/lib/studio-voice-presenter-profile"
 import { useAuth } from "@/hooks/use-auth"
 import {
   DEFAULT_PRIMARY_COMPANION_ID,
@@ -28,6 +32,9 @@ import {
   type ProfileVoiceId,
 } from "@/lib/studio-profile-companions"
 import {
+  callCastRevision,
+  studioCompanionStore,
+  isReleasedHumanCompanionId,
   isHumanCompanionUatOrigin,
   releasedHumanCompanionPortrait,
   RELEASED_HUMAN_COMPANION_IDS,
@@ -95,6 +102,30 @@ function ProfileCompanionsInner({
   const sessionToken = useMemo(() => (accountId === null ? null : Symbol()), [accountId])
   const humanProfiles = studioCompanionOn() && isHumanCompanionUatOrigin() ? HUMAN_PROFILES : NO_HUMAN_PROFILES
 
+  const [cast, setCast] = useState<CastSource | null>()
+  const [selected, setSelected] = useState<string | null>(null)
+  const currentSession = useRef(sessionToken)
+  currentSession.current = sessionToken
+  const castCards = useMemo(() => cast?.entries.map(({ id, displayName, portrait }): ProfileCompanionBase => {
+    const voiceId = isReleasedHumanCompanionId(id)
+      ? RELEASED_HUMAN_COMPANIONS[id].voice
+      : stockCompanionDefaultVoiceId(id) ?? 'ava'
+    return {
+      id, name: displayName, kind: "stock", voiceId, presenterProfile: null,
+      voiceLabel: PROFILE_VOICE_OPTIONS.find(option => option.id === voiceId)!.label,
+      portraitUrl: assetRoot(id, cast.revision, cast.service) + "/" + portrait,
+    }
+  }), [cast])
+  useEffect(() => {
+    if (!callCastRevision) return
+    let current = true
+    void loadCastSource(callCastRevision).then(
+      result => { if (current) setCast(result) },
+      () => { if (current) setCast(null) },
+    )
+    return () => { current = false }
+  }, [])
+
   const [accountState, setAccountState] = useState<AccountCompanionState | null>(null)
   const [savingPrimaryId, setSavingPrimaryId] = useState<string | null>(null)
   const [savingProfileId, setSavingProfileId] = useState<string | null>(null)
@@ -130,6 +161,8 @@ function ProfileCompanionsInner({
     setStatusMessage("")
     setErrorMessage("")
     setFailedPortraits({})
+    setSelected(null)
+    setSavingPrimaryId(null)
 
     if (sessionToken === null) {
       setAccountState(null)
@@ -160,6 +193,7 @@ function ProfileCompanionsInner({
     }
   }, [stopPreview])
 
+  const accountLoading = sessionToken !== null && accountState?.session !== sessionToken
   const currentOwned =
     sessionToken !== null && accountState?.session === sessionToken
       ? accountState.ownedCompanions
@@ -181,10 +215,26 @@ function ProfileCompanionsInner({
         requestedPrimaryId: currentPrimaryId,
         pilotTaoAvailable,
         pilotHumanCards,
+        castCards,
       }),
-    [currentOwned, currentPrimaryId, pilotTaoAvailable, pilotHumanCards],
+    [currentOwned, currentPrimaryId, pilotTaoAvailable, pilotHumanCards, castCards],
   )
 
+  const [preference,setPreference] = useState<StockPreference>()
+  const stockCard = cast && !accountLoading ? cards.find(card => card.kind === 'stock' && card.id === (selected ?? cards[0]?.id)) : null
+  useEffect(() => {
+    stopPreview()
+    setPreference(stockCard ? preferred(stockCard.id) : undefined)
+  }, [stockCard?.id,sessionToken,stopPreview])
+  function updateStock(value: StockPreference) {
+    if (!stockCard) return
+    stopPreview()
+    if (savePreference(stockCard.id,value)) {
+      setPreference(value)
+      setErrorMessage("")
+      setStatusMessage("Saved on this device for new conversations.")
+    } else setErrorMessage("Voice preferences could not be saved on this device.")
+  }
   const handlePreview = useCallback(
     (card: ProfileCompanionCard) => {
       if (previewingId === card.id) {
@@ -226,7 +276,8 @@ function ProfileCompanionsInner({
       setSavingPrimaryId(card.id)
       setErrorMessage("")
       setStatusMessage("")
-      const res = await savePrimaryCompanion(card.id, fetchImpl, pilotHumanCards)
+      const res = await savePrimaryCompanion(card.id, fetchImpl, castCards ?? pilotHumanCards)
+      if (sessionToken !== currentSession.current) return
       setSavingPrimaryId(null)
       if (!res.ok) {
         setErrorMessage(res.error || "Could not save your primary companion. Please try again.")
@@ -243,9 +294,10 @@ function ProfileCompanionsInner({
         }
         return { ...prev, primaryCompanionId: res.primaryCompanionId }
       })
-      setStatusMessage(`${card.name} is now your primary companion.`)
+      if (callCastRevision) await studioCompanionStore.primaryChanged(fetchImpl ?? window.fetch.bind(window))
+      if (currentSession.current === sessionToken) setStatusMessage(`${card.name} is now your primary companion.`)
     },
-    [savingPrimaryId, sessionToken, fetchImpl, currentOwned, pilotHumanCards],
+    [savingPrimaryId, sessionToken, fetchImpl, currentOwned, pilotHumanCards, castCards],
   )
 
   const openEditor = useCallback((card: ProfileCompanionCard) => {
@@ -338,6 +390,39 @@ function ProfileCompanionsInner({
         </p>
       </div>
 
+      {callCastRevision && (cast === undefined || accountLoading) && <p role="status">Loading presenters…</p>}
+      {callCastRevision && cast === null && <p role="alert">More presenters are unavailable.</p>}
+      {cast && !accountLoading && (
+          <AvatarPicker
+            embedded
+            entries={cast.entries}
+            mine={currentOwned.map(({ id, displayName, packBaseUrl }) => ({ id, displayName, packBaseUrl }))}
+            selected={selected ?? cards[0].id}
+            primary={cards[0].id}
+            revision={cast?.revision}
+            service={cast?.service}
+            onSelect={setSelected}
+            onPrimary={sessionToken && !savingPrimaryId ? (id) => {
+              const card = cards.find(item => item.id === id)
+              if (card) void handleMakePrimary(card)
+            } : undefined}
+            onClose={() => setSelected(null)}
+          />
+      )}
+      {stockCard && preference && (
+        <fieldset className="flex flex-wrap items-center gap-3" data-stock-preferences={stockCard.id}>
+          <legend>{stockCard.name} · New conversations on this device</legend>
+          <label>Voice <select value={preference.voice} onChange={e=>updateStock({...preference,voice:e.target.value as ProfileVoiceId})}>
+            {PROFILE_VOICE_OPTIONS.map(row=><option key={row.id} value={row.id}>{row.label}</option>)}
+          </select></label>
+          <label>Pace <select value={preference.pace} onChange={e=>updateStock({...preference,pace:e.target.value as PresenterPace})}>
+            {PRESENTER_PACE_OPTIONS.map(row=><option key={row.id} value={row.id}>{row.label}</option>)}
+          </select></label>
+          <button type="button" onClick={()=>handlePreview({...stockCard,voiceId:preference.voice})}>
+            {previewingId===stockCard.id ? "Stop sample" : "Play voice sample"}
+          </button>
+        </fieldset>
+      )}
       {statusMessage && (
         <p role="status" className="text-sm font-medium text-emerald-700 dark:text-emerald-400">
           {statusMessage}
@@ -353,7 +438,7 @@ function ProfileCompanionsInner({
         data-profile-companions-grid="true"
         className="grid min-w-0 grid-cols-1 gap-4 md:grid-cols-3 xl:grid-cols-4"
       >
-        {cards.map((card) => {
+        {cards.filter(card => !cast || card.kind === "private").map((card) => {
           const isEditing = editor?.cardId === card.id
           const isPreviewing = previewingId === card.id
           const portraitSrc = failedPortraits[card.id]

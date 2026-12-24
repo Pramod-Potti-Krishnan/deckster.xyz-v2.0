@@ -1,3 +1,5 @@
+import { callCastRevision } from './studio-companion'
+
 export const PILOT_REVISION = 'eaae9651770bda38ce86d661fde993c3447c2f1f9b2531953e42632a38fd7ea2'
 export const PILOT_PAGE = '/studio/avatar-pilot'
 export const PILOT_ASSETS = '/api/avatar/pilot/assets'
@@ -33,7 +35,16 @@ export function checkedPilotEntry(id: string, context?: PilotPackContext): Pilot
 }
 
 export function pilotAssetRoot(id: string): string {
+  if (callCastRevision && id === 'maya') return `/companions/cast/${callCastRevision}/maya`
   return PILOT_ENTRIES.some(entry => entry.id === id) ? `${PILOT_ASSETS}/${PILOT_REVISION}/${id}` : ''
+}
+
+// The cast uses the reviewed human bundles without opening the separate pilot page.
+export function reviewedCallsEnabled(host: string | null, env: Readonly<Record<string, string | undefined>>): boolean {
+  return pilotEnabled(host, env) || (host === PILOT_HOST && env.VERCEL_PROJECT_PRODUCTION_URL === PILOT_HOST &&
+    env.NEXT_PUBLIC_STUDIO_AVATAR_CAST_ENABLED === 'true' && env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' &&
+    env.NEXT_PUBLIC_STUDIO_CHAT_V2 === 'true' && env.NEXT_PUBLIC_STUDIO_VOICE_CALL === 'true' &&
+    /^[a-f0-9]{64}$/.test(env.NEXT_PUBLIC_STUDIO_AVATAR_CAST_REVISION ?? ''))
 }
 
 export function pilotEnabled(host: string | null, env: Readonly<Record<string, string | undefined>>): boolean {

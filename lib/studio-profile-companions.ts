@@ -240,6 +240,7 @@ export function buildProfileCompanionCards(input: {
   ownedCompanions?: readonly OwnedCompanionRecord[] | null
   requestedPrimaryId?: string | null
   pilotTaoAvailable?: boolean
+  castCards?: readonly ProfileCompanionBase[]
   pilotHumanCards?: readonly ProfileCompanionBase[]
 }): ProfileCompanionCard[] {
   const privateCards: ProfileCompanionBase[] = []
@@ -262,7 +263,7 @@ export function buildProfileCompanionCards(input: {
   }
 
   const stock = input.pilotTaoAvailable ? [...STOCK_PROFILE_COMPANIONS, TAO_PROFILE] : STOCK_PROFILE_COMPANIONS
-  const all: ProfileCompanionBase[] = [...stock, ...(input.pilotHumanCards ?? []), ...privateCards]
+  const all: ProfileCompanionBase[] = [...(input.castCards ?? [...stock, ...(input.pilotHumanCards ?? [])]), ...privateCards]
   const requested = typeof input.requestedPrimaryId === 'string' ? input.requestedPrimaryId : null
   const primaryId =
     requested && all.some((card) => card.id === requested)

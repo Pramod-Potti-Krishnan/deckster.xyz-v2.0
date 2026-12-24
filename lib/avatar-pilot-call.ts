@@ -1,11 +1,12 @@
+import { callCastRevision } from './studio-companion'
 import { PILOT_ENTRIES, PILOT_HOST, PILOT_REVISION, type PilotPackContext } from './avatar-pilot'
 
 export type MayaCallAvailability = 'pending' | 'enabled' | 'disabled' | 'unavailable'
 export const MAYA_CALL_REST_URL = '/api/avatar/pilot/maya-call/motion/rest.webp'
 
 export function isMayaVideoCallTarget(id: string | undefined): boolean {
-  return id === 'maya' && typeof window !== 'undefined' && window.location.protocol === 'https:' &&
-    window.location.host === PILOT_HOST
+  return id === 'maya' && typeof window !== 'undefined' && (Boolean(callCastRevision) ||
+    (window.location.protocol === 'https:' && window.location.host === PILOT_HOST))
 }
 
 export async function checkMayaCallAvailability(signal: AbortSignal): Promise<MayaCallAvailability> {

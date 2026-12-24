@@ -1,5 +1,6 @@
 "use client"
 
+import { pinPreference, type StockPreference } from '@/lib/avatar-stock-preferences'
 import { createElement, useEffect, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react'
 import type { VoiceCallController, VoiceCallSnapshot } from '@/lib/studio-voice-call-controller'
 import type { VoiceCallStageProps } from '@/components/builder/voice-call/voice-call-stage'
@@ -15,7 +16,8 @@ import type { VoiceCallQuestionSheetProps } from '@/components/builder/voice-cal
 import { useStudioCompanionSession } from '@/hooks/use-studio-companion' // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2 with the Studio shell, default off): the conversation's companion
 import { checkMayaCallAvailability, isMayaVideoCallTarget, type MayaCallAvailability } from '@/lib/avatar-pilot-call'
 import { checkHumanCallAvailability, HUMAN_CALL_CAST, isHumanCallClientHost, isHumanCallId } from '@/lib/studio-human-call'
-import { isLockableSession, studioCompanionStore } from '@/lib/studio-companion'
+import { assetRoot, loadCastSource, type CastSource } from '@/lib/avatar-cast'
+import { callCastRevision, isCastCompanion, isLockableSession, studioCompanionStore } from '@/lib/studio-companion'
 
 export interface UseStudioVoiceCallOptions {
   /** The Studio shell (the call needs the flag too, read here). Off: nothing is loaded, listened to, timed or asked for. */
@@ -28,6 +30,11 @@ export interface UseStudioVoiceCallOptions {
   sessionKey: string | null
   /** The Director socket is open. */
   connected: boolean
+  /** Local replay supplies only the I/O boundaries. The call controller and player still own playback. */
+  replay?: Pick<ConstructorParameters<typeof VoiceCallController>[0], 'port' | 'offlineStream' | 'offlineSource' | 'onWatermark' | 'onVoiceMetric'> & {
+    bindRecordedTurn?: (start: (() => void) | null) => void
+    openMic: import('@/lib/studio-voice-call-controller').VoiceCallEnv['openMic']
+  }
 }
 
 export interface StudioVoiceCall {
@@ -60,17 +67,32 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
   const [Stage, setStage] = useState<ComponentType<VoiceCallStageProps> | null>(null)
   const [companion, setCompanion] = useState<string>(() => (STUDIO_VOICE_CALL_UI_ENABLED ? readCompanionChoice(deviceStorage(), STUDIO_VOICE_COMPANION) : STUDIO_VOICE_COMPANION)) // this device's character (Felix unless it chose Bob)
   const chatV2Companion = useStudioCompanionSession(sessionKey) // CHAT-V2-FIX-K: the conversation's companion, which the call shows (null with the switch off: the call goes on as before); this device's own pick is not used then
+  const [cast, setCast] = useState<CastSource | null>()
+  useEffect(() => {
+    if (!callCastRevision || !enabled) return
+    let current = true
+    void loadCastSource(callCastRevision).then(
+      source => { if (current) setCast(source) },
+      () => { if (current) setCast(null) },
+    )
+    return () => { current = false }
+  }, [enabled])
+  const castEntry = cast?.entries.find(row => row.id === chatV2Companion?.id)
+  const frameTarget = castEntry?.rig === 'frames' ? castEntry.id : null
+  const castLoading = Boolean(callCastRevision && cast === undefined && isCastCompanion(chatV2Companion?.id))
   const mayaTarget = enabled && isMayaVideoCallTarget(chatV2Companion?.id ?? companion)
   const humanBehaviorOn = isHumanCallClientHost()
-  const waitingForCallPresenter = Boolean(humanBehaviorOn && chatV2Companion &&
+  const waitingForCallPresenter = castLoading || Boolean(humanBehaviorOn && chatV2Companion &&
     (!isLockableSession(sessionKey) || (chatV2Companion.from !== 'director' && chatV2Companion.from !== 'lock')))
   const stockHuman = enabled && humanBehaviorOn && isHumanCallId(chatV2Companion?.id) ? chatV2Companion.id : null
   const videoTarget = stockHuman ?? (mayaTarget ? 'maya' : null)
   const [humanAccess, setHumanAccess] = useState<{ sessionKey: string | null; target: typeof videoTarget; status: MayaCallAvailability } | null>(null)
   const humanCallAvailability: MayaCallAvailability = videoTarget && humanAccess?.sessionKey === sessionKey
     && humanAccess.target === videoTarget ? humanAccess.status : 'pending'
-  const humanBehaviorSession = sessionKey && videoTarget === chatV2Companion?.id ? JSON.stringify([sessionKey, videoTarget]) : null
-  const humanBehaviorEnabled = Boolean(humanBehaviorSession) && humanCallAvailability === 'enabled' &&
+  const behaviorTarget = frameTarget ?? videoTarget
+  const humanBehaviorSession = sessionKey && behaviorTarget && behaviorTarget === chatV2Companion?.id
+    ? JSON.stringify([sessionKey, behaviorTarget]) : null
+  const humanBehaviorEnabled = Boolean(humanBehaviorSession) && (Boolean(frameTarget) || humanCallAvailability === 'enabled') &&
     (chatV2Companion?.from === 'director' || chatV2Companion?.from === 'lock')
   const humanBehaviorSessionRef = useRef(humanBehaviorSession)
   const humanBehaviorEnabledRef = useRef(humanBehaviorEnabled)
@@ -82,7 +104,18 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
   const names = mine.length ? myCompanionNames(mine) : undefined // MY-COMPANIONS: what the owner's own go by (none: the stage's own words)
   const [voiceOverrides, setVoiceOverrides] = useState<Readonly<Record<string, StockVoiceId>>>({}) // VOICE-PRESENTER-PROFILE
   const activeCompanionEntry = STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? mine.find(entry => entry.id === companion) : undefined // VOICE-PRESENTER-PROFILE
-  const resolvedVoiceId = stockHuman ? HUMAN_CALL_CAST[stockHuman].voice : resolveCompanionVoiceId({ enabled: STUDIO_VOICE_PRESENTER_PROFILE_ENABLED, companionId: companion, companionPresenterProfile: readCompanionPresenterProfile(activeCompanionEntry), userPickedVoiceId: STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? (voiceOverrides[companion] ?? readStoredCompanionVoice(deviceStorage(), companion)) : null }) // VOICE-PRESENTER-PROFILE
+  const [pin, setPin] = useState<{key:string;value:StockPreference}>()
+  const key = callCastRevision && isLockableSession(sessionKey) && isCastCompanion(chatV2Companion?.id) &&
+    (chatV2Companion?.from === 'director' || chatV2Companion?.from === 'lock') ? sessionKey + '/' + chatV2Companion.id : ''
+  useEffect(() => {
+    if (!key || !chatV2Companion) return
+    const value = pinPreference(sessionKey,chatV2Companion.id)
+    if (value) setPin({key,value})
+  }, [key,sessionKey,chatV2Companion?.id])
+  const preference = key && key === pin?.key ? pin.value : null
+  const paceRef = useRef<StockPreference['pace']>('normal')
+  paceRef.current = preference?.pace ?? 'normal'
+  const resolvedVoiceId = preference ? preference.voice : stockHuman ? HUMAN_CALL_CAST[stockHuman].voice : resolveCompanionVoiceId({ enabled: STUDIO_VOICE_PRESENTER_PROFILE_ENABLED, companionId: companion, companionPresenterProfile: readCompanionPresenterProfile(activeCompanionEntry), userPickedVoiceId: STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? (voiceOverrides[companion] ?? readStoredCompanionVoice(deviceStorage(), companion)) : null }) // VOICE-PRESENTER-PROFILE
   const voiceIdRef = useRef<string | undefined>(resolvedVoiceId) // VOICE-PRESENTER-PROFILE
   voiceIdRef.current = resolvedVoiceId // VOICE-PRESENTER-PROFILE
   const onSelectVoice = (nextVoice: string) => { if (!STUDIO_VOICE_PRESENTER_PROFILE_ENABLED || !isValidStockVoiceId(nextVoice)) return; writeStoredCompanionVoice(deviceStorage(), companion, nextVoice); voiceIdRef.current = nextVoice; setVoiceOverrides(prev => ({ ...prev, [companion]: nextVoice })) } // VOICE-PRESENTER-PROFILE
@@ -113,7 +146,17 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
     let made: VoiceCallController | null = null
     void Promise.all([import('@/lib/studio-voice-call-controller'), import('@/lib/studio-voice-call-browser'), import('@/components/builder/voice-call/voice-call-stage')]).then(([core, browser, stage]) => {
       if (cancelled) return
-      made = new core.VoiceCallController({ env: browser.browserVoiceEnv(), port: browser.browserVoicePort(), sendTurn: text => live.current.sendTurn(text), sendAction: (action, messageId, answerKey) => live.current.sendAction(action, messageId, answerKey), isConnected: () => live.current.connected, ...(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED || humanBehaviorOn ? { getVoiceId: () => voiceIdRef.current } : {}), ...(humanBehaviorOn ? { getHumanBehaviorSession: () => humanBehaviorSessionRef.current, isHumanBehaviorEnabled: () => humanBehaviorEnabledRef.current } : {}) }) // VOICE-PRESENTER-PROFILE
+      const replay = live.current.replay
+      const env = browser.browserVoiceEnv(() => paceRef.current)
+      made = new core.VoiceCallController({
+        env: replay ? { ...env, hasMic: () => true, openMic: replay.openMic } : env,
+        port: replay?.port ?? browser.browserVoicePort(),
+        readyPlayback: process.env.NEXT_PUBLIC_STUDIO_VOICE_READY_PLAYBACK_ENABLED === 'true',
+        offlineStream: replay?.offlineStream,
+        offlineSource: replay?.offlineSource,
+        onWatermark: replay?.onWatermark,
+        onVoiceMetric: replay?.onVoiceMetric,
+        sendTurn: text => live.current.sendTurn(text), sendAction: (action, messageId, answerKey) => live.current.sendAction(action, messageId, answerKey), isConnected: () => live.current.connected, ...(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED || humanBehaviorOn ? { getVoiceId: () => voiceIdRef.current } : {}), ...(humanBehaviorOn ? { getHumanBehaviorSession: () => humanBehaviorSessionRef.current, isHumanBehaviorEnabled: () => humanBehaviorEnabledRef.current } : {}) }) // VOICE-PRESENTER-PROFILE
       if (STUDIO_VOICE_CALL_CC_ENABLED && !STUDIO_VOICE_PRESENTER_PROFILE_ENABLED) made.setVoiceIdProvider?.(() => voiceIdRef.current) // VOICE-CALL-CC
       voiceCallBus.frame = made.onFrame
       voiceCallBus.sent = made.onSent
@@ -178,6 +221,30 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
   // Space is the talk key while a call is on, anywhere but in a text field; losing the window lets go.
   const active = !!snapshot?.active
   useEffect(() => {
+    const replay = live.current.replay
+    if (!active || !controller || !replay?.offlineStream) return
+    let timer: number | undefined
+    const hidden = () => {
+      if (!document.hidden) return
+      window.clearTimeout(timer)
+      timer = undefined
+      controller.setMuted(true)
+      controller.stop()
+    }
+    // Simulated speech-start and provider end-of-turn. No browser microphone permission.
+    replay.bindRecordedTurn?.(() => {
+      if (document.hidden || controller.getSnapshot().muted || timer !== undefined) return
+      controller.pttDown()
+      timer = window.setTimeout(() => { timer = undefined; void controller.pttUp() }, 1250)
+    })
+    document.addEventListener('visibilitychange', hidden)
+    return () => {
+      window.clearTimeout(timer)
+      replay.bindRecordedTurn?.(null)
+      document.removeEventListener('visibilitychange', hidden)
+    }
+  }, [active, controller])
+  useEffect(() => {
     if (!controller || !active) return
     const down = (event: KeyboardEvent) => {
       if (!isTalkKey(event) || spaceBelongsToTarget(event.target as HTMLElement | null)) return
@@ -212,6 +279,9 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
         onRetry: () => { void controller.startCall(controller.getSnapshot().mode) }, onDismissNotice: () => controller.dismissNotice(),
         ...(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED && resolvedVoiceId ? { voiceId: resolvedVoiceId, voiceChoices: VOICE_PROFILE_CHOICES, onSelectVoice } : {}), // VOICE-PRESENTER-PROFILE
         ...(STUDIO_VOICE_TIMING_SIGNAL_ENABLED || (humanBehaviorEnabled && snapshot.mode === 'video') ? { getTimingSignal: controller.getTimingSignal } : {}), // VOICE-TIMING-SIGNAL
+        ...(frameTarget && cast ? { sceneRoot: assetRoot(frameTarget, cast.revision, cast.service) + '/' } : {}),
+        ...(callCastRevision && cast === null && !CHOICES.includes(companion) && isCastCompanion(companion)
+          ? { castUnavailable: true } : {}),
         ...(mayaTarget ? { mayaCallAvailability: humanCallAvailability } : {}),
         ...(stockHuman ? { humanCallAvailability } : {}),
         ...(humanBehaviorEnabled && snapshot.mode === 'video' ? { getHumanCallBehavior: controller.getHumanCallBehavior } : {}),
@@ -222,7 +292,7 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
     composerProps: {
       active: snapshot.active || snapshot.starting,
       busy: snapshot.starting,
-      disabled: waitingForCallPresenter,
+      disabled: Boolean(key && !preference) || waitingForCallPresenter || (Boolean(videoTarget) && humanCallAvailability === 'pending'),
       onStart: mode => {
         if (humanBehaviorOn && chatV2Companion && !studioCompanionStore.hasCurrentLock(sessionKey, chatV2Companion.id)) return
         void controller.startCall(mode)

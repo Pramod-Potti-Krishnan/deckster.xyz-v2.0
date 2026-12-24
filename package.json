@@ -8,7 +8,7 @@
   },
   "packageManager": "pnpm@9.12.3",
   "scripts": {
-    "build": "prisma generate && next build",
+    "build": "node scripts/avatar/F3/stage.mjs && prisma generate && next build",
     "dev": "next dev",
     "lint": "next lint",
     "test:ws-bq-claim": "node scripts/test-ws-bq-claim.mjs",

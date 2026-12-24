@@ -57,6 +57,7 @@ export interface AccessDeps {
   profileStore?: PresenterProfileStore
   listGenerated?: (userId: string) => Promise<{ ids: readonly string[]; complete: boolean } | null>
   confirmErased?: () => string | null
+  castIds?: readonly string[]
   pilotTaoAvailable?: () => Promise<boolean>
   /** Static stock IDs plus the same authenticated UAT capability check that protects their assets. */
   pilotHumanCompanions?: { ids: readonly string[]; available: () => Promise<boolean> }
@@ -91,6 +92,17 @@ const GENERATED_SIGN_PREFIX = SIGN_PREFIX + 'avatar-packs/'
 const GENERATED_LINK_TTL_MS = 300_000
 /** The dev stand-in's whole link: Maya's committed pack under public/, this same origin. */
 const DEV_STAND_IN_PATH = '/companions/maya/'
+
+function isSameOriginProfilePatch(request: RequestLike, env: Env): boolean {
+  if (env.STUDIO_AVATAR_SPAWN_LIVE_ENABLED !== 'true' || env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN !== 'true' ||
+      env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE !== 'true') return true
+  const headers = request.headers
+  if (!headers || typeof headers.get !== 'function') return false
+  const site = headers.get('sec-fetch-site')
+  try {
+    return headers.get('origin') === new URL(request.url).origin && (site === null || site === 'same-origin')
+  } catch { return false }
+}
 
 function packPath(segments: unknown): string | null {
   if (!Array.isArray(segments) || segments.length < 1 || segments.length > PATH_MAX_SEGMENTS) return null
@@ -408,7 +420,9 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
           if (typeof id !== 'string' || !PACK_ID_PATTERN.test(id) || known.has(id)) continue
           known.add(id)
           generatedCount++
-          const displayName = generatedCount === 1 ? 'My avatar' : `My avatar ${generatedCount}`
+          const stagedNames = deps.env.NODE_ENV === 'production' && deps.env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE === 'true'
+          const genericName = stagedNames ? 'My companion' : 'My avatar'
+          const displayName = generatedCount === 1 ? genericName : `${genericName} ${generatedCount}`
           companions.push({ id, displayName, packBaseUrl: `${PACK_ROUTE_BASE}/${id}` })
         }
       } catch {
@@ -424,7 +438,8 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
   const userId = await sessionUserId(deps)
   if (userId === null) return refuse()
   const humanIds = deps.pilotHumanCompanions?.ids ?? []
-  const stored = await readStoredProfiles(deps.profileStore, userId, request, humanIds)
+  const castIds = deps.castIds ?? []
+  const stored = await readStoredProfiles(deps.profileStore, userId, request, [...humanIds, ...castIds])
   const pilotTaoAvailable = primaryOn && (await deps.pilotTaoAvailable?.()) === true
   const pilotHumanAvailable = primaryOn && humanIds.length > 0 && (await deps.pilotHumanCompanions?.available()) === true
   const isAvailableHuman = (id: unknown): id is string =>
@@ -459,7 +474,9 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
           if (typeof id !== 'string' || !PACK_ID_PATTERN.test(id) || known.has(id)) continue
           known.add(id)
           generatedCount++
-          const displayName = generatedCount === 1 ? 'My avatar' : `My avatar ${generatedCount}`
+          const stagedNames = deps.env.NODE_ENV === 'production' && deps.env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE === 'true'
+          const genericName = stagedNames ? 'My companion' : 'My avatar'
+          const displayName = generatedCount === 1 ? genericName : `${genericName} ${generatedCount}`
           companions.push(profileOn
             ? { id, displayName, packBaseUrl: `${PACK_ROUTE_BASE}/${id}`, presenter_profile: ownPackProfile(stored.by_pack, id) ?? stored.default_profile ?? neutralProfile() }
             : { id, displayName, packBaseUrl: `${PACK_ROUTE_BASE}/${id}` })
@@ -472,9 +489,10 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
     if (profileOn) payload.default_presenter_profile = stored.default_profile ?? neutralProfile()
     if (primaryOn) {
       const primary = stored.primary_companion_id
-      payload.primary_companion_id = (pilotTaoAvailable && primary === 'tao') || isAvailableHuman(primary)
+      payload.primary_companion_id = (typeof primary === 'string' && castIds.includes(primary)) || (pilotTaoAvailable && primary === 'tao') || isAvailableHuman(primary)
         ? primary
         : resolveLivePrimaryCompanion(primary, companions)
+      if (castIds.length) payload.primary_companion_explicit = primary !== undefined
       if (pilotTaoAvailable) payload.pilot_tao_available = true
       if (pilotHumanAvailable) payload.pilot_human_available = true
     }
@@ -485,6 +503,7 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
     if (generatedRead) response.headers.set('X-Avatar-Generated-Packs', generatedRead)
     return response
   }
+  if (!isSameOriginProfilePatch(request, deps.env)) return refuse()
   const body = await readPatchBody(request)
   if (body === null) return profileOn ? badProfile() : badPrimary()
   const hasPrimary = ownKey(body, 'primary_companion_id')
@@ -495,7 +514,8 @@ export async function handleCompanions(request: RequestLike, deps: AccessDeps): 
     if (!primaryOn) return badProfile()
     if (hasId || hasProfile || hasDefault) return badPrimary()
     const candidate = body.primary_companion_id
-    if (!isStockCompanionId(candidate) && !(candidate === 'tao' && pilotTaoAvailable) && !isAvailableHuman(candidate)) {
+    if (typeof candidate !== 'string') return badPrimary()
+    if (!castIds.includes(candidate) && !isStockCompanionId(candidate) && !(candidate === 'tao' && pilotTaoAvailable) && !isAvailableHuman(candidate)) {
       if (typeof candidate !== 'string' || !PACK_ID_PATTERN.test(candidate)) return badPrimary()
       const ownedPrimary = registryFromEnv(deps.env).find(entry => entry.id === candidate)
       if (!ownedPrimary || ownedPrimary.erased || ownedPrimary.owner.userId !== userId) return refuse()

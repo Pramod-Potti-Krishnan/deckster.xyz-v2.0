@@ -9,7 +9,7 @@ import { humanCallPortrait, isHumanCallId, type HumanCallAvailability } from '@/
 import { pilotAssetRoot } from '@/lib/avatar-pilot'
 import type { HumanBehaviorPlaybackSample } from '@/lib/avatar-human-behavior'
 import './voice-call.css'
-import { companionLockOf, companionPhoto } from '@/lib/studio-companion'
+import { companionLockOf, companionPhoto, studioCompanionOn } from '@/lib/studio-companion'
 import type { VoiceCallSnapshot } from '@/lib/studio-voice-call-controller'
 import {
   AUDIO_DISC_PX, AUDIO_DISC_PX_PHONE, DEFAULT_SCENE_FILE, MUTED_HINT, MUTE_LABEL, TALK_HINT, TALK_LATCHED_HINT, TRANSCRIPT_EMPTY, TRANSCRIPT_HIDE_LABEL, TRANSCRIPT_SHOW_LABEL, TRANSCRIPT_TITLE, UNMUTE_LABEL,
@@ -64,6 +64,8 @@ export interface VoiceCallStageProps {
   names?: Readonly<Record<string, string>> // MY-COMPANIONS
   onChooseCompanion: () => void
   getLevel: () => number
+  sceneRoot?: string
+  castUnavailable?: boolean
   mayaCallAvailability?: MayaCallAvailability
   humanCallAvailability?: HumanCallAvailability
   getHumanCallBehavior?: () => HumanBehaviorPlaybackSample | null
@@ -158,11 +160,9 @@ function useLevelVariable(ref: React.RefObject<HTMLElement | null>, getLevel: ()
  * Either way the overlays are the same: the state chip, Stop / Mute / End, the talk button, and the live transcript in the bottom fifth (scrollable, can be hidden, shown by default). Presentation only: it holds no call state.
  * Without a call (the microphone was refused, or a start failed) it is just the plain-words notice, docked above the composer.
  */
-export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompanion, getLevel, onTalkPress, onTalkRelease, onStop, onMute, onEnd, onRetry, onDismissNotice }: VoiceCallStageProps) { // MY-COMPANIONS: names
+export function VoiceCallStage({ snapshot, pack, sceneRoot, castUnavailable, cc, getTimingSignal, getHumanCallBehavior, mayaCallAvailability = 'pending', humanCallAvailability, choices, names, onChooseCompanion, getLevel, onTalkPress, onTalkRelease, onStop, onMute, onEnd, onRetry, onDismissNotice }: VoiceCallStageProps) { // MY-COMPANIONS: names
   // eslint-disable-next-line prefer-rest-params -- keep MY-COMPANIONS signature line intact for forward strip commutativity // COMP12-VOICE-TIMING-WIRING
-  const { getTimingSignal } = (arguments[0] ?? {}) as VoiceCallStageProps // COMP12-VOICE-TIMING-WIRING
   // eslint-disable-next-line prefer-rest-params -- keep MY-COMPANIONS signature line intact for forward strip commutativity // VOICE-CALL-CC
-  const { cc } = (arguments[0] ?? {}) as VoiceCallStageProps // VOICE-CALL-CC
   const { controls, notice, mode, muted } = snapshot
   const live = snapshot.active || snapshot.starting
   const phone = usePhone()
@@ -173,27 +173,29 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
   const canvasRef = useRef<HTMLDivElement | null>(null) // COMP12-VOICE-TIMING-WIRING
   const [canvasSize, setCanvasSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 }) // COMP12-VOICE-TIMING-WIRING
   /** The video call's framing: the chest close-up (full head and both hands), or the whole character (the small toggle in the top bar). */
-  const [videoFraming, setVideoFraming] = useState<VideoFraming>('chest')
+  const [videoFraming, setVideoFraming] = useState<VideoFraming>(sceneRoot || humanCallAvailability === 'enabled' || mayaCallAvailability === 'enabled' ? 'full' : 'chest')
   const [collapsed, setCollapsed] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false) // VOICE-CALL-CC
   const [pillImgFailed, setPillImgFailed] = useState<string | null>(null) // VOICE-CALL-CC
   const [darkTheme, setDarkTheme] = useState(() => (STUDIO_VOICE_CALL_CC_ENABLED && typeof document !== 'undefined' ? document.documentElement.classList.contains('dark') : false)) // VOICE-CALL-CC
-  const { getHumanCallBehavior, mayaCallAvailability = 'pending', humanCallAvailability } = arguments[0] as VoiceCallStageProps
   const mayaCall = mode === 'video' && isMayaVideoCallTarget(pack)
   const callPack = mayaCall && mayaCallAvailability === 'enabled' ? mayaVideoCallPack() : undefined
+  const backgroundOnly = studioCompanionOn() || Boolean(callPack)
   const mayaAwaitingArt = mayaCall && mayaCallAvailability !== 'disabled' && !callPack
   const stockHuman = humanCallAvailability && isHumanCallId(pack) ? pack : null
   const stockVideo = mode === 'video' && humanCallAvailability === 'enabled' ? stockHuman : null
   const stockAwaitingArt = mode === 'video' && stockHuman && !stockVideo
-  const pilotPlayer = stockVideo
-    ? { stockHumanCall: stockVideo, pilotCallPortrait: true, getHumanCallBehavior }
+  const pilotPlayer = sceneRoot
+    ? { scenePack: { id: pack, root: sceneRoot, tier: videoFraming === 'full' ? 'motion' as const : 'face' as const }, getHumanCallBehavior }
+    : stockVideo
+    ? { stockHumanCall: stockVideo, faceTier: videoFraming === 'chest', pilotCallPortrait: true, getHumanCallBehavior }
     : callPack
-    ? { packContext: callPack, pilotCallPortrait: true, mayaCallUpgrade: true as const, getHumanCallBehavior }
+    ? { packContext: callPack, faceTier: videoFraming === 'chest', pilotCallPortrait: true, mayaCallUpgrade: true as const, getHumanCallBehavior }
     : {}
   // Tao's motion preview is released separately from call animation.
-  const taoPortrait = !callPack && pack === 'tao' && companionLockOf(pack) ? companionPhoto(pack) : null
+  const taoPortrait = !sceneRoot && !callPack && pack === 'tao' && companionLockOf(pack) ? companionPhoto(pack) : null
   const stillPortrait = taoPortrait || (stockHuman && humanCallAvailability === 'enabled' ? humanCallPortrait(stockHuman) : null)
-  const art = useSceneArt(pack, live && mode === 'video' && !taoPortrait && !stockHuman)
+  const art = useSceneArt(pack, live && mode === 'video' && !taoPortrait && !stockHuman && !callPack && !sceneRoot && !castUnavailable)
   useLevelVariable(ringRef, getLevel, live && !snapshot.reducedMotion && (snapshot.holding || snapshot.scene === 'speaking'))
   const voiceProfile = React.useSyncExternalStore(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? subscribeVoiceStageProfileBinding : noopVoiceProfileSubscribe, () => (STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? getVoiceStageProfileBinding() : null), () => (STUDIO_VOICE_PRESENTER_PROFILE_ENABLED ? getVoiceStageProfileBinding() : null)) // VOICE-PRESENTER-PROFILE
 
@@ -256,7 +258,8 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
 
   const companionName = (choice: string): string => myCompanionName(names, choice) ?? castCompanionName(choice) // MY-COMPANIONS: one of the owner's own goes by its display name (here and in the switch below); every other character by the cast's words, as before
   const name = companionName(pack)
-  const status = snapshot.starting ? 'Waiting for your microphone…' : muted ? MUTED_HINT : snapshot.progress ?? (snapshot.latched ? TALK_LATCHED_HINT : snapshot.holding || snapshot.transcript.length ? null : TALK_HINT)
+  const presenterVideo = mode === 'video' && Boolean(stockVideo || callPack || sceneRoot)
+  const status = snapshot.starting ? 'Waiting for your microphone…' : muted ? MUTED_HINT : snapshot.progress ?? (snapshot.latched ? TALK_LATCHED_HINT : snapshot.holding || snapshot.transcript.length || presenterVideo ? null : TALK_HINT)
   const subtitle = collapsed && !snapshot.starting ? snapshot.caption : null
   const discPx = phone ? AUDIO_DISC_PX_PHONE : AUDIO_DISC_PX
   const portalTo = phone ? shellRoot() : null
@@ -285,7 +288,9 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
       : dockSize
     return (
             <div ref={ringRef} className="studio-voice-actor" data-ring={snapshot.scene}>
-              {mayaAwaitingArt ? (
+              {castUnavailable ? (
+                <span role="alert">{name}’s video is unavailable</span>
+              ) : mayaAwaitingArt ? (
                 <span role="status" data-maya-call-availability={mayaCallAvailability}>
                   {mayaCallAvailability === 'pending' ? 'Loading Maya…' : 'Maya’s video is unavailable'}
                 </span>
@@ -331,12 +336,12 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
               data-open={menuOpen ? 'true' : 'false'}
               aria-expanded={menuOpen}
               aria-haspopup="dialog"
-              aria-label={callPack ? `Call background for ${name}` : `Companion: ${name}. Change companion, voice, or background`}
+              aria-label={backgroundOnly ? `Call background for ${name}` : `Companion: ${name}. Change companion, voice, or background`}
               onClick={() => setMenuOpen(prev => !prev)}
             >
               <span className="studio-voice-cc-pill-avatar" aria-hidden="true">
                 {pillImgFailed !== pack ? (
-                  <img src={callPack ? pilotAssetRoot(pack) + '/' + callPack.entry.portrait : taoPortrait ?? portraitUrl(pack)} alt="" onError={() => setPillImgFailed(pack)} />
+                  <img src={callPack ? pilotAssetRoot(pack) + '/' + callPack.entry.portrait : sceneRoot || stockHuman ? companionPhoto(pack) : taoPortrait ?? portraitUrl(pack)} alt="" onError={() => setPillImgFailed(pack)} />
                 ) : (
                   <span>{initialsFor(name)}</span>
                 )}
@@ -353,7 +358,7 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
               </button>
             ) : null}
             {!ccActive ? (<>
-            {!callPack && STUDIO_VOICE_PRESENTER_PROFILE_ENABLED && voiceProfile && voiceProfile.voiceChoices.length > 0 ? ( // VOICE-PRESENTER-PROFILE
+            {!backgroundOnly && STUDIO_VOICE_PRESENTER_PROFILE_ENABLED && voiceProfile && voiceProfile.voiceChoices.length > 0 ? ( // VOICE-PRESENTER-PROFILE
               <select className="studio-voice-pack" data-studio-voice-profile-select="true" aria-label="Companion voice" value={voiceProfile.voiceId} onChange={event => voiceProfile.onSelectVoice(event.target.value)}>
                 {voiceProfile.voiceChoices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
               </select>
@@ -414,6 +419,7 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
             disabled={!controls.talk}
             aria-pressed={snapshot.holding}
             aria-label="Hold to talk"
+            aria-description={TALK_HINT}
             title={TALK_HINT}
             onPointerDown={event => { event.preventDefault(); event.currentTarget.setPointerCapture?.(event.pointerId); onTalkPress() }}
             onPointerUp={event => { event.currentTarget.releasePointerCapture?.(event.pointerId); onTalkRelease() }}
@@ -431,7 +437,7 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
             open={menuOpen}
             pack={pack}
             choices={choices}
-            {...(callPack ? { backgroundOnly: true } : {})}
+            {...(backgroundOnly ? { backgroundOnly: true } : {})}
             names={names}
             voiceId={cc.voiceId}
             room={cc.room}

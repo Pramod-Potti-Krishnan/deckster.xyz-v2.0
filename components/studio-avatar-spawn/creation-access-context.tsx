@@ -2,6 +2,7 @@
 
 import { createContext, useContext, type ReactNode } from 'react'
 import { useAuth } from '@/hooks/use-auth'
+import { LiveAvatarJourney, type PhotoTerms } from './live-avatar-journey'
 import { StudioAvatarSpawnApp } from './studio-avatar-spawn-app'
 
 const AvatarCreationAccess = createContext(false)
@@ -23,8 +24,11 @@ export function useAvatarCreationAccess() {
   return useContext(AvatarCreationAccess)
 }
 
-export function StudioAvatarCreationForm({ owner }: { owner: string }) {
+export function StudioAvatarCreationForm({ owner, terms }: { owner: string; terms?: PhotoTerms | null }) {
   const current = useCurrentOwner(owner)
   if (!current) return null
+  if (process.env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE === 'true' && process.env.NEXT_PUBLIC_STUDIO_MY_COMPANIONS === 'true') {
+    return <LiveAvatarJourney key={owner} owner={owner} terms={terms ?? null} />
+  }
   return <StudioAvatarSpawnApp userId={owner} startAtConsent />
 }

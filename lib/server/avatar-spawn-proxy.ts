@@ -18,6 +18,7 @@ export const SPAWN_TENANT_VAR = 'AVATAR_SPAWN_TENANT'
 export const DEFAULT_SPAWN_APP = 'deckster'
 export const DEFAULT_SPAWN_TENANT = 'deckster'
 export const MAX_PHOTO_BYTES = 10 * 1024 * 1024
+export const STAGED_PHOTO_BYTES = 3 * 1024 * 1024
 export const USER_ID_MAX = 200
 export const LIVE_CONSENT_VERSION = 'placeholder-2'
 export const REQUIRED_CONSENT_ITEMS: readonly string[] = ['photo_use', 'cartoon_result', 'adult', 'own_face']
@@ -32,6 +33,27 @@ const VISIBLE_ASCII_PATTERN = /^[\x21-\x7e]+$/
 const TZ_ISO_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/
 const ALLOWED_USER_ID_PATTERN = /^[A-Za-z0-9_.@:-]{1,200}$/
 const MAX_GENERATED_PACKS = 100
+const REVIEW_TOKEN = /^[A-Za-z0-9_-]{43}$/
+const IDEMPOTENCY_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const APPROVED_SPAWN_ORIGIN = 'https://avatar-spawn-uat.up.railway.app'
+
+export function avatarPhotoTerms(env: Env): { processors: string; retention: string } | null {
+  const processors = env.AVATAR_SPAWN_QA_PROCESSORS?.trim()
+  const retention = env.AVATAR_SPAWN_QA_RETENTION_TERMS?.trim()
+  return processors && retention && processors.length <= 200 && retention.length <= 1000 &&
+    env.AVATAR_SPAWN_QA_TERMS_VERIFIED === 'true' ? { processors, retention } : null
+}
+
+export function privateAvatarMutationAllowed(request: Request): boolean {
+  const source = request.headers.get('origin')
+  const fetchSite = request.headers.get('sec-fetch-site')
+  return source === new URL(request.url).origin && (fetchSite === null || fetchSite === 'same-origin')
+}
+
+function checkPrivateMutation(request: Request, env: Env): boolean {
+  const requireSameOrigin = env.NODE_ENV === 'production' || studioGeneratedAvatarPacksOn(env)
+  return !requireSameOrigin || privateAvatarMutationAllowed(request)
+}
 
 export interface SpawnProxyDeps {
   env: Env
@@ -57,7 +79,7 @@ export interface ProxySpawnStatus {
   failure: { code: string } | null
 }
 
-const NO_STORE_JSON = { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store' }
+const NO_STORE_JSON = { 'Content-Type': 'application/json', 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
 
 export function refuse(): Response {
   return new Response(JSON.stringify({ error: 'Not found' }), { status: 404, headers: NO_STORE_JSON })
@@ -124,7 +146,7 @@ export function studioGeneratedAvatarPacksOn(env: Env): boolean {
     && env.NEXT_PUBLIC_STUDIO_AVATAR_SPAWN_LIVE === 'true'
 }
 
-export function resolveUpstreamConfig(env: Env): UpstreamConfig | null {
+export function resolveUpstreamConfig(env: Env, requireApprovedOrigin = false): UpstreamConfig | null {
   const rawUrl = typeof env[SPAWN_SERVICE_URL_VAR] === 'string' ? env[SPAWN_SERVICE_URL_VAR].trim() : ''
   const rawKey = typeof env[SPAWN_APP_KEY_VAR] === 'string' ? env[SPAWN_APP_KEY_VAR].trim() : ''
   const app = (typeof env[SPAWN_APP_VAR] === 'string' ? env[SPAWN_APP_VAR].trim() : '') || DEFAULT_SPAWN_APP
@@ -140,6 +162,7 @@ export function resolveUpstreamConfig(env: Env): UpstreamConfig | null {
   if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || !parsed.hostname) return null
   if (parsed.username || parsed.password || parsed.search || parsed.hash) return null
   const normalizedPath = parsed.pathname.replace(/\/+$/, '')
+  if ((env.NODE_ENV === 'production' || requireApprovedOrigin) && (parsed.origin !== APPROVED_SPAWN_ORIGIN || normalizedPath)) return null
   return { baseUrl: `${parsed.origin}${normalizedPath}`, app, appKey: rawKey, tenantId }
 }
 
@@ -170,7 +193,7 @@ async function generatedPackRequest(
       headers: { ...upstreamHeaders(config, userId), ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       cache: 'no-store',
       redirect: 'error',
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(10_000),
     })
     return response.ok ? await response.json() : null
   } catch {
@@ -272,27 +295,31 @@ const FAILURES = new Set([
   'gate_error', 'gate_command_unconfigured', 'pack_upload_failed', 'erase_pending',
 ])
 
-function mapUpstreamStatus(raw: unknown, expectedId: string): ProxySpawnStatus | null {
+function mapUpstreamStatus(raw: unknown, expectedId: string | null, staged = false): ProxySpawnStatus | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const obj = raw as Record<string, unknown>
-  if (obj.id !== expectedId || !JOB_ID_PATTERN.test(expectedId)) return null
-  if (typeof obj.status !== 'string' || !JOB_STATES.has(obj.status)) return null
+  if (typeof obj.id !== 'string' || (expectedId && obj.id !== expectedId) || !JOB_ID_PATTERN.test(obj.id)) return null
+  const jobId = obj.id
+  if (staged && (!Number.isSafeInteger(obj.progress) || Number(obj.progress) < 0 || Number(obj.progress) > 157)) return null
+  if (typeof obj.status !== 'string' || (!JOB_STATES.has(obj.status) && !(staged && obj.status === 'awaiting_review'))) return null
   const progress = typeof obj.progress === 'number' && Number.isFinite(obj.progress) ? Math.max(0, Math.min(157, Math.floor(obj.progress))) : 0
   const candidates: Array<{ id: string; previewUrl: string }> = []
   if (obj.status === 'awaiting_pick' && Array.isArray(obj.candidates)) {
     for (const item of obj.candidates) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) continue
       const c = item as Record<string, unknown>
-      const rawPreview = safePreviewUrl(c.previewUrl)
+      const rawPreview = staged ? 'reconstruct' : safePreviewUrl(c.previewUrl)
       if (typeof c.id === 'string' && CANDIDATE_ID_PATTERN.test(c.id) && rawPreview !== null) {
         const previewUrl =
-          rawPreview === `/v1/spawns/candidates/${c.id}` || rawPreview.startsWith('/v1/spawns/candidates/')
-            ? `/api/avatar/spawn/${expectedId}/candidates/${encodeURIComponent(c.id)}`
+          staged || rawPreview === `/v1/spawns/candidates/${c.id}` || rawPreview.startsWith('/v1/spawns/candidates/')
+            ? `/api/avatar/spawn/${jobId}/candidates/${encodeURIComponent(c.id)}`
             : rawPreview
         candidates.push({ id: c.id, previewUrl })
       }
     }
   }
+  if (staged && obj.status === 'awaiting_pick' &&
+      (candidates.length !== 3 || new Set(candidates.map(item => item.id)).size !== 3)) return null
   let packId: string | null = null
   let packBaseUrl: string | null = null
   const rawPackId = typeof obj.pack_id === 'string' ? obj.pack_id : typeof obj.packId === 'string' ? obj.packId : null
@@ -312,7 +339,10 @@ function mapUpstreamStatus(raw: unknown, expectedId: string): ProxySpawnStatus |
     const code = (obj.failure as { code?: unknown } | null)?.code
     failure = { code: typeof code === 'string' && FAILURES.has(code) ? code : 'spawn_failed' }
   }
-  return { id: obj.id, status: obj.status, progress, candidates, packId, packBaseUrl, refusal, failure }
+  const reviewToken = obj.status === 'awaiting_review' && typeof obj.reviewToken === 'string' && REVIEW_TOKEN.test(obj.reviewToken)
+    ? obj.reviewToken : undefined
+  if (staged && ((obj.status === 'awaiting_review' && !reviewToken) || (obj.status === 'ready' && !packId))) return null
+  return { id: jobId, status: obj.status, progress, candidates, packId, packBaseUrl, refusal, failure, ...(reviewToken ? { reviewToken } : {}) }
 }
 
 function photoExtension(mime: string): string {
@@ -329,8 +359,21 @@ export async function handleCreateSpawn(request: Request, deps: SpawnProxyDeps):
   if (!isAllowedSpawnUser(deps.env, userId)) return refuse()
 
   let form: FormData
+  const staged = studioGeneratedAvatarPacksOn(deps.env)
+  if (!checkPrivateMutation(request, deps.env)) return refuse()
+  if (staged && !avatarPhotoTerms(deps.env)) return unavailable()
+  const nonce = request.headers.get('idempotency-key')
+  if (staged && (!nonce || !IDEMPOTENCY_KEY.test(nonce))) return jsonResponse({ error: 'Check your photo and consent' }, 422)
+  const maxPhoto = staged ? STAGED_PHOTO_BYTES : MAX_PHOTO_BYTES
+  const declaredBytes = Number(request.headers.get('content-length'))
+  if (staged && declaredBytes > maxPhoto + 64 * 1024) return jsonResponse({ error: 'Photo too large' }, 413)
+
   try {
-    form = await request.formData()
+    if (staged) {
+      const body = await readPrivateBytes(request.body, maxPhoto + 64 * 1024)
+      if (!body) return jsonResponse({ error: 'Photo too large' }, 413)
+      form = await new Response(new Blob(body), { headers: { 'Content-Type': request.headers.get('content-type') ?? '' } }).formData()
+    } else form = await request.formData()
   } catch {
     return jsonResponse({ error: 'Invalid intake request' }, 422)
   }
@@ -341,9 +384,13 @@ export async function handleCreateSpawn(request: Request, deps: SpawnProxyDeps):
     return jsonResponse({ error: 'Invalid intake request' }, 422)
   }
   for (const [key, value] of form.entries()) {
-    if (key !== 'photo' && typeof value !== 'string') return jsonResponse({ error: 'One photo is required' }, 422)
+    if ((staged && key !== 'photo' && key !== 'consent') || (key !== 'photo' && typeof value !== 'string')) return jsonResponse({ error: 'One photo is required' }, 422)
   }
   const consent = validateLiveConsent(form.get('consent'))
+  const consentTime = consent ? Date.parse(consent.acceptedAt) : 0
+  if (staged && (consentTime < Date.now() - 15 * 60_000 || consentTime > Date.now() + 60_000)) {
+    return jsonResponse({ error: 'Check your photo and consent' }, 422)
+  }
   if (consent === null) return jsonResponse({ error: 'Invalid or incomplete consent' }, 422)
 
   const photos = form.getAll('photo')
@@ -354,7 +401,7 @@ export async function handleCreateSpawn(request: Request, deps: SpawnProxyDeps):
   }
   const mime = typeof photo.type === 'string' ? photo.type.toLowerCase().trim() : ''
   if (!ALLOWED_PHOTO_TYPES.includes(mime)) return jsonResponse({ error: 'Unsupported photo format' }, 422)
-  if (typeof photo.size === 'number' && photo.size > MAX_PHOTO_BYTES) return jsonResponse({ error: 'Photo too large' }, 413)
+  if (typeof photo.size === 'number' && photo.size > maxPhoto) return jsonResponse({ error: 'Photo too large' }, 413)
 
   let bytes: ArrayBuffer
   try {
@@ -363,8 +410,9 @@ export async function handleCreateSpawn(request: Request, deps: SpawnProxyDeps):
     return jsonResponse({ error: 'Invalid photo upload' }, 422)
   }
   if (bytes.byteLength === 0) return jsonResponse({ error: 'Empty photo' }, 422)
-  if (bytes.byteLength > MAX_PHOTO_BYTES) return jsonResponse({ error: 'Photo too large' }, 413)
+  if (bytes.byteLength > maxPhoto) return jsonResponse({ error: 'Photo too large' }, 413)
 
+  if (staged && !hasImageSignature(new Uint8Array(bytes), mime)) return jsonResponse({ error: 'Check your photo and consent' }, 422)
   const config = resolveUpstreamConfig(deps.env)
   if (config === null) return unavailable()
 
@@ -379,7 +427,8 @@ export async function handleCreateSpawn(request: Request, deps: SpawnProxyDeps):
       method: 'POST',
       cache: 'no-store',
       redirect: 'error',
-      headers: upstreamHeaders(config, userId),
+      headers: { ...upstreamHeaders(config, userId), ...(staged && nonce ? { 'Idempotency-Key': nonce } : {}) },
+      ...(staged ? { signal: AbortSignal.timeout(30_000) } : {}),
       body: outbound,
     })
   } catch {
@@ -422,6 +471,7 @@ export async function handleGetSpawn(request: Request, jobId: string, deps: Spaw
       cache: 'no-store',
       redirect: 'error',
       headers: upstreamHeaders(config, userId),
+      ...(studioGeneratedAvatarPacksOn(deps.env) ? { signal: AbortSignal.timeout(10_000) } : {}),
     })
   } catch {
     return unavailable()
@@ -431,7 +481,7 @@ export async function handleGetSpawn(request: Request, jobId: string, deps: Spaw
   if (upstream.status !== 200) return unavailable()
 
   try {
-    const mapped = mapUpstreamStatus(await upstream.json(), jobId)
+    const mapped = mapUpstreamStatus(await upstream.json(), jobId, studioGeneratedAvatarPacksOn(deps.env))
     return mapped === null ? unavailable() : jsonResponse(mapped, 200)
   } catch {
     return unavailable()
@@ -499,7 +549,7 @@ export async function handleGetSpawnCandidate(
 }
 
 export async function handlePickSpawn(request: Request, jobId: string, deps: SpawnProxyDeps): Promise<Response> {
-  if (!studioAvatarSpawnLiveServerOn(deps.env)) return refuse()
+  if (!studioAvatarSpawnLiveServerOn(deps.env) || !checkPrivateMutation(request, deps.env)) return refuse()
   if (request.method.toUpperCase() !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405)
   const userId = await sessionUserId(deps)
   if (userId === null) return refuse()
@@ -509,7 +559,8 @@ export async function handlePickSpawn(request: Request, jobId: string, deps: Spa
   let candidate: string
   try {
     const parsed = (await request.json()) as Record<string, unknown>
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.candidate !== 'string' || !CANDIDATE_ID_PATTERN.test(parsed.candidate)) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) ||
+        (studioGeneratedAvatarPacksOn(deps.env) && Object.keys(parsed).length !== 1) || typeof parsed.candidate !== 'string' || !CANDIDATE_ID_PATTERN.test(parsed.candidate)) {
       return jsonResponse({ error: 'Invalid candidate' }, 422)
     }
     candidate = parsed.candidate
@@ -527,6 +578,7 @@ export async function handlePickSpawn(request: Request, jobId: string, deps: Spa
       cache: 'no-store',
       redirect: 'error',
       headers: { ...upstreamHeaders(config, userId), 'Content-Type': 'application/json' },
+      ...(studioGeneratedAvatarPacksOn(deps.env) ? { signal: AbortSignal.timeout(10_000) } : {}),
       body: JSON.stringify({ candidate }),
     })
   } catch {
@@ -539,7 +591,7 @@ export async function handlePickSpawn(request: Request, jobId: string, deps: Spa
   if (upstream.status !== 200) return unavailable()
 
   try {
-    const mapped = mapUpstreamStatus(await upstream.json(), jobId)
+    const mapped = mapUpstreamStatus(await upstream.json(), jobId, studioGeneratedAvatarPacksOn(deps.env))
     return mapped === null ? unavailable() : jsonResponse(mapped, 200)
   } catch {
     return unavailable()
@@ -547,7 +599,7 @@ export async function handlePickSpawn(request: Request, jobId: string, deps: Spa
 }
 
 export async function handleCancelSpawn(request: Request, jobId: string, deps: SpawnProxyDeps): Promise<Response> {
-  if (!studioAvatarSpawnLiveServerOn(deps.env)) return refuse()
+  if (!studioAvatarSpawnLiveServerOn(deps.env) || !checkPrivateMutation(request, deps.env)) return refuse()
   if (request.method.toUpperCase() !== 'POST') return jsonResponse({ error: 'Method not allowed' }, 405)
   const userId = await sessionUserId(deps)
   if (userId === null) return refuse()
@@ -564,6 +616,7 @@ export async function handleCancelSpawn(request: Request, jobId: string, deps: S
       cache: 'no-store',
       redirect: 'error',
       headers: upstreamHeaders(config, userId),
+      ...(studioGeneratedAvatarPacksOn(deps.env) ? { signal: AbortSignal.timeout(10_000) } : {}),
     })
   } catch {
     return unavailable()
@@ -574,7 +627,7 @@ export async function handleCancelSpawn(request: Request, jobId: string, deps: S
   if (upstream.status !== 200) return unavailable()
 
   try {
-    const mapped = mapUpstreamStatus(await upstream.json(), jobId)
+    const mapped = mapUpstreamStatus(await upstream.json(), jobId, studioGeneratedAvatarPacksOn(deps.env))
     return mapped === null ? unavailable() : jsonResponse(mapped, 200)
   } catch {
     return unavailable()
@@ -600,6 +653,7 @@ export async function handleDeleteSpawn(request: Request, jobId: string, deps: S
   if (request.method.toUpperCase() !== 'DELETE') return jsonResponse({ error: 'Method not allowed' }, 405)
   const userId = await sessionUserId(deps)
   if (userId === null) return refuse()
+  if (!checkPrivateMutation(request, deps.env)) return refuse()
   if (typeof jobId !== 'string' || !JOB_ID_PATTERN.test(jobId)) return refuse()
 
   const config = resolveUpstreamConfig(deps.env)
@@ -612,6 +666,7 @@ export async function handleDeleteSpawn(request: Request, jobId: string, deps: S
       cache: 'no-store',
       redirect: 'error',
       headers: upstreamHeaders(config, userId),
+      ...(studioGeneratedAvatarPacksOn(deps.env) ? { signal: AbortSignal.timeout(10_000) } : {}),
     })
   } catch {
     return unavailable()
@@ -633,7 +688,7 @@ export async function handleDeleteGeneratedPack(
   packId: string,
   deps: SpawnProxyDeps & { isRegistered: (id: string) => boolean },
 ): Promise<Response> {
-  if (!studioAvatarSpawnLiveServerOn(deps.env)) return refuse()
+  if (!studioAvatarSpawnLiveServerOn(deps.env) || !checkPrivateMutation(request, deps.env)) return refuse()
   if (request.method.toUpperCase() !== 'DELETE' || typeof packId !== 'string' || !PACK_ID_PATTERN.test(packId)) return refuse()
   const ownerId = await sessionUserId(deps)
   if (ownerId === null || deps.isRegistered(packId)) return refuse()
@@ -653,4 +708,112 @@ export async function handleDeleteGeneratedPack(
   } catch {
     return unavailable()
   }
+}
+
+function hasImageSignature(bytes: Uint8Array, mime: string): boolean {
+  if (mime === 'image/jpeg') return bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
+  if (mime === 'image/png') {
+    return bytes.length >= 24 && [137, 80, 78, 71, 13, 10, 26, 10].every((value, index) => bytes[index] === value)
+  }
+  const ascii = (start: number, end: number) => String.fromCharCode(...bytes.slice(start, end))
+  return bytes.length >= 20 && ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP' &&
+    (ascii(12, 16) !== 'VP8X' || (bytes.length >= 30 && !(bytes[20] & 2)))
+}
+
+async function stagedOwner(request: Request, deps: SpawnProxyDeps, mutate = false) {
+  if (!studioGeneratedAvatarPacksOn(deps.env) || (mutate && !privateAvatarMutationAllowed(request))) return null
+  const owner = await sessionUserId(deps)
+  if (!owner || !isAllowedSpawnUser(deps.env, owner)) return null
+  return { owner, config: resolveUpstreamConfig(deps.env, true) }
+}
+
+async function stagedRequest(
+  request: Request, deps: SpawnProxyDeps, path: string,
+  options: { method: 'GET' | 'POST'; body?: string },
+  receive: (response: Response) => Promise<Response>,
+): Promise<Response> {
+  const identity = await stagedOwner(request, deps, options.method === 'POST')
+  if (!identity) return refuse()
+  if (!identity.config) return unavailable()
+  const { owner, config } = identity
+  try {
+    const response = await deps.fetch(config.baseUrl + path, {
+      ...options,
+      headers: { ...upstreamHeaders(config, owner), ...(options.body ? { 'Content-Type': 'application/json' } : {}) },
+      cache: 'no-store',
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    })
+    if (response.status === 401 || response.status === 404) return refuse()
+    if (response.status === 409) return jsonResponse({ error: 'Refresh your creation' }, 409)
+    if (response.status === 422) return jsonResponse({ error: 'Refresh your creation' }, 422)
+    if (response.status !== 200) return unavailable()
+    return await receive(response)
+  } catch { return unavailable() }
+}
+
+function stagedStatus(id: string | null) {
+  return async (response: Response) => {
+    const result = mapUpstreamStatus(await response.json(), id, true)
+    return result ? jsonResponse(result, 200) : unavailable()
+  }
+}
+
+export function handleCurrentSpawn(request: Request, deps: SpawnProxyDeps): Promise<Response> {
+  return stagedRequest(request, deps, '/v1/spawns/current', { method: 'GET' }, stagedStatus(null))
+}
+
+const REVIEW_FILE = /^(?:[A-Za-z0-9_-]+\/){0,5}[A-Za-z0-9_-]+\.(?:json|webp|png)$/
+
+async function readPrivateBytes(body: ReadableStream<Uint8Array> | null, maxBytes: number): Promise<Uint8Array<ArrayBuffer>[] | null> {
+  if (!body) return null
+  const reader = body.getReader()
+  const parts: Uint8Array<ArrayBuffer>[] = []
+  let size = 0
+  try {
+    for (;;) {
+      const part = await reader.read()
+      if (part.done) break
+      size += part.value.byteLength
+      if (size > maxBytes) {
+        void reader.cancel().catch(() => {})
+        return null
+      }
+      parts.push(Uint8Array.from(part.value))
+    }
+  } finally { reader.releaseLock() }
+  return size ? parts : null
+}
+
+async function reviewFile(response: Response, path: string): Promise<Response> {
+  const type = path.endsWith('.json') ? 'application/json' : path.endsWith('.png') ? 'image/png' : 'image/webp'
+  if (response.headers.get('content-type')?.split(';')[0].trim() !== type) return unavailable()
+  const parts = await readPrivateBytes(response.body, 2 * 1024 * 1024)
+  return parts ? new Response(new Blob(parts), { status: 200, headers: { ...NO_STORE_JSON, 'Content-Type': type } }) : unavailable()
+}
+
+export async function handleReadSpawnReview(
+  request: Request, jobId: string, segments: string[], deps: SpawnProxyDeps,
+): Promise<Response> {
+  if (!JOB_ID_PATTERN.test(jobId) || !Array.isArray(segments) || segments.some(segment => segment.includes('/'))) return refuse()
+  const path = segments.join('/')
+  const requestUrl = new URL(request.url)
+  if (!REVIEW_FILE.test(path) || path.length > 200 || /(?:^|\/)(?:pack-report|pack-inputs)\./.test(path) ||
+      requestUrl.pathname !== `/api/avatar/spawn/${jobId}/review/${path}` || requestUrl.search) return refuse()
+  return stagedRequest(request, deps, `/v1/spawns/${jobId}/review/${path}`, { method: 'GET' }, response => reviewFile(response, path))
+}
+
+export async function handleDecideSpawnReview(request: Request, jobId: string, deps: SpawnProxyDeps): Promise<Response> {
+  if (!JOB_ID_PATTERN.test(jobId) || !await stagedOwner(request, deps, true)) return refuse()
+  let review: unknown
+  try {
+    const parts = await readPrivateBytes(request.body, 256)
+    const raw = parts ? await new Blob(parts).text() : ''
+    if (raw.length <= 256 && raw.replace(/"(?:[^"\\]|\\.)*"/g, '').match(/:/g)?.length === 2) review = JSON.parse(raw)
+  } catch { /* local validation below */ }
+  const body = review as { reviewToken?: unknown; decision?: unknown } | null
+  if (!body || Object.keys(body).length !== 2 || typeof body.reviewToken !== 'string' || !REVIEW_TOKEN.test(body.reviewToken) ||
+      (body.decision !== 'approve' && body.decision !== 'reject')) return jsonResponse({ error: 'Refresh your creation' }, 422)
+  return stagedRequest(request, deps, `/v1/spawns/${jobId}/review`,
+    { method: 'POST', body: JSON.stringify(body) }, stagedStatus(jobId))
 }

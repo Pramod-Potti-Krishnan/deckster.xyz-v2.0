@@ -233,8 +233,8 @@ export function isUserPackId(value: unknown): value is string {
   return typeof value === 'string' && USER_PACK_ID_PATTERN.test(value)
 }
 
-export function isValidCompanionId(value: unknown): value is string {
-  return isStockCompanionId(value) || isUserPackId(value)
+export function isValidCompanionId(value: unknown, stockIds: readonly string[] = STOCK_COMPANION_IDS): value is string {
+  return typeof value === 'string' && (stockIds.includes(value) || isUserPackId(value))
 }
 
 export function cleanCompanionDisplayName(raw: unknown): string | null {
@@ -403,10 +403,11 @@ export function buildCompanionCatalog(
  * Accepts only a known stock id (felix/bob/maya) or a valid user pack id (/^u-[a-z0-9]{26}$/).
  * Rejects everything else with null.
  */
-export function parseSetPrimaryPayload(raw: unknown): SetPrimaryPayload | null {
+export function parseSetPrimaryPayload(raw: unknown, stockIds?: readonly string[]): SetPrimaryPayload | null {
   if (!isRecord(raw)) return null
   if (!hasOwn(raw, 'primary_companion_id')) return null
   const id = raw.primary_companion_id
+  if (typeof id === 'string' && stockIds?.includes(id)) return { primary_companion_id: id }
   if (!isValidCompanionId(id)) return null
   return { primary_companion_id: id }
 }
@@ -419,9 +420,10 @@ export function parseSetPrimaryPayload(raw: unknown): SetPrimaryPayload | null {
 export function canSetPrimaryCompanion(
   candidateId: string,
   ownedPrivateIds: readonly string[],
+  stockIds: readonly string[] = STOCK_COMPANION_IDS,
 ): boolean {
   if (typeof candidateId !== 'string') return false
-  if (isStockCompanionId(candidateId)) return true
+  if (!isUserPackId(candidateId) && stockIds.includes(candidateId)) return true
   if (!isUserPackId(candidateId)) return false
   if (!Array.isArray(ownedPrivateIds)) return false
   return ownedPrivateIds.includes(candidateId)

@@ -1,6 +1,6 @@
-import { PILOT_HOST, pilotEnabled } from './avatar-pilot'
+import { PILOT_HOST, reviewedCallsEnabled } from './avatar-pilot'
 import {
-  RELEASED_HUMAN_COMPANIONS, RELEASED_HUMAN_COMPANION_IDS, isReleasedHumanCompanionId,
+  callCastRevision, RELEASED_HUMAN_COMPANIONS, RELEASED_HUMAN_COMPANION_IDS, isReleasedHumanCompanionId,
   type ReleasedHumanCompanionId,
 } from './studio-companion'
 
@@ -13,11 +13,11 @@ export const HUMAN_CALL_IDS = RELEASED_HUMAN_COMPANION_IDS
 export const isHumanCallId = isReleasedHumanCompanionId
 
 export function humanCallOn(host: string | null, env: Readonly<Record<string, string | undefined>>) {
-  return env.STUDIO_AVATAR_UAT_HUMAN_CALL_ENABLED === 'true' && pilotEnabled(host, env)
+  return env.STUDIO_AVATAR_UAT_HUMAN_CALL_ENABLED === 'true' && reviewedCallsEnabled(host, env)
 }
 
 export function isHumanCallClientHost() {
-  return typeof window !== 'undefined' && window.location.protocol === 'https:' && window.location.host === PILOT_HOST
+  return typeof window !== 'undefined' && (Boolean(callCastRevision) || (window.location.protocol === 'https:' && window.location.host === PILOT_HOST))
 }
 
 export function humanCallTierRoot(id: HumanCallId, tier: HumanCallTier) {

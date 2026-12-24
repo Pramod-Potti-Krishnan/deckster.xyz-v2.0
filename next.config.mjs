@@ -24,6 +24,7 @@ const buildFingerprint = resolveBuildFingerprint()
 const nextConfig = {
   env: {
     NEXT_PUBLIC_DECKSTER_BUILD_SHA: buildFingerprint,
+    NEXT_PUBLIC_STUDIO_VOICE_READY_PLAYBACK_ENABLED: String(process.env.STUDIO_VOICE_READY_PLAYBACK_ENABLED === 'true'),
     STUDIO_AVATAR_PILOT_TAO_BUILD: String(
       process.env.STUDIO_AVATAR_UAT_PILOT_ENABLED === 'true' &&
       process.env.NEXT_PUBLIC_STUDIO_AVATAR_CAST_ENABLED !== 'true' &&
@@ -36,7 +37,15 @@ const nextConfig = {
   },
   // Add production optimizations
   reactStrictMode: true,
+  outputFileTracingExcludes: {
+    '/api/avatar/cast/**': ['./public/companions/cast/**/*'],
+  },
   outputFileTracingIncludes: {
+    '/api/avatar/cast/**': [
+      './scripts/avatar/F3/installed/revisions.json',
+      './scripts/avatar/F3/installed/*/inventory.tsv',
+      './scripts/avatar/F3/installed/*/catalog.sha256',
+    ],
     '/api/avatar/pilot/assets/**': ['./pilot-assets/avatar/index.json', './pilot-assets/avatar/packs.bin'],
     '/api/avatar/pilot/maya-call/**': ['./pilot-assets/maya-call/index.json', './pilot-assets/maya-call/packs.bin'],
     '/api/avatar/pilot/human-call/**': ['./pilot-assets/human-call/index.json', './pilot-assets/human-call/*.bin'],

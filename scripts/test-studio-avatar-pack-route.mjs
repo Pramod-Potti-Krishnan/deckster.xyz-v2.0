@@ -528,7 +528,9 @@ async function sectionC(src, accessUrl, linkUrl) {
   } } } } }
 }`)
     const { url: spawnUrl } = await load(src.spawnProxy)
-    const replace = { 'next-auth': nextAuth, '@/lib/auth-options': authOptions, '@supabase/supabase-js': supabase, '@/lib/server/avatar-pack-access': accessUrl, '@/lib/server/avatar-pack-link': linkUrl, '@/lib/server/avatar-spawn-proxy': spawnUrl }
+    const {url: companion} = await load(fs.readFileSync('lib/studio-companion.ts','utf8'))
+    const gates = stub('closed-pilots.mjs', 'export const canAccessAvatarPilot = async () => false, canAccessHumanCall = async () => false')
+    const replace = { '@/lib/server/avatar-pilot-access':gates, '@/lib/server/human-call-assets':gates, '@/lib/studio-companion':companion, 'next-auth': nextAuth, '@/lib/auth-options': authOptions, '@supabase/supabase-js': supabase, '@/lib/server/avatar-pack-access': accessUrl, '@/lib/server/avatar-pack-link': linkUrl, '@/lib/server/avatar-spawn-proxy': spawnUrl }
     const { m: packRoute } = await load(src.pack, replace)
     const { m: listRoute } = await load(src.companions, replace)
     eq(g.__avSbCreate, [], 'C: importing the pack route builds no Supabase client')
@@ -890,7 +892,7 @@ const MUTANTS = [
   ['pack', "return typeof user?.id === 'string' && user.id ? user.id : null", "return user?.email && typeof user.id === 'string' && user.id ? user.id : null"],
   ['pack', "const { packId, path } = await context.params\n  return handlePack(request, packId, path, {", "const { packId, path } = await context.params\n  return handlePack(request, packId, path.slice(0, 1), {"],
   ['pack', "export async function POST(request: Request, context: Context) {\n  return GET(request, context)\n}\n", ""],
-  ['companions', "export async function OPTIONS(request: Request) {\n  return GET(request)\n}\n", ""],
+  ['companions', "export async function OPTIONS(request: NextRequest) {\n  return GET(request)\n}\n", ""],
 ]
 let caught = 0
 for (const [target, from, to] of MUTANTS) {

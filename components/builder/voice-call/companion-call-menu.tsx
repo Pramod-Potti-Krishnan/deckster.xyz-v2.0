@@ -232,7 +232,7 @@ export function CompanionCallMenu({
         type="button"
         className="studio-voice-cc-backdrop"
         data-studio-voice-cc-backdrop="true"
-        aria-label="Close change companion menu"
+        aria-label={backgroundOnly ? "Close call background" : "Close change companion menu"}
         onClick={() => {
           stopPreview()
           onClose()

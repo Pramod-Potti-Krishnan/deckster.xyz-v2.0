@@ -2,6 +2,7 @@ import {
   FALLBACK_SLIGHT_REST, sampleArticulationPlan, sampleSpeechShapes, stepFallbackSlightMouth,
   type FallbackSlightMemory, type SpeechShape,
 } from '@/lib/avatar-speech-shapes'
+import { restAtSilence } from '@/lib/avatar-paint-clock'
 import type { UtteranceTimingSignal } from '@/lib/studio-voice-timing'
 import type { DrawPlan } from '@/lib/studio-voice-call-ui'
 import type { MouthMaskTarget } from '@/lib/avatar-pilot-pack'
@@ -27,6 +28,9 @@ export function readSpeechMouth(
 ): { sample: ShapeSample; memory: FallbackSlightMemory } {
   const seconds = signal?.mediaTimeSec?.()
   if (!speaking || reduced || !signal?.active || seconds === undefined || !Number.isFinite(seconds) || seconds < 0) {
+    return { sample: closed, memory: FALLBACK_SLIGHT_REST }
+  }
+  if (crispContacts && restAtSilence(signal, seconds * 1000)) {
     return { sample: closed, memory: FALLBACK_SLIGHT_REST }
   }
   if (signal.speechMode === 'aligned' && signal.articulationPlan) {

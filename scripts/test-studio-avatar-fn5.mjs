@@ -230,10 +230,17 @@ async function loadCompanionsRoute(accessSource = RAW_ACCESS, routeSource = RAW_
   fs.writeFileSync(spawnProxyPath, 'export async function listGeneratedSpawnPacks() { return null }\n')
   fs.writeFileSync(accessPath, transpileTs(accessSource, ACCESS_REL, ts.ModuleKind.ESNext))
 
+  const companionPath = path.join(tmpDir, `cast-${id}.mjs`)
+  fs.writeFileSync(companionPath, transpileTs(fs.readFileSync('lib/studio-companion.ts', 'utf8'), 'lib/studio-companion.ts', ts.ModuleKind.ESNext))
+  const pilotPath = path.join(tmpDir, `pilot-${id}.mjs`)
+  fs.writeFileSync(pilotPath, 'export const canAccessAvatarPilot = async () => false, canAccessHumanCall = async () => false')
   let routeJs = transpileTs(routeSource, ROUTE_REL, ts.ModuleKind.ESNext)
   const replacements = {
     'next-auth': pathToFileURL(nextAuthPath).href,
     '@/lib/auth-options': pathToFileURL(authOptionsPath).href,
+    '@/lib/studio-companion': pathToFileURL(companionPath).href,
+    '@/lib/server/avatar-pilot-access': pathToFileURL(pilotPath).href,
+    '@/lib/server/human-call-assets': pathToFileURL(pilotPath).href,
     '@/lib/server/avatar-pack-access': pathToFileURL(accessPath).href,
     '@/lib/server/avatar-spawn-proxy': pathToFileURL(spawnProxyPath).href,
   }
