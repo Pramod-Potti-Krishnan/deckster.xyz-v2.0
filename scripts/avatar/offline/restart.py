@@ -20,7 +20,12 @@ def inputs(build):
     files += [root/'public'/p for p in ['avatar-stream/pcm.js','speech-shapes/cmudict/cmudict.compact.txt']]
     files += [out/'frontend'/p for p in ['timing.js','review.js','review.css','studio-human-articulation.worker.ts',
                                         'compiler.worker.ts','avatar-stream/compiler.worker.ts']]
-    return {str(p.relative_to(run)):sha(p) for p in files}
+    rows = {str(p.relative_to(run)):sha(p) for p in files}
+    # Bind the original licensed bank as a whole. Never persist its path, words or sound.
+    library = Path(os.environ.get('AVATAR_LOCAL_RECORDINGS',Path.home()/'Downloads/ca2-345-3voices-36lines.json'))
+    check(library.name=='ca2-345-3voices-36lines.json')
+    rows['local:licensed-bank'] = sha(library)
+    return rows
 
 if len(sys.argv)==3 and sys.argv[1]=='--pin':
     build = sys.argv[2]

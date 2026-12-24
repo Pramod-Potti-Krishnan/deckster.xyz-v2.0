@@ -9,11 +9,15 @@ const all='gabe bob tao maya arjun kofi hana noor lucia dottie sage ember rook p
 const selected=process.env.IDS?.split(',')||all
 assert(selected.every(id=>all.includes(id)))
 const sizes={wide:[1440,900],medium:[1024,768],phone:[390,844]}
+const parallel=Number(process.env.APP_LANES||1)
+assert(Number.isInteger(parallel)&&parallel>=1&&parallel<=5)
 const browser=await chromium.launch({headless:true,channel:'chrome',args:['--disable-background-networking','--disable-component-update','--disable-extensions','--disable-sync','--no-first-run','--disable-breakpad']})
 let failures=0
 const emit=data=>console.log(JSON.stringify(data))
 try{
 for(const size of (process.env.SIZES||'wide').split(',')){
+ const targets=selected.slice()
+ await Promise.all(Array.from({length:parallel},async()=>{
  const [width,height]=sizes[size]
  const context=await browser.newContext({viewport:{width,height},serviceWorkers:'block'})
  let page=await context.newPage()
@@ -91,19 +95,22 @@ for(const size of (process.env.SIZES||'wide').split(',')){
         if(end&&time-end>700&&state!=='speaking')break
       }
       const beats=poses.filter(([,p],i)=>p!==initial&&poses[i-1]?.[1]===initial).length
-      return {frames,voice:window.reviewTrace.voice,aligned:[...tone],poses,beats,mouths:mouths.size,pixels:pixels.size,lower:lower.size,marks}
+      const awayMs=poses.reduce((sum,[t,p],i)=>sum+(p===initial||!poses[i+1]?0:poses[i+1][0]-t),0)
+      return {frames,awayMs,voice:window.reviewTrace.voice,aligned:[...tone],poses,beats,mouths:mouths.size,pixels:pixels.size,lower:lower.size,marks}
     },{initial:first.pose})
     const reasons=[]
     if(result.mouths<3||result.pixels<3)reasons.push('frozen')
     if(result.aligned.length!==1||result.aligned[0]!=='aligned')reasons.push('timing')
     if(result.beats!==(tier==='motion'?2:0))reasons.push('beats')
+    if(tier==='motion'&&first.pose==='rest'&&mode==='standard'&&(result.awayMs<2000||result.awayMs>3000))reasons.push('desk duration')
     if(tier==='motion'&&result.lower<2)reasons.push('body pixels')
     if(result.poses.at(-1)?.[1]!==first.pose||result.marks.at(-1)?.[1]!=='closed'||result.marks.at(-1)?.[3]!=='rest')reasons.push('return')
     if(blocked.length)reasons.push(...blocked)
     if(reasons.length)failures++
     emit({id,tier,size,mode,first,...result,reasons})
  }
- for(const id of selected){
+ while(targets.length){
+  const id=targets.shift()
   blocked.length=0
   try{
    if(page.url()==='about:blank'||failures)await page.goto(origin+'/?mode='+mode)
@@ -124,6 +131,7 @@ for(const size of (process.env.SIZES||'wide').split(',')){
   }
  }
  await context.close()
+ }))
 }
 }finally{await browser.close()}
 if(failures)process.exitCode=1
