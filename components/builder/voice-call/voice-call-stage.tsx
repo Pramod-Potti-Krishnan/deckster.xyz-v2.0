@@ -9,7 +9,7 @@ import { humanCallPortrait, isHumanCallId, type HumanCallAvailability } from '@/
 import { pilotAssetRoot } from '@/lib/avatar-pilot'
 import type { HumanBehaviorPlaybackSample } from '@/lib/avatar-human-behavior'
 import './voice-call.css'
-import { companionLockOf, companionPhoto, studioCompanionOn } from '@/lib/studio-companion'
+import { companionLockOf, companionPhoto, studioCompanionOn, callCastRevision } from '@/lib/studio-companion'
 import type { VoiceCallSnapshot } from '@/lib/studio-voice-call-controller'
 import {
   AUDIO_DISC_PX, AUDIO_DISC_PX_PHONE, DEFAULT_SCENE_FILE, MUTED_HINT, MUTE_LABEL, TALK_HINT, TALK_LATCHED_HINT, TRANSCRIPT_EMPTY, TRANSCRIPT_HIDE_LABEL, TRANSCRIPT_SHOW_LABEL, TRANSCRIPT_TITLE, UNMUTE_LABEL,
@@ -419,7 +419,7 @@ export function VoiceCallStage({ snapshot, pack, sceneRoot, castUnavailable, cc,
             disabled={!controls.talk}
             aria-pressed={snapshot.holding}
             aria-label="Hold to talk"
-            aria-description={TALK_HINT}
+            aria-description={callCastRevision ? TALK_HINT : undefined}
             title={TALK_HINT}
             onPointerDown={event => { event.preventDefault(); event.currentTarget.setPointerCapture?.(event.pointerId); onTalkPress() }}
             onPointerUp={event => { event.currentTarget.releasePointerCapture?.(event.pointerId); onTalkRelease() }}

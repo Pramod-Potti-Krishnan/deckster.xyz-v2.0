@@ -50,7 +50,9 @@ export function readCompanionChoice(storage: CompanionStorage | null | undefined
 }
 export function writeCompanionChoice(storage: CompanionStorage | null | undefined, name: string, fallback: string, stockIds?: readonly string[]): boolean {
   try {
-    if (!storage || (stockIds ? !stockIds.includes(name) || /^u-[a-z0-9]{26}$/.test(name) : !companionChoices(fallback).includes(name))) return false
+    if (stockIds) {
+      if (!storage || !stockIds.includes(name) || USER_PACK_ID.test(name)) return false
+    } else if (!storage || !companionChoices(fallback).includes(name)) return false
     storage.setItem(COMPANION_STORAGE_KEY, name)
     return true
   } catch { return false }

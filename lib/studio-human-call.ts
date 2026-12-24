@@ -17,7 +17,7 @@ export function humanCallOn(host: string | null, env: Readonly<Record<string, st
 }
 
 export function isHumanCallClientHost() {
-  return typeof window !== 'undefined' && (Boolean(callCastRevision) || (window.location.protocol === 'https:' && window.location.host === PILOT_HOST))
+  return typeof window !== 'undefined' && (Boolean(callCastRevision) || (window.location?.protocol === 'https:' && window.location.host === PILOT_HOST))
 }
 
 export function humanCallTierRoot(id: HumanCallId, tier: HumanCallTier) {
