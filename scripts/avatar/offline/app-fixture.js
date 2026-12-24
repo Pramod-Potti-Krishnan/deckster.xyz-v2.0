@@ -3,6 +3,16 @@
   if (location.hostname !== '127.0.0.1' || location.protocol !== 'http:') throw Error('Loopback only')
   const lines = fetch('/fixtures/lines').then(r=>r.json())
   const state = {opened:0,turns:0,actor:null,transcribed:0,played:0,errors:[]}
+  const selected = new URLSearchParams(location.search).get('replay')
+  if(location.pathname==='/settings/profile' && ['standard','stream'].includes(selected))
+    sessionStorage.setItem('avatarQAPlayback',selected)
+  state.mode=sessionStorage.getItem('avatarQAPlayback')==='stream'?'stream':'standard'
+  state.metrics={}
+  state.metric=({stage,atMs})=>{
+    if(!/^[a-z_]{1,24}$/.test(stage)||!Number.isFinite(atMs))return
+    const line=state.metrics[stage]??={count:0,firstMs:Math.round(atMs)}
+    line.count++
+  }
   window.avatarTest = state
   // Real audio capture adapter, MediaRecorder and WAV conversion, with a stock
   // recording as the sole device input. The server also denies hardware access.
@@ -99,6 +109,18 @@
     const ribbon=document.createElement('aside')
     ribbon.style.cssText='position:fixed;bottom:8px;left:8px;z-index:2147483646;border-radius:9px;padding:7px 10px;background:#142e28;color:white;font:12px system-ui;box-shadow:0 1px 4px #0002'
     ribbon.innerHTML='Offline · recorded mic &nbsp; <a style="color:#aff3df" href="/settings/profile#companions">Settings</a> &nbsp; <a style="color:#aff3df" href="/builder">Studio</a> &nbsp; <a style="color:#aff3df" href="/">Compare modes</a>'
+    if(location.pathname==='/settings/profile'){
+      const choice=document.createElement('select')
+      choice.setAttribute('aria-label','Offline playback for the next call')
+      choice.style.cssText='margin-left:10px;padding:4px;color:#182925;background:white;border-radius:4px'
+      choice.add(new Option('Standard · recorded','standard'))
+      choice.add(new Option('Realtime · simulated','stream'))
+      choice.value=state.mode
+      choice.onchange=()=>sessionStorage.setItem('avatarQAPlayback',choice.value)
+      ribbon.append(choice)
+    } else {
+      ribbon.append(state.mode==='stream'?' · Realtime simulator':' · Standard')
+    }
     document.body.append(ribbon)
   })
 })()

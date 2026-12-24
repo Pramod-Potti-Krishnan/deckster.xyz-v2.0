@@ -147,15 +147,21 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
     void Promise.all([import('@/lib/studio-voice-call-controller'), import('@/lib/studio-voice-call-browser'), import('@/components/builder/voice-call/voice-call-stage')]).then(([core, browser, stage]) => {
       if (cancelled) return
       const replay = live.current.replay
+      // QA snapshot only. A deployed page cannot select an offline provider via a URL,
+      // preference or message. Keep browser capture, Director and F10 on the normal path.
+      const qa = process.env.NEXT_PUBLIC_AVATAR_LOCAL_FIXTURES === 'true'
+        && window.location.protocol === 'http:' && window.location.hostname === '127.0.0.1'
+        ? (window as Window & { avatarTest?: { mode: string; metric: (event: import('@/lib/avatar-stream/player').VoiceMetric) => void } }).avatarTest
+        : undefined
       const env = browser.browserVoiceEnv(() => paceRef.current)
       made = new core.VoiceCallController({
         env: replay ? { ...env, hasMic: () => true, openMic: replay.openMic } : env,
         port: replay?.port ?? browser.browserVoicePort(),
         readyPlayback: process.env.NEXT_PUBLIC_STUDIO_VOICE_READY_PLAYBACK_ENABLED === 'true',
-        offlineStream: replay?.offlineStream,
+        offlineStream: replay?.offlineStream ?? (qa?.mode === 'stream'),
         offlineSource: replay?.offlineSource,
         onWatermark: replay?.onWatermark,
-        onVoiceMetric: replay?.onVoiceMetric,
+        onVoiceMetric: replay?.onVoiceMetric ?? qa?.metric,
         sendTurn: text => live.current.sendTurn(text), sendAction: (action, messageId, answerKey) => live.current.sendAction(action, messageId, answerKey), isConnected: () => live.current.connected, ...(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED || humanBehaviorOn ? { getVoiceId: () => voiceIdRef.current } : {}), ...(humanBehaviorOn ? { getHumanBehaviorSession: () => humanBehaviorSessionRef.current, isHumanBehaviorEnabled: () => humanBehaviorEnabledRef.current } : {}) }) // VOICE-PRESENTER-PROFILE
       if (STUDIO_VOICE_CALL_CC_ENABLED && !STUDIO_VOICE_PRESENTER_PROFILE_ENABLED) made.setVoiceIdProvider?.(() => voiceIdRef.current) // VOICE-CALL-CC
       voiceCallBus.frame = made.onFrame

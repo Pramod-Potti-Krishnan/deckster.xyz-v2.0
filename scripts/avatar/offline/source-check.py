@@ -21,7 +21,7 @@ for key in sys.argv[1:] or cases:
     if not guard(): print('HELD',key,'before start');sys.exit(75)
     argv=cases[key]
     with (out/(key+'.log')).open('w') as log:
-        proc=sp.Popen(argv,stdout=log,stderr=sp.STDOUT,start_new_session=True,env={'HOME':str(Path.home()),'PATH':os.path.abspath('../tools/node_modules/.bin')+':/usr/bin:/bin','TZ':'UTC','CI':'1','AV_OUTPUT_ROOT':str(out.parent if key=='F1' else out)})
+        proc=sp.Popen(argv,stdout=log,stderr=sp.STDOUT,start_new_session=True,env={'HOME':str(Path.home()),'PATH':os.path.abspath('../tools/node_modules/.bin')+':/usr/bin:/bin','TZ':'UTC','CI':'1','GIT_NO_LAZY_FETCH':'1','AV_OUTPUT_ROOT':str(out.parent if key=='F1' else out)})
         while proc.poll() is None:
             if not guard():
                 os.killpg(proc.pid,signal.SIGTERM);proc.wait()

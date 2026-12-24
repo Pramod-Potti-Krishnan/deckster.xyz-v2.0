@@ -66,7 +66,7 @@ with open('boot.log','w') as log:
     assert json.loads(ready[1])=={'service':bool(previous)}
     if previous:
         counts={'200':0,'304':0,'fallback':0,'denied':0}
-        def verify(revision,name):
+        def verify(revision,name,size=None,sha=None):
             path='/api/avatar/cast/'+revision+'/'+name
             status,data,tag=query(path)
             expected=(base/'public/companions/cast'/stock/name).read_bytes()
@@ -74,14 +74,22 @@ with open('boot.log','w') as log:
                 if name=='bob/motion/manifest.json':expected+=b'\n'
                 if name=='catalog.json':expected=expected.replace(stock.encode(),previous.encode())
             assert status==200 and data==expected and tag=='"'+hashlib.sha256(data).hexdigest()+'"',(status,name)
+            if sha:assert len(data)==size and hashlib.sha256(data).hexdigest()==sha
             counts['200']+=1
             assert query(path,etag=tag)[0]==304
             counts['304']+=1
         for rev in (stock,previous):
             verify(rev,'catalog.json')
-            for entry in json.loads((base/'public/companions/cast'/stock/'catalog.json').read_text())['entries']:
-                for key in ('face','motion','portrait'):verify(rev,entry['id']+'/'+entry[key])
-                guard()
+            inventory=(base/'scripts/avatar/F3/installed'/rev/'inventory.tsv').read_bytes()
+            assert hashlib.sha256(inventory).hexdigest()==rev
+            entries=inventory.decode().splitlines()
+            assert len(entries)==6475
+            for n,line in enumerate(entries):
+                name,size,sha=line.split('\t')
+                if n%64==0:guard()
+                verify(rev,name,int(size),sha)
+            print('All stock bytes verified',rev,len(entries),flush=True)
+            assert set((base/'qa-proxy-calls.txt').read_text().splitlines())=={'service'}
         for mode in ('offline','wrong'):
             (base/'qa-fault.txt').write_text(mode)
             for rev in (stock,previous):
