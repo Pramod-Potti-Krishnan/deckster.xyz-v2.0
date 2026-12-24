@@ -12,7 +12,7 @@ import type { ArticulationEventV2 } from '@/lib/avatar-speech-shapes'
 type Tier = 'motion' | 'face'
 type Case = { id: string; tier: Tier; voice: 'ava' | 'andrew' | 'alloy'; lineIndex: number }
 type Row = { lineIndex: number; text: string }
-type Paint = { mediaMs: number; wallMs: number; mouth: string; raster: number | null; amplitude: number; mode:string; heardSamples:number|null }
+type Paint = { sampledMs?: number; blend?: number; dominant?: string; quiet?: boolean; mediaMs: number; wallMs: number; mouth: string; raster: number | null; amplitude: number; mode:string; heardSamples:number|null }
 type Recordings = Map<number, string>
 const query = new URLSearchParams(location.search)
 const replaySource = query.get('source') === 'stream' ? 'stream' : 'prepared'
@@ -132,7 +132,8 @@ export function Timing() {
   const lastSignal = useRef<ReturnType<NonNullable<VoicePlayer['timingSignal']>>>(null)
   const staleAt = useRef(0)
   const earChanges = useRef(0)
-  const observed = useRef<{mouth:string;raster:number|null} | null>(null)
+  const observed = useRef<{mouth:string;raster:number|null;dominant:string;blend:number} | null>(null)
+  const latest = useRef<readonly ArticulationEventV2[]>([])
   const rolling = useRef<{duration:number;events:Map<string,ArticulationEventV2>}>({duration:0,events:new Map()})
   const [selected, select] = useState<{id:string;tier:Tier;source:CastSource} | null>(null)
   const [state, setState] = useState('loading')
@@ -163,7 +164,9 @@ export function Timing() {
           raster=hash>>>0
         }
       } catch {}
-      observed.current={mouth,raster}
+      const blend=Number.isFinite(data.sample?.mouthMix)?data.sample.mouthMix:1
+      const dominant=data.kind==='mask' && blend<.5 ? data.sample.previousMouth : mouth
+      observed.current={mouth,raster,blend,dominant:shapes.has(dominant)?dominant:'unknown'}
     }
     const sourcePromise = loadCastSource(SCENE_REVISION)
     const linesPromise: Promise<Recordings> = fetch('/fixtures/lines').then(async response => {
@@ -210,6 +213,7 @@ export function Timing() {
           }
           const preparationMs=replaySource==='prepared'?worker.elapsedMs:null
           const pre=rest.current.filter(frame=>frame.phase==='preroll').at(-1)
+          latest.current=[]
           paints.current=pre?[{mediaMs:0,wallMs:pre.wallMs,mouth:pre.mouth,raster:pre.raster,amplitude:0,mode:'preroll',heardSamples:replaySource==='stream'?0:null}]:[]
           rest.current=[];earChanges.current=0;lastSignal.current=null;staleAt.current=0;phase.current='play';rolling.current={duration:0,events:new Map()};capturing.current=true
           let events: readonly ArticulationEventV2[] = [], duration=0, mode='rest', started=false
@@ -235,6 +239,22 @@ export function Timing() {
           if (replaySource==='stream') {events=[...rolling.current.events.values()];duration=Math.max(duration,rolling.current.duration)}
           const result = metrics(paints.current,events,decoded.durationMs)
           const frozen=frozenAcousticScore(paints.current,decoded)
+          // Retain the original grade unchanged. Compare against the exact
+          // paint clock and the dominant blend separately. Count only events
+          // present in the last observed plan through the last observed sample.
+          const sampled=paints.current.map(frame=>({...frame,mediaMs:frame.sampledMs??frame.mediaMs,mouth:frame.dominant??frame.mouth}))
+          const through=sampled.at(-1)?.mediaMs??0
+          const observedPlan=(replaySource==='stream'?latest.current:events).filter(cue=>cue.atMs<=through)
+          const alternate=metrics(sampled,observedPlan,decoded.durationMs)
+          const firstWall=paints.current.find(frame=>frame.mode!=='preroll')?.wallMs??0
+          const clockAudit={
+            boundary:'paint cursor and blend winner, last observed plan through final draw, diagnostic only',
+            acoustic:frozenAcousticScore(sampled,decoded),planned:alternate.plannedContacts,missed:alternate.missedPlannedContacts,
+            // Only relative numeric times and categorical pose information.
+            columns:['sampledMs','readbackMs','wallFromFirstDrawMs','dominant','mix','quiet'],
+            samples:paints.current.map((f,i)=>[Number(sampled[i]!.mediaMs.toFixed(3)),Number(f.mediaMs.toFixed(3)),
+              f.mode==='preroll'?null:Number((f.wallMs-firstWall).toFixed(3)),sampled[i]!.mouth,f.blend??null,f.quiet??null]),
+          }
           const alignedFrames=paints.current.filter(frame=>frame.mode==='aligned').length
           const fallbackFrames=paints.current.filter(frame=>frame.mode!=='aligned' && frame.mode!=='preroll').length
           const heard=paints.current.filter(frame=>frame.heardSamples!==null)
@@ -267,6 +287,7 @@ export function Timing() {
           if(mutant!=='none'&&(!controlApplicable||!controlDetected))reasons.push('negative_control_undetected')
           completed=true
           return {schema:1,source:replaySource,controls:controlMode,mutant,controlApplicable,controlDetected,controlResult,earChangedPixels:earChanges.current,case:{...item},revision:source.revision,audioSha256,mode,durationMs:duration,workerMs:preparationMs,workerWarm,frozen,diagnosticReasons,workerWindows:workerDurations.slice(firstWorker),alignedFrames,fallbackFrames,clockSkewSamples,streamingMetrics,paintedFrames:paints.current.length,...result,reasons,
+            clockAudit,
             trace:paints.current.map(frame=>[Math.round(frame.mediaMs),frame.mouth,frame.raster,Number(frame.amplitude.toFixed(4)),frame.mode,frame.heardSamples]),
             contacts:events.filter((event): event is Extract<ArticulationEventV2,{kind:'contact'}> => event.kind==='contact').map(event=>({atMs:event.atMs,soundFromMs:event.soundFromMs,soundToMs:event.soundToMs,shape:event.shape})),
             scope:'instrumented actual paint and media clock; 3×3 mouth-region hash is diagnostic, not independent visual approval',acceptance:'HELD',
@@ -303,11 +324,13 @@ export function Timing() {
       }
     }
     if (replaySource==='stream' && signal) {
+      latest.current=signal.articulationPlan?.events??latest.current
       rolling.current.duration=Math.max(rolling.current.duration,signal.durationMs)
       for(const event of signal.articulationPlan?.events ?? []) rolling.current.events.set(JSON.stringify(event),event)
     }
     const actualMs=signal?.getAudioTimeMs() ?? entry.audioTimeMs
-    paints.current.push({mediaMs:actualMs,wallMs:performance.now(),mouth,raster,amplitude:signal?.getAmplitudeAt(actualMs) ?? 0,mode:signal?.speechMode ?? 'rest',heardSamples:signal?.getHeardSamples?.() ?? null})
+    paints.current.push({mediaMs:actualMs,wallMs:performance.now(),mouth,raster,sampledMs:entry.audioTimeMs,
+      dominant:painted?.dominant,blend:painted?.blend,quiet:signal?.isSilentAt?.(entry.audioTimeMs),amplitude:signal?.getAmplitudeAt(actualMs) ?? 0,mode:signal?.speechMode ?? 'rest',heardSamples:signal?.getHeardSamples?.() ?? null})
   }
   let props: Partial<CompanionPlayerProps> = {}
   if (selected) {

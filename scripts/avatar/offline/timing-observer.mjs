@@ -16,7 +16,7 @@ export const timingObserver = {
       const source=readFileSync(path,'utf8'),name=basename(path)
       const output=name==='avatar-scene-stock.ts'
         ? add(source,'    const mouth = ok ? shape.mouth : \'closed\'',
-          "    globalThis.__avatarTimingObserve?.({kind:'mask',ok,shape:mouth,context,x:camera.plan.ox+target.cx*camera.plan.k,y:camera.plan.oy+target.cy*camera.plan.k})")
+          "    globalThis.__avatarTimingObserve?.({kind:'mask',ok,shape:mouth,sample:shape,context,x:camera.plan.ox+target.cx*camera.plan.k,y:camera.plan.oy+target.cy*camera.plan.k})")
         : add(source,'        drawPatch(ctx, layers, input.maya?.art.overrides) // AVATAR-FN14',
           "        if (kind === 'mouth') globalThis.__avatarTimingObserve?.({kind:'layer',ok:true,layers,sample:mouthSample,sources:face.pieces.mouth[body.head.angle],context:ctx})")
       records[name]={source:sha(source),instrumented:sha(output)}
