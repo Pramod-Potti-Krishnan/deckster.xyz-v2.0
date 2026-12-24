@@ -49,7 +49,13 @@ export class GuidedCall {
     if(!voice||!['ava','andrew','alloy'].includes(voice))throw Error('Recording missing')
     this.voice=voice
     const body={conversationId:chat,mode} as const
-    const request=new Request(origin+'/api/studio/voice/realtime/session',{method:'POST',headers:{origin,'sec-fetch-site':'same-origin','content-type':'application/json'},body:JSON.stringify(body)})
+    // This server-side request double is never fetched. Browser Request strips
+    // Origin and Sec-Fetch-* on construction because the user agent owns them.
+    const request={
+      url:origin+'/api/studio/voice/realtime/session',method:'POST',
+      headers:new Headers({origin,'sec-fetch-site':'same-origin','content-type':'application/json'}),
+      body:new Blob([JSON.stringify(body)]).stream(),
+    } as Request
     const res=await sessionGrant(request,{
       enabled:true,origin,now:Date.now,socketUrl:'wss://localhost/v1/studio/voice/realtime',
       authenticate:async()=>({owner:'offline-fixture',session}),csrf:()=>true,

@@ -52,6 +52,7 @@
       this.emit(new MessageEvent('message',{data:JSON.stringify(message)}))
     }
     async send(data){
+      if(data==='ping'){this.emit(new MessageEvent('message',{data:'pong'}));return}
       const request=JSON.parse(data)
       if(request.type!=='user_message')return
       const text=(await lines).map(row=>row.text)
@@ -86,9 +87,11 @@
       state.played++
       return original('/fixtures/voice/'+voice+'/'+line.lineIndex,{signal:init?.signal})
     }
+    if(/^\/api\/sessions\/[a-zA-Z0-9_-]+(\/messages)?$/.test(path.pathname)&&['POST','PATCH','PUT'].includes(init?.method))
+      return Response.json({success:true,session:{id:path.pathname.split('/')[3]},messages:[]})
     if(path.pathname==='/api/sessions'&&init?.method==='POST'){
       const row=JSON.parse(init.body)
-      return Response.json({session:{...row,id:row.session_id,session_id:row.session_id},created:true},{status:201})
+      return Response.json({session:{...row,id:row.sessionId,status:'active',createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),messages:[]},created:true},{status:201})
     }
     return original(url,init)
   }

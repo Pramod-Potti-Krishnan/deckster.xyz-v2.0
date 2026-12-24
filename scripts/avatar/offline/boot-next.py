@@ -47,6 +47,11 @@ def control():
         test="""const s=require('net').connect(+process.argv[1],'127.0.0.1');s.on('connect',()=>process.exit(4));s.on('error',e=>process.exit(e.code==='EPERM'||e.code==='EACCES'?0:5))"""
         sp.run(tools+['-e',test,str(trap.getsockname()[1])],env=env,timeout=6,check=True)
 control()
+previous=globals().get('fixture_previous')
+if previous:
+    assert re.fullmatch(r'[0-9a-f]{64}',previous) and previous!=stock
+    env.update(STUDIO_AVATAR_CAST_SERVICE_ENABLED='true',AVATAR_SPAWN_SERVICE_URL='https://avatar-spawn-uat.up.railway.app',AV_OFFLINE_PRIOR=previous)
+    tools.extend(['--require','./scripts/avatar/offline/pair-fixture.cjs'])
 print('sandbox outbound control passed',flush=True)
 with open('boot.log','w') as log:
  proc=sp.Popen(tools+['node_modules/next/dist/bin/next','start','-H','127.0.0.1','-p',str(port)],stdout=log,stderr=sp.STDOUT,env=env,start_new_session=True)
@@ -58,7 +63,39 @@ with open('boot.log','w') as log:
             if ready[0]==200:break
         except ConnectionError:pass
     else:raise ValueError('no boot')
-    assert json.loads(ready[1])=={'service':False}
+    assert json.loads(ready[1])=={'service':bool(previous)}
+    if previous:
+        counts={'200':0,'304':0,'fallback':0,'denied':0}
+        def verify(revision,name):
+            path='/api/avatar/cast/'+revision+'/'+name
+            status,data,tag=query(path)
+            expected=(base/'public/companions/cast'/stock/name).read_bytes()
+            if revision==previous:
+                if name=='bob/motion/manifest.json':expected+=b'\n'
+                if name=='catalog.json':expected=expected.replace(stock.encode(),previous.encode())
+            assert status==200 and data==expected and tag=='"'+hashlib.sha256(data).hexdigest()+'"',(status,name)
+            counts['200']+=1
+            assert query(path,etag=tag)[0]==304
+            counts['304']+=1
+        for rev in (stock,previous):
+            verify(rev,'catalog.json')
+            for entry in json.loads((base/'public/companions/cast'/stock/'catalog.json').read_text())['entries']:
+                for key in ('face','motion','portrait'):verify(rev,entry['id']+'/'+entry[key])
+                guard()
+        for mode in ('offline','wrong'):
+            (base/'qa-fault.txt').write_text(mode)
+            for rev in (stock,previous):
+                verify(rev,'bob/motion/manifest.json')
+        (base/'qa-fault.txt').write_text('both')
+        assert query('/api/avatar/cast/'+stock+'/bob/motion/manifest.json')[0]==404
+        (base/'qa-fault.txt').write_text('ok')
+        assert query('/api/avatar/cast/'+'0'*64+'/bob/motion/manifest.json')[0]==404
+        verify(previous,'bob/motion/manifest.json')
+        logrows=(base/'qa-proxy-calls.txt').read_text().splitlines()
+        counts.update(fallback=logrows.count('fallback'),service=logrows.count('service'),denied=logrows.count('rejected'))
+        print(json.dumps(dict(scope='Built Studio with in-memory stock transport',build=build,previous=previous,counts=counts)),flush=True)
+        assert counts['fallback']==9 and not counts['denied'] and counts['service']==2*counts['200']+1
+        sys.exit(0)
     report={'build':build,'static':0,'304':0,'pilot':{},'dark':{},'shell':{},'network':'denied','stock':'preseal','provider':0}
     for route in ('/builder','/settings/profile'):
         report['shell'][route]=[query(route,auth=auth,hosted=False)[0] for auth in (False,True)]

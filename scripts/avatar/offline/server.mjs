@@ -1,4 +1,5 @@
 // Offline QA boundary. No Next route, real credentials, provider or persistent account.
+import { startPage } from './start.mjs'
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
 import { readFileSync as read, openSync, readSync, closeSync } from 'node:fs'
@@ -96,6 +97,7 @@ export function offlineServer(port=43170){
       return send({primary_companion_id:id,companions:[]})
     }
     if(!['GET','HEAD'].includes(req.method))return fail(405)
+    if(path==='/start')return send(startPage(entries,root,snapshot),'text/html; charset=utf-8')
     if(path==='/'||path==='/board'||path==='/timing'||path==='/deck')return send(path==='/timing'?html.replace('/review.js','/timing.js'):snapshot?html.replace('<title>', '<meta name="studio-build" content="'+snapshot+'"><title>'):html,'text/html; charset=utf-8')
     if(outputs.has(path))return send(outputs.get(path),mime)
     if(snapshot){
@@ -104,6 +106,10 @@ export function offlineServer(port=43170){
       if(path==='/api/director/ws-token')return send({auth_enabled:false})
       if(path==='/api/profile')return send({user,profile:user})
       if(path==='/api/sessions')return send({sessions:[],total:0,hasMore:false})
+      if(/^\/api\/sessions\/[A-Za-z0-9_-]{1,100}$/.test(path))return send({session:{id:path.split('/').pop(),status:'active',currentStage:0,messages:[],createdAt:new Date().toISOString(),updatedAt:new Date().toISOString()}})
+      if(path==='/api/version')return send({buildId:snapshot})
+      if(path==='/api/subscription')return send({subscription:null})
+      if(path==='/api/themes/standard')return send({themes:[]})
     }
     if(path==='/api/avatar/companions')return send({primary_companion_id:primary||'maya',companions:[],primary_companion_explicit:!!primary})
     if(path==='/api/avatar/companion-choice')return send({chosen:!!primary,primary_companion_id:primary})

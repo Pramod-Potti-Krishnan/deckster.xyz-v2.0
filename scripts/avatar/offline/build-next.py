@@ -7,6 +7,7 @@ assert not list(base.glob('.env*')) and not (base/'node_modules').is_symlink()
 assert (base/'bin/node').is_file() and (base/'node_modules').is_dir()
 for d in ('.isolated-test-root','tmp','home'): (base/d).mkdir(exist_ok=True)
 env={'HOME':str(base/'home'),'TMPDIR':str(base/'tmp'),'PATH':str(base/'bin')+':/usr/bin:/bin',
+     'NEXT_PUBLIC_WS_URL':'ws://127.0.0.1:43819/ws',
      'CI':'1','NEXT_TELEMETRY_DISABLED':'1','NEXT_DISABLE_SWC_WASM':'1','CIRCLE_NODE_TOTAL':'2',
      'NEXT_PUBLIC_STUDIO_AVATAR_CAST_REVISION':'65dbeebf5bf3c5e95b0f03378b399b0748c7263f3214bce8c67365821d2313c4',
      'STUDIO_VOICE_READY_PLAYBACK_ENABLED':'true','NODE_OPTIONS':'--max-old-space-size=2700',

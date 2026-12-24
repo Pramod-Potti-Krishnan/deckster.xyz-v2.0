@@ -17,7 +17,9 @@ for (const id of (process.env.IDS||'gabe').split(',')){
  page.on('response',r=>{if(r.status()>=400)refusals.add(r.status()+':'+new URL(r.url()).pathname.replace(/[a-f0-9-]{20,}/g,'…').slice(0,100))})
  let stage='settings'
  const report=async()=>({id,stage,errors,refusals:[...refusals],...await page.evaluate(()=>({state:window.avatarTest,
-    build:location.pathname, video:document.querySelector('button[data-voice-mode=video]')?.disabled,
+    build:location.pathname, video:document.querySelector('button[data-studio-chat-v2-icon-button=video],button[data-voice-mode=video]')?.disabled,
+    notice:document.querySelector('[role=alert]')?.innerText?.slice(-100),summary:document.body.innerText.slice(-380),
+    videoCount:document.querySelectorAll('[data-studio-chat-v2-icon-button=video]').length,
     scene:document.querySelector('canvas[data-scene-id]')?.dataset.sceneId,options:document.querySelectorAll('[role=option]').length}))})
  try{
   await page.goto(origin+'/settings/profile#companions')
@@ -31,12 +33,15 @@ for (const id of (process.env.IDS||'gabe').split(',')){
   }
   stage='builder'
   await page.goto(origin+'/builder')
-  const call=page.locator('button[data-voice-mode=video]:visible').first()
+  const call=page.locator('button[data-studio-chat-v2-icon-button=video]:visible,button[data-voice-mode=video]:visible').first()
   await call.waitFor()
   stage='handshake'
   await page.waitForFunction(id=>window.avatarTest?.actor?.id===id,id)
   stage='video'
+  const splash=page.getByText('Enter the Studio',{exact:true})
+  if(await splash.first().isVisible())await splash.first().click()
   await call.click()
+  stage='loading'
   const canvas=page.locator('canvas[data-scene-ready=true][data-scene-id="'+id+'"]')
   await canvas.waitFor()
   const [initial,lips]=await canvas.evaluate(c=>[c.dataset.scenePose,c.dataset.sceneMouth])
@@ -70,12 +75,12 @@ for (const id of (process.env.IDS||'gabe').split(',')){
   })
   const record=await report()
   const beats=playback.poses.filter((p,i,a)=>p!==initial&&a[i-1]===initial).length
-  const pass=record.state.played===3&&record.state.turns===1&&!record.state.errors.length&&!errors.length&&beats===2&&
+  const pass=record.state.played===3&&record.state.turns===1&&!record.state.errors.length&&!errors.length&&!record.refusals.some(path=>/:(?:\/api\/avatar|\/companions|\/api\/studio\/voice|\/avatar-stream|\/speech-shapes|\/_next\/static)\//.test(path))&&beats===2&&
    playback.pixels>3&&playback.mouths>3&&playback.poses.at(-1)===initial&&playback.final==='closed'
   if(!pass)fail++
   console.log(JSON.stringify({...record,initial,beats,playback,pass}))
  }catch(e){
-   fail++;console.log(JSON.stringify({...await report(),error:e.name,pass:false}))
+   fail++;console.log(JSON.stringify({...await report(),error:e.name,detail:e.message?.slice(0,360),pass:false}))
  }finally{await context.close()}
 }
 }finally{await browser.close()}

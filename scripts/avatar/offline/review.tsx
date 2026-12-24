@@ -26,7 +26,7 @@ const replay:NonNullable<UseStudioVoiceCallOptions['replay']>={
   offlineStream:mode==='stream',onVoiceMetric:m=>metrics.push(m),
   ...(guided?{offlineSource:guided.source,onWatermark:guided.mark,bindRecordedTurn:(fn:(()=>void)|null)=>{startRecordedTurn=fn}}:{}),
   async openMic(){
-    if(guided)return guided.open(sessionStorage.getItem('chat')!,store.get())
+    if(guided)return guided.open(sessionStorage.getItem('chat')!,store.get()).catch(e=>{guided.proof.failures++;throw e})
     return {record(){return {cancel(){},async stop(){return {blob:await audio('ava',6),durationMs:2928,peak:.38}}}},close(){}}},
   port:{
     async speak(text,opts){

@@ -44,7 +44,9 @@ function contextualCue(text: string, index: number): AuthoredCue | null {
   if (emphasis && (text.endsWith('?') || text.length < 72 || text.split(/\s+/u).length < 13)) return null
   return {
     head: null, hands: [], brows: [],
-    contextualHands: { kind: 'present', id: `reply-present-${index}`, spanMs: 1120, ...(emphasis ? { emphasis: true } : {}) },
+    // The authored ease holds the rest cel for ~20–26% of a hand cue. At the
+    // existing 1.4s ceiling a complete beat gives about 1.05s of visible motion.
+    contextualHands: { kind: 'present', id: `reply-present-${index}`, spanMs: 1400, ...(emphasis ? { emphasis: true } : {}) },
   }
 }
 
@@ -162,7 +164,7 @@ export function bindStreamingBeat(
     const startMs = Math.max(160, positionMs + 20)
     // At least a confirmed rise and recovery. A short tail stays still.
     if (bufferedThroughMs - startMs < 920) return
-    return bindAvatarBehavior({ ...queued, streamedStartMs: startMs }, 'speech', Math.min(bufferedThroughMs, startMs + 1400))
+    return bindAvatarBehavior({ ...queued, streamedStartMs: startMs }, 'speech', Math.min(bufferedThroughMs, startMs + 1520))
   }
   // Authored tracks require an exact matching phrase and audio support.
   if (prefix !== sentence.trim() || !Array.isArray(queued.cue.hands)) return
