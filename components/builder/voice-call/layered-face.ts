@@ -18,6 +18,7 @@ import { AVATAR_THINKING_GAZE_ENABLED, resolveThinkingGaze } from '@/lib/avatar-
 export interface LayeredPack { manifest: BirdMotionManifest; base: string; layered: Record<string, unknown> | null }
 type MayaArt = import('./maya-call-art').MayaCallArt
 export interface LayeredPaintInput {
+  reviewMouth?: import('@/lib/avatar-speech-shapes').SpeechShape
   maya?: { art: MayaArt; brow: number }
   stockHuman?: { warps: ReturnType<typeof import('./human-stock-call-face-warp').createHumanStockFaceWarp>; brow: number }
   context: CanvasRenderingContext2D; canvas: HTMLCanvasElement
@@ -74,7 +75,7 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
   let patch: HTMLCanvasElement | null = null, mask: HTMLCanvasElement | null = null
   const painter = (input: LayeredPaintInput) => {
     const reviewedHuman = Boolean(input.maya || input.stockHuman)
-    const enhancedFace = deps.pilotShapes || AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || input.skipBreathRedraw === true // AVATAR-FN14
+    const enhancedFace = input.reviewMouth !== undefined || deps.pilotShapes || AVATAR_LIP_SYNC_ENABLED || AVATAR_SMOOTH_GESTURES_ENABLED || AVATAR_CLAY_SETTING_ENABLED || input.skipBreathRedraw === true // AVATAR-FN14
     if (!enhancedFace) { // AVATAR-FN14
       const life = (now() - born) / 1000
       const speaking = input.scene === 'speaking'
@@ -111,8 +112,10 @@ export function createLayeredPainter(pack: LayeredPack, face: CompanionFace, dep
     const life = (now() - born) / 1000 // AVATAR-FN14
     const speaking = input.scene === 'speaking' // AVATAR-FN14
     let mouthSample: { mouth: import('@/lib/studio/voice/companion-face').FaceMouth; previousMouth?: import('@/lib/studio/voice/companion-face').FaceMouth; mouthMix?: number } // AVATAR-FN14
-    if ((reviewedHuman || deps.pilotShapes) && pilotMouth && fallbackMemory) {
-      const speech = pilotMouth.readSpeechMouth(input.timingSignal ?? null, input.level, now(), speaking, Boolean(input.reduced), fallbackMemory)
+    if (input.reviewMouth) {
+      mouthSample = { mouth: input.reviewMouth, previousMouth: input.reviewMouth, mouthMix: 1 }
+    } else if ((reviewedHuman || deps.pilotShapes) && pilotMouth && fallbackMemory) {
+      const speech = pilotMouth.readSpeechMouth(input.timingSignal ?? null, input.level, now(), speaking, Boolean(input.reduced), fallbackMemory, reviewedHuman)
       fallbackMemory = speech.memory
       mouthSample = speech.sample
     } else if (AVATAR_LIP_SYNC_ENABLED) { // AVATAR-FN14

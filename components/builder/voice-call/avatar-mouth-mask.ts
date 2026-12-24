@@ -88,6 +88,7 @@ function rotatedMaskAlpha(target: MouthMaskTarget, x: number, y: number, cos: nu
 export function createMouthMaskPainter(makeCanvas = () => document.createElement('canvas')) {
   let patch: HTMLCanvasElement | undefined
   let matte: HTMLCanvasElement | undefined
+  const bands: [number, number, number, number][] = []
   let lastMatte: { target: MouthMaskTarget; k: number; localX: number; localY: number } | undefined
 
   return (
@@ -148,13 +149,26 @@ export function createMouthMaskPainter(makeCanvas = () => document.createElement
       const mask = matte.getContext('2d')
       if (!mask) return false
       const image = mask.createImageData(width, height)
+      bands.length = 0
       const cos = Math.cos(target.rotation)
       const sin = Math.sin(target.rotation)
       for (let row = 0; row < height; row++) {
+        let first = width, last = -1
         for (let column = 0; column < width; column++) {
-          image.data[(row * width + column) * 4 + 3] = rotatedMaskAlpha(
+          const alpha = rotatedMaskAlpha(
             target, (x + column + 0.5 - ox) / k, (y + row + 0.5 - oy) / k, cos, sin,
           )
+          image.data[(row * width + column) * 4 + 3] = alpha
+          if (alpha) { first = Math.min(first,column); last = column }
+        }
+        if (first <= last) {
+          const span = last - first + 1
+          const previous = bands[bands.length - 1]
+          if (previous && previous[0] === first && previous[2] === span && previous[1]+previous[3] === row) {
+            previous[3]++
+          } else {
+            bands.push([first,row,span,1])
+          }
         }
       }
       mask.putImageData(image, 0, 0)
@@ -166,7 +180,11 @@ export function createMouthMaskPainter(makeCanvas = () => document.createElement
     scratch.restore()
     context.save()
     context.setTransform(1, 0, 0, 1, 0, 0)
-    context.drawImage(patch, x, y)
+    // Restrict the final write to concrete samples: a 1:1 canvas blit can filter
+    // transparent pixels into the backing pixels in the registration box's corners.
+    for (const [first,row,length,rows] of bands) {
+      context.drawImage(patch, first, row, length, rows, x+first, y+row, length, rows)
+    }
     context.restore()
     return true
   }
