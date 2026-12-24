@@ -162,7 +162,16 @@ export function DeckReplay() {
     }
   },[deck,line,index,entry,mode])
   const gestures = useMemo(()=>recording && deckGestures(recording,epoch),[recording,epoch])
-  const pause = () => { element.current?.pause(); setPlaying(false) }
+  const pause = React.useCallback(() => { element.current?.pause(); setPlaying(false) }, [])
+  useEffect(()=>{
+    const onVisibility = () => { if (document.hidden) pause() }
+    document.addEventListener('visibilitychange',onVisibility)
+    window.addEventListener('pagehide',pause)
+    return ()=>{
+      document.removeEventListener('visibilitychange',onVisibility)
+      window.removeEventListener('pagehide',pause)
+    }
+  },[pause])
   const toggle = async ()=>{
     const media=element.current
     if(!media||!recording)return
@@ -224,8 +233,8 @@ export function DeckReplay() {
           </select>
         </label>
         <p>{question.text}</p>
-        <button className="primary" onClick={()=>change(index,'answer')}>Ask the recorded question</button>
-        <details>
+        <button className="deck-submit" onClick={()=>change(index,'answer')}>Ask the recorded question</button>
+        <details open={mode==='question' || undefined}>
           <summary>Spoken question card</summary>
           <p>{spokenQuestion?.text}</p>
           <button onClick={()=>change(index,'question')}>Load spoken question</button>

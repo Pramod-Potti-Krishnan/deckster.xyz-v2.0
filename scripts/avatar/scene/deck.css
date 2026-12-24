@@ -21,7 +21,7 @@
   color:#1a453a;
   font-size:14px;
 }
-.stock-deck .stock-deck-chat button.primary, .stock-deck button.primary { color:white; background:#145444; }
+.stock-deck .stock-deck-chat button.deck-submit, .stock-deck button.primary { color:white; background:#145444; }
 .stock-deck-workspace {
   display:flex;
   min-width:0;
