@@ -114,7 +114,7 @@ export function Timing() {
   const player = useRef<VoicePlayer | null>(null)
   const paints = useRef<Paint[]>([])
   const capturing = useRef(false)
-  const phase = useRef<'play'|'pause'|'idle'>('play')
+  const phase = useRef<'preroll'|'play'|'pause'|'idle'>('preroll')
   const rest = useRef<{phase:string;mouth:string;raster:number|null;wallMs:number}[]>([])
   const media = useRef<HTMLAudioElement|null>(null)
   const lastSignal = useRef<ReturnType<NonNullable<VoicePlayer['timingSignal']>>>(null)
@@ -179,6 +179,7 @@ export function Timing() {
               !['ava','andrew','alloy'].includes(item.voice) || !Number.isInteger(item.lineIndex) || !lines.has(item.lineIndex)) throw new Error('case_invalid')
           if (!['none','delay','drop-fv','stale','ear'].includes(mutant) || (controlMode && replaySource==='stream') || (mutant==='stale'&&!controlMode) || (mutant==='ear'&&(item.id!=='tao'||item.tier!=='motion'))) throw new Error('control_invalid')
           const text=lines.get(item.lineIndex)!
+          phase.current='preroll';rest.current=[];capturing.current=true
           flushSync(()=>select({id:item.id,tier:item.tier,source}))
           await until(()=>!!host.current?.querySelector('[data-studio-voice-companion="pack"] canvas'), 20000, 'painter_unavailable')
           const canvas=host.current?.querySelector('canvas')
@@ -196,7 +197,9 @@ export function Timing() {
             if (worker.failed) throw new Error('worker_failed')
           }
           const preparationMs=replaySource==='prepared'?worker.elapsedMs:null
-          paints.current=[];rest.current=[];earChanges.current=0;lastSignal.current=null;staleAt.current=0;phase.current='play';rolling.current={duration:0,events:new Map()};capturing.current=true
+          const pre=rest.current.filter(frame=>frame.phase==='preroll').at(-1)
+          paints.current=pre?[{mediaMs:0,wallMs:pre.wallMs,mouth:pre.mouth,raster:pre.raster,amplitude:0,mode:'preroll',heardSamples:replaySource==='stream'?0:null}]:[]
+          rest.current=[];earChanges.current=0;lastSignal.current=null;staleAt.current=0;phase.current='play';rolling.current={duration:0,events:new Map()};capturing.current=true
           let events: readonly ArticulationEventV2[] = [], duration=0, mode='rest', started=false
           const streamingMetrics:Record<string,number>={}
           let pauseStarted=false,pauseResumed=false,pauseTimer:ReturnType<typeof setTimeout>|undefined
@@ -221,7 +224,7 @@ export function Timing() {
           const result = metrics(paints.current,events,duration)
           const frozen=frozenAcousticScore(paints.current,decoded)
           const alignedFrames=paints.current.filter(frame=>frame.mode==='aligned').length
-          const fallbackFrames=paints.current.filter(frame=>frame.mode!=='aligned').length
+          const fallbackFrames=paints.current.filter(frame=>frame.mode!=='aligned' && frame.mode!=='preroll').length
           const heard=paints.current.filter(frame=>frame.heardSamples!==null)
           const clockSkewSamples=heard.length?Math.max(...heard.map(frame=>Math.abs(frame.heardSamples!-frame.mediaMs*24))):null
           const pauseFrames=rest.current.filter(frame=>frame.phase==='pause'), idleFrames=rest.current.filter(frame=>frame.phase==='idle')
