@@ -26,6 +26,7 @@ export interface UtteranceTimingFrame {
 }
 
 export interface UtteranceTimingEnvelope {
+  isSilentAt?: (ms: number) => boolean
   readonly durationMs: number
   readonly sampleIntervalMs: number
   readonly frames: readonly UtteranceTimingFrame[]
@@ -36,12 +37,19 @@ export type SpeechTimingFallbackReason = import('./avatar-speech-shapes').Speech
 export type SpeechTimingFallbackCounts = Readonly<Record<SpeechTimingFallbackReason, number>>
 
 export interface UtteranceTimingSignal {
+  /** Centered raw-power silence independent of normalized motion level. */
+  isSilentAt?: (ms: number) => boolean
+  readonly stream?: boolean
+  readonly degradedMs?: number
+  getHeardSamples?: () => number
+  streamedText?: () => string
   readonly utteranceId: string
   readonly durationMs: number
   readonly sampleIntervalMs: number
   readonly frames: readonly UtteranceTimingFrame[]
   readonly active: boolean
-  /** The chosen mode remains fixed from the first playing event to the end of the item. */
+  /** V2 prepared items keep their locked mode. Streams expose the locally
+   * supported mode at the currently audible sample and meter all uncertainty. */
   speechMode?: SpeechTimingMode
   articulationPlan?: import('./avatar-speech-shapes').ArticulationPlanV2
   speechShapes?: import('./avatar-speech-shapes').SpeechShapesTimeline
@@ -50,6 +58,39 @@ export interface UtteranceTimingSignal {
   mediaTimeSec?: () => number
   getAudioTimeMs: () => number
   getAmplitudeAt: (tMs: number) => number
+}
+
+const SILENT_POWER_45_DB = 10 ** (-45 / 10)
+
+/** The center of the 40ms power measurement lies on the last completed
+ * 10ms hop. Prepared PCM is dropped after extracting the one-bit decisions. */
+export function silenceDetector(pcm: Float32Array, sampleRate: number) {
+  const hop = Math.floor(sampleRate / 100)
+  const half = Math.floor(.02 * sampleRate)
+  if (!Number.isSafeInteger(hop) || hop <= 0 || !pcm.length) return undefined
+  const flags = new Uint8Array(Math.ceil(pcm.length / hop))
+  for (let frame = 0; frame < flags.length; frame++) {
+    const center = frame * hop
+    const start = Math.max(0, center - half)
+    const end = Math.min(pcm.length, center + half)
+    let power = 0
+    for (let i = start; i < end; i++) power += pcm[i]! ** 2
+    flags[frame] = Number(power < (end - start) * SILENT_POWER_45_DB)
+  }
+  return (ms: number) => Number.isFinite(ms) && ms >= 0 && flags[Math.floor(ms / 10)] === 1
+}
+
+/** Refuse a partial window near the network edge until the final block
+ * verifies it. The rendered history is bounded and erased on interruption. */
+export function quietInRing(pcm: Float32Array, received: number, ms: number, ended: boolean) {
+  if (!Number.isFinite(ms) || ms < 0 || !pcm.length || !received) return false
+  const center = Math.floor(ms / 10) * 240
+  const start = Math.max(0, center - 480)
+  const end = Math.min(received, center + 480)
+  if (center >= received || start < received - pcm.length || (!ended && center + 480 > received)) return false
+  let power = 0
+  for (let i = start; i < end; i++) power += pcm[i % pcm.length]! ** 2
+  return power < (end - start) * SILENT_POWER_45_DB
 }
 
 function clamp01(value: number): number {
@@ -156,6 +197,7 @@ export function sampleEnvelopeAt(
 }
 
 export interface CreateUtteranceTimingSignalInput {
+  isSilentAt?: (ms: number) => boolean
   utteranceId: string
   frames: readonly UtteranceTimingFrame[]
   durationMs: number
@@ -173,6 +215,7 @@ export function createUtteranceTimingSignal(input: CreateUtteranceTimingSignalIn
 
   return {
     utteranceId: input.utteranceId,
+    ...(input.isSilentAt ? { isSilentAt: input.isSilentAt } : {}),
     durationMs,
     sampleIntervalMs: interval,
     frames,

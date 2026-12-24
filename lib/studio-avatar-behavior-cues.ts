@@ -12,6 +12,8 @@ export type QueuedAvatarBehavior = {
   cue: AuthoredCue
   sequence: number
   preRollUntil?: number
+  /** Set once by the playback owner when the semantic prefix is supported. */
+  streamedStartMs?: number
 }
 
 const presentationOpeners = [
@@ -120,19 +122,51 @@ export function bindAvatarBehavior(
     ...identity,
     preRollMs,
     head: phase === 'pre-speech' ? item.cue.head : null,
-    hands: phase === 'speech' ? handCues(item.cue, durationMs) : [],
+    hands: phase === 'speech' ? handCues(item.cue, durationMs, item.streamedStartMs) : [],
     brows: phase === 'speech' ? item.cue.brows : [],
   }
   return { identity, plan }
 }
 
-function handCues(cue: AuthoredCue, durationMs: number) {
+function handCues(cue: AuthoredCue, durationMs: number, streamedStartMs?: number) {
   if (!cue.contextualHands) return cue.hands
   const { kind, id, spanMs, emphasis } = cue.contextualHands
   const spokenEnd = durationMs - 120
   // Put an explanation beat inside the line. Invitations and explicit options start earlier.
-  const startMs = emphasis ? Math.max(160, Math.min(Math.round(durationMs * .25), spokenEnd - spanMs)) : 160
+  const startMs = streamedStartMs ?? (emphasis ? Math.max(160, Math.min(Math.round(durationMs * .25), spokenEnd - spanMs)) : 160)
   const endMs = Math.min(startMs + spanMs, spokenEnd)
-  if (endMs - startMs < 520) return []
+  if (endMs - startMs < (streamedStartMs === undefined ? 520 : 800)) return []
   return [{ id, kind, startMs, peakMs: Math.round((startMs + endMs) / 2), endMs }]
+}
+
+
+/** One-shot admission on an arrived, still matching phrase. Future words and
+ * estimated part duration must not trigger a gesture on their own. */
+export function bindStreamingBeat(
+  queued: QueuedAvatarBehavior, sentence: string, received: string, positionMs: number, bufferedThroughMs: number,
+) {
+  const prefix = received.trim()
+  if (!prefix || !sentence.startsWith(prefix)) return
+  if (queued.cue.contextualHands) {
+    const { id } = queued.cue.contextualHands
+    if (id.startsWith('reply-') && !contextualCue(prefix, 0)) {
+      // A confirmed explanation is often longer than the streaming lookahead.
+      // Keep the queued sentence-level classification, but demand an actual
+      // matching, complete phrase before triggering an emphasis beat.
+      const words = prefix.split(/\s+/u)
+      const supported = queued.cue.contextualHands.emphasis && words.length >= 6
+        && !prefix.endsWith('?') && (/[,:;.]$/u.test(prefix) || words.length >= 8)
+      if (!supported) return
+    }
+    if (id.startsWith('offer-') && prefix.split(/\s+/u).length < 3) return
+    const startMs = Math.max(160, positionMs + 20)
+    // At least a confirmed rise and recovery. A short tail stays still.
+    if (bufferedThroughMs - startMs < 920) return
+    return bindAvatarBehavior({ ...queued, streamedStartMs: startMs }, 'speech', Math.min(bufferedThroughMs, startMs + 1400))
+  }
+  // Authored tracks require an exact matching phrase and audio support.
+  if (prefix !== sentence.trim() || !Array.isArray(queued.cue.hands)) return
+  if (queued.cue.hands.some(beat => !record(beat) || typeof beat.startMs !== 'number' || beat.startMs < positionMs
+    || typeof beat.endMs !== 'number' || beat.endMs > bufferedThroughMs)) return
+  return bindAvatarBehavior(queued, 'speech', bufferedThroughMs)
 }

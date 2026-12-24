@@ -1,3 +1,5 @@
+import type { PlaybackHooks, VoiceMetric } from './avatar-stream/player'
+import type { SimulatedSource, Watermark } from './avatar-stream/protocol'
 // W6 P4-20 voice call: the controller. One call's whole life, with every browser thing injected (the microphone, the player, the clock, the timers, the router port), so scripts/test-studio-voice-call.mjs
 // runs it offline with fakes: no microphone, no audio, no network, no real timer. It is loaded only when NEXT_PUBLIC_STUDIO_VOICE_CALL is on (the hook imports it on demand).
 // The turn-taking is ELEMENT-3's core (lib/studio/voice: reduceCall, the filler and progress timing, the sentence chunker, the microphone help); the words and the character are lib/studio-voice-call-ui.ts.
@@ -20,7 +22,7 @@ import { chatV2VoiceMayAnswer } from '@/lib/studio-chat-v2-cards' // CHAT-V2-MID
 import { voiceTtsCacheKey } from '@/lib/studio-voice-presenter-profile' // VOICE-PRESENTER-PROFILE
 import type { UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
 import type { HumanBehaviorPlaybackSample } from '@/lib/avatar-human-behavior'
-import { bindAvatarBehavior, questionHandoffCues, readAvatarBehaviorCues, type QueuedAvatarBehavior } from '@/lib/studio-avatar-behavior-cues'
+import { bindStreamingBeat, bindAvatarBehavior, questionHandoffCues, readAvatarBehaviorCues, type QueuedAvatarBehavior } from '@/lib/studio-avatar-behavior-cues'
 import { QUESTION_CARD_SHORT_PROMPT, STUDIO_VOICE_CALL_CC_ENABLED, extractQuestionSetFromFrame, formatQuestionSetForSpeech, isReadQuestionsAloudCommand, type ActiveCallQuestion } from '@/lib/studio-voice-call-cc' // VOICE-CALL-CC
 
 export interface VoiceRecording {
@@ -38,8 +40,9 @@ export interface VoiceMic {
   close(): void
 }
 export interface VoicePlayer {
-  play(audio: Blob, hooks: { onStart(): void; onEnd(): void; onError(): void; text?: string; alignHumanSpeech?: boolean }): void
+  play(audio: Blob, hooks: PlaybackHooks): void
   warmHumanSpeech?(): void
+  warmStream?(): void
   prepareHumanSpeech?(audio: Blob, text: string, signal: AbortSignal): void
   stop(): void
   /** Called inside the call button's click: the browser lets audio play from then on (an audio context that is created or resumed outside a user gesture can stay suspended). */
@@ -97,6 +100,13 @@ export interface VoiceCallSnapshot {
 }
 
 export interface VoiceCallOptions {
+  /** Explicit offline capabilities. Absent on the normal flag-off path. */
+  readyPlayback?: boolean
+  offlineStream?: boolean
+  offlineBurst?: number
+  offlineSource?: (text: string) => SimulatedSource
+  onWatermark?: (mark: Watermark) => void
+  onVoiceMetric?: (metric: VoiceMetric) => void
   env: VoiceCallEnv
   port: VoiceRouterPort
   /** The page's ordinary send of typed words (handleSendMessage(undefined, text)); the socket hook makes it a voice turn because the controller armed it. */
@@ -149,6 +159,15 @@ interface SpeechItem {
 }
 
 export class VoiceCallController {
+  private readonly readyPlayback: boolean
+  private bufferBurst = 1
+  private streamPart = 0
+  private lastBeatMs = -Infinity
+  private streamOpenedAt = 0
+  private readonly stream: boolean
+  private readonly offlineSource?: VoiceCallOptions['offlineSource']
+  private readonly onVoiceMetric?: VoiceCallOptions['onVoiceMetric']
+  private readonly onWatermark?: VoiceCallOptions['onWatermark']
   private readonly env: VoiceCallEnv
   private readonly port: VoiceRouterPort
   private readonly sendTurn: VoiceCallOptions['sendTurn']
@@ -214,6 +233,14 @@ export class VoiceCallController {
   private readingQuestions = false // VOICE-CALL-CC
 
   constructor(options: VoiceCallOptions) {
+    this.stream = options.offlineStream === true
+    // Offline recordings emulate prompt server bursts after the initial paced
+    // blocks. A caller can request strict one-block pacing for network trials.
+    this.bufferBurst = options.offlineBurst ?? 56
+    this.readyPlayback = options.readyPlayback === true || this.stream
+    this.offlineSource = options.offlineSource
+    this.onVoiceMetric = options.onVoiceMetric
+    this.onWatermark = options.onWatermark
     this.env = options.env
     this.port = options.port
     this.sendTurn = options.sendTurn
@@ -258,6 +285,28 @@ export class VoiceCallController {
       if (!signal || signal.utteranceId !== behavior.utteranceId) return null
       const durationMs = Math.round(signal.durationMs)
       if (!Number.isSafeInteger(durationMs) || durationMs <= 0) return null
+      if (signal.stream) {
+        if (!signal.active) {
+          // A stalled call holds its existing sample and starts no new beat.
+          if (!behavior.playback || behavior.positionMs === undefined) return null
+          return { ...behavior.playback, clock: { phase: 'speech', positionMs: behavior.positionMs } }
+        }
+        if (!behavior.playback && this.env.now() + 20 - this.lastBeatMs < 3000) return null
+        const positionMs = Math.floor(signal.getAudioTimeMs())
+        const firstBeat = !behavior.playback
+        const playback = behavior.playback ??= bindStreamingBeat(
+          behavior.queued, this.playing.text, signal.streamedText?.() ?? '', positionMs, durationMs,
+        )
+        if (!playback) return null
+        if (firstBeat) this.lastBeatMs = this.env.now() + Math.max(20, 160 - positionMs)
+        behavior.positionMs = positionMs
+        return { ...playback, clock: { phase: 'speech', positionMs } }
+      }
+      if (this.readyPlayback && !behavior.playback && behavior.queued.cue.contextualHands) {
+        const start = this.env.now() - signal.getAudioTimeMs() + 160
+        if (start - this.lastBeatMs < 3000 || durationMs < 1080) return null
+        this.lastBeatMs = start
+      }
       const playback = behavior.playback ??= bindAvatarBehavior(behavior.queued, 'speech', durationMs)
       if (playback.identity.durationMs !== durationMs) return null
       if (signal.active) {
@@ -318,7 +367,7 @@ export class VoiceCallController {
     this.notice = null
     const token = ++this.startToken
     this.player.prime?.() // inside the click: the speaker is unlocked now, not at the first sentence
-    if (this.ownsHumanBehavior()) this.player.warmHumanSpeech?.()
+    if (!this.stream && this.ownsHumanBehavior()) this.player.warmHumanSpeech?.()
     this.emit()
     const failure = !this.env.secureContext() ? 'InsecureContext' : !this.env.hasMic() ? 'Unsupported' : null
     if (failure) return this.micFailed(failure)
@@ -326,6 +375,7 @@ export class VoiceCallController {
       const mic = await this.env.openMic()
       if (this.disposed || token !== this.startToken) { mic.close(); return }
       this.mic = mic
+      if (this.stream) this.player.warmStream?.()
     } catch (error) {
       if (token !== this.startToken) return
       return this.micFailed(typeof error === 'object' && error !== null ? String((error as { name?: unknown }).name ?? '') : '')
@@ -342,6 +392,8 @@ export class VoiceCallController {
     this.readingQuestions = false // VOICE-CALL-CC
     this.beatHidden = false
     this.replyLeadUntil = 0
+    this.lastBeatMs = -Infinity
+    this.streamOpenedAt = this.env.now()
     this.meter = new CallCostMeter()
     this.transcript = []
     this.joinTurn = null
@@ -390,6 +442,7 @@ export class VoiceCallController {
   /** Mute the microphone (or not): a recording in progress is dropped, the tracks stop carrying sound, and nothing can be said until it is unmuted. */
   setMuted(muted: boolean): void {
     if (!this.active || this.muted === muted) return
+    if (this.stream && muted && (this.playing || this.queue.length || this.awaiting)) this.stop()
     this.muted = muted
     if (muted) { this.holding = false; this.latched = false }
     this.dispatch({ type: 'mute', muted })
@@ -648,7 +701,7 @@ export class VoiceCallController {
     } // VOICE-CALL-CC
     const spoken = spokenLineFromFrame(frame)
     const sentences = spoken ? splitSentences(cleanForSpeech(spoken)) : []
-    if (spoken && sentences.length) this.showCaption(spoken)
+    if (!this.stream && spoken && sentences.length) this.showCaption(spoken)
     if (awaiting && (!sentences.length || this.speechOff)) {
       // the turn is answered with nothing to say aloud: it ends here
       this.awaiting = null
@@ -658,7 +711,7 @@ export class VoiceCallController {
     }
     if (!sentences.length || this.speechOff) return
     const turn = this.openSpeechTurn()
-    this.replyLeadUntil = this.env.now() + REPLY_LEAD_MS
+    this.replyLeadUntil = this.env.now() + (this.readyPlayback ? 0 : REPLY_LEAD_MS)
     this.enqueueReply(sentences, turn, this.ownsHumanBehavior() ? readAvatarBehaviorCues(frame, sentences) : null)
     this.awaiting = null
     this.dispatch({ type: 'reply_done', turn })
@@ -667,7 +720,7 @@ export class VoiceCallController {
 
   private speakCcQuestionPrompt(awaiting: Awaiting | null): void { // VOICE-CALL-CC
     const chunks = splitSentences(cleanForSpeech(QUESTION_CARD_SHORT_PROMPT)) // VOICE-CALL-CC
-    this.showCaption(QUESTION_CARD_SHORT_PROMPT) // VOICE-CALL-CC
+    if (!this.stream) this.showCaption(QUESTION_CARD_SHORT_PROMPT) // VOICE-CALL-CC
     if (awaiting && (!chunks.length || this.speechOff)) { // VOICE-CALL-CC
       this.awaiting = null // VOICE-CALL-CC
       this.dispatch({ type: 'reply_done', turn: this.cs.turn }) // VOICE-CALL-CC
@@ -676,7 +729,7 @@ export class VoiceCallController {
     } // VOICE-CALL-CC
     if (!chunks.length || this.speechOff) return // VOICE-CALL-CC
     const turn = this.openSpeechTurn() // VOICE-CALL-CC
-    this.replyLeadUntil = this.env.now() + REPLY_LEAD_MS // VOICE-CALL-CC
+    this.replyLeadUntil = this.env.now() + (this.readyPlayback ? 0 : REPLY_LEAD_MS) // VOICE-CALL-CC
     this.enqueueReply(chunks, turn, this.ownsHumanBehavior() ? questionHandoffCues(chunks) : null)
     this.awaiting = null // VOICE-CALL-CC
     this.dispatch({ type: 'reply_done', turn }) // VOICE-CALL-CC
@@ -723,7 +776,7 @@ export class VoiceCallController {
       const cue = cues?.get(index)
       this.enqueue(sentence, 'reply', turn, true, cue ? {
         cue, sequence: ++this.behaviorSequence,
-        preRollUntil: index === 0 && cue.head && !this.playing && !this.queue.length ? this.replyLeadUntil : undefined,
+        preRollUntil: !this.readyPlayback && index === 0 && cue.head && !this.playing && !this.queue.length ? this.replyLeadUntil : undefined,
       } : undefined)
     }
   }
@@ -734,7 +787,9 @@ export class VoiceCallController {
     const cached = kind === 'filler' ? this.fillerCache.get(cacheKey) : undefined // VOICE-PRESENTER-PROFILE
     const ctl = (this.speechCtl ??= new AbortController())
     const speakOpts = voice ? { signal: ctl.signal, voice } : { signal: ctl.signal } // VOICE-PRESENTER-PROFILE
-    const audio = cached ? Promise.resolve<Blob | null>(cached) : this.port.speak(text, speakOpts).then(spoken => { // VOICE-PRESENTER-PROFILE
+    if (this.stream && !this.playing) this.player.warmStream?.()
+    this.onVoiceMetric?.({ stage: 'queued', turn, atMs: this.env.now() })
+    const audio = this.stream && this.offlineSource ? Promise.resolve(new Blob()) : cached ? Promise.resolve<Blob | null>(cached) : this.port.speak(text, speakOpts).then(spoken => { // VOICE-PRESENTER-PROFILE
       this.meter.add(spoken.costUsd)
       if (kind === 'filler') this.fillerCache.set(cacheKey, spoken.audio) // VOICE-PRESENTER-PROFILE
       return spoken.audio
@@ -748,14 +803,14 @@ export class VoiceCallController {
       return null
     })
     this.queue.push({ text, kind, turn, phased, audio, ...(behavior ? { behavior: { queued: behavior } } : {}) })
-    if (this.ownsHumanBehavior()) {
+    if (!this.stream && this.ownsHumanBehavior()) {
       void audio.then(blob => {
         if (blob && !ctl.signal.aborted && this.active && this.ownsHumanBehavior()) {
           this.player.prepareHumanSpeech?.(blob, text, ctl.signal)
         }
       })
     }
-    if (this.env.prepareSpeech) { // VOICE-CALL-CC
+    if (!this.stream && this.env.prepareSpeech) { // VOICE-CALL-CC
       void audio.then(blob => { // VOICE-CALL-CC
         if (!blob) return // VOICE-CALL-CC
         try { void Promise.resolve(this.env.prepareSpeech?.(blob, text)).catch(() => {}) } catch {} // VOICE-CALL-CC
@@ -765,30 +820,61 @@ export class VoiceCallController {
 
   private pump(): void {
     if (this.playing || !this.queue.length || !this.active) { this.afterSpeech(); return }
-    if (this.queue[0]!.kind === 'reply' && this.env.now() < this.replyLeadUntil) return // the tick tries again: the gesture is seen first
+    if (!this.readyPlayback && this.queue[0]!.kind === 'reply' && this.env.now() < this.replyLeadUntil) return // the tick tries again: the gesture is seen first
     const item = this.queue.shift()!
     this.playing = item
     void item.audio.then(blob => {
       if (this.playing !== item || !this.active) return
       if (!blob) { this.playing = null; this.pump(); return }
+      const measure = (stage: VoiceMetric['stage'], value?: number) => {
+        this.onVoiceMetric?.({ stage, atMs: this.env.now(), turn: item.turn, value })
+      }
+      measure('audio_ready')
+      const heard = (text: string) => {
+        if (this.playing !== item) return
+        this.showCaption(text)
+        this.transcript = appendTranscript(this.transcript, 'director', text, undefined, item.kind === 'reply' && this.joinTurn === item.turn)
+        this.joinTurn = item.kind === 'reply' ? item.turn : null
+      }
       this.player.play(blob, {
+        measure,
+        stream: this.stream,
+        readyPlayback: this.readyPlayback,
+        burst: this.bufferBurst,
+        turn: item.turn,
+        part: this.stream ? ++this.streamPart : undefined,
+        source: this.stream ? this.offlineSource?.(item.text) : undefined,
+        onWatermark: this.onWatermark,
+        onText: (text, final) => {
+          if (this.playing !== item || !final) return
+          heard(text)
+          this.emit()
+        },
         text: item.text, // VOICE-CALL-CC
         alignHumanSpeech: this.ownsHumanBehavior(),
         onStart: () => {
           if (this.playing !== item) return
           this.speakingNow = true
           if (item.behavior) item.behavior.utteranceId = this.player.timingSignal?.()?.utteranceId
-          this.showCaption(item.text)
-          this.transcript = appendTranscript(this.transcript, 'director', item.text, undefined, item.kind === 'reply' && this.joinTurn === item.turn)
-          this.joinTurn = item.kind === 'reply' ? item.turn : null
+          measure('playing')
+          if (!this.stream) heard(item.text)
           if (item.phased && this.audioStartedFor !== item.turn) {
             this.audioStartedFor = item.turn
             this.dispatch({ type: 'audio_started', turn: item.turn })
           }
           this.emit()
         },
-        onEnd: () => { this.spoken(item) },
-        onError: () => { this.spoken(item) },
+        onEnd: () => { if (this.playing === item) { measure('ended'); this.spoken(item) } },
+        onError: () => {
+          if (this.playing !== item) return
+          measure('error')
+          if (this.stream) {
+            this.stop()
+            this.notice = { kind: 'turn', ...describeSpeechProblem('not_connected'), retry: true }
+            this.afterSpeech()
+            this.emit()
+          } else this.spoken(item)
+        },
       })
     })
   }
@@ -812,6 +898,10 @@ export class VoiceCallController {
   }
 
   private stopSpeech(): void {
+    if (this.stream && this.playing) {
+      this.caption = null
+      if (this.speakingNow) this.transcript = appendTranscript(this.transcript, 'director', '[Interrupted]')
+    }
     this.speechCtl?.abort()
     this.speechCtl = null
     this.queue = []
@@ -876,6 +966,14 @@ export class VoiceCallController {
   tick(): void {
     if (!this.active || this.disposed) return
     const now = this.env.now()
+    const expired = now - this.streamOpenedAt >= 300_000
+      || (this.cs.phase === 'idle' && !this.playing && now - this.quietSince >= 60_000)
+    if (this.stream && (!this.isConnected() || expired)) {
+      this.endCall()
+      this.notice = { kind: 'turn', ...describeSpeechProblem('not_connected'), retry: true }
+      this.emit()
+      return
+    }
     if (this.latched && now - this.pressedAt >= LATCH_MAX_MS) { void this.pttUp(); return } // a tap-latched microphone left on is sent after a minute
     if (STUDIO_VOICE_CALL_CC_ENABLED && this.activeQuestion && !this.speakingNow && !this.playing && now >= this.captionUntil) this.captionUntil = now + CAPTION_HOLD_MS // VOICE-CALL-CC
     if (this.caption && !this.speakingNow && !this.playing && now >= this.captionUntil) this.caption = null

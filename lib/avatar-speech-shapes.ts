@@ -1532,6 +1532,35 @@ function settleUnmappedRestTails(
 }
 
 /**
+ * A neighboring contact can consume an entire release on a 24 Hz display.
+ * Reclaim unused anticipation from the following contact first, then shorten
+ * the release blend as needed. Never discard a protected event, touch acoustic
+ * bounds, delay a contact past its sound, or squeeze its settled frame.
+ */
+function fitProtectedReleases(
+  ordered: ArticulationCandidate[], durationMs: number, preserveOnsets: boolean,
+): void {
+  for (let index = 1; index < ordered.length; index++) {
+    const entry = ordered[index]!
+    const release = entry.event
+    if (release.kind !== 'release') continue
+    const next = ordered[index + 1]
+    const boundary = next?.event.atMs ?? durationMs
+    const preferredEnd = release.atMs + release.blendMs / 2 + articulationFrameMs
+    let endMs = boundary
+    if (!preserveOnsets && next?.event.kind === 'contact' && boundary < preferredEnd) {
+      const contact = next.event
+      const after = ordered[index + 2]?.event.atMs ?? durationMs
+      const latest = Math.min(contact.soundFromMs, after - articulationFrameMs, boundary + articulationLeadMs)
+      endMs = Math.max(boundary, Math.min(latest, preferredEnd))
+      if (endMs > boundary) next.event = { ...contact, atMs: endMs }
+    }
+    const cap = 2 * Math.max(0, endMs - release.atMs - articulationFrameMs)
+    if (cap < release.blendMs) entry.event = { ...release, blendMs: cap }
+  }
+}
+
+/**
  * The presentation compiler accepts the unchanged reference alignment and exact media PCM.
  * It retains acoustic contact windows before applying optional-vowel cleanup.
  */
@@ -1541,7 +1570,7 @@ export function compileArticulationPlan(
   confidence: number,
   pcm: Float32Array | readonly number[],
   sampleRate: number,
-  options?: { humanDetail?: boolean },
+  options?: { humanDetail?: boolean; preserveReference?: boolean; retainLead?: boolean },
 ): ArticulationPlanV2 {
   const durationSec = pcm.length / sampleRate
   if (!Number.isFinite(durationSec) || durationSec <= 0) return restArticulationPlan(0, confidence, 'empty_audio')
@@ -1720,6 +1749,7 @@ export function compileArticulationPlan(
       && segment.endSec > segment.startSec && shapeForPhone(segment.phone).length > 0)) continue
     rest.event = { ...rest.event, atMs: edge }
   }
+  if (!options?.preserveReference) fitProtectedReleases(ordered, durationMs, Boolean(options?.retainLead))
   let denseContacts = 0
   let denseReleases = 0
   const events = ordered.map(({ event }, index) => {
@@ -1754,7 +1784,7 @@ function restArticulationPlan(durationSec: number, confidence: number, status: S
 /** Build V2 for a queued item with the same input validation, aligner and fallback reasons as COMP-1. */
 export function buildArticulationPlan(
   text: string, pcm: Float32Array | readonly number[], sampleRate: number, dict?: CompactCmuDict | null,
-  options?: { humanDetail?: boolean },
+  options?: { humanDetail?: boolean; preserveReference?: boolean; retainLead?: boolean },
 ): ArticulationPlanV2 {
   const aligned = alignSpeech(text, pcm, sampleRate, dict)
   if ('fallbackReason' in aligned) {

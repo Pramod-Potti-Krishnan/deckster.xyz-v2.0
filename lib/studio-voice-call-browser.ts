@@ -5,7 +5,9 @@ import { createVoiceRouterPort, type VoiceRouterPort } from '@/lib/studio-voice-
 import { VOICE_WAV_RATE, encodeWavPcm16, mixToMono, resampleLinear } from '@/lib/studio-voice-call-ui'
 import type { VoiceCallEnv, VoiceMic, VoicePlayer, VoiceRecording } from '@/lib/studio-voice-call-controller'
 import type { ArticulationPlanV2 } from './avatar-speech-shapes'
-import { DEFAULT_TIMING_SAMPLE_INTERVAL_MS, STUDIO_VOICE_TIMING_SIGNAL_ENABLED, createUtteranceTimingSignal, extractAmplitudeEnvelope, mixChannelsToMono, publishUtteranceTimingSignal, type UtteranceTimingEnvelope, type UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
+import { DEFAULT_TIMING_SAMPLE_INTERVAL_MS, STUDIO_VOICE_TIMING_SIGNAL_ENABLED, createUtteranceTimingSignal, extractAmplitudeEnvelope, silenceDetector, mixChannelsToMono, publishUtteranceTimingSignal, type UtteranceTimingEnvelope, type UtteranceTimingSignal } from '@/lib/studio-voice-timing' // VOICE-TIMING-SIGNAL
+
+import { createStreamCompiler, StreamOutput } from './avatar-stream/player'
 
 type AudioContextCtor = typeof AudioContext
 type HumanArticulation = ReturnType<typeof import('./studio-human-articulation').createHumanArticulationClient>
@@ -106,7 +108,9 @@ function openMic(): Promise<VoiceMic> {
 }
 
 /** One audio element, started on demand (so a flag-on page that never makes a call creates no audio graph), with an analyser on it for the mouth. */
-function createPlayer(): VoicePlayer {
+type VoicePace = 'slow' | 'normal' | 'brisk'
+
+function createPlayer(getPace?: () => VoicePace): VoicePlayer {
   let audio: HTMLAudioElement | null = null
   let audioContext: AudioContext | null = null
   let analyser: AnalyserNode | null = null
@@ -114,6 +118,9 @@ function createPlayer(): VoicePlayer {
   let url: string | null = null
   let timingSignalState: UtteranceTimingSignal | null = null // VOICE-TIMING-SIGNAL
   let timingActive = false // VOICE-TIMING-SIGNAL
+  let stream: StreamOutput | undefined
+  let targetMs = 80
+  let pendingCompiler: Worker | undefined
   let playToken = 0
   let timingUtteranceSeq = 0
   let articulation: Promise<HumanArticulation | null> | undefined
@@ -149,7 +156,10 @@ function createPlayer(): VoicePlayer {
     const compiler = loadArticulation()
     const decoded = readPcm(blob).catch(() => null)
     const envelope = decoded.then(result => result && !signal.aborted
-      ? extractAmplitudeEnvelope(result.pcm, result.sampleRate, DEFAULT_TIMING_SAMPLE_INTERVAL_MS) : null)
+      ? {
+          ...extractAmplitudeEnvelope(result.pcm, result.sampleRate, DEFAULT_TIMING_SAMPLE_INTERVAL_MS),
+          isSilentAt: silenceDetector(result.pcm, result.sampleRate),
+        } : null)
     const plan = envelope.then(async result => {
       if (!result || signal.aborted) return null
       const input = await decoded
@@ -169,12 +179,16 @@ function createPlayer(): VoicePlayer {
   function startTimingSignal(el: HTMLAudioElement, token: number, envelope: Promise<UtteranceTimingEnvelope | null>, maya: boolean, plan: ArticulationPlanV2 | null) {
     if (!maya && !STUDIO_VOICE_TIMING_SIGNAL_ENABLED) return
     const utteranceId = `utt-${++timingUtteranceSeq}`
-    const readAudioTimeMs = () => (Number.isFinite(el.currentTime) && el.currentTime >= 0 ? el.currentTime * 1000 : 0)
+    const readAudioTimeMs = () => {
+      const seconds = el.currentTime
+      return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : 0
+    }
     const isSignalActive = () => timingActive && playToken === token && (!maya || (!el.paused && !el.ended))
     const signalFor = (decoded?: UtteranceTimingEnvelope) => {
       const signal = createUtteranceTimingSignal({
         utteranceId, frames: decoded?.frames ?? [], durationMs: decoded?.durationMs ?? 0,
         sampleIntervalMs: decoded?.sampleIntervalMs, getAudioTimeMs: readAudioTimeMs,
+        isSilentAt: decoded?.isSilentAt,
         fallbackLevel: readLevel, isActive: isSignalActive,
       })
       if (!maya) return signal
@@ -185,7 +199,7 @@ function createPlayer(): VoicePlayer {
           if (plan) return plan.durationMs
           return Number.isFinite(el.duration) && el.duration > 0 ? el.duration * 1000 : decoded?.durationMs ?? 0
         },
-        mediaTimeSec: () => el.currentTime,
+        mediaTimeSec: () => readAudioTimeMs() / 1000,
         speechMode: plan ? 'aligned' as const : 'level' as const,
         ...(plan ? { articulationPlan: plan } : {}),
       }
@@ -223,6 +237,18 @@ function createPlayer(): VoicePlayer {
       element()
       if (audioContext?.state === 'suspended') void audioContext.resume().catch(() => {})
     },
+    warmStream() {
+      if (pendingCompiler || stream || typeof Worker === 'undefined') return
+      try {
+        const compiler = createStreamCompiler()
+        pendingCompiler = compiler
+        compiler.onerror = () => {
+          if (pendingCompiler !== compiler) return
+          compiler.terminate()
+          pendingCompiler = undefined
+        }
+      } catch { pendingCompiler = undefined }
+    },
     warmHumanSpeech() {
       const compiler = loadArticulation()
       void compiler.then(client => { if (compiler === articulation) client?.warm() })
@@ -233,10 +259,50 @@ function createPlayer(): VoicePlayer {
       const token = ++playToken
       release()
       clearTimingSignal()
+      if (hooks.stream) {
+        if (!audioContext) { hooks.onError(); return }
+        const finish = (callback: () => void) => () => {
+          if (token !== playToken) return
+          ++playToken
+          stream = undefined
+          clearTimingSignal()
+          callback()
+        }
+        const output = new StreamOutput(audioContext, {
+          ...hooks,
+          compiler: pendingCompiler,
+          onStart() {
+            if (token !== playToken) return
+            timingSignalState = output.signal
+            if (STUDIO_VOICE_TIMING_SIGNAL_ENABLED) publishUtteranceTimingSignal(output.signal)
+            hooks.onStart()
+          },
+          onEnd: finish(hooks.onEnd),
+          onError: finish(hooks.onError),
+        }, token, targetMs, value => { targetMs = value })
+        pendingCompiler = undefined
+        stream = output
+        void output.play(blob)
+        return
+      }
       const maya = hooks.alignHumanSpeech === true && Boolean(hooks.text)
+      // Decode and buffer the media while V2 runs. This never arms playback,
+      // and stop() revokes the URL even if the worker misses the deadline.
+      if (hooks.readyPlayback && maya) {
+        try {
+          url = URL.createObjectURL(blob)
+          el.src = url
+          el.load()
+        } catch {
+          release()
+          hooks.onError()
+          return
+        }
+      }
       const start = (plan: ArticulationPlanV2 | null, envelope: Promise<UtteranceTimingEnvelope | null>) => {
         if (token !== playToken) return
-        url = URL.createObjectURL(blob)
+        if (maya) hooks.measure?.(plan ? 'aligned' : 'fallback')
+        url ??= URL.createObjectURL(blob)
         startTimingSignal(el, token, envelope, maya, plan)
         const done = (fn: () => void) => () => {
           if (token !== playToken) return
@@ -257,7 +323,11 @@ function createPlayer(): VoicePlayer {
         }
         el.onended = done(hooks.onEnd)
         el.onerror = done(hooks.onError)
-        el.src = url
+        if (el.src !== url) el.src = url
+        // Sampling keeps using the element's media time. Set this per item
+        // since a source change resets the playback rate on some devices.
+        const pace = getPace?.()
+        el.playbackRate = pace === 'slow' ? 130 / 150 : pace === 'brisk' ? 170 / 150 : 1
         void el.play().catch(done(hooks.onError))
       }
       if (!maya || !hooks.text) {
@@ -291,6 +361,10 @@ function createPlayer(): VoicePlayer {
     },
     stop() {
       ++playToken
+      stream?.stop()
+      stream = undefined
+      pendingCompiler?.terminate()
+      pendingCompiler = undefined
       if (alignmentTimer !== undefined) window.clearTimeout(alignmentTimer)
       alignmentTimer = undefined
       humanPlaybackAbort?.abort()
@@ -308,6 +382,7 @@ function createPlayer(): VoicePlayer {
       release()
     },
     level() {
+      if (stream) return stream.signal.getAmplitudeAt(stream.signal.getAudioTimeMs())
       if (!analyser || !bytes) return 0
       analyser.getByteTimeDomainData(bytes as Uint8Array<ArrayBuffer>)
       return rmsByteTimeDomain(bytes)
@@ -318,12 +393,12 @@ function createPlayer(): VoicePlayer {
   }
 }
 
-export function browserVoiceEnv(): VoiceCallEnv {
+export function browserVoiceEnv(getPace?: () => VoicePace): VoiceCallEnv {
   return {
     secureContext: () => typeof window !== 'undefined' && window.isSecureContext === true,
     hasMic: () => typeof navigator !== 'undefined' && !!navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function' && typeof MediaRecorder !== 'undefined',
     openMic,
-    createPlayer,
+    createPlayer: () => createPlayer(getPace),
     now: () => performance.now(),
     setTimer: (fn, ms) => window.setTimeout(fn, ms),
     clearTimer: handle => window.clearTimeout(handle as number),
