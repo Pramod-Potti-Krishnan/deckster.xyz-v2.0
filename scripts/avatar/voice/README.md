@@ -102,3 +102,26 @@ Each reference key is HMAC-SHA256 using the 32 approved digest bytes and the
 ASCII string `a04-local-v1/firstStartMs/secondEndMs` with integer endpoints
 inserted. The diagnostic receipt keeps only aggregate counts, reference keys
 and timestamp grids. A listener must label audible events independently.
+
+## Interruption and gate fixture
+
+Run `node scripts/avatar/voice/cuts.mjs` as a single, low-priority guarded
+source check. It writes one JSON object to standard output. No media inputs or
+dictionary are required. Use the authorized Mini source flag only on that host.
+The script exercises the real streaming player and worklet against an in-process
+session double and an explicit virtual output queue.
+
+Thirty distinct interruption positions cover onset, an in-word marker, a gesture
+peak marker, the part ending and fully generated queued tails. The 48 kHz virtual
+device uses integer counters. Each cut verifies one final heard sample mark,
+bounded truncation, cancellation scope, late packet rejection, plan clearing,
+idempotent tool review and caption safety. Preserve the stale watchdog callback
+in the onset trial. Its manual invocation found a start-after-stop race.
+
+The fixture varies queue depth and stop-message delay across the six trials per
+stage. Local playback values include the modeled queue and the scheduled gain
+ramp. The virtual signal and output clock provide no physical speaker reading,
+onset detection, painted lip closure or hand-return measurement. Check periodic
+mark spacing separately from final stop dispatch. The controls also exercise
+grant binding and replay, ten turns, credit limits, mute recovery, verified
+handoff, hidden-page cancellation, idle and absolute cutoff.
