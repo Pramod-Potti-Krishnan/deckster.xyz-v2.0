@@ -102,7 +102,7 @@ for(const size of (process.env.SIZES||'wide').split(',')){
     if(result.mouths<3||result.pixels<3)reasons.push('frozen')
     if(result.aligned.length!==1||result.aligned[0]!=='aligned')reasons.push('timing')
     if(result.beats!==(tier==='motion'?2:0))reasons.push('beats')
-    if(tier==='motion'&&first.pose==='rest'&&mode==='standard'&&(result.awayMs<2000||result.awayMs>3000))reasons.push('desk duration')
+    if(tier==='motion'&&first.pose==='rest'&&(result.awayMs<2000||result.awayMs>3000))reasons.push('desk duration')
     if(tier==='motion'&&result.lower<2)reasons.push('body pixels')
     if(result.poses.at(-1)?.[1]!==first.pose||result.marks.at(-1)?.[1]!=='closed'||result.marks.at(-1)?.[3]!=='rest')reasons.push('return')
     if(blocked.length)reasons.push(...blocked)
