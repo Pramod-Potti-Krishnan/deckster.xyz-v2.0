@@ -19,6 +19,7 @@ const local=account=>async(path,init={})=>{
   assert.equal(new URL(req.url).origin,qaRoot)
   const deps={env:{...env,AVATAR_SPAWN_ALLOWED_USERS:account},userId:async()=>account,fetch:(p,o)=>rpcFetch(p,o,account)}
   if(path==='/api/avatar/spawn/current')return proxy.handleCurrentSpawn(req,deps)
+  if(path==='/api/avatar/spawn/'+id&&req.method==='GET')return proxy.handleGetSpawn(req,id,deps)
   if(path===studioReview&&req.method==='POST')return proxy.handleDecideSpawnReview(req,id,deps)
   if(path.startsWith(studioReview+'/')&&req.method==='GET')
     return proxy.handleReadSpawnReview(req,id,path.slice(studioReview.length+1).split('/'),deps)
@@ -55,7 +56,9 @@ async function checkOwner(){
   assert.equal(resumed.stage,'review')
   assert.equal(resumed.reviewToken,job.reviewToken)
   assert.deepEqual(await getPack(),frames)
-  const ready=await session().decideReview(resumed,'approve')
+  const accepted=await session().decideReview(resumed,'approve')
+  assert.equal(accepted.stage,'building')
+  const ready=await session().getJob(job.id)
   assert.equal(ready.stage,'ready')
   assert.equal((await owner(manifestURL)).status,404)
   assert.equal((await other(manifestURL)).status,404)
@@ -64,7 +67,8 @@ async function checkOwner(){
 }
 checkOwner().then(()=>process.exit(0)).catch(e=>{
   // Numeric-only diagnostics. Do not print untrusted response bodies, private IDs or exception text.
-  const location=/check.mjs:(\d+):/.exec(e.stack||'')
-  console.error('CLIENT_CHECK_FAILED_'+(location?.[1]||0))
+  const location=/check-client.mjs:(\d+):/.exec(e.stack||'')
+  const code=/^spawn_(?:status|review)_failed_([0-9]{3})$/.exec(e.message)?.[1]
+  console.error('CLIENT_CHECK_FAILED_'+(location?.[1]||0)+'_'+(code??(['AssertionError','Error','SyntaxError','TypeError'].indexOf(e.name)+1))+'_'+(Number.isInteger(e.actual)?e.actual:0))
   process.exit(1)
 })
