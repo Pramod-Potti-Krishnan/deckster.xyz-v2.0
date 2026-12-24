@@ -22,14 +22,17 @@ while(queue.length){
  await page.route('**/*',r=>r.request().url().startsWith(origin+'/')?r.continue():r.abort())
  page.on('pageerror',e=>errors.push(e.name+' '+e.message.replace(/[^A-Za-z ]/g,'').slice(0,60)))
  page.on('response',r=>{if(r.status()>=400)refusals.add(r.status()+':'+new URL(r.url()).pathname.replace(/[a-f0-9-]{20,}/g,'…').slice(0,100))})
+ let snapshot=null
  let stage='settings'
- const report=async()=>({id,stage,errors,refusals:[...refusals],...await page.evaluate(()=>({state:window.avatarTest,
+ const report=async()=>({id,stage,snapshot,errors,refusals:[...refusals],...await page.evaluate(()=>({state:window.avatarTest,
     build:location.pathname, video:document.querySelector('button[data-studio-chat-v2-icon-button=video],button[data-voice-mode=video]')?.disabled,
-    notice:document.querySelector('[role=alert]')?.innerText?.slice(-100),summary:document.body.innerText.slice(-380),
+    notice:Boolean(document.querySelector('[role=alert]')),
     videoCount:document.querySelectorAll('[data-studio-chat-v2-icon-button=video]').length,
     scene:document.querySelector('canvas[data-scene-id]')?.dataset.sceneId,options:document.querySelectorAll('[role=option]').length}))})
  try{
   await page.goto(origin+'/settings/profile#companions')
+  snapshot=await page.evaluate(()=>fetch('/api/version').then(r=>r.json()).then(d=>d.buildId))
+  assert(snapshot)
   await page.getByLabel('Offline playback for the next call').selectOption(mode)
   const name=id[0].toUpperCase()+id.slice(1)
   const option=page.getByRole('option',{name:new RegExp('^'+name+'( |$)')})
@@ -57,6 +60,24 @@ while(queue.length){
       seen.disconnect()
     })
     seen.observe(document.body,{attributes:true,childList:true,subtree:true,attributeFilter:['data-scene-ready','data-scene-id','data-scene-pose']})
+  })
+  await page.evaluate(()=>{
+    const qa=window.avatarTest
+    const record=qa.metric
+    qa.timeline=[]
+    qa.metric=event=>{
+      const {stage,atMs,value}=event
+      if(['audio_ready','aligned','fallback','playing','first_pcm','first_audible','degraded_ms','buffer_ms','ended','interrupted','error'].includes(stage)){
+        qa.timeline.push([stage,Math.round(atMs),Math.round(performance.now()),Number.isFinite(value)?Math.round(value):null])
+      }
+      return record(event)
+    }
+    const observer=new MutationObserver(()=>{
+      const c=document.querySelector('canvas[data-scene-ready=true]')
+      if(!c||c.dataset.sceneMouth==='closed'||c.dataset.sceneTiming==='rest')return
+      if(qa.firstMotion===undefined)qa.firstMotion=Math.round(performance.now())
+    })
+    observer.observe(document.body,{subtree:true,attributes:true,attributeFilter:['data-scene-mouth','data-scene-timing']})
   })
   await call.click()
   stage='loading'
@@ -115,7 +136,7 @@ while(queue.length){
   if(!pass)fail++
   console.log(JSON.stringify({...record,initial,beats,playback,pass}))
  }catch(e){
-   fail++;console.log(JSON.stringify({...await report(),error:e.name,detail:e.message?.slice(0,360),pass:false}))
+   fail++;console.log(JSON.stringify({...await report(),error:e.name,assertion:e.code||null,pass:false}))
  }finally{await context.close()}
 }
 }))

@@ -1,5 +1,5 @@
 """Create a silent, local contact board. Accept only pinned stock IDs and numeric fields."""
-import json
+import json, sys, re
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[4] / 'out'
@@ -13,15 +13,22 @@ def load(file):
     data = {r['id']:r for r in rows}
     assert len(data)==len(rows) and set(data)<=set(cast)
     return data
-board = load('board-all')
-prepared = load('app-10')
-stream = load('app-9')
-retry = load('app-9-felix')
-assert list(retry)==['felix'] and stream['felix']['stage']=='loading' and stream['felix']['state']['first']['pose']=='hold_calm'
-stream.update(retry)
+assert len(sys.argv) in (1,2)
+latest = len(sys.argv)==2
+board = load('board-final' if latest else 'board-all')
+prepared = load('app-standard-final' if latest else 'app-10')
+stream = load('app-stream-final' if latest else 'app-9')
+if not latest:
+    retry = load('app-9-felix')
+    assert list(retry)==['felix'] and stream['felix']['stage']=='loading' and stream['felix']['state']['first']['pose']=='hold_calm'
+    stream.update(retry)
 assert set(board)==set(stream)==set(prepared)==set(cast)
 build = json.loads((reports/'snapshot.json').read_text())['build']
-assert build=='A5IyJj3u_mIdJ3EcVIudI'
+assert re.fullmatch(r'[A-Za-z0-9_-]{8,50}',build)
+assert build==(sys.argv[1] if latest else 'A5IyJj3u_mIdJ3EcVIudI')
+if latest:
+    for item in [*prepared.values(),*stream.values(),*board.values()]:
+        assert item.get('snapshot')==build
 origin='http://127.0.0.1:43180'
 def results(item, mode):
     if not item.get('pass'): return '<p>Check needed</p>'

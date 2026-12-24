@@ -34,6 +34,8 @@ try{
    const play=p.getByRole('button',{name:'Play',exact:true})
    try{
     await p.goto(origin+'/board?id='+id+'&tier=motion')
+    const snapshot=await p.locator('meta[name=studio-build]').getAttribute('content')
+    assert(snapshot)
     await p.getByLabel('Voice',{exact:true}).selectOption('ava')
     await p.getByLabel('Recording',{exact:true}).selectOption('0')
     await p.waitForFunction(()=>document.querySelector('.board-primary')?.disabled===false&&
@@ -92,7 +94,7 @@ try{
     await p.waitForFunction(()=>document.querySelector('.board-primary')?.disabled===false&&document.querySelector('[data-scene-ready=true]').dataset.sceneMouth==='closed')
     const match=marks.every(({actual,expected,at},i)=>actual===expected&&Math.abs(at-[0,395,605,1680][i])<=2)
     if(!match)failures++
-    console.log(JSON.stringify({id,match,marks,advanced:true,lastClosed:true,reload:true}))
+    console.log(JSON.stringify({id,snapshot,match,marks,advanced:true,lastClosed:true,reload:true}))
    }catch(error){failures++;console.log(JSON.stringify({id,stage,error:error.name}))}
    finally{await context.close()}
   }
