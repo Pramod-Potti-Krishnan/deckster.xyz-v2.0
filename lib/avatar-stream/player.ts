@@ -198,7 +198,10 @@ export class StreamOutput {
       this.hooks.onEnd()
       return
     }
-    if (state.heard - this.lastMark >= RATE / 10) this.report('played')
+    // Allow one watchdog poll and one render quantum before the 100 ms
+    // watermark deadline. Report only the actual device cursor.
+    const leadSamples = Math.ceil(RATE * (.010 + 128 / this.context.sampleRate))
+    if (state.heard - this.lastMark >= RATE / 10 - leadSamples) this.report('played')
     if (this.part.samples ? now - this.progressedAt >= 500 : now - this.receivedAt >= 5000) this.fail()
   }
 

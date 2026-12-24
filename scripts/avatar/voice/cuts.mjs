@@ -391,8 +391,17 @@ async function cut(stage,requestedMs,repeat) {
   assert(heard<part.samples)
   assert.equal(receipt.at(-1),cutAt)
   const gaps = marks.slice(0,-1).map((mark,index)=>mark.heardSamples-(marks[index-1]?.heardSamples??0))
-  // A 10 ms watchdog polls the 100 ms source increment.
-  assert(gaps.every(gap=>gap>=2400 && gap<=2700))
+  // Count progress using both the device and the heard-sample clock. Include
+  // the interval to the final interrupt, which can be shorter than a poll.
+  const fractions = marks.map((mark,index) =>
+    Math.abs(mark.heardSamples - Math.max(0,receipt[index]-lag)/2))
+  const receipts = receipt.map((frame,index) =>
+    frame - (receipt[index-1] ?? Math.min(lag,frame)))
+  const finalGap = heard - (marks.at(-2)?.heardSamples ?? 0)
+  assert(fractions.every(error => error<=1))
+  assert(gaps.every(gap=>gap>=2000 && gap<=2400))
+  assert(finalGap>=0 && finalGap<=2400)
+  assert(receipts.every(frames=>frames*1000<=100*rate))
   assert(marks.every((mark,i)=>!i || mark.heardSamples>=marks[i-1].heardSamples))
   const cancellation = session.cancellations[0]
   assert.deepEqual(cancellation,{cancel:!queued,truncateMs:Math.floor(heard/24),contentIndex:0})
@@ -441,7 +450,9 @@ async function cut(stage,requestedMs,repeat) {
     stage,requestedMs,startsBeforeStop:beforeStart,staleStarts:started-beforeStart,modeledOutputLagMs:round(lag*1000/rate),stopDelayQuanta:delivery,
     deviceSamples:expectedHeard,reportedSamples:heard,submittedSamples:part.samples,
     truncationMs:cancellation.truncateMs, pendingCancelled:cancellation.cancel,
-    periodicMarks:gaps.length,maximumProgressGapMs:round(Math.max(0,...gaps)/24),
+    periodicMarks:gaps.length,maximumProgressGapMs:round(Math.max(finalGap,...gaps)/24),
+    maximumDispatchGapMs:round(Math.max(...receipts)*1000/rate),
+    maximumCursorErrorSamples:Math.max(...fractions),
     localStopMs:round(silenceMs),postStopFrames:Math.max(0,last+1-lag),belowModelByFrames:modelFrames-last-1,finalWatermarkDelayMs:0,
   }
 }
@@ -527,6 +538,8 @@ process.stdout.write(JSON.stringify({
     maximumMarkErrorSamples:Math.max(...rows.map(row=>Math.abs(row.deviceSamples-row.reportedSamples))),
     periodicMarks:rows.reduce((n,row)=>n+row.periodicMarks,0),
     maximumProgressGapMs:Math.max(...rows.map(row=>row.maximumProgressGapMs)),
+    maximumDispatchGapMs:Math.max(...rows.map(row=>row.maximumDispatchGapMs)),
+    maximumCursorErrorSamples:Math.max(...rows.map(row=>row.maximumCursorErrorSamples)),
     stopWatermarks:rows.length, staleAudioRejected:rows.length, staleTextRejected:rows.length,
     stalePlansRejected:rows.length, reconciliationBlocks:rows.length, repeatedDirectorCalls:rows.length,
     duplicateActions:0, interruptedTextConfirmed:0, lateSourceCallbacks:rows.filter(row=>row.pendingCancelled).length,
