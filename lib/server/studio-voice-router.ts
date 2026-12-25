@@ -122,9 +122,11 @@ export function buildTranscribeBody(wav: Uint8Array): string {
   })
 }
 
-export function buildSpeakBody(text: string, voiceId: string): string {
+// MAI-VOICE-21 (STUDIO_MAI_VOICE_21_ENABLED, exactly "true", default off): microsoft/mai-voice-2-flash ends on 31 Dec 2026; its successor speaks Ava and Andrew under the same names. Only the model named in the call changes.
+export const servedSpeechModel = (model: string, env: Record<string, string | undefined>): string => env.STUDIO_MAI_VOICE_21_ENABLED === 'true' && model === 'microsoft/mai-voice-2-flash' ? 'microsoft/mai-voice-2.1-flash' : model // MAI-VOICE-21
+export function buildSpeakBody(text: string, voiceId: string, env: Env = {}): string { // MAI-VOICE-21
   const voice = VOICE_TTS_VOICES[voiceId]
-  return JSON.stringify({ model: voice.model, input: text, voice: voice.providerVoice, response_format: 'mp3' })
+  return JSON.stringify({ model: servedSpeechModel(voice.model, env), input: text, voice: voice.providerVoice, response_format: 'mp3' }) // MAI-VOICE-21
 }
 
 /** The transcript in a chat/completions answer (the first choice's content, a string or text parts), or null when the answer has none. */
@@ -247,7 +249,7 @@ export async function handleSpeak(request: Request, deps: SpeechDeps): Promise<R
     const adapter = await adapterFor(deps)
     return adapter.speak({ text, voiceId: voice, userId: gated.userId, traceId: deps.traceId?.() ?? null }, { env: deps.env, fetch: deps.fetch, log: deps.log, timeoutMs: deps.timeoutMs })
   }
-  const routed = await callRouter(deps, gated.address, '/v1/audio/speech', VOICE_TASKS.tts, buildSpeakBody(text, voice), gated.userId)
+  const routed = await callRouter(deps, gated.address, '/v1/audio/speech', VOICE_TASKS.tts, buildSpeakBody(text, voice, deps.env), gated.userId) // MAI-VOICE-21
   if ('error' in routed) return routed.error
   const contentType = routed.response.headers.get('content-type') ?? ''
   if (!contentType.toLowerCase().startsWith('audio/')) return json(502, 'The speech service answered something that is not audio')

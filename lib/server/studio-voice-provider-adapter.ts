@@ -7,6 +7,8 @@ const VOICE_TTS_VOICES: Record<string, { model: string; providerVoice: string }>
   andrew: { model: 'microsoft/mai-voice-2-flash', providerVoice: 'en-US-AndrewNeural' },
   alloy: { model: 'fish-audio/s2.1-pro', providerVoice: 'alloy' },
 }
+// MAI-VOICE-21 (STUDIO_MAI_VOICE_21_ENABLED, exactly "true", default off): microsoft/mai-voice-2-flash ends on 31 Dec 2026; its successor speaks Ava and Andrew under the same names. Only the model named in the call changes.
+export const servedSpeechModel = (model: string, env: Record<string, string | undefined>): string => env.STUDIO_MAI_VOICE_21_ENABLED === 'true' && model === 'microsoft/mai-voice-2-flash' ? 'microsoft/mai-voice-2.1-flash' : model // MAI-VOICE-21
 const STT_INSTRUCTION = 'Transcribe this recording exactly as spoken. Reply with only the words, no quotes, no notes. If there are no words, reply with nothing.'
 const STT_TIMEOUT_MS = 30_000
 const TTS_TIMEOUT_MS = 30_000
@@ -152,7 +154,7 @@ export class ModelRouterVoiceSpeechAdapter implements VoiceSpeechProviderAdapter
     const voice = VOICE_TTS_VOICES[input.voiceId]
     if (!address || studioVoiceSttModel(deps.env) === null) return json(503, 'Speech is not connected')
     if (!voice) return json(400, 'Unknown voice')
-    const body = JSON.stringify({ model: voice.model, input: input.text, voice: voice.providerVoice, response_format: 'mp3' })
+    const body = JSON.stringify({ model: servedSpeechModel(voice.model, deps.env), input: input.text, voice: voice.providerVoice, response_format: 'mp3' }) // MAI-VOICE-21
     const response = await callRouter(deps, address, '/v1/audio/speech', TASKS.tts, body, input.userId, input.traceId, TTS_TIMEOUT_MS)
     if (!response.ok) return response
     const contentType = response.headers.get('content-type') ?? ''
