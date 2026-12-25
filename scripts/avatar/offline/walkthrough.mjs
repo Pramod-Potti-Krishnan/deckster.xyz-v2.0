@@ -58,7 +58,7 @@ async function test(id,mode) {
    await canvas.waitFor()
    const initial=await canvas.evaluate(c=>[c.dataset.scenePose,c.dataset.sceneMouth])
    assert.equal(initial[1],'closed')
-   assert.equal(initial[0],['gabe','maya'].includes(id)?'rest':'neutral')
+   assert.equal(initial[0],['maya','gabe','arjun','kofi','noor','hana','lucia','dottie'].includes(id)?'rest':id==='felix'?'hold_calm':'neutral')
    for(let i=0;i<4;i++){
      stage='input-'+i
      const start=await page.evaluate(()=>performance.now())
