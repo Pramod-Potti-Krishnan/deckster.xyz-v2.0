@@ -135,6 +135,8 @@ export const APP_TEXT_SCOPE_FILES = new Set([...APP_TEXT_FILES, ...APP_TEXT_PIN_
 /** The file without this change's lines: the put-backs of the taught proofs' read lines, then every marked line (and this change's registry lines, package.json line and .env.example block). Any other file is returned as it is. */
 export function stripAppText(rel, text) {
   if (typeof text !== 'string') return text
+  if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-mai-voice-21-strip\.mjs'\).*\n/gm, '') // MAI-VOICE-21: a change stacked after this one; the older proofs that read these two files through this strip need no line of their own
+  if (rel === 'package.json') text = text.replace(/^ {4}"test:studio-mai-voice-21": .*\n/gm, '') // MAI-VOICE-21
   if (rel === REGISTRY) return text.replace(/^.*import\('\.\/studio-app-text-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, Studio app text mark\b.*\n/gm, '')
   if (rel === 'package.json') return text.replace(/^ {4}"test:studio-app-text": "node scripts\/test-studio-app-text\.mjs",\n/gm, '')
   if (rel === '.env.example') {

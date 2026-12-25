@@ -33,6 +33,8 @@ export const MAI_VOICE_21_REWRITES = {
     ["    const body = JSON.stringify({ model: servedSpeechModel(voice.model, deps.env), input: input.text, voice: voice.providerVoice, response_format: 'mp3' }) // MAI-VOICE-21",
       "    const body = JSON.stringify({ model: voice.model, input: input.text, voice: voice.providerVoice, response_format: 'mp3' })"],
   ],
+  // the newest strip the older chat proofs read the registry and package.json through: two added lines take this change's lines out of both
+  'scripts/studio-app-text-strip.mjs': [],
   // two older proofs that read files above against their own commit: they now take this change's lines out first (the second also lets files of registered later changes into the diff)
   'scripts/test-studio-voice-provider-adapter.mjs': [
     ['  eq(stripVoiceSpeechProvider(rel, stripMaiVoice21(rel, read(rel))), base, `strip restores ${rel}`) // MAI-VOICE-21', '  eq(stripVoiceSpeechProvider(rel, read(rel)), base, `strip restores ${rel}`)'],
