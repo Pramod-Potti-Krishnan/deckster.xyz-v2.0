@@ -11,6 +11,7 @@ parser.add_argument('--from-sdk', type=Path, help='Path to the independent SDK p
 parser.add_argument('--write', action='store_true', help='Update the checked-in source snapshot')
 args = parser.parse_args()
 receipt = target / 'source.json'
+worklet = root / 'public/avatar-stream/duplex.js'
 
 def collect(source):
     if not source.is_dir() or source.is_symlink():
@@ -36,7 +37,12 @@ if args.from_sdk:
     meta = json.loads((args.from_sdk / 'package.json').read_text())
     if meta['name'] != '@avatar/presenter':
         raise SystemExit('Wrong package')
-    expected = dict(name=meta['name'], version=meta['version'], sources=digests(source))
+    worker_source = args.from_sdk / 'worklet/duplex.js'
+    if worker_source.is_symlink() or worklet.is_symlink() or worklet.parent.is_symlink():
+        raise SystemExit('Refusing linked worklet')
+    worker = worker_source.read_bytes()
+    expected = dict(name=meta['name'], version=meta['version'], sources=digests(source),
+                    worklet=hashlib.sha256(worker).hexdigest())
 if args.write:
     if not args.from_sdk:
         raise SystemExit('--write requires --from-sdk')
@@ -49,9 +55,12 @@ if args.write:
         dest = target / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
+    worklet.write_bytes(worker)
     receipt.write_text(json.dumps(expected, indent=2) + '\n')
 files = collect(target)
 record = json.loads(receipt.read_text())
+if worklet.is_symlink() or hashlib.sha256(worklet.read_bytes()).hexdigest() != record['worklet']:
+    raise SystemExit('Audio worklet drift')
 if record['sources'] != digests(files) or (args.from_sdk and record != expected):
     raise SystemExit('Avatar SDK drift')
 print(record['name'], record['version'], len(files), 'sources verified')

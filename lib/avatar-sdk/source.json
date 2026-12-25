@@ -1,8 +1,8 @@
 {
   "name": "@avatar/presenter",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "sources": {
-    "avatar-human-behavior.ts": "af3998ae842c1bab8c76d26e1ba9e0263ef7dab08d447f1d99ef87d1104eda82",
+    "avatar-human-behavior.ts": "ba64006d190b2a2ac4ef3b044dfce7717b36495f8e3d2e57be6d42968fe6ee36",
     "avatar-mouth-mask.ts": "dce345137020e88eae141738df846c2de19c855a259954fedbecd63ae9bde213",
     "avatar-paint-clock.ts": "d0aab570dfa68e41dec2d77d8c110fd8a816cae3e8b03ae23af7d098aaf619fa",
     "avatar-scene-stock.ts": "9465725e3544a1c1b294e29e09cb9ebe760c1833e9806af75d87bee21e1a0d1b",
@@ -27,11 +27,18 @@
     "human/maya-call-face-warp.ts": "0eb556c21dcf3f0a016ee39273300d67e4c0e5425527481a9f0e93590bc255f3",
     "human/renderer.ts": "9ab7449c33394b493850a1b4c25829c000bc0339ce1cdd5532c38f929dee652a",
     "human/stock-art.ts": "d1e71780d6f63cb6381e5d1ad8b2b4d4c46e4357a492ef7731344019cdce076f",
-    "index.ts": "e0578e728fd81577af00f01b90267a68ac0ccde90f06a66e5f8ca1105189bced",
-    "presenter.ts": "8bb1f0587672707137a460c14a25fe83a7c6e246c4ae8b864a4bfe5488fca309",
+    "index.ts": "b9d18b223af6e6c33e85e81fcd7c2b9d8040288c6446060a44ca3fa300c9a38a",
+    "presenter.ts": "363b284a0d41cdb2011764d7f0397f50d975e17e1e5e7af8c9eae584a1cc43d4",
+    "render-epoch.ts": "b1a3dd0c9ea3c84378ff7d06b1e3e0f35e587de82e55026acef5e853a3b608bf",
+    "stream/behavior.ts": "c08e539448f38c4ba00c73f43a3a47cea35e7f158455e3dd9692c01bf3d2ba0d",
+    "stream/call.ts": "5fbe6f59e1bc59f7db089a68daae17ab50518e87719f4195d04fea0a9b187aea",
     "stream/clock.ts": "3854c7b94bb8d505abdc6b87ed60e15a20cf056bd582c0fcd3eb92d3e264449d",
+    "stream/device.ts": "8f8501b04831572079c10f8780b3f4e4746b5b02aeca2363f0b584591733a0d4",
+    "stream/live.ts": "54d13e0c9b2cfe0fe4f4e27fe5f97c25dd90d9e1977493fc4e37c043dde435a2",
+    "stream/port.ts": "45a3a4e321463320424c7ddc84cf9bc8bc29666895e276046b21297020600e60",
     "stream/protocol.ts": "ca5cf2e7f6acb6dee687ba638e7a63813fc21d17492b585998cb760f18b3cc95",
     "stream/rolling.ts": "b058727f71a85d3d5dde9355afbf6c6026ee9782bfa3eb58e1cf5c4e0d0c1900",
     "timing.ts": "572e9d820f4d48cfffcdd6998a8d1bda06c57b4af229a1e2984e06681b90d027"
-  }
+  },
+  "worklet": "5f72ced5f8d439e443b9d66f236ac41d43e5d5df0a5a1eecdecdf11a696e5e95"
 }

@@ -173,6 +173,7 @@ export function createHumanBehaviorPlaybackSampler(now: () => number = () => per
   let epoch = -1
   let active: BehaviorPlanV1 | null = null
   let headConsumed = false
+  let revision: unknown
   return (
     playback: HumanBehaviorPlaybackSample | null,
     capabilities: HumanTierCapabilities,
@@ -198,6 +199,16 @@ export function createHumanBehaviorPlaybackSampler(now: () => number = () => per
       epoch = identity.epoch
       active = compileHumanBehavior(playback.plan, identity)
       headConsumed = false
+      revision = playback.plan
+    } else if (playback.streaming && active && active.turnId === identity.turnId &&
+        active.durationMs === identity.durationMs && playback.plan !== revision) {
+      // A live answer can acquire gestures after its first audible frame.
+      // Never revive a retired epoch or admit a new head track mid-speech.
+      const update = compileHumanBehavior(playback.plan, identity)
+      if (update && clock.phase === 'speech') {
+        active = { ...active, hands: update.hands, brows: update.brows }
+        revision = playback.plan
+      }
     }
     if (!active || active.turnId !== identity.turnId || active.durationMs !== identity.durationMs) return neutral
     if (clock.phase === 'rest') {

@@ -1,3 +1,4 @@
+import { nextRenderSequence } from './render-epoch'
 import { buildArticulationPlan, FALLBACK_SLIGHT_REST, type ArticulationPlanV2,
   type CompactCmuDict, type SpeechShapeSample, type FallbackSlightMemory } from './avatar-speech-shapes'
 import { createUtteranceTimingSignal, extractAmplitudeEnvelope, silenceDetector,
@@ -81,7 +82,7 @@ export function createPresenter(paint: (frame: PresenterFrame) => void, tracks =
           !Array.isArray(articulation.events)) throw RangeError('Invalid turn')
       const key = ++epoch
       rest()
-      const bound = bindAvatarBehavior({sequence:key, cue:cue ?? {head:null,hands:[],brows:[]}},'speech',duration)
+      const bound = bindAvatarBehavior({sequence:nextRenderSequence(), cue:cue ?? {head:null,hands:[],brows:[]}},'speech',duration)
       const plan = compileHumanBehavior(bound.plan,bound.identity)
       if (!plan) throw RangeError('Invalid behavior')
       const signal = createUtteranceTimingSignal({
