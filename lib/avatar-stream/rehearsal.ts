@@ -1,12 +1,13 @@
 import { RATE, MediaPart, counter, type ClientControl, type Watermark } from './protocol'
 
+import { type DirectorResult as Result, type ReviewTicket, OfflineReviewStore } from './review-store'
+
 type Mode = 'hold' | 'hands_free'
 type Binding = {
   origin: string; session: string; conversationId: string; presenter: string; limit: number
 }
 type Request = { conversationId: string; mode: Mode }
 type Intent = 'chat' | 'slide' | 'decision' | 'create' | 'edit'
-type Result = { verified: boolean; text: string; approved: boolean; version: number; citation: boolean }
 type Lease = {
   turn: number
   kind: Intent
@@ -20,25 +21,44 @@ type Lease = {
   owner: 'direct' | 'director'
   item?: string
   result?: Result
+  reviewTicket?: ReviewTicket
+  toolResponse?: string
 }
 
 function check(valid: unknown, code = 'protocol'): asserts valid {
   if (!valid) throw new Error(code)
 }
 
-/** Synthetic Director result store. All actions are counters. No mutations or external effects. */
+/** Studio QA only. Q&A can run without a store. Actions require a server-
+ * supplied card and separate confirmation against an ephemeral synthetic model.
+ */
 export class OfflineDirector {
-  private readonly results = new Map<string, Result>()
-  applied = 0
-  review(key: string, kind: Intent, version: number, result: Result, scoped: boolean) {
-    check(scoped && result.verified && result.version === version && result.citation, 'denied')
-    if (kind === 'create' || kind === 'edit' || kind === 'decision') check(result.approved, 'denied')
-    const known = this.results.get(key)
-    if (known) return known
-    const copy = Object.freeze({ ...result })
-    this.results.set(key, copy)
-    if (kind !== 'chat' && kind !== 'slide') this.applied++
-    return copy
+  private readonly answers = new WeakMap<object, Result>()
+  constructor(private readonly store?: OfflineReviewStore) {}
+
+  get applied() { return this.store?.applied ?? 0 }
+
+  review(lease: Lease, binding: Binding, version: number, result: Result, scoped: boolean) {
+    check(scoped === true && Number.isSafeInteger(version) && version > 0 && result?.verified === true
+      && result.version === version && result.citation === true && typeof result.text === 'string'
+      && result.text.trim() && typeof result.approved === 'boolean', 'denied')
+    // Only retain the verified response fields. The request cannot supply
+    // a deck identity, mutation, version, citation, approval or tool argument.
+    const reply = Object.freeze({
+      verified: true, text: result.text, approved: result.approved, version, citation: true,
+    })
+    if (lease.kind === 'create' || lease.kind === 'edit' || lease.kind === 'decision') {
+      check(this.store && lease.reviewTicket, 'denied')
+      return this.store.commit(binding, lease.reviewTicket, lease.kind, reply)
+    }
+    check(!lease.reviewTicket && (!this.store || this.store.snapshot(binding).version === version), 'denied')
+    const previous = this.answers.get(lease)
+    if (previous) {
+      check(previous.version === version, 'denied')
+      return previous
+    }
+    this.answers.set(lease, reply)
+    return reply
   }
 }
 
@@ -126,15 +146,18 @@ export class OfflineRouter {
     return this.lease
   }
 
-  begin(turn: number, kind: Intent, bound: number) {
+  // The ticket is attached by the trusted Studio fixture outside the tool
+  // payload. A connection epoch and turn number are not action identities.
+  begin(turn: number, kind: Intent, bound: number, reviewTicket?: ReviewTicket) {
     this.live()
     check(['chat', 'slide', 'edit', 'create', 'decision'].includes(kind))
+    check(!reviewTicket || (kind !== 'chat' && kind !== 'slide' && kind === reviewTicket.action), 'denied')
     check(!this.muted && (!this.lease || this.lease.finished) && turn === (this.lease?.turn ?? 0) + 1)
     check(turn <= 10 && Number.isSafeInteger(bound) && bound > 0 && bound <= this.remaining, 'limit')
     this.remaining -= bound
     this.reservations.set(turn, bound)
     const input = new MediaPart({ epoch: this.epoch, turn, part: 0 })
-    this.lease = { turn, kind, input, committed: false, responseCount: 0, heardSamples: 0,
+    this.lease = { turn, kind, input, reviewTicket, committed: false, responseCount: 0, heardSamples: 0,
       finished: false, interrupted: false, owner: kind === 'chat' ? 'direct' : 'director' }
   }
 
@@ -172,10 +195,21 @@ export class OfflineRouter {
 
   askDirector(request: { request: string }, result: Result, version: number, authorized: boolean) {
     const lease = this.current()
-    check(lease.committed && !lease.finished && !lease.output && !!request && Object.keys(request).length === 1 && request.request?.trim())
+    check(lease.committed && !lease.finished && !lease.output && lease.responseCount === 1)
+    // A casual reply may turn into a tool request before any PCM is
+    // admitted. Revoke its speech path even if the request proves invalid.
+    // A new deck edit still requires a separate trusted action card.
+    if (lease.kind === 'chat' && lease.owner === 'direct') {
+      check(this.pending.size === 1)
+      lease.toolResponse = this.pending.keys().next().value
+    }
+    check(lease.toolResponse && this.pending.has(lease.toolResponse))
     lease.owner = 'director'
-    const key = [this.lock.conversationId, this.epoch, lease.turn].join('/')
-    lease.result = this.director.review(key, lease.kind, version, result, authorized)
+    lease.result = undefined
+    check(request && Object.keys(request).length === 1 && Object.hasOwn(request, 'request')
+      && typeof request.request === 'string' && request.request.trim())
+    if (lease.kind === 'chat') check(result?.approved === false, 'denied')
+    lease.result = this.director.review(lease, this.lock, version, result, authorized)
     return lease.result
   }
 
@@ -188,13 +222,17 @@ export class OfflineRouter {
     this.reservations.set(lease.turn, available - maximum)
     this.pending.set(response, maximum)
     lease.responseCount++
-    return lease.owner === 'director' && !lease.result ? 'ask_director' : 'speech'
+    if (lease.owner === 'director' && !lease.result) {
+      lease.toolResponse = response
+      return 'ask_director'
+    }
+    return 'speech'
   }
 
   startPart(response: string, part: number, contentIndex: number) {
     const lease = this.current()
     check(!lease.finished && this.pending.has(response) && !lease.output && part > 0 && contentIndex === 0)
-    check(lease.owner === 'direct' || lease.result?.verified, 'denied')
+    check(lease.owner === 'direct' || (lease.result?.verified && response !== lease.toolResponse), 'denied')
     lease.output = new MediaPart({ epoch: this.epoch, turn: lease.turn, part })
     return lease.output
   }

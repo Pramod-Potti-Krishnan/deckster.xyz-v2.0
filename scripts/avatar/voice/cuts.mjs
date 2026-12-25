@@ -11,6 +11,7 @@ import { guard } from './resources.mjs'
 
 guard()
 const { StreamOutput } = local('lib/avatar-stream/player.ts')
+const { OfflineReviewStore } = local('lib/avatar-stream/review-store.ts')
 const { OfflineDirector,OfflineSessionRoute } = local('lib/avatar-stream/rehearsal.ts')
 const { mediaFrame, BLOCK } = local('lib/avatar-stream/protocol.ts')
 const code = readFileSync('public/avatar-stream/pcm.js','utf8')
@@ -123,11 +124,12 @@ function contextFor(lag) {
 function connect(limit=100, mode='hold') {
   const router = new OfflineSessionRoute(()=>clock,scope.origin)
   const lock = {...scope,limit}
-  const director = new OfflineDirector()
+  const deck = new OfflineReviewStore(lock)
+  const director = new OfflineDirector(deck)
   const call = router.issue({...body,mode},lock,gates)
   assert.equal(call.status,200)
   const session = router.open({type:'open',v:1,grant:call.body.grant},lock,clock,director)
-  return {router,session,director}
+  return {router,session,director,deck}
 }
 
 function grantTurn(session, turn, amount=5) {
@@ -249,8 +251,12 @@ function routeChecks() {
   }
   checks.idleAndCallCutoff = true
   for (const intent of ['slide','decision','create','edit']) {
-    const {session:policy,director}=connect(20)
-    policy.begin(1,intent,20)
+    const {session:policy,director,deck}=connect(20)
+    const card = intent === 'slide' ? undefined : deck.propose(scope,{
+      transaction:'policy-'+intent, action:intent, version:1, slide:1, choice:2,
+    })
+    if (card) deck.confirm(scope,card)
+    policy.begin(1,intent,20,card)
     policy.input(mediaFrame({epoch:policy.epoch,turn:1,part:0},0,0,new Int16Array(BLOCK)))
     policy.commit('decision',false)
     assert.equal(policy.admit('question',8),'ask_director')
@@ -301,8 +307,10 @@ async function cut(stage,requestedMs,repeat) {
   const lag = [0,1,2,4,8,12][repeat]*quantum
   const delivery = [0,1,2,3,4,9][repeat]
   const ctx=contextFor(lag)
-  const {session,director} = connect()
-  session.begin(1,'edit',20)
+  const {session,director,deck} = connect()
+  const ticket = deck.propose(scope,{transaction:'cut',action:'edit',version:1,slide:1,choice:2})
+  deck.confirm(scope,ticket)
+  session.begin(1,'edit',20,ticket)
   session.input(mediaFrame({epoch:session.epoch,turn:1,part:0},0,0,new Int16Array(BLOCK)))
   assert(session.commit('fixture',false))
   assert.equal(session.admit('handoff',8),'ask_director')

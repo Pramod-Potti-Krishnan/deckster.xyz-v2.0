@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { local } from './load.mjs'
 import { guard } from './resources.mjs'
+import { reviewHandoff } from './handback.mjs'
 
 guard()
 
@@ -367,7 +368,10 @@ const prerequisites = {
   configured: true, voiceApproved: true, offlineCapture: true, bounded: true,
 }
 const sessions = new OfflineSessionRoute(() => time, lock.origin)
-const director = new OfflineDirector()
+const { OfflineReviewStore } = local('lib/avatar-stream/review-store.ts')
+const deck = new OfflineReviewStore(lock)
+const cardForEdit = deck.propose(lock, { transaction:'turn-one', action:'edit', slide:1, version:1, choice:2 })
+const director = new OfflineDirector(deck)
 const issue = () => sessions.issue(request, lock, prerequisites).body
 const open = body => sessions.open({ type: 'open', v: 1, grant: body.grant }, lock, time, director)
 for (const [key, status] of Object.entries({ enabled: 404, csrf: 403, authenticated: 401, permitted: 403, configured: 503, bounded: 503 })) {
@@ -386,7 +390,7 @@ assert.throws(() => open(body))
 assert.equal(sessions.issue(request, lock, prerequisites).status, 409)
 assert.equal(sessions.issue(request, { ...lock, session: 'other' }, prerequisites).status, 409)
 assert.throws(() => service.begin(1, 'edit', 21))
-service.begin(1, 'edit', 20)
+service.begin(1, 'edit', 20, cardForEdit)
 service.input(mediaFrame({ ...scope, epoch: service.epoch, part: 0 }, 0, 0, block))
 assert(service.commit('one', false))
 assert.equal(service.commit('one', false), false)
@@ -401,9 +405,15 @@ assert.throws(() => service.askDirector(tool, { ...ok, verified: false }, 1, tru
 assert.throws(() => service.askDirector(tool, { ...ok, approved: false }, 1, true))
 assert.throws(() => service.askDirector(tool, ok, 2, true))
 assert.throws(() => service.askDirector(tool, ok, 1, false))
+assert.throws(() => service.askDirector(tool, ok, 1, true))
+assert.equal(director.applied, 0)
+assert.equal(deck.snapshot(lock).version, 1)
+deck.confirm(lock, cardForEdit)
 assert.equal(director.applied, 0)
 assert.deepEqual(service.askDirector(tool, ok, 1, true), service.askDirector(tool, ok, 1, true))
 assert.equal(director.applied, 1)
+assert.equal(deck.snapshot(lock).slides[0].layout,2)
+assert.throws(() => service.startPart('initial',1,0))
 assert.throws(() => service.startPart('initial',1,1))
 assert.throws(() => service.admit('extra', 9))
 service.settle('initial', 4)
@@ -440,4 +450,26 @@ hands.mute(true)
 assert.throws(() => hands.commit('muted', true))
 time += 60_000
 assert.throws(() => hands.begin(2, 'chat', 1))
-console.log(JSON.stringify({ prepared, notices, quanta, staleCuts: 30, inputRecovery:true, clockReset:true, grants: true, toolActions: director.applied, network: 0 }))
+// A model discovering a slide question during ordinary conversation cannot
+// narrate its own outcome or convert that initial response into an edit.
+const mixed = new OfflineSessionRoute(()=>time,lock.origin)
+const grant = mixed.issue(request,lock,prerequisites).body
+const switched = mixed.open({type:'open',v:1,grant:grant.grant},lock,time,director)
+switched.begin(1,'chat',16)
+switched.input(mediaFrame({...scope,epoch:switched.epoch,part:0},0,0,block))
+switched.commit('casual',false)
+assert.equal(switched.admit('direct',8),'speech')
+const answer={...ok,version:2,approved:false}
+assert.throws(()=>switched.askDirector({request:'question',approved:true},answer,2,true))
+assert.throws(()=>switched.startPart('direct',1,0))
+assert.throws(()=>switched.askDirector({request:'question'},{...answer,approved:true},2,true))
+assert.equal(switched.askDirector({request:'question'},answer,2,true).verified,true)
+assert.throws(()=>switched.startPart('direct',1,0))
+assert.equal(director.applied,1)
+switched.settle('direct',4)
+assert.equal(switched.admit('checked',8),'speech')
+assert(switched.startPart('checked',1,0))
+switched.settle('checked',0)
+switched.close()
+const deckReview = await reviewHandoff()
+console.log(JSON.stringify({ unexpectedHandoff:true, deckReview, prepared, notices, quanta, staleCuts: 30, inputRecovery:true, clockReset:true, grants: true, toolActions: director.applied, network: 0 }))
