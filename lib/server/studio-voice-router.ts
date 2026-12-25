@@ -241,6 +241,9 @@ export async function handleSpeak(request: Request, deps: SpeechDeps): Promise<R
   const text = typeof body?.text === 'string' ? body.text.trim() : ''
   if (!text) return json(400, 'text is required')
   if (text.length > VOICE_TTS_MAX_CHARS) return json(413, 'That line is too long')
+  // VOICE-SUCCESSION (NEXT_PUBLIC_STUDIO_VOICE_SUCCESSION_ENABLED, exact "true", default off): the call keeps no recordings, so an old id (the default, a stock or private
+  // VOICE-SUCCESSION companion's stored voice, a stale tab) speaks as its successor; the retiring model is never asked for. The table is read only when the switch is on.
+  if (deps.env.NEXT_PUBLIC_STUDIO_VOICE_SUCCESSION_ENABLED === 'true') { const succession = await import('../studio-voice-succession'); Object.assign(VOICE_TTS_VOICES, succession.successorSpeechVoices()); body = { ...body, voice: succession.successorOf(body.voice === undefined || body.voice === null ? VOICE_TTS_DEFAULT : body.voice) } } // VOICE-SUCCESSION
   const voice = body.voice === undefined || body.voice === null ? VOICE_TTS_DEFAULT : body.voice
   if (typeof voice !== 'string' || !Object.prototype.hasOwnProperty.call(VOICE_TTS_VOICES, voice)) return json(400, 'Unknown voice')
   if ('viaAdapter' in gated) {

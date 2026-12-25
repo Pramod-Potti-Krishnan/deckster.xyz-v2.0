@@ -148,6 +148,7 @@ export class ModelRouterVoiceSpeechAdapter implements VoiceSpeechProviderAdapter
   }
 
   async speak(input: { text: string; voiceId: string; userId: string; traceId: string | null }, deps: AdapterCallDeps): Promise<Response> {
+    if (deps.env.NEXT_PUBLIC_STUDIO_VOICE_SUCCESSION_ENABLED === 'true') { const succession = await import('../studio-voice-succession'); Object.assign(VOICE_TTS_VOICES, succession.successorSpeechVoices()); input = { ...input, voiceId: String(succession.successorOf(input.voiceId)) } } // VOICE-SUCCESSION (NEXT_PUBLIC_STUDIO_VOICE_SUCCESSION_ENABLED, default off): an old id speaks as its successor, never on the retiring model
     const address = routerAddress(deps.env)
     const voice = VOICE_TTS_VOICES[input.voiceId]
     if (!address || studioVoiceSttModel(deps.env) === null) return json(503, 'Speech is not connected')
