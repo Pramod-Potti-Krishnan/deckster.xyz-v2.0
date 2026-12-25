@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import { stripVoiceSpeechProvider, ENV_BLOCK, REGISTRY_LINES } from './studio-voice-provider-adapter-strip.mjs'
 import { stripLaterChanges } from './studio-later-changes.mjs'
+import { stripMaiVoice21 } from './studio-mai-voice-21-strip.mjs' // MAI-VOICE-21: a later change on two of these files; its lines come out before this pin reads them
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -234,7 +235,7 @@ for (const [rel, from, to, name] of MUTANTS) {
 
 for (const rel of ['lib/server/studio-voice-router.ts', 'app/api/studio/voice/speak/route.ts', 'app/api/studio/voice/transcribe/route.ts']) {
   const base = execSync(`git show ${PIN}:${rel}`, { cwd: root, encoding: 'utf8' })
-  eq(stripVoiceSpeechProvider(rel, read(rel)), base, `strip restores ${rel}`)
+  eq(stripVoiceSpeechProvider(rel, stripMaiVoice21(rel, read(rel))), base, `strip restores ${rel}`) // MAI-VOICE-21
 }
 for (const rel of ['.env.example', 'scripts/studio-later-changes.mjs']) {
   const base = execSync(`git show ${PIN}:${rel}`, { cwd: root, encoding: 'utf8' })

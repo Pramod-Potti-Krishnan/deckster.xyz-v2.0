@@ -33,6 +33,10 @@ export const MAI_VOICE_21_REWRITES = {
     ["    const body = JSON.stringify({ model: servedSpeechModel(voice.model, deps.env), input: input.text, voice: voice.providerVoice, response_format: 'mp3' }) // MAI-VOICE-21",
       "    const body = JSON.stringify({ model: voice.model, input: input.text, voice: voice.providerVoice, response_format: 'mp3' })"],
   ],
+  // an older proof that reads two of the files above against its own commit: it now takes this change's lines out first
+  'scripts/test-studio-voice-provider-adapter.mjs': [
+    ['  eq(stripVoiceSpeechProvider(rel, stripMaiVoice21(rel, read(rel))), base, `strip restores ${rel}`) // MAI-VOICE-21', '  eq(stripVoiceSpeechProvider(rel, read(rel)), base, `strip restores ${rel}`)'],
+  ],
 }
 export const MAI_VOICE_21_NEW_FILES = ['scripts/studio-mai-voice-21-strip.mjs', 'scripts/test-studio-mai-voice-21.mjs', 'scripts/fixtures/studio-mai-voice-21-keys.json']
 /** Every file this change's commit touches (scripts/studio-later-changes.mjs, LATER_CHANGE_FILES). */
