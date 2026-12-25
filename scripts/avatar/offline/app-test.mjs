@@ -6,6 +6,8 @@ const {chromium}=createRequire(join(process.cwd(),'package.json'))('playwright')
 const origin='http://127.0.0.1:'+Number(process.env.AVATAR_REVIEW_PORT||43170)
 const mode=process.env.MODE||'standard'
 assert(['standard','stream'].includes(mode))
+const tier=process.env.CALL_TIER||'motion'
+assert(['motion','face'].includes(tier))
 const browser=await chromium.launch({headless:true,channel:'chrome',args:['--disable-background-networking','--disable-component-update','--disable-extensions','--disable-sync','--no-first-run','--disable-breakpad','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1']})
 let fail=0
 const queue=(process.env.IDS||'gabe').split(',')
@@ -24,7 +26,7 @@ while(queue.length){
  page.on('response',r=>{if(r.status()>=400)refusals.add(r.status()+':'+new URL(r.url()).pathname.replace(/[a-f0-9-]{20,}/g,'…').slice(0,100))})
  let snapshot=null
  let stage='settings'
- const report=async()=>({id,stage,snapshot,errors,refusals:[...refusals],...await page.evaluate(()=>({state:window.avatarTest,
+ const report=async()=>({id,tier,stage,snapshot,errors,refusals:[...refusals],...await page.evaluate(()=>({state:window.avatarTest,
     build:location.pathname, video:document.querySelector('button[data-studio-chat-v2-icon-button=video],button[data-voice-mode=video]')?.disabled,
     notice:Boolean(document.querySelector('[role=alert]')),
     videoCount:document.querySelectorAll('[data-studio-chat-v2-icon-button=video]').length,
@@ -72,13 +74,25 @@ while(queue.length){
   })
   await call.click()
   stage='loading'
-  const canvas=page.locator('canvas[data-scene-ready=true][data-scene-id="'+id+'"]')
+  const forTier=t=>page.locator('canvas[data-scene-ready=true][data-scene-id="'+id+'"][data-scene-tier="'+t+'"]')
+  let canvas=forTier('motion')
   await canvas.waitFor()
-  const [initial,lips]=await canvas.evaluate(c=>[c.dataset.scenePose,c.dataset.sceneMouth])
+  let [initial,lips]=await canvas.evaluate(c=>[c.dataset.scenePose,c.dataset.sceneMouth])
   assert.deepEqual(await page.evaluate(()=>window.avatarTest.first),{id,pose:initial,mouth:'closed'})
   assert.equal(lips,'closed')
   const desk = ['gabe','maya','arjun','kofi','hana','noor','lucia','dottie'].includes(id)
   assert.equal(initial, desk ? 'rest' : id === 'felix' ? 'hold_calm' : 'neutral')
+  const entry=initial
+  if(tier==='face'){
+    stage='close-up'
+    await page.getByRole('button',{name:'Show close-up',exact:true}).click()
+    canvas=forTier('face')
+    await canvas.waitFor()
+    const close=await canvas.evaluate(c=>({pose:c.dataset.scenePose,mouth:c.dataset.sceneMouth}))
+    assert.equal(close.mouth,'closed')
+    assert.equal(close.pose,desk?'rest':'neutral')
+    initial=close.pose
+  }
   stage='capture'
   await page.getByRole('button',{name:'Hold to talk',exact:true}).click({delay:950})
   await page.waitForFunction(()=>window.avatarTest.transcribed===1)
@@ -86,12 +100,20 @@ while(queue.length){
   await page.waitForFunction(()=>window.avatarTest.played>0)
   const playback=await canvas.evaluate(async(c)=>{
     const poses=[],mouths=new Set(),pixels=new Set(),bodyPixels=[]
+    const actor=c.dataset.sceneId,view=c.dataset.sceneTier
+    // At entry to a blend the target can still have zero weight. Observe
+    // Face throughout playback, including lower muzzles below row 57.
+    const faceFrames=new Set(),changedBands=new Set()
+    let firstFace
+    let samples=0
     const probe=document.createElement('canvas');probe.width=80;probe.height=80
     const ctx=probe.getContext('2d',{willReadFrequently:true})
     const start=performance.now();let last=0,awayMs=0,previous=start;const transitions=[]
     while(performance.now()-start<22000){
       await new Promise(r=>requestAnimationFrame(r))
       const {scenePose:pose,sceneMouth:mouth,sceneTiming:timing}=c.dataset
+      if(!c.isConnected||c.dataset.sceneId!==actor||c.dataset.sceneTier!==view)throw new Error('presentation changed')
+      samples++
       if(timing!=='rest')last=performance.now()
       const now=performance.now()
       if(poses.length&&poses.at(-1)!==poses[0])awayMs+=now-previous
@@ -104,6 +126,18 @@ while(queue.length){
         for(let i=0;i<data.length;i++)sum=Math.imul(sum^data[i],16777619)
         bodyPixels.push(sum>>>0)
       }
+      if(view==='face'&&samples%3===1){
+        ctx.clearRect(0,0,80,80)
+        ctx.drawImage(c,0,0,80,80)
+        const data=ctx.getImageData(10,0,60,80).data
+        firstFace??=data
+        let sum=2166136261
+        for(let i=0;i<data.length;i++){
+          if(data[i]!==firstFace[i])changedBands.add(Math.floor(i/2400))
+          sum=Math.imul(sum^data[i],16777619)
+        }
+        faceFrames.add(sum>>>0)
+      }
       if(!mouths.has(mouth)){
         ctx.drawImage(c,0,0,80,80)
         const data=ctx.getImageData(20,10,40,48).data
@@ -113,8 +147,17 @@ while(queue.length){
       mouths.add(mouth)
       if(last&&performance.now()-last>700&&window.avatarTest.played===3)break
     }
-    return {poses,transitions,bodyPixels,awayMs:Math.round(awayMs),pixels:pixels.size,mouths:mouths.size,final:c.dataset.sceneMouth}
+    return {actor,view,samples,faceFrames:faceFrames.size,changedBands:[...changedBands].sort(),poses,transitions,bodyPixels,awayMs:Math.round(awayMs),pixels:pixels.size,mouths:mouths.size,final:c.dataset.sceneMouth}
   })
+  let restored
+  if(tier==='face'){
+    stage='full-length'
+    await page.getByRole('button',{name:'Show full length',exact:true}).click()
+    const full=forTier('motion')
+    await full.waitFor()
+    restored=await full.evaluate(c=>({pose:c.dataset.scenePose,mouth:c.dataset.sceneMouth}))
+    assert.deepEqual(restored,{pose:entry,mouth:'closed'})
+  }
   const record=await report()
   const beats=playback.poses.filter((p,i,a)=>p!==initial&&a[i-1]===initial).length
   const sound=record.state.metrics
@@ -123,10 +166,13 @@ while(queue.length){
   const bodyMoved=playback.bodyPixels.some(hash=>hash!==playback.bodyPixels[0])
   const deskMotion=initial!=='rest'||(playback.bodyPixels.at(-1)===playback.bodyPixels[0]&&
     (playback.awayMs>=2000&&playback.awayMs<=3000))
-  const pass=correctMode&&bodyMoved&&deskMotion&&record.state.played===3&&record.state.turns===1&&!record.state.errors.length&&!errors.length&&!record.refusals.some(path=>/:(?:\/api\/avatar|\/companions|\/api\/studio\/voice|\/avatar-stream|\/speech-shapes|\/_next\/static)\//.test(path))&&beats===2&&
-   playback.pixels>3&&playback.mouths>3&&playback.poses.at(-1)===initial&&playback.final==='closed'
+  const movement=tier==='face'
+    ? beats===0&&playback.poses.length===1&&playback.awayMs===0
+    : beats===2&&bodyMoved&&deskMotion
+  const pass=correctMode&&movement&&playback.samples>0&&playback.actor===id&&playback.view===tier&&record.state.played===3&&record.state.turns===1&&!record.state.errors.length&&!errors.length&&!record.refusals.some(path=>/:(?:\/api\/avatar|\/companions|\/api\/studio\/voice|\/avatar-stream|\/speech-shapes|\/_next\/static)\//.test(path))&&
+   (tier==='face'?playback.faceFrames>3:playback.pixels>3)&&playback.mouths>3&&playback.poses.at(-1)===initial&&playback.final==='closed'
   if(!pass)fail++
-  console.log(JSON.stringify({...record,initial,beats,playback,pass}))
+  console.log(JSON.stringify({...record,entry,initial,beats,playback,restored,pass}))
  }catch(e){
    fail++;console.log(JSON.stringify({...await report(),error:e.name,assertion:e.code||null,pass:false}))
  }finally{await context.close()}
