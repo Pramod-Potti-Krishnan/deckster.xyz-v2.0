@@ -31,7 +31,58 @@ rolling[0] = 1
 assert(!quietInRing(rolling,50000,2000,true))
 
 const { VoiceCallController } = local('lib/studio-voice-call-controller.ts')
-const { MediaPart, mediaFrame, BLOCK } = local('lib/avatar-stream/protocol.ts')
+const { restAtSilence } = local('lib/avatar-paint-clock.ts')
+const settled = {
+  speechMode:'aligned', durationMs:650, isSilentAt:t=>t>=300,
+  articulationPlan:{events:[{kind:'vowel',atMs:75},{kind:'rest',atMs:300}]},
+}
+assert(restAtSilence(settled,295))
+assert(!restAtSilence(settled,290))
+assert(!restAtSilence({...settled,stream:true},295))
+assert(!restAtSilence({...settled,speechMode:'level'},295))
+assert(!restAtSilence({...settled,isSilentAt:t=>t>=300&&t<330},295))
+assert(!restAtSilence({...settled,isSilentAt:t=>t>=300||t===235},295))
+for(const kind of ['contact','release','rest','vowel']){
+ const atMs=kind==='vowel'?120:60
+ assert(!restAtSilence({...settled,articulationPlan:{events:[{kind,atMs},settled.articulationPlan.events[1]]}},295))
+}
+
+const { simulateOutput, MediaPart, mediaFrame, BLOCK } = local('lib/avatar-stream/protocol.ts')
+// Simulated source only. Compare the production generator's deadlines and
+// source counters under a deterministic clock, with all timers restored.
+async function packetTimes(burst,refill){
+ const saved=[globalThis.performance,globalThis.setTimeout,globalThis.clearTimeout]
+ let now=0
+ const pending=[], times=[]
+ const scope={epoch:1,turn:1,part:1}, part=new MediaPart(scope)
+ const ids=Int16Array.from({length:BLOCK*63+7},(_,i)=>1+i%1000)
+ try {
+   globalThis.performance={now:()=>now}
+   globalThis.setTimeout=(fn,ms)=>pending.push({fn,ms})
+   globalThis.clearTimeout=()=>{}
+   const controller=new AbortController()
+   const producer=simulateOutput(scope,ids,'',controller.signal,{delayMs:null,burst,refill})
+   while(true){
+     const task=producer.next()
+     while(pending.length){const job=pending.shift();now+=job.ms;job.fn()}
+     const {done,value}=await task
+     if(done)break
+     if(value instanceof ArrayBuffer){
+       const start=part.samples,block=part.push(value)
+       assert.deepEqual(block,ids.subarray(start,start+block.length))
+       times.push(now)
+     }else part.control(value)
+   }
+   assert(part.complete&&part.samples===ids.length)
+   return times
+ }finally{[globalThis.performance,globalThis.setTimeout,globalThis.clearTimeout]=saved}
+}
+const refillTimes=await packetTimes(56,'rolling'),groupedTimes=await packetTimes(56)
+assert.deepEqual(refillTimes.slice(0,60),groupedTimes.slice(0,60))
+assert.deepEqual(refillTimes.slice(60),[100,120,140,160])
+assert.equal(groupedTimes[60],1200)
+assert.deepEqual(await packetTimes(1,'rolling'),await packetTimes(1))
+
 const { AudibleClock, adjustBuffer } = local('lib/avatar-stream/clock.ts')
 const { RollingPlan, analyzeWindow } = local('lib/avatar-stream/rolling.ts')
 const { OfflineDirector, OfflineSessionRoute } = local('lib/avatar-stream/rehearsal.ts')
@@ -472,4 +523,4 @@ assert(switched.startPart('checked',1,0))
 switched.settle('checked',0)
 switched.close()
 const deckReview = await reviewHandoff()
-console.log(JSON.stringify({ unexpectedHandoff:true, deckReview, prepared, notices, quanta, staleCuts: 30, inputRecovery:true, clockReset:true, grants: true, toolActions: director.applied, network: 0 }))
+console.log(JSON.stringify({ sustainedRest:true,rollingRefill:true,unexpectedHandoff:true, deckReview, prepared, notices, quanta, staleCuts: 30, inputRecovery:true, clockReset:true, grants: true, toolActions: director.applied, network: 0 }))

@@ -91,7 +91,7 @@ export type SimulatedSource = (scope: Output, signal: AbortSignal) => AsyncItera
 
 /** Only the local simulator sees the whole recording. Playback sees the same ordered blocks as a paced sender. */
 export async function* simulateOutput(scope: Output, pcm: Int16Array, text: string, signal: AbortSignal,
-  options: { delayMs?: number | null; jitter?: readonly number[]; burst?: number; stallAt?: number; stallMs?: number } = {},
+  options: { delayMs?: number | null; jitter?: readonly number[]; burst?: number; refill?: 'rolling'; stallAt?: number; stallMs?: number } = {},
 ): AsyncGenerator<PartEvent> {
   const words = text.match(/\S+\s*/gu) ?? []
   const start = performance.now()
@@ -104,7 +104,12 @@ export async function* simulateOutput(scope: Output, pcm: Int16Array, text: stri
   for (let first = 0, seq = 0; first < pcm.length; first += BLOCK, seq++) {
     // Burst mode: establish the initial contiguous 80ms at the normal pace.
     // Subsequent bursts may contain enough lookahead for a supported beat.
-    const due = (seq < 4 ? seq : 4 + Math.floor((seq - 4) / burst) * burst) * 20
+    // Only the predecoded rehearsal can replenish as each block is consumed.
+    // Preserve the original first four packet deadlines and the first full
+    // group. Later refills keep a bounded lookahead instead of draining to zero.
+    const slot = options.refill === 'rolling' ? Math.max(4, seq - burst + 1)
+      : 4 + Math.floor((seq - 4) / burst) * burst
+    const due = (seq < 4 ? seq : slot) * 20
       + (options.jitter?.[seq % options.jitter.length] ?? 0)
       + (seq >= (options.stallAt ?? Infinity) ? options.stallMs ?? 0 : 0)
     if (signal.aborted) return
