@@ -14,6 +14,14 @@ The command reads the adjacent run's `out/offline/snapshot.json`. It verifies th
 4. In the same component replay open [Present deck](http://127.0.0.1:43180/deck) after starting a chat. Try Questions, load and interrupt the question, play the answer, then return to narration. Move and resize the tile. The fourth layout is intentionally crowded. This demonstration uses the actual floating tile with fixture narration. Public publish defaults are unchanged.
 5. Use [all comparisons](http://127.0.0.1:43180/start#cast). A board URL is `/board?id=gabe&tier=motion` or `/board?id=gabe&tier=face`, with any retained stock ID. Check the before and after labels, room, audio advance, pause, slow playback, seek, restart, last frame and reload. Use Silent movement without audio. An unavailable recording must remain visible as an error.
 
+### Compare four turns in the built application
+
+Use **Compare four turns** on the retained start page. Follow Settings → Studio → Video call. Choose Gabe, then repeat with Bob, Tao and Maya. Hold to talk for about a second on each turn. Interrupt the first answer during a gesture with **Stop**, pause, then follow the green prompts for a follow-up and two slide questions. End the call and open Settings from the start page to repeat with the other playback mode. **One answer** restores the original benchmark. No microphone permission is needed.
+
+The Studio shell uses the real client and simulated identity, capture, transport and preselected responses. The two slide answers are scripted. The separate deck page exercises narration and questions. The synthetic Director regression in `scripts/avatar/voice/handback.mjs` requires confirmation and checks exactly one edit across retries. It never edits a live deck.
+
+Run `AVATAR_REVIEW_PORT=43183 IDS=gabe,bob,tao,maya node scripts/avatar/offline/walkthrough.mjs` from the isolated Mini QA directory with the matching loopback port forwarded. The runner compares the same recording choices, requires four requests and four answers per session, and reports nonzero if any turn shows fewer than three mouth shapes. `conversation:true` only confirms the interaction sequence. Fallback, mouth variation and the full timing gate remain separate. Retain incomplete and failing rows.
+
 ## Reproduce under isolation
 
 The adjacent run holds the [evidence ledger](../../../../out/offline/STATUS.md), [silent stock fallback](../../../../out/stock-offline/index.html), [service handoff](../../../../out/service-offline/HANDOFF.md) and [listening and timing evidence](../../../../out/voice-offline/README.md). The reports distinguish earlier observations, the component player, the built Next copy and the simulated service. Never classify a fallback as a pass. The director script tests a validator with a fake manager. The real microphone, Linux pair, external voice model and independent reviews require separate evidence.

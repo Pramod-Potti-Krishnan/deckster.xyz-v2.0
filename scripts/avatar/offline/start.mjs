@@ -25,10 +25,10 @@ small,footer{font-size:13px;color:#557168}footer{padding-bottom:32px;overflow-wr
 @media(max-width:740px){.hero,.paths{grid-template-columns:1fr}.hero{padding:24px}.actors{max-width:230px;justify-self:center}.paths{gap:28px}header{padding:16px 0}nav{gap:12px}}
 </style></head><body><main><header><strong>Deckster / Presenter review</strong><nav><a href="#cast">All 20 presenters</a><a href="/deck">Deck</a><small>Offline · $0</small></nav></header>
 <div class="hero"><div><h1>Start a call with Gabe</h1><p>In Settings, choose Gabe and make him primary. Open Studio from the green bar, enter the Studio, then select the video camera. Hold to talk for one second and release. Watch his hands return to the desk.</p>
-<div class="actions">${build?'<a class="main" href="/settings/profile#companions">Open Settings</a><a href="/builder">Go to Studio</a>':'<a class="main" href="/">Open local replay</a>'}</div></div>
+<div class="actions">${build?'<a class="main" href="/settings/profile?tour=0#companions">Open Settings</a><a href="/builder">Go to Studio</a>':'<a class="main" href="/">Open local replay</a>'}</div></div>
 <div class="actors">${['bob','gabe','tao'].map(id=>'<img alt="'+id+'" src="'+root+id+'/portrait-256.webp">').join('')}</div></div>
-<section class="paths"><div><h3>Compare one answer</h3><p>Start a new chat and video call in the replay. The normal Studio call uses stock recordings. In Settings use the green bar to choose a mode for your next call.</p>
-<div class="views"><a href="${build?'/settings/profile?replay=standard#companions':'/?mode=standard'}">Standard</a><a href="${build?'/settings/profile?replay=stream#companions':'/?mode=stream'}">Simulated Realtime</a></div></div>
+<section class="paths"><div><h3>Compare four turns</h3><p>Choose a mode, open Studio and start a video call. Hold to talk for one second each time. Stop the first answer as the hands rise. Pause, ask the follow-up and hear two slide answers. Repeat in the other mode.</p>
+<div class="views"><a href="${build?'/settings/profile?replay=standard&amp;tour=1#companions':'/?mode=standard'}">Standard</a><a href="${build?'/settings/profile?replay=stream&amp;tour=1#companions':'/?mode=stream'}">Simulated Realtime</a></div></div>
 <div><h3>Interrupt a gesture</h3><p>Stop the first answer as the hand rises, then continue with the next three turns. The hands-free button simulates speech onset.</p>
 <div class="views"><a href="/?mode=stream&amp;capture=hold">Hold to talk</a><a href="/?mode=stream&amp;capture=hands_free">Hands-free</a></div></div>
 <div><h3>Ask about a slide</h3><p>In the replay, start a new chat, then open the deck. Pause playback, ask about revenue, and return to your slide.</p>

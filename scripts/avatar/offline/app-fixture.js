@@ -3,7 +3,23 @@
   if (location.hostname !== '127.0.0.1' || location.protocol !== 'http:') throw Error('Loopback only')
   const lines = fetch('/fixtures/lines').then(r=>r.json())
   const state = {opened:0,turns:0,actor:null,transcribed:0,played:0,errors:[]}
-  const selected = new URLSearchParams(location.search).get('replay')
+  const params=new URLSearchParams(location.search)
+  const selected=params.get('replay')
+  // Match the guided local recording library. Only scripted text crosses the
+  // transcription boundary. Do not expose this control in a built deployment.
+  const prompts=[
+    ['Which page would you keep?',11,'Stop as the gesture rises.'],
+    ['How could we show all three sites?',10,'Let the answer finish.'],
+    ['How did revenue compare with plan?',1,'Listen to the slide answer.'],
+    ['What does the first chart show?',5,'Let the last answer finish.'],
+  ]
+  if(location.pathname==='/settings/profile' && params.has('tour'))
+    sessionStorage.setItem('avatarQATour',params.get('tour')==='1'?'1':'0')
+  const guided=sessionStorage.getItem('avatarQATour')==='1'
+  const route=guided?{requests:0,slides:0,replies:0,complete:0,mode:'recorded',parts:[]}:null
+  if(route)state.tour=route
+  let update=()=>{}
+  let pending=null,answerDone=0,owner=null
   if(location.pathname==='/settings/profile' && ['standard','stream'].includes(selected))
     sessionStorage.setItem('avatarQAPlayback',selected)
   state.mode=sessionStorage.getItem('avatarQAPlayback')==='stream'?'stream':'standard'
@@ -13,6 +29,7 @@
     if(!/^[a-z_]{1,24}$/.test(stage)||!Number.isFinite(atMs))return
     const line=state.metrics[stage]??={count:0,firstMs:Math.round(atMs)}
     line.count++
+    if(route&&stage==='ended'){route.complete++;answerDone=state.turns;update()}
     if(state.timeline.length<256&&['audio_ready','aligned','fallback','playing','first_pcm','first_audible','degraded_ms','buffer_ms','ended','interrupted','error'].includes(stage)){
       state.timeline.push([stage,Math.round(atMs),Math.round(performance.now()),Number.isFinite(value)?Math.round(value):null])
     }
@@ -54,7 +71,7 @@
       this.url='ws://127.0.0.1/ws'
       setTimeout(()=>{
         if(this.readyState!==0)return
-        this.readyState=1;state.opened++;state.actor=this.actor
+        this.readyState=1;state.opened++;state.actor=this.actor;owner=this
         this.emit(new Event('open'))
         this.deliver('sync_response',{action:'skip_history',message_count:0,current_state:'INIT',has_strawman:false,companion:this.actor})
       },40)
@@ -70,6 +87,26 @@
       const request=JSON.parse(data)
       if(request.type!=='user_message')return
       const text=(await lines).map(row=>row.text)
+      if(route){
+        // Admit exactly one scripted turn after the recorded capture and
+        // only to the Director fixture of this locked conversation.
+        const seq=state.turns
+        if(pending!==seq||seq>=prompts.length||owner!==this||state.actor?.id!==this.actor.id||this.readyState!==1)return
+        pending=null
+        const index=prompts[seq][1]
+        const speech=text[index]
+        if(!speech){state.errors.push('unavailable recording');update();return}
+        state.turns++
+        route.requests++
+        update()
+        setTimeout(()=>{
+          if(owner!==this||this.readyState!==1||state.turns!==seq+1||state.actor?.id!==this.actor.id)return
+          if(seq>=2)route.slides++
+          route.replies++
+          this.deliver('chat_message',{text:speech,spoken:speech,companion_state:'reporting',format:'text',sub_title:null,list_items:null})
+        },160)
+        return
+      }
       const speech=(state.turns++ ? [5,1] : [11,7,10]).map(i=>text[i]).join(' ')
       setTimeout(()=>this.deliver('chat_message',{text:speech,spoken:speech,companion_state:'reporting',format:'text',sub_title:null,list_items:null}),160)
     }
@@ -88,6 +125,12 @@
     if(path.pathname==='/api/studio/voice/transcribe'){
       const file=init?.body?.get('audio')
       if(!file?.size||file.type!=='audio/wav')return new Response(null,{status:400})
+      if(route){
+        if(state.turns>=prompts.length||pending!==null)return new Response(null,{status:409})
+        pending=state.turns
+        state.transcribed++
+        return Response.json({text:prompts[pending][0]})
+      }
       state.transcribed++
       return Response.json({text:(await lines).find(row=>row.lineIndex===6).text})
     }
@@ -97,6 +140,14 @@
       if(!line||!['ava','andrew','alloy'].includes(voice)){
         state.errors.push(line?'unsupported stock voice':'unavailable recording')
         return new Response(null,{status:404})
+      }
+      if(route){
+        const seq=state.turns-1
+        if(!prompts[seq]||line.lineIndex!==prompts[seq][1]||route.parts.length!==seq){
+          state.errors.push('unexpected spoken segment');update()
+          return new Response(null,{status:409})
+        }
+        route.parts.push([seq,voice,line.lineIndex])
       }
       state.played++
       return original('/fixtures/voice/'+voice+'/'+line.lineIndex,{signal:init?.signal})
@@ -122,8 +173,36 @@
       choice.value=state.mode
       choice.onchange=()=>sessionStorage.setItem('avatarQAPlayback',choice.value)
       ribbon.append(choice)
+      const walkthrough=document.createElement('select')
+      walkthrough.setAttribute('aria-label','Recorded conversation')
+      walkthrough.style.cssText=choice.style.cssText
+      walkthrough.add(new Option('One answer','0'))
+      walkthrough.add(new Option('Four turns','1'))
+      walkthrough.value=guided?'1':'0'
+      walkthrough.onchange=()=>sessionStorage.setItem('avatarQATour',walkthrough.value)
+      ribbon.append(walkthrough)
+      ribbon.style.maxWidth='calc(100vw - 16px)'
     } else {
       ribbon.append(state.mode==='stream'?' · Realtime simulator':' · Standard')
+      if(route){
+        document.addEventListener('click',event=>{
+          if(event.target.closest?.('button[aria-label="Stop"]')){answerDone=state.turns;update()}
+        },true)
+        const next=document.createElement('div')
+        next.setAttribute('role','status')
+        next.style.cssText='padding-top:6px;max-width:min(316px,80vw);line-height:1.45'
+        ribbon.append(next)
+        update=()=>{
+          const seq=state.turns
+          const label=prompts[seq]
+          next.textContent=state.errors.length?'Replay unavailable. Check the local recordings.':
+            seq===1&&!answerDone?'Stop as the gesture rises. Next, hold to talk for the follow-up.':
+            seq>answerDone?'Turn '+seq+' of 4 · '+prompts[seq-1][2]:
+            label?'Hold to talk · '+(seq+1)+' of 4 · '+label[0]+' '+label[2]:
+            'End this call. Choose the other mode in Settings, then reopen Studio.'
+        }
+        update()
+      }
     }
     document.body.append(ribbon)
   })
