@@ -15,6 +15,7 @@ export class AudibleClock {
   private pending: RenderSpan[] = []
   private heard = 0
   private running = false
+  private activeBoundary: number | undefined
   private finished = false
   private observedFrame = -1
   private observedUntil = 0
@@ -44,12 +45,17 @@ export class AudibleClock {
       const advanced = Math.min(deviceFrame - span.frame, span.written)
       const source = Math.floor((span.first + advanced * RATE) / this.deviceRate)
       this.heard = Math.max(this.heard, Math.min(span.received, source))
+      // With zero reported latency, currentTime can land exactly at the end
+      // of every delivered quantum. Preserve continuity for that frame only
+      // when more audio was buffered. Never advance the heard watermark.
+      this.activeBoundary = span.written > 0 && !span.starved && !span.done && this.heard < span.received
+        ? span.frame + span.written : undefined
       this.running = advanced < span.written
       if (this.running) break
       this.finished = span.done
       this.pending.shift()
     }
-    return { heard: this.heard, running: this.running, finished: this.finished }
+    return { heard: this.heard, running: this.running || deviceFrame === this.activeBoundary, finished: this.finished }
   }
 }
 
