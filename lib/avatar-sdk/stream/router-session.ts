@@ -20,7 +20,7 @@ export interface DeckRequest {
   readonly id: string
   readonly text: string
   /** Prior speech is display context only. Never submit it as part of the instruction. */
-  readonly before?: string
+  readonly before: string
 }
 
 export interface SignedDeckResult {
@@ -101,11 +101,13 @@ export function deckRelay(session: string, deck: RouterOptions['deck'], send: (w
     if (!id.startsWith(session + ':') || !/^[1-9][0-9]{0,8}$/.test(suffix)) throw new RouterCallError('protocol')
     if (Number(suffix) < next) return
     if (Number(suffix) !== next++) throw new RouterCallError('protocol')
-    if (deck?.enabled !== true) return
+    // The legacy frame can combine an abandoned instruction with its correction.
+    // Keep voice alive but never let that payload start work.
+    if (deck?.enabled !== true || typeof event.before !== 'string') return
     let terminal = false
     const seen = new Set<string>()
     const request: DeckRequest = Object.freeze({id, text:event.text,
-      ...(typeof event.before === 'string' ? {before:event.before} : {})})
+      before:event.before})
     deck.onRequest(request, result => {
       if (terminal || !result || result.id !== id || result.type !== 'delegate_result' ||
           !['started','done','failed','needs_confirmation','unknown'].includes(result.status) ||
