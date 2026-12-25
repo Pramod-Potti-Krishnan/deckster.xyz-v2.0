@@ -33,9 +33,15 @@ export const MAI_VOICE_21_REWRITES = {
     ["    const body = JSON.stringify({ model: servedSpeechModel(voice.model, deps.env), input: input.text, voice: voice.providerVoice, response_format: 'mp3' }) // MAI-VOICE-21",
       "    const body = JSON.stringify({ model: voice.model, input: input.text, voice: voice.providerVoice, response_format: 'mp3' })"],
   ],
-  // an older proof that reads two of the files above against its own commit: it now takes this change's lines out first
+  // two older proofs that read files above against their own commit: they now take this change's lines out first (the second also lets files of registered later changes into the diff)
   'scripts/test-studio-voice-provider-adapter.mjs': [
     ['  eq(stripVoiceSpeechProvider(rel, stripMaiVoice21(rel, read(rel))), base, `strip restores ${rel}`) // MAI-VOICE-21', '  eq(stripVoiceSpeechProvider(rel, read(rel)), base, `strip restores ${rel}`)'],
+  ],
+  'scripts/test-studio-app-text.mjs': [
+    ['const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : stripMaiVoice21(rel, fs.readFileSync(path.join(root, rel), \'utf8\'))) // MAI-VOICE-21',
+      'const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : fs.readFileSync(path.join(root, rel), \'utf8\'))'],
+    ['    eq(changed.filter(file => !allowed.has(file) && !registry.LATER_CHANGE_FILES.has(file)), [], \'the committed diff against uat holds this change\\\'s files and registered later ones only\') // MAI-VOICE-21',
+      '    eq(changed.filter(file => !allowed.has(file)), [], \'the committed diff against uat holds this change\\\'s files only\')'],
   ],
 }
 export const MAI_VOICE_21_NEW_FILES = ['scripts/studio-mai-voice-21-strip.mjs', 'scripts/test-studio-mai-voice-21.mjs', 'scripts/fixtures/studio-mai-voice-21-keys.json']
