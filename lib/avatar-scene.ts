@@ -159,12 +159,14 @@ export function sceneCamera(
   size: { width: number; height: number }, offset = 0, sheet = false,
 ): Camera {
   const close = tier === 'face'
-  const stageHeight = sheet ? height * .69 : height
+  const stageHeight = sheet ? Math.round(height * .69) : height
   const [left, top, right, bottom] = rig[tier]
   const [a, b] = rig.feet
   const contact = Math.max(a[2], b[2])
   const center = width * (.5 + Math.max(-.2, Math.min(.2, offset)))
-  const supportY = stageHeight * .84
+  // Quantize the floor and the resting bitmap together. Otherwise a subpixel
+  // floor line can leave a complete empty row plus another fractional row.
+  const supportY = rig.support === 'floor' ? Math.floor(stageHeight * .84) : stageHeight * .84
   const available = 1.8 * Math.min(center, width - center)
   // The cropped body must exit through the lower edge even on a narrow portrait stage.
   const k = close ? Math.min(available / (right - left), stageHeight * .87 / (rig.faceChin - top), stageHeight * 1.15 / (size.height - top))
@@ -173,7 +175,9 @@ export function sceneCamera(
   const focus = close ? rig.faceCenter : (a[0] + b[1]) / 2
   const ox = close ? center - focus*k
     : Math.max(.05 * width - left*k, Math.min(.95 * width - right*k, center - focus*k))
-  const oy = close ? Math.max(stageHeight * .07 - top*k, height - (size.height-1)*k) : supportY - contact*k
+  // A Face shot ends at the stage edge. Reserve one source row of overscan
+  // so the cropped chest still crosses that edge at fractional scales.
+  const oy = close ? Math.max(stageHeight * .07 - top*k, stageHeight - (size.height-1)*k) : supportY - contact*k
   const plan = { k, ox, oy, src: { sx: 0, sy: 0, sw: size.width, sh: size.height },
     dst: { x: ox, y: oy, w: size.width * k, h: size.height * k } }
   return { plan, center, stageHeight, supportY }

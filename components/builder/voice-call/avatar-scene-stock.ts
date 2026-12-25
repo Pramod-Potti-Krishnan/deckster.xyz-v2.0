@@ -150,6 +150,14 @@ export function createStockScene(
       : scene.rest
     const camera = sceneCamera(scene.rig, scene.tier, canvas.width, canvas.height, manifest.size,
       live.centerOffsetRatio, live.sheetOpen)
+    // The menu/question panel has a maximum height only. End the whole video
+    // (including the room) at the same edge as the portrait while it is open.
+    // The sheet can be short or transparent and must never serve as a mask.
+    if (canvas.style) {
+      const inset = scene.tier === 'face' ? canvas.height - camera.stageHeight : 0
+      const crop = inset > 0 ? `inset(0 0 ${100 * inset / canvas.height}% 0)` : ''
+      if (canvas.style.clipPath !== crop) canvas.style.clipPath = crop
+    }
     if (scene.tier === 'motion') paintSupport(context, camera, scene.rig, dark)
     const { dst } = camera.plan
     context.drawImage(body(pose), dst.x, dst.y, dst.w, dst.h)
