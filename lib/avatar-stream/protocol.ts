@@ -104,7 +104,7 @@ export async function* simulateOutput(scope: Output, pcm: Int16Array, text: stri
   for (let first = 0, seq = 0; first < pcm.length; first += BLOCK, seq++) {
     // Burst mode: establish the initial contiguous 80ms at the normal pace.
     // Subsequent bursts may contain enough lookahead for a supported beat.
-    // Only the predecoded rehearsal can replenish as each block is consumed.
+    // Experimental test input only. The player keeps the grouped default.
     // Preserve the original first four packet deadlines and the first full
     // group. Later refills keep a bounded lookahead instead of draining to zero.
     const slot = options.refill === 'rolling' ? Math.max(4, seq - burst + 1)

@@ -39,7 +39,8 @@ async function* recordingAdapter(context: AudioContext, audio: Blob, text: strin
   const channels = Array.from({ length: decoded.numberOfChannels }, (_, i) => decoded.getChannelData(i))
   const mono = resampleLinear(mixToMono(channels), decoded.sampleRate, RATE)
   const pcm = Int16Array.from(mono, sample => Math.max(-32768, Math.min(32767, Math.round(sample * 32768))))
-  yield* simulateOutput(scope, pcm, text, signal, { burst, refill: 'rolling' })
+  // Use grouped delivery. Continuous refills overwork the aligner under load.
+  yield* simulateOutput(scope, pcm, text, signal, { burst })
 }
 
 /** Owns a single media generation. Stop invalidates the port and its worker synchronously. */
