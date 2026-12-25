@@ -22,6 +22,8 @@ export interface LiveOptions {
   reducedMotion?: boolean
   /** Supply a dedicated module worker. The player owns it until disposal. */
   worker?: Worker
+  /** Local only. Never add transcript text to the played/interrupt frames. */
+  onHeardText?: (text:string, heardSamples:number) => void
   onWatermark?: (mark:Watermark)=>void
 }
 const standard: HumanTierCapabilities = { head:[], hands:['present','welcome'], brows:['lift'], deskRest:true }
@@ -114,6 +116,8 @@ export function createLivePresenter(options:LiveOptions) {
     }
     function mark(type:Watermark['type']){
       lastSent=heard
+      // The host's transcript observer cannot prevent audio teardown.
+      try { options.onHeardText?.(part.heardText(heard),heard) } catch {}
       return {...part.scope,type,heardSamples:heard}
     }
     function read(){

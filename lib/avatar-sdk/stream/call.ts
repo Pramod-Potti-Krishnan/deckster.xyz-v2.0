@@ -15,6 +15,7 @@ export interface DuplexCallOptions extends Omit<LiveOptions,'device'> {
   microphone:MediaStream
   workletUrl:string
   port:DuplexPort
+  signal?:AbortSignal
   onClose?:(reason:'ended'|'interrupted'|'error'|'hidden')=>void
 }
 
@@ -64,10 +65,14 @@ export async function startDuplexCall(options:DuplexCallOptions){
     }catch{close('error')}
   }
   try{
+    if(options.signal?.aborted)throw Error('Retired call')
+    options.signal?.addEventListener('abort',()=>close('ended'),{once:true,signal:listeners.signal})
     if(document.hidden||context.state!=='running'||!microphone.getAudioTracks().some(t=>t.readyState==='live'))
       throw Error('Active visible call required')
-    device=await createDuplexDevice(context,microphone,workletUrl,input)
-    if(document.hidden||context.state!=='running')throw Error('Lost call focus')
+    const pendingDevice=await createDuplexDevice(context,microphone,workletUrl,input,listeners.signal)
+    if(closed){pendingDevice.dispose();throw Error('Retired call')}
+    device=pendingDevice
+    if(document.hidden||context.state!=='running'||!microphone.getAudioTracks().some(t=>t.readyState==='live'))throw Error('Lost call focus')
     player=createLivePresenter({...options,device,onWatermark(mark){
       if(!drain || mark.type==='played')port.send(mark)
       options.onWatermark?.(mark)

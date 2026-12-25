@@ -7,7 +7,7 @@ type Scope = { epoch: number; turn: number }
 type Output = Scope & { part: number }
 export type Watermark = Output & { type: 'played' | 'interrupt'; heardSamples: number }
 export type ClientControl =
-  | { type: 'open'; v: 1; grant: string }
+  | { type: 'open'; v: 1; grant: string; context?: string }
   | Scope & { type: 'begin' | 'commit' | 'close' }
   | Scope & { type: 'mute'; muted: boolean }
   | Watermark
@@ -17,7 +17,7 @@ export type ServerControl =
   | Scope & { type: 'turn_end'; status: 'completed' | 'cancelled' | 'incomplete' | 'failed' }
   | Scope & { type: 'error'; code: 'denied' | 'protocol' | 'limit' | 'reconnect' }
   | Output & { type: 'part_start' }
-  | Output & { type: 'text_delta'; seq: number; text: string; final: boolean }
+  | Output & { type: 'text_delta'; seq: number; text: string; final: boolean; sample?: number }
   | Output & { type: 'part_end'; totalSamples: number }
 
 export function counter(value: number) {
@@ -38,6 +38,19 @@ export function mediaFrame(scope: Output, sequence: number, firstSample: number,
 export class MediaPart {
   private sequence = 0
   private textSeq = 0
+  private hints: {sample:number; length:number}[] = []
+  /** Only completed words with an audible anchor. Untimed hints are never chat history. */
+  heardText(heard:number) {
+    if (!counter(heard) || !heard || heard > this.samples) return ''
+    let length = 0
+    for (const hint of this.hints) {
+      if (hint.sample > heard) break
+      length = hint.length
+    }
+    const text = this.text.slice(0,length)
+    if (this.sealed && heard === this.samples) return text.trimEnd()
+    return text.replace(/[^\s.!?,;:。！？]+$/u, '').trimEnd()
+  }
   private final = false
   private sealed = false
   private tail = false
@@ -48,6 +61,7 @@ export class MediaPart {
   invalidate() {
     this.sealed = true
     this.text = ''
+    this.hints.length = 0
   }
 
   constructor(readonly scope: Output) {
@@ -80,6 +94,12 @@ export class MediaPart {
     if (this.final || event.seq !== this.textSeq || typeof event.text !== 'string' || typeof event.final !== 'boolean') throw new Error('protocol')
     const text = event.final ? event.text : this.text + event.text
     if (text.length > 4096) throw new Error('protocol')
+    if (event.sample !== undefined) {
+      if (!counter(event.sample) || event.sample > this.samples ||
+          event.sample < (this.hints.at(-1)?.sample ?? 0)) throw Error('protocol')
+      if (event.final) this.hints.length = 0
+      if (event.text) this.hints.push({sample:event.sample,length:text.length})
+    } else if (event.final) this.hints.length = 0
     this.text = text
     this.final = event.final
     this.textSeq++

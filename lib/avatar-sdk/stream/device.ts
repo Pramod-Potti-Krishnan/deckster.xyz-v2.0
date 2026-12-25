@@ -11,8 +11,10 @@ export async function createDuplexDevice(
   mic: MediaStream,
   workletUrl: string,
   onInput: (pcm: Int16Array) => void,
+  signal?: AbortSignal,
 ) {
   await context.audioWorklet.addModule(workletUrl)
+  if (signal?.aborted) throw Error('Retired call')
   const source = context.createMediaStreamSource(mic)
   const node = new AudioWorkletNode(context, 'avatar-duplex', {
     numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
