@@ -331,4 +331,4 @@ if(registrationIssues.length){
   console.error('Stock registration issues:',registrationIssues.length)
   process.exitCode=1
 }
-console.log(JSON.stringify({kind:'bounded painter diagnostics with synthetic shape and gesture inputs',revision:SCENE_REVISION,rigSHA:digest(readFileSync('lib/avatar-scene.ts')),outputs},null,2))
+console.log(JSON.stringify({kind:'bounded painter diagnostics with synthetic shape and gesture inputs',revision:SCENE_REVISION,rigSHA:digest(readFileSync('lib/avatar-sdk/avatar-scene.ts')),outputs},null,2))
