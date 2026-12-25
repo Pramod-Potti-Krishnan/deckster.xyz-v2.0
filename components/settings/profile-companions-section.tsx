@@ -35,6 +35,7 @@ import {
   studioCompanionOn,
   withCompanionChoice,
 } from "@/lib/studio-companion"
+import { STUDIO_VOICE_SUCCESSION_ENABLED, liveCallVoiceEntries, liveCallVoiceLabel, successorSampleUrl } from "@/lib/studio-voice-succession" // VOICE-SUCCESSION (NEXT_PUBLIC_STUDIO_VOICE_SUCCESSION_ENABLED, default off): a retired voice is shown, and heard, as its successor
 
 const NO_HUMAN_PROFILES: readonly ProfileCompanionBase[] = []
 const HUMAN_PROFILES: readonly ProfileCompanionBase[] = RELEASED_HUMAN_COMPANION_IDS.map((id) => {
@@ -193,7 +194,7 @@ function ProfileCompanionsInner({
       }
       stopPreview()
       setErrorMessage("")
-      const url = voiceSampleUrl(card.voiceId)
+      const url = (STUDIO_VOICE_SUCCESSION_ENABLED && successorSampleUrl(card.voiceId)) || voiceSampleUrl(card.voiceId) // VOICE-SUCCESSION
       if (typeof Audio === "undefined") return
       try {
         const audio = new Audio(url)
@@ -425,7 +426,7 @@ function ProfileCompanionsInner({
                     data-companion-voice-label={card.id}
                     className="text-xs text-muted-foreground"
                   >
-                    {card.voiceLabel}
+                    {STUDIO_VOICE_SUCCESSION_ENABLED ? liveCallVoiceLabel(card.voiceId, card.voiceLabel) : card.voiceLabel /* VOICE-SUCCESSION */}
                   </p>
                 </div>
               </div>
@@ -542,7 +543,7 @@ function ProfileCompanionsInner({
                   <fieldset className="space-y-1.5">
                     <legend className="text-xs font-medium text-foreground">Voice</legend>
                     <div className="space-y-1.5">
-                      {PROFILE_VOICE_OPTIONS.map((voice) => {
+                      {(STUDIO_VOICE_SUCCESSION_ENABLED ? liveCallVoiceEntries(PROFILE_VOICE_OPTIONS, (successor) => ({ name: successor.name, label: `${successor.name} — ${successor.short}` })) : PROFILE_VOICE_OPTIONS).map((voice) => { // VOICE-SUCCESSION
                         const selected = editor.voiceId === voice.id
                         return (
                           <button

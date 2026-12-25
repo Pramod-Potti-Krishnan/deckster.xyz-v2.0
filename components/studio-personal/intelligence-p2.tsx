@@ -9,6 +9,7 @@ import {
   type P2Choices, type P2Storage, type P2TaskId,
 } from "@/lib/studio-intelligence-p2"
 import { STUDIO_P2_POLISH_ATTR, STUDIO_P2_POLISH_ENABLED } from "@/lib/studio-p2-polish"
+import { STUDIO_VOICE_SUCCESSION_ENABLED, isRetiredVoice, offeredVoices } from "@/lib/studio-voice-succession" // VOICE-SUCCESSION (NEXT_PUBLIC_STUDIO_VOICE_SUCCESSION_ENABLED, default off): retired voices are no longer offered or listed here
 import "./intelligence-p2.css"
 
 // NEXT_PUBLIC_STUDIO_LAUNCH_WORDING (default off): launched wording instead of promises and developer-speak; off, this file is exactly as before.
@@ -95,6 +96,7 @@ export function IntelligenceChooser() {
             const Icon = task.id === "voice_narration" ? AudioLines : taskDetails[task.id].icon
             const resolved = p2Resolve(catalog, task.id, choices[task.id])
             const options = p2Options(catalog, task.id)
+            if (STUDIO_VOICE_SUCCESSION_ENABLED) options.voices = options.voices.filter(option => option.value === choices[task.id] || !isRetiredVoice(option.value.slice(option.value.indexOf("::") + 2))) // VOICE-SUCCESSION: a choice already kept on this device stays shown
             return <div className="sp-p2-row" role="listitem" data-active={activeTask === task.id} data-model-task={task.id} key={task.id}>
               <button type="button" className="sp-task-inspect sp-p2-inspect" aria-pressed={activeTask === task.id} aria-label={task.id === "voice_narration" ? `Show ${task.label} choices` : `Compare ${task.label} models`} onClick={() => inspect(task.id)}>
                 <span className="sp-task-icon"><Icon size={19} strokeWidth={1.7} aria-hidden="true" /></span>
@@ -157,7 +159,7 @@ function ModelComparison({ task, choice, comparison, onCompare, onUse }: { task:
 /** Narration models carry no specifications in the catalog, so there is nothing to compare: the inspector lists what the select offers and says so. */
 function VoiceInspector() {
   return <div className="sp-p2-voices" data-p2-voices="true">
-    <ul>{P2_VOICE_MODELS.map(model => <li key={model.id}><strong>{model.name}</strong><span>{model.provider} · {model.voices.map(voice => voice.name).join(", ")}</span></li>)}</ul>
+    <ul>{(STUDIO_VOICE_SUCCESSION_ENABLED ? P2_VOICE_MODELS.map(model => ({ ...model, voices: offeredVoices(model.voices) })).filter(model => model.voices.length > 0) : P2_VOICE_MODELS).map(model => <li key={model.id}><strong>{model.name}</strong><span>{model.provider} · {model.voices.map(voice => voice.name).join(", ")}</span></li>) /* VOICE-SUCCESSION */}</ul>
     <p className="sp-comparison-note">Narration models are not compared here. Narration still uses the existing delivery controls.</p>
   </div>
 }

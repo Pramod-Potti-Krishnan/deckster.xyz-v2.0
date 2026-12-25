@@ -35,6 +35,7 @@ const StudioCallTile = React.lazy(() => import('./studio-call-tile').then(module
 import type { ActiveCallQuestion, VoiceCallRoom } from '@/lib/studio-voice-call-cc' // VOICE-CALL-CC
 import type { CompanionCallMenuProps } from './companion-call-menu' // VOICE-CALL-CC
 import type { VoiceCallQuestionSheetProps } from './voice-call-question-sheet' // VOICE-CALL-CC
+import { STUDIO_VOICE_SUCCESSION_ENABLED, liveCallVoiceEntries } from '@/lib/studio-voice-succession' // VOICE-SUCCESSION (NEXT_PUBLIC_STUDIO_VOICE_SUCCESSION_ENABLED, default off): a retired voice is shown as its successor, which is the voice the call speaks in
 const STUDIO_VOICE_CALL_CC_ENABLED = process.env.NEXT_PUBLIC_STUDIO_VOICE_CALL_CC_ENABLED === 'true' // VOICE-CALL-CC
 type CcCompanionPlayerProps = FullBleedCompanionPlayerProps & { backgroundRoom?: VoiceCallRoom; darkTheme?: boolean; sheetOpen?: boolean } // VOICE-CALL-CC
 const CcCompanionPlayer = CompanionPlayer as React.ComponentType<CcCompanionPlayerProps> // VOICE-CALL-CC
@@ -355,7 +356,7 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
             {!ccActive ? (<>
             {!callPack && STUDIO_VOICE_PRESENTER_PROFILE_ENABLED && voiceProfile && voiceProfile.voiceChoices.length > 0 ? ( // VOICE-PRESENTER-PROFILE
               <select className="studio-voice-pack" data-studio-voice-profile-select="true" aria-label="Companion voice" value={voiceProfile.voiceId} onChange={event => voiceProfile.onSelectVoice(event.target.value)}>
-                {voiceProfile.voiceChoices.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
+                {(STUDIO_VOICE_SUCCESSION_ENABLED ? liveCallVoiceEntries(voiceProfile.voiceChoices, successor => ({ label: successor.name, description: successor.short })) : voiceProfile.voiceChoices).map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>) /* VOICE-SUCCESSION */}
               </select>
             ) : null}
             </>) : null}

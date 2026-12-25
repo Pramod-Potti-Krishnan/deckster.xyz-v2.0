@@ -5,6 +5,7 @@ import { Check, Play, Square, X } from 'lucide-react'
 import { companionName, initialsFor, portraitUrl } from '@/lib/studio-voice-call-ui'
 import { myCompanionName } from '@/lib/studio-my-companions'
 import { voiceSampleUrl } from '@/lib/studio-profile-companions'
+import { STUDIO_VOICE_SUCCESSION_ENABLED, liveCallVoiceEntries, successorSampleUrl } from '@/lib/studio-voice-succession' // VOICE-SUCCESSION (NEXT_PUBLIC_STUDIO_VOICE_SUCCESSION_ENABLED, default off): a retired voice is shown, and heard, as its successor
 import {
   VOICE_CALL_MENU_VOICES,
   VOICE_CALL_ROOMS,
@@ -206,7 +207,7 @@ export function CompanionCallMenu({
     stopPreview()
     if (typeof Audio === 'undefined') return
     try {
-      const audio = new Audio(voiceSampleUrl(id))
+      const audio = new Audio((STUDIO_VOICE_SUCCESSION_ENABLED && successorSampleUrl(id)) || voiceSampleUrl(id)) // VOICE-SUCCESSION
       previewAudioRef.current = audio
       setPlayingVoice(id)
       const clear = () => {
@@ -299,7 +300,7 @@ export function CompanionCallMenu({
         <div className="studio-voice-cc-section">
           <p className="studio-voice-cc-section-label">Voice</p>
           <div className="studio-voice-cc-voices" role="group" aria-label="Voice">
-            {VOICE_CALL_MENU_VOICES.map(voice => {
+            {(STUDIO_VOICE_SUCCESSION_ENABLED ? liveCallVoiceEntries(VOICE_CALL_MENU_VOICES, successor => ({ name: successor.name, trait: successor.trait })) : VOICE_CALL_MENU_VOICES).map(voice => { // VOICE-SUCCESSION
               const active = voiceId === voice.id
               const isPlaying = playingVoice === voice.id
               return (
