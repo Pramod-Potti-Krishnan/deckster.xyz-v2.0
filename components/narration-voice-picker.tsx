@@ -21,6 +21,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Check, FileText, Loader2, Pause, Play, Volume2, Zap } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useToast } from '@/hooks/use-toast'
+import { STUDIO_VOICE_SUCCESSION_ENABLED, type RetiredVoiceReport } from '@/lib/studio-voice-succession' // VOICE-SUCCESSION (NEXT_PUBLIC_STUDIO_VOICE_SUCCESSION_ENABLED, default off)
+import { NarrationVoiceRetiredNote } from '@/components/narration-voice-retired-note' // VOICE-SUCCESSION
 
 // NEXT_PUBLIC_STUDIO_JOB_DEADLINES (P3-4, default off): a narration request that hangs is aborted at its deadline (script / render 315 s,
 // the voice 30 s) and ends in the toast and button state the request already has. Off: the plain fetch, and nothing extra is loaded.
@@ -126,6 +128,7 @@ export function NarrationVoicePicker({ sessionId, slideCount, slug, hasBudget }:
   const [rendering, setRendering] = useState(false)
   const [estimate, setEstimate] = useState<RenderEstimate | null>(null)
   const [renderResult, setRenderResult] = useState<RenderResult | null>(null)
+  const [retiredVoice, setRetiredVoice] = useState<RetiredVoiceReport | null>(null) // VOICE-SUCCESSION: the deck's voice when it is retired (the voice answer says so)
 
   useEffect(() => {
     if (!sessionId) {
@@ -144,6 +147,7 @@ export function NarrationVoicePicker({ sessionId, slideCount, slug, hasBudget }:
         setPersistenceReady(data.persistenceReady !== false)
         setSamplesReady(data.samplesReady !== false)
         if (data.storage) setStorage(data.storage)
+        if (STUDIO_VOICE_SUCCESSION_ENABLED) setRetiredVoice(data.retiredVoice ?? null) // VOICE-SUCCESSION
       } finally {
         if (!cancelled) setLoading(false)
       }
@@ -282,6 +286,7 @@ export function NarrationVoicePicker({ sessionId, slideCount, slug, hasBudget }:
         toast({ title: `Rendered ${data.rendered} segment${data.rendered === 1 ? '' : 's'}` })
       } else {
         setEstimate(data as RenderEstimate)
+        if (STUDIO_VOICE_SUCCESSION_ENABLED && data.voiceRetired && data.toRender > 0) { setEstimate(null); toast({ title: String(data.voiceRetired.message ?? '') }) } // VOICE-SUCCESSION: a retired voice records nothing new; the note above offers the switch
       }
     } catch (error) {
       toast({
@@ -310,17 +315,19 @@ export function NarrationVoicePicker({ sessionId, slideCount, slug, hasBudget }:
   }
 
   const slides = typeof slideCount === 'number' && slideCount > 0 ? slideCount : null
+  const retiredNext = STUDIO_VOICE_SUCCESSION_ENABLED && retiredVoice && selected === retiredVoice.id ? voices.find((v) => v.id === retiredVoice.successor.id) ?? null : null // VOICE-SUCCESSION: the successor, while the deck is still on its retired voice
 
   return (
     <div className="flex h-full flex-col" data-studio-v4-shell={STUDIO_NARRATION} data-studio-narration={STUDIO_NARRATION}>
       <div className="flex flex-shrink-0 flex-wrap items-center justify-between gap-2 pb-1.5 text-[11px] text-slate-500 dark:text-slate-400">
         <span>
           {selected
-            ? `Narrated by ${voices.find((v) => v.id === effective)?.name ?? effective}`
+            ? `Narrated by ${voices.find((v) => v.id === effective)?.name ?? (STUDIO_VOICE_SUCCESSION_ENABLED && retiredVoice?.id === effective ? retiredVoice.name : effective)}` // VOICE-SUCCESSION: a retired voice is no longer in the list, its name comes from the voice answer
             : 'No voice chosen — the default will be used'}
         </span>
         {slides && <span>Estimated for {slides} slides</span>}
       </div>
+      {retiredVoice && retiredNext ? <NarrationVoiceRetiredNote retiredName={retiredVoice.name} successorName={retiredNext.name} cost={slides ? `est. ${formatCost(estimateDeckCost(retiredNext, slides))}` : `$${retiredNext.costPerMinuteUsd.toFixed(4)} per minute of audio`} saving={saving !== null} onSwitch={() => void choose(retiredNext)} /> : null /* VOICE-SUCCESSION */}
 
       {!samplesReady && (
         <p data-narration-warning="samples" className="studio-narration-warning mb-1.5 flex items-start gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2 py-1.5 text-[11px] text-amber-700 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-400">
