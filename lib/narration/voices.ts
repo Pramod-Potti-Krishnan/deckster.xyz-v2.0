@@ -15,6 +15,7 @@
  *
  * Measured 2026-08-10 against openrouter.ai/api/v1/audio/speech.
  */
+import { STUDIO_VOICE_SUCCESSION_ENABLED, successorNarrationVoices } from '../studio-voice-succession' // VOICE-SUCCESSION (NEXT_PUBLIC_STUDIO_VOICE_SUCCESSION_ENABLED, default off): the successors of the retiring voices
 
 /**
  * How long a viewer will sit in silence before a spoken answer begins, above
@@ -144,6 +145,8 @@ export const NARRATION_VOICES: NarrationVoice[] = [
     firstAudioSeconds: 9.18,
   },
 ]
+// VOICE-SUCCESSION: on, the successors join the table as voices of their own. Ava and Andrew stay exactly as they are, so what was recorded in them is still found (renderSpecHash).
+if (STUDIO_VOICE_SUCCESSION_ENABLED) NARRATION_VOICES.push(...successorNarrationVoices()) // VOICE-SUCCESSION
 
 /**
  * The default. Fast enough for live answers, mid-priced, and the one that held

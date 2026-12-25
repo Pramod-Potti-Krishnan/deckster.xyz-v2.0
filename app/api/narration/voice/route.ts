@@ -20,6 +20,7 @@ import {
 } from '@/lib/narration/voices';
 import { isNarrationConfigured } from '@/lib/narration/tts';
 import { mediaStoreStatus } from '@/lib/narration/media-store';
+import { STUDIO_VOICE_SUCCESSION_ENABLED, isRetiredVoice, offeredVoices, retiredVoiceMessage, retiredVoiceReport } from '@/lib/studio-voice-succession'; // VOICE-SUCCESSION (NEXT_PUBLIC_STUDIO_VOICE_SUCCESSION_ENABLED, default off)
 
 export const dynamic = 'force-dynamic';
 
@@ -75,6 +76,8 @@ export async function GET(request: NextRequest) {
       // Storage being unreachable is not a rendering detail — it is the
       // difference between paying for audio and keeping it.
       storage: await mediaStoreStatus(),
+      // VOICE-SUCCESSION: on, the picker offers no retired voice; a deck still on one is reported by name, as retired, with its successor (its recordings still play).
+      ...(STUDIO_VOICE_SUCCESSION_ENABLED ? { voices: offeredVoices(catalogue()), retiredVoice: retiredVoiceReport(voiceId) } : {}), // VOICE-SUCCESSION
     });
   } catch (error) {
     console.error('[Narration] voice read failed:', error);
@@ -102,6 +105,8 @@ export async function PATCH(request: NextRequest) {
     if (!isKnownVoiceId(body.voiceId)) {
       return NextResponse.json({ error: 'Unknown voice' }, { status: 400 });
     }
+    // VOICE-SUCCESSION: on, a retired voice can no longer be chosen (a stale tab, an old client); the answer names the voice to choose instead.
+    if (STUDIO_VOICE_SUCCESSION_ENABLED && isRetiredVoice(body.voiceId)) return NextResponse.json({ error: retiredVoiceMessage(body.voiceId, 'choose'), code: 'voice_retired', successor: retiredVoiceReport(body.voiceId)?.successor }, { status: 400 }); // VOICE-SUCCESSION
 
     const { persisted, found } = await setSessionVoiceId(
       owned.sessionId,

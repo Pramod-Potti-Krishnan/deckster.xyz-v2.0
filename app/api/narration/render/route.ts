@@ -46,6 +46,7 @@ import { narrationCallContext } from '@/lib/narration/model-router';
 import { DEFAULT_CLOSING_LINE } from '@/lib/narration/spoken';
 import { requireApprovedUser } from '@/lib/api-hardening'
 import { resolveAuthoritativeSlotPresentationId } from '@/lib/studio-deck-bindings' // PL-70 B3a
+import { STUDIO_VOICE_SUCCESSION_ENABLED, isRetiredVoice, retiredVoiceMessage, retiredVoiceReport } from '@/lib/studio-voice-succession' // VOICE-SUCCESSION (NEXT_PUBLIC_STUDIO_VOICE_SUCCESSION_ENABLED, default off)
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -179,9 +180,14 @@ export async function POST(request: NextRequest) {
         alreadyRendered: jobs.length - pending.length,
         estimatedCents,
         estimatedMinutes: Math.round(estimatedMinutes * 10) / 10,
+        // VOICE-SUCCESSION: on, the free estimate says when the deck's voice is retired (what is recorded still plays; anything new needs the successor).
+        ...(STUDIO_VOICE_SUCCESSION_ENABLED && isRetiredVoice(voice.id) ? { voiceRetired: { ...retiredVoiceReport(voice.id), message: retiredVoiceMessage(voice.id, 'record') } } : {}), // VOICE-SUCCESSION
       });
     }
 
+    // VOICE-SUCCESSION: on, a deck in a retired voice with something left to record is refused here, before any paid call (nothing is synthesised, stored or charged).
+    // VOICE-SUCCESSION Nothing left to record: it goes on as before. The whole deck moves to the successor by a voice change in the picker, never segment by segment.
+    if (STUDIO_VOICE_SUCCESSION_ENABLED && isRetiredVoice(voice.id) && pending.length > 0) return NextResponse.json({ error: retiredVoiceMessage(voice.id, 'record'), code: 'voice_retired', voice: { id: voice.id, name: voice.name }, successor: retiredVoiceReport(voice.id)?.successor, toRender: pending.length, alreadyRendered: jobs.length - pending.length, hint: 'Nothing was charged.' }, { status: 409 }); // VOICE-SUCCESSION
     if (!isNarrationConfigured()) {
       return NextResponse.json({ error: 'Narration is not available' }, { status: 503 });
     }

@@ -37,6 +37,7 @@ import {
   recordRateEvent,
   spokenAnswerCachePath,
 } from '@/lib/api-hardening';
+import { STUDIO_VOICE_SUCCESSION_ENABLED, isRetiredVoice } from '@/lib/studio-voice-succession'; // VOICE-SUCCESSION (NEXT_PUBLIC_STUDIO_VOICE_SUCCESSION_ENABLED, default off)
 
 export const dynamic = 'force-dynamic';
 
@@ -133,6 +134,15 @@ export async function POST(request: NextRequest) {
     // speech to answer one question costs more of the session than the question
     // was worth, and the full text is already on screen with its citations.
     const precis = spokenPrecis(text);
+    // VOICE-SUCCESSION: on, a deck in a retired voice speaks an answer only if it is already stored (the same object the replay cache keeps); otherwise the answer
+    // VOICE-SUCCESSION stays written, the same answer a voice that does not speak answers gets (the viewer's player then moves on), and the retired model is never called.
+    // VOICE-SUCCESSION Never in the successor's voice: the deck's recordings are in the retired one, and one deck speaks in one voice.
+    if (STUDIO_VOICE_SUCCESSION_ENABLED && isRetiredVoice(voice)) { // VOICE-SUCCESSION
+      const spec = getVoice(voice); // VOICE-SUCCESSION
+      const stored = await getMedia(spokenAnswerCachePath(spec.id, contentKey({ text: precis, model: spec.model, providerVoice: spec.providerVoice }), spec.responseFormat === 'pcm' ? 'wav' : 'mp3')); // VOICE-SUCCESSION
+      if (stored) return new NextResponse(new Uint8Array(stored.body), { headers: { 'Content-Type': stored.contentType, 'Cache-Control': 'no-store' } }); // VOICE-SUCCESSION
+      return NextResponse.json({ error: 'This voice does not speak answers', code: 'voice_retired' }, { status: 409 }); // VOICE-SUCCESSION
+    } // VOICE-SUCCESSION
 
     // STUDIO_API_HARDENING_V1_ENABLED (server, default off): a replayed answer is served from storage (one render per
     // answer text + voice), and a fresh render is bounded by the same per-visitor and per-deck limits as /ask, counted

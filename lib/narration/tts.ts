@@ -26,6 +26,7 @@ import {
   type NarrationCallContext,
   type NarrationServedBy,
 } from './model-router'
+import { STUDIO_VOICE_SUCCESSION_ENABLED, isRetiredVoice, retiredVoiceMessage } from '../studio-voice-succession' // VOICE-SUCCESSION (NEXT_PUBLIC_STUDIO_VOICE_SUCCESSION_ENABLED, default off)
 
 const OPENROUTER_SPEECH_URL = 'https://openrouter.ai/api/v1/audio/speech'
 
@@ -181,6 +182,7 @@ export function synthesize(
   voiceId: string,
   context?: NarrationCallContext
 ): Promise<SynthesisResult> {
+  if (STUDIO_VOICE_SUCCESSION_ENABLED && isRetiredVoice(getVoice(voiceId).id)) return Promise.reject(new SynthesisError(retiredVoiceMessage(getVoice(voiceId).id, 'record'), null, getVoice(voiceId).id)) // VOICE-SUCCESSION: every paid speech call passes here; a retired voice is never sent to its model
   return mediaProvider.synthesize(text, getVoice(voiceId), context)
 }
 

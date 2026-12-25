@@ -26,6 +26,7 @@ import { narrationCallContext } from '@/lib/narration/model-router';
 import { pcmToWav } from '@/lib/narration/wav';
 import { contentKey, getMedia, putMedia, voiceSamplePath } from '@/lib/narration/media-store';
 import { requireApprovedUser } from '@/lib/api-hardening'
+import { STUDIO_VOICE_SUCCESSION_ENABLED, isRetiredVoice, retiredVoiceMessage, retiredVoiceReport } from '@/lib/studio-voice-succession' // VOICE-SUCCESSION (NEXT_PUBLIC_STUDIO_VOICE_SUCCESSION_ENABLED, default off)
 
 export const dynamic = 'force-dynamic';
 
@@ -104,6 +105,8 @@ export async function GET(
       return audioResponse(stored.body, stored.contentType, 'bucket');
     }
 
+    // VOICE-SUCCESSION: on, a clip already stored for a retired voice still plays (above); no new clip of it is paid for.
+    if (STUDIO_VOICE_SUCCESSION_ENABLED && isRetiredVoice(voice.id)) return NextResponse.json({ error: retiredVoiceMessage(voice.id, 'sample'), code: 'voice_retired', successor: retiredVoiceReport(voice.id)?.successor }, { status: 410 }); // VOICE-SUCCESSION
     // Only now does this cost anything.
     if (!isNarrationConfigured()) {
       return NextResponse.json({ error: 'Narration is not available' }, { status: 503 });
