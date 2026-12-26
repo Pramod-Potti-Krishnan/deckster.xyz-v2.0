@@ -37,6 +37,7 @@ import { mergeDirectorChatHistory } from '@/lib/director-chat-history';
 import { historyReplayClientTimestamp, isPairedAssistantReplay } from '@/lib/director-chat-history'; // CHAT-V2-FIX-R (PK-2012-P slice R, F4; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): a replay's own time, and a replayed Maya line already in the thread is not added twice
 import { studioChatV2On } from '@/lib/studio-chat-v2'; // CHAT-V2-FIX-R
 import { studioChatV2Trail } from '@/lib/studio-chat-v2-trail'; // CHAT-V2-FIX-F (PK-2012-P slice F, F3; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): a reopened deck whose saved rows hold none of Maya's lines asks Director for its history; Director's sync says whether it has one
+import { STUDIO_SIMPLE_SLIDE_ENABLED, rebuildSimpleSlideFrame, simpleSlideFrame, studioSimpleSlides } from '@/lib/studio-simple-slide'; // STUDIO-SIMPLE-SLIDE (DECK-1, NEXT_PUBLIC_STUDIO_SIMPLE_SLIDE_ENABLED, default off): Director's list of slides simpler than planned, the rebuild button's frame and Director's answer
 import { projectVerifiedOutlineReplay } from '@/lib/director-history-presentation';
 import { STUDIO_VOICE_INTERACTIVE_ENABLED } from '@/lib/studio-voice-interactive';
 import {
@@ -2108,6 +2109,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
             }
             if (studioCompanionOn() && parsedMessage.type === 'sync_response' && parsedMessage.session_id === socketSessionId) studioCompanionStore.echo(socketSessionId, (parsedMessage.payload as { companion?: unknown } | null | undefined)?.companion); // CHAT-V2-FIX-K: Director's lock (sync_response.payload.companion = { id, name }) wins; the frame carries on as before
             if (studioChatV2On() && parsedMessage.type === 'sync_response' && parsedMessage.session_id === socketSessionId) studioChatV2Trail.synced(socketSessionId, parsedMessage.payload); // CHAT-V2-FIX-F: Director's own history count (payload.message_count) for the "wasn't saved" line; the frame carries on as before
+            if (STUDIO_SIMPLE_SLIDE_ENABLED && parsedMessage.session_id === socketSessionId && isCurrentSocket() && simpleSlideFrame(studioSimpleSlides, socketSessionId, parsedMessage) === 'consumed') return; // STUDIO-SIMPLE-SLIDE: simple_slides in the closing presentation_url and in sync_response go to this tab's store and the frame carries on as before; Director's answer to a rebuild (rebuild_simple_slide_result, a state tick: it does not unlock the turn) stops here, ahead of the allowlist. Off: not looked at
             // FLOW-CONTROL (NEXT_PUBLIC_STUDIO_FLOW_FOCUS, default off): the stage follows the slide Director built or changed. The frames that name a slide (isFlowFocusFrameType) are shown to the page's flow hook here
             // FLOW-CONTROL: (flowBus.focus), for this socket's session only, ahead of every other handling: deck_mutation (a restored deck too: its raw deck_restored, which the checks below drop unless chat undo is on),
             // FLOW-CONTROL: change_recorded (which the bulk-edit route below consumes), slide_built, slide_ready and slide_update. It drops a message_id it has seen. Nothing else changes: the frame carries on exactly as before.
@@ -3790,6 +3792,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     try { wsRef.current.send(JSON.stringify(chatParityResultFrame(data))); return true; } catch { return false; } // CHAT-PARITY
   }, []); // CHAT-PARITY
   chatParityBus.send = sendChatParityResult // CHAT-PARITY: the page's runner answers through the bus (lib/studio-chat-parity.ts)
+  if (STUDIO_SIMPLE_SLIDE_ENABLED) studioSimpleSlides.bus.send = (sessionId, data) => { const socket = wsRef.current; if (!socket || socket.readyState !== WebSocket.OPEN || sessionIdRef.current !== sessionId) return false; try { socket.send(JSON.stringify(rebuildSimpleSlideFrame(data))); return true; } catch { return false; } }; // STUDIO-SIMPLE-SLIDE: "Rebuild this slide" goes out only on the live socket of the card's own session, never queued, never replayed; false leaves the button for another press. Off: never set, nothing sent
   // AGENT-MODE-WIRE: the person's answer to an agent card (the contract's { type: 'agent_answer', data: { run_id, card, choice } }, lib/studio-agent-mode.ts agentAnswerFrame). It goes out ONLY on the live socket, never queued, never replayed after a reconnect
   // AGENT-MODE-WIRE: (Director ignores an answer from a socket that is not the signed, current one); false (flags off, no live socket, a bad answer, a throwing send) leaves the card open for another click and sends nothing.
   const sendAgentAnswer = useCallback((answer: import('@/lib/studio-agent-mode').AgentAnswer): boolean => { // AGENT-MODE-WIRE

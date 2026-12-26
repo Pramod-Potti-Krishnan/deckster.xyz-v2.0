@@ -43,6 +43,7 @@ import { RailAddSlideButton, type RailAddSlideProps } from './studio-rail-add-sl
 import './studio-thumbnails.css'
 import { STUDIO_TEMPLATE_MATCH_ENABLED } from '@/lib/studio-template-match' // STUDIO-TEMPLATE-MATCH
 import { StudioTemplateMatchChip } from '@/components/builder/studio-template-match-chip' // STUDIO-TEMPLATE-MATCH
+import { STUDIO_SIMPLE_SLIDE_ENABLED } from '@/lib/studio-simple-slide'; import { StudioSimpleSlideMark } from './studio-simple-slide-mark' // STUDIO-SIMPLE-SLIDE (DECK-1, NEXT_PUBLIC_STUDIO_SIMPLE_SLIDE_ENABLED, default off): the "Simpler" mark on a slide that came out simpler than planned
 
 const STUDIO_THUMBNAILS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
 /** PASS2 rail v2 (flag NEXT_PUBLIC_STUDIO_SLIDE_RAIL_V2, default off): Studio shell only; its look is all in studio-thumbnails.css. */
@@ -732,6 +733,7 @@ export function SlideThumbnailStrip({
             )}>
               {RAIL_V2 ? slideRailV2Number(visualNumber) : visualNumber}
             </span>
+            {STUDIO_SIMPLE_SLIDE_ENABLED && STUDIO_THUMBNAILS && slide.slideId ? <StudioSimpleSlideMark slideId={slide.slideId} slideNumber={visualNumber} /> : null}{/* STUDIO-SIMPLE-SLIDE: the "Simpler" mark (NEXT_PUBLIC_STUDIO_SIMPLE_SLIDE_ENABLED, default off), drawn at the card's top right; a child of the caption's title button between the number and the title, so the number stays its first child and the title its last (the rail's :first-child / :last-child rules) and no sibling count crosses a power of two (React's useId ids stay uat's) */}
             <span title={RAIL_V2 ? titleText : undefined} className={cn(
               "min-w-0 text-[10px] leading-tight line-clamp-2",
               isActive
