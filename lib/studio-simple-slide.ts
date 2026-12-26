@@ -231,12 +231,13 @@ export function simpleSlideThreadRow(row: unknown, drawn: boolean, anchorId: str
   return { user: r.messageType === 'user', ready: url !== null, anchor: url !== null && anchorId !== null && url.message_id === anchorId, drawn }
 }
 
-/** The index the card is drawn after: the end of Maya's reply that holds the frame that brought the list (else the last deck-ready row), before the person's next message; -1 when no such row is there. */
+/** The index the card is drawn after: the end of Maya's reply that holds the frame that brought the list (else the last deck-ready row), before the person's next message. With no deck-ready row in the thread
+ *  (a reload whose rows hold none): Maya's last drawn row. -1 only when no row of hers is drawn (then the slide strip's mark is all there is). */
 export function simpleSlideCardAt(rows: readonly SimpleSlideThreadRow[]): number {
   let at = -1
   for (let i = rows.length - 1; i >= 0; i--) if (rows[i].anchor) { at = i; break }
   if (at === -1) for (let i = rows.length - 1; i >= 0; i--) if (rows[i].ready) { at = i; break }
-  if (at === -1) return -1
+  if (at === -1) { for (let i = rows.length - 1; i >= 0; i--) if (!rows[i].user && rows[i].drawn) return i; return -1 }
   let end = at
   for (let i = at + 1; i < rows.length; i++) { if (rows[i].user) break; if (rows[i].drawn) end = i }
   return end

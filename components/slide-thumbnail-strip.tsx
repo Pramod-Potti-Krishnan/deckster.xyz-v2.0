@@ -733,6 +733,7 @@ export function SlideThumbnailStrip({
             )}>
               {RAIL_V2 ? slideRailV2Number(visualNumber) : visualNumber}
             </span>
+            {STUDIO_SIMPLE_SLIDE_ENABLED && STUDIO_THUMBNAILS && slide.slideId ? <StudioSimpleSlideMark slideId={slide.slideId} slideNumber={visualNumber} /> : null}{/* STUDIO-SIMPLE-SLIDE: the "Simpler" mark (NEXT_PUBLIC_STUDIO_SIMPLE_SLIDE_ENABLED, default off), drawn at the card's top right; a child of the caption's title button between the number and the title, so the number stays its first child and the title its last (the rail's :first-child / :last-child rules) and no sibling count crosses a power of two (React's useId ids stay uat's) */}
             <span title={RAIL_V2 ? titleText : undefined} className={cn(
               "min-w-0 text-[10px] leading-tight line-clamp-2",
               isActive
@@ -781,7 +782,6 @@ export function SlideThumbnailStrip({
           <ThumbnailFailureDetails slideNumber={visualNumber} kind="refine" reason={refineJob.errors?.filter(Boolean).join('; ') || 'Refinement failed'} />
         )}
         {STUDIO_THUMBNAILS && slide.thumbnailLag && thumbnailUrl && !isRefining && <StudioThumbnailLagCue reason={slide.thumbnailLag} />}{/* NEXT_PUBLIC_STUDIO_THUMBNAIL_LAST_GOOD (default off): "May lag" over a preview that is the slide's last good one; a sibling of the button, over the preview's corner, no pointer events */}
-        {STUDIO_SIMPLE_SLIDE_ENABLED && STUDIO_THUMBNAILS && slide.slideId ? <StudioSimpleSlideMark slideId={slide.slideId} slideNumber={visualNumber} /> : null}{/* STUDIO-SIMPLE-SLIDE: the "Simpler" mark until the slide is rebuilt; a sibling of the button like the cue above, no pointer events. Off: nothing */}
         {/* F9-A: live mini-preview for a card that will never get a thumbnail. The last child of the card, so no existing
             sibling changes position; a sibling of the button, not inside it (an iframe is not valid button content). It
             lies over the preview area and takes no pointer events, so the card's click, drag and keyboard behaviour stay

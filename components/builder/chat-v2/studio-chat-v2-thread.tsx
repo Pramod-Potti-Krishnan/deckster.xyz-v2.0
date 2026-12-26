@@ -416,7 +416,7 @@ export function StudioChatV2Thread(props: StudioChatV2ThreadProps) {
   }
 
   const drawn = rows.map(draw)
-  const simpleSlideAt = simpleSlides ? simpleSlideCardAt(rows.map((row, i) => simpleSlideThreadRow(row, drawn[i] !== null, simpleSlides.anchorId))) : -1 // STUDIO-SIMPLE-SLIDE: after Maya's reply that reported the deck ready (-1: no such row here)
+  const simpleSlideAt = simpleSlides ? simpleSlideCardAt(rows.map((row, i) => simpleSlideThreadRow(row, drawn[i] !== null, simpleSlides.anchorId))) : -1 // STUDIO-SIMPLE-SLIDE: after Maya's reply that reported the deck ready, else her last row (-1: none of hers is drawn); no new child slot in the thread, so nothing else moves
   if (simpleSlideAt >= 0) drawn[simpleSlideAt] = { speaker: "maya", key: drawn[simpleSlideAt]?.key ?? String(rows[simpleSlideAt].message_id || rows[simpleSlideAt].id), node: <>{drawn[simpleSlideAt]?.node}<StudioSimpleSlideCard sessionId={sessionId} /></> } // STUDIO-SIMPLE-SLIDE: the card closes that reply
   const drawnCount = drawn.filter(Boolean).length
   const before = rows.map((_, i) => props.notesBefore?.(i) ?? null)
@@ -476,7 +476,6 @@ export function StudioChatV2Thread(props: StudioChatV2ThreadProps) {
         )
       })}
       {showLoading ? null : props.starters}
-      {simpleSlides && simpleSlideAt < 0 && !showLoading ? <StudioSimpleSlideCard sessionId={sessionId} /> : null}{/* STUDIO-SIMPLE-SLIDE: no deck-ready row in the thread (a reload whose rows hold none): the card at the end */}
       {props.tail}
       {waitingWords ? <WaitingLine words={waitingWords} now={now} /> : null}
       {props.recovery}
