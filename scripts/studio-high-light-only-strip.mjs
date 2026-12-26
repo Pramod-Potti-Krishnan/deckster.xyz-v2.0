@@ -38,9 +38,14 @@ export const HIGH_LIGHT_ONLY_APP_FILES = [
 
 /** Older proofs taught to read the app files without this change's lines (their `read` line and one import line carry the marker). */
 export const HIGH_LIGHT_ONLY_TAUGHT_TESTS = [
+  'scripts/test-studio-app-text.mjs',
+  'scripts/test-studio-chat-v2-fix-f.mjs',
+  'scripts/test-studio-chat-v2-fix-k.mjs',
   'scripts/test-studio-chat-v2-fix-m.mjs',
+  'scripts/test-studio-chat-v2-fix-s.mjs',
   'scripts/test-studio-chat-v2-fix-v.mjs',
   'scripts/test-studio-chat-v2-fix-w.mjs',
+  'scripts/test-studio-chat-v2-mid-a.mjs',
   'scripts/test-studio-chat-v2-mid-c.mjs',
   'scripts/test-studio-chat-v2-mid-d.mjs',
   'scripts/test-studio-chat-v2.mjs',
@@ -110,9 +115,27 @@ export const HIGH_LIGHT_ONLY_REWRITES = {
     ["                    disabled={selectionLocked || Boolean(held)} // HIGH-LIGHT-ONLY",
       "                    disabled={selectionLocked}"],
   ],
+  "scripts/test-studio-app-text.mjs": [
+    ["const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : stripSimpleSlide(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(root, rel), 'utf8')))) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
+      "const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : stripSimpleSlide(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first"],
+    ["  overlay[rel] = edit(stripSimpleSlide(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(root, rel), 'utf8')))) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): the mutants start from the files without its lines // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): the mutants start from the files without its lines",
+      "  overlay[rel] = edit(stripSimpleSlide(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): the mutants start from the files without its lines"],
+  ],
+  "scripts/test-studio-chat-v2-fix-f.mjs": [
+    ["const read = rel => stripAppText(rel, stripSimpleSlide(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
+      "const read = rel => stripAppText(rel, stripSimpleSlide(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first"],
+  ],
+  "scripts/test-studio-chat-v2-fix-k.mjs": [
+    ["const read = rel => stripChatV2FixK2(rel, stripChatV2FixS(rel, stripChatV2FixF(rel, stripAppText(rel, stripSimpleSlide(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))))))) // CHAT-V2-FIX-K2 (PK-2012-P slice K2): files are read without slice K2's lines (its registry and package.json lines, and its marked lines in the strips it widened) // CHAT-V2-FIX-S (PK-2012-P slice S): and without slice S's before them // CHAT-V2-FIX-F (PK-2012-P slice F): and slice F's before those // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
+      "const read = rel => stripChatV2FixK2(rel, stripChatV2FixS(rel, stripChatV2FixF(rel, stripAppText(rel, stripSimpleSlide(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))))) // CHAT-V2-FIX-K2 (PK-2012-P slice K2): files are read without slice K2's lines (its registry and package.json lines, and its marked lines in the strips it widened) // CHAT-V2-FIX-S (PK-2012-P slice S): and without slice S's before them // CHAT-V2-FIX-F (PK-2012-P slice F): and slice F's before those // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first"],
+  ],
   "scripts/test-studio-chat-v2-fix-m.mjs": [
     ["const read = rel => stripChatV2FixK2(rel, stripAppText(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))) // CHAT-V2-FIX-K2 (PK-2012-P slice K2): files are read without slice K2's lines (its registry and package.json lines, and its marked lines in the strips it widened) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
       "const read = rel => stripChatV2FixK2(rel, stripAppText(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // CHAT-V2-FIX-K2 (PK-2012-P slice K2): files are read without slice K2's lines (its registry and package.json lines, and its marked lines in the strips it widened) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above"],
+  ],
+  "scripts/test-studio-chat-v2-fix-s.mjs": [
+    ["const read = rel => stripChatV2FixF(rel, stripAppText(rel, stripSimpleSlide(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))))) // CHAT-V2-FIX-F (PK-2012-P slice F): files are read without slice F's lines (its registry and package.json lines, its thread lines, and its lines in the older proofs it taught) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
+      "const read = rel => stripChatV2FixF(rel, stripAppText(rel, stripSimpleSlide(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))) // CHAT-V2-FIX-F (PK-2012-P slice F): files are read without slice F's lines (its registry and package.json lines, its thread lines, and its lines in the older proofs it taught) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first"],
   ],
   "scripts/test-studio-chat-v2-fix-v.mjs": [
     ["const read = rel => stripChatV2FixK2(rel, stripChatV2FixS(rel, stripChatV2FixF(rel, stripAppText(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))))) // CHAT-V2-FIX-K2 (PK-2012-P slice K2): files are read without slice K2's lines (its registry and package.json lines, and its marked lines in the strips it widened) // CHAT-V2-FIX-S (PK-2012-P slice S): and without slice S's before them // CHAT-V2-FIX-F (PK-2012-P slice F): and slice F's before those // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
@@ -121,6 +144,10 @@ export const HIGH_LIGHT_ONLY_REWRITES = {
   "scripts/test-studio-chat-v2-fix-w.mjs": [
     ["const read = rel => stripChatV2FixF(rel, stripAppText(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))) // CHAT-V2-FIX-F (PK-2012-P slice F): files are read without slice F's lines (its registry and package.json lines, and its lines in the older proofs it taught, slice K2's among them) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
       "const read = rel => stripChatV2FixF(rel, stripAppText(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // CHAT-V2-FIX-F (PK-2012-P slice F): files are read without slice F's lines (its registry and package.json lines, and its lines in the older proofs it taught, slice K2's among them) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above"],
+  ],
+  "scripts/test-studio-chat-v2-mid-a.mjs": [
+    ["const read = rel => stripAppText(rel, stripSimpleSlide(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
+      "const read = rel => stripAppText(rel, stripSimpleSlide(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first"],
   ],
   "scripts/test-studio-chat-v2-mid-c.mjs": [
     ["const read = rel => stripChatV2FixK2(rel, stripAppText(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))) // CHAT-V2-FIX-K2 (PK-2012-P slice K2): files are read without slice K2's lines (its registry and package.json lines, and its marked lines in the strips it widened) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
@@ -133,6 +160,8 @@ export const HIGH_LIGHT_ONLY_REWRITES = {
   "scripts/test-studio-chat-v2.mjs": [
     ["const read = rel => stripAppText(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
       "const read = rel => stripAppText(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above"],
+  ],
+  "scripts/test-studio-connectors-gdrive-composer.mjs": [
   ],
   "scripts/test-studio-levels-direct-live.mjs": [
     ["const read = rel => stripHighLightOnly(rel, fs.readFileSync(path.join(root, rel), 'utf8')) // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",

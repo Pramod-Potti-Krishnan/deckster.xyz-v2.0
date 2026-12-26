@@ -33,6 +33,9 @@ import ts from 'typescript'
 import { installHostNetworkGuard, createEnvironment } from './studio-chat-harness/fake-env.mjs'
 import { BASE_ENV } from './studio-chat-harness/profiles.mjs'
 import * as strip from './studio-simple-slide-strip.mjs'
+// Joined with Studio high levels light only (DECK-1): its lines (and its registry, package.json and .env.example lines) come out of every file this proof reads, so each check below sees the file as this change left it. Absent when this change stands alone.
+const HIGH_STRIP = await import('./studio-high-light-only-strip.mjs').catch(() => null)
+const peelHigh = (rel, text) => (HIGH_STRIP ? HIGH_STRIP.stripHighLightOnly(rel, text) : text)
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const nodeRequire = createRequire(path.join(root, 'package.json'))
@@ -42,7 +45,7 @@ let announce = true // false while the mutants run
 const ok = (condition, message) => { checks++; assert.ok(condition, message) }
 const eq = (actual, expected, message) => { checks++; assert.deepEqual(actual, expected, message) }
 const overlay = {} // the mutants put a changed text here
-const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : fs.readFileSync(path.join(root, rel), 'utf8'))
+const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : peelHigh(rel, fs.readFileSync(path.join(root, rel), 'utf8')))
 const React = nodeRequire('react')
 const { renderToStaticMarkup } = nodeRequire('react-dom/server')
 const { createModuleLoader } = await import('./studio-chat-harness/module-loader.mjs')

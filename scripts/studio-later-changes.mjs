@@ -196,6 +196,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-chat-v2-fix-f-strip.mjs')).CHAT_V2_FIX_F_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-P slice F an old deck reopened keeps its earlier conversation: Director's history asked for, replays saved once, a quiet line when none was saved (NEXT_PUBLIC_STUDIO_CHAT_V2)
   ...(await import('./studio-app-text-strip.mjs')).APP_TEXT_SCOPE_FILES, // LATER-CHANGE: DECK-1, Studio app text mark: the exact words Studio put in the message box go with the message as data.app_text (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
   ...(await import('./studio-simple-slide-strip.mjs')).SIMPLE_SLIDE_SCOPE_FILES, // LATER-CHANGE: DECK-1, Studio simple slide: the chat card and the slide strip mark for slides simpler than planned, and the one rebuild (NEXT_PUBLIC_STUDIO_SIMPLE_SLIDE_ENABLED)
+  ...(await import('./studio-high-light-only-strip.mjs')).HIGH_LIGHT_ONLY_SCOPE_FILES, // LATER-CHANGE: DECK-1, Studio high levels light only: dark themes and the Dark choice are greyed at High and Extra High, and High and Extra High on a dark theme, with one sentence; nothing is switched by itself (NEXT_PUBLIC_STUDIO_HIGH_LEVELS_LIGHT_ONLY_ENABLED)
   // one line per later change, above this comment
 ])
 
@@ -314,6 +315,7 @@ export const LATER_ENV_BLOCKS = [
   (await import('./studio-comp4-helper-strip.mjs')).STUDIO_COMP4_HELPER_ENV_BLOCK, // LATER-CHANGE: OWNER-G, CA2-231 COMP-4 companion as published-deck Q&A helper (NEXT_PUBLIC_STUDIO_COMP4_HELPER_QA_ENABLED)
   (await import('./studio-app-text-strip.mjs')).APP_TEXT_ENV_BLOCK, // LATER-CHANGE: DECK-1, Studio app text mark (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
   (await import('./studio-simple-slide-strip.mjs')).SIMPLE_SLIDE_ENV_BLOCK, // LATER-CHANGE: DECK-1, Studio simple slide (NEXT_PUBLIC_STUDIO_SIMPLE_SLIDE_ENABLED)
+  (await import('./studio-high-light-only-strip.mjs')).HIGH_LIGHT_ONLY_ENV_BLOCK, // LATER-CHANGE: DECK-1, Studio high levels light only (NEXT_PUBLIC_STUDIO_HIGH_LEVELS_LIGHT_ONLY_ENABLED)
   // one line per later change, above this comment
 ]
 
@@ -486,6 +488,7 @@ export const LATER_STRIPS = [
   (await import('./studio-chat-v2-fix-f-strip.mjs')).stripChatV2FixF, // LATER-CHANGE: DECK-1, PK-2012-P slice F an old deck reopened keeps its earlier conversation: Director's history asked for, replays saved once, a quiet line when none was saved (NEXT_PUBLIC_STUDIO_CHAT_V2)
   (await import('./studio-app-text-strip.mjs')).stripAppText, // LATER-CHANGE: DECK-1, Studio app text mark (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
   (await import('./studio-simple-slide-strip.mjs')).stripSimpleSlide, // LATER-CHANGE: DECK-1, Studio simple slide (NEXT_PUBLIC_STUDIO_SIMPLE_SLIDE_ENABLED)
+  (await import('./studio-high-light-only-strip.mjs')).stripHighLightOnly, // LATER-CHANGE: DECK-1, Studio high levels light only (NEXT_PUBLIC_STUDIO_HIGH_LEVELS_LIGHT_ONLY_ENABLED)
   // one line per later change, above this comment
 ]
 

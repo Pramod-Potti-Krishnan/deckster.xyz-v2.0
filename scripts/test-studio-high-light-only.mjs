@@ -26,6 +26,9 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { HIGH_LIGHT_ONLY_BASE_COMMIT, HIGH_LIGHT_ONLY_ENV_BLOCK, HIGH_LIGHT_ONLY_FILES, HIGH_LIGHT_ONLY_MARKER_RE, stripHighLightOnly } from './studio-high-light-only-strip.mjs'
+// Joined with the Studio simple slide (DECK-1): that change also edited some of the proofs this one taught, and its strip comes after this one's, so a file is uat's again after both. Absent when this change stands alone.
+const OTHER_STRIP = await import('./studio-simple-slide-strip.mjs').catch(() => null)
+const peelBoth = (rel, text) => (OTHER_STRIP ? OTHER_STRIP.stripSimpleSlide(rel, stripHighLightOnly(rel, text)) : stripHighLightOnly(rel, text))
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = rel => fs.readFileSync(path.join(repoRoot, rel), 'utf8')
@@ -841,7 +844,7 @@ async function sourcesSuite() {
     await check(`${rel}: taking the marked lines out gives uat's file back byte for byte`, () => {
       const now = read(rel)
       assert.ok(HIGH_LIGHT_ONLY_MARKER_RE.test(now), 'has marked lines')
-      assert.equal(stripHighLightOnly(rel, now), baseText(rel))
+      assert.equal(peelBoth(rel, now), baseText(rel))
     })
     await check(`${rel}: no marked line is lost by the strip of a file it does not own`, () => assert.equal(stripHighLightOnly('app/builder/page.tsx', 'x // HIGH-LIGHT-ONLY\ny'), 'x // HIGH-LIGHT-ONLY\ny'))
   }
@@ -880,7 +883,8 @@ async function sourcesSuite() {
     const listed = new Set([...HIGH_LIGHT_ONLY_FILES, 'lib/studio-high-light-only.ts', 'scripts/studio-high-light-only-strip.mjs', 'scripts/test-studio-high-light-only.mjs'])
     let changed = []
     try { changed = git('diff', '--name-only', `${HIGH_LIGHT_ONLY_BASE_COMMIT}..HEAD`).split('\n').filter(Boolean) } catch { return }
-    for (const rel of changed) assert.ok(listed.has(rel) || ['scripts/studio-later-changes.mjs', 'package.json', '.env.example'].includes(rel), `unexpected file ${rel}`)
+    const others = OTHER_STRIP ? OTHER_STRIP.SIMPLE_SLIDE_SCOPE_FILES : new Set() // the joined change's own files are its, not this one's
+    for (const rel of changed) assert.ok(listed.has(rel) || others.has(rel) || ['scripts/studio-later-changes.mjs', 'package.json', '.env.example'].includes(rel), `unexpected file ${rel}`)
   })
 }
 

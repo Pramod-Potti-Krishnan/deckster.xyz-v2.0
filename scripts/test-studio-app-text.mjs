@@ -37,6 +37,7 @@ import { BASE_ENV } from './studio-chat-harness/profiles.mjs'
 import * as extract from './studio-chat-harness/page-extract.mjs'
 import * as strip from './studio-app-text-strip.mjs'
 import { SIMPLE_SLIDE_SCOPE_FILES, stripSimpleSlide } from './studio-simple-slide-strip.mjs' // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): its lines come out of every file this proof reads, its files out of the committed diff
+import { stripHighLightOnly } from './studio-high-light-only-strip.mjs' // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -46,7 +47,7 @@ const ok = (condition, message) => { checks++; assert.ok(condition, message) }
 const eq = (actual, expected, message) => { checks++; assert.deepEqual(actual, expected, message) }
 let announce = true // false while the mutants run
 const overlay = {} // the mutants of the sources suite put a changed text here
-const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : stripSimpleSlide(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first
+const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : stripSimpleSlide(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(root, rel), 'utf8')))) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's
 // React and the offline host are loaded AFTER NODE_ENV is set above.
 const React = require('react')
 const { createModuleLoader } = await import('./studio-chat-harness/module-loader.mjs')
@@ -1361,7 +1362,7 @@ const SOURCE_MUTANTS = [
 ]
 for (const [name, rel, edit] of SOURCE_MUTANTS) {
   let caught = false, why = ''
-  overlay[rel] = edit(stripSimpleSlide(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): the mutants start from the files without its lines
+  overlay[rel] = edit(stripSimpleSlide(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(root, rel), 'utf8')))) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): the mutants start from the files without its lines // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): the mutants start from the files without its lines
   try { sourceSuite() } catch (error) { caught = true; why = String(error.message).split('\n')[0].slice(0, 110) } finally { delete overlay[rel] }
   checks++
   console.log(`${caught ? 'CAUGHT' : 'SURVIVED'} mutant: ${name}${process.env.APP_TEXT_WHY ? `  <- ${why}` : ''}`)
