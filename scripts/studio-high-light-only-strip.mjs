@@ -72,6 +72,10 @@ export const HIGH_LIGHT_ONLY_REWRITES = {
     ["      <p className={styles.note}>{'Chosen before the build. Switching a built deck later means a rebuild.' + (lightDisabled ? ` ${DARK_ONLY_REASON}.` : '') + (highNote ? ` ${highNote}` : '')}</p>{/* HIGH-LIGHT-ONLY */}",
       "      <p className={styles.note}>{'Chosen before the build. Switching a built deck later means a rebuild.' + (lightDisabled ? ` ${DARK_ONLY_REASON}.` : '')}</p>"],
   ],
+  "components/theme-dropdown-picker.tsx": [
+    ["      title={option.blocked ?? option.hint} // HIGH-LIGHT-ONLY",
+      "      title={option.hint}"],
+  ],
   "components/theme-panel.tsx": [
     ["                  disabled={locked || Boolean(card.held)} // HIGH-LIGHT-ONLY",
       "                  disabled={locked}"],

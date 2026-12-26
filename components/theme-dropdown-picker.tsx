@@ -350,8 +350,8 @@ export function ThemeDropdownPicker({
       data-active={option.id === highlighted?.id ? 'true' : undefined}
       {...(option.muted ? { 'data-muted': 'true' } : {})}
       data-studio-theme-preset={option.id}
-      title={option.hint}
-      {...(option.blocked ? { 'aria-disabled': true, 'data-blocked': 'true', title: option.blocked } : {})} // HIGH-LIGHT-ONLY
+      title={option.blocked ?? option.hint} // HIGH-LIGHT-ONLY
+      {...(option.blocked ? { 'aria-disabled': true, 'data-blocked': 'true' } : {})} // HIGH-LIGHT-ONLY
       className="stpdd-option"
       onMouseMove={() => { if (option.id !== highlighted?.id) setHighlightId(option.id) }}
       onClick={() => choose(option.id)}
