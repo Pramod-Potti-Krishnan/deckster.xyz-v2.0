@@ -107,7 +107,8 @@ export function stripHighLightOnly(rel, text) {
     const at = text.indexOf(HIGH_LIGHT_ONLY_ENV_BLOCK)
     if (at === -1) return text
     const before = text.slice(0, at), after = text.slice(at + HIGH_LIGHT_ONLY_ENV_BLOCK.length)
-    return (before.endsWith('\n\n') ? before.slice(0, -1) : before) + after
+    if (/^\n*$/.test(after)) return (before.endsWith('\n\n') ? before.slice(0, -1) : before) + after // last in the file: the blank line before it goes
+    return after.startsWith('\n') ? before + after.slice(1) : before + after // anywhere else: the blank line after it goes with it
   }
   if (!HIGH_LIGHT_ONLY_FILES.includes(rel)) return text
   let out = text

@@ -840,6 +840,7 @@ async function sourcesSuite() {
     assert.equal(stripHighLightOnly('scripts/studio-later-changes.mjs', registry), '  // one line per later change, above this comment\n')
     assert.equal(stripHighLightOnly('package.json', '    "a": "b",\n    "test:studio-high-light-only": "node scripts/test-studio-high-light-only.mjs",\n    "c": "d"\n'), '    "a": "b",\n    "c": "d"\n')
     assert.equal(stripHighLightOnly('.env.example', `X="1"\n\n${HIGH_LIGHT_ONLY_ENV_BLOCK}`), 'X="1"\n')
+    assert.equal(stripHighLightOnly('.env.example', `X="1"\n\n${HIGH_LIGHT_ONLY_ENV_BLOCK}\n# next\nY="2"\n`), 'X="1"\n\n# next\nY="2"\n', 'in the middle of the file')
   })
   // the wiring (pins on the real sources): where each part reads the mirror, where it is published, and what is gated
   const pin = (rel, re, why) => check(`wiring: ${why}`, () => assert.match(read(rel), re))
