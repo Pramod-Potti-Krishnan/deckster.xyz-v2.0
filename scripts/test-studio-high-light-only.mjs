@@ -851,6 +851,16 @@ async function sourcesSuite() {
   await pin(F.menu, /const lightOnly = HIGH_LIGHT_ONLY_ENABLED \? useHighLightOnlyFacts\(\) : null/, 'the composer theme menu reads the mirror only with the flag on')
   await pin(F.box, /levelHeld\(true, want, lightOnly\.theme, levels\.value\)\) \{ r\.speedSteps = 12; return \}/, 'a remembered High or Extra High is not put back on a dark theme')
   await pin(F.levelPicker, /if \(lightOnly && levelHeld\(true, level, lightOnly\.theme, value\)\) return/, 'a held level is not chosen')
+  await check('nothing is switched by itself: only the composer publishes (read-only mirror), and no edited file passes a new handler call to a theme or a level', () => {
+    const walk = dir => fs.readdirSync(path.join(repoRoot, dir), { withFileTypes: true }).flatMap(entry => entry.name === 'node_modules' || entry.name === '.next' || entry.name.startsWith('.') ? [] : entry.isDirectory() ? walk(path.posix.join(dir, entry.name)) : /\.(tsx?|mjs)$/.test(entry.name) ? [path.posix.join(dir, entry.name)] : [])
+    const callers = ['components', 'app', 'hooks', 'lib'].flatMap(walk).filter(rel => rel !== F.lib && /studioHighLightOnly\s*\.\s*publish\s*\(/.test(read(rel)))
+    assert.deepEqual(callers, [F.input], 'the mirror is written from the composer only')
+    // every added line of the edited components, with the marker: none calls a handler that changes the theme or the level
+    for (const rel of EDITED.filter(file => file !== F.lib)) {
+      const added = read(rel).split('\n').filter(line => HIGH_LIGHT_ONLY_MARKER_RE.test(line)).join('\n')
+      assert.doesNotMatch(added, /\bonBuildThemeChange\s*\(|\bonChange\s*\(|\bpickThinkingLevel\b|\bsetBuildTheme\b|\bonPreset\s*\(|\bonSaved\s*\(|\bonSelect\s*\(|\bchooseSpeed\b/, `${rel}: an added line calls a choosing handler`)
+    }
+  })
   await check('no file outside the list is touched by this change (the set of changed files against uat)', () => {
     const listed = new Set([...HIGH_LIGHT_ONLY_FILES, 'lib/studio-high-light-only.ts', 'scripts/studio-high-light-only-strip.mjs', 'scripts/test-studio-high-light-only.mjs'])
     let changed = []
