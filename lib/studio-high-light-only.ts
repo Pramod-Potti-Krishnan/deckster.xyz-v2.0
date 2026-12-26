@@ -82,7 +82,7 @@ export function speedRowsWithLightOnly<T extends { level: unknown; state: string
   const next = rows.map(row => {
     if (!isHighLevel(row.level)) return row
     if (row.selected) { changed = true; return { ...row, line: HIGH_LIGHT_ONLY_REASON } }
-    if (levelHeld(on, row.level, theme, currentLevel)) { changed = true; return { ...row, state: 'refused', line: HIGH_LIGHT_ONLY_REASON } }
+    if (row.state === 'selectable' && levelHeld(on, row.level, theme, currentLevel)) { changed = true; return { ...row, state: 'refused', line: HIGH_LIGHT_ONLY_REASON } } // a row the plan already refuses (or that is coming soon) keeps its own words
     return row
   })
   return changed ? next : rows
@@ -96,7 +96,7 @@ export function stopsWithLightOnly<S extends { id: unknown; disabled: boolean }>
   if (!on || !themeIsDark(theme)) return stops
   let changed = false
   const next = stops.map(stop => {
-    if (!levelHeld(on, stop.id, theme, currentLevel)) return stop
+    if (stop.disabled || !levelHeld(on, stop.id, theme, currentLevel)) return stop // a stop the plan already refuses keeps its own reason
     changed = true
     return { ...stop, disabled: true, reason: HIGH_LIGHT_ONLY_REASON }
   })

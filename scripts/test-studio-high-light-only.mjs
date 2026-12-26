@@ -333,6 +333,21 @@ async function helperSuite() {
     }
   }
 
+  // a High / Extra High the plan already refuses keeps the plan's own words (the plan is the harder reason); only a selectable row is held for the dark theme
+  await check('a row or stop the plan already refuses keeps its own words', () => {
+    const dark = { mode: 'preset', preset_id: 'corporate_dark' }
+    const rows = chatLib.chatV2SpeedRows('balanced', 'pro', flagsDirect)
+    const xh = rows.find(r => r.level === 'max'), high = rows.find(r => r.level === 'best')
+    assert.equal(xh.state, 'refused'); assert.notEqual(xh.line, REASON); assert.equal(high.state, 'selectable')
+    const shown = lib.speedRowsWithLightOnly(rows, dark, 'balanced', true)
+    assert.equal(shown.find(r => r.level === 'max'), xh, 'Extra High is the very same row, with the plan\'s words')
+    assert.equal(shown.find(r => r.level === 'best').state, 'refused'); assert.equal(shown.find(r => r.level === 'best').line, REASON)
+    const view = levelsLib.thinkingView('balanced', 'pro', flagsDirect)
+    const vshown = lib.viewWithLightOnly(view, 'balanced', dark, true)
+    const stopXh = vshown.stops.find(s => s.id === 'max'), stopHigh = vshown.stops.find(s => s.id === 'best')
+    assert.equal(stopXh, view.stops.find(s => s.id === 'max'), 'the stop is the same object'); assert.equal(stopXh.reason, undefined)
+    assert.equal(stopHigh.disabled, true); assert.equal(stopHigh.reason, REASON)
+  })
   // the dropdown's options
   const options = [{ id: 'auto' }, { id: 'minimal' }, { id: 'corporate_dark' }]
   await check('optionsWithLightOnly: held ones get `blocked`, the others are the same objects', () => {
@@ -936,6 +951,16 @@ async function mutantSuite() {
   await run('both counts as dark', [[F.lib, "theme.palette_mode === 'dark' ||", "theme.palette_mode === 'dark' || theme.palette_mode === 'both' ||"]], MUTANT_SUITE)
   await run('the chosen level is held too', [[F.lib, 'optionLevel !== currentLevel', 'true']], MUTANT_SUITE)
   await run('the flag is read as on', [[F.lib, "=== 'true'\n  } catch", "!== 'x'\n  } catch"]], MUTANT_SUITE)
+  await run('a plan-refused row is overwritten with the sentence', [[F.lib, "row.state === 'selectable' && levelHeld(on, row.level, theme, currentLevel)", 'levelHeld(on, row.level, theme, currentLevel)']], async overrides => {
+    const lib = createWorld({ stubs: { react: createRuntime().react }, env: { [FLAG]: 'true' }, overrides }).load(F.lib)
+    const shown = lib.speedRowsWithLightOnly([{ level: 'max', state: 'refused', selected: false, line: 'Max is on the Max plan.' }], { palette_mode: 'dark' }, 'balanced', true)
+    assert.equal(shown[0].line, 'Max is on the Max plan.')
+  })
+  await run('a plan-refused stop is overwritten with the sentence', [[F.lib, 'if (stop.disabled || !levelHeld(on, stop.id, theme, currentLevel)) return stop', 'if (!levelHeld(on, stop.id, theme, currentLevel)) return stop']], async overrides => {
+    const lib = createWorld({ stubs: { react: createRuntime().react }, env: { [FLAG]: 'true' }, overrides }).load(F.lib)
+    const stops = lib.stopsWithLightOnly([{ id: 'max', disabled: true }, { id: 'best', disabled: false }], { palette_mode: 'dark' }, 'balanced', true)
+    assert.equal(stops[0].reason, undefined); assert.equal(stops[1].reason, REASON)
+  })
   await run('the speed rows hold nothing', [[F.lib, "return { ...row, state: 'refused', line: HIGH_LIGHT_ONLY_REASON }", 'return row']], MUTANT_SUITE)
   await run('the level view holds nothing', [[F.lib, "return { ...stop, disabled: true, reason: HIGH_LIGHT_ONLY_REASON }", 'return stop']], MUTANT_SUITE)
   await run('the panel does not hold the tiles', [[F.panel, 'disabled={locked || Boolean(card.held)}', 'disabled={locked}']], MUTANT_SUITE)
