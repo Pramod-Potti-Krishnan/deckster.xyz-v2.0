@@ -13,6 +13,7 @@ import type { UploadedFile } from "@/components/file-chip"
 import type { LevelPickerProps } from "@/components/builder/thinking-levels/level-picker"
 import type { VoiceCallComposerProps } from "@/lib/studio-voice-call-ui"
 import { levelPick, type ThinkingLevel } from "@/lib/studio-thinking-levels"
+import { HIGH_LIGHT_ONLY_ENABLED, levelHeld, speedRowsWithLightOnly, useHighLightOnlyFacts } from "@/lib/studio-high-light-only" // HIGH-LIGHT-ONLY
 import { CHAT_V2_SWITCHES, CHAT_V2_WORDS, chatV2Advanced, chatV2NextSourceStep, chatV2ReadPrefs, chatV2SpeedButton, chatV2SpeedRows, chatV2WritePrefs, type ChatV2Prefs, type ChatV2Sources, type ChatV2SwitchId } from "@/lib/studio-chat-v2"
 import "./studio-chat-v2.css"
 import { CHAT_V2_WORDS as CHAT_V2_MAYA_WORDS } from "@/lib/studio-chat-v2" // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the Maya words under their own name, for the companion's below
@@ -153,6 +154,7 @@ export interface StudioChatV2BoxProps {
 function useChatV2Memory(p: Pick<StudioChatV2BoxProps, "account" | "deck" | "ready" | "levels" | "sources">) {
   const chatV2ReadPrefs = chatV2FixWReadPrefs, chatV2WritePrefs = chatV2FixWWritePrefs // CHAT-V2-FIX-W: the memory reads and writes through slice W's (the switch off: K's own, unchanged); these shadow the imports in this hook only
   const { account, deck, ready, levels, sources } = p
+  const lightOnly = HIGH_LIGHT_ONLY_ENABLED ? useHighLightOnlyFacts() : null // HIGH-LIGHT-ONLY
   const [version, setVersion] = useState(0)
   const storage = useMemo(() => { try { return typeof window !== "undefined" ? window.localStorage : null } catch { return null } }, [])
   const stored = useMemo(() => chatV2ReadPrefs(storage, account, deck), [storage, account, deck, version]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -182,6 +184,7 @@ function useChatV2Memory(p: Pick<StudioChatV2BoxProps, "account" | "deck" | "rea
     const r = run.current
     const want = stored.prefs.speed
     if (levels.value === "auto") {
+      if (lightOnly && want !== "auto" && levelHeld(true, want, lightOnly.theme, levels.value)) { r.speedSteps = 12; return } // HIGH-LIGHT-ONLY: a remembered High or Extra High is not put back on a dark theme (nothing is switched by itself)
       if (want !== "auto" && r.speedSteps < 12 && levelPick(want, levels.plan)) { r.speedSteps += 1; levels.onChange(want) }
       return
     }
@@ -271,7 +274,8 @@ export function StudioChatV2Box(p: StudioChatV2BoxProps) {
   const sourcesShown: ChatV2Sources = { web: p.sources.web, deep: p.sources.deep, knowledge: p.sources.knowledge }
   const advanced = chatV2Advanced(sourcesShown, memory.knowledgeReady)
   const level = p.levels?.value ?? "auto"
-  const rows = chatV2SpeedRows(level, p.levels?.plan ?? null)
+  const lightOnly = HIGH_LIGHT_ONLY_ENABLED ? useHighLightOnlyFacts() : null // HIGH-LIGHT-ONLY
+  const rows = lightOnly ? speedRowsWithLightOnly(chatV2SpeedRows(level, p.levels?.plan ?? null), lightOnly.theme, level) : chatV2SpeedRows(level, p.levels?.plan ?? null) // HIGH-LIGHT-ONLY
   const button = chatV2SpeedButton(level)
   const speedShown = speedOpen || Boolean(p.sourcesOpen)
   const setSpeedShown = (open: boolean) => { setSpeedOpen(open); if (!open) p.onSourcesOpenChange?.(false) }
