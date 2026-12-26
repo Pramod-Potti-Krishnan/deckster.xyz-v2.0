@@ -6,13 +6,14 @@
 //
 //   A. The module: the switch (every spelling but "true" is off), the wire names, the words (the design reviewer's three sentences word for word), Director's list (broken entries left out), the frame.
 //   B. The store, outcome by outcome: rebuilding, exchanged (the new slide_id, the mark goes), not_better, failed (the button stays), unclear, edited (asked; only a yes sends again, with person_said_yes),
-//      gone (quietly), one exchange at a time, one free try (tried), a send that could not go, a reconnect, another deck, a rebuild typed in the chat (matched by place).
+//      gone (quietly), one exchange at a time, one free try (tried), a send that could not go, another deck. CHIEF CA2-1328: (a) 180 s with no answer, (b) a reconnect keeps
+//      "rebuilding", (c) an answer lands by old_slide_id alone, (d) the strip's live numbers and the heading once rebuilt, the answer's own list; request_id on every send.
 //   C. The REAL socket hook (base and this tree, on the harness's fake socket): off, every spelling: the same bytes on the socket and the same state as uat with the list, the answer and a reconnect sent
 //      by Director, the store never fed, nothing to send with. On: the list is read and the frames carry on (state as uat's), the answer stops at the hook, the button's frame byte for byte, only on the
 //      card's own session's live socket.
 //   D. The REAL chat thread: off (store fed or not) and on with no list: the base's markup byte for byte. On: one card, after Maya's reply that reported the deck ready (the frame that brought the list,
 //      else the last deck-ready row, else her last row), before the person's next message; nothing else moves.
-//   E. The card, state by state, and its buttons pressed in the harness's React host.
+//   E. The card, state by state, and its buttons pressed in the harness's React host; (e) the question read out (role alert) and keyboard focus with a stand-in document.
 //   F. The REAL slide strip: off and on with nothing listed: the base's markup; on: the mark on that slide only, its label for screen readers, gone once rebuilt; none without the Studio shell or a slide id.
 //   G. The sources: every marked line is an insertion that carries the marker, stripping gives uat's files byte for byte, .env.example, the registry, the stylesheet, no address or key.
 //   H. MUTANTS: every one must be caught.
@@ -113,13 +114,14 @@ function moduleSuite(text = read(LIB)) {
   for (const [name, env] of SPELLINGS) eq(loadLib(env, text).STUDIO_SIMPLE_SLIDE_ENABLED, false, `switch off: ${name}`)
   const L = loadLib(ON, text)
   eq(L.STUDIO_SIMPLE_SLIDE_ENABLED, true, 'switch on: the string "true"')
-  eq(plain(L.SIMPLE_SLIDE_WIRE), { request: 'rebuild_simple_slide', answer: 'rebuild_simple_slide_result', list: 'simple_slides', yes: 'person_said_yes' }, 'the wire names')
+  eq(plain(L.SIMPLE_SLIDE_WIRE), { request: 'rebuild_simple_slide', answer: 'rebuild_simple_slide_result', list: 'simple_slides', yes: 'person_said_yes', requestId: 'request_id', oldSlideId: 'old_slide_id' }, "the wire names (the contract's, CHIEF CA2-1328)")
   eq([...L.SIMPLE_SLIDE_OUTCOMES], ['exchanged', 'not_better', 'failed', 'edited', 'gone', 'unclear'], "Director's outcomes, the contract's table")
   const W = L.SIMPLE_SLIDE_WORDS
   eq([W.one(6), W.several([3, 6]), W.several([2, 3, 6]), W.row(3), W.rebuild, W.rebuildLabel(6), W.rebuilding, W.rebuilt, W.editedAsk, W.editedYes, W.editedNo, W.notSent, W.mark, W.markLabel(6)],
     ['Slide 6 is simpler than planned.', 'Slides 3 and 6 are simpler than planned.', 'Slides 2, 3 and 6 are simpler than planned.', 'Slide 3', 'Rebuild this slide', 'Rebuild slide 6', 'Rebuilding…', 'Rebuilt.',
       'You have changed this slide. Rebuild it anyway?', 'Rebuild anyway', 'Keep my slide', 'Not sent. Try again.', 'Simpler', 'Slide 6 is simpler than planned.'], 'the words')
   eq([W.notBetter, W.failed, W.unclear], [WORDS.notBetter, WORDS.failed, WORDS.unclear], "the design reviewer's three sentences, word for word")
+  eq([W.rebuiltOne(6), W.rebuiltSeveral([3, 6])], ['Slide 6 was rebuilt.', 'Slides 3 and 6 were rebuilt.'], 'the heading once rebuilt')
   eq([L.simpleSlideNoteWords('not_better'), L.simpleSlideNoteWords('failed'), L.simpleSlideNoteWords('unclear')], [WORDS.notBetter, WORDS.failed, WORDS.unclear], 'each note its own sentence')
   ok(!WORDS.failed.includes("wasn't better") && !WORDS.unclear.includes("wasn't better"), "only not_better says the new one wasn't better")
   // Director's list
@@ -132,9 +134,20 @@ function moduleSuite(text = read(LIB)) {
   eq(plain(L.simpleSlidesOf([{ n: 6, slide_id: 's6', tried: true }, { n: 3, slide_id: 's3', tried: false }, { n: 9, slide_id: 's3', tried: false }, { n: 6, slide_id: 's-other', tried: false }])),
     [{ n: 3, slideId: 's3', tried: false }, { n: 6, slideId: 's6', tried: true }], 'by place; an id or a place named twice keeps its first entry')
   eq(L.simpleSlidesOf(Array.from({ length: 250 }, (_, i) => ({ n: i + 1, slide_id: `s${i + 1}`, tried: false }))).length, 200, 'at most 200 entries are read')
-  eq(plain(L.rebuildSimpleSlideFrame({ presentation_id: 'p1', slide_id: 's6' })), { type: 'rebuild_simple_slide', data: { presentation_id: 'p1', slide_id: 's6' } }, 'the button frame')
-  eq(plain(L.rebuildSimpleSlideFrame({ presentation_id: 'p1', slide_id: 's6', person_said_yes: true })), { type: 'rebuild_simple_slide', data: { presentation_id: 'p1', slide_id: 's6', person_said_yes: true } }, 'the frame after the person\'s yes')
-  eq(JSON.stringify(L.rebuildSimpleSlideFrame({ presentation_id: 'p1', slide_id: 's6' })), '{"type":"rebuild_simple_slide","data":{"presentation_id":"p1","slide_id":"s6"}}', 'the frame byte for byte')
+  eq(plain(L.rebuildSimpleSlideFrame({ presentation_id: 'p1', slide_id: 's6', request_id: 'r1' })), { type: 'rebuild_simple_slide', data: { presentation_id: 'p1', slide_id: 's6', request_id: 'r1' } }, 'the button frame')
+  eq(plain(L.rebuildSimpleSlideFrame({ presentation_id: 'p1', slide_id: 's6', request_id: 'r2', person_said_yes: true })), { type: 'rebuild_simple_slide', data: { presentation_id: 'p1', slide_id: 's6', request_id: 'r2', person_said_yes: true } }, 'the frame after the person\'s yes')
+  eq(JSON.stringify(L.rebuildSimpleSlideFrame({ presentation_id: 'p1', slide_id: 's6', request_id: 'r1' })), '{"type":"rebuild_simple_slide","data":{"presentation_id":"p1","slide_id":"s6","request_id":"r1"}}', 'the frame byte for byte')
+  // the heading (from the live rows) and where keyboard focus goes
+  const at = (n, state) => ({ n, slideId: `s${n}`, tried: false, state, note: null, unsent: false })
+  eq(L.simpleSlideHeading([at(6, 'idle')]), 'Slide 6 is simpler than planned.', 'heading: one slide')
+  eq(L.simpleSlideHeading([at(6, 'rebuilding')]), 'Slide 6 is simpler than planned.', 'heading: rebuilding, still simpler')
+  eq(L.simpleSlideHeading([at(6, 'rebuilt')]), 'Slide 6 was rebuilt.', 'heading: rebuilt, "simpler than planned" goes (CHIEF CA2-1328.2d)')
+  eq(L.simpleSlideHeading([at(3, 'idle'), at(6, 'ask')]), 'Slides 3 and 6 are simpler than planned.', 'heading: two slides')
+  eq(L.simpleSlideHeading([at(3, 'rebuilt'), at(6, 'idle')]), 'Slide 6 is simpler than planned.', 'heading: one of two rebuilt: only the other is named')
+  eq(L.simpleSlideHeading([at(3, 'rebuilt'), at(6, 'rebuilt')]), 'Slides 3 and 6 were rebuilt.', 'heading: all rebuilt')
+  const states = ['idle', 'rebuilding', 'rebuilt', 'ask']
+  eq(states.flatMap(was => states.map(now => [was, now, L.simpleSlideFocusTo(was, now)])).filter(([, , to]) => to !== null), [['idle', 'ask', 'no'], ['rebuilding', 'ask', 'no'], ['rebuilt', 'ask', 'no'], ['ask', 'idle', 'rebuild']],
+    'focus: to "Keep my slide" when asked, back to the button after it; nowhere else (CHIEF CA2-1328.2e)')
   // where the card stands
   const r = (user, ready, drawn, anchor = false) => ({ user, ready, drawn, anchor })
   eq(L.simpleSlideCardAt([]), -1, 'an empty thread: nowhere')
@@ -158,12 +171,26 @@ const SID = 'sess-simple-1'
 const LIST = [{ n: 6, slide_id: 's6', tried: false }]
 const LIST2 = [{ n: 3, slide_id: 's3', tried: false }, { n: 6, slide_id: 's6', tried: false }]
 const closing = (list, extra = {}) => ({ url: 'https://layout.example.invalid/p/p1', presentation_id: 'p1', slide_count: 8, message: 'Your presentation is ready!', simple_slides: list, ...extra })
-function storeWith(L, list = LIST, sends = []) {
-  const store = L.createSimpleSlideStore()
+/** A clock for the store's 180-second watch (the store takes its timers as options). */
+function fakeTimers() {
+  let now = 0, next = 1
+  const pending = new Map()
+  return {
+    set: (run, ms) => { const id = next++; pending.set(id, { at: now + ms, run }); return id },
+    clear: id => { pending.delete(id) },
+    advance(ms) { now += ms; for (const [id, timer] of [...pending].sort((a, b) => a[1].at - b[1].at)) if (timer.at <= now && pending.has(id)) { pending.delete(id); timer.run() } },
+    count: () => pending.size,
+  }
+}
+function storeWith(L, list = LIST, sends = [], timers = fakeTimers()) {
+  let requests = 0
+  const store = L.createSimpleSlideStore({ setTimer: timers.set, clearTimer: timers.clear, newRequestId: () => `req-${++requests}` })
   store.bus.send = (sessionId, data) => { sends.push([sessionId, plain(data)]); return true }
   store.listed(SID, 'closing', closing(list), 'msg_ready')
   return store
 }
+/** Director's answer: old_slide_id in every one (the contract, CHIEF CA2-1328). */
+const answer = (outcome, oldId, extra = {}) => ({ presentation_id: 'p1', outcome, old_slide_id: oldId, slide_id: oldId, request_id: 'req-x', message: 'Words Studio does not show.', ...extra })
 const rowsOf = store => plain(store.get(SID)?.rows ?? null)
 function storeSuite(text = read(LIB)) {
   const L = loadLib(ON, text)
@@ -192,71 +219,143 @@ function storeSuite(text = read(LIB)) {
   const sends = []
   store = storeWith(L, LIST2, sends)
   ok(store.press(SID, 's6') === true, 'the button sends')
-  eq(sends, [[SID, { presentation_id: 'p1', slide_id: 's6' }]], 'with the deck and the slide id, nothing else')
+  eq(sends, [[SID, { presentation_id: 'p1', slide_id: 's6', request_id: 'req-1' }]], 'with the deck, the slide id and its own request_id, nothing else')
   eq(rowsOf(store).map(row => row.state), ['idle', 'rebuilding'], 'that row is rebuilding')
   ok(store.press(SID, 's3') === false && sends.length === 1, 'one exchange per deck at a time: no second send while one runs')
   ok(store.press(SID, 's6') === false && sends.length === 1, 'no second send for the slide being rebuilt')
   ok(store.marked('s6'), 'the mark stays while rebuilding')
   // exchanged
-  store.answered(SID, { outcome: 'exchanged', slide_id: 's6-new', n: 6 })
+  store.answered(SID, answer('exchanged', 's6', { slide_id: 's6-new', n: 6 }))
   eq(rowsOf(store)[1], { n: 6, slideId: 's6-new', tried: true, state: 'rebuilt', note: null, unsent: false }, 'exchanged: rebuilt, the new slide_id is kept')
   ok(!store.marked('s6') && !store.marked('s6-new'), 'exchanged: the mark goes (old and new id)')
   ok(store.press(SID, 's6-new') === false, 'a rebuilt slide has no button')
-  ok(store.press(SID, 's3') === true && sends.at(-1)[1].slide_id === 's3', 'the other slide can go now')
+  ok(store.press(SID, 's3') === true && sends.at(-1)[1].slide_id === 's3' && sends.at(-1)[1].request_id === 'req-2', 'the other slide can go now, with a request_id of its own')
   // not_better
-  store.answered(SID, { outcome: 'not_better', slide_id: 's3', n: 3 })
+  store.answered(SID, answer('not_better', 's3', { n: 3 }))
   eq(rowsOf(store)[0], { n: 3, slideId: 's3', tried: true, state: 'idle', note: 'not_better', unsent: false }, 'not_better: the old slide stays, its note, the try used')
   ok(store.marked('s3') && !L.simpleSlideCanRebuild(store.get(SID).rows[0]), 'not_better: still marked, no button')
   // failed: the button stays
   store = storeWith(L, LIST, sends)
   store.press(SID, 's6')
-  store.answered(SID, { outcome: 'failed', slide_id: 's6', n: 6 })
+  store.answered(SID, answer('failed', 's6', { n: 6 }))
   eq(rowsOf(store)[0], { n: 6, slideId: 's6', tried: false, state: 'idle', note: 'failed', unsent: false }, 'failed: the old slide stays, its own note, the free try NOT used')
   ok(L.simpleSlideCanRebuild(store.get(SID).rows[0]) && store.marked('s6'), 'failed: the button stays, the mark too')
   ok(store.press(SID, 's6') === true && rowsOf(store)[0].note === null && rowsOf(store)[0].state === 'rebuilding', 'failed, pressed again: sent, the note goes')
   // unclear
-  store.answered(SID, { outcome: 'unclear', slide_id: 's6', n: 6 })
+  store.answered(SID, answer('unclear', 's6', { n: 6 }))
   eq(rowsOf(store)[0], { n: 6, slideId: 's6', tried: true, state: 'idle', note: 'unclear', unsent: false }, 'unclear: the old slide stays, its own note, no button (Director may still finish)')
-  // a later answer for the same slide (Director's part kept watching): lands
-  store.answered(SID, { outcome: 'exchanged', slide_id: 's6-late', n: 6 })
-  eq(rowsOf(store)[0].state, 'rebuilt', 'after unclear, a later exchanged answer still lands (matched by place)')
+  store.answered(SID, answer('exchanged', 's6', { slide_id: 's6-late', n: 6 }))
+  eq(rowsOf(store)[0].state, 'rebuilt', 'after unclear, a later exchanged answer still lands (by old_slide_id)')
   // edited: asked, only a yes sends again
   sends.length = 0
   store = storeWith(L, LIST, sends)
   store.press(SID, 's6')
-  store.answered(SID, { outcome: 'edited', slide_id: 's6', n: 6 })
+  store.answered(SID, answer('edited', 's6', { n: 6 }))
   eq(rowsOf(store)[0].state, 'ask', 'edited: the person is asked')
   ok(store.press(SID, 's6') === false && sends.length === 1, 'edited: the plain button does not send again')
   eq(store.confirm(SID, 's6', false), false, 'no: nothing is sent')
   eq([rowsOf(store)[0].state, sends.length], ['idle', 1], 'no: the slide stays as it is, the button comes back')
-  store.press(SID, 's6'); store.answered(SID, { outcome: 'edited', slide_id: 's6', n: 6 })
+  store.press(SID, 's6'); store.answered(SID, answer('edited', 's6', { n: 6 }))
   ok(store.confirm(SID, 's6', true) === true, 'yes: sent again')
-  eq(sends.at(-1), [SID, { presentation_id: 'p1', slide_id: 's6', person_said_yes: true }], "yes: the same frame with the person's yes")
+  eq(sends.at(-1), [SID, { presentation_id: 'p1', slide_id: 's6', request_id: 'req-3', person_said_yes: true }], "yes: the same frame with the person's yes and a new request_id")
   eq(rowsOf(store)[0].state, 'rebuilding', 'yes: rebuilding')
   ok(store.confirm(SID, 's6', true) === false, 'a yes without a question sends nothing')
   // gone
   store = storeWith(L, LIST2, sends)
-  store.answered(SID, { outcome: 'gone', slide_id: 's3', n: 3 })
+  store.answered(SID, answer('gone', 's3', { n: 3 }))
   eq(rowsOf(store).map(row => row.slideId), ['s6'], 'gone: the row leaves quietly')
   ok(!store.marked('s3'), 'gone: the mark too')
-  store.answered(SID, { outcome: 'gone', slide_id: 's6', n: 6 })
+  store.answered(SID, answer('gone', 's6', { n: 6 }))
   eq(store.get(SID), null, 'the last one gone: no card')
   // what an answer must be to land
   store = storeWith(L, LIST2, sends)
-  for (const bad of [null, {}, { outcome: 'done', slide_id: 's3' }, { outcome: 'EXCHANGED', slide_id: 's3' }, { outcome: 'not_better', slide_id: 'nope', n: 99 }, { outcome: 'not_better', slide_id: 's3', presentation_id: 'p-other' }]) store.answered(SID, bad)
-  store.answered('another', { outcome: 'gone', slide_id: 's3' })
-  eq(rowsOf(store).map(row => [row.state, row.note]), [['idle', null], ['idle', null]], 'an unknown outcome, an unknown slide, another deck, another session: nothing changes')
-  store.answered(SID, { outcome: 'not_better', n: 3 })
-  eq(rowsOf(store)[0].note, 'not_better', 'a rebuild typed in the chat ("Rebuild slide 3"): matched by place')
+  for (const bad of [null, {}, { outcome: 'done', old_slide_id: 's3' }, { outcome: 'EXCHANGED', old_slide_id: 's3' }, { outcome: 'not_better', old_slide_id: 'nope', n: 3 }, { outcome: 'not_better', old_slide_id: 's3', presentation_id: 'p-other' },
+    { outcome: 'not_better', slide_id: 's3', n: 3 }, { outcome: 'not_better', n: 3 }, { outcome: 'not_better', old_slide_id: '', slide_id: 's3' }, { outcome: 'not_better', old_slide_id: 3 }]) store.answered(SID, bad)
+  store.answered('another', answer('gone', 's3'))
+  eq(rowsOf(store).map(row => [row.state, row.note]), [['idle', null], ['idle', null]], 'an unknown outcome, an unknown old_slide_id, another deck, another session, no old_slide_id (never by slide_id or place): nothing changes')
+  store.answered(SID, answer('not_better', 's3'))
+  eq(rowsOf(store)[0].note, 'not_better', 'a rebuild typed in the chat ("Rebuild slide 3"): Director names old_slide_id, it lands')
+  // by old_slide_id alone, never by the try that runs here (CHIEF CA2-1328.2c)
+  store = storeWith(L, LIST2, sends)
+  store.press(SID, 's3')
+  store.answered(SID, { outcome: 'exchanged', old_slide_id: 's6', slide_id: 's6-new', n: 6 })
+  eq(rowsOf(store).map(row => [row.slideId, row.state]), [['s3', 'rebuilding'], ['s6-new', 'rebuilt']], 'an exchanged for slide 6 while slide 3 runs here: slide 6 is rebuilt, slide 3 still runs')
+  store.answered(SID, { outcome: 'exchanged', slide_id: 's3-new', n: 3 })
+  store.answered(SID, { outcome: 'exchanged', old_slide_id: 'unknown', slide_id: 's3-new', n: 3 })
+  eq(rowsOf(store)[0].state, 'rebuilding', 'an exchanged with no or an unknown old_slide_id is not given to the running one, nor by place')
+  // the fresh list an answer carries
+  store = storeWith(L, LIST2, sends)
+  store.press(SID, 's3')
+  store.answered(SID, answer('failed', 's3', { n: 4, simple_slides: [{ n: 4, slide_id: 's3', tried: true }, { n: 7, slide_id: 's6', tried: false }] }))
+  eq(rowsOf(store).map(row => [row.slideId, row.n, row.tried, row.state, row.note]), [['s3', 4, true, 'idle', 'failed'], ['s6', 7, false, 'idle', null]], "the answer's own list: places read fresh, tried (a third failed try is the end) wins")
+  ok(!L.simpleSlideCanRebuild(store.get(SID).rows[0]), "... so after Director's last failed try: no button")
+  store.press(SID, 's6')
+  store.answered(SID, answer('exchanged', 's6', { slide_id: 's6-new', n: 7, simple_slides: [{ n: 4, slide_id: 's3', tried: true }] }))
+  eq(rowsOf(store).map(row => [row.slideId, row.state]), [['s3', 'idle'], ['s6-new', 'rebuilt']], 'exchanged with a list that no longer names it: the "Rebuilt." line stays')
+  store.answered(SID, { presentation_id: 'p1', simple_slides: [] })
+  eq(rowsOf(store).map(row => row.slideId), ['s6-new'], 'an answer with an empty list and no outcome: the list is still read (a rebuilt line stays)')
+  // 180 seconds with no answer (CHIEF CA2-1328.2a)
+  eq(L.SIMPLE_SLIDE_WAIT_MS, 180000, 'the wait: 180 seconds')
+  let timers = fakeTimers()
+  store = storeWith(L, LIST2, sends, timers)
+  store.press(SID, 's6')
+  timers.advance(179999)
+  eq(rowsOf(store)[1].state, 'rebuilding', 'no answer for 179.999 s: still rebuilding')
+  ok(store.press(SID, 's3') === false, '... and the other buttons wait')
+  timers.advance(1)
+  eq(rowsOf(store)[1], { n: 6, slideId: 's6', tried: true, state: 'idle', note: 'unclear', unsent: false }, '180 s with no answer: "This takes longer than usual.", no button for that slide (Director may still finish)')
+  ok(L.simpleSlideCanRebuild(store.get(SID).rows[0]) && store.press(SID, 's3') === true, '180 s: the other buttons are free again')
+  store.answered(SID, answer('exchanged', 's6', { slide_id: 's6-late', n: 6 }))
+  eq(rowsOf(store).map(row => [row.slideId, row.state]), [['s3', 'rebuilding'], ['s6-late', 'rebuilt']], 'the late answer still lands, by old_slide_id; the slide running now is untouched')
+  timers.advance(180000)
+  eq(rowsOf(store)[0].note, 'unclear', 'slide 3 has its own 180 s')
+  timers = fakeTimers(); store = storeWith(L, LIST, sends, timers)
+  store.press(SID, 's6'); store.answered(SID, answer('failed', 's6'))
+  eq(timers.count(), 0, 'an answer in time: the watch stops')
+  timers.advance(400000); eq(rowsOf(store)[0].note, 'failed', '... and never says "longer than usual"')
+  timers = fakeTimers(); store = storeWith(L, LIST2, sends, timers)
+  store.press(SID, 's6'); store.answered(SID, answer('edited', 's6'))
+  eq(timers.count(), 0, 'edited: the try ended, the watch stops')
+  store.confirm(SID, 's6', true); eq(timers.count(), 1, "the person's yes: a new try, a new watch")
+  store.listed(SID, 'closing', { presentation_id: 'p9', simple_slides: [{ n: 2, slide_id: 'x2', tried: false }] }, 'msg_new_deck')
+  eq(timers.count(), 0, 'another deck: the watch stops')
+  timers = fakeTimers(); store = storeWith(L, LIST2, sends, timers)
+  store.press(SID, 's6'); store.answered(SID, answer('gone', 's6')); eq(timers.count(), 0, 'gone: the watch stops')
+  store.press(SID, 's3'); store.reset(); eq(timers.count(), 0, 'reset: no watch left')
+  // a reconnect while a try runs: rebuilding until Director answers (CHIEF CA2-1328.2b)
+  store = storeWith(L, LIST2, sends)
+  store.press(SID, 's6')
+  store.listed(SID, 'reconnect', { presentation_id: 'p1', simple_slides: [{ n: 3, slide_id: 's3', tried: false }, { n: 6, slide_id: 's6', tried: false }] })
+  eq(rowsOf(store).map(row => [row.slideId, row.state, row.tried]), [['s3', 'idle', false], ['s6', 'rebuilding', false]], 'reconnect while a try runs: still rebuilding, even when the list says not tried')
+  const sentBefore = sends.length
+  ok(store.press(SID, 's6') === false && store.press(SID, 's3') === false && sends.length === sentBefore, '... no second try goes out, the others wait')
+  store.listed(SID, 'closing', closing(LIST2), 'msg_ready')
+  eq(rowsOf(store)[1].state, 'rebuilding', 'the closing frame again: still rebuilding')
+  eq(store.get(SID).anchorId, 'msg_ready', 'reconnect: the card keeps its place')
+  store.answered(SID, answer('exchanged', 's6', { slide_id: 's6-new', n: 6 }))
+  eq(rowsOf(store)[1].state, 'rebuilt', 'the answer after the reconnect lands')
+  store.listed(SID, 'reconnect', { presentation_id: 'p1', simple_slides: [{ n: 3, slide_id: 's3', tried: false }] })
+  eq(rowsOf(store).map(row => [row.slideId, row.state]), [['s3', 'idle'], ['s6-new', 'rebuilt']], 'a rebuilt slide keeps its "Rebuilt." line while the page is open')
+  store.press(SID, 's3'); store.answered(SID, answer('edited', 's3'))
+  store.listed(SID, 'reconnect', { presentation_id: 'p1', simple_slides: [{ n: 3, slide_id: 's3', tried: true }] })
+  eq(rowsOf(store)[0].state, 'ask', 'a question stays across a reconnect')
+  store.confirm(SID, 's3', false)
+  store.answered(SID, answer('not_better', 's3'))
+  store.listed(SID, 'reconnect', { presentation_id: 'p1', simple_slides: [{ n: 3, slide_id: 's3', tried: true }] })
+  eq(rowsOf(store)[0].note, 'not_better', 'a note stays across a reconnect')
+  store.listed(SID, 'reconnect', { presentation_id: 'p1', simple_slides: [{ n: 6, slide_id: 's6-new', tried: true }] })
+  eq(rowsOf(store).map(row => [row.slideId, row.state]), [['s6-new', 'idle']], 'the rebuilt slide listed again by Director: its list decides; a slide no longer listed leaves')
+  store.listed(SID, 'closing', { presentation_id: 'p9', simple_slides: [{ n: 2, slide_id: 'x2', tried: false }] }, 'msg_new_deck')
+  eq(plain(store.get(SID)), { presentationId: 'p9', anchorId: 'msg_new_deck', rows: [{ n: 2, slideId: 'x2', tried: false, state: 'idle', note: null, unsent: false }] }, 'a new deck in the session: its own list only')
   // tried: no button
   store = storeWith(L, [{ n: 4, slide_id: 's4', tried: true }], sends)
   ok(!L.simpleSlideCanRebuild(store.get(SID).rows[0]) && store.press(SID, 's4') === false, 'tried: Director counted the free try, no button, nothing sent')
   ok(store.marked('s4'), 'tried: still marked until rebuilt')
   // a send that could not go
   for (const [what, send] of [['no socket', null], ['refused', () => false], ['throws', () => { throw new Error('closed') }], ['not a boolean', () => 'yes']]) {
-    store = storeWith(L, LIST, []); store.bus.send = send
+    timers = fakeTimers(); store = storeWith(L, LIST, [], timers); store.bus.send = send
     ok(store.press(SID, 's6') === false, `${what}: not sent`)
-    eq([rowsOf(store)[0].state, rowsOf(store)[0].unsent], ['idle', true], `${what}: the button stays, "Not sent. Try again."`)
+    eq([rowsOf(store)[0].state, rowsOf(store)[0].unsent, timers.count()], ['idle', true, 0], `${what}: the button stays, "Not sent. Try again.", no watch`)
   }
   store.bus.send = () => true
   ok(store.press(SID, 's6') === true && rowsOf(store)[0].unsent === false, 'pressed again with a live socket: sent, the line goes')
@@ -264,28 +363,34 @@ function storeSuite(text = read(LIB)) {
   store = L.createSimpleSlideStore(); store.bus.send = () => true
   store.listed(SID, 'reconnect', { simple_slides: LIST })
   ok(store.press(SID, 's6') === false && store.get(SID).presentationId === null, 'a list without the deck id: nothing can be sent')
-  // a reconnect: Director's list is the truth
+  // the default request_id: its own each time
+  store = L.createSimpleSlideStore({ setTimer: () => 0, clearTimer: () => {} }); const seen = []; store.bus.send = (_, data) => { seen.push(data.request_id); return true }
+  store.listed(SID, 'closing', closing(LIST2), 'm'); store.press(SID, 's3'); store.answered(SID, answer('failed', 's3')); store.press(SID, 's3')
+  ok(seen.length === 2 && seen.every(id => typeof id === 'string' && id.length >= 8) && seen[0] !== seen[1], 'the default request_id: text, a new one per send')
+  // the strip's live numbers (CHIEF CA2-1328.2d)
   store = storeWith(L, LIST2, sends)
-  store.press(SID, 's6')
-  store.listed(SID, 'reconnect', { presentation_id: 'p1', simple_slides: [{ n: 3, slide_id: 's3', tried: false }, { n: 6, slide_id: 's6', tried: true }] })
-  eq(rowsOf(store).map(row => [row.slideId, row.state, row.tried]), [['s3', 'idle', false], ['s6', 'idle', true]], 'reconnect while rebuilding: the list decides (tried: no button); no spinner left')
-  eq(store.get(SID).anchorId, 'msg_ready', 'reconnect: the card keeps its place')
-  store.answered(SID, { outcome: 'exchanged', slide_id: 's6-new', n: 6 })
-  eq(rowsOf(store)[1].state, 'rebuilt', 'the answer after the reconnect still lands')
-  store.listed(SID, 'reconnect', { presentation_id: 'p1', simple_slides: [{ n: 3, slide_id: 's3', tried: false }] })
-  eq(rowsOf(store).map(row => [row.slideId, row.state]), [['s3', 'idle'], ['s6-new', 'rebuilt']], 'a rebuilt slide keeps its "Rebuilt." line while the page is open')
-  store.press(SID, 's3'); store.answered(SID, { outcome: 'not_better', slide_id: 's3' })
-  store.listed(SID, 'reconnect', { presentation_id: 'p1', simple_slides: [{ n: 3, slide_id: 's3', tried: true }] })
-  eq(rowsOf(store)[0].note, 'not_better', 'a note stays across a reconnect')
-  store.listed(SID, 'closing', { presentation_id: 'p9', simple_slides: [{ n: 2, slide_id: 'x2', tried: false }] }, 'msg_new_deck')
-  eq(plain(store.get(SID)), { presentationId: 'p9', anchorId: 'msg_new_deck', rows: [{ n: 2, slideId: 'x2', tried: false, state: 'idle', note: null, unsent: false }] }, 'a new deck in the session: its own list only')
+  const markA = {}, markB = {}, markC = {}
+  let heard = 0; const stop = store.subscribe(() => heard++)
+  store.place(markC, 's1', 1)
+  eq(heard, 0, 'a place for a slide not listed: nobody is woken')
+  store.place(markA, 's6', 2); store.place(markB, 's3', 5)
+  eq(rowsOf(store).map(row => [row.slideId, row.n]), [['s6', 2], ['s3', 5]], "the strip's live numbers, in that order (slide 6 moved up, a slide was added before slide 3)")
+  eq(heard, 2, 'each listed slide that moves wakes the card')
+  ok(store.get(SID) === store.get(SID), 'the same view while nothing moves')
+  store.place(markB, 's3', 5); eq(heard, 2, 'the same place again: nothing')
+  store.place(markA, null, null)
+  eq(rowsOf(store).map(row => [row.slideId, row.n]), [['s3', 5], ['s6', 6]], "a mark gone: Director's n again")
+  store.press(SID, 's3'); store.answered(SID, answer('exchanged', 's3', { slide_id: 's3-new', n: 3 }))
+  store.place(markB, 's3-new', 4)
+  eq(rowsOf(store).map(row => [row.slideId, row.n, row.state]), [['s3-new', 4, 'rebuilt'], ['s6', 6, 'idle']], 'the rebuilt slide is counted live too (its new id)')
+  stop()
   // the hook's call
   store = L.createSimpleSlideStore()
   eq(L.simpleSlideFrame(store, SID, { type: 'presentation_url', message_id: 'm-close', payload: closing(LIST) }), 'carry', 'the closing frame carries on')
   eq(store.get(SID).anchorId, 'm-close', '... and was read')
   eq(L.simpleSlideFrame(store, SID, { type: 'sync_response', payload: { presentation_id: 'p1', simple_slides: LIST2 } }), 'carry', 'the reconnect answer carries on')
   eq(store.get(SID).rows.length, 2, '... and was read')
-  eq(L.simpleSlideFrame(store, SID, { type: 'rebuild_simple_slide_result', payload: { outcome: 'gone', slide_id: 's3' } }), 'consumed', 'the answer stops at the hook')
+  eq(L.simpleSlideFrame(store, SID, { type: 'rebuild_simple_slide_result', payload: answer('gone', 's3') }), 'consumed', 'the answer stops at the hook')
   eq(store.get(SID).rows.length, 1, '... and was applied')
   for (const type of ['chat_message', 'slide_update', 'build_event', 'action_request', undefined]) eq(L.simpleSlideFrame(store, SID, { type, payload: { simple_slides: [] } }), 'carry', `${type}: carries on, not read`)
   eq(store.get(SID).rows.length, 1, 'no other frame is read')
@@ -322,6 +427,7 @@ async function mountSocketHook({ env = {}, hookText = null, libText = null } = {
     async send(text) { const accepted = probe.api.sendMessage(text); await world.clock.advance(0, settle); return accepted },
     async server(frame, socket = 0) { world.sockets[socket].serverMessage(JSON.stringify(frame)); await world.clock.advance(0, settle) },
     async settle() { await world.clock.advance(0, settle) },
+    async wait(ms) { await world.clock.advance(ms, settle) },
     state: () => JSON.stringify(Object.fromEntries(Object.entries(probe.api).filter(([, value]) => typeof value !== 'function')), (_, value) => value instanceof Set || value instanceof Map ? [...value] : value),
     unmount: () => rootNode.unmount(),
   }
@@ -332,8 +438,8 @@ const FRAMES = [
   { message_id: 'msg_event', session_id: SESSION, timestamp: T, type: 'build_event', payload: { scope: 'slide', stage: 'degraded', status: 'done', text: 'Slide 6 was simplified.', slide_index: 5 } },
   { message_id: 'msg_ready', session_id: SESSION, timestamp: T, type: 'presentation_url', payload: closing([{ n: 6, slide_id: 's6', tried: false }, { n: 3, slide_id: 's3', tried: false }, { n: 0, slide_id: 'bad', tried: false }]) },
   { message_id: 'msg_done', session_id: SESSION, timestamp: T, type: 'chat_message', payload: { text: 'Your presentation is ready!', sub_title: null, list_items: null } },
-  { message_id: 'msg_answer', session_id: SESSION, timestamp: T, type: 'rebuild_simple_slide_result', payload: { outcome: 'not_better', slide_id: 's3', n: 3 } },
-  { message_id: 'msg_answer_other', session_id: 'another-session', timestamp: T, type: 'rebuild_simple_slide_result', payload: { outcome: 'gone', slide_id: 's6', n: 6 } },
+  { message_id: 'msg_answer', session_id: SESSION, timestamp: T, type: 'rebuild_simple_slide_result', payload: { presentation_id: 'p1', outcome: 'not_better', slide_id: 's3', old_slide_id: 's3', n: 3, message: 'Kept slide 3.', request_id: 'r-1' } },
+  { message_id: 'msg_answer_other', session_id: 'another-session', timestamp: T, type: 'rebuild_simple_slide_result', payload: { outcome: 'gone', slide_id: 's6', old_slide_id: 's6', n: 6 } },
   { message_id: 'msg_sync', session_id: SESSION, timestamp: T, type: 'sync_response', role: 'assistant', payload: { action: 'skip_history', message_count: 4, current_state: 'complete', has_strawman: true, presentation_url: 'https://layout.example.invalid/p/p1', presentation_id: 'p1', slide_count: 8, simple_slides: [{ n: 3, slide_id: 's3', tried: true }, { n: 6, slide_id: 's6', tried: false }] } },
 ]
 async function socketSuite({ ws = read(WS), lib = null, quick = false } = {}) {
@@ -366,7 +472,10 @@ async function socketSuite({ ws = read(WS), lib = null, quick = false } = {}) {
   const before = head.sent().length
   ok(store.press(SESSION, 's3') === true, 'on: the button sends on the live socket')
   await head.settle()
-  eq(head.sent().slice(before), ['{"type":"rebuild_simple_slide","data":{"presentation_id":"p1","slide_id":"s3"}}'], 'on: the frame on the socket, byte for byte')
+  const pressed = head.sent().slice(before)
+  const requestId = (pressed[0] ?? '').match(/"request_id":"([^"]+)"/)?.[1] ?? ''
+  ok(requestId.length >= 8, 'on: the frame carries a request_id of its own')
+  eq(pressed, [`{"type":"rebuild_simple_slide","data":{"presentation_id":"p1","slide_id":"s3","request_id":"${requestId}"}}`], 'on: the frame on the socket, byte for byte')
   ok(store.press(SESSION, 's6') === false, 'on: no second exchange while one runs')
   for (const frame of FRAMES.slice(4)) await head.server(frame)
   eq(plain(store.get(SESSION).rows.map(row => [row.slideId, row.state, row.note, row.tried])), [['s3', 'idle', 'not_better', true], ['s6', 'idle', null, false]], 'on: the answer landed; another session\'s answer did not; the reconnect list kept the note')
@@ -383,6 +492,18 @@ async function socketSuite({ ws = read(WS), lib = null, quick = false } = {}) {
     eq(now.sent, was.sent, 'on: nothing on the socket until a button is pressed')
     base.unmount(); again.unmount()
   }
+  // a reconnect while a try runs (CHIEF CA2-1328.2b), then 180 s with no answer on the harness's own clock (2a)
+  store.listed(SESSION, 'reconnect', { presentation_id: 'p1', simple_slides: [{ n: 3, slide_id: 's3', tried: true }, { n: 6, slide_id: 's6', tried: false }] })
+  ok(store.press(SESSION, 's6') === true, 'on: slide 6 sent')
+  await head.settle()
+  const sentWhileRunning = head.sent().length
+  await head.server(FRAMES.find(frame => frame.type === 'sync_response'))
+  eq(plain(store.get(SESSION).rows.map(row => row.state)), ['idle', 'rebuilding'], 'on, the real hook: the answer on reconnect while the try runs: still rebuilding')
+  ok(store.press(SESSION, 's6') === false && head.sent().length === sentWhileRunning, 'on, the real hook: no second try goes out')
+  await head.wait(179000)
+  eq(store.get(SESSION).rows[1].state, 'rebuilding', 'on, the real hook: 179 s: still rebuilding')
+  await head.wait(1000)
+  eq(plain(store.get(SESSION).rows[1]), { n: 6, slideId: 's6', tried: true, state: 'idle', note: 'unclear', unsent: false }, 'on, the real hook: 180 s with no answer: "This takes longer than usual."')
   // the socket of another session, a closed socket
   head.probe.api.disconnect?.()
   await head.settle()
@@ -474,7 +595,8 @@ function cardSuite(texts = {}, quick = false) {
   for (const [name, env] of quick ? SPELLINGS.slice(0, 1) : SPELLINGS) { const world = cardWorld(env, texts); feedThread(world); eq(drawCard(world), '', `card off (${name}): nothing, the store fed`) }
   const world = cardWorld(ON, texts), lib = world.load(LIB), store = lib.studioSimpleSlides
   const sends = []
-  const reset = list => { store.reset(); store.bus.send = (sessionId, data) => { sends.push(plain(data)); return true }; if (list) store.listed(SID, 'closing', closing(list), 'msg_ready') }
+  const requestIds = []
+  const reset = list => { store.reset(); store.bus.send = (sessionId, data) => { const { request_id: requestId, ...rest } = plain(data); requestIds.push(requestId); sends.push(rest); return true }; if (list) store.listed(SID, 'closing', closing(list), 'msg_ready') }
   reset(null); eq(drawCard(world), '', 'nothing listed: nothing')
   reset(LIST)
   let html = drawCard(world)
@@ -490,19 +612,28 @@ function cardSuite(texts = {}, quick = false) {
   store.press(SID, 's3'); html = drawCard(world)
   ok(html.includes('aria-busy="true"') && html.includes('<span>Rebuilding…</span>') && html.includes('data-cv2-spin'), 'rebuilding: the busy button')
   ok(/data-cv2-simple-slide-part="rebuild" aria-label="Rebuild slide 6"[^>]*>|disabled=""[^>]*data-cv2-simple-slide-part="rebuild"/.test(html) && /<button type="button" data-cv2-button="plain" disabled=""[^>]*data-cv2-simple-slide-part="rebuild"/.test(html), 'rebuilding: the other button is off (one at a time)')
-  store.answered(SID, { outcome: 'exchanged', slide_id: 's3-new', n: 3 }); html = drawCard(world)
+  store.answered(SID, { outcome: 'exchanged', old_slide_id: 's3', slide_id: 's3-new', n: 3 }); html = drawCard(world)
   ok(html.includes('data-cv2-status="green"') && html.includes('<span>Rebuilt.</span>'), 'exchanged: "Rebuilt." in green')
+  ok(html.includes('<span data-cv2-card-heading="">Slide 6 is simpler than planned.</span>') && html.includes('aria-label="Slide 6 is simpler than planned."'), 'one of two rebuilt: the heading names only the other')
   ok(!/disabled=""[^>]*data-cv2-simple-slide-part="rebuild"/.test(html), 'exchanged: the other button is on again')
-  store.press(SID, 's6'); store.answered(SID, { outcome: 'not_better', slide_id: 's6' }); html = drawCard(world)
+  store.press(SID, 's6'); store.answered(SID, { outcome: 'not_better', old_slide_id: 's6', slide_id: 's6' }); html = drawCard(world)
   ok(html.includes(esc(WORDS.notBetter)) && !html.includes('aria-label="Rebuild slide 6"'), 'not_better: its sentence, no button')
-  reset(LIST); store.press(SID, 's6'); store.answered(SID, { outcome: 'failed', slide_id: 's6' }); html = drawCard(world)
+  reset(LIST); store.press(SID, 's6'); store.answered(SID, { outcome: 'failed', old_slide_id: 's6', slide_id: 's6' }); html = drawCard(world)
   ok(html.includes(esc(WORDS.failed)) && html.includes('aria-label="Rebuild slide 6"') && !html.includes("wasn&#x27;t better"), 'failed: its own sentence, the button stays')
-  reset(LIST); store.press(SID, 's6'); store.answered(SID, { outcome: 'unclear', slide_id: 's6' }); html = drawCard(world)
+  reset(LIST); store.press(SID, 's6'); store.answered(SID, { outcome: 'unclear', old_slide_id: 's6', slide_id: 's6' }); html = drawCard(world)
   ok(html.includes(esc(WORDS.unclear)) && !html.includes('aria-label="Rebuild slide 6"') && !html.includes("wasn&#x27;t better"), 'unclear: its own sentence, no button')
-  reset(LIST); store.press(SID, 's6'); store.answered(SID, { outcome: 'edited', slide_id: 's6' }); html = drawCard(world)
+  reset(LIST); store.press(SID, 's6'); store.answered(SID, { outcome: 'edited', old_slide_id: 's6', slide_id: 's6' }); html = drawCard(world)
   ok(html.includes('You have changed this slide. Rebuild it anyway?') && html.includes('data-cv2-button="main"') && html.includes('<span>Rebuild anyway</span>') && html.includes('<span>Keep my slide</span>'), 'edited: the question, "Rebuild anyway" first, "Keep my slide"')
   ok(!html.includes('aria-label="Rebuild slide 6"'), 'edited: the plain button is not there')
-  reset(LIST); store.answered(SID, { outcome: 'gone', slide_id: 's6' }); eq(drawCard(world), '', 'gone, the last one: no card')
+  ok(html.includes('<p data-cv2-card-text="body" role="alert" data-cv2-simple-slide-part="ask">You have changed this slide. Rebuild it anyway?</p>'), "edited: the question is read out by a screen reader (role alert), in the card text's own look (CHIEF CA2-1328.2e)")
+  ok(/data-cv2-simple-slide-part="no" data-cv2-simple-slide-row="s6"/.test(html) && /data-cv2-simple-slide-part="yes" data-cv2-simple-slide-row="s6"/.test(html), 'edited: both answers name their row (where focus goes)')
+  reset(LIST); store.press(SID, 's6'); store.answered(SID, { outcome: 'exchanged', old_slide_id: 's6', slide_id: 's6-new', n: 6 }); html = drawCard(world)
+  ok(html.includes('aria-label="Slide 6 was rebuilt."') && html.includes('<span data-cv2-card-heading="">Slide 6 was rebuilt.</span>') && !html.includes('simpler than planned'), 'one slide rebuilt: the heading says so, no "simpler than planned" is left (CHIEF CA2-1328.2d)')
+  reset(LIST2); store.place({}, 's6', 2); html = drawCard(world)
+  ok(html.includes('<span data-cv2-card-heading="">Slides 2 and 3 are simpler than planned.</span>') && html.indexOf('aria-label="Rebuild slide 2"') > 0 && html.indexOf('aria-label="Rebuild slide 2"') < html.indexOf('aria-label="Rebuild slide 3"'), "live numbers: slide 6 now stands second in the strip: the card says 2, as the strip does, in the strip's order")
+  reset(LIST2); store.place({}, 's3', 4); store.place({}, 's6', 7); html = drawCard(world)
+  ok(html.includes('Slides 4 and 7 are simpler than planned.') && html.includes('<span data-cv2-simple-slide-name="">Slide 4</span>') && html.includes('<span data-cv2-simple-slide-name="">Slide 7</span>'), 'live numbers: a slide added before both: 4 and 7')
+  reset(LIST); store.answered(SID, { outcome: 'gone', old_slide_id: 's6', slide_id: 's6' }); eq(drawCard(world), '', 'gone, the last one: no card')
   reset([{ n: 4, slide_id: 's4', tried: true }]); html = drawCard(world)
   ok(html.includes('Slide 4 is simpler than planned.') && !html.includes('<button'), 'tried: the sentence, no button')
   reset(LIST); store.bus.send = () => false; store.press(SID, 's6'); html = drawCard(world)
@@ -518,18 +649,49 @@ function cardSuite(texts = {}, quick = false) {
   eq(part('rebuild').length, 2, 'host: two buttons')
   part('rebuild').find(node => node.props['aria-label'] === 'Rebuild slide 6').props.onClick(); host.flush()
   eq(sends, [{ presentation_id: 'p1', slide_id: 's6' }], 'host: pressing slide 6 sends slide 6')
+  ok(typeof requestIds.at(-1) === 'string' && requestIds.at(-1).length >= 8, 'host: ... with a request_id of its own')
   ok(part('rebuilding').length === 1 && markup().includes('Rebuilding…'), 'host: the card follows the store: rebuilding')
-  store.answered(SID, { outcome: 'edited', slide_id: 's6' }); host.flush()
+  store.answered(SID, { outcome: 'edited', old_slide_id: 's6', slide_id: 's6' }); host.flush()
   ok(markup().includes('Rebuild it anyway?'), 'host: edited: asked')
   part('no')[0].props.onClick(); host.flush()
   eq(sends.length, 1, 'host: "Keep my slide" sends nothing')
   part('rebuild').find(node => node.props['aria-label'] === 'Rebuild slide 6').props.onClick(); host.flush()
-  store.answered(SID, { outcome: 'edited', slide_id: 's6' }); host.flush()
+  store.answered(SID, { outcome: 'edited', old_slide_id: 's6', slide_id: 's6' }); host.flush()
   part('yes')[0].props.onClick(); host.flush()
   eq(sends.at(-1), { presentation_id: 'p1', slide_id: 's6', person_said_yes: true }, 'host: "Rebuild anyway" sends again with the person\'s yes')
-  store.answered(SID, { outcome: 'exchanged', slide_id: 's6-new', n: 6 }); host.flush()
+  ok(new Set(requestIds).size === requestIds.length, 'host: every send has its own request_id')
+  store.answered(SID, { outcome: 'exchanged', old_slide_id: 's6', slide_id: 's6-new', n: 6 }); host.flush()
   ok(markup().includes('Rebuilt.') && part('rebuild').length === 1, 'host: rebuilt; slide 3 keeps its button')
   host.unmount()
+  // keyboard focus (CHIEF CA2-1328.2e), with a stand-in document: the card asks it for the focused element and the row's controls
+  const focused = []
+  const body = { closest: () => null }
+  const elsewhere = { closest: () => null }
+  const inCard = { closest: selector => (selector === '[data-cv2-simple-slides]' ? {} : null) }
+  let active = body, focusHost = null
+  const stand = { get body() { return body }, get activeElement() { return active },
+    querySelectorAll(selector) { const want = selector.match(/^\[data-cv2-simple-slide-part="([a-z]+)"\]$/)?.[1]; return hostNodes(focusHost.tree).filter(node => want && node.props?.['data-cv2-simple-slide-part'] === want).map(node => ({ getAttribute: name => node.props[name] ?? null, focus: () => focused.push(`${want}:${node.props['data-cv2-simple-slide-row']}`) })) } }
+  const hadDocument = Object.prototype.hasOwnProperty.call(globalThis, 'document'), oldDocument = globalThis.document
+  globalThis.document = stand
+  try {
+    reset(LIST2)
+    focusHost = new Root()
+    const fpart = name => hostNodes(focusHost.tree).filter(node => node.props?.['data-cv2-simple-slide-part'] === name)
+    focusHost.setElement(React.createElement(world.load(CARD).StudioSimpleSlideCard, { sessionId: SID })); focusHost.flush()
+    fpart('rebuild').find(node => node.props['data-cv2-simple-slide-row'] === 's6').props.onClick(); focusHost.flush()
+    store.answered(SID, { outcome: 'edited', old_slide_id: 's6', slide_id: 's6' }); focusHost.flush()
+    eq(focused, ['no:s6'], 'focus: the question came while focus was lost with the busy button: it goes to "Keep my slide" of that slide')
+    fpart('no')[0].props.onClick(); focusHost.flush()
+    eq(focused, ['no:s6', 'rebuild:s6'], 'focus: after "Keep my slide": back to that slide\'s "Rebuild this slide"')
+    active = elsewhere
+    store.press(SID, 's6'); store.answered(SID, { outcome: 'edited', old_slide_id: 's6', slide_id: 's6' }); focusHost.flush()
+    eq(focused.length, 2, 'focus: the person is typing elsewhere (the chat box): the focus stays there')
+    active = inCard
+    store.confirm(SID, 's6', false); focusHost.flush()
+    store.press(SID, 's6'); store.answered(SID, { outcome: 'edited', old_slide_id: 's6', slide_id: 's6' }); focusHost.flush()
+    eq(focused, ['no:s6', 'rebuild:s6', 'rebuild:s6', 'no:s6'], 'focus: in the card: it follows the question there too')
+    focusHost.unmount()
+  } finally { if (hadDocument) globalThis.document = oldDocument; else delete globalThis.document }
   ok(store.listed && (store.subscribe(() => {}), true), 'unmounted: no error')
 }
 
@@ -582,11 +744,11 @@ function stripSuite(texts = {}, quick = false) {
     ok(!cards[2].slice(0, cards[2].indexOf('data-studio-thumbnail-caption')).includes('data-studio-simple-slide-mark'), `strip on, ${envName}: not in the main button`)
     if (envName !== 'studio') ok(cards[2].includes('data-studio-thumbnail-lag='), `strip on, ${envName}: this card also shows the "May lag" cue (the stylesheet puts the mark under it)`)
     store.press(SID, 's6'); store.bus.send = () => true; store.press(SID, 's6')
-    store.answered(SID, { outcome: 'exchanged', slide_id: 's6-new', n: 3 })
+    store.answered(SID, { outcome: 'exchanged', old_slide_id: 's6', slide_id: 's6-new', n: 3 })
     eq(markOf(drawStrip(world)).length, 1, `strip on, ${envName}: rebuilt, its mark is gone; the other stays`)
     const swapped = STRIP_ROWS.map(row => (row.slideId === 's6' ? { ...row, slideId: 's6-new' } : row))
     eq(markOf(drawStrip(world, {}, swapped)), ['<span class="studio-thumbnail-lag-cue" data-studio-simple-slide-mark="true" role="img" aria-label="Slide 2 is simpler than planned.">'], `strip on, ${envName}: the new slide in its place (the new slide_id) has no mark; the other keeps its own`)
-    store.answered(SID, { outcome: 'gone', slide_id: 's3' })
+    store.answered(SID, { outcome: 'gone', old_slide_id: 's3', slide_id: 's3' })
     eq(markOf(drawStrip(world)).length, 0, `strip on, ${envName}: gone, its mark is gone`)
   }
   // the mark follows the store (host)
@@ -597,7 +759,10 @@ function stripSuite(texts = {}, quick = false) {
   eq(host.tree && renderToStaticMarkup(toElements(host.tree)), '', 'host: not listed: no mark')
   store.listed(SID, 'closing', closing([{ n: 3, slide_id: 's6', tried: false }]), 'm'); host.flush()
   ok(renderToStaticMarkup(toElements(host.tree)).includes('aria-label="Slide 3 is simpler than planned."'), 'host: listed: the mark comes')
-  store.answered(SID, { outcome: 'gone', slide_id: 's6' }); host.flush()
+  eq(store.get(SID).rows[0].n, 3, 'host: the mark told the store its number')
+  host.setElement(React.createElement(world.load(MARK).StudioSimpleSlideMark, { slideId: 's6', slideNumber: 5 })); host.flush()
+  ok(renderToStaticMarkup(toElements(host.tree)).includes('aria-label="Slide 5 is simpler than planned."') && store.get(SID).rows[0].n === 5, 'host: the slide moved to 5 in the strip: the mark and the card both say 5 (CHIEF CA2-1328.2d)')
+  store.answered(SID, { outcome: 'gone', old_slide_id: 's6', slide_id: 's6' }); host.flush()
   eq(renderToStaticMarkup(toElements(host.tree)), '', 'host: gone: the mark goes')
   host.unmount()
 }
@@ -676,9 +841,22 @@ const MUTANTS = [
   ['not_better worded as before', LIB, t => swap(t, `  notBetter: "The new one wasn't better, so your slide stays.",`, `  notBetter: "The new one wasn't better. Your slide stays.",`), () => moduleSuite(overlay[LIB])],
   ['failed says the new one was not better', LIB, t => swap(t, `  failed: "This slide couldn't be rebuilt. Your slide stays as it was.",`, `  failed: "The new one wasn't better, so your slide stays.",`), () => moduleSuite(overlay[LIB])],
   ['an entry without tried is kept', LIB, t => swap(t, " || typeof entry.tried !== 'boolean'", ''), () => moduleSuite(overlay[LIB])],
-  ['a reconnect leaves the spinner', LIB, t => swap(t, " || (kind === 'reconnect' && state === 'rebuilding')", ''), () => storeSuite(overlay[LIB])],
+  ['a new list drops the spinner (a reconnect)', LIB, t => swap(t, "const state: SimpleSlideState = !old || old.state === 'rebuilt' ? 'idle' : old.state", "const state: SimpleSlideState = !old || old.state === 'rebuilt' || old.state === 'rebuilding' ? 'idle' : old.state"), () => storeSuite(overlay[LIB])],
+  ['no 180-second watch', LIB, t => swap(t, 'running.set(k, { requestId, handle: setTimer(() => waited(sessionId, slideId, requestId), waitMs) })', 'running.set(k, { requestId, handle: null })'), () => storeSuite(overlay[LIB])],
+  ['the wait is 60 seconds', LIB, t => swap(t, 'export const SIMPLE_SLIDE_WAIT_MS = 180_000', 'export const SIMPLE_SLIDE_WAIT_MS = 60_000'), () => storeSuite(overlay[LIB])],
+  ['the wait keeps the other buttons blocked', LIB, t => swap(t, "(item.state === 'rebuilding' ? { ...item, tried: true, state: 'idle', note: 'unclear', unsent: false } : item)", "(item.state === 'rebuilding' ? { ...item, note: 'unclear', unsent: false } : item)"), () => storeSuite(overlay[LIB])],
+  ['an answer is given to the try that runs', LIB, t => swap(t, 'const row = outcome && oldId ? entry.rows.find(item => item.slideId === oldId) : undefined', "const row = (outcome && oldId ? entry.rows.find(item => item.slideId === oldId) : undefined) ?? entry.rows.find(item => item.state === 'rebuilding')"), () => storeSuite(overlay[LIB])],
+  ['an answer is matched by its slide_id', LIB, t => swap(t, 'const oldId = text(p[SIMPLE_SLIDE_WIRE.oldSlideId])', 'const oldId = text(p[SIMPLE_SLIDE_WIRE.oldSlideId]) ?? text(p.slide_id)'), () => storeSuite(overlay[LIB])],
+  ["the answer's list is not read", LIB, t => swap(t, "if (entries.has(sessionId)) merge(sessionId, 'answer', p)", ''), () => storeSuite(overlay[LIB])],
+  ['no request_id on the wire', LIB, t => swap(t, ', [SIMPLE_SLIDE_WIRE.requestId]: data.request_id', ''), () => moduleSuite(overlay[LIB])],
+  ['the heading says simpler after a rebuild', LIB, t => swap(t, "const open = rows.filter(row => row.state !== 'rebuilt').map(row => row.n)", 'const open = rows.map(row => row.n)'), () => moduleSuite(overlay[LIB])],
+  ["the card keeps Director's numbers", LIB, t => swap(t, 'const live = placeOf(row.slideId);', "const live = placeOf('');"), () => storeSuite(overlay[LIB])],
+  ['the mark does not tell its number', MARK, t => swap(t, 'store.place(token, slideId, slideNumber)', 'store.place(token, slideId, 3)'), () => stripSuite({ [MARK]: overlay[MARK] }, true)],
+  ['the question is not read out', CARD, t => swap(t, 'role="alert" data-cv2-simple-slide-part="ask"', 'data-cv2-simple-slide-part="ask"'), () => cardSuite({ [CARD]: overlay[CARD] }, true)],
+  ['focus is not moved', CARD, t => swap(t, '?.focus()', ''), () => cardSuite({ [CARD]: overlay[CARD] }, true)],
+  ['focus is taken from the chat box', CARD, t => swap(t, 'if (active && active !== document.body && !active.closest?.("[data-cv2-simple-slides]")) return', ''), () => cardSuite({ [CARD]: overlay[CARD] }, true)],
   ['two exchanges at once', LIB, t => swap(t, "if (entry.rows.some(item => item.state === 'rebuilding')) return false", ''), () => storeSuite(overlay[LIB])],
-  ['exchanged keeps the old id', LIB, t => swap(t, 'slideId: slideId ?? item.slideId, n: n ?? item.n', 'n: n ?? item.n'), () => storeSuite(overlay[LIB])],
+  ['exchanged keeps the old id', LIB, t => swap(t, 'slideId: newId ?? item.slideId, n: n ?? item.n', 'n: n ?? item.n'), () => storeSuite(overlay[LIB])],
   ['the yes is not sent', LIB, t => swap(t, 'if (data.person_said_yes === true) out[SIMPLE_SLIDE_WIRE.yes] = true', ''), () => moduleSuite(overlay[LIB])],
   ['gone keeps the row', LIB, t => swap(t, "if (outcome === 'gone') return null", "if (outcome === 'gone') return item"), () => storeSuite(overlay[LIB])],
   ['the hook reads the frames with the switch off', WS, t => swap(t, 'if (STUDIO_SIMPLE_SLIDE_ENABLED && parsedMessage.session_id === socketSessionId', 'if (parsedMessage.session_id === socketSessionId'), () => socketSuite({ ws: overlay[WS], quick: true })],

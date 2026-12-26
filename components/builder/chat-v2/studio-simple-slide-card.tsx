@@ -4,12 +4,14 @@
  * DECK-1 (26 Dec 2026; CHIEF CA2-1309.6, CA2-1312.4, CA2-1314.3), switch NEXT_PUBLIC_STUDIO_SIMPLE_SLIDE_ENABLED (exact "true", default off): the one card in the chat, where the deck is reported ready, that says
  * which slides came out simpler than planned, with "Rebuild this slide" for each. Built only from the v2 card parts (studio-chat-v2-card-parts.tsx) and their stylesheet (loaded by the Builder page through
  * studio-chat-v2-card-host.tsx): the frame, the button, the busy button, the green and the muted status lines, the action row. No style of its own. The words and the rules are in lib/studio-simple-slide.ts;
- * the card only draws a row's state and calls the store. Off: useStudioSimpleSlides returns null at once and nothing is drawn.
+ * the card only draws a row's state and calls the store. Off: useStudioSimpleSlides returns null at once and nothing is drawn. Slide numbers are the strip's live ones (the store's get); the heading
+ * names the slides still simpler than planned, or that they were rebuilt (CHIEF CA2-1328.2d). The question after `edited` is read out (role alert) and keyboard focus goes to "Keep my slide" when it was in the
+ * card or lost with the control that held it, never away from where the person is (CA2-1328.2e).
  */
-import React, { useEffect, useState } from "react"
+import React, { useEffect, useRef, useState } from "react"
 import { Check, Info, Loader2, Minus, RefreshCw } from "lucide-react"
-import { SIMPLE_SLIDE_WORDS as W, STUDIO_SIMPLE_SLIDE_ENABLED, simpleSlideCanRebuild, simpleSlideNoteWords, studioSimpleSlides, type SimpleSlideEntry, type SimpleSlideRow, type SimpleSlideStore } from "@/lib/studio-simple-slide"
-import { ChatV2ActionRow, ChatV2Button, ChatV2Card, ChatV2Text, CV2_ICON, CV2_SMALL_ICON } from "./studio-chat-v2-card-parts"
+import { SIMPLE_SLIDE_WORDS as W, STUDIO_SIMPLE_SLIDE_ENABLED, simpleSlideCanRebuild, simpleSlideFocusTo, simpleSlideHeading, simpleSlideNoteWords, studioSimpleSlides, type SimpleSlideEntry, type SimpleSlideRow, type SimpleSlideState, type SimpleSlideStore } from "@/lib/studio-simple-slide"
+import { ChatV2ActionRow, ChatV2Button, ChatV2Card, CV2_ICON, CV2_SMALL_ICON } from "./studio-chat-v2-card-parts"
 
 /** This session's list (null with the switch off, or when no slide is listed). */
 export function useStudioSimpleSlides(sessionId: string | null | undefined, store: SimpleSlideStore = studioSimpleSlides): SimpleSlideEntry | null {
@@ -23,6 +25,21 @@ export function useStudioSimpleSlides(sessionId: string | null | undefined, stor
   return STUDIO_SIMPLE_SLIDE_ENABLED ? entry : null
 }
 
+/** Keyboard focus after a row changes (see simpleSlideFocusTo): only while it is in this card or was lost with the control that held it. */
+function useRowFocus(row: SimpleSlideRow) {
+  const was = useRef<SimpleSlideState>(row.state)
+  useEffect(() => {
+    const before = was.current
+    was.current = row.state
+    const target = simpleSlideFocusTo(before, row.state)
+    if (!target || typeof document === "undefined") return
+    const active = document.activeElement as HTMLElement | null
+    if (active && active !== document.body && !active.closest?.("[data-cv2-simple-slides]")) return // the person is elsewhere (the chat box): the focus stays there
+    const controls = Array.from(document.querySelectorAll<HTMLElement>(`[data-cv2-simple-slide-part="${target}"]`))
+    controls.find(control => control.getAttribute("data-cv2-simple-slide-row") === row.slideId)?.focus()
+  }, [row.state, row.slideId])
+}
+
 function RowState({ row, sessionId, store, busy, canSend }: { row: SimpleSlideRow; sessionId: string; store: SimpleSlideStore; busy: boolean; canSend: boolean }) {
   const part = (name: string) => ({ "data-cv2-simple-slide-part": name })
   if (row.state === "rebuilding") {
@@ -32,13 +49,14 @@ function RowState({ row, sessionId, store, busy, canSend }: { row: SimpleSlideRo
   if (row.state === "ask") return null // drawn under the row: the question and its two buttons
   if (!simpleSlideCanRebuild(row) || !canSend) return null // tried: Director counted the one free try (a failed try is not counted: the button stays)
   return (
-    <ChatV2Button icon={<RefreshCw {...CV2_SMALL_ICON} />} disabled={busy} attrs={{ ...part("rebuild"), "aria-label": W.rebuildLabel(row.n) }} onClick={() => { store.press(sessionId, row.slideId) }}>
+    <ChatV2Button icon={<RefreshCw {...CV2_SMALL_ICON} />} disabled={busy} attrs={{ ...part("rebuild"), "data-cv2-simple-slide-row": row.slideId, "aria-label": W.rebuildLabel(row.n) }} onClick={() => { store.press(sessionId, row.slideId) }}>
       {W.rebuild}
     </ChatV2Button>
   )
 }
 
 function Row({ row, named, sessionId, store, busy, canSend }: { row: SimpleSlideRow; named: boolean; sessionId: string; store: SimpleSlideStore; busy: boolean; canSend: boolean }) {
+  useRowFocus(row)
   const state = <RowState row={row} sessionId={sessionId} store={store} busy={busy} canSend={canSend} />
   const head = named
     ? <div data-cv2-card-actions=""><span data-cv2-simple-slide-name="">{W.row(row.n)}</span>{state}</div>
@@ -48,10 +66,10 @@ function Row({ row, named, sessionId, store, busy, canSend }: { row: SimpleSlide
       {head}
       {row.state === "ask" ? (
         <>
-          <ChatV2Text>{W.editedAsk}</ChatV2Text>
+          <p data-cv2-card-text="body" role="alert" data-cv2-simple-slide-part="ask">{W.editedAsk}</p>
           <ChatV2ActionRow label={W.editedAsk} items={[
-            { key: "yes", label: W.editedYes, main: true, disabled: busy, attrs: { "data-cv2-simple-slide-part": "yes", "aria-label": `${W.editedYes}: ${W.row(row.n)}` }, onSelect: () => { store.confirm(sessionId, row.slideId, true) } },
-            { key: "no", label: W.editedNo, attrs: { "data-cv2-simple-slide-part": "no", "aria-label": `${W.editedNo}: ${W.row(row.n)}` }, onSelect: () => { store.confirm(sessionId, row.slideId, false) } },
+            { key: "yes", label: W.editedYes, main: true, disabled: busy, attrs: { "data-cv2-simple-slide-part": "yes", "data-cv2-simple-slide-row": row.slideId, "aria-label": `${W.editedYes}: ${W.row(row.n)}` }, onSelect: () => { store.confirm(sessionId, row.slideId, true) } },
+            { key: "no", label: W.editedNo, attrs: { "data-cv2-simple-slide-part": "no", "data-cv2-simple-slide-row": row.slideId, "aria-label": `${W.editedNo}: ${W.row(row.n)}` }, onSelect: () => { store.confirm(sessionId, row.slideId, false) } },
           ]} />
         </>
       ) : null}
@@ -66,7 +84,7 @@ export function StudioSimpleSlideCard({ sessionId, store = studioSimpleSlides }:
   const entry = useStudioSimpleSlides(sessionId, store)
   if (!entry || !sessionId || entry.rows.length === 0) return null
   const rows = entry.rows
-  const heading = rows.length === 1 ? W.one(rows[0].n) : W.several(rows.map(row => row.n))
+  const heading = simpleSlideHeading(rows)
   const busy = rows.some(row => row.state === "rebuilding")
   const canSend = Boolean(entry.presentationId)
   const common = { sessionId, store, busy, canSend }
