@@ -37,7 +37,7 @@ import { BASE_ENV } from './studio-chat-harness/profiles.mjs'
 import * as extract from './studio-chat-harness/page-extract.mjs'
 import * as strip from './studio-app-text-strip.mjs'
 import { SIMPLE_SLIDE_SCOPE_FILES, stripSimpleSlide } from './studio-simple-slide-strip.mjs' // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): its lines come out of every file this proof reads, its files out of the committed diff
-import { stripHighLightOnly } from './studio-high-light-only-strip.mjs' // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads
+import { HIGH_LIGHT_ONLY_SCOPE_FILES, stripHighLightOnly } from './studio-high-light-only-strip.mjs' // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -1156,7 +1156,7 @@ function sourceSuite() {
   ok(JSON.parse(read('package.json')).scripts['test:studio-app-text'] === 'node scripts/test-studio-app-text.mjs', 'package.json has the test script')
   if (hasBase) {
     // The COMMITTED diff only (BASE..HEAD, as the older pins read it): the working tree is not read, because other proofs running beside this one leave their own receipts in it.
-    const changed = git('diff', '--name-only', `${strip.APP_TEXT_BASE_COMMIT}`, 'HEAD').split('\n').filter(Boolean).filter(file => !SIMPLE_SLIDE_SCOPE_FILES.has(file) || strip.APP_TEXT_SCOPE_FILES.has(file)) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): its own files are a later change's, not this one's
+    const changed = git('diff', '--name-only', `${strip.APP_TEXT_BASE_COMMIT}`, 'HEAD').split('\n').filter(Boolean).filter(file => !(SIMPLE_SLIDE_SCOPE_FILES.has(file) || HIGH_LIGHT_ONLY_SCOPE_FILES.has(file)) || strip.APP_TEXT_SCOPE_FILES.has(file)) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): its own files are a later change's, not this one's // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): so are this change's
     const allowed = new Set([...strip.APP_TEXT_SCOPE_FILES])
     eq(changed.filter(file => !allowed.has(file)), [], 'the committed diff against uat holds this change\'s files only')
     if (changed.length > 0) eq([...allowed].filter(file => !changed.includes(file)), [], 'and every file of this change is in it')
