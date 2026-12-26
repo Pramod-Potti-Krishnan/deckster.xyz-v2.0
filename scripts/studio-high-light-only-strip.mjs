@@ -44,6 +44,7 @@ export const HIGH_LIGHT_ONLY_TAUGHT_TESTS = [
   'scripts/test-studio-chat-v2-mid-c.mjs',
   'scripts/test-studio-chat-v2-mid-d.mjs',
   'scripts/test-studio-chat-v2.mjs',
+  'scripts/test-studio-connectors-gdrive-composer.mjs',
 ]
 
 /** Every existing file that gets marked lines. */
