@@ -25,11 +25,12 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { stripStudioThemeAutoPaletteMode } from './studio-theme-auto-palette-mode-strip.mjs' // LATER-CHANGES: registry read (STUDIO-THEME-AUTO-PALETTE-MODE): this test reads page.tsx through the strip of the change registered after it
 import { stripStudioThemeAutoPaletteModeReload } from './studio-theme-auto-palette-mode-reload-strip.mjs' // LATER-CHANGES: registry read (STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD)
+import { stripHighLightOnly } from './studio-high-light-only-strip.mjs' // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads
 
 const repoRoot = process.env.P2C_ROOT
   ? path.resolve(process.env.P2C_ROOT)
   : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = rel => stripStudioThemeAutoPaletteMode(rel, stripStudioThemeAutoPaletteModeReload(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // LATER-CHANGES: registry read (STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD)
+const read = rel => stripStudioThemeAutoPaletteMode(rel, stripStudioThemeAutoPaletteModeReload(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))) // LATER-CHANGES: registry read (STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD) // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's
 const FLAG = 'NEXT_PUBLIC_THEME_DARK_MODE_ENABLED'
 const SHELL = 'NEXT_PUBLIC_STUDIO_V4_SHELL'
 const PICKER = 'NEXT_PUBLIC_STUDIO_THEME_PICKER_V2'
