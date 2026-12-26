@@ -32,6 +32,10 @@ export const SIMPLE_SLIDE_FILES = [HOOK, THREAD, STRIP]
 
 /** [the text a line has now, the text it had before] for each line of an older proof this change rewrites (put back before the marked lines come out). */
 export const SIMPLE_SLIDE_REWRITES = {
+  'scripts/test-studio-rail-add-slide.mjs': [
+    ["    assert.equal(changed(STRIP).filter(line => line.startsWith('+') && !/(?<![\\w-])STUDIO-TEMPLATE-MATCH(?![\\w-])/.test(line) && !/(?<![\\w-])STUDIO-SIMPLE-SLIDE(?![\\w-])/.test(line)).length, 2 + 3 + 1 + 1, 'the strip gains two imports, the prop, its destructuring and the footer') // LATER-CHANGES: registry read (STUDIO-TEMPLATE-MATCH): the template match's three marked strip lines are pinned by scripts/test-studio-template-match.mjs, so they are not counted here // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): its two marked strip lines (the import and the mark) are its own; scripts/test-studio-simple-slide.mjs pins them",
+      "    assert.equal(changed(STRIP).filter(line => line.startsWith('+') && !/(?<![\\w-])STUDIO-TEMPLATE-MATCH(?![\\w-])/.test(line)).length, 2 + 3 + 1 + 1, 'the strip gains two imports, the prop, its destructuring and the footer') // LATER-CHANGES: registry read (STUDIO-TEMPLATE-MATCH): the template match's three marked strip lines are pinned by scripts/test-studio-template-match.mjs, so they are not counted here"],
+  ],
   'scripts/test-studio-chat-v2-mid-a.mjs': [
     ["const read = rel => stripAppText(rel, stripSimpleSlide(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first",
       "const read = rel => stripAppText(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above"],
@@ -53,7 +57,7 @@ export const SIMPLE_SLIDE_REWRITES = {
 /** The older proofs this change teaches: one marked import, and their `read` line (and, where they read git, their committed-diff line) rewritten so that files are read without this change's lines first. Each
  *  rewritten line is in SIMPLE_SLIDE_REWRITES with the text it had, put back before the marked lines come out. Composed INNERMOST: this change is the newest, its strip runs first, the older strips see the files as
  *  they were. */
-export const SIMPLE_SLIDE_PIN_FILES = ['scripts/test-studio-app-text.mjs', 'scripts/test-studio-chat-v2-fix-s.mjs', 'scripts/test-studio-chat-v2-mid-a.mjs']
+export const SIMPLE_SLIDE_PIN_FILES = ['scripts/test-studio-app-text.mjs', 'scripts/test-studio-chat-v2-fix-s.mjs', 'scripts/test-studio-chat-v2-mid-a.mjs', 'scripts/test-studio-rail-add-slide.mjs']
 
 /** New files (no base text to put back). */
 export const SIMPLE_SLIDE_NEW_FILES = [

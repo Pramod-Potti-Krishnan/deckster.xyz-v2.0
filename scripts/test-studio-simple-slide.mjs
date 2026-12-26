@@ -623,11 +623,13 @@ function sourcesSuite() {
   eq(Object.keys(strip.SIMPLE_SLIDE_REWRITES).sort(), [...strip.SIMPLE_SLIDE_PIN_FILES].sort(), 'each taught proof has its put-back lines, and nothing else does')
   for (const rel of strip.SIMPLE_SLIDE_PIN_FILES) {
     const lines = read(rel).split('\n')
-    eq(lines.filter(line => /^import \{[^}]*\bstripSimpleSlide\b[^}]*\} from '\.\/studio-simple-slide-strip\.mjs' \/\/ STUDIO-SIMPLE-SLIDE/.test(line)).length, 1, `${rel}: one marked import`)
+    const importsStrip = strip.SIMPLE_SLIDE_REWRITES[rel].some(([has]) => /\b(stripSimpleSlide|SIMPLE_SLIDE_SCOPE_FILES)\b/.test(has))
+    eq(lines.filter(line => /^import \{[^}]*\bstripSimpleSlide\b[^}]*\} from '\.\/studio-simple-slide-strip\.mjs' \/\/ STUDIO-SIMPLE-SLIDE/.test(line)).length, importsStrip ? 1 : 0, `${rel}: one marked import where a line uses the strip, else none`)
     for (const [has, was] of strip.SIMPLE_SLIDE_REWRITES[rel]) {
       eq(lines.filter(line => line === has).length, 1, `${rel}: the rewritten line is there once`)
       ok(strip.SIMPLE_SLIDE_MARKER_RE.test(has) && !strip.SIMPLE_SLIDE_MARKER_RE.test(was), `${rel}: the new line is marked, the old one is not`)
-      ok(has.startsWith(was.replace(/ \/\/ .*$/, '').replace(/(fs\.)?readFileSync\(.*$/, '').replace(/\.filter\(Boolean\).*$/, '')), `${rel}: the line only wraps what it had (same start)`)
+      const added = (() => { let at = 0; for (const ch of has) if (ch === was[at]) at++; return at === was.length })()
+      ok(added && has.length > was.length, `${rel}: the old line is the new one with characters only added (nothing of it is lost)`)
     }
     if (hasBase) ok(git('diff', '--unified=0', strip.SIMPLE_SLIDE_BASE_COMMIT, '--', rel).split('\n').filter(line => line.startsWith('-') && !line.startsWith('---')).length === strip.SIMPLE_SLIDE_REWRITES[rel].length, `${rel}: only the rewritten lines are changed`)
   }
