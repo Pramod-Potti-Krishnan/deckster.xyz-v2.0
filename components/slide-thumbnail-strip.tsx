@@ -43,6 +43,7 @@ import { RailAddSlideButton, type RailAddSlideProps } from './studio-rail-add-sl
 import './studio-thumbnails.css'
 import { STUDIO_TEMPLATE_MATCH_ENABLED } from '@/lib/studio-template-match' // STUDIO-TEMPLATE-MATCH
 import { StudioTemplateMatchChip } from '@/components/builder/studio-template-match-chip' // STUDIO-TEMPLATE-MATCH
+import { STUDIO_SIMPLE_SLIDE_ENABLED } from '@/lib/studio-simple-slide'; import { StudioSimpleSlideMark } from './studio-simple-slide-mark' // STUDIO-SIMPLE-SLIDE (DECK-1, NEXT_PUBLIC_STUDIO_SIMPLE_SLIDE_ENABLED, default off): the "Simpler" mark on a slide that came out simpler than planned
 
 const STUDIO_THUMBNAILS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
 /** PASS2 rail v2 (flag NEXT_PUBLIC_STUDIO_SLIDE_RAIL_V2, default off): Studio shell only; its look is all in studio-thumbnails.css. */
@@ -780,6 +781,7 @@ export function SlideThumbnailStrip({
           <ThumbnailFailureDetails slideNumber={visualNumber} kind="refine" reason={refineJob.errors?.filter(Boolean).join('; ') || 'Refinement failed'} />
         )}
         {STUDIO_THUMBNAILS && slide.thumbnailLag && thumbnailUrl && !isRefining && <StudioThumbnailLagCue reason={slide.thumbnailLag} />}{/* NEXT_PUBLIC_STUDIO_THUMBNAIL_LAST_GOOD (default off): "May lag" over a preview that is the slide's last good one; a sibling of the button, over the preview's corner, no pointer events */}
+        {STUDIO_SIMPLE_SLIDE_ENABLED && STUDIO_THUMBNAILS && slide.slideId ? <StudioSimpleSlideMark slideId={slide.slideId} slideNumber={visualNumber} /> : null}{/* STUDIO-SIMPLE-SLIDE: the "Simpler" mark until the slide is rebuilt; a sibling of the button like the cue above, no pointer events. Off: nothing */}
         {/* F9-A: live mini-preview for a card that will never get a thumbnail. The last child of the card, so no existing
             sibling changes position; a sibling of the button, not inside it (an iframe is not valid button content). It
             lies over the preview area and takes no pointer events, so the card's click, drag and keyboard behaviour stay

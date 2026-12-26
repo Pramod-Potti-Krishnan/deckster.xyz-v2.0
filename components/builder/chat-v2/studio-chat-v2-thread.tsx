@@ -22,6 +22,7 @@ import { CHAT_V2_THREAD_WORDS } from "@/lib/studio-chat-v2-thread" // CHAT-V2-FI
 import { useStudioCompanion } from "@/hooks/use-studio-companion" // CHAT-V2-FIX-K
 import { keepRootUnscrolled, scrollViewportToEnd } from "@/components/builder/chat-v2/studio-chat-v2-fix-s" // CHAT-V2-FIX-S (PK-2012-P slice S; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the thread scrolls its viewport only, never the ScrollArea root above it
 import { CHAT_V2_TRAIL_WORDS, chatV2TrailOutlineWords, chatV2TrailSlideCount, studioChatV2Trail, type ChatV2TrailEntry } from "@/lib/studio-chat-v2-trail" // CHAT-V2-FIX-F (PK-2012-P slice F, F3; NEXT_PUBLIC_STUDIO_CHAT_V2, default off): what the reopened deck's saved rows and Director's sync said
+import { simpleSlideCardAt, simpleSlideThreadRow } from "@/lib/studio-simple-slide"; import { StudioSimpleSlideCard, useStudioSimpleSlides } from "@/components/builder/chat-v2/studio-simple-slide-card" // STUDIO-SIMPLE-SLIDE (DECK-1, NEXT_PUBLIC_STUDIO_SIMPLE_SLIDE_ENABLED, default off): the card that names the slides simpler than planned, where the deck is reported ready
 
 export { studioChatV2On } from "@/lib/studio-chat-v2-thread"
 
@@ -361,6 +362,7 @@ export function StudioChatV2Thread(props: StudioChatV2ThreadProps) {
   const { rows, sessionId, removedIds, fadingIds, historicalActions, building = false, restoring = false, strawmanChat = false, messagesEndRef, renderAsk, renderBulk, renderOutline, renderUndo } = props
   const now = props.now ?? Date.now
   const chatV2FixF = useChatV2FixFTrail(sessionId) // CHAT-V2-FIX-F: this session's restore (saved row ids) and Director's sync; null until a reopened deck is restored
+  const simpleSlides = useStudioSimpleSlides(sessionId) // STUDIO-SIMPLE-SLIDE: this session's slides simpler than planned (Director's list); null with the switch off or when none is listed
   const rootRef = useRef<HTMLDivElement>(null)
   // an outline gate the build moved past stays "started on its own" for this page load after the build (the policy marks it an earlier step once the deck is final)
   const autoSeen = useRef(new Set<string>())
@@ -414,6 +416,8 @@ export function StudioChatV2Thread(props: StudioChatV2ThreadProps) {
   }
 
   const drawn = rows.map(draw)
+  const simpleSlideAt = simpleSlides ? simpleSlideCardAt(rows.map((row, i) => simpleSlideThreadRow(row, drawn[i] !== null, simpleSlides.anchorId))) : -1 // STUDIO-SIMPLE-SLIDE: after Maya's reply that reported the deck ready (-1: no such row here)
+  if (simpleSlideAt >= 0) drawn[simpleSlideAt] = { speaker: "maya", key: drawn[simpleSlideAt]?.key ?? String(rows[simpleSlideAt].message_id || rows[simpleSlideAt].id), node: <>{drawn[simpleSlideAt]?.node}<StudioSimpleSlideCard sessionId={sessionId} /></> } // STUDIO-SIMPLE-SLIDE: the card closes that reply
   const drawnCount = drawn.filter(Boolean).length
   const before = rows.map((_, i) => props.notesBefore?.(i) ?? null)
   const after = rows.map((_, i) => props.notesAfter?.(i) ?? null)
@@ -472,6 +476,7 @@ export function StudioChatV2Thread(props: StudioChatV2ThreadProps) {
         )
       })}
       {showLoading ? null : props.starters}
+      {simpleSlides && simpleSlideAt < 0 && !showLoading ? <StudioSimpleSlideCard sessionId={sessionId} /> : null}{/* STUDIO-SIMPLE-SLIDE: no deck-ready row in the thread (a reload whose rows hold none): the card at the end */}
       {props.tail}
       {waitingWords ? <WaitingLine words={waitingWords} now={now} /> : null}
       {props.recovery}

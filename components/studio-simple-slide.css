@@ -1,0 +1,6 @@
+/* DECK-1 STUDIO-SIMPLE-SLIDE (NEXT_PUBLIC_STUDIO_SIMPLE_SLIDE_ENABLED, default off): the corner of the "Simpler" mark on a rail card. Its look is the "May lag" cue's (.studio-thumbnail-lag-cue in
+   studio-thumbnail-last-good.css: the rail's own --st-* tokens, which switch for .dark), nothing new. Every rule is keyed to [data-studio-simple-slide-mark], which only the switch draws, so with it off no rule
+   here can match. The mark sits at the preview's top-right corner, like the cue: at the card's top in the classic rail, under the 24 px title row in rail v2; when the classic rail also shows the cue there,
+   the mark sits under it. The top-left is the "No preview" / "Preview loading" label's, the bottom-left the template chip's, the bottom-right the selection check's. */
+[data-studio-rail-v2="true"] .studio-thumbnail-lag-cue[data-studio-simple-slide-mark] { top: 28px; }
+[data-studio-thumbnail-strip="true"]:not([data-studio-rail-v2="true"]) [data-studio-thumbnail-lag] ~ .studio-thumbnail-lag-cue[data-studio-simple-slide-mark] { top: 22px; }
