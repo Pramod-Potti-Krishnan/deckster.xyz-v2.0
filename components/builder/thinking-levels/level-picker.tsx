@@ -7,6 +7,7 @@ import * as SliderPrimitive from "@radix-ui/react-slider"
 import { Gauge, RotateCcw } from "lucide-react"
 import { type AgentPlan } from "@/lib/studio-agent-mode"
 import { LEVEL_COPY, levelPick, stopLine, thinkingView, type ThinkingLevel, type ThinkingView } from "@/lib/studio-thinking-levels"
+import { HIGH_LIGHT_ONLY_ENABLED, levelHeld, stopReason, useHighLightOnlyFacts, viewWithLightOnly } from "@/lib/studio-high-light-only" // HIGH-LIGHT-ONLY
 // The slider, popover and sheet classes below (mpick-*) are the model picker's: their stylesheets are in the bundle through the composer's own ModelPicker import, so they are not imported again here.
 import "./level-picker.css"
 
@@ -44,16 +45,18 @@ export function LevelPicker({ value, plan, disabled, className, onChange }: Leve
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<number | null>(null)
   const sheet = useSheet()
-  const view = thinkingView(value, plan)
+  const lightOnly = HIGH_LIGHT_ONLY_ENABLED ? useHighLightOnlyFacts() : null // HIGH-LIGHT-ONLY
+  const view = lightOnly ? viewWithLightOnly(thinkingView(value, plan), value, lightOnly.theme) : thinkingView(value, plan) // HIGH-LIGHT-ONLY
   function choose(level: ThinkingLevel) {
     setDraft(null)
     setTimeout(() => setDraft(null), 0) // the slider reports its last move once more after a commit (Radix orders its two callbacks that way): without this a position the plan cannot use would stay under the thumb
     if (level === value) return
+    if (lightOnly && levelHeld(true, level, lightOnly.theme, value)) return // HIGH-LIGHT-ONLY
     const pick = levelPick(level, plan)
     if (pick) onChange(pick.level)
   }
   const dragged = draft !== null ? view.stops[draft] : undefined
-  const shown: ThinkingView = dragged ? { ...view, title: dragged.label, line: stopLine(dragged.id, plan), valueText: `${dragged.label}. ${stopLine(dragged.id, plan)}` } : view // while the thumb moves the title and the line follow it; only a commit chooses
+  const shown: ThinkingView = dragged ? { ...view, title: dragged.label, line: stopReason(dragged) ?? stopLine(dragged.id, plan), valueText: `${dragged.label}. ${stopReason(dragged) ?? stopLine(dragged.id, plan)}` } : view // while the thumb moves the title and the line follow it; only a commit chooses // HIGH-LIGHT-ONLY: a held stop says why
   return <LevelPickerView
     view={shown} level={value} disabled={disabled} className={className} sheet={sheet} draft={draft} open={open} onOpenChange={setOpen}
     onDraft={setDraft} onCommit={index => { const stop = view.stops[index]; if (stop) choose(stop.id); else setDraft(null) }} onReset={() => choose("auto")} />

@@ -99,6 +99,7 @@
 [data-studio-theme-picker="v2"] .stpv2-card:not(:disabled):hover { border-color: var(--stp-accent); }
 [data-studio-theme-picker="v2"] .stpv2-card[aria-pressed="true"] { border-color: var(--stp-accent); background: var(--stp-active); box-shadow: 0 0 0 1px var(--stp-accent); }
 [data-studio-theme-picker="v2"] .stpv2-card:disabled { opacity: 1; cursor: default; }
+[data-studio-theme-picker="v2"] .stpv2-card[data-studio-theme-held="true"] { opacity: .5; cursor: not-allowed; } /* HIGH-LIGHT-ONLY: a dark theme held back at High and Extra High (the dark toggle's greyed look) */
 [data-studio-theme-picker="v2"] .stpv2-tile { display: flex; height: 60px; border-radius: 7px; overflow: hidden; border: 1px solid var(--stp-line); }
 [data-studio-theme-picker="v2"] .stpv2-tile-content { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: center; gap: 6px; padding: 0 12px; }
 [data-studio-theme-picker="v2"] .stpv2-tile-aa { font-size: 22px; line-height: 1; font-weight: 600; letter-spacing: -.5px; }

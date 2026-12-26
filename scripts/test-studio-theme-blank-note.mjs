@@ -19,11 +19,12 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { stripHighLightOnly } from './studio-high-light-only-strip.mjs' // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads
 
 const treeRoot = process.env.THEME_BLANK_NOTE_ROOT
   ? path.resolve(process.env.THEME_BLANK_NOTE_ROOT)
   : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = file => fs.readFileSync(path.join(treeRoot, file), 'utf8')
+const read = file => stripHighLightOnly(file, fs.readFileSync(path.join(treeRoot, file), 'utf8')) // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's
 const FLAG = 'NEXT_PUBLIC_STUDIO_THEME_BLANK_NOTE'
 const V2 = 'NEXT_PUBLIC_STUDIO_THEME_PICKER_V2'
 const DROPDOWN = 'NEXT_PUBLIC_STUDIO_THEME_DROPDOWN'

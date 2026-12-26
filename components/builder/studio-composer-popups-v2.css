@@ -36,6 +36,7 @@
 [data-studio-composer-dd="true"] .stpdd-option[data-active="true"] { background: var(--sco-surface); box-shadow: inset 0 0 0 1px var(--sco-line); }
 [data-studio-composer-dd="true"] .stpdd-option[aria-selected="true"] { background: var(--sco-active); box-shadow: inset 0 0 0 1px var(--sco-accent); }
 [data-studio-composer-dd="true"] .stpdd-option[data-muted="true"] .stpdd-option-label { opacity: .72; }
+[data-studio-composer-dd="true"] .stpdd-option[data-blocked="true"] { opacity: .5; cursor: not-allowed; } /* HIGH-LIGHT-ONLY: a dark theme held back at High and Extra High (the dark toggle's greyed look) */
 [data-studio-composer-dd="true"] .stpdd-option-name { display: flex; align-items: center; flex-wrap: wrap; grid-column: 1; grid-row: 1; min-width: 0; gap: 0 8px; }
 [data-studio-composer-dd="true"] .stpdd-option-label { overflow-wrap: anywhere; }
 [data-studio-composer-dd="true"] .stpdd-swatches { grid-column: 2; grid-row: 1; }

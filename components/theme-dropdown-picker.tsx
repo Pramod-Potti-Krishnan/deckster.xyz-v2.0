@@ -28,6 +28,8 @@ export type ThemeDropdownOption = {
   search?: string
   /** PASS2-COMPOSER-POPUPS: drawn quieter (an option that is listed but cannot be used yet). */
   muted?: boolean
+  /** HIGH-LIGHT-ONLY: why this option cannot be chosen now (High or Extra High is chosen and the theme is dark). Drawn greyed, aria-disabled, with the reason as its tooltip; a click or Enter on it does nothing. Absent: a normal option. */ // HIGH-LIGHT-ONLY
+  blocked?: string // HIGH-LIGHT-ONLY
 }
 
 /**
@@ -329,6 +331,7 @@ export function ThemeDropdownPicker({
     setHighlightId(null)
   }
   const choose = (id: string) => {
+    if (options.some(option => option.id === id && option.blocked)) return // HIGH-LIGHT-ONLY
     close()
     onSelect(id)
   }
@@ -347,7 +350,8 @@ export function ThemeDropdownPicker({
       data-active={option.id === highlighted?.id ? 'true' : undefined}
       {...(option.muted ? { 'data-muted': 'true' } : {})}
       data-studio-theme-preset={option.id}
-      title={option.hint}
+      title={option.blocked ?? option.hint} // HIGH-LIGHT-ONLY
+      {...(option.blocked ? { 'aria-disabled': true, 'data-blocked': 'true' } : {})} // HIGH-LIGHT-ONLY
       className="stpdd-option"
       onMouseMove={() => { if (option.id !== highlighted?.id) setHighlightId(option.id) }}
       onClick={() => choose(option.id)}

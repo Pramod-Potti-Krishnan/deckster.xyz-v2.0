@@ -34,6 +34,7 @@ import * as stripModule from './studio-levels-direct-live-strip.mjs'
 import * as levelsStrip from './studio-thinking-levels-strip.mjs'
 import * as heroOnlyStrip from './studio-replace-picture-hero-only-strip.mjs'
 import * as registry from './studio-later-changes.mjs'
+import { stripHighLightOnly } from './studio-high-light-only-strip.mjs' // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads
 
 const { BASE_COMMIT, LEVELS_DIRECT_LIVE_FLAGS: FLAGS, LEVELS_DIRECT_LIVE_MARKER_RE: MARKER_RE, LEVELS_DIRECT_LIVE_SUBJECT: SUBJECT, LEVELS_DIRECT_LIVE_FILES: APP_FILES, LEVELS_DIRECT_LIVE_NEW_FILES: NEW_FILES, LEVELS_DIRECT_LIVE_EDITS: EDITS, LEVELS_DIRECT_LIVE_PIN_EDITS: PIN_EDITS,
   LEVELS_DIRECT_LIVE_PIN_FILES: PIN_FILES, LEVELS_DIRECT_LIVE_PIN_MARK: PIN_MARK, LEVELS_DIRECT_LIVE_LIB_FLAGS: LIB_FLAGS, LEVELS_DIRECT_LIVE_SCOPE_FILES: SCOPE, LEVELS_DIRECT_LIVE_ENV_BLOCK: ENV_BLOCK } = stripModule
@@ -43,7 +44,7 @@ const PREVIEW = 'NEXT_PUBLIC_STUDIO_THINKING_LEVELS_DIRECT_PREVIEW'
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
 const nodeRequire = createRequire(path.join(root, 'package.json'))
-const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
+const read = rel => stripHighLightOnly(rel, fs.readFileSync(path.join(root, rel), 'utf8')) // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 })
 const baseCache = new Map()
 const baseText = rel => { if (!baseCache.has(rel)) baseCache.set(rel, git('show', `${BASE_COMMIT}:${rel}`)); return baseCache.get(rel) }

@@ -9,6 +9,7 @@ import { SavedThemePicker } from './studio-saved-theme-picker'
 import { STUDIO_THEME_SAVED_CHIPS_ENABLED } from '@/lib/studio-theme-saved-chips'
 import { STUDIO_THEME_DELETE_UNDO_ENABLED, STUDIO_THEME_DELETE_UNDO_MS, themeDeleteUndo } from '@/lib/studio-theme-delete-undo'
 import { STUDIO_THEME_PLAIN_WORDS_ENABLED, themePlainDescription, themeSearchText } from '@/lib/studio-theme-plain-words'
+import { HIGH_LIGHT_ONLY_ENABLED, HIGH_LIGHT_ONLY_REASON, isHighLevel, optionsWithLightOnly, presetHeld, savedThemeHeld, useHighLightOnlyFacts } from '@/lib/studio-high-light-only' // HIGH-LIGHT-ONLY
 import './studio-theme-menu.css'
 import './studio-composer-popups-v2.css'
 
@@ -130,6 +131,10 @@ async function showUndoToast(name: string, onUndo: () => void): Promise<(() => v
 
 function StudioThemeMenuView(p: StudioThemeMenuProps) {
   const mutationBusy = p.mutation?.phase === 'loading'
+  const lightOnly = HIGH_LIGHT_ONLY_ENABLED ? useHighLightOnlyFacts() : null // HIGH-LIGHT-ONLY (NEXT_PUBLIC_STUDIO_HIGH_LEVELS_LIGHT_ONLY_ENABLED): at High and Extra High a dark theme is greyed, with the reason; the choice already made stays
+  const presetHeldNow = (id: string): boolean => Boolean(lightOnly && presetHeld(true, lightOnly.level, id, p.selection.mode === 'preset' && p.selection.preset_id === id && !p.selectedId)) // HIGH-LIGHT-ONLY
+  const savedHeldNow = (id: string): boolean => Boolean(lightOnly && savedThemeHeld(true, lightOnly.level, p.themes.find(theme => theme.id === id)?.theme_payload, p.selectedId === id)) // HIGH-LIGHT-ONLY
+  const heldRow = (id: string): string | undefined => ((id.startsWith('preset:') && presetHeldNow(id.slice(7))) || (id.startsWith('saved:') && savedHeldNow(id.slice(6))) ? HIGH_LIGHT_ONLY_REASON : undefined) // HIGH-LIGHT-ONLY
   const busyProps = { 'aria-disabled': mutationBusy ? true : undefined, 'aria-busy': mutationBusy ? true : undefined }
   const notices = <>
     {p.lockReason && <p className="studio-theme-note">{p.lockReason}</p>}
@@ -144,7 +149,7 @@ function StudioThemeMenuView(p: StudioThemeMenuProps) {
     <span role="status" aria-live="polite">{p.deleteUndo ? `Theme deleted: ${p.deleteUndo.name}. Undo is available for ${STUDIO_THEME_DELETE_UNDO_MS / 1000} seconds.` : ''}</span>
     {p.deleteUndo && <button type="button" data-studio-theme-action="undo-delete" aria-label={`Undo deleting ${p.deleteUndo.name}`} autoFocus onClick={p.deleteUndo.onUndo}>Undo</button>}
   </div>
-  const noticesAndUndo = deleteUndoNotice ? <>{notices}{deleteUndoNotice}</> : notices
+  const noticesAndUndo = lightOnly && isHighLevel(lightOnly.level) ? <>{deleteUndoNotice ? <>{notices}{deleteUndoNotice}</> : notices}<p role="status" data-studio-theme-high-light-only="true" className="studio-theme-note">{HIGH_LIGHT_ONLY_REASON}</p></> : deleteUndoNotice ? <>{notices}{deleteUndoNotice}</> : notices // HIGH-LIGHT-ONLY
   const refreshButton = <button type="button" data-studio-theme-read-refresh="true" aria-label={p.readFailed ? 'Retry loading saved themes' : 'Refresh saved themes'} disabled={p.locked} aria-disabled={p.readBusy ? true : undefined} aria-busy={p.readBusy ? true : undefined} onClick={p.onRefresh}>
       {p.readBusy && <Loader2 aria-hidden="true" className="studio-theme-spinner" />}{p.readFailed ? 'Retry' : 'Refresh'}
     </button>
@@ -158,7 +163,7 @@ function StudioThemeMenuView(p: StudioThemeMenuProps) {
     <input type="color" aria-label="Brand color" value={isValidThemeHex(p.hex) ? p.hex : '#1e40af'} onChange={event => p.onHex(event.target.value)} disabled={p.locked} />
     <input aria-label="Brand hex color" placeholder="#1e40af" value={p.hex} onChange={event => p.onHex(event.target.value)} disabled={p.locked} />
   </div>
-  const row = (id: string, name: string, chosen: boolean, choose: () => void, description?: string, auto = false, disabled = p.locked, color?: string) => <button type="button" key={id} data-studio-theme-choice={id} data-studio-theme-selected={chosen ? 'true' : 'false'} aria-pressed={chosen} aria-label={auto ? 'Auto / default' : `Choose ${name}`} title={description} disabled={disabled} onClick={choose} className="studio-theme-choice">
+  const row = (id: string, name: string, chosen: boolean, choose: () => void, description?: string, auto = false, disabled = p.locked, color?: string) => <button type="button" key={id} data-studio-theme-choice={id} data-studio-theme-selected={chosen ? 'true' : 'false'} aria-pressed={chosen} aria-label={auto ? 'Auto / default' : `Choose ${name}`} title={heldRow(id) ?? description} disabled={disabled || Boolean(heldRow(id))} onClick={choose} className="studio-theme-choice">{/* HIGH-LIGHT-ONLY */}
     <span className="studio-theme-glyph" data-studio-theme-color={color} style={color ? { backgroundColor: color } : undefined} aria-hidden="true">{color ? null : auto ? <Sparkles /> : <Palette />}</span>
     <span className="studio-theme-choice-name">{name}{auto && <small>{p.standardTheme ? `Your standard theme · ${p.standardTheme.name}` : 'Use the default theme'}</small>}</span>
     {chosen && <Check aria-hidden="true" className="studio-theme-check" />}
@@ -176,11 +181,11 @@ function StudioThemeMenuView(p: StudioThemeMenuProps) {
   }) : []
   const dropdownChoices = p.dropdowns ? <div className="studio-theme-dds">
     <div className="studio-theme-dd" data-studio-theme-dd="deckster">
-      <ThemeDropdownPicker options={decksterOptions} selectedId={decksterSelected} locked={presetsLocked} onSelect={p.onPreset} copy={DECKSTER_THEMES_COPY} />
+      <ThemeDropdownPicker options={lightOnly ? optionsWithLightOnly(decksterOptions, presetHeldNow) : decksterOptions} selectedId={decksterSelected} locked={presetsLocked} onSelect={p.onPreset} copy={DECKSTER_THEMES_COPY} />{/* HIGH-LIGHT-ONLY */}
     </div>
     <div className="studio-theme-dd" data-studio-theme-dd="mine">
       {/* PASS2D 6a (NEXT_PUBLIC_STUDIO_THEME_SAVED_CHIPS, default off): a colour chip strip on every saved theme; same rows, same handlers. */}
-      {STUDIO_THEME_SAVED_CHIPS_ENABLED ? <SavedThemePicker themes={p.themes} options={myThemeOptions} selectedId={p.selectedId} locked={p.locked} onSelect={p.onSaved} copy={MY_THEMES_COPY} labelAccessory={refreshButton} /> : <ThemeDropdownPicker options={myThemeOptions} selectedId={p.selectedId} locked={p.locked} onSelect={p.onSaved} copy={MY_THEMES_COPY} labelAccessory={refreshButton} />}
+      {STUDIO_THEME_SAVED_CHIPS_ENABLED ? <SavedThemePicker themes={p.themes} options={lightOnly ? optionsWithLightOnly(myThemeOptions, savedHeldNow) : myThemeOptions} selectedId={p.selectedId} locked={p.locked} onSelect={p.onSaved} copy={MY_THEMES_COPY} labelAccessory={refreshButton} /> : <ThemeDropdownPicker options={lightOnly ? optionsWithLightOnly(myThemeOptions, savedHeldNow) : myThemeOptions} selectedId={p.selectedId} locked={p.locked} onSelect={p.onSaved} copy={MY_THEMES_COPY} labelAccessory={refreshButton} />}{/* HIGH-LIGHT-ONLY */}
       {empty}
       {p.currentProfile && p.selectedId === p.currentProfile.id && !p.themes.some(theme => theme.id === p.selectedId) && <p data-studio-theme-current="true" className="studio-theme-empty">Current theme: {p.currentProfile.name}</p>}
     </div>

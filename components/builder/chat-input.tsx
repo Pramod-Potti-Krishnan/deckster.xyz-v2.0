@@ -1,6 +1,8 @@
 "use client"
 
 import React, { useState, useEffect, useRef, useCallback } from "react"
+import { useLayoutEffect } from "react" // HIGH-LIGHT-ONLY
+import { HIGH_LIGHT_ONLY_ENABLED, studioHighLightOnly } from "@/lib/studio-high-light-only" // HIGH-LIGHT-ONLY
 // MDC P6 (K1): @slide mention support — inert unless NEXT_PUBLIC_CHAT_MENTIONS.
 import { SlideMentionPopover } from "@/components/builder/chat/mention-popover"
 import { filterMentionSlides, mentionToken, type MentionSlide } from "@/lib/mdc-mentions"
@@ -318,6 +320,7 @@ export function ChatInput({
     clearStandardTheme,
     deleteTheme,
   } = useThemeProfiles()
+  if (HIGH_LIGHT_ONLY_ENABLED) useLayoutEffect(() => { studioHighLightOnly.publish(studioThinkingLevels?.value, buildTheme) }) // HIGH-LIGHT-ONLY (NEXT_PUBLIC_STUDIO_HIGH_LEVELS_LIGHT_ONLY_ENABLED, default off): the composer holds both choices, the speed and the build theme; it only mirrors them (read-only) for the level picker, the speed menu and the theme panels, before any child effect runs. Nothing is written back.
   // Studio theme read ownership START — classic refresh and write contracts stay below.
   const studioThemeAccount = user?.id ?? user ?? null
   const studioThemeOwnerRef = useRef({ account: studioThemeAccount, session: currentSessionId })
