@@ -52,12 +52,16 @@ export const HIGH_LIGHT_ONLY_TAUGHT_TESTS = [
   'scripts/test-studio-chat-v2-mid-d.mjs',
   'scripts/test-studio-chat-v2.mjs',
   'scripts/test-studio-connectors-gdrive-composer.mjs',
+  'scripts/test-studio-knowledge-wp7b.mjs',
   'scripts/test-studio-levels-direct-live.mjs',
+  'scripts/test-studio-researcher-owner-proof.mjs',
   'scripts/test-studio-theme-blank-note.mjs',
   'scripts/test-studio-theme-brand-link.mjs',
   'scripts/test-studio-theme-dark-toggle.mjs',
   'scripts/test-studio-theme-dropdown.mjs',
   'scripts/test-studio-theme-picker-v2.mjs',
+  'scripts/test-studio-theme-saved-chips.mjs',
+  'scripts/test-theme-picker-canon.mjs',
 ]
 
 /** Every existing file that gets marked lines. */
@@ -167,9 +171,17 @@ export const HIGH_LIGHT_ONLY_REWRITES = {
   ],
   "scripts/test-studio-connectors-gdrive-composer.mjs": [
   ],
+  "scripts/test-studio-knowledge-wp7b.mjs": [
+    ["const read = rel => stripAppText(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
+      "const read = rel => stripAppText(rel, fs.readFileSync(path.join(root, rel), 'utf8')) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above"],
+  ],
   "scripts/test-studio-levels-direct-live.mjs": [
     ["const read = rel => stripHighLightOnly(rel, fs.readFileSync(path.join(root, rel), 'utf8')) // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
       "const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')"],
+  ],
+  "scripts/test-studio-researcher-owner-proof.mjs": [
+    ["    const source = stripAppText(file, stripHighLightOnly(file, readFileSync(new URL(`../${file}`, import.meta.url), 'utf8'))).split('\\n').filter(line => !/(?<![\\w-])CHAT-V2-FIX-[A-Z](?![\\w-])/.test(line)).join('\\n') // CHAT-V2-FIX-R (PK-2012-P slice R): the hook's lines of the PK-2012-P slices (marked CHAT-V2-FIX-<letter>, pure insertions) come out first // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
+      "    const source = stripAppText(file, readFileSync(new URL(`../${file}`, import.meta.url), 'utf8')).split('\\n').filter(line => !/(?<![\\w-])CHAT-V2-FIX-[A-Z](?![\\w-])/.test(line)).join('\\n') // CHAT-V2-FIX-R (PK-2012-P slice R): the hook's lines of the PK-2012-P slices (marked CHAT-V2-FIX-<letter>, pure insertions) come out first // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above"],
   ],
   "scripts/test-studio-theme-blank-note.mjs": [
     ["const read = file => stripHighLightOnly(file, fs.readFileSync(path.join(treeRoot, file), 'utf8')) // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
@@ -190,6 +202,12 @@ export const HIGH_LIGHT_ONLY_REWRITES = {
   "scripts/test-studio-theme-picker-v2.mjs": [
     ["const read = file => stripHighLightOnly(file, fs.readFileSync(path.join(treeRoot, file), 'utf8')) // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
       "const read = file => fs.readFileSync(path.join(treeRoot, file), 'utf8')"],
+  ],
+  "scripts/test-studio-theme-saved-chips.mjs": [
+    ["const read = file => stripHighLightOnly(file, fs.readFileSync(path.join(treeRoot, file), 'utf8')) // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's",
+      "const read = file => fs.readFileSync(path.join(treeRoot, file), 'utf8')"],
+  ],
+  "scripts/test-theme-picker-canon.mjs": [
   ],
 }
 

@@ -17,9 +17,10 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { stripHighLightOnly } from './studio-high-light-only-strip.mjs' // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads
 
 const treeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = file => fs.readFileSync(path.join(treeRoot, file), 'utf8')
+const read = file => stripHighLightOnly(file, fs.readFileSync(path.join(treeRoot, file), 'utf8')) // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's
 const BASE_COMMIT = process.env.THEME_SAVED_CHIPS_BASE || 'fbc77c0'
 const baseSource = file => execFileSync('git', ['show', `${BASE_COMMIT}:${file}`], { cwd: treeRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
 const FLAG = 'NEXT_PUBLIC_STUDIO_THEME_SAVED_CHIPS'

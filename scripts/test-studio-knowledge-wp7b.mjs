@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { stripChatV2 } from './studio-chat-v2-strip.mjs' // CHAT-V2 (PK-2012-K, after this package): the Studio chat panel's bottom box marks lines in the composer; this pin reads the composer without them
 import { stripAppText } from './studio-app-text-strip.mjs' // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out of every file this proof reads, before any other change's
+import { stripHighLightOnly } from './studio-high-light-only-strip.mjs' // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const nodeRequire = createRequire(path.join(root, 'package.json'))
@@ -23,7 +24,7 @@ const React = nodeRequire('react')
 const jsxRuntime = nodeRequire('react/jsx-runtime')
 const { renderToStaticMarkup } = nodeRequire('react-dom/server')
 const BASE_COMMIT = process.env.STUDIO_KN_WP7B_BASE || 'e62e5a0d'
-const read = rel => stripAppText(rel, fs.readFileSync(path.join(root, rel), 'utf8')) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above
+const read = rel => stripAppText(rel, stripHighLightOnly(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): its lines come out of every file this proof reads, before any other change's
 const git = args => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
 const baseSource = rel => { try { git(['cat-file', '-e', `${BASE_COMMIT}^{commit}`]); return git(['show', `${BASE_COMMIT}:${rel}`]) } catch { return null } }
 const haveBase = baseSource('lib/studio-sections-v2.ts') !== null

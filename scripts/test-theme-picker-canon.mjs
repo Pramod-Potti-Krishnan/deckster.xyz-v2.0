@@ -63,6 +63,7 @@ function renderPanel(env, props, swatchFetch) {
       './theme-dropdown-picker': {}, // PASS2-PK-FOUR item 3: only called with NEXT_PUBLIC_STUDIO_THEME_DROPDOWN on
       './theme-deck-mode-control': {}, // P2C: only drawn with NEXT_PUBLIC_THEME_DARK_MODE_ENABLED on
       '@/lib/studio-theme-dark-toggle': darkToggle, // P2C: import-free helper; its flag read is exact "true", unset here
+      '@/lib/studio-high-light-only': { HIGH_LIGHT_ONLY_ENABLED: false, HIGH_LIGHT_ONLY_REASON: '', deckModeNote: () => null, presetHeld: () => null, useHighLightOnlyFacts: () => ({}) }, // HIGH-LIGHT-ONLY (DECK-1, Studio high levels light only): the panel's static import of the helper (switch off: nothing is held, nothing is called)
       '@/lib/studio-theme-auto-pill': load('lib/studio-theme-auto-pill.ts', { env }), // PASS2D 4c: import-free helper; its flag is unset here, so the header pill is the base's
       '@/lib/studio-theme-plain-words': load('lib/studio-theme-plain-words.ts', { env }), // PASS2D 4b: import-free helper; its flag is unset here, so every description is the preset's own
       react,
