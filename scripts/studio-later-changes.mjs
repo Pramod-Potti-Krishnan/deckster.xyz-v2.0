@@ -195,6 +195,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-chat-v2-fix-s-strip.mjs')).CHAT_V2_FIX_S_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-P slice S Studio chat thread scrolls its viewport only, never the ScrollArea root (NEXT_PUBLIC_STUDIO_CHAT_V2)
   ...(await import('./studio-chat-v2-fix-f-strip.mjs')).CHAT_V2_FIX_F_SCOPE_FILES, // LATER-CHANGE: DECK-1, PK-2012-P slice F an old deck reopened keeps its earlier conversation: Director's history asked for, replays saved once, a quiet line when none was saved (NEXT_PUBLIC_STUDIO_CHAT_V2)
   ...(await import('./studio-app-text-strip.mjs')).APP_TEXT_SCOPE_FILES, // LATER-CHANGE: DECK-1, Studio app text mark: the exact words Studio put in the message box go with the message as data.app_text (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
+  ...(await import('./studio-mai-voice-21-strip.mjs')).MAI_VOICE_21_SCOPE_FILES, // LATER-CHANGE: DECK-1, Studio MAI voice 2.1 (STUDIO_MAI_VOICE_21_ENABLED)
   // one line per later change, above this comment
 ])
 
@@ -312,6 +313,7 @@ export const LATER_ENV_BLOCKS = [
   (await import('./studio-comp3-tile-strip.mjs')).STUDIO_COMP3_TILE_ENV_BLOCK, // LATER-CHANGE: OWNER-G, CA2-231 COMP-3 floating presenter tile and per-deck opt-in switches (NEXT_PUBLIC_STUDIO_COMP3_FLOATING_TILE_ENABLED)
   (await import('./studio-comp4-helper-strip.mjs')).STUDIO_COMP4_HELPER_ENV_BLOCK, // LATER-CHANGE: OWNER-G, CA2-231 COMP-4 companion as published-deck Q&A helper (NEXT_PUBLIC_STUDIO_COMP4_HELPER_QA_ENABLED)
   (await import('./studio-app-text-strip.mjs')).APP_TEXT_ENV_BLOCK, // LATER-CHANGE: DECK-1, Studio app text mark (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
+  (await import('./studio-mai-voice-21-strip.mjs')).MAI_VOICE_21_ENV_BLOCK, // LATER-CHANGE: DECK-1, Studio MAI voice 2.1 (STUDIO_MAI_VOICE_21_ENABLED)
   // one line per later change, above this comment
 ]
 
@@ -483,6 +485,7 @@ export const LATER_STRIPS = [
   (await import('./studio-chat-v2-fix-s-strip.mjs')).stripChatV2FixS, // LATER-CHANGE: DECK-1, PK-2012-P slice S Studio chat thread scrolls its viewport only, never the ScrollArea root (NEXT_PUBLIC_STUDIO_CHAT_V2)
   (await import('./studio-chat-v2-fix-f-strip.mjs')).stripChatV2FixF, // LATER-CHANGE: DECK-1, PK-2012-P slice F an old deck reopened keeps its earlier conversation: Director's history asked for, replays saved once, a quiet line when none was saved (NEXT_PUBLIC_STUDIO_CHAT_V2)
   (await import('./studio-app-text-strip.mjs')).stripAppText, // LATER-CHANGE: DECK-1, Studio app text mark (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
+  (await import('./studio-mai-voice-21-strip.mjs')).stripMaiVoice21, // LATER-CHANGE: DECK-1, Studio MAI voice 2.1 (STUDIO_MAI_VOICE_21_ENABLED)
   // one line per later change, above this comment
 ]
 

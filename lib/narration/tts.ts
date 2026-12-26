@@ -27,6 +27,8 @@ import {
   type NarrationServedBy,
 } from './model-router'
 
+// MAI-VOICE-21 (STUDIO_MAI_VOICE_21_ENABLED, exactly "true", default off): microsoft/mai-voice-2-flash ends on 31 Dec 2026; its successor speaks Ava and Andrew under the same names. Only the model named in the call changes; the voice table, and so the key every recording is found by (renderSpecHash, contentKey), keeps the old name.
+export const servedSpeechModel = (model: string, env: Record<string, string | undefined>): string => env.STUDIO_MAI_VOICE_21_ENABLED === 'true' && model === 'microsoft/mai-voice-2-flash' ? 'microsoft/mai-voice-2.1-flash' : model // MAI-VOICE-21
 const OPENROUTER_SPEECH_URL = 'https://openrouter.ai/api/v1/audio/speech'
 
 /** 24 kHz, 16-bit, mono — the shape Gemini returns headerless PCM in. */
@@ -98,7 +100,7 @@ class OpenRouterSpeechProvider implements MediaProvider {
     let servedBy: NarrationServedBy = 'direct'
     try {
       const requestBody = JSON.stringify({
-        model: voice.model,
+        model: servedSpeechModel(voice.model, process.env), // MAI-VOICE-21
         input: trimmed,
         voice: voice.providerVoice,
         // Per-voice, not global: Gemini rejects mp3 outright and is the only
@@ -249,7 +251,7 @@ async function synthesizeRouterOnly(
   let servedBy: NarrationServedBy = 'router'
   try {
     const requestBody = JSON.stringify({
-      model: voice.model,
+      model: servedSpeechModel(voice.model, process.env), // MAI-VOICE-21
       input: trimmed,
       voice: voice.providerVoice,
       response_format: voice.responseFormat,

@@ -36,6 +36,7 @@ import { installHostNetworkGuard, createEnvironment } from './studio-chat-harnes
 import { BASE_ENV } from './studio-chat-harness/profiles.mjs'
 import * as extract from './studio-chat-harness/page-extract.mjs'
 import * as strip from './studio-app-text-strip.mjs'
+import { stripMaiVoice21 } from './studio-mai-voice-21-strip.mjs' // MAI-VOICE-21: this change's lines come out of every file this proof reads, first
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -45,7 +46,7 @@ const ok = (condition, message) => { checks++; assert.ok(condition, message) }
 const eq = (actual, expected, message) => { checks++; assert.deepEqual(actual, expected, message) }
 let announce = true // false while the mutants run
 const overlay = {} // the mutants of the sources suite put a changed text here
-const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : fs.readFileSync(path.join(root, rel), 'utf8'))
+const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : stripMaiVoice21(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // MAI-VOICE-21
 // React and the offline host are loaded AFTER NODE_ENV is set above.
 const React = require('react')
 const { createModuleLoader } = await import('./studio-chat-harness/module-loader.mjs')
@@ -1156,7 +1157,7 @@ function sourceSuite() {
     // The COMMITTED diff only (BASE..HEAD, as the older pins read it): the working tree is not read, because other proofs running beside this one leave their own receipts in it.
     const changed = git('diff', '--name-only', `${strip.APP_TEXT_BASE_COMMIT}`, 'HEAD').split('\n').filter(Boolean)
     const allowed = new Set([...strip.APP_TEXT_SCOPE_FILES])
-    eq(changed.filter(file => !allowed.has(file)), [], 'the committed diff against uat holds this change\'s files only')
+    eq(changed.filter(file => !allowed.has(file) && !registry.LATER_CHANGE_FILES.has(file)), [], 'the committed diff against uat holds this change\'s files and registered later ones only') // MAI-VOICE-21
     if (changed.length > 0) eq([...allowed].filter(file => !changed.includes(file)), [], 'and every file of this change is in it')
   }
   // no credential-shaped text in what this change adds
