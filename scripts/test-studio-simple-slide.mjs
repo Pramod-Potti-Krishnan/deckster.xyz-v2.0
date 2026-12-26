@@ -606,7 +606,7 @@ function stripSuite(texts = {}, quick = false) {
 // G. The sources
 // ============================================================================================================================================
 function sourcesSuite() {
-  for (const rel of [...strip.SIMPLE_SLIDE_FILES, REGISTRY, 'package.json', '.env.example']) {
+  for (const rel of [...strip.SIMPLE_SLIDE_FILES, ...strip.SIMPLE_SLIDE_PIN_FILES, REGISTRY, 'package.json', '.env.example']) {
     const now = read(rel)
     ok(now !== (hasBase ? baseFile(rel) : ''), `${rel}: changed`)
     if (hasBase) eq(strip.stripSimpleSlide(rel, now), baseFile(rel), `${rel}: without this change's lines it is uat's file byte for byte`)
@@ -618,6 +618,18 @@ function sourcesSuite() {
     eq(nowLines.length - baseLines.length, added.length, `${rel}: every added line carries the marker (pure insertions)`)
     ok(!baseLines.some(line => strip.SIMPLE_SLIDE_MARKER_RE.test(line)), `${rel}: the marker is new to the file`)
     for (const line of added) ok(/STUDIO_SIMPLE_SLIDE_ENABLED|simpleSlides|simpleSlideAt|^import /.test(line.trim()) || line.includes('useStudioSimpleSlides'), `${rel}: a marked line is gated or an import: ${line.trim().slice(0, 80)}`)
+  }
+  // the older proofs this change teaches: one marked import, each rewritten line there once, marked, wrapping only (same start), put back by the strip
+  eq(Object.keys(strip.SIMPLE_SLIDE_REWRITES).sort(), [...strip.SIMPLE_SLIDE_PIN_FILES].sort(), 'each taught proof has its put-back lines, and nothing else does')
+  for (const rel of strip.SIMPLE_SLIDE_PIN_FILES) {
+    const lines = read(rel).split('\n')
+    eq(lines.filter(line => /^import \{[^}]*\bstripSimpleSlide\b[^}]*\} from '\.\/studio-simple-slide-strip\.mjs' \/\/ STUDIO-SIMPLE-SLIDE/.test(line)).length, 1, `${rel}: one marked import`)
+    for (const [has, was] of strip.SIMPLE_SLIDE_REWRITES[rel]) {
+      eq(lines.filter(line => line === has).length, 1, `${rel}: the rewritten line is there once`)
+      ok(strip.SIMPLE_SLIDE_MARKER_RE.test(has) && !strip.SIMPLE_SLIDE_MARKER_RE.test(was), `${rel}: the new line is marked, the old one is not`)
+      ok(has.startsWith(was.replace(/ \/\/ .*$/, '').replace(/(fs\.)?readFileSync\(.*$/, '').replace(/\.filter\(Boolean\).*$/, '')), `${rel}: the line only wraps what it had (same start)`)
+    }
+    if (hasBase) ok(git('diff', '--unified=0', strip.SIMPLE_SLIDE_BASE_COMMIT, '--', rel).split('\n').filter(line => line.startsWith('-') && !line.startsWith('---')).length === strip.SIMPLE_SLIDE_REWRITES[rel].length, `${rel}: only the rewritten lines are changed`)
   }
   eq(read(WS).split('\n').filter(line => strip.SIMPLE_SLIDE_MARKER_RE.test(line)).filter(line => !/^import /.test(line)).every(line => line.trimStart().startsWith('if (STUDIO_SIMPLE_SLIDE_ENABLED')), true, 'the socket hook: every marked line but the import starts with the switch')
   const env = read('.env.example')

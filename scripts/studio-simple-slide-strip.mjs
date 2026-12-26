@@ -30,11 +30,28 @@ const REGISTRY = 'scripts/studio-later-changes.mjs'
 /** Existing files that get marked lines (pure insertions). */
 export const SIMPLE_SLIDE_FILES = [HOOK, THREAD, STRIP]
 
-/** [the text a line has now, the text it had before] for the read line of each older proof this change teaches (put back before the marked lines come out). */
-export const SIMPLE_SLIDE_REWRITES = {}
+/** [the text a line has now, the text it had before] for each line of an older proof this change rewrites (put back before the marked lines come out). */
+export const SIMPLE_SLIDE_REWRITES = {
+  'scripts/test-studio-chat-v2-mid-a.mjs': [
+    ["const read = rel => stripAppText(rel, stripSimpleSlide(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first",
+      "const read = rel => stripAppText(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above"],
+  ],
+  'scripts/test-studio-chat-v2-fix-s.mjs': [
+    ["const read = rel => stripChatV2FixF(rel, stripAppText(rel, stripSimpleSlide(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))) // CHAT-V2-FIX-F (PK-2012-P slice F): files are read without slice F's lines (its registry and package.json lines, its thread lines, and its lines in the older proofs it taught) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first",
+      "const read = rel => stripChatV2FixF(rel, stripAppText(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // CHAT-V2-FIX-F (PK-2012-P slice F): files are read without slice F's lines (its registry and package.json lines, its thread lines, and its lines in the older proofs it taught) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above"],
+  ],
+  'scripts/test-studio-app-text.mjs': [
+    ["const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : stripSimpleSlide(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first",
+      "const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : fs.readFileSync(path.join(root, rel), 'utf8'))"],
+    ["    const changed = git('diff', '--name-only', `${strip.APP_TEXT_BASE_COMMIT}`, 'HEAD').split('\\n').filter(Boolean).filter(file => !SIMPLE_SLIDE_SCOPE_FILES.has(file) || strip.APP_TEXT_SCOPE_FILES.has(file)) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): its own files are a later change's, not this one's",
+      "    const changed = git('diff', '--name-only', `${strip.APP_TEXT_BASE_COMMIT}`, 'HEAD').split('\\n').filter(Boolean)"],
+  ],
+}
 
-/** The older proofs this change teaches (none needs it until one reads these files without the registry). */
-export const SIMPLE_SLIDE_PIN_FILES = []
+/** The older proofs this change teaches: one marked import, and their `read` line (and, where they read git, their committed-diff line) rewritten so that files are read without this change's lines first. Each
+ *  rewritten line is in SIMPLE_SLIDE_REWRITES with the text it had, put back before the marked lines come out. Composed INNERMOST: this change is the newest, its strip runs first, the older strips see the files as
+ *  they were. */
+export const SIMPLE_SLIDE_PIN_FILES = ['scripts/test-studio-app-text.mjs', 'scripts/test-studio-chat-v2-fix-s.mjs', 'scripts/test-studio-chat-v2-mid-a.mjs']
 
 /** New files (no base text to put back). */
 export const SIMPLE_SLIDE_NEW_FILES = [
