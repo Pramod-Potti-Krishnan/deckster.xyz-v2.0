@@ -42,6 +42,7 @@ import { STUDIO_THEME_PLAIN_WORDS_ENABLED, themePlainDescription } from '@/lib/s
 import { clampDarkOnlyPaletteMode, customEntryPaletteMode, effectivePaletteMode, lightDisabledFor, themeDarkModeEnabled, withPaletteMode, type DeckPaletteMode } from '@/lib/studio-theme-dark-toggle'
 import type { ThemeSyncState, ThemeSyncStatus } from '@/lib/theme-sync'
 import { DeckModeControl } from './theme-deck-mode-control'
+import { HIGH_LIGHT_ONLY_ENABLED, HIGH_LIGHT_ONLY_REASON, deckModeNote, presetHeld, useHighLightOnlyFacts } from '@/lib/studio-high-light-only' // HIGH-LIGHT-ONLY
 import {
   ThemeDropdownPicker,
   themeDropdownPreview,
@@ -299,6 +300,8 @@ type ThemePickerCard = {
   hero: string
   lead: string
   ink: string
+  /** HIGH-LIGHT-ONLY: the reason this preset is held back (High or Extra High is chosen and the preset is dark). Absent: it can be chosen. */ // HIGH-LIGHT-ONLY
+  held?: string // HIGH-LIGHT-ONLY
 }
 
 /** Dark text on a light tile, light text on a dark one. Anything that is not a six-digit hex gets the dark ink. */
@@ -496,12 +499,13 @@ function ThemePickerV2({
               {cards.map(card => (
                 <button
                   type="button"
-                  disabled={locked}
+                  disabled={locked || Boolean(card.held)} // HIGH-LIGHT-ONLY
                   key={card.id}
                   onClick={() => onSelectPreset(card.id)}
                   data-studio-theme-preset={card.id}
                   aria-pressed={card.selected}
-                  title={card.description}
+                  title={card.held ?? card.description} // HIGH-LIGHT-ONLY
+                  {...(card.held ? { 'data-studio-theme-held': 'true' } : {})} // HIGH-LIGHT-ONLY
                   className="stpv2-card"
                 >
                   <ThemePickerTile canvas={card.canvas} hero={card.hero} lead={card.lead} ink={card.ink} />
@@ -509,7 +513,7 @@ function ThemePickerV2({
                     {card.name}
                     {card.current && <span className="stpv2-current-pill">Current</span>}
                   </span>
-                  <span className="sr-only">{card.description}</span>
+                  <span className="sr-only">{card.description + (card.held ? ` ${card.held}` : '')}</span>{/* HIGH-LIGHT-ONLY */}
                   {card.selected && <span className="stpv2-check" aria-hidden="true"><Check className="h-3 w-3" /></span>}
                 </button>
               ))}
@@ -551,6 +555,9 @@ export function ThemePanel({
   blankNote: blankCopy,
 }: ThemePanelProps) {
   const canonPalettes = useCanonPresetPalettes()
+  const lightOnly = HIGH_LIGHT_ONLY_ENABLED ? useHighLightOnlyFacts() : null // HIGH-LIGHT-ONLY
+  const highNote = lightOnly ? deckModeNote(true, lightOnly.level) : null // HIGH-LIGHT-ONLY
+  const heldReason = (id: string, selected: boolean): string | undefined => (lightOnly && !selectionLocked && presetHeld(true, lightOnly.level, id, selected) ? HIGH_LIGHT_ONLY_REASON : undefined) // HIGH-LIGHT-ONLY
   const previewPaletteFor = (id: CanonicalThemePresetId): PreviewPalette => (
     canonPalettes[id] ?? PREVIEW_PALETTES[id] ?? PENDING_PREVIEW_PALETTE
   )
@@ -623,6 +630,7 @@ export function ThemePanel({
   }
 
   const selectPreset = (presetId: string) => {
+    if (heldReason(presetId, draft.mode === 'preset' && selectedPresetId === presetId)) return // HIGH-LIGHT-ONLY
     updateDraft(selectCanonicalThemePreset(draft, presetId))
   }
 
@@ -684,11 +692,14 @@ export function ThemePanel({
       mode={effectivePaletteMode(draft, THEME_DARK_MODE)}
       staged={stagedMode}
       lightDisabled={lightDisabledFor(draft, THEME_DARK_MODE)}
+      {...(highNote ? { highNote } : {})} // HIGH-LIGHT-ONLY
       onChange={next => updateDraft(withPaletteMode(draft, next, THEME_DARK_MODE))}
       onStage={next => setStaged(next ? { deckKey, mode: next } : null)}
     />
   ) : null
 
+  // HIGH-LIGHT-ONLY: the sentence on its own, only where the Deck mode control (which carries it in its note) is not drawn. Null with the switch off, and then every place that takes it gets what it got before.
+  const lightOnlyNote = (className: string) => (highNote && !THEME_DARK_MODE && !selectionLocked ? <p role="status" data-studio-theme-high-light-only="true" className={className}>{highNote}</p> : null) // HIGH-LIGHT-ONLY
   if (STUDIO_THEME_PICKER_V2 || STUDIO_THEME_DROPDOWN) {
     const currentSelection = normalizeThemePanelSelection(buildThemeSelection)
     const nameOf = (selection: BuildThemeSelection) => (
@@ -712,6 +723,7 @@ export function ThemePanel({
         current: currentPresetId === theme.id,
         ...swatch,
         ink: readableInk(swatch.canvas),
+        ...(heldReason(theme.id, draft.mode === 'preset' && selectedPresetId === theme.id) ? { held: HIGH_LIGHT_ONLY_REASON } : {}), // HIGH-LIGHT-ONLY
       }
     })
     // PASS2-PK-FOUR item 3: the dropdown takes the grid's place. The same presets in the same order (Auto first); it picks through the
@@ -735,6 +747,7 @@ export function ThemePanel({
               background: colors.background,
             }),
             current: currentPresetId === theme.id,
+            ...(heldReason(theme.id, draft.mode === 'preset' && selectedPresetId === theme.id) ? { blocked: HIGH_LIGHT_ONLY_REASON } : {}), // HIGH-LIGHT-ONLY
           }
         }),
       ]
@@ -845,7 +858,7 @@ export function ThemePanel({
         customEditor={customEditor}
         advanced={advanced}
         presetPicker={presetPicker}
-        modeControl={deckModeControlFor('picker')}
+        modeControl={deckModeControlFor('picker') ?? lightOnlyNote('stpv2-caption')} // HIGH-LIGHT-ONLY
         canApply={canApply}
         applyLabel={visibleSyncStatus === 'syncing'
           ? <><Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> Applying</>
@@ -896,7 +909,7 @@ export function ThemePanel({
         </div>
       )}
 
-      {deckModeControl ? <>{lockedNotice}{deckModeControl}</> : lockedNotice}
+      {deckModeControl ? <>{lockedNotice}{deckModeControl}</> : lightOnlyNote('border-b border-gray-200 px-3 py-2 text-[10px] leading-4 text-gray-500') ? <>{lockedNotice}{lightOnlyNote('border-b border-gray-200 px-3 py-2 text-[10px] leading-4 text-gray-500')}</> : lockedNotice}{/* HIGH-LIGHT-ONLY */}
 
       <div className="border-b border-gray-200 px-3 py-2">
         <div className="flex rounded-lg bg-gray-100 p-0.5">
@@ -976,11 +989,13 @@ export function ThemePanel({
                 const selected = draft.mode === 'preset' && selectedPresetId === theme.id
                 const colors = previewPaletteFor(theme.id)
                 const swatch = colors.swatch ?? { canvas: colors.background, hero: colors.primary, lead: colors.accent }
+                const held = heldReason(theme.id, selected) // HIGH-LIGHT-ONLY
                 return (
                   <button
                     type="button"
-                    disabled={selectionLocked}
+                    disabled={selectionLocked || Boolean(held)} // HIGH-LIGHT-ONLY
                     key={theme.id}
+                    {...(held ? { title: held } : {})} // HIGH-LIGHT-ONLY
                     onClick={() => selectPreset(theme.id)}
                     data-studio-theme-preset={STUDIO_THEME_PANEL ? theme.id : undefined}
                     aria-pressed={STUDIO_THEME_PANEL ? selected : undefined}
