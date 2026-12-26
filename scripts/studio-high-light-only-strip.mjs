@@ -4,7 +4,9 @@
 // sits beside computed before), and the one thing the composer publishes is not published.
 // Every line this change adds to an EXISTING app file carries the marker HIGH-LIGHT-ONLY (matched as a whole token). Most are pure insertions. The lines it REWRITES are listed in HIGH_LIGHT_ONLY_REWRITES as [the line as it is now, the line as it
 // was]; they are put back first, then every marked line comes out, and what is left is the base's file byte for byte (scripts/test-studio-high-light-only.mjs proves it against BASE_COMMIT).
-// How the older pins reach it: this change REGISTERS its files, its strip and its .env.example block (scripts/studio-later-changes.mjs, three lines). Plain node, no imports, nothing read from disk or git here.
+// How the older pins reach it: this change REGISTERS its files, its strip and its .env.example block (scripts/studio-later-changes.mjs, three lines). Plain node, one import (the Studio simple slide's strip, joined branch only), nothing read from disk or git here.
+import { stripSimpleSlide } from './studio-simple-slide-strip.mjs' // JOINED (DECK-1): the Studio simple slide's strip, called by stripHighLightOnly below, after this change's own lines are out
+
 
 export const HIGH_LIGHT_ONLY_FLAG = 'NEXT_PUBLIC_STUDIO_HIGH_LEVELS_LIGHT_ONLY_ENABLED'
 export const HIGH_LIGHT_ONLY_MARKER = 'HIGH-LIGHT-ONLY'
@@ -202,7 +204,7 @@ export const HIGH_LIGHT_ONLY_NEW_FILES = [
 export const HIGH_LIGHT_ONLY_SCOPE_FILES = new Set([...HIGH_LIGHT_ONLY_FILES, ...HIGH_LIGHT_ONLY_NEW_FILES, REGISTRY, 'package.json', '.env.example'])
 
 /** The file without this change's lines: the put-backs of the rewritten lines, then every marked line (and this change's registry lines, package.json line and .env.example block). Any other file is returned as it is. */
-export function stripHighLightOnly(rel, text) {
+export function stripHighLightOnlyOwn(rel, text) {
   if (typeof text !== 'string') return text
   if (rel === REGISTRY) return text.replace(/^.*import\('\.\/studio-high-light-only-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, Studio high levels light only\b.*\n/gm, '')
   if (rel === 'package.json') return text.replace(/^ {4}"test:studio-high-light-only": "node scripts\/test-studio-high-light-only\.mjs",\n/gm, '')
@@ -217,4 +219,10 @@ export function stripHighLightOnly(rel, text) {
   let out = text
   for (const [has, was] of HIGH_LIGHT_ONLY_REWRITES[rel] || []) out = out.replace(has, () => was)
   return out.split('\n').filter(line => !HIGH_LIGHT_ONLY_MARKER_RE.test(line)).join('\n')
+}
+
+/** JOINED with the Studio simple slide (DECK-1, one branch, 26 Dec 2026): the older proofs this change taught read their files with this strip and no other, so on the joined branch it takes that change's lines out as well
+ *  (its own strip, called after this change's own lines are out; it returns any file it does not own as it is). A proof that reads a file one of the two changes touched then sees uat's file, as before either. */
+export function stripHighLightOnly(rel, text) {
+  return stripSimpleSlide(rel, stripHighLightOnlyOwn(rel, text))
 }
