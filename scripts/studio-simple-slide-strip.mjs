@@ -41,6 +41,8 @@ export const SIMPLE_SLIDE_REWRITES = {
       "const read = rel => stripChatV2FixF(rel, stripAppText(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))) // CHAT-V2-FIX-F (PK-2012-P slice F): files are read without slice F's lines (its registry and package.json lines, its thread lines, and its lines in the older proofs it taught) // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out first, before the strips above"],
   ],
   'scripts/test-studio-app-text.mjs': [
+    ["  overlay[rel] = edit(stripSimpleSlide(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): the mutants start from the files without its lines",
+      "  overlay[rel] = edit(fs.readFileSync(path.join(root, rel), 'utf8'))"],
     ["const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : stripSimpleSlide(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): files are read without its lines first",
       "const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : fs.readFileSync(path.join(root, rel), 'utf8'))"],
     ["    const changed = git('diff', '--name-only', `${strip.APP_TEXT_BASE_COMMIT}`, 'HEAD').split('\\n').filter(Boolean).filter(file => !SIMPLE_SLIDE_SCOPE_FILES.has(file) || strip.APP_TEXT_SCOPE_FILES.has(file)) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): its own files are a later change's, not this one's",

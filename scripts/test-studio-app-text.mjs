@@ -1361,7 +1361,7 @@ const SOURCE_MUTANTS = [
 ]
 for (const [name, rel, edit] of SOURCE_MUTANTS) {
   let caught = false, why = ''
-  overlay[rel] = edit(fs.readFileSync(path.join(root, rel), 'utf8'))
+  overlay[rel] = edit(stripSimpleSlide(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // STUDIO-SIMPLE-SLIDE (DECK-1, Studio simple slide): the mutants start from the files without its lines
   try { sourceSuite() } catch (error) { caught = true; why = String(error.message).split('\n')[0].slice(0, 110) } finally { delete overlay[rel] }
   checks++
   console.log(`${caught ? 'CAUGHT' : 'SURVIVED'} mutant: ${name}${process.env.APP_TEXT_WHY ? `  <- ${why}` : ''}`)
