@@ -1,6 +1,6 @@
 // OWNER-ROUTER (28 Dec 2026), the narration's end of PK's "content for two slides". Two switches, exact "true", default off, read on the server at run time:
 //   NARRATION_EXTRA_FACTS_ENABLED  the script writer also gets the facts Layout keeps beside a slide (slide.narration_extra_facts), under PK's own line, and the figure check counts them as source.
-//   NARRATION_NOTES_ONCE_ENABLED   the presenter's notes reach the writer as notes only, not a second time as text on the slide.
+//   NARRATION_NOTES_ONCE_ENABLED   the presenter's notes and the delivery hints reach the writer as such only, not a second time as text on the slide.
 // Every line this change adds or rewrites carries the marker NARRATION-EXTRA; the rewritten ones are put back from NARRATION_EXTRA_REWRITES before the marked lines come out. What is left is the
 // base's file byte for byte (scripts/test-studio-narration-extra.mjs proves it). Plain node, no imports, nothing read from disk or git here.
 
@@ -12,8 +12,9 @@ const REGISTRY = 'scripts/studio-later-changes.mjs'
 
 export const NARRATION_EXTRA_ENV_BLOCK = `# NARRATION: FACTS THAT ARE NOT ON THE SLIDE, AND NOTES ONCE (OWNER-ROUTER, 28 Dec 2026). Each is on for the exact value "true"; default off, and then the
 # order to the script writer is what it was, letter for letter. Read on the server at run time. The first gives the writer the facts Layout keeps beside a
-# slide, best first (LAYOUT_NARRATION_EXTRA_FACTS_ENABLED); a slide without any gives the same order as before. The second gives the presenter's notes to
-# the writer as notes only: today notes that also stand in the slide's content reach it twice, the second time as if they were text on the slide.
+# slide, best first (LAYOUT_NARRATION_EXTRA_FACTS_ENABLED); a slide without any gives the same order as before. The second gives the presenter's notes
+# and the delivery hints to the writer as such only: today those that also stand in the slide's content reach it twice, the second time as if they were
+# text on the slide.
 NARRATION_EXTRA_FACTS_ENABLED="false"
 NARRATION_NOTES_ONCE_ENABLED="false"
 `
@@ -25,7 +26,7 @@ export const NARRATION_EXTRA_REWRITES = {
   'lib/narration/draft.ts': [[SOURCE_NOW, SOURCE_BEFORE], [SOURCE_NOW, SOURCE_BEFORE]],
   'app/api/narration/script/route.ts': [
     ['function slideText(slide: Record<string, any>, leftOut: string[] = []): string { // NARRATION-EXTRA', 'function slideText(slide: Record<string, any>): string {'],
-    ['                ...writerInput(slide), // NARRATION-EXTRA', '                bodyText: slideText(slide),\n                speakerNotes: slide.speaker_notes ?? null,'],
+    ['                ...writerInput(slide), // NARRATION-EXTRA', '                bodyText: slideText(slide),\n                speakerNotes: slide.speaker_notes ?? null,\n                pacingHints: slide.narration_pacing_hints ?? null,'],
   ],
   // two older proofs that hold files above to their own commit: they now take this change's lines out first
   "scripts/test-studio-narration-router.mjs": [

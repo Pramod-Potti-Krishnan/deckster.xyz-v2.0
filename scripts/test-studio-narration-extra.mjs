@@ -1,7 +1,7 @@
 // OWNER-ROUTER (28 Dec 2026): proof of NARRATION_EXTRA_FACTS_ENABLED and NARRATION_NOTES_ONCE_ENABLED (exact "true", default off).
 //   A. Off, unset or any other value: the order to the script writer is the base commit's order byte for byte, on both model paths, whatever the slide holds.
 //   B. Facts on: the writer gets them under PK's line, word for word, in their order; a slide without facts gives the base's order; the figure check counts them as source and nothing else.
-//   C. Notes once on: the notes stand in the order exactly once; notes that stand only in an older slide's content are still found; an element's own field named notes stays.
+//   C. Notes once on: the notes and the delivery hints stand in the order exactly once, each in its own place; notes that stand only in an older slide's content are still found; an element's own field named notes stays.
 //   D. The writer's rules (system prompt), model, temperature and answer form are the base's in every case. The closing line's order never changes.
 //   E. Without this change's lines each changed file is the base's file byte for byte.
 //   F. Mutants: each caught.
@@ -60,7 +60,7 @@ async function run(read, env, slides, answer = { full: 'Spoken words.', compress
 const order = body => JSON.parse(body).messages[1].content
 const baseRead = rel => base(rel)
 
-const NOTE = 'Pause here and thank the plant team.', FACT_1 = 'Orders rose 1,240 units in May.', FACT_2 = 'Two plants were closed for a week.'
+const NOTE = 'Pause here and thank the plant team.', FACT_1 = 'Orders rose 1,240 units in May.', FACT_2 = 'Two plants were closed for a week.', HINT = 'Say the first figure slowly.'
 const SLIDES = {
   plain: { slide_id: 'a', title: 'Orders', content: { slide_title: 'Orders grew', body: '<p>Growth of <b>12%</b></p>' }, narration_pacing_hints: ['Slowly'] },
   'notes in both places': { slide_id: 'b', title: 'Orders', speaker_notes: NOTE, content: { slide_title: 'Orders grew', speaker_notes: NOTE, notes: NOTE } },
@@ -69,6 +69,8 @@ const SLIDES = {
   'an element with a field named notes': { slide_id: 'e', title: 'Orders', content: { slide_title: 'Orders grew', panel: { notes: 'Shown in the panel' } } },
   'facts beside the slide': { slide_id: 'f', title: 'Orders', speaker_notes: NOTE, narration_extra_facts: [FACT_1, ' ', 7, FACT_2], content: { slide_title: 'Orders grew', speaker_notes: NOTE } },
   'facts still in the content': { slide_id: 'g', title: 'Orders', content: { slide_title: 'Orders grew', narration_extra_facts: [FACT_1] } },
+  'hints in both places': { slide_id: 'i', title: 'Orders', narration_pacing_hints: [HINT], content: { slide_title: 'Orders grew', narration_pacing_hints: [HINT] } },
+  'old hints in the content': { slide_id: 'j', title: 'Orders', content: { slide_title: 'Orders grew', narration_pacing_hints: [HINT, 3] } },
   'no content at all': { slide_id: 'h', title: 'Orders', narration_extra_facts: 'not a list' },
 }
 const count = (text, part) => text.split(part).length - 1
@@ -87,7 +89,7 @@ async function behaviour(read) {
     const was = Object.fromEntries(before.bodies.map((body, i) => [names[i] ?? 'closing', body]))
     // B
     const facts = await orders({ [FACTS_ON]: 'true' })
-    for (const name of ['plain', 'notes in both places', 'old notes in the content', 'empty notes beside the slide', 'an element with a field named notes', 'no content at all', 'closing']) eq(facts[name], was[name], `${way}, facts on, ${name}: the base's order`)
+    for (const name of ['plain', 'notes in both places', 'old notes in the content', 'empty notes beside the slide', 'an element with a field named notes', 'hints in both places', 'old hints in the content', 'no content at all', 'closing']) eq(facts[name], was[name], `${way}, facts on, ${name}: the base's order`)
     const told = order(facts['facts beside the slide'])
     ok(told.includes(`\n\nThe presenter's own notes for this slide:\n${NOTE}\n\n${LINE}\n- ${FACT_1}\n- ${FACT_2}\n\nLENGTH:`), `${way}: PK's line, then the facts in their order, after the notes`)
     eq(told.replace(`\n\n${LINE}\n- ${FACT_1}\n- ${FACT_2}`, ''), order(was['facts beside the slide']), `${way}: nothing else in the order changes`)
@@ -100,6 +102,11 @@ async function behaviour(read) {
       eq(count(order(once[name]), NOTE), 1, `${way}, notes once, ${name}: once`)
       ok(order(once[name]).includes(`The presenter's own notes for this slide:\n${NOTE}`), `${way}, notes once, ${name}: as notes`)
       ok(!order(once[name]).includes(LINE), `${way}: no facts line without its own switch`)
+    }
+    eq(count(order(was['hints in both places']), HINT), 2, `${way}: the premise, today the hints stand twice`)
+    for (const name of ['hints in both places', 'old hints in the content']) {
+      eq(count(order(once[name]), HINT), 1, `${way}, notes once, ${name}: once`)
+      ok(order(once[name]).includes(`\n\nDelivery notes:\n${HINT}\n\nLENGTH:`), `${way}, notes once, ${name}: as delivery notes`)
     }
     // D
     for (const set of [facts, once, await orders({ [FACTS_ON]: 'true', [NOTES_ON]: 'true' })]) for (const [name, body] of Object.entries(set)) {
@@ -130,7 +137,9 @@ const MUTANTS = [
   [ROUTE, "NARRATION_NOTES_ONCE_ENABLED === 'true'", 'NARRATION_NOTES_ONCE_ENABLED', 'a loose notes switch'],
   [ROUTE, 'depth === 0 && ', '', "an element's own notes are lost"],
   [ROUTE, 'slide.content?.speaker_notes, slide.content?.notes', '', 'old notes are lost'],
-  [ROUTE, "notesOnce ? ['speaker_notes', 'notes']", "notesOnce ? ['notes']", 'notes still twice'],
+  [ROUTE, "notesOnce ? ['speaker_notes', 'notes', ", "notesOnce ? ['notes', ", 'notes still twice'],
+  [ROUTE, "'notes', 'narration_pacing_hints']", "'notes']", 'hints still twice'],
+  [ROUTE, 'oldHints.length ? oldHints : ', '', 'old hints are lost'],
 ]
 for (const [rel, from, to, name] of MUTANTS) {
   const text = now(rel)
