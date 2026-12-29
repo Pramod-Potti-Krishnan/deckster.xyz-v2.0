@@ -74,7 +74,7 @@ function slideText(slide: Record<string, any>, leftOut: string[] = []): string {
 /** What the script writer gets for one slide. NARRATION_NOTES_ONCE_ENABLED (server, default off): notes and delivery hints reach it as such only, not again // NARRATION-EXTRA
  *  as text on the slide; those that stand only in an older slide's content are still found. NARRATION_EXTRA_FACTS_ENABLED (server, default off): the // NARRATION-EXTRA
  *  facts Layout keeps beside the slide go with it. Either one on, facts still inside the content are not read as text on the slide. */ // NARRATION-EXTRA
-function writerInput(slide: Record<string, any>): { bodyText: string; speakerNotes: string | null; pacingHints: string[] | null; extraFacts?: string[] } { // NARRATION-EXTRA
+function writerInput(slide: Record<string, any>): { bodyText: string; speakerNotes: string | null; pacingHints: string[] | null; hintsAreSource?: boolean; extraFacts?: string[] } { // NARRATION-EXTRA
   const notesOnce = process.env.NARRATION_NOTES_ONCE_ENABLED === 'true'; // NARRATION-EXTRA
   const withFacts = process.env.NARRATION_EXTRA_FACTS_ENABLED === 'true'; // NARRATION-EXTRA
   const leftOut = [...(notesOnce ? ['speaker_notes', 'notes', 'narration_pacing_hints'] : []), ...(notesOnce || withFacts ? ['narration_extra_facts'] : [])]; // NARRATION-EXTRA
@@ -82,7 +82,7 @@ function writerInput(slide: Record<string, any>): { bodyText: string; speakerNot
   const notes = notesOnce ? [slide.speaker_notes, slide.content?.speaker_notes, slide.content?.notes].find(written) : slide.speaker_notes; // NARRATION-EXTRA
   const oldHints = notesOnce && !slide.narration_pacing_hints?.length && Array.isArray(slide.content?.narration_pacing_hints) ? slide.content.narration_pacing_hints.filter(written) : []; // NARRATION-EXTRA
   const facts = withFacts && Array.isArray(slide.narration_extra_facts) ? slide.narration_extra_facts.filter(written) : []; // NARRATION-EXTRA
-  return { bodyText: slideText(slide, leftOut), speakerNotes: notes ?? null, pacingHints: oldHints.length ? oldHints : slide.narration_pacing_hints ?? null, ...(facts.length ? { extraFacts: facts } : {}) }; // NARRATION-EXTRA
+  return { bodyText: slideText(slide, leftOut), speakerNotes: notes ?? null, pacingHints: oldHints.length ? oldHints : slide.narration_pacing_hints ?? null, ...(notesOnce ? { hintsAreSource: true } : {}), ...(facts.length ? { extraFacts: facts } : {}) }; // NARRATION-EXTRA
 } // NARRATION-EXTRA
 // NARRATION-EXTRA
 export async function POST(request: NextRequest) {

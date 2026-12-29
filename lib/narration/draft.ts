@@ -34,6 +34,8 @@ export interface SlideSource {
   pacingHints?: string[] | null
   /** Facts about this slide that it does not show, best first. The caller sends them only while NARRATION_EXTRA_FACTS_ENABLED is on. */ // NARRATION-EXTRA
   extraFacts?: string[] | null // NARRATION-EXTRA
+  /** The figure check counts the delivery notes as source too. Set only while NARRATION_NOTES_ONCE_ENABLED is on: until then they count through their second copy in bodyText. */ // NARRATION-EXTRA
+  hintsAreSource?: boolean // NARRATION-EXTRA
 }
 
 export interface DraftedScript {
@@ -193,7 +195,7 @@ export async function draftSlideScript(
   const compressed = typeof parsed?.compressed === 'string' ? parsed.compressed.trim() : ''
   if (!full) throw new DraftError('The model returned no script')
 
-  const source = [slide.title, slide.bodyText, slide.speakerNotes, ...(slide.extraFacts ?? [])].filter(Boolean).join('\n') // NARRATION-EXTRA
+  const source = [slide.title, slide.bodyText, slide.speakerNotes, ...(slide.extraFacts ?? []), ...(slide.hintsAreSource ? slide.pacingHints ?? [] : [])].filter(Boolean).join('\n') // NARRATION-EXTRA
   const grounded = numbersAreGrounded(`${full}\n${compressed}`, source)
   if (!grounded.ok) {
     throw new DraftError(
@@ -250,7 +252,7 @@ async function draftSlideScriptRouterOnly(
   const full = typeof parsed?.full === 'string' ? parsed.full.trim() : ''
   const compressed = typeof parsed?.compressed === 'string' ? parsed.compressed.trim() : ''
   if (!full) throw new DraftError('The model returned no script')
-  const source = [slide.title, slide.bodyText, slide.speakerNotes, ...(slide.extraFacts ?? [])].filter(Boolean).join('\n') // NARRATION-EXTRA
+  const source = [slide.title, slide.bodyText, slide.speakerNotes, ...(slide.extraFacts ?? []), ...(slide.hintsAreSource ? slide.pacingHints ?? [] : [])].filter(Boolean).join('\n') // NARRATION-EXTRA
   const grounded = numbersAreGrounded(`${full}\n${compressed}`, source)
   if (!grounded.ok) {
     throw new DraftError(`Draft invented figures not on the slide: ${grounded.missing.slice(0, 4).join(', ')}`)

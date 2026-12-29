@@ -20,7 +20,7 @@ NARRATION_NOTES_ONCE_ENABLED="false"
 `
 
 /** Existing files with marked lines -> [the text now, the text before] for each line that was rewritten rather than added. */
-const SOURCE_NOW = "[slide.title, slide.bodyText, slide.speakerNotes, ...(slide.extraFacts ?? [])].filter(Boolean).join('\\n') // NARRATION-EXTRA"
+const SOURCE_NOW = "[slide.title, slide.bodyText, slide.speakerNotes, ...(slide.extraFacts ?? []), ...(slide.hintsAreSource ? slide.pacingHints ?? [] : [])].filter(Boolean).join('\\n') // NARRATION-EXTRA"
 const SOURCE_BEFORE = "[slide.title, slide.bodyText, slide.speakerNotes].filter(Boolean).join('\\n')"
 export const NARRATION_EXTRA_REWRITES = {
   'lib/narration/draft.ts': [[SOURCE_NOW, SOURCE_BEFORE], [SOURCE_NOW, SOURCE_BEFORE]],

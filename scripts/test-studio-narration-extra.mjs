@@ -118,6 +118,14 @@ async function behaviour(read) {
     const verdict = async (env, full) => (await run(read, { ...keys, ...env }, slide, says(full))).saved.length
     eq([await verdict({}, 'We sold 1240 more units.'), await verdict({ [FACTS_ON]: 'true' }, 'We sold 1240 more units.'), await verdict({ [FACTS_ON]: 'true' }, 'We sold 1999 more units.')], [0, 1, 0],
       `${way}: a figure from the facts passes only with the switch on, an invented one never`)
+    // C, the figure check: notes once never makes it stricter than today
+    const paced = hints => [{ slide_id: 'k', title: 'Orders', narration_pacing_hints: hints, content: { slide_title: 'Orders grew', narration_pacing_hints: hints } }]
+    const heard = async (env, full, slides) => (await run(read, { ...keys, ...env }, slides, says(full))).saved.length, hinted = paced(['Stay on the 4,310 orders.'])
+    const old = [{ ...hinted[0], narration_pacing_hints: undefined }]
+    eq([await heard({}, 'That is 4310 orders.', hinted), await heard({ [NOTES_ON]: 'true' }, 'That is 4310 orders.', hinted), await heard({ [NOTES_ON]: 'true' }, 'That is 4310 orders.', old), await heard({ [NOTES_ON]: 'true' }, 'That is 9999 orders.', hinted)], [1, 1, 1, 0],
+      `${way}: a figure that stands only in the delivery hints is spoken with the switch on as it is today, one that stands nowhere is refused`)
+    const beside = [{ ...hinted[0], content: { slide_title: 'Orders grew' } }]
+    eq([(await run(baseRead, keys, beside, says('That is 4310 orders.'))).saved.length, await heard({}, 'That is 4310 orders.', beside)], [0, 0], `${way}, switch off: the check is exactly today's`)
   }
 }
 
@@ -132,6 +140,8 @@ eq(count(now(DRAFT), LINE), 1, "PK's line stands word for word, once")
 const MUTANTS = [
   [DRAFT, 'Use what helps; leave the rest.', 'Use all of it.', "PK's line changed"],
   [DRAFT, '...(slide.extraFacts ?? [])', '', 'the figure check forgets the facts'],
+  [DRAFT, '...(slide.hintsAreSource ? slide.pacingHints ?? [] : [])', '', 'the figure check forgets the hints'],
+  [DRAFT, 'slide.hintsAreSource ? slide.pacingHints ?? [] : []', 'slide.pacingHints ?? []', 'the check changes with the switch off'],
   [DRAFT, 'if (slide.extraFacts?.length) ', '', 'the line without facts'],
   [ROUTE, "NARRATION_EXTRA_FACTS_ENABLED === 'true'", 'NARRATION_EXTRA_FACTS_ENABLED', 'a loose facts switch'],
   [ROUTE, "NARRATION_NOTES_ONCE_ENABLED === 'true'", 'NARRATION_NOTES_ONCE_ENABLED', 'a loose notes switch'],
