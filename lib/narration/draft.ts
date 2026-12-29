@@ -32,6 +32,8 @@ export interface SlideSource {
   speakerNotes?: string | null
   /** Researcher's delivery notes, threaded through from the re-thread. */
   pacingHints?: string[] | null
+  /** Facts about this slide that it does not show, best first. The caller sends them only while NARRATION_EXTRA_FACTS_ENABLED is on. */ // NARRATION-EXTRA
+  extraFacts?: string[] | null // NARRATION-EXTRA
 }
 
 export interface DraftedScript {
@@ -66,6 +68,9 @@ You return TWO variants of the same script:
 
 Return ONLY JSON: {"full": str, "compressed": str}`
 
+/** PK's words of 28 Dec 2026: change them only with PK's yes. */ // NARRATION-EXTRA
+const EXTRA_FACTS_LINE = 'More about this slide that is not shown on it, best first. Use what helps; leave the rest.' // NARRATION-EXTRA
+// NARRATION-EXTRA
 function buildUserPrompt(slide: SlideSource, words: number, compressedWords: number): string {
   const parts = [
     `SLIDE ${slide.index + 1}${slide.title ? `: ${slide.title}` : ''}`,
@@ -76,6 +81,7 @@ function buildUserPrompt(slide: SlideSource, words: number, compressedWords: num
   if (slide.speakerNotes?.trim()) {
     parts.push('', "The presenter's own notes for this slide:", slide.speakerNotes.trim())
   }
+  if (slide.extraFacts?.length) parts.push('', EXTRA_FACTS_LINE, ...slide.extraFacts.map((fact) => `- ${fact}`)) // NARRATION-EXTRA
   if (slide.pacingHints?.length) {
     parts.push('', 'Delivery notes:', slide.pacingHints.join('; '))
   }
@@ -187,7 +193,7 @@ export async function draftSlideScript(
   const compressed = typeof parsed?.compressed === 'string' ? parsed.compressed.trim() : ''
   if (!full) throw new DraftError('The model returned no script')
 
-  const source = [slide.title, slide.bodyText, slide.speakerNotes].filter(Boolean).join('\n')
+  const source = [slide.title, slide.bodyText, slide.speakerNotes, ...(slide.extraFacts ?? [])].filter(Boolean).join('\n') // NARRATION-EXTRA
   const grounded = numbersAreGrounded(`${full}\n${compressed}`, source)
   if (!grounded.ok) {
     throw new DraftError(
@@ -244,7 +250,7 @@ async function draftSlideScriptRouterOnly(
   const full = typeof parsed?.full === 'string' ? parsed.full.trim() : ''
   const compressed = typeof parsed?.compressed === 'string' ? parsed.compressed.trim() : ''
   if (!full) throw new DraftError('The model returned no script')
-  const source = [slide.title, slide.bodyText, slide.speakerNotes].filter(Boolean).join('\n')
+  const source = [slide.title, slide.bodyText, slide.speakerNotes, ...(slide.extraFacts ?? [])].filter(Boolean).join('\n') // NARRATION-EXTRA
   const grounded = numbersAreGrounded(`${full}\n${compressed}`, source)
   if (!grounded.ok) {
     throw new DraftError(`Draft invented figures not on the slide: ${grounded.missing.slice(0, 4).join(', ')}`)
