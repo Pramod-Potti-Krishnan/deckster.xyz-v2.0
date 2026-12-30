@@ -28,6 +28,8 @@ export const NARRATION_EXTRA_REWRITES = {
     ['function slideText(slide: Record<string, any>, leftOut: string[] = []): string { // NARRATION-EXTRA', 'function slideText(slide: Record<string, any>): string {'],
     ['                ...writerInput(slide), // NARRATION-EXTRA', '                bodyText: slideText(slide),\n                speakerNotes: slide.speaker_notes ?? null,\n                pacingHints: slide.narration_pacing_hints ?? null,'],
   ],
+  // the strip the older chat proofs read the registry, package.json and .env.example through: three added lines take this change's lines out of all three
+  'scripts/studio-app-text-strip.mjs': [],
   // two older proofs that hold files above to their own commit: they now take this change's lines out first
   "scripts/test-studio-narration-router.mjs": [
     ["const tryRead = rel => { try { return stripApiHardening(rel, stripVoiceCore(rel, stripPl70StepBB3a(rel, stripNarrationExtra(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))))) } catch { return null } } // LATER-CHANGE: PROGRAM-1 API hardening reads through its strip // LATER-CHANGES: registry read (PL-70-STEPB-B3A): innermost, so the older strips see the file as it was before this change // NARRATION-EXTRA",
