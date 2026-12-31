@@ -18,11 +18,11 @@ import { prisma } from '@/lib/prisma'
 import { getPresentationJson } from '@/lib/publish/layout'
 import { deleteQaCorpus, freezeQaCorpus, isQaBackendConfigured } from '@/lib/publish/qa'
 
-/** 'none' | 'building' | 'ready' | 'partial' | 'failed' */
-export type CorpusStatus = 'none' | 'building' | 'ready' | 'partial' | 'failed'
+/** 'none' | 'building' | 'slides_ready' | 'ready' | 'partial' | 'failed' */
+export type CorpusStatus = 'none' | 'building' | 'slides_ready' | 'ready' | 'partial' | 'failed'
 
 export function isCorpusUsable(status: string): boolean {
-  return status === 'ready' || status === 'partial'
+  return status === 'slides_ready'
 }
 
 /**
@@ -33,6 +33,7 @@ export function isCorpusUsable(status: string): boolean {
  * background task nobody is watching.
  */
 export async function refreshQaCorpus(deckId: string): Promise<CorpusStatus> {
+  let deckVersion: number | null = null
   try {
     if (!isQaBackendConfigured()) return 'none'
 
@@ -41,55 +42,46 @@ export async function refreshQaCorpus(deckId: string): Promise<CorpusStatus> {
       select: {
         id: true,
         snapshotPresentationId: true,
-        researcherSessionId: true,
-        sessionId: true,
         version: true,
         revokedAt: true,
         qaEnabled: true,
-        // Researcher stores uploaded-document chunks under the KNOWLEDGE
-        // SERVICE session id, which `app/api/upload/route.ts` persists here as
-        // `geminiStoreId` and uploads the file under. It is NOT ChatSession.id.
-        //
-        // The migration backfilled `researcher_session_id = session_id` on the
-        // assumption that those were the same thing. They are not, so every
-        // corpus freeze looked for documents under an id with no rows and
-        // silently produced a slides-only corpus — the publisher's uploads
-        // never appeared, not even as a toggle.
-        session: { select: { geminiStoreId: true } },
       },
     })
     // A deck unpublished while the build was queued must not get a corpus: the
     // owner has revoked it, and building one now would resurrect answerable
     // content for a link they just switched off.
     if (!deck || deck.revokedAt || !deck.qaEnabled) return 'none'
+    deckVersion = deck.version
 
-    await setStatus(deckId, 'building')
+    const started = await prisma.publishedDeck.updateMany({
+      where: {
+        id: deckId,
+        version: deck.version,
+        revokedAt: null,
+        qaEnabled: true,
+      },
+      data: { qaCorpusStatus: 'building' },
+    })
+    if (started.count === 0) return 'none'
 
     const presentation = await getPresentationJson(deck.snapshotPresentationId)
     if (!presentation) {
       console.error('[Publish QA] snapshot JSON unavailable for freeze:', deckId)
-      await setStatus(deckId, 'failed')
+      await setStatusIfCurrent(deckId, deck.version, 'failed')
       return 'failed'
     }
 
-    // Prefer the live linkage over the backfilled column: the backfill wrote
-    // ChatSession.id, which never matches document_chunks.
-    const researcherSessionId = deck.session?.geminiStoreId || null
-    if (!researcherSessionId) {
-      console.info(
-        '[Publish QA] no knowledge-service session for deck %s — slides only',
-        deckId
-      )
-    }
-
-    // The publisher's denials travel IN on the freeze. Researcher never reads
-    // this table — enforcement is that the denied source is not copied, so the
-    // bytes are absent rather than filtered at query time.
+    // The publisher's slide denials travel IN on the freeze. Researcher never
+    // reads this table — enforcement is that the denied slide is not copied, so
+    // its bytes are absent rather than filtered at query time.
     const denied = await prisma.publishedDeckSource.findMany({
       where: { publishedDeckId: deckId, allowedForQa: false },
       select: { sourceRef: true },
     })
 
+    // Answers use published slides only in this release: never pass a private
+    // session ID to Researcher, so private uploads are never copied into the
+    // public Q&A corpus.
     const result = await freezeQaCorpus({
       qaCorpusId: deck.id,
       // `version` is already monotonic per deck (every lifecycle write bumps it
@@ -97,27 +89,36 @@ export async function refreshQaCorpus(deckId: string): Promise<CorpusStatus> {
       // supersedes any corpus version below the newest one written.
       corpusVersion: deck.version,
       presentation,
-      sessionId: researcherSessionId,
+      sessionId: null,
       excludedSourceRefs: denied.map((row) => row.sourceRef),
     })
 
     const status: CorpusStatus =
-      result?.status === 'ready' ? 'ready' : result?.status === 'partial' ? 'partial' : 'failed'
+      result?.status === 'ready'
+        ? 'slides_ready'
+        : result?.status === 'partial'
+          ? 'partial'
+          : 'failed'
 
-    await prisma.publishedDeck.update({
-      where: { id: deckId },
+    const committed = await prisma.publishedDeck.updateMany({
+      where: {
+        id: deckId,
+        version: deck.version,
+        revokedAt: null,
+        ...(status === 'slides_ready' ? { qaEnabled: true } : {}),
+      },
       data: {
         qaCorpusStatus: status,
-        qaCorpusVersion: deck.version,
-        // Correct the column as we go, so the wrong backfilled value is
-        // replaced by the id documents are actually stored under.
-        researcherSessionId,
+        qaCorpusVersion: status === 'slides_ready' ? deck.version : null,
       },
     })
+    if (committed.count === 0) return 'none'
     return status
   } catch (error) {
     console.error('[Publish QA] corpus refresh failed:', deckId, error)
-    await setStatus(deckId, 'failed').catch(() => {})
+    if (deckVersion !== null) {
+      await setStatusIfCurrent(deckId, deckVersion, 'failed').catch(() => {})
+    }
     return 'failed'
   }
 }
@@ -146,9 +147,16 @@ export async function teardownQaCorpus(deckId: string): Promise<void> {
   }
 }
 
-async function setStatus(deckId: string, status: CorpusStatus): Promise<void> {
-  await prisma.publishedDeck.update({
-    where: { id: deckId },
-    data: { qaCorpusStatus: status },
+async function setStatusIfCurrent(
+  deckId: string,
+  version: number,
+  status: CorpusStatus
+): Promise<void> {
+  await prisma.publishedDeck.updateMany({
+    where: { id: deckId, version, revokedAt: null },
+    data: {
+      qaCorpusStatus: status,
+      ...(status !== 'building' ? { qaCorpusVersion: null } : {}),
+    },
   })
 }

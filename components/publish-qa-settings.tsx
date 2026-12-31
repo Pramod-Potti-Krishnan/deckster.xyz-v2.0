@@ -146,28 +146,15 @@ function CorpusStatusRow({
     return () => clearTimeout(timer)
   }, [status])
 
-  if (status === 'ready' || status === 'partial') {
+  if (status === 'slides_ready') {
     return (
       <div className="space-y-1.5 studio-publish-corpus">
-        {status === 'ready' ? (
-          <p className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
-            <CheckCircle2 className="h-3.5 w-3.5 flex-shrink-0" />
-            Ready to answer questions.
-          </p>
-        ) : (
-          // 'partial' means documents were EXPECTED and none arrived. Reporting
-          // that as "Ready" hid the one fact the owner needed: their upload is
-          // not in there, so nothing can answer from it.
-          <p className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-400">
-            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-            Answering from your slides only — your uploaded documents are not
-            included yet. Rebuild to pull them in.
-          </p>
-        )}
-        {/* Always reachable. A rebuild is how an owner applies a source change,
-            picks up an edited deck, or recovers from a bad build — but it used
-            to render only on failure, so the healthy states offered no way to
-            refresh at all. */}
+        <p className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+          <CheckCircle2 className="h-3.5 w-3.5 flex-shrink-0" />
+          Ready to answer questions. Answers use published slides only.
+        </p>
+        {/* Always reachable. A rebuild is how an owner applies a slide exclusion
+            change, picks up an edited deck, or recovers from a bad build. */}
         <button
           type="button"
           onClick={onRebuild}
@@ -208,6 +195,8 @@ function CorpusStatusRow({
     )
   }
 
+  const isLegacyStatus = status === 'ready' || status === 'partial'
+
   return (
     <div className="studio-publish-corpus flex items-start gap-1.5 rounded-md bg-amber-50 px-2.5 py-2 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-300">
       <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
@@ -215,7 +204,9 @@ function CorpusStatusRow({
         <p>
           {status === 'failed'
             ? "This deck's content could not be prepared, so questions are being collected for you rather than answered."
-            : "Questions are collected for you until this deck's content is prepared."}
+            : isLegacyStatus
+              ? 'This deck needs a slide-only refresh before automatic answers resume. Questions are collected for you until you rebuild.'
+              : "Questions are collected for you until this deck's content is prepared."}
         </p>
         <button
           type="button"
@@ -224,7 +215,7 @@ function CorpusStatusRow({
           className="inline-flex items-center gap-1.5 rounded border border-amber-300 px-2 py-1 font-medium transition-colors hover:bg-amber-100 disabled:opacity-50 dark:border-amber-800 dark:hover:bg-amber-900"
         >
           <RefreshCw className={`h-3 w-3 ${rebuilding ? 'animate-spin' : ''}`} />
-          {rebuilding ? 'Starting…' : 'Prepare now'}
+          {rebuilding ? 'Starting…' : isLegacyStatus ? 'Rebuild now' : 'Prepare now'}
         </button>
       </div>
     </div>
@@ -338,7 +329,10 @@ export function PublishQaSettings({
       const response = await fetch(`/api/publish/${record.slug}/qa-sources`)
       if (!response.ok) return
       const data = await response.json()
-      setSources((data?.sources ?? []) as QaSource[])
+      const nextSources = ((data?.sources ?? []) as QaSource[]).filter(
+        (row) => row.sourceKind.trim().toLowerCase() === 'deck'
+      )
+      setSources(nextSources)
     } catch {
       // The toggle list is an enhancement; freeze-time defaults still apply.
     }
@@ -396,8 +390,8 @@ export function PublishQaSettings({
             Answer questions from viewers
           </Label>
           <p className="text-xs text-muted-foreground">
-            Viewers can ask about this deck. Answers come only from the deck and the sources you
-            allow below — anything else is passed to you.
+            Viewers can ask about this deck. Answers use published slides only — uploaded files do
+            not answer visitors in this release, and anything else is passed to you.
           </p>
         </div>
         <Switch
@@ -448,7 +442,8 @@ export function PublishQaSettings({
                 Name public web sources
               </Label>
               <p className="text-xs text-muted-foreground">
-                Your own documents are never named to viewers either way.
+                Applies only to public web links in approved FAQs. Uploaded files do not answer
+                visitors in this release.
               </p>
             </div>
             <Switch
@@ -556,20 +551,28 @@ export function PublishQaSettings({
 
             {sourcesOpen && (
               <div className="space-y-2 border-t border-gray-100 px-3 py-2 dark:border-slate-700">
+                <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
+                  Answers use published slides only.
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  Uploaded files do not answer visitors in this release. Turn off any slide below
+                  to exclude it from automatic answers.
+                </p>
                 {sources === null ? (
                   <p className="flex items-center gap-2 text-xs text-muted-foreground">
                     <Loader2 className="h-3 w-3 animate-spin" /> Loading…
                   </p>
                 ) : sources.length === 0 ? (
                   <p className="text-xs text-muted-foreground">
-                    Nothing prepared yet. Republish the deck to build the answer sources.
+                    No published slides prepared yet. Rebuild or republish the deck to build the
+                    slide answer sources.
                   </p>
                 ) : (
                   sources.map((source) => {
                     const meta = KIND_META[source.sourceKind] ?? {
                       label: source.sourceKind,
-                      icon: FileText,
-                      sensitive: true,
+                      icon: Layers,
+                      sensitive: false,
                     }
                     const Icon = meta.icon
                     return (
@@ -582,11 +585,6 @@ export function PublishQaSettings({
                           <span className="truncate text-xs text-slate-700 dark:text-slate-300">
                             {source.sourceLabel || source.sourceRef}
                           </span>
-                          {meta.sensitive && (
-                            <span className="flex-shrink-0 rounded bg-slate-100 px-1 text-[10px] uppercase tracking-wide text-slate-500 dark:bg-slate-700 dark:text-slate-400">
-                              private
-                            </span>
-                          )}
                         </div>
                         <Switch
                           aria-label={`Use ${source.sourceLabel || source.sourceRef} to answer viewer questions`}
@@ -599,16 +597,12 @@ export function PublishQaSettings({
                     )
                   })
                 )}
-                <p className="pt-1 text-xs text-muted-foreground">
-                  Sources marked private are never named to viewers, even when an answer uses
-                  them. Turn one off and it is not used at all.
-                </p>
                 {needsRefreeze && corpusStatus !== 'building' && (
                   <div className="flex items-start gap-1.5 text-xs text-amber-700 dark:text-amber-400">
                     <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
-                    {/* Honest about WHEN it takes effect: turning a source off
-                        records the decision, but the frozen corpus still holds
-                        its content until a rebuild drops it. */}
+                    {/* Honest about WHEN it takes effect: changing a slide toggle
+                        records the decision, but the frozen corpus stays unchanged
+                        until a rebuild runs. */}
                     <span>
                       Not applied yet —{' '}
                       <button
@@ -619,7 +613,7 @@ export function PublishQaSettings({
                       >
                         rebuild now
                       </button>{' '}
-                      to remove the sources you turned off.
+                      to apply your slide changes.
                     </span>
                   </div>
                 )}
