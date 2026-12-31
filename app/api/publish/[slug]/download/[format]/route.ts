@@ -15,6 +15,8 @@ import { getDownloadServiceUrl, getPublicLayoutBaseUrl } from '@/lib/publish/ser
 // Auth (unlock cookie) + per-format flags are evaluated per request — never cache.
 export const dynamic = 'force-dynamic';
 
+const UPSTREAM_TIMEOUT_MS = 280_000;
+
 const FORMAT_META = {
   pdf: {
     path: '/convert/pdf',
@@ -56,6 +58,8 @@ export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ slug: string; format: string }> }
 ) {
+  let downloadFormat: DownloadFormat | null = null;
+  let timeoutSignal: AbortSignal | undefined;
   try {
     const { slug, format } = await params;
 
@@ -65,7 +69,7 @@ export async function GET(
         { status: 400 }
       );
     }
-    const downloadFormat = format as DownloadFormat;
+    downloadFormat = format as DownloadFormat;
 
     const deck = await prisma.publishedDeck.findUnique({ where: { slug } });
     if (!deck || deck.revokedAt) {
@@ -126,6 +130,22 @@ export async function GET(
       if (minted?.token) downloadsAuthHeaders.Authorization = `Bearer ${minted.token}`; // ROW5-SERVER-AUTH
     } // ROW5-SERVER-AUTH
 
+    if (req?.signal?.aborted) {
+      return NextResponse.json(
+        { error: 'Download cancelled' },
+        { status: 499, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    timeoutSignal =
+      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
+        : undefined;
+    const upstreamSignal =
+      req?.signal && timeoutSignal && typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([req.signal, timeoutSignal])
+        : (timeoutSignal ?? req?.signal);
+
     const upstream = await fetch(`${getDownloadServiceUrl()}${meta.path}`, {
       method: 'POST',
       headers: {
@@ -134,6 +154,7 @@ export async function GET(
         ...downloadsAuthHeaders, // ROW5-SERVER-AUTH
       },
       body: JSON.stringify(payload),
+      ...(upstreamSignal ? { signal: upstreamSignal } : {}),
     });
 
     if (!upstream.ok || !upstream.body) {
@@ -165,6 +186,19 @@ export async function GET(
     });
   } catch (error) {
     if (error instanceof ServiceUrlConfigError) return NextResponse.json({ error: error.message, code: error.code }, { status: 503 })
+    if (req?.signal?.aborted) {
+      return NextResponse.json(
+        { error: 'Download cancelled' },
+        { status: 499, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+    if (timeoutSignal?.aborted || (error as { name?: string } | null)?.name === 'TimeoutError') {
+      const label = downloadFormat ? downloadFormat.toUpperCase() : 'file';
+      return NextResponse.json(
+        { error: `Timed out generating ${label}. Please try again.` },
+        { status: 504, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
     console.error('Error proxying published deck download:', error);
     return NextResponse.json(
       { error: 'Internal server error' },

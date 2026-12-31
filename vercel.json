@@ -8,6 +8,21 @@
     "app/api/knowledge-graph/backfill/route.ts": {
       "maxDuration": 300
     },
+    "app/api/publish/route.ts": {
+      "maxDuration": 300
+    },
+    "app/api/publish/*/route.ts": {
+      "maxDuration": 300
+    },
+    "app/api/publish/*/qa-corpus/route.ts": {
+      "maxDuration": 300
+    },
+    "app/api/publish/*/download/*/route.ts": {
+      "maxDuration": 300
+    },
+    "app/api/researcher/upload/*/route.ts": {
+      "maxDuration": 90
+    },
     "app/api/**/route.ts": {
       "maxDuration": 30
     }
