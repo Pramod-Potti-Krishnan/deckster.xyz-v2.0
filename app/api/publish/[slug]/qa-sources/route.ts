@@ -23,7 +23,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { requireDeckOwner } from '@/lib/publish/qa-owner'
 import { listQaCorpusSources } from '@/lib/publish/qa'
-import { isCorpusUsable } from '@/lib/publish/qa-corpus'
+import { baseSlideSourceRef, isCorpusUsable } from '@/lib/publish/qa-corpus'
 import { stripLabelMarkup } from '@/lib/publish/qa-citations'
 import { defaultAllowForKind } from '@/lib/publish/qa-source-policy'
 
@@ -61,26 +61,55 @@ export async function GET(
 
     // Answers use published slides only in this release: omit uploaded document
     // and non-slide rows so the panel never renders a switch that does nothing.
-    const byRef = new Map(
-      stored
-        .filter((row) => isSlideSourceKind(row.sourceKind))
-        .map((row) => [row.sourceRef, row])
+    // Collapse numbered split chunks (`slide_2#1`, `slide_2#2`) onto their base
+    // slide ref and treat all numbered chunks of a denied slide as denied.
+    const storedSlides = stored.filter((row) => isSlideSourceKind(row.sourceKind))
+    const deniedBases = new Set(
+      storedSlides
+        .filter((row) => !row.allowedForQa)
+        .map((row) => baseSlideSourceRef(row.sourceRef))
     )
+    const byRef = new Map<string, (typeof stored)[number]>()
+    for (const row of storedSlides) {
+      const baseRef = baseSlideSourceRef(row.sourceRef)
+      const existing = byRef.get(baseRef)
+      const allowedForQa = !deniedBases.has(baseRef) && row.allowedForQa
+      if (existing) {
+        byRef.set(baseRef, {
+          ...existing,
+          chunkCount: existing.chunkCount + row.chunkCount,
+          allowedForQa: existing.allowedForQa && allowedForQa,
+        })
+      } else {
+        byRef.set(baseRef, { ...row, sourceRef: baseRef, allowedForQa })
+      }
+    }
+    const liveCounted = new Set<string>()
     for (const source of live) {
       if (!isSlideSourceKind(source.source_kind)) continue
-      const existing = byRef.get(source.source_ref)
+      const baseRef = baseSlideSourceRef(source.source_ref)
+      const existing = byRef.get(baseRef)
+      const firstLiveForBase = !liveCounted.has(baseRef)
+      liveCounted.add(baseRef)
       if (existing) {
-        byRef.set(source.source_ref, { ...existing, chunkCount: source.chunk_count })
+        byRef.set(baseRef, {
+          ...existing,
+          chunkCount: firstLiveForBase
+            ? source.chunk_count
+            : existing.chunkCount + source.chunk_count,
+          sourceLabel: existing.sourceLabel || source.source_label,
+          allowedForQa: !deniedBases.has(baseRef) && existing.allowedForQa,
+        })
         continue
       }
-      byRef.set(source.source_ref, {
+      byRef.set(baseRef, {
         id: '',
         publishedDeckId: owned.deck.id,
-        sourceRef: source.source_ref,
+        sourceRef: baseRef,
         sourceKind: source.source_kind,
         sourceLabel: source.source_label,
         chunkCount: source.chunk_count,
-        allowedForQa: defaultAllowForKind(source.source_kind),
+        allowedForQa: !deniedBases.has(baseRef) && defaultAllowForKind(source.source_kind),
         updatedAt: new Date(),
       })
     }
@@ -156,46 +185,72 @@ export async function PATCH(
       return NextResponse.json({ error: 'No valid source updates' }, { status: 400 })
     }
 
-    // Also guard against enabling an existing non-slide row by spoofing sourceKind='deck'.
+    // Guard against enabling an existing non-slide row by spoofing
+    // sourceKind='deck', persist the slide decision(s), and mark the deck
+    // corpus unready in the SAME transaction so edits immediately invalidate
+    // the frozen corpus until the owner rebuilds.
     const enableRefs = updates.filter((u) => u.allowedForQa).map((u) => u.sourceRef)
-    if (enableRefs.length > 0) {
-      const existingRows = await prisma.publishedDeckSource.findMany({
-        where: { publishedDeckId: owned.deck.id, sourceRef: { in: enableRefs } },
-        select: { sourceRef: true, sourceKind: true },
-      })
-      if (existingRows.some((row) => !isSlideSourceKind(row.sourceKind))) {
-        return NextResponse.json(
-          { error: 'Answers use published slides only. Uploaded files cannot be enabled in this release.' },
-          { status: 400 }
-        )
+    const txOutcome = await prisma.$transaction(async (tx) => {
+      if (enableRefs.length > 0) {
+        const existingRows = await tx.publishedDeckSource.findMany({
+          where: { publishedDeckId: owned.deck.id, sourceRef: { in: enableRefs } },
+          select: { sourceRef: true, sourceKind: true },
+        })
+        if (existingRows.some((row) => !isSlideSourceKind(row.sourceKind))) {
+          return { rejected: true as const }
+        }
       }
+
+      for (const update of updates) {
+        const baseRef = isSlideSourceKind(update.sourceKind)
+          ? baseSlideSourceRef(update.sourceRef)
+          : update.sourceRef
+        const targets =
+          !update.allowedForQa && baseRef !== update.sourceRef
+            ? [update, { ...update, sourceRef: baseRef }]
+            : [update]
+        for (const target of targets) {
+          await tx.publishedDeckSource.upsert({
+            where: {
+              publishedDeckId_sourceRef: {
+                publishedDeckId: owned.deck.id,
+                sourceRef: target.sourceRef,
+              },
+            },
+            create: { publishedDeckId: owned.deck.id, ...target },
+            // The label may legitimately have changed; the DECISION is what the
+            // owner just sent, so it always wins.
+            update: { allowedForQa: target.allowedForQa, sourceLabel: target.sourceLabel },
+          })
+        }
+      }
+
+      await tx.publishedDeck.update({
+        where: { id: owned.deck.id },
+        data: {
+          qaCorpusStatus: 'none',
+          qaCorpusVersion: null,
+        },
+      })
+
+      return { rejected: false as const }
+    })
+
+    if (txOutcome.rejected) {
+      return NextResponse.json(
+        { error: 'Answers use published slides only. Uploaded files cannot be enabled in this release.' },
+        { status: 400 }
+      )
     }
 
-    await prisma.$transaction(
-      updates.map((update) =>
-        prisma.publishedDeckSource.upsert({
-          where: {
-            publishedDeckId_sourceRef: {
-              publishedDeckId: owned.deck.id,
-              sourceRef: update.sourceRef,
-            },
-          },
-          create: { publishedDeckId: owned.deck.id, ...update },
-          // The label may legitimately have changed; the DECISION is what the
-          // owner just sent, so it always wins.
-          update: { allowedForQa: update.allowedForQa, sourceLabel: update.sourceLabel },
-        })
-      )
-    )
-
-    // The corpus was frozen under the OLD allowlist. Changing slide exclusions
-    // (either turning a slide off or turning a previously excluded slide back on)
-    // does not alter frozen chunks until a rebuild runs.
+    // The corpus was frozen under the OLD allowlist and was just marked unready
+    // in the transaction above; a rebuild is required to apply the slide change.
     const needsRefreeze = updates.length > 0
 
     return NextResponse.json({
       updated: updates.length,
       needsRefreeze,
+      corpusStatus: 'none',
       message: needsRefreeze
         ? 'Rebuild the Q&A corpus or republish the deck to apply your slide source changes.'
         : null,

@@ -81,6 +81,7 @@ const DECK = {
   id: 'deck-1',
   userId: 'user-1',
   title: 'Q3 Business Review',
+  snapshotPresentationId: 'snap-1',
   version: 3,
   visibility: 'unlisted',
   passcodeHash: null,
@@ -97,6 +98,19 @@ const DECK = {
   qaToneInstruction: null,
   qaCiteWebSources: true,
   user: { name: 'Priya', tier: 'pro' },
+};
+
+const CLEAN_SNAPSHOT = {
+  metadata: { source: 'publish_snapshot', slide_count: 1 },
+  slides: [
+    {
+      slide_id: 'slide_4',
+      content: {
+        slide_title: 'Unit economics',
+        rich_content: '<p>Payback is about nine months on monthly billing.</p>',
+      },
+    },
+  ],
 };
 
 const RESEARCHER_ANSWER = {
@@ -130,6 +144,7 @@ function scenario(overrides = {}) {
     sessionThrows: overrides.sessionThrows ?? false,
     faqs: overrides.faqs ?? [],
     sources: overrides.sources ?? [],
+    snapshot: 'snapshot' in overrides ? overrides.snapshot : CLEAN_SNAPSHOT,
     cookies: overrides.cookies ?? {},
     researcherCalls: 0,
     researcherArgs: null,
@@ -239,7 +254,12 @@ function scenario(overrides = {}) {
       cookies: async () => ({ get: (name) => (state.cookies[name] ? { value: state.cookies[name] } : undefined) }),
     },
     '@/lib/prisma': { prisma },
-    '@/lib/publish/layout': { getPresentationJson: async () => null },
+    '@/lib/publish/layout': {
+      getPresentationJson: async () => {
+        if (inOwnTx()) state.externalCallInsideTx = true;
+        return state.snapshot;
+      },
+    },
     'next-auth': {
       getServerSession: async () => {
         if (state.sessionThrows) throw new Error('auth backend down');
@@ -830,20 +850,21 @@ test('last_slot: reserved row is updated for every outcome and transaction never
   assert.equal(faqScenario.state.externalCallInsideTx, false);
 });
 
-test('slides_only: refreshQaCorpus freezes with sessionId null, keeps slide exclusions, and guards slides_ready on matching non-revoked version', async () => {
+test('slides_only: refreshQaCorpus claims a fresh incremented version before freezing, freezes with sessionId null, expands denied slide chunks, and guards slides_ready on the claimed non-revoked version', async () => {
   let frozenArgs = null;
+  let freezeCalls = 0;
   let dbDeck = {
     id: 'deck-slides',
     snapshotPresentationId: 'snap-1',
     version: 5,
     revokedAt: null,
     qaEnabled: true,
-    qaCorpusStatus: 'none',
-    qaCorpusVersion: null,
+    qaCorpusStatus: 'ready',
+    qaCorpusVersion: 5,
     session: { geminiStoreId: 'private-store-should-never-pass' },
   };
   const updateManyCalls = [];
-  const makeCorpusModule = ({ onFreeze } = {}) => {
+  const makeCorpusModule = ({ onFreeze, presentation, deniedRows } = {}) => {
     cache.clear();
     return loadReal('@/lib/publish/qa-corpus', {
       '@/lib/prisma': {
@@ -858,26 +879,32 @@ test('slides_only: refreshQaCorpus freezes with sessionId null, keeps slide excl
                 (where.revokedAt === undefined || dbDeck.revokedAt === where.revokedAt) &&
                 (where.qaEnabled === undefined || dbDeck.qaEnabled === where.qaEnabled);
               if (!matches) return { count: 0 };
-              Object.assign(dbDeck, data);
+              if (data.version && typeof data.version === 'object' && 'increment' in data.version) {
+                dbDeck.version += data.version.increment;
+              }
+              const { version: _v, ...rest } = data;
+              Object.assign(dbDeck, rest);
               return { count: 1 };
             },
           },
           publishedDeckSource: {
-            findMany: async () => [{ sourceRef: 'slide_2' }],
+            findMany: async () => deniedRows ?? [{ sourceRef: 'slide_2' }, { sourceRef: 'slide_3#1' }],
           },
         },
       },
       '@/lib/publish/layout': {
-        getPresentationJson: async () => ({
+        getPresentationJson: async () => presentation ?? {
+          metadata: { source: 'publish_snapshot', slide_count: 2 },
           slides: [
             { slide_id: 'slide_1', content: { slide_title: 'Published KPI', rich_content: 'ARR is $4.2M.' } },
             { slide_id: 'slide_2', content: { slide_title: 'Excluded Slide', rich_content: 'Internal notes.' } },
           ],
-        }),
+        },
       },
       '@/lib/publish/qa': {
         isQaBackendConfigured: () => true,
         freezeQaCorpus: async (args) => {
+          freezeCalls += 1;
           frozenArgs = args;
           if (onFreeze) onFreeze();
           return { status: 'ready', total: 1 };
@@ -887,50 +914,139 @@ test('slides_only: refreshQaCorpus freezes with sessionId null, keeps slide excl
     });
   };
 
-  // Normal slide-only freeze
+  // Normal slide-only freeze: claims fresh version 5 -> 6 BEFORE freezing
   const mod1 = makeCorpusModule();
   const status1 = await mod1.refreshQaCorpus('deck-slides');
   assert.equal(status1, 'slides_ready');
   assert.equal(frozenArgs.sessionId, null, 'must freeze with sessionId null');
-  assert.deepEqual(frozenArgs.excludedSourceRefs, ['slide_2'], 'slide exclusions must stay in force');
+  assert.equal(frozenArgs.corpusVersion, 6, 'must freeze at freshly claimed incremented version');
+  assert.deepEqual(
+    frozenArgs.excludedSourceRefs,
+    ['slide_2', 'slide_3#1', 'slide_3'],
+    'denied slide refs and numbered chunk base refs must stay in force'
+  );
+  assert.equal(dbDeck.version, 6);
   assert.equal(dbDeck.qaCorpusStatus, 'slides_ready');
-  assert.equal(dbDeck.qaCorpusVersion, 5);
-  assert.equal(updateManyCalls[updateManyCalls.length - 1].where.version, 5);
-  assert.equal(updateManyCalls[updateManyCalls.length - 1].where.revokedAt, null);
+  assert.equal(dbDeck.qaCorpusVersion, 6);
+  assert.equal(updateManyCalls[0].where.version, 5);
+  assert.deepEqual(updateManyCalls[0].data.version, { increment: 1 });
+  assert.equal(updateManyCalls[0].data.qaCorpusVersion, null);
+  assert.equal(updateManyCalls[1].where.version, 6);
+  assert.equal(updateManyCalls[1].where.revokedAt, null);
+
+  // Unstripped snapshot (private speaker_notes / script) -> fails closed with zero freezeQaCorpus call
+  const callsBeforeUnstripped = freezeCalls;
+  const origErr = console.error;
+  console.error = () => {};
+  try {
+    for (const badPresentation of [
+      { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', speaker_notes: 'Private note', content: {} }] },
+      { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', script: 'Private script', content: {} }] },
+      { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', content: { script: 'In-content script' } }] },
+      { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', content: { notes: 'In-content note' } }] },
+      { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', hidden: true, content: {} }] },
+      { metadata: { source: 'director' }, slides: [{ slide_id: 's1', content: {} }] },
+    ]) {
+      dbDeck = { ...dbDeck, version: 10, revokedAt: null, qaEnabled: true, qaCorpusStatus: 'none', qaCorpusVersion: null };
+      const modBad = makeCorpusModule({ presentation: badPresentation });
+      const badStatus = await modBad.refreshQaCorpus('deck-slides');
+      assert.equal(badStatus, 'failed', 'unstripped snapshot must not be frozen');
+      assert.equal(dbDeck.qaCorpusStatus, 'failed');
+      assert.equal(dbDeck.qaCorpusVersion, null);
+    }
+  } finally {
+    console.error = origErr;
+  }
+  assert.equal(freezeCalls, callsBeforeUnstripped, 'freezeQaCorpus must never run on unstripped snapshots');
 
   // Version bumped during freeze -> must NOT mark slides_ready
-  dbDeck = { ...dbDeck, version: 6, qaCorpusStatus: 'none', qaCorpusVersion: null };
-  const mod2 = makeCorpusModule({ onFreeze: () => { dbDeck.version = 7; } });
+  dbDeck = { ...dbDeck, version: 20, revokedAt: null, qaEnabled: true, qaCorpusStatus: 'none', qaCorpusVersion: null };
+  const mod2 = makeCorpusModule({ onFreeze: () => { dbDeck.version = 22; } });
   const status2 = await mod2.refreshQaCorpus('deck-slides');
   assert.equal(status2, 'none');
   assert.notEqual(dbDeck.qaCorpusStatus, 'slides_ready');
 
   // Deck revoked during freeze -> must NOT mark slides_ready
-  dbDeck = { ...dbDeck, version: 8, revokedAt: null, qaCorpusStatus: 'none', qaCorpusVersion: null };
+  dbDeck = { ...dbDeck, version: 30, revokedAt: null, qaEnabled: true, qaCorpusStatus: 'none', qaCorpusVersion: null };
   const mod3 = makeCorpusModule({ onFreeze: () => { dbDeck.revokedAt = new Date(); } });
   const status3 = await mod3.refreshQaCorpus('deck-slides');
   assert.equal(status3, 'none');
   assert.notEqual(dbDeck.qaCorpusStatus, 'slides_ready');
 });
 
-test('slides_only: qa-sources accepts only slides_ready, omits document rows, rejects document enables, and keeps slide exclusions', async () => {
+test('slides_only: ask defers immediately when snapshot cannot be confirmed stripped of private notes and script', async () => {
+  const unconfirmedSnapshots = [
+    null,
+    { metadata: { source: 'director' }, slides: [{ slide_id: 's1', content: {} }] },
+    { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', speaker_notes: 'Private note', content: {} }] },
+    { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', script: 'Narration script', content: {} }] },
+    { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', content: { speaker_notes: 'Legacy note' } }] },
+    { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', content: { script: 'In-content script' } }] },
+    { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', hidden: true, content: {} }] },
+  ];
+  for (const snapshot of unconfirmedSnapshots) {
+    const { run, state } = scenario({ snapshot });
+    const res = await run();
+    assert.equal(res.status, 200);
+    assert.equal(res.body.status, 'deferred', `unconfirmed snapshot must defer: ${JSON.stringify(snapshot)}`);
+    assert.equal(res.body.deferReason, 'not_ready');
+    assert.ok(res.body.followUp?.token);
+    assert.equal(state.researcherCalls, 0);
+    assert.equal(state.walletCalls.length, 0);
+    assert.equal(state.rows[0].status, 'deferred');
+    assert.equal(state.rows[0].gateReason, 'not_ready');
+  }
+});
+
+test('slides_only: ask expands denied numbered slide chunks so base slide is denied too', async () => {
+  const { run, state } = scenario({
+    sources: [
+      { sourceRef: 'slide_2#1', allowedForQa: false },
+      { sourceRef: 'slide_1', allowedForQa: true },
+    ],
+  });
+  await run();
+  assert.deepEqual(state.researcherArgs.excludedSourceRefs, ['slide_2#1', 'slide_2']);
+});
+
+test('slides_only: qa-sources accepts only slides_ready, omits document rows, treats numbered chunks of denied slides as denied, rejects document enables, and marks deck unready in the same transaction', async () => {
   const makeSourcesRoute = ({ corpusStatus, storedSources, liveSources }) => {
-    const state = { listCalls: 0, upserts: [] };
+    const state = {
+      listCalls: 0,
+      upserts: [],
+      deckUpdates: [],
+      txCalls: 0,
+      deckUpdateInsideTx: false,
+    };
     cache.clear();
+    const makeTx = (inTx) => ({
+      publishedDeckSource: {
+        findMany: async (args) => {
+          if (args?.where?.sourceRef?.in) {
+            return storedSources.filter((row) => args.where.sourceRef.in.includes(row.sourceRef));
+          }
+          return storedSources;
+        },
+        upsert: async (args) => { state.upserts.push({ inTx, args }); return args; },
+      },
+      publishedDeck: {
+        update: async (args) => {
+          state.deckUpdates.push({ inTx, args });
+          if (inTx) state.deckUpdateInsideTx = true;
+          return args;
+        },
+      },
+    });
     const route = loadReal('@/app/api/publish/[slug]/qa-sources/route', {
       'next/server': { NextResponse: makeResponse(), NextRequest: class {} },
       '@/lib/prisma': {
         prisma: {
-          publishedDeckSource: {
-            findMany: async (args) => {
-              if (args?.where?.sourceRef?.in) {
-                return storedSources.filter((row) => args.where.sourceRef.in.includes(row.sourceRef));
-              }
-              return storedSources;
-            },
-            upsert: async (args) => { state.upserts.push(args); return args; },
+          ...makeTx(false),
+          $transaction: async (fnOrOps) => {
+            state.txCalls += 1;
+            if (typeof fnOrOps === 'function') return fnOrOps(makeTx(true));
+            return Promise.all(fnOrOps);
           },
-          $transaction: async (ops) => Promise.all(ops),
         },
       },
       '@/lib/publish/qa-owner': {
@@ -969,7 +1085,7 @@ test('slides_only: qa-sources accepts only slides_ready, omits document rows, re
   assert.equal(legacy.state.listCalls, 0, 'legacy ready status must not be accepted as usable');
   assert.deepEqual(legacyGet.body.sources.map((s) => s.sourceRef), ['slide_2']);
 
-  // Current 'slides_ready' corpus: loads live slides, omits document/research rows, keeps slide exclusions
+  // Current 'slides_ready' corpus: loads live slides, omits document rows, collapses numbered chunks & keeps denied slides denied
   const current = makeSourcesRoute({
     corpusStatus: 'slides_ready',
     storedSources: [
@@ -978,6 +1094,8 @@ test('slides_only: qa-sources accepts only slides_ready, omits document rows, re
     ],
     liveSources: [
       { source_ref: 'slide_1', source_kind: 'deck', source_label: 'Slide 1 — Overview', chunk_count: 1 },
+      { source_ref: 'slide_1#1', source_kind: 'deck', source_label: 'Slide 1 — Overview', chunk_count: 1 },
+      { source_ref: 'slide_2#1', source_kind: 'deck', source_label: 'Slide 2 — Costs', chunk_count: 1 },
       { source_ref: 'doc_live', source_kind: 'document', source_label: 'Leaked.pdf', chunk_count: 3 },
     ],
   });
@@ -985,11 +1103,14 @@ test('slides_only: qa-sources accepts only slides_ready, omits document rows, re
   assert.equal(curGet.status, 200);
   assert.equal(current.state.listCalls, 1);
   assert.deepEqual(
-    curGet.body.sources.map((s) => ({ ref: s.sourceRef, allowed: s.allowedForQa })),
-    [{ ref: 'slide_2', allowed: false }, { ref: 'slide_1', allowed: true }]
+    curGet.body.sources.map((s) => ({ ref: s.sourceRef, allowed: s.allowedForQa, chunks: s.chunkCount })),
+    [
+      { ref: 'slide_2', allowed: false, chunks: 1 },
+      { ref: 'slide_1', allowed: true, chunks: 2 },
+    ]
   );
 
-  // PATCH rejects document enables (explicit document, omitted kind, or spoofed deck on stored document)
+  // PATCH rejects document enables (explicit document, omitted kind, or spoofed deck on stored document) with zero writes
   for (const badSource of [
     { sourceRef: 'doc_secret', sourceKind: 'document', allowedForQa: true },
     { sourceRef: 'doc_secret', allowedForQa: true },
@@ -1001,16 +1122,22 @@ test('slides_only: qa-sources accepts only slides_ready, omits document rows, re
     );
     assert.equal(res.status, 400, `document enable must be rejected: ${JSON.stringify(badSource)}`);
     assert.equal(current.state.upserts.length, 0);
+    assert.equal(current.state.deckUpdates.length, 0);
   }
 
-  // PATCH allows slide exclusion & re-enable
+  // PATCH allows slide exclusion & marks deck corpus unready in the SAME transaction
   const okSlide = await current.route.PATCH(
     { json: async () => ({ sources: [{ sourceRef: 'slide_1', sourceKind: 'deck', allowedForQa: false }] }) },
     { params: Promise.resolve({ slug: 's1' }) }
   );
   assert.equal(okSlide.status, 200);
   assert.equal(okSlide.body.needsRefreeze, true);
+  assert.equal(okSlide.body.corpusStatus, 'none');
   assert.equal(current.state.upserts.length, 1);
+  assert.equal(current.state.upserts[0].inTx, true);
+  assert.equal(current.state.deckUpdates.length, 1);
+  assert.equal(current.state.deckUpdateInsideTx, true, 'must mark deck unready in the same transaction');
+  assert.deepEqual(current.state.deckUpdates[0].args.data, { qaCorpusStatus: 'none', qaCorpusVersion: null });
 });
 
 test('slides_only: fixture slide + private fixture file — Off shows follow-up, On cites published slide and never the fixture file', async () => {
@@ -1023,6 +1150,7 @@ test('slides_only: fixture slide + private fixture file — Off shows follow-up,
     text: 'Secret project code is COBALT-99.',
   };
   const fixturePresentation = {
+    metadata: { source: 'publish_snapshot', slide_count: 1 },
     slides: [
       { slide_id: 'slide_4', slide_number: 4, content: { slide_title: 'Unit economics', rich_content: 'Payback is 9 months.' } },
     ],
@@ -1046,7 +1174,11 @@ test('slides_only: fixture slide + private fixture file — Off shows follow-up,
           findUnique: async () => ({ ...deckRecord, session: { geminiStoreId: 'private-fixture-store' } }),
           updateMany: async ({ where, data }) => {
             if (where.version !== deckRecord.version || deckRecord.revokedAt !== null) return { count: 0 };
-            Object.assign(deckRecord, data);
+            if (data.version && typeof data.version === 'object' && 'increment' in data.version) {
+              deckRecord.version += data.version.increment;
+            }
+            const { version: _v, ...rest } = data;
+            Object.assign(deckRecord, rest);
             return { count: 1 };
           },
         },
@@ -1072,11 +1204,14 @@ test('slides_only: fixture slide + private fixture file — Off shows follow-up,
 
   const freezeStatus = await corpusMod.refreshQaCorpus(deckRecord.id);
   assert.equal(freezeStatus, 'slides_ready');
+  assert.equal(deckRecord.version, 4);
+  assert.equal(deckRecord.qaCorpusVersion, 4);
   assert.equal(frozenChunks.some((c) => c.source_kind === 'document'), false, 'fixture file must never enter frozen corpus');
 
   // Step 2: Off shows owner follow-up without calling Researcher
   const offRun = scenario({
     deck: { ...deckRecord, qaAutoAnswer: false },
+    snapshot: fixturePresentation,
   });
   const offRes = await offRun.run({ question: 'What is the payback period?' });
   assert.equal(offRes.status, 200);
@@ -1087,6 +1222,7 @@ test('slides_only: fixture slide + private fixture file — Off shows follow-up,
   // Step 3: On answers citing the published slide and never the fixture file
   const onRun = scenario({
     deck: { ...deckRecord, qaAutoAnswer: true },
+    snapshot: fixturePresentation,
     researcherResult: {
       ...RESEARCHER_ANSWER,
       answer: 'Payback is 9 months.',

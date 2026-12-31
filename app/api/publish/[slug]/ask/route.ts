@@ -21,9 +21,14 @@ import { Prisma } from '@prisma/client'
 import { authOptions } from '@/lib/auth-options'
 import { prisma } from '@/lib/prisma'
 import { unlockCookieName, verifyUnlockCookie } from '@/lib/publish/passcode'
+import { getPresentationJson } from '@/lib/publish/layout'
 import { citationsForViewer } from '@/lib/publish/qa-citations'
 import { askResearcher, isQaBackendConfigured } from '@/lib/publish/qa'
-import { isCorpusUsable } from '@/lib/publish/qa-corpus'
+import {
+  expandDeniedSlideRefs,
+  isCorpusUsable,
+  isSnapshotStripped,
+} from '@/lib/publish/qa-corpus'
 import {
   clientIpFrom,
   evaluateLimits,
@@ -102,6 +107,7 @@ export async function POST(
         id: true,
         userId: true,
         title: true,
+        snapshotPresentationId: true,
         version: true,
         visibility: true,
         passcodeHash: true,
@@ -332,6 +338,25 @@ export async function POST(
       )
     }
 
+    // 11b — confirm the published snapshot is stripped of private notes and
+    //     script before answering automatically. If unreadable or unstripped,
+    //     defer to the owner immediately.
+    const snapshot = deck.snapshotPresentationId
+      ? await getPresentationJson(deck.snapshotPresentationId)
+      : null
+    if (!isSnapshotStripped(snapshot)) {
+      await updateQuestion(recorded.id, {
+        status: 'deferred',
+        gateReason: 'not_ready',
+      })
+      return deferResponse(
+        slug,
+        recorded,
+        `That isn't ready to answer automatically yet. I've passed it to ${ownerName}.`,
+        'not_ready'
+      )
+    }
+
     // 12 — owner-written FAQ short-circuit (only when On and current corpus is
     //     usable). Old AI cache entries are skipped altogether.
     const faqs = await prisma.deckFaqItem.findMany({
@@ -419,6 +444,7 @@ export async function POST(
     const currentDeck = await prisma.publishedDeck.findUnique({
       where: { id: deck.id },
       select: {
+        snapshotPresentationId: true,
         version: true,
         revokedAt: true,
         qaEnabled: true,
@@ -478,6 +504,7 @@ export async function POST(
 
     if (
       currentDeck.version !== deck.version ||
+      currentDeck.snapshotPresentationId !== deck.snapshotPresentationId ||
       !isCorpusUsable(currentDeck.qaCorpusStatus) ||
       currentDeck.qaCorpusVersion !== deck.version
     ) {
@@ -586,7 +613,7 @@ async function deniedSourceRefs(deckId: string): Promise<string[]> {
     where: { publishedDeckId: deckId, allowedForQa: false },
     select: { sourceRef: true },
   })
-  return rows.map((row) => row.sourceRef)
+  return expandDeniedSlideRefs(rows.map((row) => row.sourceRef))
 }
 
 function isSerializationConflict(error: unknown): boolean {
