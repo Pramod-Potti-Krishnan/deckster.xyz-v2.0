@@ -8,8 +8,8 @@
  *
  * 1. Own commits: every non-merge commit on the branch above the studio base is PROGRAM-1's or starts "Billing security:", and touches only this change's files.
  * 2. Strip: each owned file stripped (alone, and through the later-changes registry) is the base commit's byte for byte; a stray edit is caught.
- * 3. Route rig: concurrent redeem (B4), replayed event (B7), crash then retry (claim not lost), refund + dispute (one clawback), unknown price (fail closed),
- *    missing table (500), B5 always on (coupons never grant a tier), B8 flag off = today (and on = clawback), unpaid top-up not credited, a stale subscription event ignored.
+ * 3. Route rig: concurrent redeem (B4), replayed event (B7), crash then retry (claim not lost), refund + dispute (one clawback per event, unconditional inside the same transaction), unknown price (fail closed),
+ *    missing table (500), B5 always on (coupons never grant a tier), unpaid top-up not credited, a stale subscription event ignored.
  */
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -54,7 +54,8 @@ const MUTANTS = {
   'user row not locked': [[MODULE, "await tx.user.update({ where: { id: topup.userId }, data: { walletBalanceCents: { increment: 0 } }, select: { id: true } })", 'void 0']],
   'deleted with no row fails': [[MODULE, "  if (!existing) {\n    console.log(`[stripe-webhook] subscription.deleted", "  if (false) {\n    console.log(`[stripe-webhook] subscription.deleted"]],
   'B5 re-grants the coupon tier': [[SECURITY, 'return { approved: true, approvedAt: now, approvedBy: `coupon:${couponCode}` }', 'return { approved: true, approvedAt: now, approvedBy: `coupon:${couponCode}`, tier: "pro" }']],
-  'B8 ignores the flag': [[MODULE, 'if (isCouponTierHardeningOn(deps.env)) return handleClawback(event, tx, deps)', 'return handleClawback(event, tx, deps)']],
+  'B8 re-gates clawback behind flag': [[MODULE, 'return handleClawback(event, tx, deps)', 'if (deps.env.STUDIO_BILLING_COUPON_TIER_HARDENING === "true") return handleClawback(event, tx, deps)']],
+  'B8 skips refund/dispute clawback': [[MODULE, 'return handleClawback(event, tx, deps)', 'return']],
   'flag on for any value': [[SECURITY, 'return env[COUPON_TIER_HARDENING_FLAG] === "true"', 'return Boolean(env[COUPON_TIER_HARDENING_FLAG])']],
   'stale subscription event applied': [[MODULE, 'if (isStaleSubscriptionEvent(event.created, newest?.eventCreated)) {', 'if (false) {']],
 }
@@ -221,11 +222,12 @@ function app(db, env, { base = false } = {}) {
   const wallet = load(src(WALLET), WALLET, { '@/lib/prisma': prismaMod, '@/lib/billing/security': security }, env)
   const hook = base ? null : load(source(MODULE), MODULE, { '@/lib/stripe/subscription-plan': plan, '@/lib/billing/security': security }, env)
   let current = null
-  const stripeMod = { getStripe: () => ({ webhooks: { constructEvent: () => current } }) }
+  let rejectSignature = false
+  const stripeMod = { getStripe: () => ({ webhooks: { constructEvent: () => { if (rejectSignature) throw new Error('Invalid signature'); return current } } }) }
   const webhook = load(src(WEBHOOK), WEBHOOK, { 'next/server': { NextResponse }, 'next/headers': { headers: async () => ({ get: () => 'sig' }) }, '@/lib/stripe/stripe': stripeMod, '@/lib/prisma': prismaMod, '@/lib/wallet': wallet, '@/lib/billing/stripe-webhook': hook, '@/lib/stripe/subscription-plan': plan, stripe: {} }, env)
   const redeem = load(src(REDEEM), REDEEM, { 'next/server': { NextResponse }, 'next-auth': { getServerSession: async () => ({ user: { id: app.user } }) }, '@/lib/auth-options': { authOptions: {} }, '@/lib/prisma': prismaMod, '@/lib/wallet': wallet, '@/lib/billing/security': security }, env)
   return {
-    post: async event => { current = event; return webhook.POST({ text: async () => '{}' }) },
+    post: async (event, { invalidSignature = false } = {}) => { current = event; rejectSignature = invalidSignature; return webhook.POST({ text: async () => '{}' }) },
     redeem: async (user, code) => { app.user = user; return redeem.POST({ json: async () => ({ code }) }) },
   }
 }
@@ -287,35 +289,80 @@ for (const value of [undefined, 'false', 'true', 'TRUE', '1']) {
   const retry = await a.post(ev('evt_c', 'checkout.session.completed', topupSession({ id: 'cs_c' })))
   eq([retry.status, retry.body.duplicate, balance(db), db.t.events.has('evt_c')], [200, undefined, 1000, true], 'retry: processed, credited once, claimed')
 }
-// refunds and disputes (flag on): per refund id / dispute id, capped at the top-up; flag off: today (no clawback)
+// unrelated coupon flag helper stays untouched (exact "true" only)
+{
+  const sec = load(source(SECURITY), SECURITY, {}, {})
+  eq(sec.isCouponTierHardeningOn({ [FLAG]: 'true' }), true, 'coupon flag helper: exact "true" is on')
+  for (const v of [undefined, 'false', 'TRUE', '1']) eq(sec.isCouponTierHardeningOn(v === undefined ? {} : { [FLAG]: v }), false, `coupon flag helper: ${JSON.stringify(v)} is off`)
+}
+// refunds and disputes (unconditional in every flag state): per refund id / dispute id, one reversal per event, capped at the top-up
 const refundEv = (id, refunds, amount_refunded) => ev(id, 'charge.refunded', { id: 'ch_1', payment_intent: 'pi_1', amount: 1000, amount_refunded, refunds: { data: refunds } })
 for (const value of ['true', undefined, 'false', 'TRUE', '1']) {
   const db = makeDb(); seed(db); const a = app(db, ENV(value))
   await a.post(ev('evt_t', 'checkout.session.completed', topupSession()))
   db.t.users.get('u1').walletBalanceCents = 200 // spent 800 since
   const r1 = await a.post(refundEv('evt_r1', [{ id: 're_1', amount: 300, status: 'succeeded' }], 300))
-  if (value === 'true') {
-    const early = await a.post(refundEv('evt_r1b', [{ id: 're_1', amount: 300, status: 'succeeded' }], 300))
-    eq([early.status, db.t.wallet.filter(w => w.reason === 'refund_clawback').reduce((n, w) => n + w.amountCents, 0)], [200, 300], 'a replayed refund (same refund id, under the cap) dedupes')
-  }
+  const r1Dup = await a.post(refundEv('evt_r1', [{ id: 're_1', amount: 300, status: 'succeeded' }], 300))
+  eq([r1Dup.status, r1Dup.body.duplicate, db.t.wallet.filter(w => w.reason === 'refund_clawback').reduce((n, w) => n + w.amountCents, 0)], [200, true, 300], `one reversal per refund event (flag ${value}): same event id dedupes`)
+  const early = await a.post(refundEv('evt_r1b', [{ id: 're_1', amount: 300, status: 'succeeded' }], 300))
+  eq([early.status, db.t.wallet.filter(w => w.reason === 'refund_clawback').reduce((n, w) => n + w.amountCents, 0)], [200, 300], `a replayed refund (same refund id, under the cap, flag ${value}) dedupes`)
   const r2 = await a.post(refundEv('evt_r2', [{ id: 're_1', amount: 300, status: 'succeeded' }, { id: 're_2', amount: 200, status: 'succeeded' }], 500))
   eq([r1.status, r2.status], [200, 200], `two partial refunds (flag ${value}): acked`)
-  if (value === 'true') {
-    eq(db.t.wallet.filter(w => w.reason === 'refund_clawback').map(w => [w.sourceRef, w.amountCents]), [['stripe_clawback:refund:re_1', 300], ['stripe_clawback:refund:re_2', 200]], 'two partial refunds claw both shares, one row per refund id')
-    ok(db.locks >= 2, 'each clawback locks the user row first')
-    const replay = await a.post(refundEv('evt_r3', [{ id: 're_1', amount: 300, status: 'succeeded' }, { id: 're_2', amount: 200, status: 'succeeded' }], 500))
-    eq([replay.status, db.t.wallet.filter(w => w.reason === 'refund_clawback').length], [200, 2], 'a replayed refund (new event, same refund ids) dedupes')
-    const d = await a.post(ev('evt_d', 'charge.dispute.created', { id: 'dp_1', payment_intent: 'pi_1' }))
-    eq([d.status, db.t.wallet.filter(w => w.reason === 'refund_clawback').reduce((n, w) => n + w.amountCents, 0)], [200, 1000], 'refund + dispute total is capped at the top-up')
-    eq(balance(db), -800, 'B8 flag on: the balance may go negative, never past the top-up')
-  } else {
-    await a.post(ev('evt_d', 'charge.dispute.created', { id: 'dp_1', payment_intent: 'pi_1' }))
-    eq([db.t.wallet.filter(w => w.reason === 'refund_clawback').length, balance(db)], [0, 200], 'B8 flag off: no clawback, as today')
-  }
+  eq(db.t.wallet.filter(w => w.reason === 'refund_clawback').map(w => [w.sourceRef, w.amountCents]), [['stripe_clawback:refund:re_1', 300], ['stripe_clawback:refund:re_2', 200]], `two partial refunds claw both shares, one row per refund id (flag ${value})`)
+  ok(db.locks >= 2, `each clawback locks the user row first (flag ${value})`)
+  const replay = await a.post(refundEv('evt_r3', [{ id: 're_1', amount: 300, status: 'succeeded' }, { id: 're_2', amount: 200, status: 'succeeded' }], 500))
+  eq([replay.status, db.t.wallet.filter(w => w.reason === 'refund_clawback').length], [200, 2], `a replayed refund (new event, same refund ids, flag ${value}) dedupes`)
+  const d = await a.post(ev('evt_d', 'charge.dispute.created', { id: 'dp_1', payment_intent: 'pi_1' }))
+  eq([d.status, db.t.wallet.filter(w => w.reason === 'refund_clawback').reduce((n, w) => n + w.amountCents, 0)], [200, 1000], `refund + dispute total is capped at the top-up (flag ${value})`)
+  eq(balance(db), -800, `B8 unconditional (flag ${value}): the balance may go negative, never past the top-up`)
+  const dDup = await a.post(ev('evt_d', 'charge.dispute.created', { id: 'dp_1', payment_intent: 'pi_1' }))
+  eq([dDup.status, dDup.body.duplicate, balance(db)], [200, true, -800], `one reversal per dispute event (flag ${value}): same event id dedupes`)
 }
-// a dispute first, then a refund: still capped
+// one reversal per event: transactional rollback + retry, concurrent duplicate delivery, and invalid signature refusal (flag unset)
 {
-  const db = makeDb(); seed(db); const a = app(db, ENV('true'))
+  const db = makeDb(); seed(db); const a = app(db, ENV())
+  await a.post(ev('evt_t', 'checkout.session.completed', topupSession()))
+  // invalid signature on refund / dispute: 400, nothing claimed, nothing clawed back
+  const badSigRef = await a.post(refundEv('evt_bad_sig_r', [{ id: 're_bad', amount: 300, status: 'succeeded' }], 300), { invalidSignature: true })
+  const badSigDis = await a.post(ev('evt_bad_sig_d', 'charge.dispute.created', { id: 'dp_bad', payment_intent: 'pi_1' }), { invalidSignature: true })
+  eq([badSigRef.status, badSigDis.status, db.t.events.has('evt_bad_sig_r'), db.t.events.has('evt_bad_sig_d'), balance(db)], [400, 400, false, false, 1000], 'unverified refund/dispute events are rejected with zero writes')
+  // refund crash rolls back both claim and debit; retry applies exactly once; replay is duplicate
+  db.failOnce('wt.create')
+  const rcFail = await a.post(refundEv('evt_rc', [{ id: 're_c', amount: 400, status: 'succeeded' }], 400))
+  eq([rcFail.status, balance(db), db.t.events.has('evt_rc'), db.t.wallet.filter(w => w.reason === 'refund_clawback').length], [500, 1000, false, 0], 'refund crash: claim and debit roll back together')
+  const rcRetry = await a.post(refundEv('evt_rc', [{ id: 're_c', amount: 400, status: 'succeeded' }], 400))
+  eq([rcRetry.status, rcRetry.body.duplicate, balance(db), db.t.events.has('evt_rc')], [200, undefined, 600, true], 'refund retry: claimed and debited once')
+  const rcDup = await a.post(refundEv('evt_rc', [{ id: 're_c', amount: 400, status: 'succeeded' }], 400))
+  eq([rcDup.status, rcDup.body.duplicate, balance(db)], [200, true, 600], 'refund replay: duplicate, no second debit')
+  // dispute crash rolls back both claim and debit; retry applies remaining cap once; replay is duplicate
+  db.failOnce('wt.create')
+  const dcFail = await a.post(ev('evt_dc', 'charge.dispute.created', { id: 'dp_c', payment_intent: 'pi_1' }))
+  eq([dcFail.status, balance(db), db.t.events.has('evt_dc')], [500, 600, false], 'dispute crash: claim and debit roll back together')
+  const dcRetry = await a.post(ev('evt_dc', 'charge.dispute.created', { id: 'dp_c', payment_intent: 'pi_1' }))
+  eq([dcRetry.status, dcRetry.body.duplicate, balance(db), db.t.events.has('evt_dc')], [200, undefined, 0, true], 'dispute retry: claimed and debited once')
+  const dcDup = await a.post(ev('evt_dc', 'charge.dispute.created', { id: 'dp_c', payment_intent: 'pi_1' }))
+  eq([dcDup.status, dcDup.body.duplicate, balance(db)], [200, true, 0], 'dispute replay: duplicate, no second debit')
+}
+// concurrent duplicate refund and dispute events produce one reversal per event
+{
+  const db = makeDb(); seed(db); const a = app(db, ENV())
+  await a.post(ev('evt_t', 'checkout.session.completed', topupSession()))
+  const rr = await Promise.all([
+    a.post(refundEv('evt_r_conc', [{ id: 're_conc', amount: 350, status: 'succeeded' }], 350)),
+    a.post(refundEv('evt_r_conc', [{ id: 're_conc', amount: 350, status: 'succeeded' }], 350)),
+  ])
+  eq(rr.map(r => [r.status, Boolean(r.body.duplicate)]).sort(), [[200, false], [200, true]], 'concurrent duplicate refund event: one processed, one duplicate')
+  eq([balance(db), db.t.wallet.filter(w => w.reason === 'refund_clawback').length], [650, 1], 'concurrent duplicate refund event: exactly one reversal')
+  const dd = await Promise.all([
+    a.post(ev('evt_d_conc', 'charge.dispute.created', { id: 'dp_conc', payment_intent: 'pi_1' })),
+    a.post(ev('evt_d_conc', 'charge.dispute.created', { id: 'dp_conc', payment_intent: 'pi_1' })),
+  ])
+  eq(dd.map(r => [r.status, Boolean(r.body.duplicate)]).sort(), [[200, false], [200, true]], 'concurrent duplicate dispute event: one processed, one duplicate')
+  eq([balance(db), db.t.wallet.filter(w => w.reason === 'refund_clawback').length], [0, 2], 'concurrent duplicate dispute event: exactly one reversal')
+}
+// a dispute first, then a refund (flag unset): still capped
+{
+  const db = makeDb(); seed(db); const a = app(db, ENV())
   await a.post(ev('evt_t', 'checkout.session.completed', topupSession()))
   await a.post(ev('evt_d', 'charge.dispute.created', { id: 'dp_1', payment_intent: 'pi_1' }))
   await a.post(refundEv('evt_r', [{ id: 're_9', amount: 1000, status: 'succeeded' }], 1000))
