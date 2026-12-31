@@ -23,7 +23,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { requireDeckOwner } from '@/lib/publish/qa-owner'
 import { listQaCorpusSources } from '@/lib/publish/qa'
-import { baseSlideSourceRef, isCorpusUsable } from '@/lib/publish/qa-corpus'
+import {
+  baseSlideSourceRef,
+  expandDeniedSlideRefs,
+  isCorpusUsable,
+} from '@/lib/publish/qa-corpus'
 import { stripLabelMarkup } from '@/lib/publish/qa-citations'
 import { defaultAllowForKind } from '@/lib/publish/qa-source-policy'
 
@@ -185,42 +189,59 @@ export async function PATCH(
       return NextResponse.json({ error: 'No valid source updates' }, { status: 400 })
     }
 
-    // Guard against enabling an existing non-slide row by spoofing
-    // sourceKind='deck', persist the slide decision(s), and mark the deck
-    // corpus unready in the SAME transaction so edits immediately invalidate
-    // the frozen corpus until the owner rebuilds.
-    const enableRefs = updates.filter((u) => u.allowedForQa).map((u) => u.sourceRef)
+    // Guard against enabling an existing non-slide row (including `#N`-suffixed
+    // spoofs like `doc_secret#1`), sync any numbered chunk rows of toggled
+    // slides so re-enabling never stays stuck on a denied `#N` row, and mark
+    // the deck corpus unready in the SAME transaction.
+    const enableRefSet = new Set(
+      expandDeniedSlideRefs(updates.filter((u) => u.allowedForQa).map((u) => u.sourceRef))
+    )
     const txOutcome = await prisma.$transaction(async (tx) => {
-      if (enableRefs.length > 0) {
-        const existingRows = await tx.publishedDeckSource.findMany({
-          where: { publishedDeckId: owned.deck.id, sourceRef: { in: enableRefs } },
-          select: { sourceRef: true, sourceKind: true },
-        })
-        if (existingRows.some((row) => !isSlideSourceKind(row.sourceKind))) {
+      const existingRows = await tx.publishedDeckSource.findMany({
+        where: { publishedDeckId: owned.deck.id },
+        select: { sourceRef: true, sourceKind: true },
+      })
+
+      if (enableRefSet.size > 0) {
+        const blockedEnable = existingRows.some(
+          (row) =>
+            !isSlideSourceKind(row.sourceKind) &&
+            (enableRefSet.has(row.sourceRef) ||
+              enableRefSet.has(baseSlideSourceRef(row.sourceRef)))
+        )
+        if (blockedEnable) {
           return { rejected: true as const }
         }
       }
 
       for (const update of updates) {
-        const baseRef = isSlideSourceKind(update.sourceKind)
-          ? baseSlideSourceRef(update.sourceRef)
-          : update.sourceRef
-        const targets =
-          !update.allowedForQa && baseRef !== update.sourceRef
-            ? [update, { ...update, sourceRef: baseRef }]
-            : [update]
-        for (const target of targets) {
+        const targetRefs = new Set<string>([update.sourceRef])
+        if (isSlideSourceKind(update.sourceKind)) {
+          const baseRef = baseSlideSourceRef(update.sourceRef)
+          if (baseRef) {
+            targetRefs.add(baseRef)
+            for (const row of existingRows) {
+              if (
+                isSlideSourceKind(row.sourceKind) &&
+                baseSlideSourceRef(row.sourceRef) === baseRef
+              ) {
+                targetRefs.add(row.sourceRef)
+              }
+            }
+          }
+        }
+        for (const sourceRef of targetRefs) {
           await tx.publishedDeckSource.upsert({
             where: {
               publishedDeckId_sourceRef: {
                 publishedDeckId: owned.deck.id,
-                sourceRef: target.sourceRef,
+                sourceRef,
               },
             },
-            create: { publishedDeckId: owned.deck.id, ...target },
+            create: { publishedDeckId: owned.deck.id, ...update, sourceRef },
             // The label may legitimately have changed; the DECISION is what the
             // owner just sent, so it always wins.
-            update: { allowedForQa: target.allowedForQa, sourceLabel: target.sourceLabel },
+            update: { allowedForQa: update.allowedForQa, sourceLabel: update.sourceLabel },
           })
         }
       }

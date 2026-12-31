@@ -941,6 +941,7 @@ test('slides_only: refreshQaCorpus claims a fresh incremented version before fre
   try {
     for (const badPresentation of [
       { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', speaker_notes: 'Private note', content: {} }] },
+      { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', notes: 'Top-level slide note', content: {} }] },
       { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', script: 'Private script', content: {} }] },
       { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', content: { script: 'In-content script' } }] },
       { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', content: { notes: 'In-content note' } }] },
@@ -979,6 +980,7 @@ test('slides_only: ask defers immediately when snapshot cannot be confirmed stri
     null,
     { metadata: { source: 'director' }, slides: [{ slide_id: 's1', content: {} }] },
     { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', speaker_notes: 'Private note', content: {} }] },
+    { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', notes: 'Top-level slide note', content: {} }] },
     { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', script: 'Narration script', content: {} }] },
     { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', content: { speaker_notes: 'Legacy note' } }] },
     { metadata: { source: 'publish_snapshot' }, slides: [{ slide_id: 's1', content: { script: 'In-content script' } }] },
@@ -1110,11 +1112,12 @@ test('slides_only: qa-sources accepts only slides_ready, omits document rows, tr
     ]
   );
 
-  // PATCH rejects document enables (explicit document, omitted kind, or spoofed deck on stored document) with zero writes
+  // PATCH rejects document enables (explicit document, omitted kind, spoofed deck, or `#N`-suffixed spoof on stored document) with zero writes
   for (const badSource of [
     { sourceRef: 'doc_secret', sourceKind: 'document', allowedForQa: true },
     { sourceRef: 'doc_secret', allowedForQa: true },
     { sourceRef: 'doc_secret', sourceKind: 'deck', allowedForQa: true },
+    { sourceRef: 'doc_secret#1', sourceKind: 'deck', allowedForQa: true },
   ]) {
     const res = await current.route.PATCH(
       { json: async () => ({ sources: [badSource] }) },
@@ -1138,6 +1141,28 @@ test('slides_only: qa-sources accepts only slides_ready, omits document rows, tr
   assert.equal(current.state.deckUpdates.length, 1);
   assert.equal(current.state.deckUpdateInsideTx, true, 'must mark deck unready in the same transaction');
   assert.deepEqual(current.state.deckUpdates[0].args.data, { qaCorpusStatus: 'none', qaCorpusVersion: null });
+
+  // Re-enabling a slide whose numbered chunk row (`slide_2#1`) was stored as denied syncs both `slide_2` and `slide_2#1`
+  const chunkSync = makeSourcesRoute({
+    corpusStatus: 'slides_ready',
+    storedSources: [
+      { sourceRef: 'slide_2', sourceKind: 'deck', sourceLabel: 'Slide 2 — Costs', chunkCount: 1, allowedForQa: false },
+      { sourceRef: 'slide_2#1', sourceKind: 'deck', sourceLabel: 'Slide 2 — Costs', chunkCount: 1, allowedForQa: false },
+    ],
+    liveSources: [],
+  });
+  const reenable = await chunkSync.route.PATCH(
+    { json: async () => ({ sources: [{ sourceRef: 'slide_2', sourceKind: 'deck', allowedForQa: true }] }) },
+    { params: Promise.resolve({ slug: 's1' }) }
+  );
+  assert.equal(reenable.status, 200);
+  assert.deepEqual(
+    chunkSync.state.upserts.map((u) => ({ ref: u.args.where.publishedDeckId_sourceRef.sourceRef, allow: u.args.update.allowedForQa })),
+    [
+      { ref: 'slide_2', allow: true },
+      { ref: 'slide_2#1', allow: true },
+    ]
+  );
 });
 
 test('slides_only: fixture slide + private fixture file — Off shows follow-up, On cites published slide and never the fixture file', async () => {

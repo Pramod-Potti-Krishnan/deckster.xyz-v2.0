@@ -51,6 +51,7 @@ export function expandDeniedSlideRefs(refs: readonly string[]): string[] {
 const PRIVATE_SLIDE_KEYS = [
   'speaker_notes',
   'speakerNotes',
+  'notes',
   'script',
   'script_compressed',
   'narration_pacing_hints',
