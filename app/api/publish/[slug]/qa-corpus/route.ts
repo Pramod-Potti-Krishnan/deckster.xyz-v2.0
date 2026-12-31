@@ -17,6 +17,7 @@ import { ServiceUrlConfigError } from '@/lib/service-url'
 import { NextRequest, NextResponse } from 'next/server'
 import { after } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { requireApprovedUser } from '@/lib/api-hardening'
 import { requireDeckOwner } from '@/lib/publish/qa-owner'
 import { refreshQaCorpus } from '@/lib/publish/qa-corpus'
 import { isQaBackendConfigured } from '@/lib/publish/qa'
@@ -27,6 +28,8 @@ export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
 ) {
+  const notApproved = await requireApprovedUser()
+  if (notApproved) return notApproved
   try {
     const { slug } = await params
     const owned = await requireDeckOwner(slug)
@@ -54,6 +57,8 @@ export async function POST(
   _request: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
 ) {
+  const notApproved = await requireApprovedUser()
+  if (notApproved) return notApproved
   try {
     const { slug } = await params
     const owned = await requireDeckOwner(slug)

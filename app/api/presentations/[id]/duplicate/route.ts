@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import { NextResponse } from 'next/server'
 
+import { requireApprovedUser } from '@/lib/api-hardening'
 import { prisma } from '@/lib/prisma'
 import { getLayoutServiceBaseUrl } from '@/lib/publish/service-urls'
 import { dbVerifiedSessionUserId } from '@/lib/studio-director-rest-sign'
@@ -48,6 +49,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   if (!isStudioServerDuplicateDeckEnabled()) {
     return NextResponse.json({ error: 'not_enabled' }, { status: 404, headers: NO_STORE })
   }
+  const notApproved = await requireApprovedUser()
+  if (notApproved) return notApproved
 
   let rawBody: unknown
   try {

@@ -2,7 +2,6 @@ import { withAuth } from "next-auth/middleware"
 import type { NextRequestWithAuth } from "next-auth/middleware"
 import { NextResponse } from "next/server"
 import type { NextFetchEvent } from "next/server"
-import { studioP2AdminOn } from "@/lib/studio-p2-admin"
 import { isAdminEmail } from "@/lib/api-hardening-core"
 
 const couponAuthEnabled = process.env.COUPON_AUTH_ENABLED === "true"
@@ -39,9 +38,9 @@ const guarded = withAuth(
   }
 )
 
-// PASS2 ADMIN hardening (NEXT_PUBLIC_STUDIO_P2_ADMIN, default off): /admin/* is guarded here too. Nobody signed in goes to sign-in and comes back; a signed-in account that is not the admin
-// (the email in DEV_BYPASS_EMAIL, the same rule the admin API routes apply: this does not change who is admin) goes to Studio, where the pages sent it after a 403 anyway. The API routes keep their
-// own checks. The matcher below is static, so with the flag off /admin/* reaches this file and is handed straight through, as if it were not matched.
+// Guard /admin/* for both shells (legacy and Studio P2 admin). Nobody signed in goes to sign-in and comes back; a signed-in account that is not an admin
+// (per isAdminEmail: ADMIN_EMAILS when STUDIO_API_HARDENING_V1_ENABLED is "true", DEV_BYPASS_EMAIL otherwise) goes to Studio. app/admin/layout.tsx repeats the
+// admin check on the server and requires live DB approval before rendering. The API routes keep their own checks.
 const adminGuarded = withAuth(
   function adminMiddleware(req) {
     const email = (req as any).nextauth.token?.email
@@ -68,7 +67,7 @@ const adminGuarded = withAuth(
 export default function middleware(req: NextRequestWithAuth, event: NextFetchEvent) {
   const pathname = req.nextUrl.pathname
   if (pathname === "/admin" || pathname.startsWith("/admin/")) {
-    return studioP2AdminOn(process.env.NEXT_PUBLIC_STUDIO_P2_ADMIN) ? adminGuarded(req, event) : NextResponse.next()
+    return adminGuarded(req, event)
   }
   return guarded(req, event)
 }

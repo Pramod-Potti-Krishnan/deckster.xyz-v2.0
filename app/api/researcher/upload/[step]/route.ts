@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 
 import { authOptions } from '@/lib/auth-options'
+import { requireApprovedUser } from '@/lib/api-hardening'
 import { getKnowledgeServiceUrl } from '@/lib/config'
 import { prisma } from '@/lib/prisma'
 import { RESEARCHER_UPLOAD_STEPS, isStudioResearcherProxyServerEnabled } from '@/lib/researcher-upload-proxy'
@@ -41,6 +42,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!isStudioResearcherProxyServerEnabled()) {
     return NextResponse.json({ error: 'not_enabled' }, { status: 404, headers: NO_STORE })
   }
+  const notApproved = await requireApprovedUser()
+  if (notApproved) return notApproved
   const { step } = await params
   const researcherPath = Object.prototype.hasOwnProperty.call(RESEARCHER_UPLOAD_STEPS, step) ? RESEARCHER_UPLOAD_STEPS[step] : null
   if (!researcherPath) return refuse('unknown_step', 404)
