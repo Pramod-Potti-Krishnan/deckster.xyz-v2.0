@@ -4,7 +4,6 @@ import { useState, useCallback, useEffect, useRef } from 'react'
 import { Trash2, Type } from 'lucide-react'
 import { TextBoxFormatting } from '@/components/presentation-viewer'
 import { StyleTab } from './style-tab'
-import { AITab } from './ai-tab'
 import { cn } from '@/lib/utils'
 import '@/components/builder/studio-panels.css'
 import '@/components/builder/studio-format-failures.css'
@@ -105,6 +104,13 @@ export function TextBoxFormatPanel({
   const [activeTab, setActiveTab] = useState<TabType>('style')
   const [isApplying, setIsApplying] = useState(false)
 
+  useEffect(() => {
+    if (activeTab !== 'style') {
+      setActiveTab('style')
+    }
+  }, [activeTab])
+  const currentTab: 'style' = 'style'
+
   const formatTargetKey = JSON.stringify([isOpen, presentationId, elementId, slideIndex, sessionId])
   const formatFeedback = useStudioFormatFeedback(formatTargetKey, onSendCommand)
   const applying = isApplying || (STUDIO_FORMAT_FAILURES && formatFeedback.isFormatting)
@@ -159,24 +165,12 @@ export function TextBoxFormatPanel({
               className={cn(
                 "flex-1 flex items-center justify-center rounded-md",
                 "text-[11px] font-medium transition-all duration-150",
-                activeTab === 'style'
+                currentTab === 'style'
                   ? "bg-gray-700 text-white shadow-sm"
                   : "text-gray-400 dark:text-slate-500 hover:text-gray-200"
               )}
             >
               Style
-            </button>
-            <button
-              onClick={() => setActiveTab('ai')}
-              className={cn(
-                "flex-1 flex items-center justify-center rounded-md",
-                "text-[11px] font-medium transition-all duration-150",
-                activeTab === 'ai'
-                  ? "bg-gray-700 text-white shadow-sm"
-                  : "text-gray-400 dark:text-slate-500 hover:text-gray-200"
-              )}
-            >
-              AI
             </button>
           </div>
         </div>
@@ -191,7 +185,7 @@ export function TextBoxFormatPanel({
 
         {/* Tab Content */}
         <div data-studio-v4-panel-fields className="flex-1 overflow-y-auto">
-          {activeTab === 'style' && (
+          {currentTab === 'style' && (
             <StyleTab
               key={STUDIO_FORMAT_FAILURES ? formatTargetKey : elementId || 'no-selection'}
               formatting={formatting}
@@ -199,16 +193,6 @@ export function TextBoxFormatPanel({
               isApplying={applying}
               elementId={elementId || ''}
               presentationId={presentationId}
-            />
-          )}
-          {activeTab === 'ai' && (
-            <AITab
-              key={STUDIO_FORMAT_FAILURES ? formatTargetKey : undefined}
-              onSendCommand={STUDIO_FORMAT_FAILURES ? formatFeedback.runNative : handleSendCommand}
-              isApplying={applying}
-              elementId={elementId || ''}
-              presentationId={presentationId}
-              slideIndex={slideIndex}
             />
           )}
         </div>
