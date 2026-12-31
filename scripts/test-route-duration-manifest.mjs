@@ -1,16 +1,40 @@
 // Block A Piece 013 — route_duration_manifest
 // Verifies Vercel function duration overrides in vercel.json across EVERY
-// app/api/**/route.ts file, asserting literal bracket paths, override ordering,
-// speech omission (closed by 005), and that ONLY the named routes change.
+// app/api/**/route.ts file, asserting JSON-encoded backslash-escaped literal
+// bracket patterns, override ordering, speech omission (closed by 005),
+// synthetic non-bracket sibling isolation, and that ONLY the 5 named routes change.
 // Run: node scripts/test-route-duration-manifest.mjs [--print-manifest]
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const apiRoot = path.join(root, 'app', 'api')
 const vercelPath = path.join(root, 'vercel.json')
+const require = createRequire(import.meta.url)
+
+function loadPnpmMatcher(pkgPrefix, extract) {
+  const pnpmDir = path.join(root, 'node_modules', '.pnpm')
+  if (!fs.existsSync(pnpmDir)) return null
+  const matchDir = fs
+    .readdirSync(pnpmDir)
+    .filter((entry) => entry.startsWith(`${pkgPrefix}@`))
+    .sort()
+    .pop()
+  if (!matchDir) return null
+  const modPath = path.join(pnpmDir, matchDir, 'node_modules', pkgPrefix)
+  if (!fs.existsSync(modPath)) return null
+  const loaded = require(modPath)
+  return extract(loaded)
+}
+
+const minimatchFn = loadPnpmMatcher('minimatch', (m) => m.minimatch ?? m)
+const picomatchFn = loadPnpmMatcher('picomatch', (p) => {
+  const fn = p.default ?? p
+  return (filePath, pattern) => fn(pattern)(filePath)
+})
 
 function listApiRoutes(dir, out = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -23,13 +47,19 @@ function listApiRoutes(dir, out = []) {
   return out.sort()
 }
 
-// Spec-faithful minimatch-style glob matcher (supports **, *, ?, [...] classes)
-// so we verify bracket semantics independently AND cross-check Node's matchesGlob.
+// Spec-faithful minimatch-style glob matcher supporting **, *, ?, [...] classes,
+// and POSIX backslash escapes (\[, \]) as used by Vercel's @vercel/build-utils.
+// (Note: Node's path.posix.matchesGlob ignores backslash escapes, whereas Vercel's
+// minimatch honors them.)
 function globToRegExp(pattern) {
   let re = '^'
   for (let i = 0; i < pattern.length; i += 1) {
     const ch = pattern[i]
-    if (ch === '*') {
+    if (ch === '\\' && i + 1 < pattern.length) {
+      const escaped = pattern[i + 1]
+      re += escaped.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      i += 1
+    } else if (ch === '*') {
       if (pattern[i + 1] === '*') {
         if (pattern[i + 2] === '/') {
           re += '(?:.*/)?'
@@ -63,17 +93,36 @@ function globToRegExp(pattern) {
   return new RegExp(re)
 }
 
-function matchGlob(filePath, pattern) {
+function matchVercelGlob(filePath, pattern, { checkPicomatch = false } = {}) {
   const custom = globToRegExp(pattern).test(filePath)
-  if (typeof path.posix.matchesGlob === 'function') {
-    const native = path.posix.matchesGlob(filePath, pattern)
+  if (minimatchFn) {
+    const mm = minimatchFn(filePath, pattern)
     assert.equal(
       custom,
-      native,
-      `Glob matcher disagreement for path=${filePath} pattern=${pattern}: custom=${custom} native=${native}`
+      mm,
+      `minimatch disagreement for path=${filePath} pattern=${pattern}: custom=${custom} minimatch=${mm}`
+    )
+  }
+  if (checkPicomatch && picomatchFn) {
+    const pm = picomatchFn(filePath, pattern)
+    assert.equal(
+      custom,
+      pm,
+      `picomatch disagreement for path=${filePath} pattern=${pattern}: custom=${custom} picomatch=${pm}`
     )
   }
   return custom
+}
+
+function hasUnescapedBracket(pattern) {
+  for (let i = 0; i < pattern.length; i += 1) {
+    if (pattern[i] === '\\') {
+      i += 1
+      continue
+    }
+    if (pattern[i] === '[' || pattern[i] === ']') return true
+  }
+  return false
 }
 
 function readRouteExportedMaxDuration(relPath) {
@@ -82,9 +131,11 @@ function readRouteExportedMaxDuration(relPath) {
   return match ? Number(match[1]) : null
 }
 
+// Mirrors Vercel's @vercel/build-utils getLambdaOptionsFromFunction precedence:
+// iterates vercel.json functions in order, matching exact string or minimatch glob.
 function resolveVercelRule(routePath, functionsMap) {
   for (const [pattern, cfg] of Object.entries(functionsMap)) {
-    if (matchGlob(routePath, pattern)) {
+    if (routePath === pattern || matchVercelGlob(routePath, pattern, { checkPicomatch: true })) {
       return { pattern, maxDuration: cfg.maxDuration }
     }
   }
@@ -113,7 +164,8 @@ function test(name, fn) {
   console.log(`PASS [${passed}]: ${name}`)
 }
 
-const vercel = JSON.parse(fs.readFileSync(vercelPath, 'utf8'))
+const rawVercelJson = fs.readFileSync(vercelPath, 'utf8')
+const vercel = JSON.parse(rawVercelJson)
 const functions = vercel.functions
 const routes = listApiRoutes(apiRoot)
 
@@ -128,8 +180,9 @@ const afterManifest = resolveAllRoutes(routes, functions)
 const beforeByRoute = new Map(beforeManifest.map((r) => [r.route, r]))
 const afterByRoute = new Map(afterManifest.map((r) => [r.route, r]))
 
-test('route_duration_manifest: discovers complete app/api route inventory', () => {
+test('route_duration_manifest: discovers complete app/api route inventory and verifies minimatch cross-check', () => {
   assert.ok(routes.length >= 130, `expected full app/api route list, got ${routes.length}`)
+  assert.ok(minimatchFn, 'minimatch should be available in node_modules/.pnpm for cross-checking')
   for (const required of [
     'app/api/publish/route.ts',
     'app/api/publish/[slug]/route.ts',
@@ -143,7 +196,7 @@ test('route_duration_manifest: discovers complete app/api route inventory', () =
   }
 })
 
-test('route_duration_manifest: vercel.json places specific overrides before catch-all and avoids literal bracket globs', () => {
+test('route_duration_manifest: vercel.json uses JSON-encoded escaped brackets before catch-all (no unescaped brackets or broad * wildcards)', () => {
   const keys = Object.keys(functions)
   assert.equal(
     keys[keys.length - 1],
@@ -152,30 +205,46 @@ test('route_duration_manifest: vercel.json places specific overrides before catc
   )
   assert.equal(functions['app/api/**/route.ts'].maxDuration, 30)
 
-  for (const pattern of keys) {
+  for (const pattern of keys.slice(0, -1)) {
     assert.equal(
-      /[\[\]]/.test(pattern),
+      hasUnescapedBracket(pattern),
       false,
-      `vercel.json pattern "${pattern}" contains literal brackets which glob treats as a character class`
+      `vercel.json pattern "${pattern}" contains unescaped brackets`
+    )
+    assert.equal(
+      pattern.includes('*'),
+      false,
+      `specific override "${pattern}" must match literal directory names, not broad * wildcards`
     )
   }
 
-  // Prove why literal bracket patterns fail glob matching while * succeeds.
+  // Verify exact JSON-encoded double-backslash patterns appear in raw vercel.json.
+  for (const jsonKey of [
+    '"app/api/publish/\\\\[slug\\\\]/route.ts"',
+    '"app/api/publish/\\\\[slug\\\\]/qa-corpus/route.ts"',
+    '"app/api/publish/\\\\[slug\\\\]/download/\\\\[format\\\\]/route.ts"',
+    '"app/api/researcher/upload/\\\\[step\\\\]/route.ts"',
+  ]) {
+    assert.ok(rawVercelJson.includes(jsonKey), `expected JSON-encoded key ${jsonKey} in vercel.json`)
+  }
+
+  // Prove why unescaped [slug]/[format] fails glob matching while \[slug\]/\[format\] succeeds.
   assert.equal(
-    matchGlob(
+    matchVercelGlob(
       'app/api/publish/[slug]/download/[format]/route.ts',
       'app/api/publish/[slug]/download/[format]/route.ts'
     ),
     false,
-    'unescaped literal [slug]/[format] must fail glob matching'
+    'unescaped literal [slug]/[format] must fail minimatch glob matching'
   )
   assert.equal(
-    matchGlob(
+    matchVercelGlob(
       'app/api/publish/[slug]/download/[format]/route.ts',
-      'app/api/publish/*/download/*/route.ts'
+      'app/api/publish/\\[slug\\]/download/\\[format\\]/route.ts',
+      { checkPicomatch: true }
     ),
     true,
-    'wildcard * must match literal bracket segments'
+    'escaped \\[slug\\]/\\[format\\] must match literal bracket path'
   )
 })
 
@@ -186,19 +255,19 @@ test('route_duration_manifest: literal bracket paths resolve to exact piece 013 
       duration: 300,
     },
     'app/api/publish/[slug]/route.ts': {
-      pattern: 'app/api/publish/*/route.ts',
+      pattern: 'app/api/publish/\\[slug\\]/route.ts',
       duration: 300,
     },
     'app/api/publish/[slug]/qa-corpus/route.ts': {
-      pattern: 'app/api/publish/*/qa-corpus/route.ts',
+      pattern: 'app/api/publish/\\[slug\\]/qa-corpus/route.ts',
       duration: 300,
     },
     'app/api/publish/[slug]/download/[format]/route.ts': {
-      pattern: 'app/api/publish/*/download/*/route.ts',
+      pattern: 'app/api/publish/\\[slug\\]/download/\\[format\\]/route.ts',
       duration: 300,
     },
     'app/api/researcher/upload/[step]/route.ts': {
-      pattern: 'app/api/researcher/upload/*/route.ts',
+      pattern: 'app/api/researcher/upload/\\[step\\]/route.ts',
       duration: 90,
     },
   }
@@ -210,6 +279,26 @@ test('route_duration_manifest: literal bracket paths resolve to exact piece 013 
     assert.equal(after.vercelPattern, want.pattern, `${route} matched pattern`)
     assert.equal(after.vercelDuration, want.duration, `${route} vercel.json maxDuration`)
     assert.equal(after.effective, want.duration, `${route} effective maxDuration`)
+  }
+})
+
+test('route_duration_manifest: synthetic non-bracket sibling paths stay at 30s (no broad glob leakage)', () => {
+  const syntheticNonBracketSiblings = [
+    'app/api/publish/other/route.ts',
+    'app/api/publish/other/qa-corpus/route.ts',
+    'app/api/publish/other/download/pdf/route.ts',
+    'app/api/publish/[slug]/download/other/route.ts',
+    'app/api/researcher/upload/other/route.ts',
+  ]
+
+  for (const route of syntheticNonBracketSiblings) {
+    const resolved = resolveVercelRule(route, functions)
+    assert.equal(
+      resolved.pattern,
+      'app/api/**/route.ts',
+      `synthetic sibling ${route} must not match a specific override`
+    )
+    assert.equal(resolved.maxDuration, 30, `synthetic sibling ${route} must remain 30s`)
   }
 })
 

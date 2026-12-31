@@ -11,16 +11,16 @@
     "app/api/publish/route.ts": {
       "maxDuration": 300
     },
-    "app/api/publish/*/route.ts": {
+    "app/api/publish/\\[slug\\]/route.ts": {
       "maxDuration": 300
     },
-    "app/api/publish/*/qa-corpus/route.ts": {
+    "app/api/publish/\\[slug\\]/qa-corpus/route.ts": {
       "maxDuration": 300
     },
-    "app/api/publish/*/download/*/route.ts": {
+    "app/api/publish/\\[slug\\]/download/\\[format\\]/route.ts": {
       "maxDuration": 300
     },
-    "app/api/researcher/upload/*/route.ts": {
+    "app/api/researcher/upload/\\[step\\]/route.ts": {
       "maxDuration": 90
     },
     "app/api/**/route.ts": {
