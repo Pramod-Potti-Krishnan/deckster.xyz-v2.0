@@ -12,7 +12,6 @@ import {
   RATE_BUCKET_UNLOCK,
   UNLOCK_WINDOW_MS,
   countRateEvents,
-  isApiHardeningEnabled,
   passcodeLengthPlausible,
   recordRateEvent,
   unlockVerdict,
@@ -62,29 +61,47 @@ export async function POST(
       return NextResponse.json({ success: true });
     }
 
-    // STUDIO_API_HARDENING_V1_ENABLED (server, default off): shared per-IP and per-deck failure counters with a
-    // 15-minute lockout (fe_api_rate_events), and implausible-length passcodes skip the scrypt work. Off, unchanged.
-    const hardened = isApiHardeningEnabled();
-    let ipHash = '';
-    if (hardened) {
-      ipHash = hashAskerIp(clientIpFrom(req.headers));
-      const since = new Date(Date.now() - UNLOCK_WINDOW_MS);
-      const [ipFailures, slugFailures] = await Promise.all([
+    // Always enforce per-IP and per-deck failure limits and passcode length
+    // bounds before running scrypt verification. Fail closed if rate-limit
+    // counts cannot be read.
+    const ipHash = hashAskerIp(clientIpFrom(req.headers));
+    const since = new Date(Date.now() - UNLOCK_WINDOW_MS);
+    let ipFailures: number;
+    let slugFailures: number;
+    try {
+      [ipFailures, slugFailures] = await Promise.all([
         countRateEvents({ bucket: RATE_BUCKET_UNLOCK, scope: deck.id, subject: ipHash, since }),
         countRateEvents({ bucket: RATE_BUCKET_UNLOCK, scope: deck.id, since }),
       ]);
-      const verdict = unlockVerdict({ ipFailures, slugFailures });
-      if (!verdict.allowed) {
-        return NextResponse.json(
-          { error: 'Too many attempts. Try again later.' },
-          { status: 429, headers: { 'Retry-After': String(verdict.retryAfterSeconds) } }
-        );
-      }
+    } catch (countError) {
+      console.error('[Publish unlock] rate-limit lookup failed:', countError);
+      return NextResponse.json(
+        { error: 'Unable to verify passcode right now. Try again later.' },
+        { status: 503 }
+      );
+    }
+    if (
+      !Number.isInteger(ipFailures) ||
+      ipFailures < 0 ||
+      !Number.isInteger(slugFailures) ||
+      slugFailures < 0
+    ) {
+      return NextResponse.json(
+        { error: 'Unable to verify passcode right now. Try again later.' },
+        { status: 503 }
+      );
+    }
+    const verdict = unlockVerdict({ ipFailures, slugFailures });
+    if (!verdict.allowed) {
+      return NextResponse.json(
+        { error: 'Too many attempts. Try again later.', retryAfterSeconds: verdict.retryAfterSeconds },
+        { status: 429, headers: { 'Retry-After': String(verdict.retryAfterSeconds) } }
+      );
     }
 
-    const plausible = !hardened || passcodeLengthPlausible(passcode, MIN_PASSCODE_LENGTH);
+    const plausible = passcodeLengthPlausible(passcode, MIN_PASSCODE_LENGTH);
     if (!passcode || !plausible || !verifyPasscode(passcode, deck.passcodeHash)) {
-      if (hardened) await recordRateEvent(RATE_BUCKET_UNLOCK, deck.id, ipHash);
+      await recordRateEvent(RATE_BUCKET_UNLOCK, deck.id, ipHash);
       await delay(FAILURE_DELAY_MS);
       return NextResponse.json(
         { error: 'Incorrect passcode' },
