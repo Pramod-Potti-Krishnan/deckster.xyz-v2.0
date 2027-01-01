@@ -617,6 +617,39 @@ async function raceWithTimeout<T>(
   }
 }
 
+export function validatePresentationPayloadForNotesV2(
+  data: unknown,
+  expectedPresentationId: string,
+): Record<string, any> | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+  const obj = data as Record<string, unknown>
+  if (typeof obj.id !== 'string' || obj.id !== expectedPresentationId) return null
+  if (typeof obj.updated_at !== 'string' || obj.updated_at.trim().length === 0) return null
+  if (!Array.isArray(obj.slides)) return null
+  if (
+    Object.prototype.hasOwnProperty.call(obj, 'slide_count')
+    && obj.slide_count !== undefined
+  ) {
+    if (
+      typeof obj.slide_count !== 'number'
+      || !Number.isSafeInteger(obj.slide_count)
+      || obj.slide_count !== obj.slides.length
+    ) {
+      return null
+    }
+  }
+  const seenSlideIds = new Set<string>()
+  for (let i = 0; i < obj.slides.length; i += 1) {
+    const raw = obj.slides[i]
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const slideId = (raw as Record<string, unknown>).slide_id
+    if (typeof slideId !== 'string' || slideId.trim().length === 0) return null
+    if (seenSlideIds.has(slideId)) return null
+    seenSlideIds.add(slideId)
+  }
+  return obj as Record<string, any>
+}
+
 export async function getPresentationForNotesV2(
   presentationId: string,
   options?: { baseUrl?: string; timeoutMs?: number },
@@ -651,6 +684,13 @@ export async function getPresentationForNotesV2(
           message: `Request failed with status ${response.status}`,
         }
       }
+      if (response.status !== 200) {
+        return {
+          kind: 'error' as const,
+          status: response.status,
+          message: 'Incomplete presentation payload',
+        }
+      }
       let data: unknown = null
       try {
         data = await response.json()
@@ -661,12 +701,8 @@ export async function getPresentationForNotesV2(
           message: 'Incomplete presentation payload',
         }
       }
-      if (
-        !data
-        || typeof data !== 'object'
-        || Array.isArray(data)
-        || !Array.isArray((data as Record<string, unknown>).slides)
-      ) {
+      const validated = validatePresentationPayloadForNotesV2(data, presentationId)
+      if (!validated) {
         return {
           kind: 'error' as const,
           status: response.status,
@@ -675,8 +711,8 @@ export async function getPresentationForNotesV2(
       }
       return {
         kind: 'ok' as const,
-        status: response.status,
-        presentation: data as Record<string, any>,
+        status: 200 as const,
+        presentation: validated,
       }
     }, timeoutMs)
 

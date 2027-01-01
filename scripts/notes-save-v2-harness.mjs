@@ -698,7 +698,9 @@ export function createMountedNotesV2Harness({
   let SlideNotesPanelV2
   if (sourceOverrides) {
     // Re-evaluate hook with overridden modules
-    const hookSrc = readRepoFile('hooks/use-slide-notes-v2.ts')
+    const hookSrc = Object.prototype.hasOwnProperty.call(sourceOverrides, 'hooks/use-slide-notes-v2.ts')
+      ? sourceOverrides['hooks/use-slide-notes-v2.ts']
+      : readRepoFile('hooks/use-slide-notes-v2.ts')
     const clientMod = loadOverridden('lib/layout-service-client.ts')
     const coreMod = loadOverridden('lib/studio-notes-save-v2.ts')
     const compiled = ts.transpileModule(hookSrc, {
@@ -1014,7 +1016,7 @@ export function createMountedNotesV2Harness({
 
   function typeIn(label, value) {
     const node = textareaByLabel(label)
-    if (node.props.disabled) return false
+    if (node.props.disabled || node.props.readOnly) return false
     node.props.onChange({ target: { value } })
     root.flush()
     return true
@@ -1067,6 +1069,23 @@ export function createMountedNotesV2Harness({
       findHost((n) => n.type === 'button' && n.props?.['data-studio-notes-order-retry'] === 'true'),
     syncRetryButton: () =>
       findHost((n) => n.type === 'button' && n.props?.['data-studio-notes-retry'] === 'true'),
+    placeholderStatusNode: () =>
+      findHost((n) => n.props?.['data-studio-notes-placeholder-status'] === 'true'),
+    simulateStrictModeDoubleMount: () => {
+      // Simulate React 18/19 StrictMode: run all effect cleanups while preserving every fiber's
+      // useRef/useState slots, then re-run all effect setups on the second mount.
+      for (const fiber of root.fibers.values()) {
+        for (const hook of fiber.hooks) {
+          if (hook.kind === 'layout' || hook.kind === 'effect') {
+            const cleanup = hook.cleanup
+            hook.cleanup = undefined
+            hook.ran = false
+            if (typeof cleanup === 'function') cleanup()
+          }
+        }
+      }
+      render()
+    },
     removedNoticeNode: (slideId) =>
       findHost((n) => n.props?.['data-studio-notes-removed-notice'] === slideId),
     removedNoticeText: (slideId) => {

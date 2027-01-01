@@ -153,8 +153,12 @@ export function SlideNotesPanelV2({
 
   const fieldHelpId = useId()
   const disabled = snapshot.inputDisabled
+  const readOnly = snapshot.inputReadOnly
+  const waitingForFirstRead = snapshot.waitingForFirstRead
+  const isPlaceholderSlide = snapshot.isPlaceholderSlide
   const displaySlideNumber =
-    snapshot.selectionStatus === 'confirmed' && snapshot.confirmedVisualIndex !== null
+    (snapshot.selectionStatus === 'confirmed' || snapshot.selectionStatus === 'placeholder')
+    && snapshot.confirmedVisualIndex !== null
       ? snapshot.confirmedVisualIndex + 1
       : null
 
@@ -307,8 +311,21 @@ export function SlideNotesPanelV2({
                 aria-live="polite"
                 className="flex flex-wrap items-center gap-2 text-xs text-slate-400 dark:text-slate-500"
               >
+                {snapshot.selectionStatus === 'placeholder' && (
+                  <span
+                    data-studio-notes-placeholder-status="true"
+                    className="text-slate-500 dark:text-slate-400"
+                  >
+                    Building slide…
+                  </span>
+                )}
                 {snapshot.selectionStatus === 'confirming' && (
-                  <span className="text-slate-500 dark:text-slate-400">Checking slide…</span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    {waitingForFirstRead ? 'Loading notes…' : 'Checking slide…'}
+                  </span>
+                )}
+                {snapshot.selectionStatus === 'confirmed' && waitingForFirstRead && snapshot.saveState !== 'error' && (
+                  <span className="text-slate-500 dark:text-slate-400">Loading notes…</span>
                 )}
                 {snapshot.selectionStatus === 'error' && (
                   <>
@@ -525,9 +542,13 @@ export function SlideNotesPanelV2({
             >
               {studioShell && (
                 <p id={`${fieldHelpId}-script`} data-studio-notes-field-help="true">
-                  {disabled
-                    ? 'Confirming the slide on screen…'
-                    : `Spoken words for slide ${displaySlideNumber}. Changes save automatically.`}
+                  {isPlaceholderSlide
+                    ? 'This slide is still being built…'
+                    : waitingForFirstRead
+                      ? 'Loading notes…'
+                      : disabled || readOnly
+                        ? 'Confirming the slide on screen…'
+                        : `Spoken words for slide ${displaySlideNumber}. Changes save automatically.`}
                 </p>
               )}
               {snapshot.activeFieldConflicts.script && renderConflictCard(snapshot.activeFieldConflicts.script)}
@@ -539,11 +560,19 @@ export function SlideNotesPanelV2({
               <Textarea
                 aria-label="Slide script"
                 aria-describedby={describedBy('script')}
-                value={snapshot.activeDraft.script}
+                value={waitingForFirstRead ? 'Loading notes…' : snapshot.activeDraft.script}
                 onChange={(e) => handleFieldChange('script', e.target.value)}
                 disabled={disabled}
-                placeholder="Write the spoken narration for this slide…"
-                className="flex-1 min-h-0 resize-none text-sm"
+                readOnly={readOnly}
+                placeholder={
+                  isPlaceholderSlide
+                    ? 'This slide is still being built…'
+                    : 'Write the spoken narration for this slide…'
+                }
+                className={cn(
+                  'flex-1 min-h-0 resize-none text-sm',
+                  isPlaceholderSlide && 'bg-slate-50 text-slate-500 dark:bg-slate-800/50 dark:text-slate-400',
+                )}
               />
             </TabsContent>
 
@@ -554,20 +583,32 @@ export function SlideNotesPanelV2({
             >
               {studioShell && (
                 <p id={`${fieldHelpId}-notes`} data-studio-notes-field-help="true">
-                  {disabled
-                    ? 'Confirming the slide on screen…'
-                    : `Cues and talking points for slide ${displaySlideNumber}. Changes save automatically.`}
+                  {isPlaceholderSlide
+                    ? 'This slide is still being built…'
+                    : waitingForFirstRead
+                      ? 'Loading notes…'
+                      : disabled || readOnly
+                        ? 'Confirming the slide on screen…'
+                        : `Cues and talking points for slide ${displaySlideNumber}. Changes save automatically.`}
                 </p>
               )}
               {snapshot.activeFieldConflicts.notes && renderConflictCard(snapshot.activeFieldConflicts.notes)}
               <Textarea
                 aria-label="Speaker notes"
                 aria-describedby={describedBy('notes')}
-                value={snapshot.activeDraft.notes}
+                value={waitingForFirstRead ? 'Loading notes…' : snapshot.activeDraft.notes}
                 onChange={(e) => handleFieldChange('notes', e.target.value)}
                 disabled={disabled}
-                placeholder="Speaker notes for this slide…"
-                className="h-full min-h-0 resize-none text-sm"
+                readOnly={readOnly}
+                placeholder={
+                  isPlaceholderSlide
+                    ? 'This slide is still being built…'
+                    : 'Speaker notes for this slide…'
+                }
+                className={cn(
+                  'h-full min-h-0 resize-none text-sm',
+                  isPlaceholderSlide && 'bg-slate-50 text-slate-500 dark:bg-slate-800/50 dark:text-slate-400',
+                )}
               />
             </TabsContent>
 
@@ -578,9 +619,13 @@ export function SlideNotesPanelV2({
             >
               {studioShell && (
                 <p id={`${fieldHelpId}-references`} data-studio-notes-field-help="true">
-                  {disabled
-                    ? 'Confirming the slide on screen…'
-                    : 'One source or citation per line. Changes save automatically.'}
+                  {isPlaceholderSlide
+                    ? 'This slide is still being built…'
+                    : waitingForFirstRead
+                      ? 'Loading notes…'
+                      : disabled || readOnly
+                        ? 'Confirming the slide on screen…'
+                        : 'One source or citation per line. Changes save automatically.'}
                 </p>
               )}
               {snapshot.activeFieldConflicts.references &&
@@ -588,11 +633,19 @@ export function SlideNotesPanelV2({
               <Textarea
                 aria-label="Slide references"
                 aria-describedby={describedBy('references')}
-                value={snapshot.activeDraft.references}
+                value={waitingForFirstRead ? 'Loading notes…' : snapshot.activeDraft.references}
                 onChange={(e) => handleFieldChange('references', e.target.value)}
                 disabled={disabled}
-                placeholder="Sources and citations for this slide — one per line…"
-                className="h-full min-h-0 resize-none text-sm"
+                readOnly={readOnly}
+                placeholder={
+                  isPlaceholderSlide
+                    ? 'This slide is still being built…'
+                    : 'Sources and citations for this slide — one per line…'
+                }
+                className={cn(
+                  'h-full min-h-0 resize-none text-sm',
+                  isPlaceholderSlide && 'bg-slate-50 text-slate-500 dark:bg-slate-800/50 dark:text-slate-400',
+                )}
               />
             </TabsContent>
 
