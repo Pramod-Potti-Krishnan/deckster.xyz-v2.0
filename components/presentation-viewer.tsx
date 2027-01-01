@@ -2810,6 +2810,11 @@ export function PresentationViewer({
     frameScope: string
     slideIds: string[]
   } | null>(null)
+  const notesConfirmedOrderRevisionRef = useRef<{
+    presentationId: string | null
+    frameScope: string
+    revision: number
+  } | null>(null)
   const notesHasUnresolvedIndexRef = useRef(false)
   const [notesOrderState, setNotesOrderState] = useState<SlideNotesOrderState | null>(null)
   const notesOrderStateRef = useRef<SlideNotesOrderState | null>(null)
@@ -2844,6 +2849,74 @@ export function PresentationViewer({
       slideIds: [...ids],
     }
   }, [])
+
+  const handleNotesOrderConfirmed = useCallback((deckId: string, frameScope: string, revision: number, ids: string[]) => {
+    if (!deckId || deckId !== notesVersionPresentationIdRef.current || frameScope !== notesFrameScopeRef.current) return
+    notesConfirmedOrderRevisionRef.current = {
+      presentationId: deckId,
+      frameScope,
+      revision,
+    }
+    if (ids.length > 0) {
+      notesLastVerifiedOrderRef.current = {
+        presentationId: deckId,
+        frameScope,
+        slideIds: [...ids],
+      }
+    }
+  }, [])
+
+  const restoreNotesOrderAfterRejectedMove = useCallback(
+    (
+      prevOrderState: SlideNotesOrderState | null,
+      prevOrder: string[] | null,
+      deckId: string | null,
+      frameScope: string,
+      selectedSlideId: string | null,
+      orderRevision: number,
+    ): SlideNotesOrderState => {
+      if (prevOrderState && prevOrderState.presentationId === deckId && prevOrderState.frameScope === frameScope) {
+        if (prevOrderState.status === 'unconfirmed' || prevOrderState.status === 'reordering') {
+          return {
+            revision: orderRevision,
+            presentationId: deckId,
+            frameScope,
+            status: 'unconfirmed',
+            verifiedOrder: null,
+            selectedSlideId: prevOrderState.selectedSlideId ?? selectedSlideId,
+          }
+        }
+        if (prevOrderState.status === 'verifying') {
+          const confirmed = notesConfirmedOrderRevisionRef.current
+          const wasConfirmed = Boolean(
+            confirmed
+            && confirmed.presentationId === deckId
+            && confirmed.frameScope === frameScope
+            && confirmed.revision === prevOrderState.revision
+          )
+          if (!wasConfirmed) {
+            return {
+              revision: orderRevision,
+              presentationId: deckId,
+              frameScope,
+              status: prevOrderState.verifiedOrder?.length ? 'verifying' : 'unconfirmed',
+              verifiedOrder: prevOrderState.verifiedOrder?.length ? [...prevOrderState.verifiedOrder] : null,
+              selectedSlideId: prevOrderState.selectedSlideId ?? selectedSlideId,
+            }
+          }
+        }
+      }
+      return {
+        revision: orderRevision,
+        presentationId: deckId,
+        frameScope,
+        status: 'idle',
+        verifiedOrder: prevOrder,
+        selectedSlideId,
+      }
+    },
+    [],
+  )
 
   const handleRequestNotesOrderRefresh = useCallback(async () => {
     const iframe = iframeRef.current
@@ -2990,7 +3063,20 @@ export function PresentationViewer({
 
         mutation.commit<boolean>(setSlidesModifiedByCrud, true) // Invalidate stale slideStructure
         invalidateThumbnails()
-        if (!mutation.isCurrent()) { mutation.reportUnconfirmed('reorder'); return }
+        if (!mutation.isCurrent()) {
+          if (isOrderScopeCurrent()) {
+            setNotesOrderState({
+              revision: orderRevision,
+              presentationId: deckIdAtStart,
+              frameScope: frameScopeAtStart,
+              status: 'unconfirmed',
+              verifiedOrder: null,
+              selectedSlideId: selectedSlideIdBeforeMove,
+            })
+          }
+          mutation.reportUnconfirmed('reorder')
+          return
+        }
 
         if (!parsedOrder) {
           setNotesOrderState({
@@ -3029,14 +3115,14 @@ export function PresentationViewer({
 
         debugLog(`↕️ Moved slide ${fromIndex + 1} → ${toIndex + 1}`)
       } else if (isOrderScopeCurrent()) {
-        setNotesOrderState({
-          revision: orderRevision,
-          presentationId: deckIdAtStart,
-          frameScope: frameScopeAtStart,
-          status: prevOrderState?.status === 'unconfirmed' ? 'unconfirmed' : 'idle',
-          verifiedOrder: prevOrder,
-          selectedSlideId: selectedSlideIdBeforeMove,
-        })
+        setNotesOrderState(restoreNotesOrderAfterRejectedMove(
+          prevOrderState,
+          prevOrder,
+          deckIdAtStart,
+          frameScopeAtStart,
+          selectedSlideIdBeforeMove,
+          orderRevision,
+        ))
       }
     } catch (error) {
       if (!mutation.isCurrent()) {
@@ -3069,15 +3155,15 @@ export function PresentationViewer({
           return
         }
       } else if (isOrderScopeCurrent()) {
-        // Rejected move: keep the original verified mapping.
-        setNotesOrderState({
-          revision: orderRevision,
-          presentationId: deckIdAtStart,
-          frameScope: frameScopeAtStart,
-          status: prevOrderState?.status === 'unconfirmed' ? 'unconfirmed' : 'idle',
-          verifiedOrder: prevOrder,
-          selectedSlideId: selectedSlideIdBeforeMove,
-        })
+        // Rejected move: keep the original mapping (never dropping unconfirmed/mismatched state to idle).
+        setNotesOrderState(restoreNotesOrderAfterRejectedMove(
+          prevOrderState,
+          prevOrder,
+          deckIdAtStart,
+          frameScopeAtStart,
+          selectedSlideIdBeforeMove,
+          orderRevision,
+        ))
       }
       console.error('Error reordering slides:', error)
       toast({
@@ -3086,7 +3172,7 @@ export function PresentationViewer({
         variant: 'destructive'
       })
     } finally { mutation.release() }
-  }, [currentSlide, toast, ensureEditMode, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, resolveLastVerifiedNotesOrder])
+  }, [currentSlide, toast, ensureEditMode, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, resolveLastVerifiedNotesOrder, restoreNotesOrderAfterRejectedMove])
 
   // === Layout Service v7.5.3 API Handlers ===
 
@@ -4537,6 +4623,7 @@ export function PresentationViewer({
     notesOrderRevisionRef.current += 1
     notesFrameScopeRef.current = `${approvedIframeNavigationUrl ?? ''}#${notesOrderRevisionRef.current}`
     notesLastVerifiedOrderRef.current = null
+    notesConfirmedOrderRevisionRef.current = null
     setNotesOrderState(null)
     syncBeforeUnloadBinding()
   }, [approvedIframeNavigationUrl, presentationId, syncBeforeUnloadBinding])
@@ -5511,6 +5598,7 @@ export function PresentationViewer({
             onRequestOrderRefresh={handleRequestNotesOrderRefresh}
             onUnresolvedDraftsChange={handleNotesUnresolvedDraftsChange}
             onAuthoritativeOrder={handleNotesAuthoritativeOrder}
+            onOrderConfirmed={handleNotesOrderConfirmed}
             onDeckVersionStep={handleNotesDeckVersionStep}
             onDirtyStateChange={handleNotesDirtyStateChange}
           />

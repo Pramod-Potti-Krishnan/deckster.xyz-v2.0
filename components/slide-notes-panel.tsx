@@ -275,6 +275,8 @@ interface SlideNotesPanelProps {
   onUnresolvedDraftsChange?: (hasUnresolved: boolean) => void
   /** Reports authoritative Layout slide IDs after a clean GET. */
   onAuthoritativeOrder?: (presentationId: string, slideIds: string[]) => void
+  /** Reports when a post-reorder order revision is confirmed against a matching fresh GET. */
+  onOrderConfirmed?: (presentationId: string, frameScope: string, revision: number, slideIds: string[]) => void
   /** Called after every acknowledged narration PATCH with (deckId, before, after). */
   onDeckVersionStep?: (step: SlideNotesDeckVersionStep) => void
   /** Reports whenever any notes saver becomes dirty/in-flight/conflicted or settles clean. */
@@ -333,6 +335,7 @@ export function SlideNotesPanel({
   onRequestOrderRefresh,
   onUnresolvedDraftsChange,
   onAuthoritativeOrder,
+  onOrderConfirmed,
   onDeckVersionStep,
   onDirtyStateChange,
 }: SlideNotesPanelProps) {
@@ -409,6 +412,8 @@ export function SlideNotesPanel({
   onUnresolvedDraftsChangeRef.current = onUnresolvedDraftsChange
   const onAuthoritativeOrderRef = useRef(onAuthoritativeOrder)
   onAuthoritativeOrderRef.current = onAuthoritativeOrder
+  const onOrderConfirmedRef = useRef(onOrderConfirmed)
+  onOrderConfirmedRef.current = onOrderConfirmed
   const lastDirtyReportedRef = useRef(false)
   const lastUnresolvedReportedRef = useRef(false)
   const draftsRef = useRef(drafts)
@@ -867,6 +872,7 @@ export function SlideNotesPanel({
         })
         if (freshIds.every((id) => !isPlaceholder(id))) {
           onAuthoritativeOrderRef.current?.(reqPid, freshIds)
+          onOrderConfirmedRef.current?.(reqPid, reqFrameScope, reqOrderRevision, freshIds)
         }
         if (updatedAt) {
           const saver = getSaver(reqPid)
@@ -1093,6 +1099,40 @@ export function SlideNotesPanel({
     [bumpConflictUi, syncDirtyState, syncUnresolvedDrafts],
   )
 
+  const isFieldRevisionSuperseded = useCallback(
+    (
+      slideId: string,
+      field: DirtyField,
+      revisions: Partial<Record<DirtyField, number>>,
+    ): boolean => {
+      const jobRev = revisions[field]
+      if (jobRev === undefined) return false
+      return (fieldRevisionRef.current.get(`${slideId}:${field}`) ?? 0) !== jobRev
+    },
+    [],
+  )
+
+  const requeueUnsuperseded = useCallback(
+    (
+      saver: SaverState,
+      slideId: string,
+      fields: SlideNarrationFields,
+      revisions: Partial<Record<DirtyField, number>>,
+    ) => {
+      const activeFields: SlideNarrationFields = {}
+      ALL_DIRTY_FIELDS.forEach((field) => {
+        const val = fieldValueFromWire(fields, field)
+        if (val === undefined) return
+        if (isFieldRevisionSuperseded(slideId, field, revisions)) return
+        setFieldOnWire(activeFields, field, val)
+      })
+      if (Object.keys(activeFields).length > 0) {
+        requeue(saver, slideId, activeFields)
+      }
+    },
+    [isFieldRevisionSuperseded, requeue],
+  )
+
   // Row 4: before adopting a foreign updated_at stamp, inspect ALL other waiting
   // slides (remaining jobs in this pass AND everything in saver.pending) plus
   // any already-conflicted fields against the fresh deck.
@@ -1102,9 +1142,10 @@ export function SlideNotesPanel({
       fresh: Record<string, any>,
       freshUpdatedAt: string,
       remainingJobs: NarrationSaveJob[],
-    ): boolean => {
+    ): { foundConflict: boolean; savedAny: boolean } => {
       const freshSlides = Array.isArray(fresh.slides) ? fresh.slides : []
       let foundConflict = false
+      let savedAny = false
       let conflictUiChanged = false
 
       for (const laterJob of remainingJobs) {
@@ -1113,12 +1154,17 @@ export function SlideNotesPanel({
         ALL_DIRTY_FIELDS.forEach((field) => {
           const submitted = fieldValueFromWire(laterJob.fields, field)
           if (submitted === undefined) return
+          if (isFieldRevisionSuperseded(laterJob.slideId, field, laterJob.revisions)) {
+            deleteFieldFromWire(laterJob.fields, field)
+            return
+          }
           const outcome = inspectFieldAgainstServer(saver, laterJob.slideId, field, submitted, slide)
           if (outcome.kind === 'already-saved') {
             const singleWire: SlideNarrationFields = {}
             setFieldOnWire(singleWire, field, submitted)
             confirmSavedFields(saver, laterJob.slideId, singleWire, laterJob.revisions)
             deleteFieldFromWire(laterJob.fields, field)
+            savedAny = true
             const key = `${laterJob.slideId}:${field}`
             const currentRev = fieldRevisionRef.current.get(key) ?? 0
             if (laterJob.revisions[field] !== undefined && currentRev === laterJob.revisions[field]) {
@@ -1157,6 +1203,7 @@ export function SlideNotesPanel({
             setFieldOnWire(singleWire, field, submitted)
             confirmSavedFields(saver, pendingSlideId, singleWire, { [field]: currentRev })
             pendingSet.delete(field)
+            savedAny = true
           } else if (outcome.kind === 'safe-retry') {
             if (outcome.recoveredUnacked !== undefined) {
               const recWire: SlideNarrationFields = {}
@@ -1190,9 +1237,9 @@ export function SlideNotesPanel({
 
       if (conflictUiChanged) bumpConflictUi()
       if (foundConflict) showConflictToastOnce(saver)
-      return foundConflict
+      return { foundConflict, savedAny }
     },
-    [bumpConflictUi, confirmSavedFields, markFieldConflicted, showConflictToastOnce],
+    [bumpConflictUi, confirmSavedFields, isFieldRevisionSuperseded, markFieldConflicted, showConflictToastOnce],
   )
 
   // Persist queued narration edits via the concurrency-guarded PATCH (addressed
@@ -1205,7 +1252,7 @@ export function SlideNotesPanel({
       targetPresentationId: string,
       saver: SaverState,
       jobs: NarrationSaveJob[],
-    ): Promise<{ hadError: boolean; hadConflict: boolean; hadRetryableConflict: boolean }> => {
+    ): Promise<{ hadError: boolean; hadConflict: boolean; hadRetryableConflict: boolean; savedAny: boolean }> => {
       // The updated_at token now lives on THIS deck's saver, so it is always safe
       // to advance regardless of what's on screen. isCurrent() still gates mergeDeck
       // because that folds fresh state into the SHARED on-screen drafts/slideIds.
@@ -1213,6 +1260,7 @@ export function SlideNotesPanel({
       let hadError = false
       let hadConflict = false
       let hadRetryableConflict = false
+      let savedAny = false
 
       const handleDeleted404 = async (
         slideId: string,
@@ -1231,9 +1279,9 @@ export function SlideNotesPanel({
             if (later.slideId === slideId) later.fields = {}
           }
           if (freshUpdatedAt && freshUpdatedAt !== saver.updatedAt) {
-            if (reconcileOtherWaitingSlides(saver, fresh, freshUpdatedAt, remainingJobs)) {
-              hadConflict = true
-            }
+            const rec = reconcileOtherWaitingSlides(saver, fresh, freshUpdatedAt, remainingJobs)
+            if (rec.foundConflict) hadConflict = true
+            if (rec.savedAny) savedAny = true
             saver.updatedAt = freshUpdatedAt
           }
           return true
@@ -1259,7 +1307,7 @@ export function SlideNotesPanel({
         }
         if (!expected) {
           // No baseline — the required guard can't be satisfied; retry next pass.
-          requeue(saver, job.slideId, job.fields)
+          requeueUnsuperseded(saver, job.slideId, job.fields, job.revisions)
           hadError = true
           continue
         }
@@ -1275,6 +1323,7 @@ export function SlideNotesPanel({
         if (result.success) {
           saver.errorToastShown = false
           saver.conflictToastShown = false
+          savedAny = true
           confirmSavedFields(saver, job.slideId, job.fields, job.revisions)
           if (result.updatedAt) {
             advanceConflictInspectedStamp(saver, attemptedExpected, result.updatedAt)
@@ -1307,14 +1356,14 @@ export function SlideNotesPanel({
             ?? (fresh && typeof fresh.updated_at === 'string' ? fresh.updated_at : null)
           if (!fresh || !freshUpdatedAt) {
             hadError = true
-            requeue(saver, job.slideId, job.fields)
+            requeueUnsuperseded(saver, job.slideId, job.fields, job.revisions)
             continue
           }
 
           if (isCurrent()) mergeDeck(fresh, targetPresentationId, { allowPlaceholderMigration: false })
-          if (reconcileOtherWaitingSlides(saver, fresh, freshUpdatedAt, remainingJobs)) {
-            hadConflict = true
-          }
+          const rec1 = reconcileOtherWaitingSlides(saver, fresh, freshUpdatedAt, remainingJobs)
+          if (rec1.foundConflict) hadConflict = true
+          if (rec1.savedAny) savedAny = true
 
           const freshSlides = Array.isArray(fresh.slides) ? fresh.slides : []
           const targetSlide = freshSlides.find((s: any) => s?.slide_id === job.slideId)
@@ -1345,6 +1394,9 @@ export function SlideNotesPanel({
           ALL_DIRTY_FIELDS.forEach((field) => {
             const submitted = fieldValueFromWire(job.fields, field)
             if (submitted === undefined) return
+            // Never retry or re-classify a field whose revision was superseded while in flight
+            // (reconcileOtherWaitingSlides already reconciled the current revision in saver.pending).
+            if (isFieldRevisionSuperseded(job.slideId, field, job.revisions)) return
             const outcome = inspectFieldAgainstServer(saver, job.slideId, field, submitted, targetSlide)
             if (outcome.kind === 'already-saved') {
               setFieldOnWire(alreadySavedFields, field, submitted)
@@ -1364,6 +1416,7 @@ export function SlideNotesPanel({
           if (Object.keys(alreadySavedFields).length > 0) {
             saver.errorToastShown = false
             saver.conflictToastShown = false
+            savedAny = true
             confirmSavedFields(saver, job.slideId, alreadySavedFields, job.revisions)
           }
 
@@ -1395,6 +1448,7 @@ export function SlideNotesPanel({
           if (result.success) {
             saver.errorToastShown = false
             saver.conflictToastShown = false
+            savedAny = true
             confirmSavedFields(saver, job.slideId, safeRetryFields, job.revisions)
             if (result.updatedAt) {
               advanceConflictInspectedStamp(saver, attemptedExpected, result.updatedAt)
@@ -1422,13 +1476,13 @@ export function SlideNotesPanel({
               ?? (fresh2 && typeof fresh2.updated_at === 'string' ? fresh2.updated_at : null)
             if (!fresh2 || !fresh2UpdatedAt) {
               hadError = true
-              requeue(saver, job.slideId, safeRetryFields)
+              requeueUnsuperseded(saver, job.slideId, safeRetryFields, job.revisions)
               continue
             }
             if (isCurrent()) mergeDeck(fresh2, targetPresentationId, { allowPlaceholderMigration: false })
-            if (reconcileOtherWaitingSlides(saver, fresh2, fresh2UpdatedAt, remainingJobs)) {
-              hadConflict = true
-            }
+            const rec2 = reconcileOtherWaitingSlides(saver, fresh2, fresh2UpdatedAt, remainingJobs)
+            if (rec2.foundConflict) hadConflict = true
+            if (rec2.savedAny) savedAny = true
             const fresh2Slides = Array.isArray(fresh2.slides) ? fresh2.slides : []
             const targetSlide2 = fresh2Slides.find((s: any) => s?.slide_id === job.slideId)
             if (!targetSlide2) {
@@ -1453,12 +1507,14 @@ export function SlideNotesPanel({
             ALL_DIRTY_FIELDS.forEach((field) => {
               const submitted = fieldValueFromWire(safeRetryFields, field)
               if (submitted === undefined) return
+              if (isFieldRevisionSuperseded(job.slideId, field, job.revisions)) return
               const outcome = inspectFieldAgainstServer(saver, job.slideId, field, submitted, targetSlide2)
               if (outcome.kind === 'already-saved') {
                 const singleWire: SlideNarrationFields = {}
                 setFieldOnWire(singleWire, field, submitted)
                 confirmSavedFields(saver, job.slideId, singleWire, job.revisions)
                 saver.errorToastShown = false
+                savedAny = true
               } else if (outcome.kind === 'safe-retry') {
                 if (outcome.recoveredUnacked !== undefined) {
                   const recWire: SlideNarrationFields = {}
@@ -1486,7 +1542,7 @@ export function SlideNotesPanel({
           // Retry failed with non-409/non-dropped error
           recordUnackedFailure(saver, job.slideId, safeRetryFields, result.status, result.error?.code)
           hadError = true
-          requeue(saver, job.slideId, safeRetryFields)
+          requeueUnsuperseded(saver, job.slideId, safeRetryFields, job.revisions)
           if (!saver.errorToastShown) {
             saver.errorToastShown = true
             toast({
@@ -1503,7 +1559,7 @@ export function SlideNotesPanel({
         // Non-409, non-dropped-404 error on initial attempt
         recordUnackedFailure(saver, job.slideId, job.fields, result.status, result.error?.code)
         hadError = true
-        requeue(saver, job.slideId, job.fields)
+        requeueUnsuperseded(saver, job.slideId, job.fields, job.revisions)
         // Toast once per outage — the drain retries every few seconds, so
         // toasting each failed pass would spam a destructive toast while the
         // server is down. Reset on the next successful save (above).
@@ -1521,19 +1577,20 @@ export function SlideNotesPanel({
 
       // The drain loop owns the final save-state transition (and any retry) so
       // it can weigh the whole backlog across passes — return what this pass saw.
-      return { hadError, hadConflict, hadRetryableConflict }
+      return { hadError, hadConflict, hadRetryableConflict, savedAny }
     },
     [
       advanceConflictInspectedStamp,
       bumpConflictUi,
       confirmSavedFields,
       dropDeletedSlide,
+      isFieldRevisionSuperseded,
       markFieldConflicted,
       mergeDeck,
       reconcileOtherWaitingSlides,
       recordUnackedFailure,
-      requeue,
       requeueSingleField,
+      requeueUnsuperseded,
       showConflictToastOnce,
       toast,
     ],
@@ -1644,12 +1701,14 @@ export function SlideNotesPanel({
       if (ownsUi()) setSaveState('saving')
 
       let hadError = false
+      let savedAny = false
       try {
         for (let pass = 0; pass < MAX_DRAIN_PASSES; pass++) {
           const jobs = buildJobs(saver)
           if (jobs.length === 0) break
           const result = await runNarrationSaves(targetPresentationId, saver, jobs)
           hadError = result.hadError
+          if (result.savedAny) savedAny = true
           if (result.hadError || result.hadRetryableConflict) {
             await new Promise((resolve) => setTimeout(resolve, DRAIN_BACKOFF_MS))
           }
@@ -1683,12 +1742,14 @@ export function SlideNotesPanel({
         scheduleDrainRetry(targetPresentationId)
       } else if (hasParkedPending) {
         setSaveState('syncing')
-      } else {
+      } else if (savedAny) {
         setSaveState('saved')
         if (savedIndicatorRef.current) clearTimeout(savedIndicatorRef.current)
         savedIndicatorRef.current = setTimeout(() => {
           setSaveState((prev) => (prev === 'saved' ? 'idle' : prev))
         }, SAVED_INDICATOR_MS)
+      } else {
+        setSaveState('idle')
       }
     },
     [getSaver, hasDrainablePending, buildJobs, runNarrationSaves, scheduleDrainRetry, syncDirtyState],
@@ -2253,7 +2314,7 @@ export function SlideNotesPanel({
                   require leaving the tab. */}
               <SlideScriptPreview
                 presentationId={presentationId}
-                slideId={effectiveSlideIds[currentSlideIndex] ?? null}
+                slideId={hideUnconfirmedText || isPlaceholder(currentSlideId) ? null : currentSlideId}
                 refreshToken={reloadToken}
               />
               <Textarea

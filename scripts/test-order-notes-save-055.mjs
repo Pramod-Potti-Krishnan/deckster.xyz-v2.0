@@ -368,6 +368,7 @@ function createViewer055Harness({
     notesOrderRevisionRef: { current: 0 },
     notesFrameScopeRef: { current: `${viewerOrigin}/p/${presentationId}#0` },
     notesLastVerifiedOrderRef: { current: null },
+    notesConfirmedOrderRevisionRef: { current: null },
     notesHasUnresolvedIndexRef: { current: false },
     notesOrderStateRef: { current: null },
     setNotesOrderState(next) { ctx.notesOrderStateRef.current = next },
@@ -528,6 +529,7 @@ function createViewerReorderHarness({
     notesOrderRevisionRef: { current: 0 },
     notesFrameScopeRef: { current: `${state.approvedIframeNavigationUrl}#0` },
     notesLastVerifiedOrderRef: { current: null },
+    notesConfirmedOrderRevisionRef: { current: null },
     notesHasUnresolvedIndexRef: { current: false },
     notesOrderStateRef: { current: null },
     get presentationId() { return state.presentationId },
@@ -576,6 +578,8 @@ function createViewerReorderHarness({
     'resolveLastVerifiedNotesOrder',
     'handleNotesUnresolvedDraftsChange',
     'handleNotesAuthoritativeOrder',
+    'handleNotesOrderConfirmed',
+    'restoreNotesOrderAfterRejectedMove',
     'handleRequestNotesOrderRefresh',
     'handleReorderSlides',
   ]) {
@@ -1683,7 +1687,7 @@ await check('7 load-bearing mutants caught RED (409 baseline check, attemptedExp
 
   // Mutant 6 (Row 4): skip reconcileOtherWaitingSlides on 409 -> Slide 2 silently overwrites foreign edit
   const m6Src = panelSrc.replace(
-    'if (reconcileOtherWaitingSlides(saver, fresh, freshUpdatedAt, remainingJobs)) {\n            hadConflict = true\n          }',
+    'const rec1 = reconcileOtherWaitingSlides(saver, fresh, freshUpdatedAt, remainingJobs)\n          if (rec1.foundConflict) hadConflict = true\n          if (rec1.savedAny) savedAny = true',
     'if (false) {}',
   )
   assert.notEqual(m6Src, panelSrc)
@@ -2355,6 +2359,7 @@ await check('CA2-2434 Row 8 (HTTP): slide deleted while note waiting -> 404 conf
 
       assert.equal(h.patches().length, 1, '1 PATCH hit 404, confirmed gone, dropped cleanly')
       assert.doesNotMatch(h.statusText(), /Not saved/i, 'must NOT stay stuck on Not saved')
+      assert.doesNotMatch(h.statusText(), /Saved/i, 'confirmed 404 drop with 0 saves must go idle, not flash Saved')
       assert.equal(h.toasts.length, 0, 'no endless failure toast for deleted slide')
       assert.equal(h.currentDirty(), false, 'beforeunload leave warning clears when nothing else is dirty')
 
@@ -2477,6 +2482,7 @@ await check('REPAIR-GEMINI-C reorder (HTTP + Viewer): A/B/C move A past B, then 
       onRequestOrderRefresh: viewer.ctx.handleRequestNotesOrderRefresh,
       onUnresolvedDraftsChange: viewer.ctx.handleNotesUnresolvedDraftsChange,
       onAuthoritativeOrder: viewer.ctx.handleNotesAuthoritativeOrder,
+      onOrderConfirmed: viewer.ctx.handleNotesOrderConfirmed,
     })
     viewer.onOrderChange(syncPanel)
     syncPanel()
@@ -2603,6 +2609,7 @@ await check('REPAIR-GEMINI-C reorder (HTTP + Viewer): dirty note across move, ra
         onRequestOrderRefresh: viewer.ctx.handleRequestNotesOrderRefresh,
         onUnresolvedDraftsChange: viewer.ctx.handleNotesUnresolvedDraftsChange,
         onAuthoritativeOrder: viewer.ctx.handleNotesAuthoritativeOrder,
+        onOrderConfirmed: viewer.ctx.handleNotesOrderConfirmed,
         ...extra,
       })
       viewer.onOrderChange(syncPanel)
@@ -2746,6 +2753,7 @@ await check('REPAIR-GEMINI-C reorder (HTTP + Viewer): dirty note across move, ra
         onRequestOrderRefresh: viewer.ctx.handleRequestNotesOrderRefresh,
         onUnresolvedDraftsChange: viewer.ctx.handleNotesUnresolvedDraftsChange,
         onAuthoritativeOrder: viewer.ctx.handleNotesAuthoritativeOrder,
+        onOrderConfirmed: viewer.ctx.handleNotesOrderConfirmed,
       })
       viewer.onOrderChange(syncPanel)
       syncPanel()
@@ -2835,6 +2843,217 @@ await check('REPAIR-GEMINI-C reorder (HTTP + Viewer): dirty note across move, ra
       await waitRealHttp()
       h.root.flush()
       assert.equal(viewer.ctx.notesHasUnresolvedIndexRef.current, false, 'unresolved cleared after GET resolved')
+      h.unmount()
+    } finally {
+      await srv.close()
+    }
+  }
+})
+
+await check('Regression (vr055c-notes #1, HTTP): rejected Move 2 after mismatched/unconfirmed verifying NEVER drops back to idle or leaks/PATCHes wrong slide', async () => {
+  let failGet = false
+  let rejectMode = null
+  const srv = await startLocalLayoutServer({
+    presentationId: 'deck-rej2',
+    slides: [
+      { slide_id: 'slide_A', script: 'Script A', speaker_notes: 'Note A', references: [] },
+      { slide_id: 'slide_B', script: 'Script B', speaker_notes: 'Note B', references: [] },
+      { slide_id: 'slide_C', script: 'Script C', speaker_notes: 'Note C', references: [] },
+    ],
+    onRequest({ entry, res }) {
+      if (entry.method === 'GET' && failGet) {
+        res.writeHead(503, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ detail: 'Temporary GET failure' }))
+        return true
+      }
+      return false
+    },
+  })
+  try {
+    let liveVisualIndex = 0
+    const viewer = createViewerReorderHarness({
+      presentationId: 'deck-rej2',
+      viewerOrigin: srv.baseUrl,
+      initialSlides: srv.deck.slides,
+      onSendCommand: async (action, params) => {
+        if (action === 'reorderSlides') {
+          if (rejectMode === 'false') {
+            rejectMode = null
+            return { success: false }
+          }
+          if (rejectMode === 'throw') {
+            rejectMode = null
+            throw new Error('060 stale version guard rejected move')
+          }
+          const selectedBefore = srv.deck.slides[liveVisualIndex].slide_id
+          const [moved] = srv.deck.slides.splice(params.from_index, 1)
+          srv.deck.slides.splice(params.to_index, 0, moved)
+          srv.deck.updated_at = srv.nextVersion()
+          liveVisualIndex = srv.deck.slides.findIndex((s) => s.slide_id === selectedBefore)
+          return { success: true }
+        }
+        if (action === 'composeGetState') {
+          return makeComposeReceipt(srv.deck.slides.map((s) => s.slide_id), liveVisualIndex)
+        }
+        return { success: true }
+      },
+    })
+    const staleWs = { slides: srv.deck.slides.map((s) => ({ slide_id: s.slide_id, speaker_notes: s.speaker_notes })) }
+    const h = createNotesPanelHarness({ presentationId: 'deck-rej2', layoutBaseUrl: srv.baseUrl, slides: srv.deck.slides })
+    const syncPanel = () => h.render({
+      presentationId: viewer.state.presentationId,
+      currentSlideIndex: Math.max(0, viewer.state.currentSlide - 1),
+      slideStructure: staleWs,
+      slideOrderState: viewer.state.notesOrderState,
+      onRequestOrderRefresh: viewer.ctx.handleRequestNotesOrderRefresh,
+      onUnresolvedDraftsChange: viewer.ctx.handleNotesUnresolvedDraftsChange,
+      onAuthoritativeOrder: viewer.ctx.handleNotesAuthoritativeOrder,
+      onOrderConfirmed: viewer.ctx.handleNotesOrderConfirmed,
+    })
+    viewer.onOrderChange(syncPanel)
+    syncPanel()
+    await waitRealHttp()
+    h.root.flush()
+
+    // Move 1: A(0)->1 -> [B, A, C], currentSlide=2 (slide_A), but GET fails -> verifying/mismatch!
+    failGet = true
+    await viewer.ctx.handleReorderSlides(0, 1)
+    syncPanel()
+    await waitRealHttp()
+    h.root.flush()
+    assert.equal(viewer.state.currentSlide, 2)
+    assert.equal(h.textareaByLabel('Speaker notes').props.disabled, true, 'blocked after Move 1 GET failed')
+    assert.notEqual(h.textareaByLabel('Speaker notes').props.value, 'Note B')
+    assert.ok(h.orderRetryButton())
+
+    // Move 2 rejected via { success: false } AND via thrown error while Move 1 is STILL unconfirmed!
+    for (const mode of ['false', 'throw']) {
+      rejectMode = mode
+      await viewer.ctx.handleReorderSlides(1, 2)
+      syncPanel()
+      await waitRealHttp()
+      h.root.flush()
+      assert.equal(viewer.state.notesOrderState?.status, 'verifying', `${mode}: must NOT drop unconfirmed verifying back to idle`)
+      assert.equal(h.textareaByLabel('Speaker notes').props.disabled, true, `${mode}: editing MUST stay blocked`)
+      assert.notEqual(h.textareaByLabel('Speaker notes').props.value, 'Note B', `${mode}: must NEVER display Note B under slide_A`)
+      assert.equal(h.typeIn('Speaker notes', 'Attempted wrong-slide edit'), false, `${mode}: typing rejected while blocked`)
+      await h.clock.advance(1000)
+      await waitRealHttp()
+      assert.equal(h.patches().length, 0, `${mode}: 0 PATCHes sent to slide_B`)
+      assert.ok(h.orderRetryButton(), `${mode}: Retry remains available`)
+    }
+
+    // Now GET recovers -> Retry confirms [B, A, C] -> displays Note A and PATCHes slide_A!
+    failGet = false
+    await h.orderRetryButton().props.onClick()
+    syncPanel()
+    await waitRealHttp()
+    h.root.flush()
+    assert.equal(h.textareaByLabel('Speaker notes').props.disabled, false)
+    assert.equal(h.textareaByLabel('Speaker notes').props.value, 'Note A')
+    h.typeIn('Speaker notes', 'Safe edit on slide_A after recovery')
+    await h.clock.advance(800)
+    await waitRealHttp()
+    h.root.flush()
+    assert.ok(h.patches().at(-1).url.endsWith('/slides/slide_A/narration'))
+    assert.equal(srv.deck.slides.find((s) => s.slide_id === 'slide_A').speaker_notes, 'Safe edit on slide_A after recovery')
+    assert.equal(srv.deck.slides.find((s) => s.slide_id === 'slide_B').speaker_notes, 'Note B')
+    h.unmount()
+  } finally {
+    await srv.close()
+  }
+})
+
+await check('Regression (vr055c-notes #2, HTTP): superseded in-flight draft on 409 NEVER overwrites undo back to Init or newer mid-flight draft', async () => {
+  // 2A: Server has 'Init' (T0); canvas bumps T0->T1; user types 'v1' (PATCH in flight), then undoes back to 'Init' ->
+  //     'v1' gets 409 (T1) -> MUST NOT retry obsolete 'v1'; server stays 'Init', 0 extra PATCHes, dirty cleared!
+  {
+    let holdFirstPatch = true
+    let releaseFirstPatch = null
+    const srv = await startLocalLayoutServer({
+      presentationId: 'deck-superseded',
+      slides: [{ slide_id: 'slide_a0', script: '', speaker_notes: 'Init', references: [] }],
+      async onRequest({ entry }) {
+        if (entry.method === 'PATCH' && holdFirstPatch) {
+          holdFirstPatch = false
+          await new Promise((r) => { releaseFirstPatch = r })
+        }
+        return false
+      },
+    })
+    try {
+      const h = createNotesPanelHarness({ presentationId: 'deck-superseded', layoutBaseUrl: srv.baseUrl, slides: srv.deck.slides })
+      h.render()
+      await waitRealHttp()
+      h.root.flush()
+
+      // Same-tab canvas bumps updated_at T0 -> T1 (notes stays 'Init')
+      srv.deck.updated_at = srv.nextVersion()
+
+      // User types 'v1' -> PATCH 'v1' (expected=T0) starts in flight
+      h.typeIn('Speaker notes', 'v1')
+      await h.clock.advance(800)
+      await waitRealHttp(15)
+      assert.ok(releaseFirstPatch, 'PATCH v1 is in flight')
+
+      // While 'v1' is in flight, user undoes back to 'Init' (rev 2)
+      h.typeIn('Speaker notes', 'Init')
+
+      // Release 'v1' -> gets real HTTP 409 (T1)
+      releaseFirstPatch()
+      await waitRealHttp()
+      await h.clock.advance(1000)
+      await waitRealHttp()
+      h.root.flush()
+
+      assert.equal(srv.deck.slides[0].speaker_notes, 'Init', 'obsolete v1 MUST NOT overwrite undo back to Init')
+      assert.equal(h.patches().length, 1, '0 obsolete retry PATCHes sent for superseded v1')
+      assert.equal(h.textareaByLabel('Speaker notes').props.value, 'Init')
+      assert.equal(h.currentDirty(), false, 'beforeunload unbound cleanly')
+      h.unmount()
+    } finally {
+      await srv.close()
+    }
+  }
+
+  // 2B: User types 'v2' (non-initial) while 'v1' is in flight -> 409 skips obsolete 'v1' and saves 'v2' directly!
+  {
+    let holdFirstPatch = true
+    let releaseFirstPatch = null
+    const srv = await startLocalLayoutServer({
+      presentationId: 'deck-superseded-v2',
+      slides: [{ slide_id: 'slide_a0', script: '', speaker_notes: 'Init', references: [] }],
+      async onRequest({ entry }) {
+        if (entry.method === 'PATCH' && holdFirstPatch) {
+          holdFirstPatch = false
+          await new Promise((r) => { releaseFirstPatch = r })
+        }
+        return false
+      },
+    })
+    try {
+      const h = createNotesPanelHarness({ presentationId: 'deck-superseded-v2', layoutBaseUrl: srv.baseUrl, slides: srv.deck.slides })
+      h.render()
+      await waitRealHttp()
+      h.root.flush()
+
+      srv.deck.updated_at = srv.nextVersion()
+      h.typeIn('Speaker notes', 'v1')
+      await h.clock.advance(800)
+      await waitRealHttp(15)
+      assert.ok(releaseFirstPatch)
+
+      h.typeIn('Speaker notes', 'v2 newer mid-flight')
+      releaseFirstPatch()
+      await waitRealHttp()
+      await h.clock.advance(1000)
+      await waitRealHttp()
+      h.root.flush()
+
+      assert.equal(srv.deck.slides[0].speaker_notes, 'v2 newer mid-flight')
+      assert.equal(h.patches().length, 2, '1 initial v1 (409) + 1 direct v2 (200), skipping obsolete v1 retry')
+      assert.equal(h.patches()[1].body.speaker_notes, 'v2 newer mid-flight')
+      assert.equal(h.currentDirty(), false)
       h.unmount()
     } finally {
       await srv.close()
