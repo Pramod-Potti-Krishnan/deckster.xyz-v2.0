@@ -1,5 +1,5 @@
 import { requireServiceUrl, ServiceUrlConfigError } from '@/lib/service-url'
-import { directorRestSignHeaders, isStudioDirectorRestSignAllEnabled, resolveDirectorUserId } from '@/lib/studio-director-rest-sign'
+import { isStudioDirectorRestSignAllEnabled, requireDirectorRestSignHeaders, resolveDirectorUserId, type DirectorRestSignResult } from '@/lib/studio-director-rest-sign'
 import { directorEmailFallbackRead, missOnNotFound } from '@/lib/studio-director-email-fallback'
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
@@ -48,11 +48,23 @@ async function directorBrandAuthHeaders(
   userId: string,
   method: 'GET' | 'PUT',
   path: string,
-): Promise<Record<string, string>> {
+): Promise<DirectorRestSignResult> {
   if (isStudioDirectorRestSignAllEnabled()) {
-    return directorRestSignHeaders(userId, method, { path })
+    return requireDirectorRestSignHeaders(userId, method, { path })
   }
-  return restEntitlementHeaders(userId, method)
+  if (process.env.DECKSTER_REST_ENTITLEMENT_HEADER_ENABLED !== 'true') {
+    return { ok: true, headers: {} }
+  }
+  const headers = restEntitlementHeaders(userId, method)
+  return Object.keys(headers).length
+    ? { ok: true, headers }
+    : { ok: false, status: 503, reason: 'signing_unavailable' }
+}
+
+function brandSignRefusal(result: Extract<DirectorRestSignResult, { ok: false }>): NextResponse {
+  return result.status === 401
+    ? refuse(401, 'signin')
+    : refuse(503, 'entitlement_unavailable', { retryable: true })
 }
 
 const refuse = (status: number, code: BrandApiCode, extra: Record<string, unknown> = {}) =>
@@ -89,9 +101,11 @@ export async function GET(
   const { id } = await context.params
   try {
     const path = directorBrandPath(userId, id)
+    const auth = await directorBrandAuthHeaders(userId, 'GET', path)
+    if (!auth.ok) return brandSignRefusal(auth)
     const r = await fetch(
       `${directorBaseUrl()}${path}`,
-      { cache: 'no-store', headers: await directorBrandAuthHeaders(userId, 'GET', path) },
+      { cache: 'no-store', headers: auth.headers },
     )
     const legacy = await directorEmailFallbackRead(
       r,
@@ -135,11 +149,13 @@ export async function PUT(
   if (brandRecordIsEmpty(checked.record) && new URL(req.url).searchParams.get('clear') !== '1') return refuse(400, 'clear_refused')
   try {
     const path = directorBrandPath(userId, id)
+    const auth = await directorBrandAuthHeaders(userId, 'PUT', path)
+    if (!auth.ok) return brandSignRefusal(auth)
     const r = await fetch(
       `${directorBaseUrl()}${path}`,
       {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json', ...(await directorBrandAuthHeaders(userId, 'PUT', path)) },
+        headers: { 'Content-Type': 'application/json', ...auth.headers },
         body: JSON.stringify(checked.record),
       },
     )

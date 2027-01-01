@@ -10,6 +10,7 @@ import { mintBuildQuotaClaim } from '@/lib/quota/build-quota-claim'
 import { getUserSubscription } from '@/lib/stripe/stripe-utils'
 import { requireApprovedUser } from '@/lib/api-hardening'
 import { mintResearcherSessionToken, researcherSessionTokenSecret } from '@/lib/researcher-session-token' // D16-OWNER-PROOF
+import { isStudioDirectorRestSignAllEnabled, requireDbVerifiedSessionUserId } from '@/lib/studio-director-rest-sign'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -31,9 +32,23 @@ export async function GET(request: NextRequest) {
   const notApproved = await requireApprovedUser()
   if (notApproved) return notApproved
   const session = await getServerSession(authOptions)
-  if (!session?.user?.id) {
+  const signedMode = isStudioDirectorRestSignAllEnabled()
+  let verifiedUserId: string | null = null
+  if (signedMode) {
+    const verified = await requireDbVerifiedSessionUserId({
+      sessionUser: async () => session?.user as { id?: string | null; email?: string | null } | undefined,
+    })
+    if (!verified.ok) {
+      return NextResponse.json(
+        { error: verified.status === 401 ? 'Unauthorized' : 'Could not verify account identity' },
+        { status: verified.status },
+      )
+    }
+    verifiedUserId = verified.userId
+  } else if (!session?.user?.id) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
+  const userId = verifiedUserId ?? session!.user.id
 
   const sessionId = request.nextUrl.searchParams.get('session_id')?.trim()
   if (!sessionId) {
@@ -42,6 +57,12 @@ export async function GET(request: NextRequest) {
 
   const secret = process.env.DIRECTOR_WS_AUTH_SECRET
   if (!secret) {
+    if (signedMode) {
+      return NextResponse.json(
+        { error: 'Director authentication unavailable', code: 'director_signing_unavailable' },
+        { status: 503 },
+      )
+    }
     // Legacy environments keep working while KG is disabled. Director fails
     // closed if KG_ENABLED=true without this same secret configured.
     return NextResponse.json({ auth_enabled: false, auth_token: null })
@@ -57,8 +78,8 @@ export async function GET(request: NextRequest) {
       where: { id: sessionId },
       select: { userId: true, status: true },
     })
-    canMintResearcherProof = Boolean(existingSession && existingSession.userId === session.user.id && existingSession.status !== 'deleted') // D16-OWNER-PROOF
-    if (existingSession && existingSession.userId !== session.user.id) {
+    canMintResearcherProof = Boolean(existingSession && existingSession.userId === userId && existingSession.status !== 'deleted') // D16-OWNER-PROOF
+    if (existingSession && existingSession.userId !== userId) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
     }
     if (existingSession?.status === 'deleted') {
@@ -76,10 +97,10 @@ export async function GET(request: NextRequest) {
   try {
     const [dbUser, subscription] = await Promise.all([
       prisma.user.findUnique({
-        where: { id: session.user.id },
+        where: { id: userId },
         select: { tier: true },
       }),
-      getUserSubscription(session.user.id),
+      getUserSubscription(userId),
     ])
     kgEntitled = isKgEntitled(dbUser?.tier, subscription)
   } catch (error) {
@@ -94,11 +115,13 @@ export async function GET(request: NextRequest) {
   // user id alone; the session JWT's tier / approved / wallet are
   // client-writable and are never read for it. A lookup failure never fails
   // the mint: it becomes ok:null and Director decides whether to retry.
-  const bq = isWsBqClaimEnabled() ? await mintBuildQuotaClaim(session.user.id) : null
+  const bq = isWsBqClaimEnabled()
+    ? await (verifiedUserId ? mintBuildQuotaClaim(verifiedUserId) : mintBuildQuotaClaim(session!.user.id))
+    : null
 
   const now = Math.floor(Date.now() / 1000)
   const payload = base64UrlJson({
-    sub: session.user.id,
+    sub: userId,
     sid: sessionId,
     iat: now,
     exp: now + TOKEN_TTL_SECONDS,
@@ -115,7 +138,7 @@ export async function GET(request: NextRequest) {
         researcherToken = mintResearcherSessionToken({ // D16-OWNER-PROOF
           secret: researcherSecret, // D16-OWNER-PROOF
           sessionId, // D16-OWNER-PROOF
-          userId: session.user.id, // D16-OWNER-PROOF
+          userId, // D16-OWNER-PROOF
           ttlSeconds: TOKEN_TTL_SECONDS, // D16-OWNER-PROOF
           nowSeconds: now, // D16-OWNER-PROOF
         })?.token // D16-OWNER-PROOF

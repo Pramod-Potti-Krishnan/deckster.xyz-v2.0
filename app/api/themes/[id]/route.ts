@@ -1,5 +1,5 @@
 import { requireServiceUrl, ServiceUrlConfigError } from '@/lib/service-url'
-import { directorRestSignHeaders } from '@/lib/studio-director-rest-sign' // DIRECTOR-REST-SIGN
+import { directorRestSignRefusalBody, requireDirectorRestSignHeaders } from '@/lib/studio-director-rest-sign' // DIRECTOR-REST-SIGN
 import { resolveDirectorUserId } from '@/lib/studio-director-rest-sign'
 import { directorEmailFallbackRead, missOnNotFound } from '@/lib/studio-director-email-fallback' // DUAL-LOOKUP
 import { NextRequest, NextResponse } from 'next/server'
@@ -25,11 +25,13 @@ export async function GET(
   if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { id } = await context.params
   try {
+    const signed = await requireDirectorRestSignHeaders(userId, 'GET', { path: `/api/users/${encodeURIComponent(userId)}/themes/${encodeURIComponent(id)}` }) // DIRECTOR-REST-SIGN
+    if (!signed.ok) return NextResponse.json(directorRestSignRefusalBody(signed), { status: signed.status }) // DIRECTOR-REST-SIGN
     const r = await fetch(
       `${directorBaseUrl()}/api/users/${encodeURIComponent(userId)}/themes/${encodeURIComponent(id)}`,
       ((_b: RequestInit, _h: Record<string, string>) => Object.keys(_h).length ? { ..._b, headers: { ...(_b.headers as Record<string, string> | undefined), ..._h } } : _b)( // DIRECTOR-REST-SIGN
       { cache: 'no-store', ...brandKitSignedInit(userId, 'GET') }, // BRAND-KIT-CALLER
-      await directorRestSignHeaders(userId, 'GET', { path: `/api/users/${encodeURIComponent(userId)}/themes/${encodeURIComponent(id)}` })), // DIRECTOR-REST-SIGN
+      signed.headers), // DIRECTOR-REST-SIGN
     )
     const legacy = await directorEmailFallbackRead(r, userId, (uid, headers) => fetch(`${directorBaseUrl()}/api/users/${encodeURIComponent(uid)}/themes/${encodeURIComponent(id)}`, { cache: 'no-store', headers }), missOnNotFound) // DUAL-LOOKUP
     if (legacy) return NextResponse.json(await legacy.json(), { status: legacy.status }) // DUAL-LOOKUP
@@ -55,13 +57,15 @@ export async function PATCH(
     return NextResponse.json({ error: 'invalid json' }, { status: 400 })
   }
   try {
+    const signed = await requireDirectorRestSignHeaders(userId, 'PATCH', { path: `/api/users/${encodeURIComponent(userId)}/themes/${encodeURIComponent(id)}` }) // DIRECTOR-REST-SIGN
+    if (!signed.ok) return NextResponse.json(directorRestSignRefusalBody(signed), { status: signed.status }) // DIRECTOR-REST-SIGN
     const r = await fetch(
       `${directorBaseUrl()}/api/users/${encodeURIComponent(userId)}/themes/${encodeURIComponent(id)}`,
       {
         method: 'PATCH',
         ...((_b: { headers: Record<string, string> }, _h: Record<string, string>) => Object.keys(_h).length ? { headers: { ..._b.headers, ..._h } } : _b)({ // DIRECTOR-REST-SIGN
         headers: { 'Content-Type': 'application/json', ...brandKitSignedHeaders(userId, 'PATCH') }, // BRAND-KIT-CALLER
-        }, await directorRestSignHeaders(userId, 'PATCH', { path: `/api/users/${encodeURIComponent(userId)}/themes/${encodeURIComponent(id)}` })), // DIRECTOR-REST-SIGN
+        }, signed.headers), // DIRECTOR-REST-SIGN
         body: JSON.stringify(payload),
       },
     )
@@ -81,11 +85,13 @@ export async function DELETE(
   if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { id } = await context.params
   try {
+    const signed = await requireDirectorRestSignHeaders(userId, 'DELETE', { path: `/api/users/${encodeURIComponent(userId)}/themes/${encodeURIComponent(id)}` }) // DIRECTOR-REST-SIGN
+    if (!signed.ok) return NextResponse.json(directorRestSignRefusalBody(signed), { status: signed.status }) // DIRECTOR-REST-SIGN
     const r = await fetch(
       `${directorBaseUrl()}/api/users/${encodeURIComponent(userId)}/themes/${encodeURIComponent(id)}`,
       ((_b: RequestInit, _h: Record<string, string>) => Object.keys(_h).length ? { ..._b, headers: { ...(_b.headers as Record<string, string> | undefined), ..._h } } : _b)( // DIRECTOR-REST-SIGN
       { method: 'DELETE', ...brandKitSignedInit(userId, 'DELETE') }, // BRAND-KIT-CALLER
-      await directorRestSignHeaders(userId, 'DELETE', { path: `/api/users/${encodeURIComponent(userId)}/themes/${encodeURIComponent(id)}` })), // DIRECTOR-REST-SIGN
+      signed.headers), // DIRECTOR-REST-SIGN
     )
     const body = await r.json()
     return NextResponse.json(body, { status: r.status })

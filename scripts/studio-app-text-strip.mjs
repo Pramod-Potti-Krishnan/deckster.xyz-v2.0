@@ -146,6 +146,7 @@ export function stripAppText(rel, text) {
   if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-054-build-guard-strip\.mjs'\).*\n/gm, '') // JOIN3-STRIP
   if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-118-upload-formats-strip\.mjs'\).*\n/gm, '') // JOIN3-STRIP
   if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-046-brand-owner-strip\.mjs'\).*\n/gm, '') // PIECE-046-BRAND-OWNER
+  if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-047-director-locks-strip\.mjs'\).*\n/gm, '') // PIECE-047-DIRECTOR-LOCKS
   if (rel === REGISTRY) text = text.replace(/^  const pre = LATER_STRIPS\.filter\(s => typeof s === 'function' && s\.stripFirst === true\)\n  for \(const strip of pre\) \{ const p = strip\(rel, text\); if \(typeof p === 'string'\) text = p \}\n/gm, '').replace(/^    if \(pre\.includes\(strip\)\) continue\n/gm, '') // JOIN3-STRIP
   if (rel === PAGE) text = undo046BrandOwner(rel, text) // PIECE-046-BRAND-OWNER
   if (rel === PAGE || rel === HOOK || rel === '.env.example') text = stripJoinStudio3(rel, text) // JOIN3-STRIP

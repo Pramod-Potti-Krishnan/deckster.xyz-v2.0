@@ -2094,11 +2094,13 @@ async function checkBrandSigned(overrides = {}) {
     verifyRestEntitlement(h.state.fetches[0].headers['X-Deckster-Entitlement'], { secret: h.secret, expectedSub: UID, expectedMethod: 'PUT', expectedPath })
   }
 
-  // 7. SIGN_ALL ON: Fail-closed when DB row missing
+  // 7. SIGN_ALL ON: Fail-closed locally when DB row missing (Piece 047: 401 signin, 0 fetches)
   {
     const h = makeBrandRouteHarness({ env: { NEXT_PUBLIC_STUDIO_BRAND_KIT: 'true', STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED: 'true' }, session: { user: { email: EMAIL } }, dbRows: new Map(), directorFetch: () => ({ status: 401, body: { detail: 'unauthorized' } }), overrides })
-    await h.put('prof-b', BRAND_B)
-    assert.equal(h.state.fetches[0].headers['X-Deckster-Entitlement'], undefined)
+    const res = await h.put('prof-b', BRAND_B)
+    assert.equal(res.status, 401)
+    assert.equal((await res.json()).code, 'signin')
+    assert.equal(h.state.fetches.length, 0)
   }
 
   // 8. Empty brand record refused without ?clear=1 (0 fetches)
@@ -2208,9 +2210,9 @@ async function run() {
           { [THEME_BUILDER]: swap(readRaw(THEME_BUILDER), 'const { profile_id: _droppedSnake, profileId: _droppedCamel, ...copy } =', 'const { profile_id: _droppedSnake, ...copy } =') },
         ],
         [
-          'brand route omits path from directorRestSignHeaders',
+          'brand route omits path from requireDirectorRestSignHeaders',
           checkBrandSigned,
-          { [BRAND_ROUTE]: swap(readRaw(BRAND_ROUTE), 'return directorRestSignHeaders(userId, method, { path })', 'return directorRestSignHeaders(userId, method)') },
+          { [BRAND_ROUTE]: swap(readRaw(BRAND_ROUTE), 'return requireDirectorRestSignHeaders(userId, method, { path })', 'return requireDirectorRestSignHeaders(userId, method)') },
         ],
         [
           'brand route bypasses resolveDirectorUserId',
@@ -2249,11 +2251,12 @@ async function run() {
 
   await check('5. exact-once strip helper (scripts/studio-046-brand-owner-strip.mjs) restores e3b918cf byte-for-byte', async () => {
     const { PIECE_046_BASE_COMMIT, PIECE_046_STRIP_FILES, undo046BrandOwner } = await import('./studio-046-brand-owner-strip.mjs')
+    const { undo047DirectorLocks } = await import('./studio-047-director-locks-strip.mjs')
     const { stripJoinStudio3 } = await import('./studio-join3-strip.mjs')
     const { stripAppText } = await import('./studio-app-text-strip.mjs')
     assert.equal(PIECE_046_BASE_COMMIT, BASE_COMMIT)
     for (const rel of PIECE_046_STRIP_FILES) {
-      const current = readRaw(rel)
+      const current = undo047DirectorLocks(rel, readRaw(rel))
       const base = git('show', `${PIECE_046_BASE_COMMIT}:${rel}`)
       const stripped = undo046BrandOwner(rel, current)
       assert.equal(stripped, base, `${rel}: strip restores exact e3b918cf bytes`)
@@ -2280,10 +2283,11 @@ async function run() {
     assert.throws(() => undo046BrandOwner(THEME_BUILDER, driftedTb), /drifted|partial match|expected exact 1/i)
     const driftedPage = readRaw(BUILDER_PAGE).replace('captureRestoredThemeProfile(message)', 'captureRestoredThemeProfile( message )')
     assert.throws(() => undo046BrandOwner(BUILDER_PAGE, driftedPage), /drifted|partial match|expected exact 1/i)
-    const driftedRoute = readRaw(BRAND_ROUTE).replace('return resolveDirectorUserId(uid)', 'return resolveDirectorUserId( uid )')
+    const brandAt046 = undo047DirectorLocks(BRAND_ROUTE, readRaw(BRAND_ROUTE))
+    const driftedRoute = brandAt046.replace('return resolveDirectorUserId(uid)', 'return resolveDirectorUserId( uid )')
     assert.throws(() => undo046BrandOwner(BRAND_ROUTE, driftedRoute), /drifted|partial match|expected exact 1/i)
     // Duplicate trap throws
-    const dup = readRaw(BRAND_ROUTE) + '\n' + readRaw(BRAND_ROUTE)
+    const dup = brandAt046 + '\n' + brandAt046
     assert.throws(() => undo046BrandOwner(BRAND_ROUTE, dup), /appeared 2 times|expected exact 1/i)
   })
 

@@ -88,6 +88,102 @@ export async function dbVerifiedSessionUserId(deps: DirectorRestSignDeps = {}): 
 }
 
 /**
+ * Result of evaluating signed-mode Director REST headers.
+ * When STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED is off, always returns `{ ok: true, headers: {} }`.
+ * When on, any identity mismatch, missing DB row, DB error, or signing failure returns `{ ok: false, status, reason }`
+ * so signed-mode proxies stop locally instead of forwarding an unsigned request.
+ */
+export type DirectorRestSignResult =
+  | { ok: true; headers: Record<string, string> }
+  | { ok: false; status: 401 | 503; reason: 'invalid_identity' | 'db_error' | 'signing_unavailable' }
+
+export type VerifiedDirectorSessionResult =
+  | { ok: true; userId: string }
+  | { ok: false; status: 401 | 503; reason: 'invalid_identity' | 'db_error' }
+
+/** Verify the signed-in session user exists in the DB, distinguishing missing/stale identity (401) from DB failure (503). */
+export async function requireDbVerifiedSessionUserId(
+  deps: DirectorRestSignDeps = {},
+): Promise<VerifiedDirectorSessionResult> {
+  try {
+    const verified = await dbVerifiedSessionUserId(deps)
+    if (!verified) return { ok: false, status: 401, reason: 'invalid_identity' }
+    return { ok: true, userId: verified }
+  } catch {
+    return { ok: false, status: 503, reason: 'db_error' }
+  }
+}
+
+/** Mint a method/path-bound entitlement for an already DB-verified user id when signed-mode is enabled; fails closed (503) if signing fails. */
+export function signDirectorEntitlementForVerifiedUser(
+  verifiedUserId: string,
+  method: string,
+  path?: string,
+): DirectorRestSignResult {
+  if (!isStudioDirectorRestSignAllEnabled()) return { ok: true, headers: {} }
+  if (typeof verifiedUserId !== 'string' || !verifiedUserId) {
+    return { ok: false, status: 401, reason: 'invalid_identity' }
+  }
+  try {
+    const value = mintRestEntitlement({ sub: verifiedUserId, method, ...(path ? { path } : {}) })
+    return value
+      ? { ok: true, headers: { [REST_ENTITLEMENT_HEADER]: value } }
+      : { ok: false, status: 503, reason: 'signing_unavailable' }
+  } catch {
+    return { ok: false, status: 503, reason: 'signing_unavailable' }
+  }
+}
+
+/** Clean refusal JSON body for a signed-mode proxy when identity or signing fails locally. */
+export function directorRestSignRefusalBody(
+  result: Extract<DirectorRestSignResult, { ok: false }>,
+  extra: Record<string, unknown> = {},
+): Record<string, unknown> {
+  if (result.status === 401) {
+    return { error: 'Unauthorized', code: 'director_identity_unverified', ...extra }
+  }
+  return { error: 'Director signing unavailable', code: 'director_signing_unavailable', ...extra }
+}
+
+async function evaluateDirectorRestSign(
+  sentUserId: string,
+  method: string,
+  options: DirectorRestSignOptions = {},
+): Promise<DirectorRestSignResult> {
+  if (!isStudioDirectorRestSignAllEnabled()) return { ok: true, headers: {} }
+  try {
+    if (typeof sentUserId !== 'string' || !sentUserId) {
+      return { ok: false, status: 401, reason: 'invalid_identity' }
+    }
+    const verified = await dbVerifiedSessionUserId(options)
+    if (!verified || verified !== sentUserId) {
+      if (verified && sentUserId.includes('@')) {
+        console.warn('[studio-director-rest-sign] no entitlement header: the session has no user id, so the proxy sent the e-mail fallback (fail-closed; keep Director DIRECTOR_REST_AUTH_ALL_ENABLED off until every session has an id)')
+      }
+      return { ok: false, status: 401, reason: 'invalid_identity' }
+    }
+    const value = mintRestEntitlement({ sub: sentUserId, method, ...(options.path ? { path: options.path } : {}) })
+    return value
+      ? { ok: true, headers: { [REST_ENTITLEMENT_HEADER]: value } }
+      : { ok: false, status: 503, reason: 'signing_unavailable' }
+  } catch {
+    return { ok: false, status: 503, reason: 'db_error' }
+  }
+}
+
+/**
+ * Signed-mode header requirement for Director REST proxies: returns `{ ok: true, headers }` when off or validly signed,
+ * or `{ ok: false, status: 401 | 503, reason }` so the proxy stops locally without sending an unsigned request.
+ */
+export async function requireDirectorRestSignHeaders(
+  sentUserId: string,
+  method: string,
+  options: DirectorRestSignOptions = {},
+): Promise<DirectorRestSignResult> {
+  return evaluateDirectorRestSign(sentUserId, method, options)
+}
+
+/**
  * Headers to spread into a Director REST `fetch`: `{ 'X-Deckster-Entitlement': ... }` or `{}`.
  * @param sentUserId the exact user_id string the proxy sends to Director for this call.
  * @param method     the HTTP method of that Director call.
@@ -98,21 +194,8 @@ export async function directorRestSignHeaders(
   method: string,
   options: DirectorRestSignOptions = {},
 ): Promise<Record<string, string>> {
-  if (!isStudioDirectorRestSignAllEnabled()) return {}
-  try {
-    if (typeof sentUserId !== 'string' || !sentUserId) return {}
-    const verified = await dbVerifiedSessionUserId(options)
-    if (!verified || verified !== sentUserId) {
-      if (verified && sentUserId.includes('@')) {
-        console.warn('[studio-director-rest-sign] no entitlement header: the session has no user id, so the proxy sent the e-mail fallback (fail-closed; keep Director DIRECTOR_REST_AUTH_ALL_ENABLED off until every session has an id)')
-      }
-      return {}
-    }
-    const value = mintRestEntitlement({ sub: sentUserId, method, ...(options.path ? { path: options.path } : {}) })
-    return value ? { [REST_ENTITLEMENT_HEADER]: value } : {}
-  } catch {
-    return {}
-  }
+  const result = await evaluateDirectorRestSign(sentUserId, method, options)
+  return result.ok ? result.headers : {}
 }
 
 /**

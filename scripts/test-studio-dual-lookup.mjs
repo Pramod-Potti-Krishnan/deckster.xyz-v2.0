@@ -114,9 +114,9 @@ async function behaviour(overrides = {}) {
     // no fallback: a session with its own id
     { const h = setup(true, { user: { id: UID, email: EMAIL } }, rows); h.state.answer = () => miss; await call(h.load(rel))
       eq(h.state.fetches.length, 1, `${rel}: session has an id: no fallback`); ok(!JSON.stringify(h.state.fetches).includes('example.test'), `${rel}: session has an id: no e-mail sent`) }
-    // no fallback: no DB row for the e-mail (not switched: the raw key goes out once, as before)
-    { const h = setup(true, { user: { email: EMAIL } }, []); h.state.answer = () => miss; await call(h.load(rel))
-      ok(h.state.fetches.length <= 1, `${rel}: no DB row: no fallback`); if (!isLib) eq(h.state.fetches[0].url, urlFor(EMAIL), `${rel}: no DB row: raw key`) }
+    // no fallback: no DB row for the e-mail -> Piece 047 stops locally with 401 and 0 Director fetches
+    { const h = setup(true, { user: { email: EMAIL } }, []); h.state.answer = () => miss; const r = await call(h.load(rel))
+      eq(h.state.fetches.length, 0, `${rel}: no DB row: stops locally (0 fetches)`); eq(r.status, 401, `${rel}: no DB row: 401`) }
   }
   // lib: the e-mail is only ever the session's own (no parameter can carry one)
   { const h = harness(overrides); h.env.STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED = 'true'; const lib = h.load('lib/studio-director-email-fallback.ts')

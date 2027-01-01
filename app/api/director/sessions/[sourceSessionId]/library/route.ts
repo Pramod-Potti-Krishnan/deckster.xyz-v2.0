@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server'
 
 import { prisma } from '@/lib/prisma'
 import { requireServiceUrl, ServiceUrlConfigError } from '@/lib/service-url'
-import { dbVerifiedSessionUserId, directorRestSignHeaders, isStudioDirectorRestSignAllEnabled } from '@/lib/studio-director-rest-sign'
+import { dbVerifiedSessionUserId, directorRestSignRefusalBody, isStudioDirectorRestSignAllEnabled, requireDirectorRestSignHeaders } from '@/lib/studio-director-rest-sign'
 import { directorEmailFallbackRead, missOnForbiddenOrNotFound } from '@/lib/studio-director-email-fallback' // DUAL-LOOKUP
 
 export const runtime = 'nodejs'
@@ -45,10 +45,13 @@ export async function GET(_req: Request, { params }: { params: Promise<{ sourceS
   }
 
   try {
+    const libraryPath = `/sessions/${encodeURIComponent(sessionId)}/library`
+    const signed = await requireDirectorRestSignHeaders(userId, 'GET', { path: libraryPath })
+    if (!signed.ok) return NextResponse.json(directorRestSignRefusalBody(signed), { status: signed.status, headers: NO_STORE })
     const base = requireServiceUrl('Director', [{ name: 'DIRECTOR_API_URL', value: process.env.DIRECTOR_API_URL }]).replace(/\/$/, '')
-    const upstream = await fetch(`${base}/sessions/${encodeURIComponent(sessionId)}/library`, {
+    const upstream = await fetch(`${base}${libraryPath}`, {
       cache: 'no-store',
-      headers: await directorRestSignHeaders(userId, 'GET'),
+      headers: signed.headers,
     })
     const legacy = await directorEmailFallbackRead(upstream, userId, (_id, headers) => fetch(`${base}/sessions/${encodeURIComponent(sessionId)}/library`, { cache: 'no-store', headers }), missOnForbiddenOrNotFound) // DUAL-LOOKUP
     if (legacy) return new Response(await legacy.text(), { status: legacy.status, headers: { ...NO_STORE, 'Content-Type': legacy.headers.get('content-type') ?? 'application/json' } }) // DUAL-LOOKUP

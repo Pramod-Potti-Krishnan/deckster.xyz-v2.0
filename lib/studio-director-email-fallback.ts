@@ -84,7 +84,8 @@ export async function directorEmailFallbackRead(
     const email = await legacyEmailKey(sentUserId, deps)
     if (!email) return null
     const signed = mintRestEntitlement({ sub: email, method })
-    const legacy = await refetch(email, signed ? { [REST_ENTITLEMENT_HEADER]: signed } : {})
+    if (!signed) return null
+    const legacy = await refetch(email, { [REST_ENTITLEMENT_HEADER]: signed })
     if (!legacy.ok || (await isMiss(legacy))) return null
     return legacy
   } catch {
