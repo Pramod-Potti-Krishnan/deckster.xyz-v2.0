@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth-options"
 import { prisma } from "@/lib/prisma"
 import { studioP2AdminOn, studioP2AdminPageWindow, studioP2AdminPaging, studioP2AdminParseExpiry, studioP2AdminTotalsFromGroups } from "@/lib/studio-p2-admin"
 import { isAdminEmail } from "@/lib/api-hardening-core"
+import { requireApprovedUser } from "@/lib/api-hardening"
 
 function isAdmin(email: string | null | undefined): boolean {
   // STUDIO_API_HARDENING_V1_ENABLED: on, ADMIN_EMAILS only (comma list, any case; empty = nobody); off, DEV_BYPASS_EMAIL as before.
@@ -29,6 +30,9 @@ export async function GET(request: NextRequest) {
     if (!session?.user || !isAdmin(session.user.email)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 })
     }
+
+    const notApproved = await requireApprovedUser()
+    if (notApproved) return notApproved
 
     if (hardened()) {
       // one page at a time, and the figures over every coupon from the database's own aggregates
@@ -80,6 +84,9 @@ export async function POST(request: NextRequest) {
     if (!session?.user || !isAdmin(session.user.email)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 })
     }
+
+    const notApproved = await requireApprovedUser()
+    if (notApproved) return notApproved
 
     const body = await request.json()
     const { code, valueCents, tier, maxRedemptions, perUserLimit, expiresAt, note } = body

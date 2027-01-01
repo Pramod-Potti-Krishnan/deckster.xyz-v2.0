@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 
+import { requireApprovedUser } from '@/lib/api-hardening'
 import { isStudioDownloadsAuthEnabled, mintSupabaseAccessToken } from '@/lib/downloads-access-token'
 import { dbVerifiedSessionUserId } from '@/lib/studio-director-rest-sign'
 
@@ -15,6 +16,8 @@ const NO_STORE = { 'Cache-Control': 'no-store' }
  */
 export async function GET() {
   if (!isStudioDownloadsAuthEnabled()) return NextResponse.json({ error: 'not_enabled' }, { status: 404, headers: NO_STORE })
+  const notApproved = await requireApprovedUser()
+  if (notApproved) return notApproved
   let userId: string | null
   try {
     userId = await dbVerifiedSessionUserId()

@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth-options';
 import { prisma } from '@/lib/prisma';
 import { isAdminEmail } from '@/lib/api-hardening-core';
 import { studioP2AdminOn, studioP2AdminPageWindow, studioP2AdminUsersQuery, studioP2AdminUsersWhere } from '@/lib/studio-p2-admin';
+import { requireApprovedUser } from '@/lib/api-hardening';
 
 export async function GET(request: NextRequest) {
   try {
@@ -27,6 +28,9 @@ export async function GET(request: NextRequest) {
         { status: 403 }
       );
     }
+
+    const notApproved = await requireApprovedUser();
+    if (notApproved) return notApproved;
 
     // PASS2 ADMIN hardening (NEXT_PUBLIC_STUDIO_P2_ADMIN, default off): one page at a time, with the approval filter and the search done here and the three figures over everyone.
     // Off, the code below this block runs exactly as it always did.

@@ -1,8 +1,8 @@
 /**
  * Studio API hardening v1: the server-side checks (session + DB). Decisions live in lib/api-hardening-core.ts.
  *
- * Every helper is a no-op while STUDIO_API_HARDENING_V1_ENABLED is not exactly "true": it returns null (= proceed)
- * before reading the session or the database, so a route that calls it behaves exactly as it did before.
+ * requireApprovedUser is unconditional (no off path) and always reads the live DB verdict.
+ * The wider owner and admin helpers remain gated by STUDIO_API_HARDENING_V1_ENABLED (exact "true", default off).
  */
 import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
@@ -23,7 +23,6 @@ export * from '@/lib/api-hardening-core'
  * Returns a response to send back when denied, or null to proceed.
  */
 export async function requireApprovedUser(): Promise<NextResponse | null> {
-  if (!isApiHardeningEnabled()) return null
   const session = await getServerSession(authOptions)
   const userId = (session?.user as { id?: string | null } | undefined)?.id ?? null
   let found = false
@@ -40,7 +39,9 @@ export async function requireApprovedUser(): Promise<NextResponse | null> {
     }
   }
   const verdict = approvalVerdict({ enabled: true, userId, found, approved, lookupFailed })
-  return verdict.allowed ? null : NextResponse.json({ error: verdict.error }, { status: verdict.status })
+  return verdict.allowed
+    ? null
+    : NextResponse.json({ error: verdict.error }, { status: verdict.status, headers: { 'Cache-Control': 'no-store' } })
 }
 
 /**

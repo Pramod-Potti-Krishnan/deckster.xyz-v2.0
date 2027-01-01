@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 
 import { authOptions } from '@/lib/auth-options'
+import { requireApprovedUser } from '@/lib/api-hardening'
 import { prisma } from '@/lib/prisma'
 import {
   RESEARCHER_SESSION_TOKEN_HEADER,
@@ -66,6 +67,9 @@ export async function GET(request: NextRequest) {
   if (!uploadSessionTokenEnabled()) {
     return respond({ error: 'Not found' }, 404)
   }
+
+  const notApproved = await requireApprovedUser()
+  if (notApproved) return notApproved
 
   const session = await getServerSession(authOptions)
   const accountId = session?.user?.id

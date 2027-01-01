@@ -5,6 +5,7 @@ import { after } from 'next/server';
 import { getServerSession } from 'next-auth';
 import type { PublishedDeck } from '@prisma/client';
 import { authOptions } from '@/lib/auth-options';
+import { requireApprovedUser } from '@/lib/api-hardening';
 import { prisma } from '@/lib/prisma';
 import { generateSlug } from '@/lib/publish/slug';
 import { hashPasscode, MIN_PASSCODE_LENGTH } from '@/lib/publish/passcode';
@@ -34,6 +35,8 @@ import { resolveAuthoritativeSlotPresentationId } from '@/lib/studio-deck-bindin
  * - allowPptx?: boolean
  */
 export async function POST(req: NextRequest) {
+  const notApproved = await requireApprovedUser();
+  if (notApproved) return notApproved;
   try {
     // Authenticate user
     const session = await getServerSession(authOptions);

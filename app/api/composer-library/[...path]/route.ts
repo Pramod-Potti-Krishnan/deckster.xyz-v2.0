@@ -2,6 +2,7 @@ import { requireServiceUrl, ServiceUrlConfigError } from '@/lib/service-url'
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth-options'
+import { requireApprovedUser } from '@/lib/api-hardening'
 import { prisma } from '@/lib/prisma'
 import { composerBriefLengthValid, composerReferenceMaxBytes } from '@/lib/composer-long-brief'
 import { requireComposerServiceUrl } from '@/lib/composer-library'
@@ -23,6 +24,8 @@ async function proxy(req: NextRequest, context: RouteContext) {
   if (process.env.NEXT_PUBLIC_COMPOSER_LIBRARY_ENABLED !== 'true') {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
+  const notApproved = await requireApprovedUser()
+  if (notApproved) return notApproved
   const session = await getServerSession(authOptions)
   if (!session?.user?.email) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   let userId: string

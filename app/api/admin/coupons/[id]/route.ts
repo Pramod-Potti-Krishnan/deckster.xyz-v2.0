@@ -4,6 +4,7 @@ import { authOptions } from "@/lib/auth-options"
 import { prisma } from "@/lib/prisma"
 import { studioP2AdminOn, studioP2AdminParseExpiry } from "@/lib/studio-p2-admin"
 import { isAdminEmail } from "@/lib/api-hardening-core"
+import { requireApprovedUser } from "@/lib/api-hardening"
 
 function isAdmin(email: string | null | undefined): boolean {
   // STUDIO_API_HARDENING_V1_ENABLED: on, ADMIN_EMAILS only (comma list, any case; empty = nobody); off, DEV_BYPASS_EMAIL as before.
@@ -24,6 +25,9 @@ export async function PATCH(
     if (!session?.user || !isAdmin(session.user.email)) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 })
     }
+
+    const notApproved = await requireApprovedUser()
+    if (notApproved) return notApproved
 
     const { id } = await params
     const body = await request.json()
