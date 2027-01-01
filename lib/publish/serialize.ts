@@ -54,6 +54,7 @@ export interface SerializedPublishedDeck {
   narrationEnabled: boolean
   narrationBudgetMinutes: number | null
   qaReserveMinutes: number | null
+  version: number
 }
 
 export function serializePublishedDeck(deck: PublishedDeck, origin?: string | null): SerializedPublishedDeck {
@@ -88,5 +89,6 @@ export function serializePublishedDeck(deck: PublishedDeck, origin?: string | nu
     narrationEnabled: deck.narrationEnabled,
     narrationBudgetMinutes: deck.narrationBudgetMinutes ?? null,
     qaReserveMinutes: deck.qaReserveMinutes ?? null,
+    version: deck.version,
   }
 }

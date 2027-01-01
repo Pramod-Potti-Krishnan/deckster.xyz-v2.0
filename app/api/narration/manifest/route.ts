@@ -16,6 +16,7 @@ import { cookies } from 'next/headers';
 import { authOptions } from '@/lib/auth-options';
 import { prisma } from '@/lib/prisma';
 import { unlockCookieName, verifyUnlockCookie } from '@/lib/publish/passcode';
+import { isQaBackendConfigured } from '@/lib/publish/qa';
 import { getPresentation, getLayoutServiceUrl } from '@/lib/layout-service-client';
 import { getSessionVoiceId } from '@/lib/narration/voice-store';
 import { buildManifest } from '@/lib/narration/manifest';
@@ -67,7 +68,7 @@ export async function GET(request: NextRequest) {
       sessionId = deck.sessionId;
       ownerId = deck.userId;
       budget = resolveBudget(deck.narrationBudgetMinutes, deck.qaReserveMinutes);
-      qaEnabled = deck.qaEnabled;
+      qaEnabled = deck.qaEnabled && isQaBackendConfigured();
 
       if (deck.visibility === 'restricted') {
         const cookieStore = await cookies();
