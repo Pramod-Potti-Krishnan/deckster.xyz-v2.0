@@ -55,6 +55,7 @@ import {
 } from './studio-054-build-guard-strip.mjs'
 import { stripStopOnly028 } from './studio-028-stop-only-strip.mjs'
 import { stripNotesSave055 } from './studio-055-notes-save-strip.mjs'
+import { stripVersionCheck060 } from './studio-060-version-check-strip.mjs'
 
 const require = createRequire(import.meta.url)
 const ts = require('typescript')
@@ -1647,7 +1648,7 @@ console.log('6. studio-054-build-guard-strip.mjs exact recovery & drift/duplicat
 await check('stripBuildGuard054 recovers ecdeff44 byte-for-byte for all 4 product files and composes with stripStopOnly028 to recover bd57f184', () => {
   for (const rel of BUILD_GUARD_054_FILES) {
     const baseText = execFileSync('git', ['show', `${BUILD_GUARD_054_BASE_COMMIT}:${rel}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
-    const after054 = stripNotesSave055(rel, readFile(rel))
+    const after054 = stripNotesSave055(rel, stripVersionCheck060(rel, readFile(rel)))
     const peeled = stripBuildGuard054(rel, after054)
     assert.equal(peeled, baseText, `${rel} must recover ${BUILD_GUARD_054_BASE_COMMIT.slice(0, 8)} byte-for-byte`)
     // Unrelated edits preserved verbatim
@@ -1668,7 +1669,7 @@ await check('stripBuildGuard054 recovers ecdeff44 byte-for-byte for all 4 produc
 
 await check('every hunk in BUILD_GUARD_054_PAIRS throws ERR_ASSERTION on 0-match drift and on 2-match duplication', () => {
   for (const [rel, pairs] of Object.entries(BUILD_GUARD_054_PAIRS)) {
-    const current = stripNotesSave055(rel, readFile(rel))
+    const current = stripNotesSave055(rel, stripVersionCheck060(rel, readFile(rel)))
     for (const [after, _before, label] of pairs) {
       const mid = Math.max(1, Math.floor(after.length / 2))
       const broken = `${after.slice(0, mid)}/*DRIFT*/${after.slice(mid)}`
