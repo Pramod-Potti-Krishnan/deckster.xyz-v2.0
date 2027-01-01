@@ -138,15 +138,51 @@ for (const [route, expectedCalls] of [
   assert.equal(cleanupSrc.slice(postIdx).includes('requireApprovedUser'), false, 'cleanup-sessions POST stays cron-only without requireApprovedUser')
 }
 
-// #7 unlock + #6 speak wiring.
+// #7 unlock + #6 speak wiring (Piece 005, CA2-2359 §B.3: POST /api/narration/speak returns 404 and reads nothing).
 const unlock = read('app/api/publish/[slug]/unlock/route.ts')
 assert.match(unlock, /unlockVerdict\(\{ ipFailures, slugFailures \}\)/)
 assert.match(unlock, /status: 429/)
 assert.match(unlock, /recordRateEvent\(RATE_BUCKET_UNLOCK/)
 const speak = read('app/api/narration/speak/route.ts')
-assert.match(speak, /spokenAnswerCachePath\(/)
-assert.match(speak, /evaluateLimits\(\{/)
-assert.match(speak, /putMedia\(cachePath/)
+assert.ok(!/prisma|getMedia|putMedia|speakAnswer|speakFixedLine|spokenAnswerCachePath|evaluateLimits/.test(speak), 'speak route must not import/call DB, storage, or TTS')
+{
+  const speakMod = { exports: {} }
+  const speakJs = ts.transpileModule(speak, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+  let speakDbOrServiceReads = 0
+  let speakBodyReads = 0
+  vm.runInNewContext(speakJs, {
+    module: speakMod,
+    exports: speakMod.exports,
+    require(id) {
+      if (id === 'next/server') {
+        return {
+          NextResponse: class {
+            static json(body, init = {}) {
+              return { status: init.status ?? 200, body, headers: new Headers(init.headers) }
+            }
+          },
+        }
+      }
+      speakDbOrServiceReads += 1
+      throw new Error(`Unexpected import ${id} in closed POST /api/narration/speak`)
+    },
+    process: { env: {} },
+    console,
+    Headers,
+  })
+  const trapReq = {
+    headers: { get() { speakBodyReads += 1; throw new Error('speak must not read headers') } },
+    json() { speakBodyReads += 1; throw new Error('speak must not read request body') },
+    text() { speakBodyReads += 1; throw new Error('speak must not read request text') },
+  }
+  const speakRes = await speakMod.exports.POST(trapReq)
+  assert.equal(speakRes.status, 404, 'POST /api/narration/speak must return 404')
+  assert.equal(speakRes.body?.error, 'Not found', 'POST /api/narration/speak must answer Not found')
+  assert.equal(speakDbOrServiceReads, 0, 'POST /api/narration/speak must read zero DB/storage/TTS modules')
+  assert.equal(speakBodyReads, 0, 'POST /api/narration/speak must read zero request bytes/headers')
+}
 assert.match(read('prisma/schema.prisma'), /@@map\("fe_api_rate_events"\)/)
 assert.ok(exists('prisma/sql/20261104_api_rate_events.sql'))
 
@@ -167,6 +203,9 @@ const PIECE_002_SUPERSEDED = new Set([
   'app/api/admin/coupons/route.ts',
   'app/api/admin/coupons/[id]/route.ts',
   'app/api/admin/cleanup-sessions/route.ts',
+  // Piece 005 (CA2-2359 §B.3): speak route closed with 404; unlock rate-limit made unconditional
+  'app/api/narration/speak/route.ts',
+  'app/api/publish/[slug]/unlock/route.ts',
 ])
 const baseOf = rel => { try { return git('show', `${BASE}:${rel}`) } catch { return null } }
 const otherStrips = (rel, text) => typeof text !== 'string' ? text : ((t) => rel !== 'prisma/schema.prisma' ? t : LATER_STRIPS.filter(fn => fn !== strip.stripApiHardening).reduce((out, fn) => { const next = typeof fn === 'function' ? fn(rel, out) : out; return typeof next === 'string' ? next : out }, t))(LATER_STRIPS.slice(LATER_STRIPS.indexOf(strip.stripApiHardening) + 1).reduce((out, fn) => { const next = typeof fn === 'function' ? fn(rel, out) : out; return typeof next === 'string' ? next : out }, text)) // LATER-CHANGES: registry read (STUDIO-VOICE-CORE, carrier 2): every owned file is first read past the changes registered AFTER this one (the voice port teaches the legal short links proof two lines); then, as before, // LATER-CHANGES: registry read (API-HARDENING, Option L chain): the schema is read as this change left it, whatever the changes registered before it marked in it (#576's schema model, added after BASE); every other owned file is compared as before, because the registered strips of changes already in BASE put back older text this change's pairs do not expect
@@ -644,7 +683,8 @@ async function approved_routes() {
               retryDeleteStaleSnapshots: async () => [],
               snapshotPresentation: async () => { counters.layoutCall += 1; return { snapshotId: 'snap-1' } },
             },
-            '@/lib/publish/qa-corpus': { refreshQaCorpus: async () => {} },
+            '@/lib/publish/qa-corpus': { refreshQaCorpus: async () => {}, isLegacyCorpusStatus: () => false },
+            '@/lib/publish/qa': { isQaBackendConfigured: () => true },
             '@/lib/publish/serialize': { isPublishVisibility: () => true, serializePublishedDeck: (r) => r },
             '@/lib/publish/slug': { generateSlug: () => 'slug123456' },
             '@/lib/publish/passcode': { hashPasscode: () => 'hash', MIN_PASSCODE_LENGTH: 6 },
@@ -691,14 +731,19 @@ async function approved_routes() {
                 return { userId: 'u1', deck: { id: 'pub-1', slug: 's1', qaCorpusStatus: 'ready', qaCorpusVersion: 1, revokedAt: null, qaEnabled: true } }
               },
             },
-            '@/lib/publish/qa-corpus': { refreshQaCorpus: async () => {} },
+            '@/lib/publish/qa-corpus': {
+              refreshQaCorpus: async () => {},
+              claimQaCorpusBuild: async () => { counters.dbWrite += 1; return { corpusVersion: 2, qaAutoAnswer: false } },
+            },
             '@/lib/publish/qa': { isQaBackendConfigured: () => true },
             '@/lib/prisma': { prisma: { publishedDeck: { update: async () => { counters.dbWrite += 1; return {} } } } },
           },
         })
-        return mod[method]({}, { params: Promise.resolve({ slug: 's1' }) })
+        return mod[method]({ json: async () => ({}) }, { params: Promise.resolve({ slug: 's1' }) })
       },
     })
+    eq(counters.dbWrite, method === 'POST' ? 1 : 0, `${method} /api/publish/[slug]/qa-corpus [approved]: exact claim count`)
+    eq(counters.afterCall, method === 'POST' ? 1 : 0, `${method} /api/publish/[slug]/qa-corpus [approved]: exact refresh schedule count`)
   }
 
   // 8. GET app/api/downloads/access-token/route.ts

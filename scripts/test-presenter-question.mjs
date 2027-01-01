@@ -7,6 +7,7 @@
  * Run: node scripts/test-presenter-question.mjs
  */
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -96,6 +97,8 @@ function createHarness({ fetcher = async () => ({ ok: true, status: 200, headers
 
   const context = vm.createContext({
     console,
+    crypto: crypto.webcrypto ?? globalThis.crypto,
+    Uint8Array,
     URL: FakeURL,
     Date,
     Headers,
@@ -339,10 +342,13 @@ test('FAQ hit with no question ID renders answer, citations, provenance, and fol
   view.render();
   assert.ok(view.find((n) => n.type === 'textarea'), 'composer did not return after Ask something else');
 
-  // Zero queuing and zero speech requests occurred.
+  // Zero queuing and zero speech requests occurred; /ask carried a client requestId UUID (004+005 join, CA2-2366 §D.4).
   assert.equal(queued.length, 0, 'answer was queued for speech');
   assert.equal(h.fetchCalls.some((c) => c.url.includes('/api/narration/speak')), false, 'speech fetch occurred');
   assert.deepEqual(h.fetchCalls.map((c) => c.url), ['/api/publish/northwind-q3/ask']);
+  const sentBody = JSON.parse(h.fetchCalls[0].options.body);
+  assert.equal(sentBody.question, 'What drove Q3 gross margin?');
+  assert.match(sentBody.requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i, 'PresenterQuestion must send a UUID requestId');
   view.unmount();
 });
 

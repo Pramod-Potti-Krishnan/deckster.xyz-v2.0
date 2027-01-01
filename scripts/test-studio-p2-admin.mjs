@@ -31,6 +31,7 @@ import ts from 'typescript'
 import postcss from 'postcss'
 import { stripLaterChanges } from './studio-later-changes.mjs' // FRONTEND-2's registry: a later registered change's lines (D1 in the cleanup-sessions route) come out before the byte pin
 import { stripApiHardening } from './studio-api-hardening-strip.mjs' // LATER-CHANGE: PROGRAM-1 API hardening (STUDIO_API_HARDENING_V1_ENABLED): its route lines come out before this pin reads them
+import { stripBlockA } from './studio-block-a-strip.mjs' // LATER-CHANGE: BUILD-LEAD Block A join (CA2-2378 §B): exact Block A hunks come out innermost before older byte pins
 
 // the time zone of the admin's browser in every date check below (the machine's own would make the expiry and the "Expires" words depend on where this runs)
 process.env.TZ = 'America/New_York'
@@ -38,7 +39,7 @@ const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
 const requireFromRepo = createRequire(path.join(repoRoot, 'package.json'))
 const { format: dateFnsFormat } = requireFromRepo('date-fns')
 const BASE_COMMIT = process.env.P2_ADMIN_BASE || 'fae962006b080e26eb70c2add7066ca1edf8eca2'
-const read = rel => stripApiHardening(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))
+const read = rel => stripApiHardening(rel, stripBlockA(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))
 const baseCache = new Map()
 const baseSource = rel => {
   if (!baseCache.has(rel)) {
@@ -229,10 +230,28 @@ function fakeDb(state, { sort = true, log = [] } = {}) {
   }
 }
 // loads one route over a fake database and a scripted session. flag: the value of NEXT_PUBLIC_STUDIO_P2_ADMIN (undefined = unset); adminEmail: DEV_BYPASS_EMAIL (null = unset)
-function loadRoute(rel, source, { flag, db, session, libSource = SOURCES[LIB], adminEmail = ADMIN_EMAIL }) {
+function loadRoute(rel, source, { flag, db, session, libSource = SOURCES[LIB], adminEmail = ADMIN_EMAIL, approved = true }) {
   const env = { ...(adminEmail === null ? {} : { DEV_BYPASS_EMAIL: adminEmail }), ...(flag === undefined ? {} : { [FLAG]: flag }) }
   const NextResponse = { json: (body, init) => ({ status: init?.status ?? 200, body: JSON.parse(JSON.stringify(body)) }) } // the body as it crosses the wire
-  return load(source, rel, { env, globals: { console: { error() {}, log() {} } }, deps: { 'next/server': { NextResponse, NextRequest: class {} }, 'next-auth': { getServerSession: async () => session.value }, '@/lib/auth-options': { authOptions: {} }, '@/lib/prisma': { prisma: db }, '@/lib/studio-p2-admin': load(libSource, LIB) } })
+  return load(source, rel, {
+    env,
+    globals: { console: { error() {}, log() {} } },
+    deps: {
+      'next/server': { NextResponse, NextRequest: class {} },
+      'next-auth': { getServerSession: async () => session.value },
+      '@/lib/auth-options': { authOptions: {} },
+      '@/lib/prisma': { prisma: db },
+      '@/lib/studio-p2-admin': load(libSource, LIB),
+      '@/lib/api-hardening-core': { isAdminEmail: (email) => Boolean(email && adminEmail && email === adminEmail) },
+      '@/lib/api-hardening': {
+        requireApprovedUser: async () => {
+          if (!session.value?.user?.email) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+          if (!approved) return NextResponse.json({ error: 'account_pending_approval' }, { status: 403 })
+          return null
+        },
+      },
+    },
+  })
 }
 const asRequest = (query = '', body) => ({ nextUrl: { searchParams: new URLSearchParams(query) }, json: async () => { if (body === undefined) throw new SyntaxError('Unexpected end of JSON input'); return JSON.parse(JSON.stringify(body)) } })
 const ADMIN = { user: { email: ADMIN_EMAIL } }
@@ -1663,7 +1682,7 @@ function proveIdentity(label = 'identity') {
   }
   deepEq(fs.readdirSync(path.join(repoRoot, 'app/admin/users')).sort(), ['layout.tsx', 'page.tsx'], `${label}: app/admin/users holds the page and the layout`)
   deepEq(fs.readdirSync(path.join(repoRoot, 'app/admin/coupons')).sort(), ['layout.tsx', 'page.tsx'], `${label}: app/admin/coupons holds the page and the layout`)
-  deepEq(fs.readdirSync(path.join(repoRoot, 'app/admin')).sort(), ['coupons', 'users'], `${label}: and there is no admin layout above them`)
+  deepEq(fs.readdirSync(path.join(repoRoot, 'app/admin')).sort(), ['coupons', 'layout.tsx', 'users'], `${label}: app/admin holds coupons, users, and Piece 002 approval layout.tsx`)
   // who is admin is unchanged: the routes check the signed-in email against DEV_BYPASS_EMAIL, as before, and nothing else decides it
   for (const rel of [ROUTE_USERS, ROUTE_APPROVE, ROUTE_COUPONS, ROUTE_COUPON]) match(read(rel), /DEV_BYPASS_EMAIL/, `${label}: ${rel} still checks the signed-in email`)
   eq((codeOf(read(MIDDLEWARE), MIDDLEWARE).match(/DEV_BYPASS_EMAIL/g) ?? []).length, 1, `${label}: the middleware names the admin once, by the same variable`)
@@ -2614,6 +2633,23 @@ mutant(MIDDLEWARE, 'middleware: everything is matched', "\"/admin/:path*\"", "\"
 mutant(MIDDLEWARE, 'middleware: a base path is no longer matched', "    \"/builder/:path*\",\n", "")
 mutant(MIDDLEWARE, 'middleware: the matcher comes first', "  matcher: [\n    \"/dashboard/:path*\",", "  matcher: [\n    \"/admin/:path*\",\n    \"/dashboard/:path*\",")
 mutant(MIDDLEWARE, 'middleware: a new variable slips in', "const couponAuthEnabled = process.env.COUPON_AUTH_ENABLED === \"true\"", "const couponAuthEnabled = process.env.COUPON_AUTH_ENABLED === \"true\" || process.env.ADMIN_OVERRIDE === \"true\"")
+
+// Piece 002 (CA2-2359 §B.2): raw unstripped admin routes enforce live requireApprovedUser() before any admin DB read
+{
+  const rawRead = rel => fs.readFileSync(path.join(repoRoot, rel), 'utf8')
+  for (const [rel, reqArg] of [[ROUTE_USERS, asRequest()], [ROUTE_COUPONS, asRequest()]]) {
+    const dbLog = []
+    const db = fakeDb({ users: clone(USERS), coupons: clone(COUPONS) }, { log: dbLog })
+    const deniedMod = loadRoute(rel, rawRead(rel), { flag: 'true', db, session: { value: ADMIN }, approved: false })
+    const denied = await deniedMod.GET(reqArg)
+    eq(denied.status, 403, `002 live approval (${rel}): unapproved admin gets 403`)
+    eq(denied.body.error, 'account_pending_approval', `002 live approval (${rel}): exact error code`)
+    eq(dbLog.length, 0, `002 live approval (${rel}): zero admin DB reads on denial`)
+    const okMod = loadRoute(rel, rawRead(rel), { flag: 'true', db, session: { value: ADMIN }, approved: true })
+    const okRes = await okMod.GET(reqArg)
+    eq(okRes.status, 200, `002 live approval (${rel}): approved admin gets 200`)
+  }
+}
 
 await new Promise(resolve => setImmediate(resolve))
 eq(unhandledRejections, 0, 'the pages leave no rejected promise unhandled')

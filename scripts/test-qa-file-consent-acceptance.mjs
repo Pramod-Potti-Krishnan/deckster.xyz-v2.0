@@ -881,8 +881,8 @@ async function seedStandardDeck(researcher, world, opts = {}) {
   const chatSessionId = 'chat-sess-1';
   const legacyStoreId = opts.legacyStoreId ?? 'legacy-store-1';
 
-  world.db.users.set(ownerId, { id: ownerId, email: ownerEmail, name: 'Priya', tier: 'pro' });
-  world.db.users.set(otherId, { id: otherId, email: otherEmail, name: 'Sam', tier: 'pro' });
+  world.db.users.set(ownerId, { id: ownerId, email: ownerEmail, name: 'Priya', tier: 'pro', approved: true });
+  world.db.users.set(otherId, { id: otherId, email: otherEmail, name: 'Sam', tier: 'pro', approved: true });
   world.db.chatSessions.set(chatSessionId, {
     id: chatSessionId,
     userId: opts.chatOwnerId ?? ownerId,
@@ -3045,6 +3045,31 @@ scenarioTest('B8. CompanionQaHelper generates and reuses a client requestId UUID
   } finally {
     globalThis.fetch = origFetch;
   }
+});
+
+// (B9) Piece 002 + 004 join (CA2-2378 §A): unapproved owner is refused 403 on POST /api/publish and GET/POST /api/publish/[slug]/qa-corpus
+scenarioTest('B9. Piece 002 approval guard refuses unapproved owner with 403 on publish and qa-corpus routes', async (researcher) => {
+  const world = createStudioWorld(researcher);
+  const { ownerId, ownerEmail, chatSessionId, deck } = await seedStandardDeck(researcher, world);
+  world.db.users.set(ownerId, { id: ownerId, email: ownerEmail, name: 'Priya', tier: 'pro', approved: false });
+  world.db.session = { user: { id: ownerId, email: ownerEmail } };
+
+  const pubRes = await world.routes.publishRoute.POST(
+    world.makeReq({ sessionId: chatSessionId, visibility: 'public' }),
+  );
+  assert.equal(pubRes.status, 403, 'unapproved user must be refused 403 on POST /api/publish');
+
+  const corpusGet = await world.routes.qaCorpusRoute.GET(
+    world.makeReq(),
+    { params: Promise.resolve({ slug: deck.slug }) },
+  );
+  assert.equal(corpusGet.status, 403, 'unapproved user must be refused 403 on GET /api/publish/[slug]/qa-corpus');
+
+  const corpusPost = await world.routes.qaCorpusRoute.POST(
+    world.makeReq({ qaAutoAnswer: true }),
+    { params: Promise.resolve({ slug: deck.slug }) },
+  );
+  assert.equal(corpusPost.status, 403, 'unapproved user must be refused 403 on POST /api/publish/[slug]/qa-corpus');
 });
 
 // ---------------------------------------------------------------------------

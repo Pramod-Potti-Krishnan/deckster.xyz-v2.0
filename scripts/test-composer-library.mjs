@@ -34,10 +34,19 @@ assert.throws(() => composerReadyResult({ status: 'complete', checkpoint: { resu
 
 let identity = { user: { id: 'trusted-user', email: 'fallback@example.test' } }
 let calls = []
-let dbUser = { id: 'trusted-user' }
+let dbUser = { id: 'trusted-user', approved: true }
 let ownedSession = true
 const ownershipQueries = []
 const env = { NEXT_PUBLIC_COMPOSER_LIBRARY_ENABLED: 'true', COMPOSER_DIRECTOR_URL: `https://${host}`, COMPOSER_FRONTDOOR_TOKEN: 'unit-test-placeholder' }
+const prismaStub = {
+  user: { findUnique: async query => { assert.equal(query.where.email, identity.user.email); return dbUser } },
+  chatSession: { findFirst: async query => {
+    ownershipQueries.push(query)
+    assert.equal(query.where.userId, 'trusted-user')
+    assert.equal(query.where.status.not, 'deleted')
+    return ownedSession ? { id: query.where.id } : null
+  } },
+}
 const route = load('../app/api/composer-library/[...path]/route.ts', {
   process: { env },
   fetch: async (url, options) => { calls.push({ url, options }); return Response.json({ job_id: 'job-1', status: 'queued' }, { status: 202 }) },
@@ -46,15 +55,19 @@ const route = load('../app/api/composer-library/[...path]/route.ts', {
   'next/server': { NextResponse: Response },
   'next-auth': { getServerSession: async () => identity },
   '@/lib/auth-options': { authOptions: {} },
-  '@/lib/prisma': { prisma: {
-    user: { findUnique: async query => { assert.equal(query.where.email, identity.user.email); return dbUser } },
-    chatSession: { findFirst: async query => {
-      ownershipQueries.push(query)
-      assert.equal(query.where.userId, 'trusted-user')
-      assert.equal(query.where.status.not, 'deleted')
-      return ownedSession ? { id: query.where.id } : null
-    } },
-  } },
+  '@/lib/prisma': { prisma: prismaStub },
+  '@/lib/api-hardening': {
+    requireApprovedUser: async () => {
+      if (!identity?.user?.email) {
+        return Response.json({ error: 'Unauthorized' }, { status: 401, headers: { 'Cache-Control': 'no-store' } })
+      }
+      const u = await prismaStub.user.findUnique({ where: { email: identity.user.email }, select: { approved: true } })
+      if (!u?.approved) {
+        return Response.json({ error: 'account_pending_approval' }, { status: 403, headers: { 'Cache-Control': 'no-store' } })
+      }
+      return null
+    },
+  },
   '@/lib/composer-long-brief': load('../lib/composer-long-brief.ts'),
   '@/lib/composer-library': contracts,
   '@/lib/composer-ditto': load('../lib/composer-ditto.ts'),
@@ -74,6 +87,11 @@ identity = null
 assert.equal((await request('GET', ['templates'])).status, 401)
 assert.equal(calls.length, 0)
 identity = { user: { id: 'untrusted-stale-id', email: 'owner@example.test' } }
+// Piece 002 (CA2-2359 §B.2): unapproved user is refused 403 before any upstream call
+dbUser = { id: 'trusted-user', approved: false }
+assert.equal((await request('GET', ['templates'])).status, 403)
+assert.equal(calls.length, 0)
+dbUser = { id: 'trusted-user', approved: true }
 const originalBase = env.COMPOSER_DIRECTOR_URL
 for (const base of [undefined, 'https://unapproved.example']) {
   env.COMPOSER_DIRECTOR_URL = base

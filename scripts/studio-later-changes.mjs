@@ -197,6 +197,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-app-text-strip.mjs')).APP_TEXT_SCOPE_FILES, // LATER-CHANGE: DECK-1, Studio app text mark: the exact words Studio put in the message box go with the message as data.app_text (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
   ...(await import('./studio-mai-voice-21-strip.mjs')).MAI_VOICE_21_SCOPE_FILES, // LATER-CHANGE: DECK-1, Studio MAI voice 2.1 (STUDIO_MAI_VOICE_21_ENABLED)
   ...(await import('./studio-narration-extra-strip.mjs')).NARRATION_EXTRA_SCOPE_FILES, // LATER-CHANGE: OWNER-ROUTER, narration extra facts and notes once (NARRATION_EXTRA_FACTS_ENABLED / NARRATION_NOTES_ONCE_ENABLED)
+  ...(await import('./studio-block-a-strip.mjs')).BLOCK_A_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Block A Studio join (001/002/003/004/005/009/010/012/013)
   // one line per later change, above this comment
 ])
 
@@ -489,6 +490,7 @@ export const LATER_STRIPS = [
   (await import('./studio-app-text-strip.mjs')).stripAppText, // LATER-CHANGE: DECK-1, Studio app text mark (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
   (await import('./studio-mai-voice-21-strip.mjs')).stripMaiVoice21, // LATER-CHANGE: DECK-1, Studio MAI voice 2.1 (STUDIO_MAI_VOICE_21_ENABLED)
   (await import('./studio-narration-extra-strip.mjs')).stripNarrationExtra, // LATER-CHANGE: OWNER-ROUTER, narration extra facts and notes once (NARRATION_EXTRA_FACTS_ENABLED / NARRATION_NOTES_ONCE_ENABLED)
+  (await import('./studio-block-a-strip.mjs')).stripBlockA, // LATER-CHANGE: BUILD-LEAD, Block A Studio join (001/002/003/004/005/009/010/012/013)
   // one line per later change, above this comment
 ]
 

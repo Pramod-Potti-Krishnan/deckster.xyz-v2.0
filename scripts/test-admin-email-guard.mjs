@@ -58,9 +58,10 @@ function loadReal(name) {
 // ------------------------------------------------- the code under test
 // One sandbox per load: its own env, session and fake database, so scenarios never leak.
 function load(source) {
-  const state = { session: null, env: {}, calls: [], errors: [] }
+  const state = { session: null, env: {}, calls: [], errors: [], approved: true }
   const prisma = {
     user: {
+      findUnique: async () => (state.session?.user?.email ? { id: 'admin-1', approved: state.approved } : null),
       findMany: async args => { state.calls.push(['findMany', args]); return [{ id: 'u1', email: OTHER_EMAIL, approved: false }] },
       update: async args => {
         state.calls.push(['update', args])
@@ -73,6 +74,18 @@ function load(source) {
     'next-auth': { getServerSession: async () => state.session },
     '@/lib/auth-options': { authOptions: {} },
     '@/lib/prisma': { prisma },
+    '@/lib/api-hardening': {
+      requireApprovedUser: async () => {
+        if (!state.session?.user?.email) {
+          return Response.json({ error: 'Unauthorized' }, { status: 401, headers: { 'Cache-Control': 'no-store' } })
+        }
+        const row = await prisma.user.findUnique({ where: { email: state.session.user.email }, select: { approved: true } })
+        if (!row?.approved) {
+          return Response.json({ error: 'account_pending_approval' }, { status: 403, headers: { 'Cache-Control': 'no-store' } })
+        }
+        return null
+      },
+    },
   }
   const module = { exports: {} }
   vm.runInNewContext(transpile(source), {
@@ -176,6 +189,25 @@ for (const routeName of Object.keys(ROUTES)) {
   eq(update.data.approvedBy, ADMIN_EMAIL, 'POST approve: records the admin as approver')
   const bad = await approve.exports.POST({ json: async () => ({ userId: 'u9' }) })
   eq(bad.status, 400, 'POST approve: an admin with a bad body still gets 400')
+
+  // Piece 002 (CA2-2359 §B.2): revoked/unapproved admin is refused 403 before any admin DB work
+  const revokedUsers = load(read(USERS_ROUTE))
+  Object.assign(revokedUsers.state.env, { DEV_BYPASS_EMAIL: ADMIN_EMAIL })
+  revokedUsers.state.session = sessionWith(ADMIN_EMAIL)
+  revokedUsers.state.approved = false
+  const deniedUsers = await revokedUsers.exports.GET({})
+  eq(deniedUsers.status, 403, 'GET users: unapproved admin gets 403')
+  eq((await deniedUsers.json()).error, 'account_pending_approval', 'GET users: unapproved error code')
+  eq(revokedUsers.state.calls.length, 0, 'GET users: unapproved admin makes 0 DB reads')
+
+  const revokedApprove = load(read(APPROVE_ROUTE))
+  Object.assign(revokedApprove.state.env, { DEV_BYPASS_EMAIL: ADMIN_EMAIL })
+  revokedApprove.state.session = sessionWith(ADMIN_EMAIL)
+  revokedApprove.state.approved = false
+  const deniedApprove = await revokedApprove.exports.POST({ json: async () => ({ userId: 'u9', approved: true }) })
+  eq(deniedApprove.status, 403, 'POST approve: unapproved admin gets 403')
+  eq((await deniedApprove.json()).error, 'account_pending_approval', 'POST approve: unapproved error code')
+  eq(revokedApprove.state.calls.length, 0, 'POST approve: unapproved admin makes 0 DB writes')
 }
 
 // ================================================= 3. mutation checks: removing the guard must fail
