@@ -493,7 +493,7 @@ function hookWorld({ props = {}, onRequest, processBody = { status: 'processing'
   const dependencies = {
     react,
     '@/hooks/use-toast': { useToast: () => ({ toast() {} }) },
-    '@/lib/file-validation': load('lib/file-validation.ts'),
+    '@/lib/file-validation': load('lib/file-validation.ts', { '@/lib/studio-upload-formats': load('lib/studio-upload-formats.ts') }),
     '@/lib/config': { getKnowledgeServiceUrl: () => `${RESEARCHER_BASE}/`, uploadConfig: { maxFiles: 5 } },
     '@/lib/upload-status': load('lib/upload-status.ts'),
     '@/lib/researcher-ingest-status-auth': authLib,
