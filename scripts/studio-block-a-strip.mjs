@@ -8,7 +8,7 @@
 //   3. Unrelated lines are never touched, so mutating any unrelated line in a pinned product file turns its pin check RED.
 //   4. Pieces 001 and 012 test files stay untouched; Piece 001's test reads this strip automatically via studio-later-changes.mjs.
 
-import { stripJoinStudio3 } from './studio-join3-strip.mjs' // JOIN3-STRIP: peel 055->054 on presentation-viewer.tsx ahead of Block A hunk #4
+import { stripJoinStudio3 } from './studio-join3-strip.mjs' // JOIN3-STRIP: peel Join-3 hunks (060->055->054->028, 052->020) ahead of Block A hunks on shared files
 
 export const BLOCK_A_BASE_COMMIT = "b2f4f798ab0e168978a02cc2b5c0967971dd86d5"
 export const BLOCK_A_JOIN_COMMIT = "5130fcfd267dac47c148b2146915d5d7dac66cb3"
@@ -759,8 +759,7 @@ export function stripBlockA(rel, text) {
   if (rel === APP_TEXT_STRIP) {
     return text.replace(/^  if \(rel === REGISTRY\) text = text\.replace\(\/\^\.\*import\\\('\\\.\\\/studio-block-a-strip\\\.mjs'\\\)\.\*\\n\/gm, ''\) \/\/ BLOCK-A-JOIN\n/gm, '')
   }
-  if (rel === 'components/presentation-viewer.tsx') text = stripJoinStudio3(rel, text)
-  if (Object.hasOwn(BLOCK_A_HUNKS, rel)) return replaceAllExactOnce(rel, text, BLOCK_A_HUNKS[rel])
+  if (Object.hasOwn(BLOCK_A_HUNKS, rel)) return replaceAllExactOnce(rel, stripJoinStudio3(rel, text), BLOCK_A_HUNKS[rel])
   if (Object.hasOwn(BLOCK_A_TEST_HUNKS, rel)) return replaceAllExactOnce(rel, text, BLOCK_A_TEST_HUNKS[rel])
   return text
 }
@@ -768,7 +767,7 @@ export function stripBlockA(rel, text) {
 /** Strict variant for raw-reading pins: requires EVERY Block A hunk to match exactly once on the current file. */
 export function stripBlockAExact(rel, text) {
   if (typeof text !== 'string' || !Object.hasOwn(BLOCK_A_HUNKS, rel)) return text
-  if (rel === 'components/presentation-viewer.tsx') text = stripJoinStudio3(rel, text)
+  text = stripJoinStudio3(rel, text)
   const hunks = BLOCK_A_HUNKS[rel]
   for (let i = 0; i < hunks.length; i += 1) {
     const n = countOccurrences(text, hunks[i][0])

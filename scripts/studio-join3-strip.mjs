@@ -1,6 +1,7 @@
-// BUILD-LEAD (Studio Join 3, CA2-2426 §A.5): exact-once, idempotent reverse-dependency
+// BUILD-LEAD (Studio Join 3, CA2-2426 §A.5 + CA2-2432 §B): exact-once, idempotent reverse-dependency
 // composition of pre/join-studio-3 (and pre/join-studio-2 app/layout.tsx) strip helpers:
-//   055 (notes-save) -> 054 (build-guard) -> 028 (stop-only), 020 (owner-chain), 075 (layout.tsx)
+//   060 (version-check) -> 055 (notes-save) -> 054 (build-guard) -> 028 (stop-only),
+//   052 (frozen-link) -> 020 (owner-chain incl. lib/textlabs-client.ts), 075 (layout.tsx)
 // Plain node, zero disk or git I/O.
 //
 // Rules enforced:
@@ -10,9 +11,11 @@
 //      untouched so stripLaterChanges / stripPeers stay idempotent and safe on historical base commits.
 //   4. Unrelated edits in any pinned product file survive every strip and turn byte-pin tests RED.
 
+import { VERSION_CHECK_060_PAIRS, stripVersionCheck060 } from './studio-060-version-check-strip.mjs'
 import { NOTES_SAVE_055_PAIRS, stripNotesSave055 } from './studio-055-notes-save-strip.mjs'
 import { BUILD_GUARD_054_PAIRS, stripBuildGuard054 } from './studio-054-build-guard-strip.mjs'
 import { STOP_ONLY_028_PAIRS, stripStopOnly028 } from './studio-028-stop-only-strip.mjs'
+import { strip052FrozenLink } from './studio-052-frozen-link-strip.mjs'
 import { strip020OwnerChain } from './studio-020-owner-chain-strip.mjs'
 
 const REGISTRY = 'scripts/studio-later-changes.mjs'
@@ -24,8 +27,10 @@ export const JOIN3_SCOPE_FILES = new Set([
   'app/(app)/settings/security/page.tsx',
   'app/api/account/route.ts',
   'app/api/publish/[slug]/rotate/route.ts',
+  'app/api/publish/[slug]/route.ts',
   'app/api/publish/by-session/[sessionId]/route.ts',
   'app/api/publish/route.ts',
+  'app/api/researcher/upload/[step]/route.ts',
   'app/builder/page.tsx',
   'app/layout.tsx',
   'components/build-narration/pause-stop-control.tsx',
@@ -41,6 +46,7 @@ export const JOIN3_SCOPE_FILES = new Set([
   'components/marketing/v3-uat/ZoomBuild.tsx',
   'components/marketing/v3/ZoomBuild.tsx',
   'components/presentation-viewer.tsx',
+  'components/publish-dialog.tsx',
   'components/slide-generation-panel/index.tsx',
   'components/slide-notes-panel.tsx',
   'components/studio-add-slide-v2.tsx',
@@ -51,23 +57,30 @@ export const JOIN3_SCOPE_FILES = new Set([
   'hooks/use-textlabs-generation.ts',
   'lib/analytics.ts',
   'lib/element-generation-timeout.ts',
+  'lib/file-validation.ts',
   'lib/layout-service-client.ts',
   'lib/publish/layout.ts',
   'lib/studio-replace-picture.ts',
+  'lib/studio-upload-formats.ts',
   'lib/text-labs-signed-fetch.ts',
+  'lib/textlabs-client.ts',
   'scripts/studio-020-owner-chain-strip.mjs',
   'scripts/studio-028-stop-only-strip.mjs',
+  'scripts/studio-052-frozen-link-strip.mjs',
   'scripts/studio-054-build-guard-strip.mjs',
   'scripts/studio-055-notes-save-strip.mjs',
   'scripts/studio-056-submit-once-strip.mjs',
+  'scripts/studio-060-version-check-strip.mjs',
   'scripts/studio-070-hook-strip.mjs',
   'scripts/studio-075-privacy-cut-strip.mjs',
   'scripts/studio-111-geometry-hook-strip.mjs',
   'scripts/studio-116-manual-elements-strip.mjs',
+  'scripts/studio-118-upload-formats-strip.mjs',
   'scripts/studio-app-text-strip.mjs',
   'scripts/studio-block-a-strip.mjs',
   'scripts/studio-join3-strip.mjs',
   'scripts/studio-later-changes.mjs',
+  'scripts/studio-registry-tolerance.mjs',
   'scripts/test-atlas-security-lifecycle.mjs',
   'scripts/test-edit-exit-009.mjs',
   'scripts/test-order-blank-reload.mjs',
@@ -75,6 +88,7 @@ export const JOIN3_SCOPE_FILES = new Set([
   'scripts/test-order-caption-row-112.mjs',
   'scripts/test-order-common-themes.mjs',
   'scripts/test-order-element-wait.mjs',
+  'scripts/test-order-frozen-link-052.mjs',
   'scripts/test-order-manual-elements-116.mjs',
   'scripts/test-order-manual-geometry.mjs',
   'scripts/test-order-notes-save-055.mjs',
@@ -82,6 +96,9 @@ export const JOIN3_SCOPE_FILES = new Set([
   'scripts/test-order-privacy-cut.mjs',
   'scripts/test-order-stop-only-028.mjs',
   'scripts/test-order-submit-once.mjs',
+  'scripts/test-order-upload-formats-118.mjs',
+  'scripts/test-order-version-check-060.mjs',
+  'scripts/test-researcher-ingest-status-auth.mjs',
   'scripts/test-studio-add-slide-status.mjs',
   'scripts/test-studio-add-slide-v2.mjs',
   'scripts/test-studio-build-failure-end.mjs',
@@ -101,6 +118,8 @@ export const JOIN3_SCOPE_FILES = new Set([
   'scripts/test-studio-replace-picture.mjs',
   'scripts/test-studio-row5-server-auth.mjs',
   'scripts/test-studio-tl-signed-requests.mjs',
+  'scripts/test-studio-upload-formats.mjs',
+  'scripts/test-studio-upload-session-token.mjs',
   'types/textlabs.ts',
 ])
 
@@ -123,6 +142,10 @@ export const PRIVACY_CUT_075_LAYOUT_PAIRS = [
   ],
 ]
 
+const SIGS_060 = {
+  'components/presentation-viewer.tsx': ['STRUCTURAL_DECK_CONFLICT_ACTIONS'],
+}
+
 const SIGS_055 = {
   'lib/layout-service-client.ts': ['NARRATION_KEEPALIVE_MAX_BYTES'],
   'components/slide-notes-panel.tsx': ['SlideNotesDeckVersionStep'],
@@ -141,11 +164,21 @@ const SIGS_028 = {
   'app/builder/page.tsx': ['// Stop/Resume (Phase 5, Piece 028)'],
 }
 
+const SIGS_052 = {
+  'lib/publish/layout.ts': ['STUDIO_FROZEN_ROTATION_FLAG'],
+  'app/api/publish/route.ts': ['passcodeLengthPlausible'],
+  'app/api/publish/[slug]/route.ts': ['retryCleanupRequested'],
+  'app/api/publish/[slug]/rotate/route.ts': ['isStudioFrozenRotationEnabled'],
+  'app/api/publish/by-session/[sessionId]/route.ts': ['staleSnapshotIds'],
+  'components/publish-dialog.tsx': ['cleanupNotice'],
+}
+
 const SIGS_020 = {
   'lib/publish/layout.ts': ['cleanPublishOwnerUserId'],
   'app/api/publish/route.ts': ['snapshotPresentation(finalPresentationId, user.id)'],
   'app/api/publish/by-session/[sessionId]/route.ts': ['getPresentationMeta(currentSourceId, user.id)'],
   'app/api/publish/[slug]/rotate/route.ts': ['snapshotPresentation(sourcePresentationId, user.id)'],
+  'lib/textlabs-client.ts': ["canvas session creation carries Studio's short-lived identity token"],
 }
 
 function countOccurrences(haystack, needle) {
@@ -212,6 +245,19 @@ export function stripPrivacyCut075Layout(rel, text) {
   return out
 }
 
+function apply052Idempotent(rel, text) {
+  if (!Object.hasOwn(SIGS_052, rel)) return text
+  const out = strip052FrozenLink(rel, text)
+  if (out === text) {
+    for (const sig of SIGS_052[rel]) {
+      if (text.includes(sig)) {
+        throw new Error(`stripJoinStudio3/052(${rel}): drifted (signature ${JSON.stringify(sig)} present after strip052FrozenLink)`)
+      }
+    }
+  }
+  return out
+}
+
 function apply020Idempotent(rel, text) {
   if (!Object.hasOwn(SIGS_020, rel)) return text
   const out = strip020OwnerChain(rel, text)
@@ -227,7 +273,7 @@ function apply020Idempotent(rel, text) {
 
 /**
  * Strip ONLY exact pre/join-studio-3 (and 075 app/layout.tsx) hunks in reverse dependency order:
- *   055 -> 054 -> 028, 020, 075 (app/layout.tsx).
+ *   060 -> 055 -> 054 -> 028, 052 -> 020, 075 (app/layout.tsx).
  * Idempotent on already-peeled and pre-piece baseline files; throws on partial, drifted, or duplicated hunks.
  */
 export function stripJoinStudio3(rel, text) {
@@ -244,9 +290,11 @@ export function stripJoinStudio3(rel, text) {
       .replace(/^  if \(rel === REGISTRY\) text = text\.replace\(\/\^  const pre = LATER_STRIPS\\\.find.*\/\/ JOIN3-STRIP\n/gm, '')
   }
   let out = text
+  out = applyPairsIdempotent('060', rel, out, VERSION_CHECK_060_PAIRS, stripVersionCheck060, SIGS_060)
   out = applyPairsIdempotent('055', rel, out, NOTES_SAVE_055_PAIRS, stripNotesSave055, SIGS_055)
   out = applyPairsIdempotent('054', rel, out, BUILD_GUARD_054_PAIRS, stripBuildGuard054, SIGS_054)
   out = applyPairsIdempotent('028', rel, out, STOP_ONLY_028_PAIRS, stripStopOnly028, SIGS_028)
+  out = apply052Idempotent(rel, out)
   out = apply020Idempotent(rel, out)
   out = stripPrivacyCut075Layout(rel, out)
   return out

@@ -105,7 +105,9 @@ export async function tolerateLaterChanges({ registry, root, known, scopeSink })
     if (typeof out !== 'string' || typeof file !== 'string') return out
     const rel = path.relative(root, file)
     let text = out
-    for (const strip of laterStrips) { const next = strip(rel, text); if (typeof next === 'string') text = next }
+    const pre = laterStrips.find(s => typeof s === 'function' && s.stripFirst === true)
+    if (pre) { const next = pre(rel, text); if (typeof next === 'string') text = next }
+    for (const strip of laterStrips) { if (strip === pre) continue; const next = strip(rel, text); if (typeof next === 'string') text = next }
     if (rel === '.env.example') text = withoutEnvBlocks(text, laterBlocks)
     if (rel === REGISTRY_REL) text = withoutLaterRows(text, known)
     return text
