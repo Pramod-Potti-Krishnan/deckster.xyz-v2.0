@@ -1,5 +1,5 @@
-// Piece 046 · Use only the chosen theme's brand (E07-5 / E07-15, CA2-2481 §C & §E).
-// Offline cross-side proof (plain Node + TypeScript AST/vm + read-only archived Director 5a53b92c Python;
+// Piece 046 · Use only the chosen theme's brand (E07-5 / E07-15, CA2-2481 §C & §E, CA2-2491, CA2-2492).
+// Offline cross-side proof (plain Node + TypeScript AST/vm + read-only archived Director 09cea2c6 Python;
 // zero Chrome, zero next build, zero live sockets, zero DB/paid calls).
 //
 // Proves:
@@ -50,7 +50,7 @@ const jsxRuntime = nodeRequire('react/jsx-runtime')
 const { renderToStaticMarkup } = nodeRequire('react-dom/server')
 
 const BASE_COMMIT = 'e3b918cf5fc26acd66b5efd8baeff7a604bec53a'
-const DIRECTOR_COMMIT = '5a53b92c4f4139c7e95f2c12d47968c1f0c25620'
+const DIRECTOR_COMMIT = '09cea2c6d350c43bdae01caebdf87ead8909fbfc'
 
 const THEME_BUILDER = 'lib/theme-builder.ts'
 const BUILDER_PAGE = 'app/builder/page.tsx'
@@ -95,6 +95,30 @@ const PROFILE_B_SAME_PALETTE = {
   name: 'Beta Same Palette',
   is_standard: false,
   theme_payload: { mode: 'preset', preset_id: 'corporate_light' },
+}
+const PROFILE_PRESET_OV = {
+  id: 'prof-046-preset-ov',
+  name: 'Preset Override Brand',
+  is_standard: false,
+  theme_payload: { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#123456' } },
+}
+const PROFILE_UPPER_HEX = {
+  id: 'prof-046-upper-hex',
+  name: 'Upper Hex Preset Brand',
+  is_standard: false,
+  theme_payload: { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#ABCDEF', accent: '#12AB34', short_bad: '#123' } },
+}
+const PROFILE_EMPTY_OV = {
+  id: 'prof-046-empty-ov',
+  name: 'Empty Override Preset Brand',
+  is_standard: false,
+  theme_payload: { mode: 'preset', preset_id: 'corporate_light', color_overrides: { short_bad: '#123' } },
+}
+const PROFILE_UPPER_CUSTOM = {
+  id: 'prof-046-upper-custom',
+  name: 'Upper Hex Custom Brand',
+  is_standard: false,
+  theme_payload: { mode: 'custom', primary_hex: '#ABCDEF', color_overrides: { accent: '#FEDCBA', short_bad: '#123' } },
 }
 
 const NOT_TRUE = [undefined, '', '   ', 'false', 'FALSE', 'False', '0', '1', 'yes', 'True', 'TRUE', ' true', 'true ']
@@ -345,9 +369,16 @@ async def run_cases():
         cid = case["id"]
         os.environ["DIRECTOR_BRAND_KIT_ENABLED"] = "true" if case.get("brand_kit_enabled", True) else "false"
         os.environ["DIRECTOR_SELECTED_BRAND_ENABLED"] = "true" if case.get("selected_brand_enabled", True) else "false"
+        raw_theme = case["theme"]
+        if case.get("normalize_only"):
+            results[cid] = {
+                "normalized": normalize_build_theme_selection(
+                    raw_theme, strict_fonts=bool(case.get("strict_fonts", False))
+                ),
+            }
+            continue
         user_id = case["user_id"]
         session_id = case.get("session_id", "sess-046")
-        raw_theme = case["theme"]
         normalized = normalize_build_theme_selection(raw_theme)
         resolved, source = await resolve_build_theme_selection(
             user_id=user_id,
@@ -469,7 +500,10 @@ function extractPageHarness(overrides = {}) {
   const captureRestoredCb = findVarInit('captureRestoredThemeProfile')
   assert.ok(ts.isCallExpression(captureRestoredCb) && captureRestoredCb.expression.getText(sf) === 'useCallback')
 
-  const standardHydrateEffectFn = findEffectContaining('const profile = await getStandardTheme()', 'standardHydrate')
+  const normalizePresetOverridesFn = findVarInit('normalizePresetColorOverrides')
+  const restoredSelectionsMatchFn = findVarInit('restoredThemeSelectionsMatch')
+  const standardHydrateEffectFn = findEffectContaining('standardThemeLoadedRef.current = true', 'standardHydrate')
+  const standardReloadLocalPickEffectFn = findEffectContaining('if (themeSelectionChangedLocallyRef.current) {\n      standardReloadGuardSeqRef.current += 1', 'standardReloadLocalPickGuard')
   const restoredProfileEffectFn = findEffectContaining('pendingRestoredThemeProfileRef.current', 'restoredProfileLookup')
   const sessionOptionsRestoreEffectFn = findEffectContaining('readBuilderSessionOptions(builderCacheOwner, currentSessionId)', 'sessionOptionsRestore')
 
@@ -592,8 +626,8 @@ export function createPageSession(deps: any) {
   const isBuildMutatingRef: any = { current: false };
   const templateSelectionLockedRef: any = { current: false };
   const standardThemeLoadedRef: any = { current: false };
-  const standardThemeHydratedRef: any = { current: false };
   const restoredThemeProfileSeqRef: any = { current: 0 };
+  const standardReloadGuardSeqRef: any = { current: 0 };
   const pendingRestoredThemeProfileRef: any = { current: null };
   const builderOptionsRestoredSessionRef: any = { current: null };
   const skipBuilderOptionsPersistRef: any = { current: null };
@@ -632,9 +666,12 @@ export function createPageSession(deps: any) {
     };
   };
 
+  const normalizePresetColorOverrides = ${getText(normalizePresetOverridesFn)};
+  const restoredThemeSelectionsMatch = ${getText(restoredSelectionsMatchFn)};
   const observeThemeRestoreFrame = ${getText(observeRestoreCb.arguments[0])};
   const captureRestoredThemeProfile = ${getText(captureRestoredCb.arguments[0])};
   const runStandardHydrateEffect = ${getText(standardHydrateEffectFn)};
+  const runStandardReloadLocalPickEffect = ${getText(standardReloadLocalPickEffectFn)};
   const runRestoredProfileEffect = ${getText(restoredProfileEffectFn)};
   const runSessionOptionsRestoreEffect = ${getText(sessionOptionsRestoreEffectFn)};
   const handleBuildThemeChange = ${getText(handleBuildThemeCb.arguments[0])};
@@ -692,7 +729,6 @@ export function createPageSession(deps: any) {
     }),
     setPresentationId: (id: string | null) => { effectivePresentationId = id; recomputeDerived(); },
     hydrateStandard: (profile: any) => {
-      standardThemeHydratedRef.current = true;
       setBuildThemeSelection(profile.theme_payload);
       setActiveBuildThemeProfile({ id: profile.id, name: profile.name, theme_payload: profile.theme_payload });
       recomputeDerived();
@@ -704,6 +740,11 @@ export function createPageSession(deps: any) {
       recomputeDerived();
       return cleanup;
     },
+    startSessionOptionsRestoreEffect: () => {
+      const cleanup = runSessionOptionsRestoreEffect();
+      recomputeDerived();
+      return cleanup;
+    },
     runSessionOptionsRestoreEffect: async () => {
       const cleanup = runSessionOptionsRestoreEffect();
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -711,7 +752,14 @@ export function createPageSession(deps: any) {
       recomputeDerived();
       return cleanup;
     },
-    handleBuildThemeChange: (next: any) => { handleBuildThemeChange(next); return recomputeDerived(); },
+    handleBuildThemeChange: (next: any) => {
+      handleBuildThemeChange(next);
+      runStandardReloadLocalPickEffect();
+      return recomputeDerived();
+    },
+    clearLocalChangedFlagAsAfterAppliedAck: () => {
+      themeSelectionChangedLocallyRef.current = false;
+    },
     handleActiveBuildThemeProfileChange: (prof: any) => { handleActiveBuildThemeProfileChange(prof); return recomputeDerived(); },
     applyChatThemeSelection: (next: any) => { const r = applyChatThemeSelection(next); recomputeDerived(); return r; },
     applyThemeDirectiveSelection: (next: any) => { const r = applyThemeDirectiveSelection(next); recomputeDerived(); return r; },
@@ -756,6 +804,7 @@ export function createPageSession(deps: any) {
     },
     normalizeStoredBuildThemeSelection,
     buildThemeSelectionsEqual,
+    restoredThemeSelectionsMatch,
     clearTimers: () => clearThemeSyncTimeout(),
   };
 }
@@ -1206,6 +1255,22 @@ async function checkThemeBuilderAndBaseParity(overrides = {}) {
   const baseChatInput = git('show', `${BASE_COMMIT}:${CHAT_INPUT}`)
   assert.equal(readRaw(CHAT_INPUT), baseChatInput, 'components/builder/chat-input.tsx must match e3b918cf byte-for-byte')
 
+  // 1b. CA2-2491 §B.1 & CA2-2492 §A: standardThemeHydratedRef removed altogether; global buildThemeSelectionsEqual unchanged vs e3b918cf
+  const pageSrcNow = Object.prototype.hasOwnProperty.call(overrides, BUILDER_PAGE) ? overrides[BUILDER_PAGE] : readRaw(BUILDER_PAGE)
+  const basePageSrc = git('show', `${BASE_COMMIT}:${BUILDER_PAGE}`)
+  assert.equal(pageSrcNow.includes('standardThemeHydratedRef'), false, 'CA2-2491 §B.1: standardThemeHydratedRef removed altogether')
+  const extractFn = (src, sig) => {
+    const start = src.indexOf(sig)
+    assert.notEqual(start, -1, `found ${sig}`)
+    const end = src.indexOf('\nfunction ', start + sig.length)
+    return src.slice(start, end)
+  }
+  assert.equal(
+    extractFn(pageSrcNow, 'function buildThemeSelectionsEqual('),
+    extractFn(basePageSrc, 'function buildThemeSelectionsEqual('),
+    'CA2-2492 §A: global buildThemeSelectionsEqual must stay 100% unchanged vs e3b918cf',
+  )
+
   // 2. Compare lib/theme-builder.ts vs e3b918cf side by side
   const { load } = createTsLoader({ overrides })
   const tb = load(THEME_BUILDER)
@@ -1285,6 +1350,10 @@ async function checkCrossSideEndToEnd(runDirectorBatch, overrides = {}) {
     { id: 'prof-chat-saved-1', user_id: USER_1, name: 'Chat Saved Theme', theme_payload: { mode: 'custom', primary_hex: '#224466' }, brand: BRAND_SAVED, is_standard: false },
     { id: 'prof-046-foreign', user_id: USER_2, name: 'Foreign Theme', theme_payload: { mode: 'preset', preset_id: 'executive' }, brand: BRAND_FOREIGN, is_standard: false },
     { id: 'prof-046-cleared', user_id: USER_1, name: 'Cleared Kit Theme', theme_payload: { mode: 'preset', preset_id: 'vibrant' }, brand: null, is_standard: false },
+    { id: PROFILE_PRESET_OV.id, user_id: USER_1, name: PROFILE_PRESET_OV.name, theme_payload: PROFILE_PRESET_OV.theme_payload, brand: BRAND_B, is_standard: false },
+    { id: PROFILE_UPPER_HEX.id, user_id: USER_1, name: PROFILE_UPPER_HEX.name, theme_payload: PROFILE_UPPER_HEX.theme_payload, brand: BRAND_B, is_standard: false },
+    { id: PROFILE_EMPTY_OV.id, user_id: USER_1, name: PROFILE_EMPTY_OV.name, theme_payload: PROFILE_EMPTY_OV.theme_payload, brand: BRAND_B, is_standard: false },
+    { id: PROFILE_UPPER_CUSTOM.id, user_id: USER_1, name: PROFILE_UPPER_CUSTOM.name, theme_payload: PROFILE_UPPER_CUSTOM.theme_payload, brand: BRAND_B, is_standard: false },
   ]
 
   const makeHandoffBundle = s => s.buildHandoffs(
@@ -1350,39 +1419,213 @@ async function checkCrossSideEndToEnd(runDirectorBatch, overrides = {}) {
   assert.deepEqual(plain(c3Handoffs.pendingSubmission.theme), { ...PROFILE_B.theme_payload, profile_id: PROFILE_B.id })
   c3.session.clearTimers()
 
-  // Case 3b (Defect 1 / Probe 4b regression): Explicit preset with SAME colours as Standard A -> reload MUST NOT re-infer Standard A!
+  // Case 3b (CA2-2491 §B.2 & §C + REPAIR-GEMINI-C L9): Same-tab reload matches e3b918cf:
+  // stored choice without a profile + SAME look as account's Standard A -> restores Standard A's name & ID;
+  // stored choice wearing B (different look) OR different preset color_overrides -> stays null (NO ID);
+  // late getStandardTheme() reply MUST NOT replace a newer local pick, explicit restore, or session cleanup!
   {
-    const explicitPresetStorage = new Map()
-    let standardReloadLookups = 0
-    const c3Write = page.createSession({ sessionId: 'sess-c3b', presentationId: 'pres-c3b', storageMap: explicitPresetStorage })
-    const ci3b = mountRealChatInput({
-      env: { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', NEXT_PUBLIC_STUDIO_UPLOAD_FORMATS_NARROW: 'true' },
-      savedThemes: [PROFILE_A, PROFILE_B],
-      pageSession: c3Write.session,
-      overrides,
-    })
-    await ci3b.getMenu().menu.onRefresh()
-    // User explicitly picks plain preset `corporate_light` (identical colours to Standard Theme A!)
-    ci3b.getMenu().menu.onPreset('corporate_light')
-    assert.equal(c3Write.session.getState().activeBuildThemeProfileForSelection, null)
-    c3Write.session.persistSessionOptions(USER_1, 'sess-c3b')
-    c3Write.session.clearTimers()
+    const seedReloadStorage = (selection, sid) => {
+      const store = new Map()
+      const writer = page.createSession({ sessionId: sid, presentationId: `pres-${sid}`, storageMap: store })
+      writer.session.handleBuildThemeChange(selection)
+      writer.session.handleActiveBuildThemeProfileChange(null)
+      writer.session.persistSessionOptions(USER_1, sid)
+      writer.session.clearTimers()
+      return store
+    }
 
-    const c3Reload = page.createSession({
-      sessionId: 'sess-c3b',
-      presentationId: 'pres-c3b',
-      storageMap: explicitPresetStorage,
-      getStandardTheme: async () => {
-        standardReloadLookups += 1
-        return PROFILE_A
+    // 3b(1): Stored corporate_light without profile, Standard A is corporate_light -> restores Standard A name & ID
+    const stdMatchStore = seedReloadStorage({ mode: 'preset', preset_id: 'corporate_light' }, 'sess-c3b-std')
+    let stdLookups = 0
+    const c3ReloadStd = page.createSession({
+      sessionId: 'sess-c3b-std',
+      presentationId: 'pres-c3b-std',
+      storageMap: stdMatchStore,
+      getStandardTheme: async () => { stdLookups += 1; return PROFILE_A },
+    })
+    await c3ReloadStd.session.runSessionOptionsRestoreEffect()
+    assert.equal(stdLookups, 1, 'Case 3b(1): reload queries getStandardTheme for stored choice without profile')
+    assert.equal(c3ReloadStd.session.getState().activeBuildThemeProfile?.name, PROFILE_A.name, 'Case 3b(1): restores Standard A name as on e3b918cf')
+    assert.equal(c3ReloadStd.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_A.id, 'Case 3b(1): restores Standard A profile_id')
+    assert.equal(c3ReloadStd.session.getState().buildSendOptions.theme.profile_id, PROFILE_A.id, 'Case 3b(1): outgoing carries Standard A profile_id')
+    c3ReloadStd.session.clearTimers()
+
+    // 3b(2): Stored modern_blue (B) without profile -> does NOT match Standard A -> no name, no ID
+    const bNoProfStore = seedReloadStorage({ mode: 'preset', preset_id: 'modern_blue' }, 'sess-c3b-b')
+    const c3ReloadB = page.createSession({
+      sessionId: 'sess-c3b-b',
+      presentationId: 'pres-c3b-b',
+      storageMap: bNoProfStore,
+      getStandardTheme: async () => PROFILE_A,
+    })
+    await c3ReloadB.session.runSessionOptionsRestoreEffect()
+    assert.equal(c3ReloadB.session.getState().activeBuildThemeProfile, null, 'Case 3b(2): stored B without profile does not match Standard A')
+    assert.equal('profile_id' in c3ReloadB.session.getState().buildSendOptions.theme, false)
+    c3ReloadB.session.clearTimers()
+
+    // 3b(3): Standard A has preset color_overrides #123456; stored plain corporate_light (no overrides) -> NO match!
+    // Standard A with only dropped invalid/empty overrides ({ short_bad: '#123' }) -> MATCHES stored plain corporate_light!
+    const STD_WITH_OV = {
+      id: 'prof-046-std-ov',
+      name: 'Standard Override A',
+      is_standard: true,
+      theme_payload: { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#123456' } },
+    }
+    const c3ReloadDiffOv = page.createSession({
+      sessionId: 'sess-c3b-std',
+      presentationId: 'pres-c3b-diff-ov',
+      storageMap: stdMatchStore,
+      getStandardTheme: async () => STD_WITH_OV,
+    })
+    await c3ReloadDiffOv.session.runSessionOptionsRestoreEffect()
+    assert.equal(c3ReloadDiffOv.session.getState().activeBuildThemeProfile, null, 'Case 3b(3): Standard with preset color_overrides #123456 does NOT match plain corporate_light')
+    assert.equal('profile_id' in c3ReloadDiffOv.session.getState().buildSendOptions.theme, false)
+    assert.equal(
+      c3ReloadDiffOv.session.restoredThemeSelectionsMatch(
+        STD_WITH_OV.theme_payload,
+        { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: ' #123456 ', bad: '#123' } },
+      ),
+      true,
+      'Case 3b(3): restoredThemeSelectionsMatch equates trimmed/lowercased valid overrides and drops #123',
+    )
+    assert.equal(
+      c3ReloadDiffOv.session.restoredThemeSelectionsMatch(
+        STD_WITH_OV.theme_payload,
+        { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#654321' } },
+      ),
+      false,
+      'Case 3b(3): restoredThemeSelectionsMatch rejects different preset primary override',
+    )
+    c3ReloadDiffOv.session.clearTimers()
+
+    const STD_EMPTY_OV = {
+      id: 'prof-046-std-empty-ov',
+      name: 'Standard Empty Override A',
+      is_standard: true,
+      theme_payload: { mode: 'preset', preset_id: 'corporate_light', color_overrides: { bad: '#123' } },
+    }
+    const c3ReloadEmptyOv = page.createSession({
+      sessionId: 'sess-c3b-std',
+      presentationId: 'pres-c3b-same-ov',
+      storageMap: stdMatchStore,
+      getStandardTheme: async () => STD_EMPTY_OV,
+    })
+    await c3ReloadEmptyOv.session.runSessionOptionsRestoreEffect()
+    assert.equal(c3ReloadEmptyOv.session.getState().activeBuildThemeProfile?.id, STD_EMPTY_OV.id, 'Case 3b(3): Standard with only dropped #123 override matches plain corporate_light')
+    c3ReloadEmptyOv.session.clearTimers()
+
+    // 3b(4): Late-reply guard — delayed getStandardTheme() MUST NOT replace a newer local pick (even after ack clears local flag)
+    let resolveLateStdPick
+    const c3LatePick = page.createSession({
+      sessionId: 'sess-c3b-std',
+      presentationId: 'pres-c3b-late-pick',
+      storageMap: stdMatchStore,
+      getStandardTheme: () => new Promise(r => { resolveLateStdPick = r }),
+    })
+    c3LatePick.session.startSessionOptionsRestoreEffect()
+    // User picks plain preset corporate_light or vibrant locally before getStandardTheme() returns
+    c3LatePick.session.handleActiveBuildThemeProfileChange(null)
+    c3LatePick.session.handleBuildThemeChange({ mode: 'preset', preset_id: 'corporate_light' })
+    c3LatePick.session.clearLocalChangedFlagAsAfterAppliedAck()
+    resolveLateStdPick(PROFILE_A)
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(c3LatePick.session.getState().activeBuildThemeProfile, null, 'Case 3b(4): late getStandardTheme reply ignored after newer local pick')
+    assert.equal('profile_id' in c3LatePick.session.getState().buildSendOptions.theme, false)
+    c3LatePick.session.clearTimers()
+
+    // 3b(5): Late-reply guard — delayed getStandardTheme() MUST NOT replace an explicit restore (valid B_SAME_PALETTE OR invalid ID)
+    let resolveLateStdRestore
+    const c3LateRestore = page.createSession({
+      sessionId: 'sess-c3b-std',
+      presentationId: 'pres-c3b-late-restore',
+      storageMap: stdMatchStore,
+      getStandardTheme: () => new Promise(r => { resolveLateStdRestore = r }),
+      listThemes: async () => ({ themes: [PROFILE_A, PROFILE_B_SAME_PALETTE], count: 2 }),
+    })
+    c3LateRestore.session.startSessionOptionsRestoreEffect()
+    await c3LateRestore.session.deliverRestoredFrame({
+      type: 'theme_sync',
+      session_id: 'sess-c3b-std',
+      payload: {
+        request_id: 'restore:sess-c3b-std:req-b-same',
+        status: 'restored',
+        presentation_id: 'pres-c3b-late-restore',
+        theme: { mode: 'preset', preset_id: 'corporate_light', profile_id: PROFILE_B_SAME_PALETTE.id },
+        applied: true,
+        desired_status: 'applied',
       },
     })
-    await c3Reload.session.runSessionOptionsRestoreEffect()
-    assert.equal(standardReloadLookups, 0, 'Case 3b: reload must NOT query getStandardTheme to infer profile_id from colours')
-    assert.equal(c3Reload.session.getState().activeBuildThemeProfile, null, 'Case 3b: activeBuildThemeProfile stays null after reload')
-    assert.equal(c3Reload.session.getState().activeBuildThemeProfileForSelection, null)
-    assert.equal('profile_id' in c3Reload.session.getState().buildSendOptions.theme, false, 'Case 3b: post-reload explicit preset sends NO profile_id')
-    c3Reload.session.clearTimers()
+    assert.equal(c3LateRestore.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_B_SAME_PALETTE.id)
+    resolveLateStdRestore(PROFILE_A)
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(c3LateRestore.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_B_SAME_PALETTE.id, 'Case 3b(5a): late getStandardTheme reply does not overwrite explicit restored profile')
+    c3LateRestore.session.clearTimers()
+
+    let resolveLateStdInvalid
+    const c3LateInvalid = page.createSession({
+      sessionId: 'sess-c3b-std',
+      presentationId: 'pres-c3b-late-invalid',
+      storageMap: stdMatchStore,
+      getStandardTheme: () => new Promise(r => { resolveLateStdInvalid = r }),
+    })
+    c3LateInvalid.session.startSessionOptionsRestoreEffect()
+    await c3LateInvalid.session.deliverRestoredFrame({
+      type: 'theme_sync',
+      session_id: 'sess-c3b-std',
+      payload: {
+        request_id: 'restore:sess-c3b-std:req-bad',
+        status: 'restored',
+        presentation_id: 'pres-c3b-late-invalid',
+        theme: { mode: 'preset', preset_id: 'corporate_light', profile_id: '../evil' },
+        applied: true,
+        desired_status: 'applied',
+      },
+    })
+    resolveLateStdInvalid(PROFILE_A)
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(c3LateInvalid.session.getState().activeBuildThemeProfile, null, 'Case 3b(5b): late getStandardTheme reply does not substitute Standard after invalid explicit profile_id')
+    c3LateInvalid.session.clearTimers()
+
+    // 3b(6): Late-reply guard — cleanup / session switch cancels delayed getStandardTheme()
+    let resolveLateStdCancel
+    const c3LateCancel = page.createSession({
+      sessionId: 'sess-c3b-std',
+      presentationId: 'pres-c3b-late-cancel',
+      storageMap: stdMatchStore,
+      getStandardTheme: () => new Promise(r => { resolveLateStdCancel = r }),
+    })
+    const cleanup3b = c3LateCancel.session.startSessionOptionsRestoreEffect()
+    cleanup3b()
+    resolveLateStdCancel(PROFILE_A)
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(c3LateCancel.session.getState().activeBuildThemeProfile, null, 'Case 3b(6): cancelled reload effect ignores late getStandardTheme')
+    c3LateCancel.session.clearTimers()
+
+    // 3b(7): Director-OFF same-tab reload where WS profile-less restore (same Standard A look) beats slow getStandardTheme() -> still restores Standard A as on e3b918cf
+    let resolveSlowStdOff
+    const c3SlowStdOff = page.createSession({
+      sessionId: 'sess-c3b-std',
+      presentationId: 'pres-c3b-off-race',
+      storageMap: stdMatchStore,
+      getStandardTheme: () => new Promise(r => { resolveSlowStdOff = r }),
+    })
+    c3SlowStdOff.session.startSessionOptionsRestoreEffect()
+    await c3SlowStdOff.session.deliverRestoredFrame({
+      type: 'theme_sync',
+      session_id: 'sess-c3b-std',
+      payload: {
+        request_id: 'restore:sess-c3b-std:req-off-same',
+        status: 'restored',
+        presentation_id: 'pres-c3b-off-race',
+        theme: { mode: 'preset', preset_id: 'corporate_light' },
+        applied: true,
+        desired_status: 'applied',
+      },
+    })
+    resolveSlowStdOff(PROFILE_A)
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(c3SlowStdOff.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_A.id, 'Case 3b(7): Director-OFF profile-less same-look restore still lets reload restore Standard A')
+    c3SlowStdOff.session.clearTimers()
   }
 
   // ---------------------------------------------------------------------------
@@ -1558,6 +1801,18 @@ async function checkCrossSideEndToEnd(runDirectorBatch, overrides = {}) {
       { id: 'c6_foreign', user_id: USER_1, theme: { mode: 'preset', preset_id: 'executive', profile_id: 'prof-046-foreign' }, selected_brand_enabled: true },
       { id: 'c6_cleared', user_id: USER_1, theme: { mode: 'preset', preset_id: 'vibrant', profile_id: 'prof-046-cleared' }, selected_brand_enabled: true },
       { id: 'c7_never_picked', user_id: USER_1, theme: { mode: 'auto' }, selected_brand_enabled: true, build_restored: true, restore_request_id: 'none', presentation_id: 'pres-none' },
+      // CA2-2492 §A + REPAIR-GEMINI-C L15: saved preset with primary #123456 and ID
+      { id: 'c7_preset_ov', user_id: USER_1, theme: { ...PROFILE_PRESET_OV.theme_payload, profile_id: PROFILE_PRESET_OV.id }, selected_brand_enabled: true, build_restored: true, restore_request_id: 'req-preset-ov', presentation_id: 'pres-preset-ov' },
+      { id: 'c7_preset_ov_two_slots', user_id: USER_1, theme: { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#123456', accent: '#abcdef' }, profile_id: PROFILE_PRESET_OV.id }, selected_brand_enabled: true, build_restored: true, restore_request_id: 'req-preset-ov-2', presentation_id: 'pres-preset-ov-2' },
+      // CA2-2492 §B: uppercase hexes + short #123 + empty map through Director 09cea2c6 REAL normalize_build_theme_selection on BOTH ways!
+      { id: 'c7_upper_saved_norm', normalize_only: true, strict_fonts: true, theme: PROFILE_UPPER_HEX.theme_payload, selected_brand_enabled: true },
+      { id: 'c7_upper_deck', user_id: USER_1, theme: { ...PROFILE_UPPER_HEX.theme_payload, profile_id: PROFILE_UPPER_HEX.id }, selected_brand_enabled: true, build_restored: true, restore_request_id: 'req-upper', presentation_id: 'pres-upper' },
+      { id: 'c7_empty_ov_saved_norm', normalize_only: true, strict_fonts: true, theme: PROFILE_EMPTY_OV.theme_payload, selected_brand_enabled: true },
+      { id: 'c7_empty_ov_deck', user_id: USER_1, theme: { ...PROFILE_EMPTY_OV.theme_payload, profile_id: PROFILE_EMPTY_OV.id }, selected_brand_enabled: true, build_restored: true, restore_request_id: 'req-empty-ov', presentation_id: 'pres-empty-ov' },
+      { id: 'c7_upper_custom_saved_norm', normalize_only: true, strict_fonts: true, theme: PROFILE_UPPER_CUSTOM.theme_payload, selected_brand_enabled: true },
+      { id: 'c7_upper_custom_deck', user_id: USER_1, theme: { ...PROFILE_UPPER_CUSTOM.theme_payload, profile_id: PROFILE_UPPER_CUSTOM.id }, selected_brand_enabled: true, build_restored: true, restore_request_id: 'req-upper-custom', presentation_id: 'pres-upper-custom' },
+      // CA2-2491 §C: foreign profile_id on corporate_light look
+      { id: 'c7_foreign_cl', user_id: USER_1, theme: { mode: 'preset', preset_id: 'corporate_light', profile_id: 'prof-046-foreign' }, selected_brand_enabled: true, build_restored: true, restore_request_id: 'req-foreign-cl', presentation_id: 'pres-foreign-cl' },
     ],
   })
 
@@ -1671,30 +1926,88 @@ async function checkCrossSideEndToEnd(runDirectorBatch, overrides = {}) {
   assert.equal(c7NoId.sentSetThemes.length, 0)
   c7NoId.session.clearTimers()
 
-  // Case 7f2 (Defect 2 / Probes 3c & 3d regression): Another browser pre-hydrates Standard Theme A (`corporate_light`, `prof-a`)
-  // BEFORE WS `restored` arrives with NO `profile_id` (3c) OR INVALID `profile_id: '../evil'` (3d) -> MUST clear `prof-a`!
-  // Also verifies same-browser reload with Director switch OFF preserves `sessionStorage`-restored profile (`0 listThemes()` calls).
+  // Case 7f2 (CA2-2491 §B.1 & §C):
+  //   - New tab, deck wears Standard A, restore WITHOUT profile_id -> name A stays, ID A goes out, 0 set_theme, 0 listThemes()!
+  //   - New tab, Standard A has preset color_overrides #123456: matching #123456 stays, DIFFERENT #654321 clears Standard A!
+  //   - New tab, deck wears B (modern_blue) WITHOUT profile_id -> no name, no ID (as today)!
+  //   - Invalid profile_id ('../evil') & foreign profile_id ('prof-046-foreign') & missing profile_id -> cleared to null (never substitutes Standard A)!
+  //   - Same-browser Director-OFF reload preserves sessionStorage profile (0 listThemes calls).
+  let c7NewTabStdABuildTheme
+  let c7NewTabBNoIdBuildTheme
+  let c7InvalidIdBuildTheme
+  let c7ForeignIdBuildTheme
   {
-    let listCalls3c = 0
-    const c7PreNoId = page.createSession({
+    let listCallsStdA = 0
+    const c7NewTabStdA = page.createSession({
       sessionId: 'sess-046',
-      presentationId: 'pres-3c',
+      presentationId: 'pres-newtab-a',
       getStandardTheme: async () => PROFILE_A,
-      listThemes: async () => { listCalls3c += 1; return { themes: [PROFILE_A], count: 1 } },
+      listThemes: async () => { listCallsStdA += 1; return { themes: [PROFILE_A, PROFILE_B], count: 2 } },
     })
-    await c7PreNoId.session.runStandardHydrateEffect()
-    assert.equal(c7PreNoId.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_A.id)
-    await c7PreNoId.session.deliverRestoredFrame({
+    await c7NewTabStdA.session.runStandardHydrateEffect()
+    assert.equal(c7NewTabStdA.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_A.id)
+    await c7NewTabStdA.session.deliverRestoredFrame({
       type: 'theme_sync',
       session_id: 'sess-046',
-      payload: { request_id: 'restore:sess-046:req-preset-cl', status: 'restored', presentation_id: 'pres-3c', theme: { mode: 'preset', preset_id: 'corporate_light' }, applied: true, desired_status: 'applied' },
+      payload: { request_id: 'restore:sess-046:req-std-a-noid', status: 'restored', presentation_id: 'pres-newtab-a', theme: { mode: 'preset', preset_id: 'corporate_light' }, applied: true, desired_status: 'applied' },
     })
-    assert.equal(listCalls3c, 0, 'Case 7f2(3c): no profile_id skips listThemes')
-    assert.equal(c7PreNoId.session.getState().activeBuildThemeProfile, null, 'Case 7f2(3c): clears pre-hydrated Standard A when restored has no profile_id')
-    assert.equal('profile_id' in c7PreNoId.session.getState().buildSendOptions.theme, false)
-    assert.equal(c7PreNoId.sentSetThemes.length, 0)
-    c7PreNoId.session.clearTimers()
+    assert.equal(listCallsStdA, 0, 'Case 7f2(a): no profile_id skips listThemes')
+    assert.equal(c7NewTabStdA.session.getState().activeBuildThemeProfile?.name, PROFILE_A.name, 'Case 7f2(a / CA2-2491 §B.1): new tab wearing Standard A without profile_id keeps Standard A name')
+    assert.equal(c7NewTabStdA.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_A.id, 'Case 7f2(a / CA2-2491 §C): Standard A profile_id stays')
+    c7NewTabStdABuildTheme = plain(c7NewTabStdA.session.getState().buildSendOptions.theme)
+    const c7NewTabStdAHandoffs = makeHandoffBundle(c7NewTabStdA.session)
+    assert.deepEqual(c7NewTabStdABuildTheme, { ...PROFILE_A.theme_payload, profile_id: PROFILE_A.id }, 'Case 7f2(a): next chat carries Standard A profile_id')
+    assert.deepEqual(plain(c7NewTabStdAHandoffs.request.theme), { ...PROFILE_A.theme_payload, profile_id: PROFILE_A.id })
+    assert.deepEqual(plain(c7NewTabStdAHandoffs.pendingSubmission.theme), { ...PROFILE_A.theme_payload, profile_id: PROFILE_A.id })
+    assert.equal(c7NewTabStdA.sentSetThemes.length, 0, 'Case 7f2(a): 0 set_theme')
+    c7NewTabStdA.session.clearTimers()
 
+    // 7f2(a2): Standard A with preset color_overrides #123456: restore WITHOUT profile_id with matching #123456 keeps A, with #654321 clears A!
+    const STD_OV_A = { id: 'prof-046-std-ov-a', name: 'Standard Ov A', is_standard: true, theme_payload: { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#123456' } } }
+    const c7StdOvKeep = page.createSession({ sessionId: 'sess-046', presentationId: 'pres-std-ov-keep', getStandardTheme: async () => STD_OV_A })
+    await c7StdOvKeep.session.runStandardHydrateEffect()
+    await c7StdOvKeep.session.deliverRestoredFrame({
+      type: 'theme_sync',
+      session_id: 'sess-046',
+      payload: { request_id: 'restore:sess-046:req-ov-keep', status: 'restored', presentation_id: 'pres-std-ov-keep', theme: { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#123456' } }, applied: true, desired_status: 'applied' },
+    })
+    assert.equal(c7StdOvKeep.session.getState().activeBuildThemeProfileForSelection?.id, STD_OV_A.id, 'Case 7f2(a2): matching preset override keeps Standard A')
+    assert.equal(c7StdOvKeep.sentSetThemes.length, 0)
+    c7StdOvKeep.session.clearTimers()
+
+    const c7StdOvClear = page.createSession({ sessionId: 'sess-046', presentationId: 'pres-std-ov-clear', getStandardTheme: async () => STD_OV_A })
+    await c7StdOvClear.session.runStandardHydrateEffect()
+    await c7StdOvClear.session.deliverRestoredFrame({
+      type: 'theme_sync',
+      session_id: 'sess-046',
+      payload: { request_id: 'restore:sess-046:req-ov-clear', status: 'restored', presentation_id: 'pres-std-ov-clear', theme: { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#654321' } }, applied: true, desired_status: 'applied' },
+    })
+    assert.equal(c7StdOvClear.session.getState().activeBuildThemeProfile, null, 'Case 7f2(a2): different preset color_overrides clears Standard A')
+    assert.deepEqual(plain(c7StdOvClear.session.getState().buildThemeSelection), { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#654321' } }, 'Case 7f2(a2): adopted deck colours kept')
+    assert.equal('profile_id' in c7StdOvClear.session.getState().buildSendOptions.theme, false)
+    assert.equal(c7StdOvClear.sentSetThemes.length, 0)
+    c7StdOvClear.session.clearTimers()
+
+    // 7f2(b): New tab, Standard A hydrated, deck wears B (modern_blue) WITHOUT profile_id -> no name, no ID (as today)!
+    let listCallsBNoId = 0
+    const c7NewTabBNoId = page.createSession({
+      sessionId: 'sess-046',
+      presentationId: 'pres-newtab-b',
+      getStandardTheme: async () => PROFILE_A,
+      listThemes: async () => { listCallsBNoId += 1; return { themes: [PROFILE_A, PROFILE_B], count: 2 } },
+    })
+    await c7NewTabBNoId.session.runStandardHydrateEffect()
+    assert.equal(c7NewTabBNoId.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_A.id)
+    await c7NewTabBNoId.session.deliverRestoredFrame({ type: 'theme_sync', session_id: 'sess-046', payload: dir1.c2_b_off.restored })
+    assert.equal(listCallsBNoId, 0, 'Case 7f2(b): no profile_id skips listThemes')
+    assert.equal(c7NewTabBNoId.session.getState().activeBuildThemeProfile, null, 'Case 7f2(b / CA2-2491 §C): deck wearing B without profile_id gets no name')
+    assert.equal(c7NewTabBNoId.session.getState().activeBuildThemeProfileForSelection, null)
+    c7NewTabBNoIdBuildTheme = plain(c7NewTabBNoId.session.getState().buildSendOptions.theme)
+    assert.equal('profile_id' in c7NewTabBNoIdBuildTheme, false, 'Case 7f2(b): no profile_id sent')
+    assert.equal(c7NewTabBNoId.sentSetThemes.length, 0)
+    c7NewTabBNoId.session.clearTimers()
+
+    // 7f2(c): Invalid profile_id ('../evil') on Standard A's look -> clears hydrated Standard A (0 listThemes calls, NO profile_id)!
     let listCalls3d = 0
     const c7PreInvalid = page.createSession({
       sessionId: 'sess-046',
@@ -1709,13 +2022,30 @@ async function checkCrossSideEndToEnd(runDirectorBatch, overrides = {}) {
       session_id: 'sess-046',
       payload: { request_id: 'restore:sess-046:req-bad-id', status: 'restored', presentation_id: 'pres-3d', theme: { mode: 'preset', preset_id: 'corporate_light', profile_id: '../evil' }, applied: true, desired_status: 'applied' },
     })
-    assert.equal(listCalls3d, 0, 'Case 7f2(3d): invalid profile_id skips listThemes')
-    assert.equal(c7PreInvalid.session.getState().activeBuildThemeProfile, null, 'Case 7f2(3d): clears pre-hydrated Standard A when restored has invalid profile_id')
-    assert.equal('profile_id' in c7PreInvalid.session.getState().buildSendOptions.theme, false)
+    assert.equal(listCalls3d, 0, 'Case 7f2(c): invalid profile_id skips listThemes')
+    assert.equal(c7PreInvalid.session.getState().activeBuildThemeProfile, null, 'Case 7f2(c): invalid profile_id clears hydrated Standard A')
+    c7InvalidIdBuildTheme = plain(c7PreInvalid.session.getState().buildSendOptions.theme)
+    assert.equal('profile_id' in c7InvalidIdBuildTheme, false)
     assert.equal(c7PreInvalid.sentSetThemes.length, 0)
     c7PreInvalid.session.clearTimers()
 
-    // Same-browser reload with Director switch OFF (sessionStorage already holds PROFILE_A): preserves PROFILE_A, 0 listThemes calls
+    // 7f2(d): Foreign profile_id ('prof-046-foreign') on Standard A's look -> NOT in owner's list -> clears hydrated Standard A (never substitutes A)!
+    const c7PreForeign = page.createSession({
+      sessionId: 'sess-046',
+      presentationId: 'pres-foreign-cl',
+      getStandardTheme: async () => PROFILE_A,
+      listThemes: async () => ({ themes: [PROFILE_A, PROFILE_B], count: 2 }),
+    })
+    await c7PreForeign.session.runStandardHydrateEffect()
+    assert.equal(c7PreForeign.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_A.id)
+    await c7PreForeign.session.deliverRestoredFrame({ type: 'theme_sync', session_id: 'sess-046', payload: dir1.c7_foreign_cl.restored })
+    assert.equal(c7PreForeign.session.getState().activeBuildThemeProfile, null, 'Case 7f2(d / CA2-2491 §C): foreign profile_id clears hydrated Standard A')
+    c7ForeignIdBuildTheme = plain(c7PreForeign.session.getState().buildSendOptions.theme)
+    assert.equal('profile_id' in c7ForeignIdBuildTheme, false, 'Case 7f2(d): foreign profile_id sends NO profile_id')
+    assert.equal(c7PreForeign.sentSetThemes.length, 0)
+    c7PreForeign.session.clearTimers()
+
+    // 7f2(e): Same-browser reload with Director switch OFF (sessionStorage already holds PROFILE_A): preserves PROFILE_A, 0 listThemes calls
     const sameBrowserStore = new Map()
     const c7SameBrowserSeed = page.createSession({ sessionId: 'sess-046', presentationId: 'pres-off-reload', storageMap: sameBrowserStore })
     c7SameBrowserSeed.session.handleActiveBuildThemeProfileChange(PROFILE_A)
@@ -1818,18 +2148,268 @@ async function checkCrossSideEndToEnd(runDirectorBatch, overrides = {}) {
     c7LateNewer.session.clearTimers()
   }
 
-  // Verify Case 7 outgoing payloads against REAL Director 5a53b92c
+  // ---------------------------------------------------------------------------
+  // CASE 7h (CA2-2492 §A + REPAIR-GEMINI-C L15): Fresh browser restore of saved preset
+  //   with color_overrides { primary: '#123456' } and profile_id:
+  //   test (1) matching palette, (2) different primary #654321, (3) missing primary / empty / only-invalid,
+  //   (4) extra slot (saved extra & deck extra), (5) same values with hex case + whitespace + slot order changed,
+  //   (6) retaining vs clearing existing same-ID profile during lookup, and
+  //   (7) delayed listThemes() mismatch + different local choice before its answer!
+  // ---------------------------------------------------------------------------
+  const c7OvOutputs = {}
+  {
+    const runPresetOvCase = async (label, savedThemePayload, restoredPayload = dir1.c7_preset_ov.restored, expectMatch = false) => {
+      const s = page.createSession({
+        sessionId: 'sess-046',
+        presentationId: restoredPayload.presentation_id,
+        listThemes: async () => ({
+          themes: [
+            PROFILE_A,
+            { id: PROFILE_PRESET_OV.id, name: PROFILE_PRESET_OV.name, is_standard: false, theme_payload: savedThemePayload },
+          ],
+          count: 2,
+        }),
+      })
+      await s.session.deliverRestoredFrame({ type: 'theme_sync', session_id: 'sess-046', payload: restoredPayload })
+      const st = s.session.getState()
+      const nextChat = plain(st.buildSendOptions.theme)
+      const handoffs = makeHandoffBundle(s.session)
+      const expectedDeckOverrides = restoredPayload.theme.color_overrides
+      assert.deepEqual(plain(st.buildThemeSelection.color_overrides), expectedDeckOverrides, `Case 7h (${label}): adopted deck colours preserved`)
+      assert.equal(s.sentSetThemes.length, 0, `Case 7h (${label}): 0 set_theme`)
+      if (expectMatch) {
+        assert.equal(st.activeBuildThemeProfile?.id, PROFILE_PRESET_OV.id, `Case 7h (${label}): activeBuildThemeProfile matched`)
+        assert.equal(st.activeBuildThemeProfileForSelection?.id, PROFILE_PRESET_OV.id, `Case 7h (${label}): activeBuildThemeProfileForSelection matched`)
+        assert.equal(nextChat.profile_id, PROFILE_PRESET_OV.id, `Case 7h (${label}): next chat carries profile_id`)
+        assert.equal(plain(handoffs.request.theme).profile_id, PROFILE_PRESET_OV.id, `Case 7h (${label}): handoff #1 carries profile_id`)
+        assert.equal(plain(handoffs.pendingSubmission.theme).profile_id, PROFILE_PRESET_OV.id, `Case 7h (${label}): handoff #2 carries profile_id`)
+      } else {
+        assert.equal(st.activeBuildThemeProfile, null, `Case 7h (${label}): mismatch clears activeBuildThemeProfile`)
+        assert.equal(st.activeBuildThemeProfileForSelection, null, `Case 7h (${label}): mismatch clears activeBuildThemeProfileForSelection`)
+        assert.equal('profile_id' in nextChat, false, `Case 7h (${label}): next chat sends NO profile_id`)
+        assert.equal('profile_id' in plain(handoffs.request.theme), false, `Case 7h (${label}): handoff #1 sends NO profile_id`)
+        assert.equal('profile_id' in plain(handoffs.pendingSubmission.theme), false, `Case 7h (${label}): handoff #2 sends NO profile_id`)
+      }
+      s.session.clearTimers()
+      c7OvOutputs[label] = nextChat
+    }
+
+    await runPresetOvCase('match_exact', { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#123456' } }, dir1.c7_preset_ov.restored, true)
+    await runPresetOvCase('diff_primary', { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#654321' } }, dir1.c7_preset_ov.restored, false)
+    await runPresetOvCase('missing_primary', { mode: 'preset', preset_id: 'corporate_light' }, dir1.c7_preset_ov.restored, false)
+    await runPresetOvCase('empty_overrides_vs_primary', { mode: 'preset', preset_id: 'corporate_light', color_overrides: {} }, dir1.c7_preset_ov.restored, false)
+    await runPresetOvCase('only_invalid_vs_primary', { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#123' } }, dir1.c7_preset_ov.restored, false)
+    await runPresetOvCase('extra_slot_in_saved', { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#123456', accent: '#abcdef' } }, dir1.c7_preset_ov.restored, false)
+    await runPresetOvCase('extra_slot_in_deck', { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#123456' } }, dir1.c7_preset_ov_two_slots.restored, false)
+    await runPresetOvCase('case_whitespace_order_match', { mode: 'preset', preset_id: 'corporate_light', color_overrides: { accent: ' #ABCDEF ', primary: ' #123456 ', ignored: '#123' } }, dir1.c7_preset_ov_two_slots.restored, true)
+
+    // Comparison (b): retaining existing same-ID profile during async listThemes() lookup
+    let resolveRetainCheck
+    const c7RetainMismatch = page.createSession({
+      sessionId: 'sess-046',
+      presentationId: 'pres-preset-ov',
+      initialActiveProfile: { id: PROFILE_PRESET_OV.id, name: PROFILE_PRESET_OV.name, theme_payload: { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#654321' } } },
+      listThemes: () => new Promise(r => { resolveRetainCheck = r }),
+    })
+    c7RetainMismatch.session.startRestoredFrame({ type: 'theme_sync', session_id: 'sess-046', payload: dir1.c7_preset_ov.restored })
+    assert.equal(c7RetainMismatch.session.getState().activeBuildThemeProfile, null, 'Case 7h(b): stale same-ID profile with different color_overrides cleared immediately during lookup')
+    resolveRetainCheck({ themes: [PROFILE_PRESET_OV], count: 1 })
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(c7RetainMismatch.session.getState().activeBuildThemeProfile?.id, PROFILE_PRESET_OV.id)
+    c7RetainMismatch.session.clearTimers()
+
+    let resolveRetainMatch
+    const c7RetainMatch = page.createSession({
+      sessionId: 'sess-046',
+      presentationId: 'pres-preset-ov',
+      initialActiveProfile: { id: PROFILE_PRESET_OV.id, name: PROFILE_PRESET_OV.name, theme_payload: { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#123456' } } },
+      listThemes: () => new Promise(r => { resolveRetainMatch = r }),
+    })
+    c7RetainMatch.session.startRestoredFrame({ type: 'theme_sync', session_id: 'sess-046', payload: dir1.c7_preset_ov.restored })
+    assert.equal(c7RetainMatch.session.getState().activeBuildThemeProfile?.id, PROFILE_PRESET_OV.id, 'Case 7h(b): matching same-ID profile retained during lookup')
+    resolveRetainMatch({ themes: [PROFILE_PRESET_OV], count: 1 })
+    await new Promise(r => setTimeout(r, 0))
+    c7RetainMatch.session.clearTimers()
+
+    // Delayed listThemes() mismatch + different local choice before its answer (REPAIR-GEMINI-C L15)
+    let resolveDelayedMismatchSaved
+    const c7DelayedMismatchSaved = page.createSession({
+      sessionId: 'sess-046',
+      presentationId: 'pres-preset-ov',
+      listThemes: () => new Promise(r => { resolveDelayedMismatchSaved = r }),
+    })
+    c7DelayedMismatchSaved.session.startRestoredFrame({ type: 'theme_sync', session_id: 'sess-046', payload: dir1.c7_preset_ov.restored })
+    // User picks saved theme B BEFORE delayed listThemes() resolves with mismatched #654321
+    c7DelayedMismatchSaved.session.handleActiveBuildThemeProfileChange(PROFILE_B)
+    c7DelayedMismatchSaved.session.handleBuildThemeChange(PROFILE_B.theme_payload)
+    resolveDelayedMismatchSaved({
+      themes: [PROFILE_A, PROFILE_B, { ...PROFILE_PRESET_OV, theme_payload: { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#654321' } } }],
+      count: 3,
+    })
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(c7DelayedMismatchSaved.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_B.id, 'Case 7h(delayed mismatch + local saved pick): late mismatch does not clobber newer local pick')
+    assert.deepEqual(plain(c7DelayedMismatchSaved.session.getState().buildSendOptions.theme), { ...PROFILE_B.theme_payload, profile_id: PROFILE_B.id })
+    c7DelayedMismatchSaved.session.clearTimers()
+
+    let resolveDelayedMismatchPlain
+    const c7DelayedMismatchPlain = page.createSession({
+      sessionId: 'sess-046',
+      presentationId: 'pres-preset-ov',
+      listThemes: () => new Promise(r => { resolveDelayedMismatchPlain = r }),
+    })
+    c7DelayedMismatchPlain.session.startRestoredFrame({ type: 'theme_sync', session_id: 'sess-046', payload: dir1.c7_preset_ov.restored })
+    // User picks different plain preset override BEFORE delayed listThemes() answers
+    c7DelayedMismatchPlain.session.handleBuildThemeChange({ mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#999999' } })
+    resolveDelayedMismatchPlain({
+      themes: [{ ...PROFILE_PRESET_OV, theme_payload: { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#654321' } } }],
+      count: 1,
+    })
+    await new Promise(r => setTimeout(r, 0))
+    assert.deepEqual(plain(c7DelayedMismatchPlain.session.getState().buildThemeSelection), { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#999999' } }, 'Case 7h(delayed mismatch + local override pick): local choice preserved')
+    assert.equal(c7DelayedMismatchPlain.session.getState().activeBuildThemeProfile, null)
+    c7DelayedMismatchPlain.session.clearTimers()
+  }
+
+  // ---------------------------------------------------------------------------
+  // CASE 7i (CA2-2492 §B): Uppercase-hex + short #123 + empty-map cross-side proof:
+  //   pass BOTH saved theme (strict_fonts=True) AND deck theme (strict_fonts=False) through
+  //   Director 09cea2c6's REAL normalize_build_theme_selection, then restore -> equal, ID & kit preserved!
+  //   Also prove raw uppercase + #123 vs Director-cleaned matches identically (both sides cleaned).
+  // ---------------------------------------------------------------------------
+  let c7UpperBothNormBuildTheme
+  let c7UpperRawVsCleanBuildTheme
+  let c7EmptyOvBothNormBuildTheme
+  let c7UpperCustomBothNormBuildTheme
+  {
+    // Verify Director 09cea2c6 really lowercases hexes, drops short #123, and drops empty color_overrides!
+    assert.deepEqual(
+      dir1.c7_upper_saved_norm.normalized,
+      { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#abcdef', accent: '#12ab34' } },
+      'CA2-2492 §B: Director 09cea2c6 lowercases saved theme hexes and drops #123',
+    )
+    assert.deepEqual(
+      dir1.c7_upper_deck.normalized,
+      { mode: 'preset', preset_id: 'corporate_light', color_overrides: { primary: '#abcdef', accent: '#12ab34' }, profile_id: PROFILE_UPPER_HEX.id },
+      'CA2-2492 §B: Director 09cea2c6 lowercases deck theme hexes, drops #123, keeps profile_id',
+    )
+    assert.deepEqual(
+      dir1.c7_empty_ov_saved_norm.normalized,
+      { mode: 'preset', preset_id: 'corporate_light' },
+      'CA2-2492 §B: Director 09cea2c6 drops empty color_overrides map after removing #123',
+    )
+    assert.deepEqual(
+      dir1.c7_upper_custom_saved_norm.normalized,
+      { mode: 'custom', primary_hex: '#abcdef', color_overrides: { accent: '#fedcba' } },
+      'CA2-2492 §B: Director 09cea2c6 lowercases custom hexes and drops #123',
+    )
+
+    // 7i(1): BOTH saved theme AND deck theme went through Director 09cea2c6 normalize_build_theme_selection
+    const c7UpperBoth = page.createSession({
+      sessionId: 'sess-046',
+      presentationId: 'pres-upper',
+      listThemes: async () => ({
+        themes: [{ id: PROFILE_UPPER_HEX.id, name: PROFILE_UPPER_HEX.name, is_standard: false, theme_payload: dir1.c7_upper_saved_norm.normalized }],
+        count: 1,
+      }),
+    })
+    await c7UpperBoth.session.deliverRestoredFrame({ type: 'theme_sync', session_id: 'sess-046', payload: dir1.c7_upper_deck.restored })
+    assert.equal(c7UpperBoth.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_UPPER_HEX.id, 'CA2-2492 §B: Director-normalized uppercase preset matches on restore')
+    c7UpperBothNormBuildTheme = plain(c7UpperBoth.session.getState().buildSendOptions.theme)
+    const upperBothHandoffs = makeHandoffBundle(c7UpperBoth.session)
+    assert.equal(c7UpperBothNormBuildTheme.profile_id, PROFILE_UPPER_HEX.id)
+    assert.equal(plain(upperBothHandoffs.request.theme).profile_id, PROFILE_UPPER_HEX.id)
+    assert.equal(plain(upperBothHandoffs.pendingSubmission.theme).profile_id, PROFILE_UPPER_HEX.id)
+    assert.equal(c7UpperBoth.sentSetThemes.length, 0)
+    c7UpperBoth.session.clearTimers()
+
+    // 7i(2): Raw uppercase + #123 saved theme vs Director-cleaned deck theme -> STILL equal (both sides cleaned!)
+    const c7UpperRawVsClean = page.createSession({
+      sessionId: 'sess-046',
+      presentationId: 'pres-upper',
+      listThemes: async () => ({
+        themes: [PROFILE_UPPER_HEX], // RAW uppercase #ABCDEF, #12AB34, and short #123!
+        count: 1,
+      }),
+    })
+    await c7UpperRawVsClean.session.deliverRestoredFrame({ type: 'theme_sync', session_id: 'sess-046', payload: dir1.c7_upper_deck.restored })
+    assert.equal(c7UpperRawVsClean.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_UPPER_HEX.id, 'CA2-2492 §B: raw uppercase + #123 matches Director-cleaned after identical cleanup')
+    c7UpperRawVsCleanBuildTheme = plain(c7UpperRawVsClean.session.getState().buildSendOptions.theme)
+    assert.equal(c7UpperRawVsCleanBuildTheme.profile_id, PROFILE_UPPER_HEX.id)
+    c7UpperRawVsClean.session.clearTimers()
+
+    // 7i(3): Empty / only-invalid #123 color_overrides map vs missing map -> equal!
+    const c7EmptyOv = page.createSession({
+      sessionId: 'sess-046',
+      presentationId: 'pres-empty-ov',
+      listThemes: async () => ({
+        themes: [PROFILE_EMPTY_OV], // RAW { short_bad: '#123' } vs Director-cleaned (no color_overrides key)!
+        count: 1,
+      }),
+    })
+    await c7EmptyOv.session.deliverRestoredFrame({ type: 'theme_sync', session_id: 'sess-046', payload: dir1.c7_empty_ov_deck.restored })
+    assert.equal(c7EmptyOv.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_EMPTY_OV.id, 'CA2-2492 §B: only-invalid #123 map equals missing color_overrides')
+    c7EmptyOvBothNormBuildTheme = plain(c7EmptyOv.session.getState().buildSendOptions.theme)
+    assert.equal(c7EmptyOvBothNormBuildTheme.profile_id, PROFILE_EMPTY_OV.id)
+    c7EmptyOv.session.clearTimers()
+
+    // 7i(4): Custom theme with uppercase hexes through Director 09cea2c6 on BOTH ways -> equal!
+    const c7UpperCustom = page.createSession({
+      sessionId: 'sess-046',
+      presentationId: 'pres-upper-custom',
+      listThemes: async () => ({
+        themes: [{ id: PROFILE_UPPER_CUSTOM.id, name: PROFILE_UPPER_CUSTOM.name, is_standard: false, theme_payload: dir1.c7_upper_custom_saved_norm.normalized }],
+        count: 1,
+      }),
+    })
+    await c7UpperCustom.session.deliverRestoredFrame({ type: 'theme_sync', session_id: 'sess-046', payload: dir1.c7_upper_custom_deck.restored })
+    assert.equal(c7UpperCustom.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_UPPER_CUSTOM.id, 'CA2-2492 §B: Director-normalized uppercase custom theme matches on restore')
+    c7UpperCustomBothNormBuildTheme = plain(c7UpperCustom.session.getState().buildSendOptions.theme)
+    assert.equal(c7UpperCustomBothNormBuildTheme.profile_id, PROFILE_UPPER_CUSTOM.id)
+    c7UpperCustom.session.clearTimers()
+  }
+
+  // Verify ALL Case 7 outgoing payloads against REAL Director 09cea2c6 resolve_deck_brand ON!
   const dir2 = runDirectorBatch({
     profiles: dirProfiles,
     cases: [
       { id: 'c7_b', user_id: USER_1, theme: c7BuildTheme, selected_brand_enabled: true },
       { id: 'c7_same', user_id: USER_1, theme: c7SameBuildTheme, selected_brand_enabled: true },
       { id: 'c7_missing', user_id: USER_1, theme: c7MissingBuildTheme, selected_brand_enabled: true },
+      { id: 'c7_newtab_std_a', user_id: USER_1, theme: c7NewTabStdABuildTheme, selected_brand_enabled: true },
+      { id: 'c7_newtab_b_noid', user_id: USER_1, theme: c7NewTabBNoIdBuildTheme, selected_brand_enabled: true },
+      { id: 'c7_invalid_id', user_id: USER_1, theme: c7InvalidIdBuildTheme, selected_brand_enabled: true },
+      { id: 'c7_foreign_id', user_id: USER_1, theme: c7ForeignIdBuildTheme, selected_brand_enabled: true },
+      { id: 'c7_ov_match', user_id: USER_1, theme: c7OvOutputs.match_exact, selected_brand_enabled: true },
+      { id: 'c7_ov_diff', user_id: USER_1, theme: c7OvOutputs.diff_primary, selected_brand_enabled: true },
+      { id: 'c7_ov_missing', user_id: USER_1, theme: c7OvOutputs.missing_primary, selected_brand_enabled: true },
+      { id: 'c7_ov_empty', user_id: USER_1, theme: c7OvOutputs.empty_overrides_vs_primary, selected_brand_enabled: true },
+      { id: 'c7_ov_extra_saved', user_id: USER_1, theme: c7OvOutputs.extra_slot_in_saved, selected_brand_enabled: true },
+      { id: 'c7_ov_extra_deck', user_id: USER_1, theme: c7OvOutputs.extra_slot_in_deck, selected_brand_enabled: true },
+      { id: 'c7_ov_case_order', user_id: USER_1, theme: c7OvOutputs.case_whitespace_order_match, selected_brand_enabled: true },
+      { id: 'c7_upper_both', user_id: USER_1, theme: c7UpperBothNormBuildTheme, selected_brand_enabled: true },
+      { id: 'c7_upper_raw_vs_clean', user_id: USER_1, theme: c7UpperRawVsCleanBuildTheme, selected_brand_enabled: true },
+      { id: 'c7_empty_ov', user_id: USER_1, theme: c7EmptyOvBothNormBuildTheme, selected_brand_enabled: true },
+      { id: 'c7_upper_custom', user_id: USER_1, theme: c7UpperCustomBothNormBuildTheme, selected_brand_enabled: true },
     ],
   })
-  assert.deepEqual(dir2.c7_b.kit, BRAND_B, 'Director ON Case 7 (another browser): resolves kit B')
-  assert.deepEqual(dir2.c7_same.kit, BRAND_B, 'Director ON Case 7b (another browser same-palette): resolves kit B')
-  assert.equal(dir2.c7_missing.kit, null, 'Director ON Case 7c (another browser missing profile): resolves none')
+  assert.deepEqual(dir2.c7_b.kit, BRAND_B, 'Director 09cea2c6 ON Case 7 (another browser): resolves kit B')
+  assert.deepEqual(dir2.c7_same.kit, BRAND_B, 'Director 09cea2c6 ON Case 7b (another browser same-palette): resolves kit B')
+  assert.equal(dir2.c7_missing.kit, null, 'Director 09cea2c6 ON Case 7c (another browser missing profile): resolves none')
+  assert.deepEqual(dir2.c7_newtab_std_a.kit, BRAND_A, 'Director 09cea2c6 ON Case 7f2(a): new tab Standard A without profile_id keeps kit A')
+  assert.equal(dir2.c7_newtab_b_noid.kit, null, 'Director 09cea2c6 ON Case 7f2(b): new tab B without profile_id resolves none')
+  assert.equal(dir2.c7_invalid_id.kit, null, 'Director 09cea2c6 ON Case 7f2(c): invalid profile_id resolves none')
+  assert.equal(dir2.c7_foreign_id.kit, null, 'Director 09cea2c6 ON Case 7f2(d): foreign profile_id resolves none')
+  assert.deepEqual(dir2.c7_ov_match.kit, BRAND_B, 'Director 09cea2c6 ON Case 7h (matching preset override): resolves kit B')
+  assert.equal(dir2.c7_ov_diff.kit, null, 'Director 09cea2c6 ON Case 7h (different primary #654321): resolves none')
+  assert.equal(dir2.c7_ov_missing.kit, null, 'Director 09cea2c6 ON Case 7h (missing primary): resolves none')
+  assert.equal(dir2.c7_ov_empty.kit, null, 'Director 09cea2c6 ON Case 7h (empty overrides): resolves none')
+  assert.equal(dir2.c7_ov_extra_saved.kit, null, 'Director 09cea2c6 ON Case 7h (extra slot in saved): resolves none')
+  assert.equal(dir2.c7_ov_extra_deck.kit, null, 'Director 09cea2c6 ON Case 7h (extra slot in deck): resolves none')
+  assert.deepEqual(dir2.c7_ov_case_order.kit, BRAND_B, 'Director 09cea2c6 ON Case 7h (hex case + slot order changed): resolves kit B')
+  assert.deepEqual(dir2.c7_upper_both.kit, BRAND_B, 'Director 09cea2c6 ON Case 7i (CA2-2492 §B uppercase preset both-normalized): resolves kit B')
+  assert.deepEqual(dir2.c7_upper_raw_vs_clean.kit, BRAND_B, 'Director 09cea2c6 ON Case 7i (CA2-2492 §B raw uppercase + #123 vs cleaned): resolves kit B')
+  assert.deepEqual(dir2.c7_empty_ov.kit, BRAND_B, 'Director 09cea2c6 ON Case 7i (CA2-2492 §B only-invalid #123 vs missing): resolves kit B')
+  assert.deepEqual(dir2.c7_upper_custom.kit, BRAND_B, 'Director 09cea2c6 ON Case 7i (CA2-2492 §B uppercase custom both-normalized): resolves kit B')
 
   // ---------------------------------------------------------------------------
   // CASE 8: Open deck with Director switch OFF AND ON:
@@ -2127,7 +2707,7 @@ async function run() {
   )
 
   await withArchivedDirector(async ({ runDirectorBatch }) => {
-    await check('2. CA2-2481 §C.2/§C.3/§E cross-side real-function proof (Studio real page.tsx + ChatInput + chat-parity-themes -> Director 5a53b92c resolve_deck_brand + restored_theme_payload, cases 1-8 + preview isolation)', () =>
+    await check('2. CA2-2481 §C.2/§C.3/§E + CA2-2491 + CA2-2492 cross-side real-function proof (Studio real page.tsx + ChatInput + chat-parity-themes -> Director 09cea2c6 normalize_build_theme_selection + resolve_deck_brand + restored_theme_payload, cases 1-8 + preview isolation)', () =>
       checkCrossSideEndToEnd(runDirectorBatch),
     )
 
@@ -2135,7 +2715,7 @@ async function run() {
       checkBrandSigned(),
     )
 
-    await check('4. negative-control mutants (16/16 caught RED)', async () => {
+    await check('4. negative-control mutants (22/22 caught RED)', async () => {
       const swap = (text, from, to) => {
         assert.equal(text.split(from).length, 2, `unique swap target: ${from.slice(0, 70)}`)
         return text.replace(from, () => to)
@@ -2169,31 +2749,55 @@ async function run() {
         [
           'another-browser restore accepts mismatched saved payload',
           ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
-          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '          matched.theme_payload.mode !== \'auto\' &&\n          buildThemeSelectionsEqual(matched.theme_payload, pending.selection)', '          matched.theme_payload.mode !== \'auto\'') },
+          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '          matched.theme_payload.mode !== \'auto\' &&\n          restoredThemeSelectionsMatch(matched.theme_payload, pending.selection)', '          matched.theme_payload.mode !== \'auto\'') },
         ],
         [
-          'reload re-infers Standard A from colours alone (Defect 1 / Probe 4b)',
+          'another-browser restore uses global buildThemeSelectionsEqual (ignores preset color_overrides, CA2-2492 §A)',
           ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
-          {
-            [BUILDER_PAGE]: swap(
-              readRaw(BUILDER_PAGE),
-              '    setActiveBuildThemeProfile(stored.activeBuildThemeProfile)\n    standardThemeHydratedRef.current = false\n    builderOptionsRestoredSessionRef.current = builderOptionsScope',
-              '    setActiveBuildThemeProfile(stored.activeBuildThemeProfile)\n    standardThemeHydratedRef.current = false\n    builderOptionsRestoredSessionRef.current = builderOptionsScope\n    if (!stored.activeBuildThemeProfile && stored.buildThemeSelection.mode !== \'auto\') { void (async () => { const profile = await getStandardTheme(); if (profile?.theme_payload && buildThemeSelectionsEqual(profile.theme_payload, stored.buildThemeSelection)) setActiveBuildThemeProfile({ id: profile.id, name: profile.name, theme_payload: profile.theme_payload }) })() }',
-            ),
-          },
+          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '          matched.theme_payload.mode !== \'auto\' &&\n          restoredThemeSelectionsMatch(matched.theme_payload, pending.selection)', '          matched.theme_payload.mode !== \'auto\' &&\n          buildThemeSelectionsEqual(matched.theme_payload, pending.selection)') },
         ],
         [
-          'another-browser restore with no/invalid profile_id fails to clear pre-hydrated Standard A (Defect 2 / Probes 3c-3d)',
+          'during-lookup same-ID retention uses global buildThemeProfileMatchesSelection (ignores preset color_overrides)',
           ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
-          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), 'if (pending.hasInvalidProfileId || standardThemeHydratedRef.current) {', 'if (false) {') },
+          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '      current?.id === pending.profileId && restoredThemeSelectionsMatch(current.theme_payload, pending.selection)', '      current?.id === pending.profileId && buildThemeProfileMatchesSelection(current, pending.selection)') },
         ],
         [
-          'handleActiveBuildThemeProfileChange does not invalidate in-flight restored lookup (Defect 3 / Probe 3b)',
+          'normalizePresetColorOverrides skips lowercase normalization (CA2-2492 §B false refusal)',
           ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
-          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '    if (profile) saveSessionOnFirstAction()\n    restoredThemeProfileSeqRef.current += 1\n    pendingRestoredThemeProfileRef.current = null', '    if (profile) saveSessionOnFirstAction()') },
+          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '        cleaned[slot] = normalized.toLowerCase()', '        cleaned[slot] = normalized') },
         ],
         [
-          'runThemeDirective retains active saved profile on identical-colour preset (Defect 4 / Probe 4c)',
+          'normalizePresetColorOverrides keeps short invalid #123 hexes (CA2-2492 §B raw-vs-cleaned mismatch)',
+          ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
+          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '      if (/^#[0-9a-fA-F]{6}$/.test(normalized)) {\n        cleaned[slot] = normalized.toLowerCase()\n      }', '      cleaned[slot] = normalized.toLowerCase()') },
+        ],
+        [
+          'profile-less restore clears matching Standard A (CA2-2491 §B.1 regression)',
+          ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
+          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '      if (pending.hasInvalidProfileId) {\n        setActiveBuildThemeProfile(null)\n      } else {\n        setActiveBuildThemeProfile(current => (\n          current && restoredThemeSelectionsMatch(current.theme_payload, pending.selection)\n            ? current\n            : null\n        ))\n      }', '      setActiveBuildThemeProfile(null)') },
+        ],
+        [
+          'invalid explicit profile_id fails to clear hydrated Standard A (CA2-2491 §B.1)',
+          ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
+          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '      if (pending.hasInvalidProfileId) {\n        setActiveBuildThemeProfile(null)', '      if (false && pending.hasInvalidProfileId) {\n        setActiveBuildThemeProfile(null)') },
+        ],
+        [
+          'Standard reload block drops late-reply guard (CA2-2492 §C)',
+          ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
+          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '            standardReloadGuardSeqRef.current === reloadGuardSeq &&\n            !themeSelectionChangedLocallyRef.current &&', '            true &&') },
+        ],
+        [
+          'Standard reload block ignores preset color_overrides (REPAIR-GEMINI-C L9)',
+          ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
+          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '            restoredThemeSelectionsMatch(profile.theme_payload, stored.buildThemeSelection)', '            buildThemeSelectionsEqual(profile.theme_payload, stored.buildThemeSelection)') },
+        ],
+        [
+          'handleActiveBuildThemeProfileChange does not invalidate in-flight restored lookup',
+          ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
+          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '    if (profile) saveSessionOnFirstAction()\n    restoredThemeProfileSeqRef.current += 1\n    standardReloadGuardSeqRef.current += 1\n    pendingRestoredThemeProfileRef.current = null', '    if (profile) saveSessionOnFirstAction()') },
+        ],
+        [
+          'runThemeDirective retains active saved profile on identical-colour preset',
           ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
           { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '    const applyChatThemeSelection = clearAndApplyChatThemeSelection\n', '') },
         ],
@@ -2287,7 +2891,7 @@ async function run() {
     assert.throws(() => undo046BrandOwner(BRAND_ROUTE, dup), /appeared 2 times|expected exact 1/i)
   })
 
-  console.log(`\nPASS — ${passed}/${passed} Piece 046 Studio + cross-side Director 5a53b92c checks passed (0 external sockets)`)
+  console.log(`\nPASS — ${passed}/${passed} Piece 046 Studio + cross-side Director 09cea2c6 checks passed (0 external sockets)`)
 }
 
 await run()

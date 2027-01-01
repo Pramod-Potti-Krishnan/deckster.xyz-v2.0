@@ -74,21 +74,43 @@ export const PIECE_046_HUNKS = {
       '[templateSendOptions, buildThemeSelection, activeBuildThemeProfileForSelection?.id, deckIdentity]',
     ],
     [
-      "          themeSyncRef.current.status === 'idle'\n" +
-      "        ) {\n" +
-      "          standardThemeHydratedRef.current = true\n" +
-      "          setBuildThemeSelection(profile.theme_payload)\n",
-      "          themeSyncRef.current.status === 'idle'\n" +
-      "        ) {\n" +
-      "          setBuildThemeSelection(profile.theme_payload)\n",
-      '          standardThemeHydratedRef.current = true\n',
-    ],
-    [
-      "\n  // Piece 046 (CA2-2481 §C.3 / REPAIR-GEMINI-C): when Director's `restored` theme carries profile_id (e.g. another browser),\n" +
-      "  // match it against the user's saved themes and set that saved theme as the active profile ONLY if its payload matches\n" +
-      "  // the adopted selection (never infer from colours alone; ignore late lookup after local choice, session change, or newer restore).\n" +
-      "  const standardThemeHydratedRef = useRef(false)\n" +
+      "\n  // Piece 046 (CA2-2481 §C.3 / CA2-2491 / CA2-2492 / REPAIR-GEMINI-C): when Director's `restored` theme carries profile_id\n" +
+      "  // (e.g. another browser), match it against the user's saved themes and set that saved theme as the active profile ONLY if\n" +
+      "  // its payload matches the adopted selection (including preset color_overrides after Director-equivalent cleanup; never infer\n" +
+      "  // another saved theme from colours alone; ignore late lookup after local choice, session change, or newer restore).\n" +
+      "  const normalizePresetColorOverrides = (\n" +
+      "    overrides: Record<string, string> | undefined,\n" +
+      "  ): Record<string, string> => {\n" +
+      "    const cleaned: Record<string, string> = {}\n" +
+      "    if (!overrides || typeof overrides !== 'object') return cleaned\n" +
+      "    for (const [slot, value] of Object.entries(overrides)) {\n" +
+      "      if (typeof value !== 'string') continue\n" +
+      "      const trimmed = value.trim()\n" +
+      "      if (!trimmed) continue\n" +
+      "      const normalized = trimmed.startsWith('#') ? trimmed : `#${trimmed}`\n" +
+      "      if (/^#[0-9a-fA-F]{6}$/.test(normalized)) {\n" +
+      "        cleaned[slot] = normalized.toLowerCase()\n" +
+      "      }\n" +
+      "    }\n" +
+      "    return cleaned\n" +
+      "  }\n" +
+      "  const restoredThemeSelectionsMatch = (\n" +
+      "    a: BuildThemeSelection,\n" +
+      "    b: BuildThemeSelection,\n" +
+      "  ): boolean => {\n" +
+      "    if (!buildThemeSelectionsEqual(a, b)) return false\n" +
+      "    if (a.mode !== 'preset') return true\n" +
+      "    const aOverrides = normalizePresetColorOverrides(a.color_overrides)\n" +
+      "    const bOverrides = normalizePresetColorOverrides(b.color_overrides)\n" +
+      "    const aKeys = Object.keys(aOverrides)\n" +
+      "    const bKeys = Object.keys(bOverrides)\n" +
+      "    if (aKeys.length !== bKeys.length) return false\n" +
+      "    return aKeys.every(\n" +
+      "      (slot) => Object.prototype.hasOwnProperty.call(bOverrides, slot) && bOverrides[slot] === aOverrides[slot],\n" +
+      "    )\n" +
+      "  }\n" +
       "  const restoredThemeProfileSeqRef = useRef(0)\n" +
+      "  const standardReloadGuardSeqRef = useRef(0)\n" +
       "  const pendingRestoredThemeProfileRef = useRef<{\n" +
       "    seq: number\n" +
       "    profileId: string | null\n" +
@@ -96,6 +118,11 @@ export const PIECE_046_HUNKS = {
       "    selection: BuildThemeSelection\n" +
       "    sessionId: string | null\n" +
       "  } | null>(null)\n" +
+      "  useEffect(() => {\n" +
+      "    if (themeSelectionChangedLocallyRef.current) {\n" +
+      "      standardReloadGuardSeqRef.current += 1\n" +
+      "    }\n" +
+      "  }, [buildThemeSelection])\n" +
       "  const captureRestoredThemeProfile = useCallback((message: DirectorMessage) => {\n" +
       "    if (themeSelectionChangedLocallyRef.current) return\n" +
       "    const step = advanceThemeRestoreGate(themeRestoreGateRef.current, themeRestoreSessionRef.current, message)\n" +
@@ -104,6 +131,7 @@ export const PIECE_046_HUNKS = {
       "    const seq = ++restoredThemeProfileSeqRef.current\n" +
       "    const selection = restoredAdoptedSelection(restore)\n" +
       "    if (!selection || selection.mode === 'auto') {\n" +
+      "      standardReloadGuardSeqRef.current += 1\n" +
       "      pendingRestoredThemeProfileRef.current = null\n" +
       "      return\n" +
       "    }\n" +
@@ -112,6 +140,13 @@ export const PIECE_046_HUNKS = {
       "      : null\n" +
       "    const profileId = normalizeThemeProfileId(rawTheme?.profile_id)\n" +
       "    const hasInvalidProfileId = Boolean(rawTheme && rawTheme.profile_id != null && !profileId)\n" +
+      "    if (\n" +
+      "      profileId ||\n" +
+      "      hasInvalidProfileId ||\n" +
+      "      !restoredThemeSelectionsMatch(selection, buildThemeSelectionRef.current)\n" +
+      "    ) {\n" +
+      "      standardReloadGuardSeqRef.current += 1\n" +
+      "    }\n" +
       "    pendingRestoredThemeProfileRef.current = {\n" +
       "      seq,\n" +
       "      profileId: profileId ?? null,\n" +
@@ -127,7 +162,7 @@ export const PIECE_046_HUNKS = {
       "      restoredThemeProfileSeqRef.current !== pending.seq ||\n" +
       "      themeSelectionChangedLocallyRef.current ||\n" +
       "      themeRestoreSessionRef.current !== pending.sessionId ||\n" +
-      "      !buildThemeSelectionsEqual(buildThemeSelectionRef.current, pending.selection)\n" +
+      "      !restoredThemeSelectionsMatch(buildThemeSelectionRef.current, pending.selection)\n" +
       "    ) {\n" +
       "      if (pendingRestoredThemeProfileRef.current === pending) {\n" +
       "        pendingRestoredThemeProfileRef.current = null\n" +
@@ -138,15 +173,19 @@ export const PIECE_046_HUNKS = {
       "      if (pendingRestoredThemeProfileRef.current === pending) {\n" +
       "        pendingRestoredThemeProfileRef.current = null\n" +
       "      }\n" +
-      "      if (pending.hasInvalidProfileId || standardThemeHydratedRef.current) {\n" +
-      "        standardThemeHydratedRef.current = false\n" +
+      "      if (pending.hasInvalidProfileId) {\n" +
       "        setActiveBuildThemeProfile(null)\n" +
+      "      } else {\n" +
+      "        setActiveBuildThemeProfile(current => (\n" +
+      "          current && restoredThemeSelectionsMatch(current.theme_payload, pending.selection)\n" +
+      "            ? current\n" +
+      "            : null\n" +
+      "        ))\n" +
       "      }\n" +
       "      return\n" +
       "    }\n" +
-      "    standardThemeHydratedRef.current = false\n" +
       "    setActiveBuildThemeProfile(current => (\n" +
-      "      current?.id === pending.profileId && buildThemeProfileMatchesSelection(current, pending.selection)\n" +
+      "      current?.id === pending.profileId && restoredThemeSelectionsMatch(current.theme_payload, pending.selection)\n" +
       "        ? current\n" +
       "        : null\n" +
       "    ))\n" +
@@ -162,7 +201,7 @@ export const PIECE_046_HUNKS = {
       "          restoredThemeProfileSeqRef.current !== pending.seq ||\n" +
       "          themeSelectionChangedLocallyRef.current ||\n" +
       "          themeRestoreSessionRef.current !== pending.sessionId ||\n" +
-      "          !buildThemeSelectionsEqual(buildThemeSelectionRef.current, pending.selection)\n" +
+      "          !restoredThemeSelectionsMatch(buildThemeSelectionRef.current, pending.selection)\n" +
       "        ) {\n" +
       "          return\n" +
       "        }\n" +
@@ -170,7 +209,7 @@ export const PIECE_046_HUNKS = {
       "        if (\n" +
       "          matched?.theme_payload &&\n" +
       "          matched.theme_payload.mode !== 'auto' &&\n" +
-      "          buildThemeSelectionsEqual(matched.theme_payload, pending.selection)\n" +
+      "          restoredThemeSelectionsMatch(matched.theme_payload, pending.selection)\n" +
       "        ) {\n" +
       "          setActiveBuildThemeProfile({\n" +
       "            id: matched.id,\n" +
@@ -189,7 +228,7 @@ export const PIECE_046_HUNKS = {
       "          restoredThemeProfileSeqRef.current !== pending.seq ||\n" +
       "          themeSelectionChangedLocallyRef.current ||\n" +
       "          themeRestoreSessionRef.current !== pending.sessionId ||\n" +
-      "          !buildThemeSelectionsEqual(buildThemeSelectionRef.current, pending.selection)\n" +
+      "          !restoredThemeSelectionsMatch(buildThemeSelectionRef.current, pending.selection)\n" +
       "        ) {\n" +
       "          return\n" +
       "        }\n" +
@@ -204,37 +243,28 @@ export const PIECE_046_HUNKS = {
       'pendingRestoredThemeProfileRef',
     ],
     [
-      "      setBuildThemeSelection({ mode: 'auto' })\n" +
-      "      setActiveBuildThemeProfile(null)\n" +
-      "      standardThemeHydratedRef.current = false\n" +
-      "      return\n" +
-      "    }\n\n" +
-      "    const stored = readBuilderSessionOptions(builderCacheOwner, currentSessionId)\n",
-      "      setBuildThemeSelection({ mode: 'auto' })\n" +
-      "      setActiveBuildThemeProfile(null)\n" +
-      "      return\n" +
-      "    }\n\n" +
-      "    let cancelled = false\n" +
-      "    const stored = readBuilderSessionOptions(builderCacheOwner, currentSessionId)\n",
-      "      setActiveBuildThemeProfile(null)\n      standardThemeHydratedRef.current = false\n",
-    ],
-    [
-      "    setActiveBuildThemeProfile(stored.activeBuildThemeProfile)\n" +
-      "    standardThemeHydratedRef.current = false\n" +
-      "    builderOptionsRestoredSessionRef.current = builderOptionsScope\n" +
-      "  }, [\n" +
-      "    builderCacheOwner,\n" +
-      "    builderOptionsScope,\n" +
-      "    currentSessionId,\n" +
-      "    isAuthLoading,\n" +
-      "  ])\n",
-      "    setActiveBuildThemeProfile(stored.activeBuildThemeProfile)\n" +
-      "    builderOptionsRestoredSessionRef.current = builderOptionsScope\n\n" +
-      "    if (\n" +
-      "      !stored.activeBuildThemeProfile &&\n" +
-      "      stored.buildThemeSelection.mode !== 'auto' &&\n" +
-      "      !themeSearchOverride\n" +
-      "    ) {\n" +
+      "      const reloadGuardSeq = standardReloadGuardSeqRef.current\n" +
+      "      void (async () => {\n" +
+      "        try {\n" +
+      "          const profile = await getStandardTheme()\n" +
+      "          if (\n" +
+      "            !cancelled &&\n" +
+      "            standardReloadGuardSeqRef.current === reloadGuardSeq &&\n" +
+      "            !themeSelectionChangedLocallyRef.current &&\n" +
+      "            profile?.theme_payload &&\n" +
+      "            profile.theme_payload.mode !== 'auto' &&\n" +
+      "            restoredThemeSelectionsMatch(profile.theme_payload, stored.buildThemeSelection)\n" +
+      "          ) {\n" +
+      "            setActiveBuildThemeProfile((current) => current ?? {\n" +
+      "              id: profile.id,\n" +
+      "              name: profile.name,\n" +
+      "              theme_payload: profile.theme_payload,\n" +
+      "            })\n" +
+      "          }\n" +
+      "        } catch {\n" +
+      "          // Standard-theme reload lookup is best-effort.\n" +
+      "        }\n" +
+      "      })()\n",
       "      void (async () => {\n" +
       "        const profile = await getStandardTheme()\n" +
       "        if (\n" +
@@ -249,27 +279,15 @@ export const PIECE_046_HUNKS = {
       "            theme_payload: profile.theme_payload,\n" +
       "          })\n" +
       "        }\n" +
-      "      })()\n" +
-      "    }\n\n" +
-      "    return () => {\n" +
-      "      cancelled = true\n" +
-      "    }\n" +
-      "  }, [\n" +
-      "    builderCacheOwner,\n" +
-      "    builderOptionsScope,\n" +
-      "    currentSessionId,\n" +
-      "    getStandardTheme,\n" +
-      "    isAuthLoading,\n" +
-      "    themeSearchOverride,\n" +
-      "  ])\n",
-      "    setActiveBuildThemeProfile(stored.activeBuildThemeProfile)\n    standardThemeHydratedRef.current = false\n",
+      "      })()\n",
+      'const reloadGuardSeq = standardReloadGuardSeqRef.current',
     ],
     [
       "    // Choosing a saved theme is an action; clearing the profile (also sent on every keystroke of the brand-colour field) is not.\n" +
       "    if (profile) saveSessionOnFirstAction()\n" +
       "    restoredThemeProfileSeqRef.current += 1\n" +
+      "    standardReloadGuardSeqRef.current += 1\n" +
       "    pendingRestoredThemeProfileRef.current = null\n" +
-      "    standardThemeHydratedRef.current = false\n" +
       "    setActiveBuildThemeProfile(profile)\n",
       "    // Choosing a saved theme is an action; clearing the profile (also sent on every keystroke of the brand-colour field) is not.\n" +
       "    if (profile) saveSessionOnFirstAction()\n" +
@@ -330,6 +348,9 @@ export const PIECE_046_HUNKS = {
       "    return carried\n" +
       "  }\n" +
       "  const clearAndApplyChatThemeSelection = (next: BuildThemeSelection): BuildThemeSelection => {\n" +
+      "    restoredThemeProfileSeqRef.current += 1\n" +
+      "    standardReloadGuardSeqRef.current += 1\n" +
+      "    pendingRestoredThemeProfileRef.current = null\n" +
       "    setActiveBuildThemeProfile(null)\n" +
       "    return applyChatThemeSelection(next)\n" +
       "  }\n" +
@@ -490,6 +511,19 @@ export const PIECE_046_HUNKS = {
       "  for (const rel of BUILD_GUARD_054_FILES) {\n" +
       "    const current = stripVersionCheck060(rel, readFile(rel))\n",
       "  for (const rel of BUILD_GUARD_054_FILES) {\n    const current = stripVersionCheck060(rel, undo046BrandOwner(rel, readFile(rel)))",
+    ],
+  ],
+  'scripts/test-studio-theme-own-choice.mjs': [
+    [
+      "const registry = await import('./studio-later-changes.mjs')\n" +
+      "const { undo046BrandOwner } = await import('./studio-046-brand-owner-strip.mjs')\n",
+      "const registry = await import('./studio-later-changes.mjs')\n",
+      "await import('./studio-046-brand-owner-strip.mjs')",
+    ],
+    [
+      "  assert.ok(count(undo046BrandOwner(PAGE, page), '        theme: buildThemeSelection,') >= 1, 'the send still carries the page\\'s selection: Auto kept means Auto sent')\n",
+      "  assert.ok(count(page, '        theme: buildThemeSelection,') >= 1, 'the send still carries the page\\'s selection: Auto kept means Auto sent')\n",
+      'count(undo046BrandOwner(PAGE, page),',
     ],
   ],
 }

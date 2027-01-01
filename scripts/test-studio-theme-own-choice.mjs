@@ -78,6 +78,7 @@ async function check(label, fn) {
 
 step('load: the later-changes registry, the strip module and the chat harness')
 const registry = await import('./studio-later-changes.mjs')
+const { undo046BrandOwner } = await import('./studio-046-brand-owner-strip.mjs')
 const stripModule = await import('./studio-theme-own-choice-strip.mjs')
 const { stripThemeOwnChoice, BASE_COMMIT, THEME_OWN_CHOICE_FILES, THEME_OWN_CHOICE_SCOPE_FILES, THEME_OWN_CHOICE_ENV_BLOCK, THEME_OWN_CHOICE_SUBJECT, THEME_OWN_CHOICE_MARKER_RE, THEME_OWN_CHOICE_PIN_EDITS } = stripModule
 /** The strips of every change registered AFTER this one (below this change's strip in LATER_STRIPS), applied first: the identity checks read a file as this change left it. */
@@ -325,7 +326,7 @@ function wiringSuite(src) {
   // the restore lib only re-exports; the page's sends are still `theme: buildThemeSelection`
   assert.equal(restoreLib.split('\n').filter(line => THEME_OWN_CHOICE_MARKER_RE.test(line)).length, 1)
   assert.match(restoreLib, /^export \* from '\.\/studio-theme-own-choice' \/\/ THEME-OWN-CHOICE/m)
-  assert.ok(count(page, '        theme: buildThemeSelection,') >= 1, 'the send still carries the page\'s selection: Auto kept means Auto sent')
+  assert.ok(count(undo046BrandOwner(PAGE, page), '        theme: buildThemeSelection,') >= 1, 'the send still carries the page\'s selection: Auto kept means Auto sent')
   // the lib: pure, one global, no copy
   assert.deepEqual([...lib.matchAll(/^import .*$/gm)].map(m => m[0]), ["import type { BuildThemeSelection } from '@/lib/theme-builder'"], 'the lib imports one type and nothing else')
   assert.doesNotMatch(lib.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, ''), /\b(fetch|XMLHttpRequest|WebSocket|localStorage|document|window|toast|Date\.now|Math\.random|setTimeout)\b/, 'no network, timer, clock or other global')

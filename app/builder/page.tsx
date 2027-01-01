@@ -990,7 +990,6 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
           // doing so invalidates an in-flight element for a display-only label.
           themeSyncRef.current.status === 'idle'
         ) {
-          standardThemeHydratedRef.current = true
           setBuildThemeSelection(profile.theme_payload)
           setActiveBuildThemeProfile({
             id: profile.id,
@@ -1004,11 +1003,43 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     })()
   }, [user, isAuthLoading, themeSearchOverride, buildThemeSelection.mode, getStandardTheme])
 
-  // Piece 046 (CA2-2481 §C.3 / REPAIR-GEMINI-C): when Director's `restored` theme carries profile_id (e.g. another browser),
-  // match it against the user's saved themes and set that saved theme as the active profile ONLY if its payload matches
-  // the adopted selection (never infer from colours alone; ignore late lookup after local choice, session change, or newer restore).
-  const standardThemeHydratedRef = useRef(false)
+  // Piece 046 (CA2-2481 §C.3 / CA2-2491 / CA2-2492 / REPAIR-GEMINI-C): when Director's `restored` theme carries profile_id
+  // (e.g. another browser), match it against the user's saved themes and set that saved theme as the active profile ONLY if
+  // its payload matches the adopted selection (including preset color_overrides after Director-equivalent cleanup; never infer
+  // another saved theme from colours alone; ignore late lookup after local choice, session change, or newer restore).
+  const normalizePresetColorOverrides = (
+    overrides: Record<string, string> | undefined,
+  ): Record<string, string> => {
+    const cleaned: Record<string, string> = {}
+    if (!overrides || typeof overrides !== 'object') return cleaned
+    for (const [slot, value] of Object.entries(overrides)) {
+      if (typeof value !== 'string') continue
+      const trimmed = value.trim()
+      if (!trimmed) continue
+      const normalized = trimmed.startsWith('#') ? trimmed : `#${trimmed}`
+      if (/^#[0-9a-fA-F]{6}$/.test(normalized)) {
+        cleaned[slot] = normalized.toLowerCase()
+      }
+    }
+    return cleaned
+  }
+  const restoredThemeSelectionsMatch = (
+    a: BuildThemeSelection,
+    b: BuildThemeSelection,
+  ): boolean => {
+    if (!buildThemeSelectionsEqual(a, b)) return false
+    if (a.mode !== 'preset') return true
+    const aOverrides = normalizePresetColorOverrides(a.color_overrides)
+    const bOverrides = normalizePresetColorOverrides(b.color_overrides)
+    const aKeys = Object.keys(aOverrides)
+    const bKeys = Object.keys(bOverrides)
+    if (aKeys.length !== bKeys.length) return false
+    return aKeys.every(
+      (slot) => Object.prototype.hasOwnProperty.call(bOverrides, slot) && bOverrides[slot] === aOverrides[slot],
+    )
+  }
   const restoredThemeProfileSeqRef = useRef(0)
+  const standardReloadGuardSeqRef = useRef(0)
   const pendingRestoredThemeProfileRef = useRef<{
     seq: number
     profileId: string | null
@@ -1016,6 +1047,11 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     selection: BuildThemeSelection
     sessionId: string | null
   } | null>(null)
+  useEffect(() => {
+    if (themeSelectionChangedLocallyRef.current) {
+      standardReloadGuardSeqRef.current += 1
+    }
+  }, [buildThemeSelection])
   const captureRestoredThemeProfile = useCallback((message: DirectorMessage) => {
     if (themeSelectionChangedLocallyRef.current) return
     const step = advanceThemeRestoreGate(themeRestoreGateRef.current, themeRestoreSessionRef.current, message)
@@ -1024,6 +1060,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     const seq = ++restoredThemeProfileSeqRef.current
     const selection = restoredAdoptedSelection(restore)
     if (!selection || selection.mode === 'auto') {
+      standardReloadGuardSeqRef.current += 1
       pendingRestoredThemeProfileRef.current = null
       return
     }
@@ -1032,6 +1069,13 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       : null
     const profileId = normalizeThemeProfileId(rawTheme?.profile_id)
     const hasInvalidProfileId = Boolean(rawTheme && rawTheme.profile_id != null && !profileId)
+    if (
+      profileId ||
+      hasInvalidProfileId ||
+      !restoredThemeSelectionsMatch(selection, buildThemeSelectionRef.current)
+    ) {
+      standardReloadGuardSeqRef.current += 1
+    }
     pendingRestoredThemeProfileRef.current = {
       seq,
       profileId: profileId ?? null,
@@ -1047,7 +1091,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       restoredThemeProfileSeqRef.current !== pending.seq ||
       themeSelectionChangedLocallyRef.current ||
       themeRestoreSessionRef.current !== pending.sessionId ||
-      !buildThemeSelectionsEqual(buildThemeSelectionRef.current, pending.selection)
+      !restoredThemeSelectionsMatch(buildThemeSelectionRef.current, pending.selection)
     ) {
       if (pendingRestoredThemeProfileRef.current === pending) {
         pendingRestoredThemeProfileRef.current = null
@@ -1058,15 +1102,19 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       if (pendingRestoredThemeProfileRef.current === pending) {
         pendingRestoredThemeProfileRef.current = null
       }
-      if (pending.hasInvalidProfileId || standardThemeHydratedRef.current) {
-        standardThemeHydratedRef.current = false
+      if (pending.hasInvalidProfileId) {
         setActiveBuildThemeProfile(null)
+      } else {
+        setActiveBuildThemeProfile(current => (
+          current && restoredThemeSelectionsMatch(current.theme_payload, pending.selection)
+            ? current
+            : null
+        ))
       }
       return
     }
-    standardThemeHydratedRef.current = false
     setActiveBuildThemeProfile(current => (
-      current?.id === pending.profileId && buildThemeProfileMatchesSelection(current, pending.selection)
+      current?.id === pending.profileId && restoredThemeSelectionsMatch(current.theme_payload, pending.selection)
         ? current
         : null
     ))
@@ -1082,7 +1130,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
           restoredThemeProfileSeqRef.current !== pending.seq ||
           themeSelectionChangedLocallyRef.current ||
           themeRestoreSessionRef.current !== pending.sessionId ||
-          !buildThemeSelectionsEqual(buildThemeSelectionRef.current, pending.selection)
+          !restoredThemeSelectionsMatch(buildThemeSelectionRef.current, pending.selection)
         ) {
           return
         }
@@ -1090,7 +1138,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         if (
           matched?.theme_payload &&
           matched.theme_payload.mode !== 'auto' &&
-          buildThemeSelectionsEqual(matched.theme_payload, pending.selection)
+          restoredThemeSelectionsMatch(matched.theme_payload, pending.selection)
         ) {
           setActiveBuildThemeProfile({
             id: matched.id,
@@ -1109,7 +1157,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
           restoredThemeProfileSeqRef.current !== pending.seq ||
           themeSelectionChangedLocallyRef.current ||
           themeRestoreSessionRef.current !== pending.sessionId ||
-          !buildThemeSelectionsEqual(buildThemeSelectionRef.current, pending.selection)
+          !restoredThemeSelectionsMatch(buildThemeSelectionRef.current, pending.selection)
         ) {
           return
         }
@@ -2228,23 +2276,57 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       setActiveTemplate(null)
       setBuildThemeSelection({ mode: 'auto' })
       setActiveBuildThemeProfile(null)
-      standardThemeHydratedRef.current = false
       return
     }
 
+    let cancelled = false
     const stored = readBuilderSessionOptions(builderCacheOwner, currentSessionId)
     skipBuilderOptionsPersistRef.current = builderOptionsScope
     setActiveTemplate(stored.activeTemplate)
     setBuildThemeSelection(stored.buildThemeSelection)
     if (process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true') buildThemeSelectionRef.current = stored.buildThemeSelection // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
     setActiveBuildThemeProfile(stored.activeBuildThemeProfile)
-    standardThemeHydratedRef.current = false
     builderOptionsRestoredSessionRef.current = builderOptionsScope
+
+    if (
+      !stored.activeBuildThemeProfile &&
+      stored.buildThemeSelection.mode !== 'auto' &&
+      !themeSearchOverride
+    ) {
+      const reloadGuardSeq = standardReloadGuardSeqRef.current
+      void (async () => {
+        try {
+          const profile = await getStandardTheme()
+          if (
+            !cancelled &&
+            standardReloadGuardSeqRef.current === reloadGuardSeq &&
+            !themeSelectionChangedLocallyRef.current &&
+            profile?.theme_payload &&
+            profile.theme_payload.mode !== 'auto' &&
+            restoredThemeSelectionsMatch(profile.theme_payload, stored.buildThemeSelection)
+          ) {
+            setActiveBuildThemeProfile((current) => current ?? {
+              id: profile.id,
+              name: profile.name,
+              theme_payload: profile.theme_payload,
+            })
+          }
+        } catch {
+          // Standard-theme reload lookup is best-effort.
+        }
+      })()
+    }
+
+    return () => {
+      cancelled = true
+    }
   }, [
     builderCacheOwner,
     builderOptionsScope,
     currentSessionId,
+    getStandardTheme,
     isAuthLoading,
+    themeSearchOverride,
   ])
 
   useEffect(() => {
@@ -2386,8 +2468,8 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     // Choosing a saved theme is an action; clearing the profile (also sent on every keystroke of the brand-colour field) is not.
     if (profile) saveSessionOnFirstAction()
     restoredThemeProfileSeqRef.current += 1
+    standardReloadGuardSeqRef.current += 1
     pendingRestoredThemeProfileRef.current = null
-    standardThemeHydratedRef.current = false
     setActiveBuildThemeProfile(profile)
   }, [toast, saveSessionOnFirstAction])
 
@@ -5759,6 +5841,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     return carried
   }
   const clearAndApplyChatThemeSelection = (next: BuildThemeSelection): BuildThemeSelection => {
+    restoredThemeProfileSeqRef.current += 1
+    standardReloadGuardSeqRef.current += 1
+    pendingRestoredThemeProfileRef.current = null
     setActiveBuildThemeProfile(null)
     return applyChatThemeSelection(next)
   }
