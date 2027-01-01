@@ -469,13 +469,24 @@ function extractPageHarness(overrides = {}) {
   const captureRestoredCb = findVarInit('captureRestoredThemeProfile')
   assert.ok(ts.isCallExpression(captureRestoredCb) && captureRestoredCb.expression.getText(sf) === 'useCallback')
 
+  const standardHydrateEffectFn = findEffectContaining('const profile = await getStandardTheme()', 'standardHydrate')
   const restoredProfileEffectFn = findEffectContaining('pendingRestoredThemeProfileRef.current', 'restoredProfileLookup')
+  const sessionOptionsRestoreEffectFn = findEffectContaining('readBuilderSessionOptions(builderCacheOwner, currentSessionId)', 'sessionOptionsRestore')
 
   const handleBuildThemeCb = findVarInit('handleBuildThemeChange')
   assert.ok(ts.isCallExpression(handleBuildThemeCb) && handleBuildThemeCb.expression.getText(sf) === 'useCallback')
   const handleActiveProfileCb = findVarInit('handleActiveBuildThemeProfileChange')
   assert.ok(ts.isCallExpression(handleActiveProfileCb) && handleActiveProfileCb.expression.getText(sf) === 'useCallback')
   const applyChatThemeFn = findVarInit('applyChatThemeSelection')
+  const clearAndApplyChatThemeFn = findVarInit('clearAndApplyChatThemeSelection')
+
+  const themeExportRunnerAssign = findNode(
+    n => ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && n.left.getText(sf) === 'themeExportDirectiveRunnerRef.current',
+    'themeExportDirectiveRunnerRef.current assignment',
+  )
+  assert.ok(ts.isConditionalExpression(themeExportRunnerAssign.right))
+  const themeExportRunnerFn = themeExportRunnerAssign.right.whenFalse
 
   const themeSyncTargetAssign = findNode(
     n => ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken
@@ -520,6 +531,7 @@ export function createPageSession(deps: any) {
     syncingTheme,
     IDLE_THEME_SYNC,
     buildSessionHandoffRequest,
+    getStandardTheme,
     listThemes,
     sendThemeSelection,
     sessionStorageImpl,
@@ -563,6 +575,11 @@ export function createPageSession(deps: any) {
   let templateOverrides: any = {};
   let studioShell = true;
   let authScopeUserId = user.id;
+  let builderCacheOwner = user.id;
+  let currentSessionId: string | null = deps.sessionId ?? null;
+  let builderOptionsScope: string | null = currentSessionId ? (user.id + ':' + currentSessionId) : null;
+  let themeSearchOverride = false;
+  const setActiveTemplate = (next: any) => { activeTemplate = typeof next === 'function' ? next(activeTemplate) : next; };
 
   const buildThemeSelectionRef: any = { current: buildThemeSelection };
   const themeSyncRef: any = { current: themeSync };
@@ -574,8 +591,12 @@ export function createPageSession(deps: any) {
   const themeSelectionChangedLocallyRef: any = { current: false };
   const isBuildMutatingRef: any = { current: false };
   const templateSelectionLockedRef: any = { current: false };
+  const standardThemeLoadedRef: any = { current: false };
+  const standardThemeHydratedRef: any = { current: false };
   const restoredThemeProfileSeqRef: any = { current: 0 };
   const pendingRestoredThemeProfileRef: any = { current: null };
+  const builderOptionsRestoredSessionRef: any = { current: null };
+  const skipBuilderOptionsPersistRef: any = { current: null };
   const themeSyncTargetRef: any = { current: null };
 
   const setBuildThemeSelection = (next: any) => {
@@ -613,10 +634,42 @@ export function createPageSession(deps: any) {
 
   const observeThemeRestoreFrame = ${getText(observeRestoreCb.arguments[0])};
   const captureRestoredThemeProfile = ${getText(captureRestoredCb.arguments[0])};
+  const runStandardHydrateEffect = ${getText(standardHydrateEffectFn)};
   const runRestoredProfileEffect = ${getText(restoredProfileEffectFn)};
+  const runSessionOptionsRestoreEffect = ${getText(sessionOptionsRestoreEffectFn)};
   const handleBuildThemeChange = ${getText(handleBuildThemeCb.arguments[0])};
   const handleActiveBuildThemeProfileChange = ${getText(handleActiveProfileCb.arguments[0])};
   const applyChatThemeSelection = ${getText(applyChatThemeFn)};
+  const clearAndApplyChatThemeSelection = ${getText(clearAndApplyChatThemeFn)};
+  const chatThemeExportInFlightRef: any = { current: { theme: false, export: false } };
+  const elementDirectiveGenerationOwnerRef: any = { current: { sessionId: deps.sessionId ?? null, presentationId: effectivePresentationId } };
+  const isGeneratingFinal = false;
+  const isGeneratingStrawman = false;
+  const templateReuseAwaitingInput = false;
+  const sendElementDirectiveResult = () => true;
+  const runExportDirective = async () => ({ status: 'done' });
+  const effectivePresentationUrl = null;
+  const effectiveSlideCount = 0;
+  const currentStage = 0;
+  const finalPresentationId = null;
+  const finalPresentationUrl = null;
+  const studioPartialMetadata = null;
+  const effectiveBuildNarrationEnabled = false;
+  const buildNarration: any = null;
+  const downloadPDF = async () => {};
+  const downloadPPTX = async () => {};
+  let capturedThemeDirectiveApply: any = null;
+  const runThemeDirective = async (_message: any, _owner: any, d: any) => {
+    capturedThemeDirectiveApply = d.apply;
+    return { status: 'applied' };
+  };
+  const themeExportRunner = ${getText(themeExportRunnerFn)};
+  const applyThemeDirectiveSelection = (next: any) => {
+    capturedThemeDirectiveApply = null;
+    themeExportRunner({ type: 'theme_directive', payload: { directive_id: 'td-046', theme: next } }, { isCurrent: () => true });
+    chatThemeExportInFlightRef.current.theme = false;
+    return capturedThemeDirectiveApply(next);
+  };
   const requestThemeSyncForPresentation = ${getText(requestThemeSyncCb.arguments[0])};
 
   const buildHandoffs = (pending: any, userId: string, sourceSessionId: string, newSessionId: string, idempotencyKey: string, attachedFiles: any[] = [], attachments: any[] = []) => {
@@ -639,13 +692,29 @@ export function createPageSession(deps: any) {
     }),
     setPresentationId: (id: string | null) => { effectivePresentationId = id; recomputeDerived(); },
     hydrateStandard: (profile: any) => {
+      standardThemeHydratedRef.current = true;
       setBuildThemeSelection(profile.theme_payload);
       setActiveBuildThemeProfile({ id: profile.id, name: profile.name, theme_payload: profile.theme_payload });
       recomputeDerived();
     },
+    runStandardHydrateEffect: async () => {
+      const cleanup = runStandardHydrateEffect();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      recomputeDerived();
+      return cleanup;
+    },
+    runSessionOptionsRestoreEffect: async () => {
+      const cleanup = runSessionOptionsRestoreEffect();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      recomputeDerived();
+      return cleanup;
+    },
     handleBuildThemeChange: (next: any) => { handleBuildThemeChange(next); return recomputeDerived(); },
     handleActiveBuildThemeProfileChange: (prof: any) => { handleActiveBuildThemeProfileChange(prof); return recomputeDerived(); },
     applyChatThemeSelection: (next: any) => { const r = applyChatThemeSelection(next); recomputeDerived(); return r; },
+    applyThemeDirectiveSelection: (next: any) => { const r = applyThemeDirectiveSelection(next); recomputeDerived(); return r; },
     setActiveBuildThemeProfileRaw: (prof: any) => { setActiveBuildThemeProfile(prof); recomputeDerived(); },
     deliverRestoredFrame: async (frame: any) => {
       if (frame.type === 'theme_sync' && frame.payload.status === 'restored') captureRestoredThemeProfile(frame);
@@ -716,6 +785,7 @@ export function createPageSession(deps: any) {
     createSession: ({
       sessionId = 'sess-046',
       presentationId = null,
+      getStandardTheme = async () => null,
       listThemes = async () => ({ themes: [], count: 0 }),
       storageMap = new Map(),
       initialBuildTheme = { mode: 'auto' },
@@ -747,6 +817,7 @@ export function createPageSession(deps: any) {
         syncingTheme: themeSync.syncingTheme,
         IDLE_THEME_SYNC: themeSync.IDLE_THEME_SYNC,
         buildSessionHandoffRequest: manualWorkflow.buildSessionHandoffRequest,
+        getStandardTheme,
         listThemes,
         sendThemeSelection: (theme, requestId, pid) => {
           sentSetThemes.push({ theme: plain(theme), requestId, presentationId: pid })
@@ -1279,6 +1350,41 @@ async function checkCrossSideEndToEnd(runDirectorBatch, overrides = {}) {
   assert.deepEqual(plain(c3Handoffs.pendingSubmission.theme), { ...PROFILE_B.theme_payload, profile_id: PROFILE_B.id })
   c3.session.clearTimers()
 
+  // Case 3b (Defect 1 / Probe 4b regression): Explicit preset with SAME colours as Standard A -> reload MUST NOT re-infer Standard A!
+  {
+    const explicitPresetStorage = new Map()
+    let standardReloadLookups = 0
+    const c3Write = page.createSession({ sessionId: 'sess-c3b', presentationId: 'pres-c3b', storageMap: explicitPresetStorage })
+    const ci3b = mountRealChatInput({
+      env: { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', NEXT_PUBLIC_STUDIO_UPLOAD_FORMATS_NARROW: 'true' },
+      savedThemes: [PROFILE_A, PROFILE_B],
+      pageSession: c3Write.session,
+      overrides,
+    })
+    await ci3b.getMenu().menu.onRefresh()
+    // User explicitly picks plain preset `corporate_light` (identical colours to Standard Theme A!)
+    ci3b.getMenu().menu.onPreset('corporate_light')
+    assert.equal(c3Write.session.getState().activeBuildThemeProfileForSelection, null)
+    c3Write.session.persistSessionOptions(USER_1, 'sess-c3b')
+    c3Write.session.clearTimers()
+
+    const c3Reload = page.createSession({
+      sessionId: 'sess-c3b',
+      presentationId: 'pres-c3b',
+      storageMap: explicitPresetStorage,
+      getStandardTheme: async () => {
+        standardReloadLookups += 1
+        return PROFILE_A
+      },
+    })
+    await c3Reload.session.runSessionOptionsRestoreEffect()
+    assert.equal(standardReloadLookups, 0, 'Case 3b: reload must NOT query getStandardTheme to infer profile_id from colours')
+    assert.equal(c3Reload.session.getState().activeBuildThemeProfile, null, 'Case 3b: activeBuildThemeProfile stays null after reload')
+    assert.equal(c3Reload.session.getState().activeBuildThemeProfileForSelection, null)
+    assert.equal('profile_id' in c3Reload.session.getState().buildSendOptions.theme, false, 'Case 3b: post-reload explicit preset sends NO profile_id')
+    c3Reload.session.clearTimers()
+  }
+
   // ---------------------------------------------------------------------------
   // CASE 4: B picked / saved through chat (real lib/studio-chat-parity-themes.ts)
   // ---------------------------------------------------------------------------
@@ -1331,6 +1437,19 @@ async function checkCrossSideEndToEnd(runDirectorBatch, overrides = {}) {
   assert.deepEqual(c4SaveTheme, { mode: 'custom', primary_hex: '#224466', profile_id: 'prof-chat-saved-1' }, 'Case 4b: chat save_theme outgoing carries new profile_id')
   assert.equal(typeof parityLib.chatParityResult, 'function')
   c4.session.clearTimers()
+
+  // Case 4c (Defect 4 / Probe 4c regression): Chat theme_directive (runThemeDirective) applying an explicit preset
+  // with IDENTICAL colours to active saved theme A MUST clear activeBuildThemeProfile -> NO profile_id!
+  {
+    const c4Dir = page.createSession({ sessionId: 'sess-c4c', presentationId: 'pres-c4c' })
+    c4Dir.session.hydrateStandard(PROFILE_A)
+    assert.equal(c4Dir.session.getState().buildSendOptions.theme.profile_id, PROFILE_A.id)
+    c4Dir.session.applyThemeDirectiveSelection({ mode: 'preset', preset_id: 'corporate_light' })
+    assert.equal(c4Dir.session.getState().activeBuildThemeProfile, null, 'Case 4c: theme_directive clears activeBuildThemeProfile even on identical colours')
+    assert.equal(c4Dir.session.getState().activeBuildThemeProfileForSelection, null)
+    assert.equal('profile_id' in c4Dir.session.getState().buildSendOptions.theme, false, 'Case 4c: theme_directive outgoing drops profile_id')
+    c4Dir.session.clearTimers()
+  }
 
   // ---------------------------------------------------------------------------
   // CASE 5: Preset or own colour picked after B -> NO profile_id -> NO kit
@@ -1552,7 +1671,97 @@ async function checkCrossSideEndToEnd(runDirectorBatch, overrides = {}) {
   assert.equal(c7NoId.sentSetThemes.length, 0)
   c7NoId.session.clearTimers()
 
-  // Case 7g (REPAIR-GEMINI-C L20): Late listThemes() lookup IGNORED after (1) local choice, (2) session change, (3) newer restore!
+  // Case 7f2 (Defect 2 / Probes 3c & 3d regression): Another browser pre-hydrates Standard Theme A (`corporate_light`, `prof-a`)
+  // BEFORE WS `restored` arrives with NO `profile_id` (3c) OR INVALID `profile_id: '../evil'` (3d) -> MUST clear `prof-a`!
+  // Also verifies same-browser reload with Director switch OFF preserves `sessionStorage`-restored profile (`0 listThemes()` calls).
+  {
+    let listCalls3c = 0
+    const c7PreNoId = page.createSession({
+      sessionId: 'sess-046',
+      presentationId: 'pres-3c',
+      getStandardTheme: async () => PROFILE_A,
+      listThemes: async () => { listCalls3c += 1; return { themes: [PROFILE_A], count: 1 } },
+    })
+    await c7PreNoId.session.runStandardHydrateEffect()
+    assert.equal(c7PreNoId.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_A.id)
+    await c7PreNoId.session.deliverRestoredFrame({
+      type: 'theme_sync',
+      session_id: 'sess-046',
+      payload: { request_id: 'restore:sess-046:req-preset-cl', status: 'restored', presentation_id: 'pres-3c', theme: { mode: 'preset', preset_id: 'corporate_light' }, applied: true, desired_status: 'applied' },
+    })
+    assert.equal(listCalls3c, 0, 'Case 7f2(3c): no profile_id skips listThemes')
+    assert.equal(c7PreNoId.session.getState().activeBuildThemeProfile, null, 'Case 7f2(3c): clears pre-hydrated Standard A when restored has no profile_id')
+    assert.equal('profile_id' in c7PreNoId.session.getState().buildSendOptions.theme, false)
+    assert.equal(c7PreNoId.sentSetThemes.length, 0)
+    c7PreNoId.session.clearTimers()
+
+    let listCalls3d = 0
+    const c7PreInvalid = page.createSession({
+      sessionId: 'sess-046',
+      presentationId: 'pres-3d',
+      getStandardTheme: async () => PROFILE_A,
+      listThemes: async () => { listCalls3d += 1; return { themes: [PROFILE_A], count: 1 } },
+    })
+    await c7PreInvalid.session.runStandardHydrateEffect()
+    assert.equal(c7PreInvalid.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_A.id)
+    await c7PreInvalid.session.deliverRestoredFrame({
+      type: 'theme_sync',
+      session_id: 'sess-046',
+      payload: { request_id: 'restore:sess-046:req-bad-id', status: 'restored', presentation_id: 'pres-3d', theme: { mode: 'preset', preset_id: 'corporate_light', profile_id: '../evil' }, applied: true, desired_status: 'applied' },
+    })
+    assert.equal(listCalls3d, 0, 'Case 7f2(3d): invalid profile_id skips listThemes')
+    assert.equal(c7PreInvalid.session.getState().activeBuildThemeProfile, null, 'Case 7f2(3d): clears pre-hydrated Standard A when restored has invalid profile_id')
+    assert.equal('profile_id' in c7PreInvalid.session.getState().buildSendOptions.theme, false)
+    assert.equal(c7PreInvalid.sentSetThemes.length, 0)
+    c7PreInvalid.session.clearTimers()
+
+    // Same-browser reload with Director switch OFF (sessionStorage already holds PROFILE_A): preserves PROFILE_A, 0 listThemes calls
+    const sameBrowserStore = new Map()
+    const c7SameBrowserSeed = page.createSession({ sessionId: 'sess-046', presentationId: 'pres-off-reload', storageMap: sameBrowserStore })
+    c7SameBrowserSeed.session.handleActiveBuildThemeProfileChange(PROFILE_A)
+    c7SameBrowserSeed.session.handleBuildThemeChange(PROFILE_A.theme_payload)
+    c7SameBrowserSeed.session.persistSessionOptions(USER_1, 'sess-046')
+    c7SameBrowserSeed.session.clearTimers()
+
+    let listCallsOff = 0
+    const c7SameBrowserReload = page.createSession({
+      sessionId: 'sess-046',
+      presentationId: 'pres-off-reload',
+      storageMap: sameBrowserStore,
+      listThemes: async () => { listCallsOff += 1; return { themes: [PROFILE_A], count: 1 } },
+    })
+    await c7SameBrowserReload.session.runSessionOptionsRestoreEffect()
+    assert.equal(c7SameBrowserReload.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_A.id)
+    await c7SameBrowserReload.session.deliverRestoredFrame({
+      type: 'theme_sync',
+      session_id: 'sess-046',
+      payload: { request_id: 'restore:sess-046:req-off', status: 'restored', presentation_id: 'pres-off-reload', theme: { mode: 'preset', preset_id: 'corporate_light' }, applied: true, desired_status: 'applied' },
+    })
+    assert.equal(listCallsOff, 0)
+    assert.equal(c7SameBrowserReload.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_A.id, 'Same-browser Director-OFF reload preserves sessionStorage profile')
+    c7SameBrowserReload.session.clearTimers()
+  }
+
+  // Case 7g (REPAIR-GEMINI-C L20 + Defect 3 / Probe 3b regression):
+  // Late listThemes() lookup IGNORED after (1) local choice, (2) session change, (3) newer restore,
+  // AND (4) profile-only local clear (delete worn theme / onSaved('') / partial hex -> handleActiveBuildThemeProfileChange(null))!
+  {
+    let resolveLateProfileOnly
+    const c7LateProfileOnly = page.createSession({
+      sessionId: 'sess-046',
+      presentationId: 'pres-open-1',
+      listThemes: () => new Promise(r => { resolveLateProfileOnly = r }),
+    })
+    c7LateProfileOnly.session.startRestoredFrame({ type: 'theme_sync', session_id: 'sess-046', payload: dir1.c2_b.restored })
+    // User deletes worn saved theme / clears saved theme / types partial custom hex -> ONLY handleActiveBuildThemeProfileChange(null) runs!
+    c7LateProfileOnly.session.handleActiveBuildThemeProfileChange(null)
+    resolveLateProfileOnly({ themes: [PROFILE_A, PROFILE_B], count: 2 })
+    await new Promise(r => setTimeout(r, 0))
+    assert.equal(c7LateProfileOnly.session.getState().activeBuildThemeProfile, null, 'Case 7g(4 / Probe 3b): stale listThemes does not resurrect profile after handleActiveBuildThemeProfileChange(null)')
+    assert.equal(c7LateProfileOnly.session.getState().activeBuildThemeProfileForSelection, null)
+    assert.equal('profile_id' in c7LateProfileOnly.session.getState().buildSendOptions.theme, false)
+    c7LateProfileOnly.session.clearTimers()
+  }
   {
     let resolveLate1
     const c7LateLocal = page.createSession({
@@ -1926,7 +2135,7 @@ async function run() {
       checkBrandSigned(),
     )
 
-    await check('4. negative-control mutants (12/12 caught RED)', async () => {
+    await check('4. negative-control mutants (16/16 caught RED)', async () => {
       const swap = (text, from, to) => {
         assert.equal(text.split(from).length, 2, `unique swap target: ${from.slice(0, 70)}`)
         return text.replace(from, () => to)
@@ -1961,6 +2170,32 @@ async function run() {
           'another-browser restore accepts mismatched saved payload',
           ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
           { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '          matched.theme_payload.mode !== \'auto\' &&\n          buildThemeSelectionsEqual(matched.theme_payload, pending.selection)', '          matched.theme_payload.mode !== \'auto\'') },
+        ],
+        [
+          'reload re-infers Standard A from colours alone (Defect 1 / Probe 4b)',
+          ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
+          {
+            [BUILDER_PAGE]: swap(
+              readRaw(BUILDER_PAGE),
+              '    setActiveBuildThemeProfile(stored.activeBuildThemeProfile)\n    standardThemeHydratedRef.current = false\n    builderOptionsRestoredSessionRef.current = builderOptionsScope',
+              '    setActiveBuildThemeProfile(stored.activeBuildThemeProfile)\n    standardThemeHydratedRef.current = false\n    builderOptionsRestoredSessionRef.current = builderOptionsScope\n    if (!stored.activeBuildThemeProfile && stored.buildThemeSelection.mode !== \'auto\') { void (async () => { const profile = await getStandardTheme(); if (profile?.theme_payload && buildThemeSelectionsEqual(profile.theme_payload, stored.buildThemeSelection)) setActiveBuildThemeProfile({ id: profile.id, name: profile.name, theme_payload: profile.theme_payload }) })() }',
+            ),
+          },
+        ],
+        [
+          'another-browser restore with no/invalid profile_id fails to clear pre-hydrated Standard A (Defect 2 / Probes 3c-3d)',
+          ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
+          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), 'if (pending.hasInvalidProfileId || standardThemeHydratedRef.current) {', 'if (false) {') },
+        ],
+        [
+          'handleActiveBuildThemeProfileChange does not invalidate in-flight restored lookup (Defect 3 / Probe 3b)',
+          ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
+          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '    if (profile) saveSessionOnFirstAction()\n    restoredThemeProfileSeqRef.current += 1\n    pendingRestoredThemeProfileRef.current = null', '    if (profile) saveSessionOnFirstAction()') },
+        ],
+        [
+          'runThemeDirective retains active saved profile on identical-colour preset (Defect 4 / Probe 4c)',
+          ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
+          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '    const applyChatThemeSelection = clearAndApplyChatThemeSelection\n', '') },
         ],
         [
           'attachThemeProfileId attaches profile_id on mode auto',

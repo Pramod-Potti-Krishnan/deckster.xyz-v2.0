@@ -74,13 +74,25 @@ export const PIECE_046_HUNKS = {
       '[templateSendOptions, buildThemeSelection, activeBuildThemeProfileForSelection?.id, deckIdentity]',
     ],
     [
+      "          themeSyncRef.current.status === 'idle'\n" +
+      "        ) {\n" +
+      "          standardThemeHydratedRef.current = true\n" +
+      "          setBuildThemeSelection(profile.theme_payload)\n",
+      "          themeSyncRef.current.status === 'idle'\n" +
+      "        ) {\n" +
+      "          setBuildThemeSelection(profile.theme_payload)\n",
+      '          standardThemeHydratedRef.current = true\n',
+    ],
+    [
       "\n  // Piece 046 (CA2-2481 §C.3 / REPAIR-GEMINI-C): when Director's `restored` theme carries profile_id (e.g. another browser),\n" +
       "  // match it against the user's saved themes and set that saved theme as the active profile ONLY if its payload matches\n" +
       "  // the adopted selection (never infer from colours alone; ignore late lookup after local choice, session change, or newer restore).\n" +
+      "  const standardThemeHydratedRef = useRef(false)\n" +
       "  const restoredThemeProfileSeqRef = useRef(0)\n" +
       "  const pendingRestoredThemeProfileRef = useRef<{\n" +
       "    seq: number\n" +
-      "    profileId: string\n" +
+      "    profileId: string | null\n" +
+      "    hasInvalidProfileId: boolean\n" +
       "    selection: BuildThemeSelection\n" +
       "    sessionId: string | null\n" +
       "  } | null>(null)\n" +
@@ -99,9 +111,14 @@ export const PIECE_046_HUNKS = {
       "      ? (restore.theme as { profile_id?: unknown })\n" +
       "      : null\n" +
       "    const profileId = normalizeThemeProfileId(rawTheme?.profile_id)\n" +
-      "    pendingRestoredThemeProfileRef.current = profileId\n" +
-      "      ? { seq, profileId, selection, sessionId: themeRestoreSessionRef.current }\n" +
-      "      : null\n" +
+      "    const hasInvalidProfileId = Boolean(rawTheme && rawTheme.profile_id != null && !profileId)\n" +
+      "    pendingRestoredThemeProfileRef.current = {\n" +
+      "      seq,\n" +
+      "      profileId: profileId ?? null,\n" +
+      "      hasInvalidProfileId,\n" +
+      "      selection,\n" +
+      "      sessionId: themeRestoreSessionRef.current,\n" +
+      "    }\n" +
       "  }, [])\n" +
       "  useEffect(() => {\n" +
       "    const pending = pendingRestoredThemeProfileRef.current\n" +
@@ -117,6 +134,17 @@ export const PIECE_046_HUNKS = {
       "      }\n" +
       "      return\n" +
       "    }\n" +
+      "    if (pending.profileId === null) {\n" +
+      "      if (pendingRestoredThemeProfileRef.current === pending) {\n" +
+      "        pendingRestoredThemeProfileRef.current = null\n" +
+      "      }\n" +
+      "      if (pending.hasInvalidProfileId || standardThemeHydratedRef.current) {\n" +
+      "        standardThemeHydratedRef.current = false\n" +
+      "        setActiveBuildThemeProfile(null)\n" +
+      "      }\n" +
+      "      return\n" +
+      "    }\n" +
+      "    standardThemeHydratedRef.current = false\n" +
       "    setActiveBuildThemeProfile(current => (\n" +
       "      current?.id === pending.profileId && buildThemeProfileMatchesSelection(current, pending.selection)\n" +
       "        ? current\n" +
@@ -176,6 +204,79 @@ export const PIECE_046_HUNKS = {
       'pendingRestoredThemeProfileRef',
     ],
     [
+      "      setBuildThemeSelection({ mode: 'auto' })\n" +
+      "      setActiveBuildThemeProfile(null)\n" +
+      "      standardThemeHydratedRef.current = false\n" +
+      "      return\n" +
+      "    }\n\n" +
+      "    const stored = readBuilderSessionOptions(builderCacheOwner, currentSessionId)\n",
+      "      setBuildThemeSelection({ mode: 'auto' })\n" +
+      "      setActiveBuildThemeProfile(null)\n" +
+      "      return\n" +
+      "    }\n\n" +
+      "    let cancelled = false\n" +
+      "    const stored = readBuilderSessionOptions(builderCacheOwner, currentSessionId)\n",
+      "      setActiveBuildThemeProfile(null)\n      standardThemeHydratedRef.current = false\n",
+    ],
+    [
+      "    setActiveBuildThemeProfile(stored.activeBuildThemeProfile)\n" +
+      "    standardThemeHydratedRef.current = false\n" +
+      "    builderOptionsRestoredSessionRef.current = builderOptionsScope\n" +
+      "  }, [\n" +
+      "    builderCacheOwner,\n" +
+      "    builderOptionsScope,\n" +
+      "    currentSessionId,\n" +
+      "    isAuthLoading,\n" +
+      "  ])\n",
+      "    setActiveBuildThemeProfile(stored.activeBuildThemeProfile)\n" +
+      "    builderOptionsRestoredSessionRef.current = builderOptionsScope\n\n" +
+      "    if (\n" +
+      "      !stored.activeBuildThemeProfile &&\n" +
+      "      stored.buildThemeSelection.mode !== 'auto' &&\n" +
+      "      !themeSearchOverride\n" +
+      "    ) {\n" +
+      "      void (async () => {\n" +
+      "        const profile = await getStandardTheme()\n" +
+      "        if (\n" +
+      "          !cancelled &&\n" +
+      "          profile?.theme_payload &&\n" +
+      "          profile.theme_payload.mode !== 'auto' &&\n" +
+      "          buildThemeSelectionsEqual(profile.theme_payload, stored.buildThemeSelection)\n" +
+      "        ) {\n" +
+      "          setActiveBuildThemeProfile({\n" +
+      "            id: profile.id,\n" +
+      "            name: profile.name,\n" +
+      "            theme_payload: profile.theme_payload,\n" +
+      "          })\n" +
+      "        }\n" +
+      "      })()\n" +
+      "    }\n\n" +
+      "    return () => {\n" +
+      "      cancelled = true\n" +
+      "    }\n" +
+      "  }, [\n" +
+      "    builderCacheOwner,\n" +
+      "    builderOptionsScope,\n" +
+      "    currentSessionId,\n" +
+      "    getStandardTheme,\n" +
+      "    isAuthLoading,\n" +
+      "    themeSearchOverride,\n" +
+      "  ])\n",
+      "    setActiveBuildThemeProfile(stored.activeBuildThemeProfile)\n    standardThemeHydratedRef.current = false\n",
+    ],
+    [
+      "    // Choosing a saved theme is an action; clearing the profile (also sent on every keystroke of the brand-colour field) is not.\n" +
+      "    if (profile) saveSessionOnFirstAction()\n" +
+      "    restoredThemeProfileSeqRef.current += 1\n" +
+      "    pendingRestoredThemeProfileRef.current = null\n" +
+      "    standardThemeHydratedRef.current = false\n" +
+      "    setActiveBuildThemeProfile(profile)\n",
+      "    // Choosing a saved theme is an action; clearing the profile (also sent on every keystroke of the brand-colour field) is not.\n" +
+      "    if (profile) saveSessionOnFirstAction()\n" +
+      "    setActiveBuildThemeProfile(profile)\n",
+      "    if (profile) saveSessionOnFirstAction()\n    restoredThemeProfileSeqRef.current += 1\n",
+    ],
+    [
       "    onMessage: (message) => {\n" +
       "      if (message.type === 'theme_sync' && message.payload.status === 'restored') captureRestoredThemeProfile(message)\n" +
       "      // THEME-RESET-ON-RECONNECT-P1: the flag is read inline so every harness that runs this handler needs nothing new\n",
@@ -224,6 +325,27 @@ export const PIECE_046_HUNKS = {
       "    if (!sendThemeSelection(attachThemeProfileId(target.selection, target.profileId), requestId, targetPresentationId)) {\n",
       "    if (!sendThemeSelection(target.selection, requestId, targetPresentationId)) {\n",
       'sendThemeSelection(attachThemeProfileId(target.selection, target.profileId)',
+    ],
+    [
+      "    return carried\n" +
+      "  }\n" +
+      "  const clearAndApplyChatThemeSelection = (next: BuildThemeSelection): BuildThemeSelection => {\n" +
+      "    setActiveBuildThemeProfile(null)\n" +
+      "    return applyChatThemeSelection(next)\n" +
+      "  }\n" +
+      "  themeExportDirectiveRunnerRef.current =",
+      "    return carried\n" +
+      "  }\n" +
+      "  themeExportDirectiveRunnerRef.current =",
+      'const clearAndApplyChatThemeSelection =',
+    ],
+    [
+      "    chatThemeExportInFlightRef.current[kind] = true\n" +
+      "    const applyChatThemeSelection = clearAndApplyChatThemeSelection\n" +
+      "    const run = message.type === 'theme_directive'\n",
+      "    chatThemeExportInFlightRef.current[kind] = true\n" +
+      "    const run = message.type === 'theme_directive'\n",
+      'const applyChatThemeSelection = clearAndApplyChatThemeSelection',
     ],
     [
       "        pendingRequest: pending.messageText,\n" +

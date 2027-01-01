@@ -990,6 +990,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
           // doing so invalidates an in-flight element for a display-only label.
           themeSyncRef.current.status === 'idle'
         ) {
+          standardThemeHydratedRef.current = true
           setBuildThemeSelection(profile.theme_payload)
           setActiveBuildThemeProfile({
             id: profile.id,
@@ -1006,10 +1007,12 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   // Piece 046 (CA2-2481 §C.3 / REPAIR-GEMINI-C): when Director's `restored` theme carries profile_id (e.g. another browser),
   // match it against the user's saved themes and set that saved theme as the active profile ONLY if its payload matches
   // the adopted selection (never infer from colours alone; ignore late lookup after local choice, session change, or newer restore).
+  const standardThemeHydratedRef = useRef(false)
   const restoredThemeProfileSeqRef = useRef(0)
   const pendingRestoredThemeProfileRef = useRef<{
     seq: number
-    profileId: string
+    profileId: string | null
+    hasInvalidProfileId: boolean
     selection: BuildThemeSelection
     sessionId: string | null
   } | null>(null)
@@ -1028,9 +1031,14 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       ? (restore.theme as { profile_id?: unknown })
       : null
     const profileId = normalizeThemeProfileId(rawTheme?.profile_id)
-    pendingRestoredThemeProfileRef.current = profileId
-      ? { seq, profileId, selection, sessionId: themeRestoreSessionRef.current }
-      : null
+    const hasInvalidProfileId = Boolean(rawTheme && rawTheme.profile_id != null && !profileId)
+    pendingRestoredThemeProfileRef.current = {
+      seq,
+      profileId: profileId ?? null,
+      hasInvalidProfileId,
+      selection,
+      sessionId: themeRestoreSessionRef.current,
+    }
   }, [])
   useEffect(() => {
     const pending = pendingRestoredThemeProfileRef.current
@@ -1046,6 +1054,17 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       }
       return
     }
+    if (pending.profileId === null) {
+      if (pendingRestoredThemeProfileRef.current === pending) {
+        pendingRestoredThemeProfileRef.current = null
+      }
+      if (pending.hasInvalidProfileId || standardThemeHydratedRef.current) {
+        standardThemeHydratedRef.current = false
+        setActiveBuildThemeProfile(null)
+      }
+      return
+    }
+    standardThemeHydratedRef.current = false
     setActiveBuildThemeProfile(current => (
       current?.id === pending.profileId && buildThemeProfileMatchesSelection(current, pending.selection)
         ? current
@@ -2209,50 +2228,23 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       setActiveTemplate(null)
       setBuildThemeSelection({ mode: 'auto' })
       setActiveBuildThemeProfile(null)
+      standardThemeHydratedRef.current = false
       return
     }
 
-    let cancelled = false
     const stored = readBuilderSessionOptions(builderCacheOwner, currentSessionId)
     skipBuilderOptionsPersistRef.current = builderOptionsScope
     setActiveTemplate(stored.activeTemplate)
     setBuildThemeSelection(stored.buildThemeSelection)
     if (process.env.NEXT_PUBLIC_STUDIO_THEME_AUTO_PALETTE_MODE_ENABLED === 'true') buildThemeSelectionRef.current = stored.buildThemeSelection // STUDIO-THEME-AUTO-PALETTE-MODE-RELOAD
     setActiveBuildThemeProfile(stored.activeBuildThemeProfile)
+    standardThemeHydratedRef.current = false
     builderOptionsRestoredSessionRef.current = builderOptionsScope
-
-    if (
-      !stored.activeBuildThemeProfile &&
-      stored.buildThemeSelection.mode !== 'auto' &&
-      !themeSearchOverride
-    ) {
-      void (async () => {
-        const profile = await getStandardTheme()
-        if (
-          !cancelled &&
-          profile?.theme_payload &&
-          profile.theme_payload.mode !== 'auto' &&
-          buildThemeSelectionsEqual(profile.theme_payload, stored.buildThemeSelection)
-        ) {
-          setActiveBuildThemeProfile({
-            id: profile.id,
-            name: profile.name,
-            theme_payload: profile.theme_payload,
-          })
-        }
-      })()
-    }
-
-    return () => {
-      cancelled = true
-    }
   }, [
     builderCacheOwner,
     builderOptionsScope,
     currentSessionId,
-    getStandardTheme,
     isAuthLoading,
-    themeSearchOverride,
   ])
 
   useEffect(() => {
@@ -2393,6 +2385,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     }
     // Choosing a saved theme is an action; clearing the profile (also sent on every keystroke of the brand-colour field) is not.
     if (profile) saveSessionOnFirstAction()
+    restoredThemeProfileSeqRef.current += 1
+    pendingRestoredThemeProfileRef.current = null
+    standardThemeHydratedRef.current = false
     setActiveBuildThemeProfile(profile)
   }, [toast, saveSessionOnFirstAction])
 
@@ -5763,6 +5758,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     if (process.env.NEXT_PUBLIC_STUDIO_THEME_OWN_CHOICE === 'true') recordOwnThemeChoice(themeRestoreSessionRef.current, carried) // THEME-OWN-CHOICE: a chat theme change is the user's own choice too
     return carried
   }
+  const clearAndApplyChatThemeSelection = (next: BuildThemeSelection): BuildThemeSelection => {
+    setActiveBuildThemeProfile(null)
+    return applyChatThemeSelection(next)
+  }
   themeExportDirectiveRunnerRef.current = !(process.env.NEXT_PUBLIC_CHAT_THEME_CHANGE === 'true' || process.env.NEXT_PUBLIC_CHAT_EXPORT === 'true') ? null : (message, owner) => {
     const kind = message.type === 'theme_directive' ? 'theme' : 'export'
     const send = (result: ThemeExportResultData) => {
@@ -5773,6 +5772,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       return
     }
     chatThemeExportInFlightRef.current[kind] = true
+    const applyChatThemeSelection = clearAndApplyChatThemeSelection
     const run = message.type === 'theme_directive'
       ? runThemeDirective(message, owner, {
         displayed: () => elementDirectiveGenerationOwnerRef.current,
