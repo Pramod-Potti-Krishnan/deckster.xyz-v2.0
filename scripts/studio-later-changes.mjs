@@ -199,6 +199,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-narration-extra-strip.mjs')).NARRATION_EXTRA_SCOPE_FILES, // LATER-CHANGE: OWNER-ROUTER, narration extra facts and notes once (NARRATION_EXTRA_FACTS_ENABLED / NARRATION_NOTES_ONCE_ENABLED)
   ...(await import('./studio-054-build-guard-strip.mjs')).BUILD_GUARD_054_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 054 build guard (NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED)
   ...(await import('./studio-118-upload-formats-strip.mjs')).PIECE_118_UPLOAD_FORMATS_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 118 upload formats (NEXT_PUBLIC_STUDIO_UPLOAD_FORMATS_NARROW)
+  ...(await import('./studio-046-brand-owner-strip.mjs')).PIECE_046_BRAND_OWNER_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 046 chosen theme brand owner (DIRECTOR_SELECTED_BRAND_ENABLED)
   ...(await import('./studio-block-a-strip.mjs')).BLOCK_A_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Block A Studio join (001/002/003/004/005/009/010/012/013)
   ...(await import('./studio-join3-strip.mjs')).JOIN3_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Studio join-3 (020/028/036/052/054/056/060/070/074/075/111/112/116/118/119/139)
   // one line per later change, above this comment
@@ -494,6 +495,7 @@ export const LATER_STRIPS = [
   (await import('./studio-app-text-strip.mjs')).stripAppText, // LATER-CHANGE: DECK-1, Studio app text mark (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
   (await import('./studio-mai-voice-21-strip.mjs')).stripMaiVoice21, // LATER-CHANGE: DECK-1, Studio MAI voice 2.1 (STUDIO_MAI_VOICE_21_ENABLED)
   (await import('./studio-narration-extra-strip.mjs')).stripNarrationExtra, // LATER-CHANGE: OWNER-ROUTER, narration extra facts and notes once (NARRATION_EXTRA_FACTS_ENABLED / NARRATION_NOTES_ONCE_ENABLED)
+  (await import('./studio-046-brand-owner-strip.mjs')).undo046BrandOwner, // LATER-CHANGE: BUILD-LEAD, Piece 046 chosen theme brand owner (DIRECTOR_SELECTED_BRAND_ENABLED)
   (await import('./studio-118-upload-formats-strip.mjs')).undo118UploadFormats, // LATER-CHANGE: BUILD-LEAD, Piece 118 upload formats (NEXT_PUBLIC_STUDIO_UPLOAD_FORMATS_NARROW)
   (await import('./studio-join3-strip.mjs')).stripJoinStudio3, // LATER-CHANGE: BUILD-LEAD, Studio join-3 (020/028/036/052/054/056/060/070/074/075/111/112/116/118/119/139)
   (await import('./studio-054-build-guard-strip.mjs')).stripBuildGuard054Later, // LATER-CHANGE: BUILD-LEAD, Piece 054 build guard (NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED)

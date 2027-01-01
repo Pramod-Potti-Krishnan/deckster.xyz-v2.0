@@ -3,6 +3,8 @@ export type BuildThemeMode = 'auto' | 'preset' | 'custom'
 export interface BuildThemeSelection {
   mode: BuildThemeMode
   preset_id?: string
+  /** Piece 046: chosen saved ThemeProfile ID carried as lookup metadata (never model input). */
+  profile_id?: string
   primary_hex?: string
   secondary_hex?: string
   tertiary_hex?: string
@@ -156,6 +158,33 @@ export function isCanonicalThemePresetId(
   return CANONICAL_THEME_PRESET_IDS.includes(id as CanonicalThemePresetId)
 }
 
+export function normalizeThemeProfileId(id: string | null | undefined): string | undefined {
+  if (typeof id !== 'string') return undefined
+  const trimmed = id.trim()
+  if (!trimmed || trimmed.length > 128) return undefined
+  if (/[\u0000-\u001f\u007f\s/\\]/.test(trimmed) || trimmed.includes('..')) return undefined
+  return trimmed
+}
+
+export function clearThemeProfileId(selection: BuildThemeSelection): BuildThemeSelection {
+  if (!('profile_id' in selection)) return selection
+  const { profile_id: _dropped, ...rest } = selection
+  return rest
+}
+
+export function withThemeProfileId(
+  selection: BuildThemeSelection,
+  profileId: string | null | undefined,
+): BuildThemeSelection {
+  if (selection.mode === 'auto') return clearThemeProfileId(selection)
+  const normalized = normalizeThemeProfileId(profileId)
+  if (!normalized) return clearThemeProfileId(selection)
+  return {
+    ...selection,
+    profile_id: normalized,
+  }
+}
+
 /**
  * Normalize saved/legacy theme selections at the UI boundary without dropping
  * explicit literal overrides. Director remains the only persistence owner.
@@ -166,17 +195,24 @@ export function normalizeThemePanelSelection(
   const colorOverrides = selection.color_overrides
     ? { ...selection.color_overrides }
     : undefined
+  const profileId = selection.mode === 'auto'
+    ? undefined
+    : normalizeThemeProfileId(selection.profile_id)
+  const base = 'profile_id' in selection ? clearThemeProfileId(selection) : selection
+  const profileField = profileId !== undefined ? { profile_id: profileId } : {}
 
   if (selection.mode !== 'preset') {
     return {
-      ...selection,
+      ...base,
+      ...profileField,
       color_overrides: colorOverrides,
     }
   }
 
   const normalizedPreset = normalizeThemePresetId(selection.preset_id)
   return {
-    ...selection,
+    ...base,
+    ...profileField,
     preset_id: isCanonicalThemePresetId(normalizedPreset)
       ? normalizedPreset
       : 'corporate_light',

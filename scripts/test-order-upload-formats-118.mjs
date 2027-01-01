@@ -932,12 +932,13 @@ async function runStandalone() {
 
   await check('4. strict exact-once strip helper (scripts/studio-118-upload-formats-strip.mjs) matches e4938f6b byte-for-byte', async () => {
     const stripMod = await import('./studio-118-upload-formats-strip.mjs')
+    const { undo046BrandOwner } = await import('./studio-046-brand-owner-strip.mjs')
     const { stripChatV2 } = await import('./studio-chat-v2-strip.mjs')
     const { PIECE_118_BASE_COMMIT, PIECE_118_STRIP_FILES, undo118UploadFormats } = stripMod
     assert.equal(PIECE_118_BASE_COMMIT, 'e4938f6b7091a06ad99a1bacec2de95a9f21d956')
     assert.ok(PIECE_118_STRIP_FILES.includes(CHAT), 'strip helper covers components/builder/chat-input.tsx')
     for (const rel of PIECE_118_STRIP_FILES) {
-      const current = readRaw(rel)
+      const current = undo046BrandOwner(rel, readRaw(rel))
       const base = git('show', `${PIECE_118_BASE_COMMIT}:${rel}`)
       const stripped = undo118UploadFormats(rel, current)
       assert.equal(stripped, base, `${rel}: strip restores exact e4938f6b bytes`)
@@ -947,7 +948,7 @@ async function runStandalone() {
       assert.equal(undo118UploadFormats(rel, withExtra), `${base}\n// unrelated-marker-118\n`, `${rel}: unrelated edit survives`)
     }
     // Commutes cleanly with stripChatV2 on components/builder/chat-input.tsx (required when registered in LATER_STRIPS)
-    const rawChat = readRaw(CHAT)
+    const rawChat = undo046BrandOwner(CHAT, readRaw(CHAT))
     const baseChat = git('show', `${PIECE_118_BASE_COMMIT}:${CHAT}`)
     assert.equal(
       undo118UploadFormats(CHAT, stripChatV2(CHAT, rawChat)),

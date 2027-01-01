@@ -1,4 +1,6 @@
 import { requireServiceUrl, ServiceUrlConfigError } from '@/lib/service-url'
+import { directorRestSignHeaders, isStudioDirectorRestSignAllEnabled, resolveDirectorUserId } from '@/lib/studio-director-rest-sign'
+import { directorEmailFallbackRead, missOnNotFound } from '@/lib/studio-director-email-fallback'
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth-options'
@@ -35,7 +37,22 @@ function directorBaseUrl(): string {
 async function resolveUserId(): Promise<string | null> {
   const session = await getServerSession(authOptions)
   const uid = (session?.user as { id?: string } | undefined)?.id || session?.user?.email
-  return uid ?? null
+  return resolveDirectorUserId(uid)
+}
+
+function directorBrandPath(userId: string, id: string): string {
+  return `/api/users/${encodeURIComponent(userId)}/themes/${encodeURIComponent(id)}/brand`
+}
+
+async function directorBrandAuthHeaders(
+  userId: string,
+  method: 'GET' | 'PUT',
+  path: string,
+): Promise<Record<string, string>> {
+  if (isStudioDirectorRestSignAllEnabled()) {
+    return directorRestSignHeaders(userId, method, { path })
+  }
+  return restEntitlementHeaders(userId, method)
 }
 
 const refuse = (status: number, code: BrandApiCode, extra: Record<string, unknown> = {}) =>
@@ -71,11 +88,18 @@ export async function GET(
   if (!userId) return refuse(401, 'signin')
   const { id } = await context.params
   try {
+    const path = directorBrandPath(userId, id)
     const r = await fetch(
-      `${directorBaseUrl()}/api/users/${encodeURIComponent(userId)}/themes/${encodeURIComponent(id)}/brand`,
-      { cache: 'no-store', headers: restEntitlementHeaders(userId, 'GET') },
+      `${directorBaseUrl()}${path}`,
+      { cache: 'no-store', headers: await directorBrandAuthHeaders(userId, 'GET', path) },
     )
-    return await answer(r)
+    const legacy = await directorEmailFallbackRead(
+      r,
+      userId,
+      (uid, headers) => fetch(`${directorBaseUrl()}${directorBrandPath(uid, id)}`, { cache: 'no-store', headers }),
+      missOnNotFound,
+    )
+    return await answer(legacy ?? r)
   } catch (error) {
     return failed(error)
   }
@@ -110,11 +134,12 @@ export async function PUT(
   if (isFirmLogoUploadServerEnabled() && checked.record.logo_url && !isAllowedFirmLogoUrl(checked.record.logo_url)) return refuse(422, 'invalid_brand', { field: 'logo_url' }) // CARD4-FIRM-LOGO
   if (brandRecordIsEmpty(checked.record) && new URL(req.url).searchParams.get('clear') !== '1') return refuse(400, 'clear_refused')
   try {
+    const path = directorBrandPath(userId, id)
     const r = await fetch(
-      `${directorBaseUrl()}/api/users/${encodeURIComponent(userId)}/themes/${encodeURIComponent(id)}/brand`,
+      `${directorBaseUrl()}${path}`,
       {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json', ...restEntitlementHeaders(userId, 'PUT') },
+        headers: { 'Content-Type': 'application/json', ...(await directorBrandAuthHeaders(userId, 'PUT', path)) },
         body: JSON.stringify(checked.record),
       },
     )
