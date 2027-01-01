@@ -106,7 +106,7 @@ export function PublishWizard({
     allowPdf: record?.allowPdf ?? true,
     allowPptx: record?.allowPptx ?? true,
     qaEnabled: record?.qaEnabled ?? false,
-    qaAutoAnswer: record?.qaAutoAnswer ?? true,
+    qaAutoAnswer: record?.qaEnabled ? (record.qaAutoAnswer === true) : false,
     narrationEnabled: record?.narrationEnabled ?? false,
     narrationBudgetMinutes: record?.narrationBudgetMinutes ?? null,
     qaReserveMinutes: record?.qaReserveMinutes ?? null,
@@ -333,7 +333,13 @@ export function PublishWizard({
               id="wiz-qa"
               label="Answer questions from viewers"
               checked={choices.qaEnabled}
-              onChange={(v) => set('qaEnabled', v)}
+              onChange={(v) =>
+                setChoices((prev) => ({
+                  ...prev,
+                  qaEnabled: v,
+                  qaAutoAnswer: false,
+                }))
+              }
             />
             {choices.qaEnabled && (
               <div className="ml-6 border-l border-gray-200 pl-3 dark:border-slate-700">

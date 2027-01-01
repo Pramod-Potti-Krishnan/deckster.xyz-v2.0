@@ -1,31 +1,83 @@
 /**
  * Building and tearing down a published deck's Q&A corpus.
  *
- * Two rules govern everything here.
- *
- * **It freezes the SNAPSHOT, never the source deck.** Viewers see the snapshot;
- * the owner keeps editing the source. Grounding answers in the source would let
- * the deck answer questions about slides the audience cannot see, and cite
- * slide numbers that no longer line up with what is on their screen.
- *
- * **It can fail without failing anything else.** Publishing is the user's
- * action; the corpus is a derived convenience. A freeze that throws must never
- * take a publish, a settings change or an unpublish down with it, so every
- * entry point here resolves rather than rejects.
+ * Core invariants:
+ * - Freezes the SNAPSHOT (confirmed stripped of speaker notes, scripts, and
+ *   hidden slides), never the editable source deck.
+ * - Copies ONLY explicitly approved canonical `file-v1:<uuid>` uploads whose
+ *   ownership and session mapping are verified against Researcher.
+ * - Claims a fresh corpus version by conditional `version` increment BEFORE
+ *   freezing, storing the claimed number in `qaCorpusVersion` with status
+ *   `building`. Ordinary settings (like PDF/PPTX) increment `version` without
+ *   disturbing `qaCorpusVersion`, while source edits, snapshot swaps, revokes,
+ *   Questions Off, and rebuilds clear/supersede the claim atomically.
+ * - Only a full successful `file-v1` freeze matching the exact expected sorted
+ *   document ref set may commit `consent_ready`.
  */
 
 import { prisma } from '@/lib/prisma'
 import { getPresentationJson } from '@/lib/publish/layout'
-import { deleteQaCorpus, freezeQaCorpus, isQaBackendConfigured } from '@/lib/publish/qa'
+import {
+  deleteQaCorpus,
+  freezeQaCorpus,
+  isQaBackendConfigured,
+  listResearcherQaDocuments,
+  type FreezeQaCorpusResult,
+  type SelectedDocumentGroup,
+} from '@/lib/publish/qa'
+import { resolveOwnedDeckUploadContext } from '@/lib/publish/qa-owner'
 
-/** 'none' | 'building' | 'slides_ready' | 'ready' | 'partial' | 'failed' */
-export type CorpusStatus = 'none' | 'building' | 'slides_ready' | 'ready' | 'partial' | 'failed'
+export type CorpusStatus =
+  | 'none'
+  | 'building'
+  | 'consent_ready'
+  | 'needs_rebuild'
+  | 'slides_ready'
+  | 'ready'
+  | 'partial'
+  | 'failed'
 
+export const DOCUMENT_REF_PREFIX = 'file-v1:'
+export const FREEZE_POLICY_VERSION = 'file-v1'
+
+const CANONICAL_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const NUMBERED_CHUNK_SUFFIX = /#\d+$/
+
+/** Only a full successful `file-v1` build (`consent_ready`) may serve answers. */
 export function isCorpusUsable(status: string): boolean {
-  return status === 'slides_ready'
+  return status === 'consent_ready'
 }
 
-const NUMBERED_CHUNK_SUFFIX = /#\d+$/
+/** Legacy build statuses that must defer until the owner explicitly rebuilds. */
+export function isLegacyCorpusStatus(status: string): boolean {
+  return status === 'ready' || status === 'partial' || status === 'slides_ready'
+}
+
+/** Strict canonical `file-v1:<lowercase UUID>` parser. Rejects legacy IDs, filenames, and `#N` suffixes. */
+export function parseCanonicalDocumentRef(sourceRef: unknown): string | null {
+  if (typeof sourceRef !== 'string' || !sourceRef.startsWith(DOCUMENT_REF_PREFIX)) {
+    return null
+  }
+  const remainder = sourceRef.slice(DOCUMENT_REF_PREFIX.length)
+  return CANONICAL_UUID_RE.test(remainder) ? remainder : null
+}
+
+export function isCanonicalDocumentRef(sourceRef: unknown): boolean {
+  return parseCanonicalDocumentRef(sourceRef) !== null
+}
+
+export function canonicalDocumentRef(documentId: unknown): string | null {
+  if (typeof documentId !== 'string') return null
+  if (documentId !== documentId.trim()) return null
+  const lower = documentId.toLowerCase()
+  return CANONICAL_UUID_RE.test(lower) ? `${DOCUMENT_REF_PREFIX}${lower}` : null
+}
+
+/** Short display discriminator (8 hex chars) for separating same-name uploads. */
+export function shortDocumentId(refOrUuid: string): string {
+  const uuid = parseCanonicalDocumentRef(refOrUuid) ?? refOrUuid.trim().toLowerCase()
+  return uuid.slice(0, 8)
+}
 
 /** Strip a Researcher split-chunk suffix (`slide_2#1` -> `slide_2`). */
 export function baseSlideSourceRef(sourceRef: string): string {
@@ -46,6 +98,32 @@ export function expandDeniedSlideRefs(refs: readonly string[]): string[] {
     if (base) expanded.add(base)
   }
   return [...expanded]
+}
+
+/**
+ * Validate Researcher's freeze response under `file-v1` policy.
+ * Rejects any response missing `policy === "file-v1"` or whose sorted
+ * `copied_document_refs` does not match `expectedCopiedDocRefs` exactly
+ * (including `[]` for slides-only builds).
+ */
+export function isValidFreezePolicyResponse(
+  result: FreezeQaCorpusResult | null | undefined,
+  expectedCopiedDocRefs: readonly string[]
+): boolean {
+  if (!result || result.status !== 'ready') return false
+  if (result.policy !== FREEZE_POLICY_VERSION) return false
+  if (!Array.isArray(result.copied_document_refs)) return false
+
+  const actual = result.copied_document_refs
+  if (actual.length !== expectedCopiedDocRefs.length) return false
+
+  for (let i = 0; i < actual.length; i++) {
+    const item = actual[i]
+    if (!isCanonicalDocumentRef(item)) return false
+    if (i > 0 && actual[i - 1] >= item) return false // must be strictly sorted & deduplicated
+    if (item !== expectedCopiedDocRefs[i]) return false
+  }
+  return true
 }
 
 const PRIVATE_SLIDE_KEYS = [
@@ -81,10 +159,6 @@ function isHiddenMarker(value: unknown): boolean {
 /**
  * Confirm that a fetched Layout snapshot JSON is a publish snapshot stripped of
  * private speaker notes, narration script fields, and hidden slides.
- *
- * Fails closed: unreadable/null payloads, non-snapshot payloads, or any slide
- * carrying a private note/script key return false so callers defer rather than
- * index or answer from private authoring fields.
  */
 export function isSnapshotStripped(presentation: unknown): boolean {
   if (!isPlainRecord(presentation)) return false
@@ -114,38 +188,53 @@ export function isSnapshotStripped(presentation: unknown): boolean {
   return true
 }
 
-/**
- * Rebuild the corpus for a published deck.
- *
- * Never throws and never returns a rejected promise — callers run it from
- * `after()`, where an unhandled rejection is an unhandled rejection in a
- * background task nobody is watching.
- */
-export async function refreshQaCorpus(deckId: string): Promise<CorpusStatus> {
-  let claimedVersion: number | null = null
-  try {
-    if (!isQaBackendConfigured()) return 'none'
+export interface QaCorpusBuildClaim {
+  corpusVersion: number
+  snapshotPresentationId: string
+  qaAutoAnswer: boolean
+}
 
+/**
+ * Claim a fresh corpus build version atomically at request time BEFORE
+ * scheduling background work.
+ *
+ * Uses a conditional increment of `version` and stores the incremented number
+ * as `qaCorpusVersion` alongside `qaCorpusStatus = "building"`. On a legacy
+ * deck (`ready` / `partial` / `slides_ready`), `qaAutoAnswer` omission is
+ * treated as `false`. On ordinary rebuilds, the existing explicit `qaAutoAnswer`
+ * setting is preserved unless explicitly supplied.
+ */
+export async function claimQaCorpusBuild(
+  deckId: string,
+  options?: {
+    legacyAutoAnswer?: unknown
+    explicitAutoAnswer?: boolean
+  }
+): Promise<QaCorpusBuildClaim | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
     const deck = await prisma.publishedDeck.findUnique({
       where: { id: deckId },
       select: {
         id: true,
-        snapshotPresentationId: true,
         version: true,
+        snapshotPresentationId: true,
         revokedAt: true,
         qaEnabled: true,
+        qaCorpusStatus: true,
+        qaAutoAnswer: true,
       },
     })
-    // A deck unpublished while the build was queued must not get a corpus: the
-    // owner has revoked it, and building one now would resurrect answerable
-    // content for a link they just switched off.
-    if (!deck || deck.revokedAt || !deck.qaEnabled) return 'none'
+    if (!deck || deck.revokedAt || !deck.qaEnabled) return null
 
-    // Claim a strictly fresher version by conditional increment BEFORE freezing.
-    // Researcher supersedes only rows with corpus_version < new_version, so a
-    // fresh incremented version guarantees prior legacy or excluded chunks are
-    // removed cleanly and concurrent refreshes cannot collide on one version.
     const nextVersion = deck.version + 1
+    const legacy = isLegacyCorpusStatus(deck.qaCorpusStatus)
+    const nextAutoAnswer = legacy
+      ? options?.legacyAutoAnswer === true
+      : typeof options?.explicitAutoAnswer === 'boolean'
+        ? options.explicitAutoAnswer
+        : deck.qaAutoAnswer === true
+    const shouldWriteAutoAnswer = legacy || typeof options?.explicitAutoAnswer === 'boolean'
+
     const started = await prisma.publishedDeck.updateMany({
       where: {
         id: deckId,
@@ -156,67 +245,207 @@ export async function refreshQaCorpus(deckId: string): Promise<CorpusStatus> {
       data: {
         version: { increment: 1 },
         qaCorpusStatus: 'building',
-        qaCorpusVersion: null,
+        qaCorpusVersion: nextVersion,
+        ...(shouldWriteAutoAnswer ? { qaAutoAnswer: nextAutoAnswer } : {}),
       },
     })
-    if (started.count === 0) return 'none'
-    claimedVersion = nextVersion
+    if (started.count > 0) {
+      return {
+        corpusVersion: nextVersion,
+        snapshotPresentationId: deck.snapshotPresentationId,
+        qaAutoAnswer: nextAutoAnswer,
+      }
+    }
+  }
+  return null
+}
 
-    const presentation = await getPresentationJson(deck.snapshotPresentationId)
+/**
+ * Rebuild the corpus for a published deck.
+ *
+ * Accepts an already-claimed build token (claimed synchronously at request time)
+ * or claims one on entry. Never throws and never returns a rejected promise.
+ */
+export async function refreshQaCorpus(
+  deckId: string,
+  preClaim?: QaCorpusBuildClaim
+): Promise<CorpusStatus> {
+  let claim: QaCorpusBuildClaim | null = preClaim ?? null
+  try {
+    if (!isQaBackendConfigured()) {
+      if (claim) await setStatusIfClaimCurrent(deckId, claim, 'failed')
+      return 'none'
+    }
+
+    if (!claim) {
+      claim = await claimQaCorpusBuild(deckId)
+      if (!claim) return 'none'
+    }
+
+    const deck = await prisma.publishedDeck.findUnique({
+      where: { id: deckId },
+      select: {
+        id: true,
+        userId: true,
+        sessionId: true,
+        snapshotPresentationId: true,
+        revokedAt: true,
+        qaEnabled: true,
+        qaCorpusStatus: true,
+        qaCorpusVersion: true,
+        user: { select: { email: true } },
+      },
+    })
+    if (
+      !deck ||
+      deck.revokedAt ||
+      !deck.qaEnabled ||
+      deck.qaCorpusStatus !== 'building' ||
+      deck.qaCorpusVersion !== claim.corpusVersion ||
+      deck.snapshotPresentationId !== claim.snapshotPresentationId
+    ) {
+      return 'none'
+    }
+
+    // Verify deck + ChatSession ownership BEFORE touching snapshot or documents.
+    const uploadCtx = await resolveOwnedDeckUploadContext({
+      userId: deck.userId,
+      sessionId: deck.sessionId,
+      ownerEmail: deck.user?.email ?? null,
+    })
+    if (!uploadCtx.ok) {
+      console.error('[Publish QA] deck/session ownership verification failed:', deckId, uploadCtx.reason)
+      await setStatusIfClaimCurrent(deckId, claim, 'failed')
+      return 'failed'
+    }
+
+    // Background work keeps the 30-second Layout read timeout.
+    const presentation = await getPresentationJson(claim.snapshotPresentationId)
     if (!presentation || !isSnapshotStripped(presentation)) {
       console.error(
         '[Publish QA] snapshot unavailable or not confirmed stripped of private notes/script:',
         deckId
       )
-      await setStatusIfCurrent(deckId, claimedVersion, 'failed')
+      await setStatusIfClaimCurrent(deckId, claim, 'failed')
       return 'failed'
     }
 
-    // The publisher's slide denials travel IN on the freeze. Researcher never
-    // reads this table — enforcement is that the denied slide (and all of its
-    // numbered chunks) is not copied, so its bytes are absent rather than
-    // filtered at query time.
-    const denied = await prisma.publishedDeckSource.findMany({
-      where: { publishedDeckId: deckId, allowedForQa: false },
-      select: { sourceRef: true },
+    // Read all stored source rows for this deck:
+    // - Slide denials (`sourceKind === 'deck' && allowedForQa === false`)
+    // - Explicit canonical document approvals (`sourceKind === 'document' && allowedForQa === true && file-v1:<uuid>`)
+    // Ignore all unversioned document rows and unknown kinds. Missing slide rows stay allowed.
+    const storedRows = await prisma.publishedDeckSource.findMany({
+      where: { publishedDeckId: deckId },
+      select: { sourceRef: true, sourceKind: true, allowedForQa: true },
     })
 
-    // Answers use published slides only in this release: never pass a private
-    // session ID to Researcher, so private uploads are never copied into the
-    // public Q&A corpus.
+    const deniedSlides: string[] = []
+    const approvedDocRefSet = new Set<string>()
+    for (const row of storedRows) {
+      const kind = (row.sourceKind || '').trim().toLowerCase()
+      if (kind === 'deck') {
+        if (!row.allowedForQa) deniedSlides.push(row.sourceRef)
+      } else if (kind === 'document') {
+        if (row.allowedForQa === true && isCanonicalDocumentRef(row.sourceRef)) {
+          approvedDocRefSet.add(row.sourceRef)
+        }
+      }
+    }
+
+    let selectedDocuments: SelectedDocumentGroup[] = []
+    let expectedCopiedDocRefs: string[] = []
+
+    if (approvedDocRefSet.size > 0) {
+      // Intersect explicit Yes rows with live verified uploads from Researcher.
+      // On ANY lookup failure leave automatic replies unavailable; never substitute a wider list.
+      let inventory
+      try {
+        inventory = await listResearcherQaDocuments({
+          sessionIds: uploadCtx.sessionIds,
+          ownerUserId: uploadCtx.ownerUserId,
+          ownerEmail: uploadCtx.ownerEmail,
+        })
+      } catch (error) {
+        console.error('[Publish QA] verified upload lookup failed during freeze:', deckId, error)
+        await setStatusIfClaimCurrent(deckId, claim, 'failed')
+        return 'failed'
+      }
+
+      // Resolve each canonical upload UUID to EXACTLY ONE verified session.
+      const sessionByRef = new Map<string, Set<string>>()
+      for (const doc of inventory.documents) {
+        const ref = canonicalDocumentRef(doc.document_id)
+        if (!ref || ref !== doc.source_ref) continue
+        const sid = typeof doc.session_id === 'string' ? doc.session_id.trim() : ''
+        if (!sid) continue
+        let set = sessionByRef.get(ref)
+        if (!set) {
+          set = new Set<string>()
+          sessionByRef.set(ref, set)
+        }
+        set.add(sid)
+      }
+
+      const bySession = new Map<string, Set<string>>()
+      const expectedSet = new Set<string>()
+      for (const ref of approvedDocRefSet) {
+        const sessions = sessionByRef.get(ref)
+        if (!sessions || sessions.size !== 1) continue
+        const [sid] = [...sessions]
+        const docUuid = parseCanonicalDocumentRef(ref)
+        if (!docUuid) continue
+        let ids = bySession.get(sid)
+        if (!ids) {
+          ids = new Set<string>()
+          bySession.set(sid, ids)
+        }
+        ids.add(docUuid)
+        expectedSet.add(ref)
+      }
+
+      selectedDocuments = [...bySession.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([session_id, ids]) => ({
+          session_id,
+          document_ids: [...ids].sort(),
+        }))
+      expectedCopiedDocRefs = [...expectedSet].sort()
+    }
+
     const result = await freezeQaCorpus({
       qaCorpusId: deck.id,
-      corpusVersion: claimedVersion,
+      corpusVersion: claim.corpusVersion,
       presentation,
-      sessionId: null,
-      excludedSourceRefs: expandDeniedSlideRefs(denied.map((row) => row.sourceRef)),
+      selectedDocuments,
+      ownerUserId: uploadCtx.ownerUserId,
+      ownerEmail: uploadCtx.ownerEmail,
+      excludedSourceRefs: expandDeniedSlideRefs(deniedSlides),
     })
 
-    const status: CorpusStatus =
-      result?.status === 'ready'
-        ? 'slides_ready'
-        : result?.status === 'partial'
-          ? 'partial'
-          : 'failed'
+    const nextStatus: CorpusStatus = isValidFreezePolicyResponse(result, expectedCopiedDocRefs)
+      ? 'consent_ready'
+      : 'failed'
 
     const committed = await prisma.publishedDeck.updateMany({
       where: {
         id: deckId,
-        version: claimedVersion,
+        qaCorpusStatus: 'building',
+        qaCorpusVersion: claim.corpusVersion,
+        snapshotPresentationId: claim.snapshotPresentationId,
         revokedAt: null,
-        ...(status === 'slides_ready' ? { qaEnabled: true } : {}),
+        qaEnabled: true,
       },
       data: {
-        qaCorpusStatus: status,
-        qaCorpusVersion: status === 'slides_ready' ? claimedVersion : null,
+        qaCorpusStatus: nextStatus,
+        qaCorpusVersion: nextStatus === 'consent_ready' ? claim.corpusVersion : null,
       },
     })
     if (committed.count === 0) return 'none'
-    return status
+    return nextStatus
   } catch (error) {
     console.error('[Publish QA] corpus refresh failed:', deckId, error)
-    if (claimedVersion !== null) {
-      await setStatusIfCurrent(deckId, claimedVersion, 'failed').catch(() => {})
+    if (claim) {
+      await setStatusIfClaimCurrent(deckId, claim, 'failed').catch(() => {})
     }
     return 'failed'
   }
@@ -224,12 +453,6 @@ export async function refreshQaCorpus(deckId: string): Promise<CorpusStatus> {
 
 /**
  * Tear down the corpus for a deck being unpublished.
- *
- * Unpublish is the owner's revocation path and it has to work, so this is
- * best-effort: a Researcher that is down must not block a revoke. The corpus is
- * unreachable either way once `revokedAt` is set, because `/ask` refuses a
- * revoked deck before it looks at anything else — so a leaked corpus row is
- * wasted storage, not an exposure.
  */
 export async function teardownQaCorpus(deckId: string): Promise<void> {
   try {
@@ -246,16 +469,23 @@ export async function teardownQaCorpus(deckId: string): Promise<void> {
   }
 }
 
-async function setStatusIfCurrent(
+async function setStatusIfClaimCurrent(
   deckId: string,
-  version: number,
-  status: CorpusStatus
+  claim: QaCorpusBuildClaim,
+  status: 'failed'
 ): Promise<void> {
   await prisma.publishedDeck.updateMany({
-    where: { id: deckId, version, revokedAt: null },
+    where: {
+      id: deckId,
+      qaCorpusStatus: 'building',
+      qaCorpusVersion: claim.corpusVersion,
+      snapshotPresentationId: claim.snapshotPresentationId,
+      revokedAt: null,
+      qaEnabled: true,
+    },
     data: {
       qaCorpusStatus: status,
-      ...(status !== 'building' ? { qaCorpusVersion: null } : {}),
+      qaCorpusVersion: null,
     },
   })
 }

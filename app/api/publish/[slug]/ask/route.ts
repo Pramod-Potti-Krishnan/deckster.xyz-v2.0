@@ -2,18 +2,23 @@ import { ServiceUrlConfigError } from '@/lib/service-url'
 /**
  * POST /api/publish/[slug]/ask — the public Q&A endpoint.
  *
- * This is the only unauthenticated route in the product that spends money on
- * behalf of a signed-in user. Two properties have to hold no matter what the
- * caller sends:
- *
- *   1. No LLM call happens until every cheap gate has passed. Steps 1–13 below
- *      cost nothing; only step 14 does. That ordering IS the cost model.
- *   2. The response is built from `citationsForViewer`, never from Researcher's
- *      raw citation set — the raw set names the publisher's private documents.
- *
- * Gate order follows QA_RUNG1_SPEC §6.4.
+ * Invariants:
+ * 1. Cheap gates and serializable slot reservation run BEFORE any model call.
+ *    Each new submission carries a client-generated request UUID (required for
+ *    automatic answers) stored as a prefixed `DeckQuestion` primary key so
+ *    duplicate retries return 409 "Already submitted" with ZERO tokens, text,
+ *    or second model call.
+ * 2. On EVERY question, current explicit `file-v1:<uuid>` document grants are
+ *    read fresh and sent separately from denied slide refs.
+ * 3. Snapshot check is bounded to 2s here, and total preflight is bounded to 3s
+ *    before the 25s Researcher call (never retried after timeout).
+ * 4. Link, access, snapshot, BOTH versions (`version` and `qaCorpusVersion`),
+ *    readiness, and automatic consent are rechecked BEFORE saving and returning
+ *    for BOTH FAQ and AI answers. On any change, answer and citations are
+ *    suppressed while preserving the reserved follow-up.
  */
 
+import { randomUUID } from 'node:crypto'
 import { NextRequest, NextResponse } from 'next/server'
 import { cookies } from 'next/headers'
 import { getServerSession } from 'next-auth'
@@ -26,6 +31,7 @@ import { citationsForViewer } from '@/lib/publish/qa-citations'
 import { askResearcher, isQaBackendConfigured } from '@/lib/publish/qa'
 import {
   expandDeniedSlideRefs,
+  isCanonicalDocumentRef,
   isCorpusUsable,
   isSnapshotStripped,
 } from '@/lib/publish/qa-corpus'
@@ -48,22 +54,29 @@ import { debitWallet, recordPlanUsage, InsufficientFundsError } from '@/lib/wall
 
 export const dynamic = 'force-dynamic'
 
-/** Pre-flight estimate. Only used to decide whether we can afford to try; the
- *  actual charge is always the metered usage Researcher reports back. */
+/** Pre-flight estimate. Actual charge is always the metered usage Researcher reports. */
 const EST_TOKENS = 3000
+/** Ask-path bound on reading snapshot JSON (background work keeps 30s). */
+const ASK_SNAPSHOT_TIMEOUT_MS = 2_000
+/** Defer if preflight exceeds 3s before the 25s Researcher call. */
+const ASK_PREFLIGHT_BUDGET_MS = 3_000
+const REQUEST_ID_PREFIX = 'qa-req:'
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
-/**
- * Defers are a 200, not an error: the asker did nothing wrong, the question is
- * recorded, and the owner can still answer it. Only genuine caller faults
- * (missing deck, bad body, rate limit) get a non-200.
- *
- * Every defer carries the follow-up handle. A defer is only worth anything if
- * the eventual answer can reach the person who asked — and for an anonymous
- * asker this token is the ONLY route back. Withholding it on the paths that
- * defer WITHOUT calling a model (corpus not ready, deck capped, Researcher
- * unreachable) would store their question somewhere they can never read the
- * reply from.
- */
+function parseRequestUuid(raw: unknown): { present: boolean; uuid: string | null } {
+  if (raw === undefined || raw === null || raw === '') {
+    return { present: false, uuid: null }
+  }
+  if (typeof raw !== 'string') {
+    return { present: true, uuid: null }
+  }
+  const trimmed = raw.trim().toLowerCase()
+  if (!UUID_RE.test(trimmed)) {
+    return { present: true, uuid: null }
+  }
+  return { present: true, uuid: trimmed }
+}
+
 function deferResponse(
   slug: string,
   recorded: { id: string; token: string },
@@ -84,15 +97,112 @@ function deferResponse(
   })
 }
 
+interface InitialDeckSnapshot {
+  id: string
+  snapshotPresentationId: string
+  version: number
+  visibility: string
+  passcodeHash: string | null
+  qaCorpusVersion: number | null
+}
+
+type RecheckVerdict =
+  | {
+      ok: true
+      qaCiteWebSources: boolean
+    }
+  | {
+      ok: false
+      httpStatus: 200 | 401 | 404
+      gateReason: 'disabled' | 'not_ready'
+      message: string
+    }
+
+async function recheckDeckForAnswer(params: {
+  deck: InitialDeckSnapshot
+  slug: string
+  unlockCookie: string | undefined
+  ownerName: string
+}): Promise<RecheckVerdict> {
+  const currentDeck = await prisma.publishedDeck.findUnique({
+    where: { id: params.deck.id },
+    select: {
+      snapshotPresentationId: true,
+      version: true,
+      visibility: true,
+      passcodeHash: true,
+      revokedAt: true,
+      qaEnabled: true,
+      qaAutoAnswer: true,
+      qaCorpusStatus: true,
+      qaCorpusVersion: true,
+      qaCiteWebSources: true,
+    },
+  })
+
+  // 1. Link active
+  if (!currentDeck || currentDeck.revokedAt) {
+    return {
+      ok: false,
+      httpStatus: 404,
+      gateReason: 'disabled',
+      message: 'Published deck not found',
+    }
+  }
+
+  // 2. Access (visibility / passcode)
+  if (currentDeck.visibility === 'restricted') {
+    if (!verifyUnlockCookie(params.slug, currentDeck.passcodeHash ?? '', params.unlockCookie)) {
+      return {
+        ok: false,
+        httpStatus: 401,
+        gateReason: 'disabled',
+        message: 'This deck is passcode-protected. Unlock it first.',
+      }
+    }
+  }
+
+  // 3. Automatic consent
+  if (!currentDeck.qaEnabled || currentDeck.qaAutoAnswer !== true) {
+    return {
+      ok: false,
+      httpStatus: 200,
+      gateReason: 'disabled',
+      message: `Automatic answers are off for this deck. I've passed your question to ${params.ownerName}.`,
+    }
+  }
+
+  // 4. Access change, snapshot, BOTH versions, and readiness
+  if (
+    currentDeck.visibility !== params.deck.visibility ||
+    currentDeck.passcodeHash !== params.deck.passcodeHash ||
+    currentDeck.snapshotPresentationId !== params.deck.snapshotPresentationId ||
+    currentDeck.version !== params.deck.version ||
+    !isCorpusUsable(currentDeck.qaCorpusStatus) ||
+    currentDeck.qaCorpusVersion == null ||
+    currentDeck.qaCorpusVersion <= 0 ||
+    currentDeck.qaCorpusVersion !== params.deck.qaCorpusVersion
+  ) {
+    return {
+      ok: false,
+      httpStatus: 200,
+      gateReason: 'not_ready',
+      message: `That isn't ready to answer automatically yet. I've passed it to ${params.ownerName}.`,
+    }
+  }
+
+  return { ok: true, qaCiteWebSources: currentDeck.qaCiteWebSources }
+}
+
 export async function POST(
   request: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
 ) {
   try {
+    const preflightStartedAt = Date.now()
     const { slug } = await params
 
-    // 1 — global kill switch. One env var turns Q&A off everywhere without a
-    //     deploy touching per-deck settings.
+    // 1 — global kill switch.
     if (!isQaBackendConfigured()) {
       return NextResponse.json(
         { error: 'Q&A is not available on this deployment' },
@@ -130,12 +240,11 @@ export async function POST(
       return NextResponse.json({ error: 'Published deck not found' }, { status: 404 })
     }
 
-    // 3 — restricted decks: the same unlock cookie the page itself requires.
-    //     Without this, Q&A would be a side channel that answers questions
-    //     about a deck the caller was never allowed to open.
+    // 3 — restricted decks: require valid unlock cookie.
+    let unlockCookie: string | undefined
     if (deck.visibility === 'restricted') {
       const cookieStore = await cookies()
-      const unlockCookie = cookieStore.get(unlockCookieName(slug))?.value
+      unlockCookie = cookieStore.get(unlockCookieName(slug))?.value
       if (!verifyUnlockCookie(slug, deck.passcodeHash ?? '', unlockCookie)) {
         return NextResponse.json(
           { error: 'This deck is passcode-protected. Unlock it first.' },
@@ -144,8 +253,7 @@ export async function POST(
       }
     }
 
-    // 4 — per-deck opt-in. Default false: publishing must never silently
-    //     attach a public LLM endpoint to someone's client deck.
+    // 4 — per-deck opt-in.
     if (!deck.qaEnabled) {
       return NextResponse.json(
         { error: 'Q&A is not enabled for this deck' },
@@ -153,7 +261,7 @@ export async function POST(
       )
     }
 
-    // 5 — body whitelist. Only these three fields are ever read.
+    // 5 — body whitelist: question, email, name, requestId.
     let body: Record<string, unknown>
     try {
       body = await request.json()
@@ -167,6 +275,24 @@ export async function POST(
         { status: 400 }
       )
     }
+
+    // Request UUID idempotency key: required for automatic answers; ask older
+    // clients to reload before submitting.
+    const parsedReq = parseRequestUuid(body.requestId)
+    if (parsedReq.present && !parsedReq.uuid) {
+      return NextResponse.json(
+        { error: 'Please reload this page before submitting your question.', code: 'RELOAD_REQUIRED' },
+        { status: 400 }
+      )
+    }
+    if (!parsedReq.uuid && deck.qaAutoAnswer === true) {
+      return NextResponse.json(
+        { error: 'Please reload this page before submitting your question.', code: 'RELOAD_REQUIRED' },
+        { status: 400 }
+      )
+    }
+    const questionId = `${REQUEST_ID_PREFIX}${parsedReq.uuid ?? randomUUID()}`
+
     const askerEmail =
       typeof body.email === 'string' && body.email.trim() ? body.email.trim().slice(0, 254) : null
     const askerName =
@@ -175,17 +301,6 @@ export async function POST(
     const ownerName = deck.user?.name?.trim() || 'the deck owner'
     const ipHash = hashAskerIp(clientIpFrom(request.headers))
 
-    // Is this the deck's own owner, signed in and testing their own feature?
-    //
-    // Verified server-side against deck.userId — a caller cannot claim it. The
-    // per-IP limits exist to bound an ANONYMOUS client hammering a public
-    // endpoint, and the owner is not that: they are authenticated and they are
-    // paying for every answer. Without this, five questions locked the
-    // publisher out of their own deck for ten minutes, which made the feature
-    // untestable by the only person who can meaningfully test it.
-    //
-    // Never throws the request: an auth hiccup degrades to "treat as anonymous",
-    // which is the strict direction.
     let isOwner = false
     try {
       const session = await getServerSession(authOptions)
@@ -194,14 +309,9 @@ export async function POST(
       console.error('[Publish QA] owner check failed, treating as anonymous:', error)
     }
 
-    // 6/7/8 — block list, per-IP burst, per-deck caps, and atomic slot
-    //     reservation in a serializable transaction. Retries a serialization
-    //     conflict once, then returns 429. The transaction closes before any
-    //     external/model call, and the reserved row is updated for every outcome.
-    //
-    //     The per-IP counts are deliberately NOT scoped to this deck: an
-    //     abusive caller must not get a fresh budget per deck simply by walking
-    //     a list of slugs.
+    // 6/7/8 — serializable count + deferred reservation under prefixed UUID PK.
+    // Retries serialization conflict once, then 429. Duplicate PK create returns
+    // 409 "Already submitted" with ZERO tokens, text, or Researcher calls.
     let reservation:
       | { allowed: true; recorded: { id: string; token: string } }
       | { allowed: false; verdict: Extract<LimitVerdict, { allowed: false }> }
@@ -247,9 +357,11 @@ export async function POST(
               return { allowed: false as const, verdict }
             }
 
+            // Follow-up token stays server-generated and independent of requestId.
             const token = newFollowUpToken()
             const row = await tx.deckQuestion.create({
               data: {
+                id: questionId,
                 publishedDeckId: deck.id,
                 deckVersion: deck.version,
                 askerTokenHash: hashFollowUpToken(token),
@@ -268,6 +380,9 @@ export async function POST(
         )
         break
       } catch (error) {
+        if (isUniqueConstraintViolation(error)) {
+          return NextResponse.json({ error: 'Already submitted' }, { status: 409 })
+        }
         if (isSerializationConflict(error)) {
           if (attempt === 0) continue
           return NextResponse.json(
@@ -281,8 +396,6 @@ export async function POST(
 
     if (!reservation || !reservation.allowed) {
       const verdict = reservation?.allowed === false ? reservation.verdict : null
-      // 'blocked' is silent — an abusive caller learns nothing about why, and
-      // gets the same shape as an ordinary rate limit.
       return NextResponse.json(
         {
           error:
@@ -301,10 +414,8 @@ export async function POST(
 
     const recorded = reservation.recorded
 
-    // 10 — automatic-answer consent. Never treat a missing choice as consent.
-    //     When Off, defer immediately to the owner without serving FAQs, cached
-    //     AI answers, or calling Researcher.
-    if (deck.qaAutoAnswer !== true) {
+    // 10 — automatic-answer consent. Never treat missing choice as consent.
+    if (deck.qaAutoAnswer !== true || !parsedReq.uuid) {
       await updateQuestion(recorded.id, {
         status: 'deferred',
         gateReason: 'disabled',
@@ -317,14 +428,15 @@ export async function POST(
       )
     }
 
-    // 11 — corpus readiness & version match. Only a slide-only corpus frozen at
-    //     the current deck version ('slides_ready') may answer automatically;
-    //     legacy ('ready'/'partial'), unbuilt, or stale-version corpora defer
-    //     immediately to the owner.
+    // 11 — corpus readiness (`consent_ready`) and positive `qaCorpusVersion`.
+    // Note: ordinary settings (PDF, PPTX, etc.) advance `deck.version` while
+    // retaining `deck.qaCorpusVersion`, so we require positive `qaCorpusVersion`
+    // and `consent_ready` without requiring `qaCorpusVersion === deck.version`.
     if (
       !isCorpusUsable(deck.qaCorpusStatus) ||
       deck.qaCorpusVersion == null ||
-      deck.qaCorpusVersion !== deck.version
+      !Number.isSafeInteger(deck.qaCorpusVersion) ||
+      deck.qaCorpusVersion <= 0
     ) {
       await updateQuestion(recorded.id, {
         status: 'deferred',
@@ -338,13 +450,11 @@ export async function POST(
       )
     }
 
-    // 11b — confirm the published snapshot is stripped of private notes and
-    //     script before answering automatically. If unreadable or unstripped,
-    //     defer to the owner immediately.
+    // 11b — confirm published snapshot is stripped (bounded to 2s on ask path).
     const snapshot = deck.snapshotPresentationId
-      ? await getPresentationJson(deck.snapshotPresentationId)
+      ? await getPresentationJson(deck.snapshotPresentationId, ASK_SNAPSHOT_TIMEOUT_MS)
       : null
-    if (!isSnapshotStripped(snapshot)) {
+    if (!isSnapshotStripped(snapshot) || Date.now() - preflightStartedAt > ASK_PREFLIGHT_BUDGET_MS) {
       await updateQuestion(recorded.id, {
         status: 'deferred',
         gateReason: 'not_ready',
@@ -357,14 +467,37 @@ export async function POST(
       )
     }
 
-    // 12 — owner-written FAQ short-circuit (only when On and current corpus is
-    //     usable). Old AI cache entries are skipped altogether.
+    // 12 — owner-written FAQ short-circuit (only when On & consent_ready).
+    // Rechecks link, access, snapshot, both versions, readiness, and consent
+    // BEFORE saving and returning.
     const faqs = await prisma.deckFaqItem.findMany({
       where: { publishedDeckId: deck.id, published: true },
       select: { id: true, question: true, answer: true, citations: true, approvedByName: true },
     })
     const faqHit = matchFaq(question, faqs)
     if (faqHit) {
+      const faqCheck = await recheckDeckForAnswer({
+        deck,
+        slug,
+        unlockCookie,
+        ownerName,
+      })
+      if (!faqCheck.ok) {
+        await updateQuestion(recorded.id, {
+          status: 'deferred',
+          gateReason: faqCheck.gateReason,
+          aiAnswer: null,
+          aiCitations: [] as never,
+        })
+        if (faqCheck.httpStatus === 404) {
+          return NextResponse.json({ error: faqCheck.message }, { status: 404 })
+        }
+        if (faqCheck.httpStatus === 401) {
+          return NextResponse.json({ error: faqCheck.message }, { status: 401 })
+        }
+        return deferResponse(slug, recorded, faqCheck.message, faqCheck.gateReason)
+      }
+
       await updateQuestion(recorded.id, {
         status: 'answered',
         gateReason: 'faq',
@@ -373,7 +506,7 @@ export async function POST(
       })
       const { citations, provenanceLine } = citationsForViewer(
         faqHit.citations as never,
-        { slug, citeWebSources: deck.qaCiteWebSources, ownerName }
+        { slug, citeWebSources: faqCheck.qaCiteWebSources, ownerName }
       )
       return NextResponse.json({
         status: 'answered',
@@ -385,10 +518,7 @@ export async function POST(
       })
     }
 
-    // 9 — spend pre-flight. Deliberately AFTER the free FAQ short-circuit: a
-    //     capped deck should still serve owner-approved FAQ answers, since they
-    //     cost nothing. It must run BEFORE the model call, so we never bill for
-    //     an answer we then refuse to give.
+    // 9 — spend pre-flight (after free FAQ short-circuit, before Researcher call).
     const ownerTier = (deck.user?.tier || 'free') as Tier
     const quota = await getQuotaStatus(deck.userId, ownerTier)
     const estCents = tokensToUsdCents(EST_TOKENS)
@@ -408,9 +538,23 @@ export async function POST(
       )
     }
 
-    // 13/14 — the policy classifier and the gate chain both live in
-    //     Researcher, so this single call covers them.
-    const deniedRefs = await deniedSourceRefs(deck.id)
+    // 13 — read current explicit document grants and denied slide refs fresh
+    // on EVERY question. Enforce 3-second preflight budget before the 25s call.
+    const { allowedDocumentRefs, excludedSlideRefs } = await currentDeckSourceGrants(deck.id)
+    if (Date.now() - preflightStartedAt > ASK_PREFLIGHT_BUDGET_MS) {
+      await updateQuestion(recorded.id, {
+        status: 'deferred',
+        gateReason: 'not_ready',
+      })
+      return deferResponse(
+        slug,
+        recorded,
+        `That isn't ready to answer automatically yet. I've passed it to ${ownerName}.`,
+        'not_ready'
+      )
+    }
+
+    // 14 — single Researcher answer call (25s timeout, never retried).
     let result
     try {
       result = await askResearcher({
@@ -421,7 +565,8 @@ export async function POST(
         ownerName,
         tonePreset: deck.qaTonePreset,
         toneInstruction: deck.qaToneInstruction,
-        excludedSourceRefs: deniedRefs,
+        allowedDocumentRefs,
+        excludedSourceRefs: excludedSlideRefs,
       })
     } catch (error) {
       console.error('[Publish QA] Researcher call failed:', error)
@@ -437,29 +582,21 @@ export async function POST(
       )
     }
 
-    // 15 — recheck version and consent BEFORE persisting/returning an AI answer.
-    //     If the owner revoked the deck, switched Q&A or automatic answers off,
-    //     or republished/invalidated the corpus while Researcher was running,
-    //     withhold the AI answer and defer (or 404 if revoked).
-    const currentDeck = await prisma.publishedDeck.findUnique({
-      where: { id: deck.id },
-      select: {
-        snapshotPresentationId: true,
-        version: true,
-        revokedAt: true,
-        qaEnabled: true,
-        qaAutoAnswer: true,
-        qaCorpusStatus: true,
-        qaCorpusVersion: true,
-        qaCiteWebSources: true,
-      },
+    // 15 — recheck link, access, snapshot, BOTH versions, readiness, and
+    // automatic consent BEFORE saving and returning.
+    const aiCheck = await recheckDeckForAnswer({
+      deck,
+      slug,
+      unlockCookie,
+      ownerName,
     })
 
-    if (!currentDeck || currentDeck.revokedAt) {
+    if (!aiCheck.ok) {
       await updateQuestion(recorded.id, {
         status: 'deferred',
-        gateReason: 'disabled',
+        gateReason: aiCheck.gateReason,
         aiAnswer: null,
+        aiCitations: [] as never,
         confidence: result.confidence,
         retrievalTop: result.retrieval_top,
         modelUsed: result.model_used,
@@ -473,75 +610,22 @@ export async function POST(
         quota,
         tokens: (result.tokens_in || 0) + (result.tokens_out || 0),
       })
-      return NextResponse.json({ error: 'Published deck not found' }, { status: 404 })
+      if (aiCheck.httpStatus === 404) {
+        return NextResponse.json({ error: aiCheck.message }, { status: 404 })
+      }
+      if (aiCheck.httpStatus === 401) {
+        return NextResponse.json({ error: aiCheck.message }, { status: 401 })
+      }
+      return deferResponse(slug, recorded, aiCheck.message, aiCheck.gateReason)
     }
 
-    if (!currentDeck.qaEnabled || currentDeck.qaAutoAnswer !== true) {
-      await updateQuestion(recorded.id, {
-        status: 'deferred',
-        gateReason: 'disabled',
-        aiAnswer: null,
-        confidence: result.confidence,
-        retrievalTop: result.retrieval_top,
-        modelUsed: result.model_used,
-        tokensIn: result.tokens_in,
-        tokensOut: result.tokens_out,
-      })
-      await meterQuestion({
-        ownerId: deck.userId,
-        questionId: recorded.id,
-        slug,
-        quota,
-        tokens: (result.tokens_in || 0) + (result.tokens_out || 0),
-      })
-      return deferResponse(
-        slug,
-        recorded,
-        `Automatic answers are off for this deck. I've passed your question to ${ownerName}.`,
-        'disabled'
-      )
-    }
-
-    if (
-      currentDeck.version !== deck.version ||
-      currentDeck.snapshotPresentationId !== deck.snapshotPresentationId ||
-      !isCorpusUsable(currentDeck.qaCorpusStatus) ||
-      currentDeck.qaCorpusVersion !== deck.version
-    ) {
-      await updateQuestion(recorded.id, {
-        status: 'deferred',
-        gateReason: 'not_ready',
-        aiAnswer: null,
-        confidence: result.confidence,
-        retrievalTop: result.retrieval_top,
-        modelUsed: result.model_used,
-        tokensIn: result.tokens_in,
-        tokensOut: result.tokens_out,
-      })
-      await meterQuestion({
-        ownerId: deck.userId,
-        questionId: recorded.id,
-        slug,
-        quota,
-        tokens: (result.tokens_in || 0) + (result.tokens_out || 0),
-      })
-      return deferResponse(
-        slug,
-        recorded,
-        `That isn't ready to answer automatically yet. I've passed it to ${ownerName}.`,
-        'not_ready'
-      )
-    }
-
-    // 16 — finalize the reserved row, meter, return the follow-up handle.
+    // 16 — finalize reserved row, meter ONCE against recorded.id, project safely.
     const answered = result.outcome === 'answered' && !!result.answer
     await updateQuestion(recorded.id, {
       status: answered ? 'answered' : 'deferred',
       gateReason: result.gate_reason,
       aiAnswer: answered ? result.answer : null,
-      // The FULL, tier-blind set. The owner's inbox and the audit trail need
-      // every source; only the viewer projection below is filtered.
-      aiCitations: result.citations as never,
+      aiCitations: (answered ? result.citations : []) as never,
       confidence: result.confidence,
       retrievalTop: result.retrieval_top,
       modelUsed: result.model_used,
@@ -559,16 +643,10 @@ export async function POST(
 
     const { citations, provenanceLine } = citationsForViewer(result.citations, {
       slug,
-      citeWebSources: currentDeck.qaCiteWebSources,
+      citeWebSources: aiCheck.qaCiteWebSources,
       ownerName,
     })
 
-    // The follow-up token is returned, not set as a cookie here. The thread
-    // cookie is scoped to `/p/{slug}` so it is not sent on every request in the
-    // app, which also means the browser does NOT send it to this route — a
-    // server-side merge would read an empty list and overwrite the asker's
-    // earlier threads on every question. The panel owns the cookie instead
-    // (lib/publish/qa-threads.ts), and it is the only reader.
     return NextResponse.json({
       status: answered ? 'answered' : 'deferred',
       source: 'ai',
@@ -584,42 +662,56 @@ export async function POST(
       },
     })
   } catch (error) {
-    if (error instanceof ServiceUrlConfigError) return NextResponse.json({ error: error.message, code: error.code }, { status: 503 })
+    if (error instanceof ServiceUrlConfigError) {
+      return NextResponse.json({ error: error.message, code: error.code }, { status: 503 })
+    }
     console.error('[Publish QA] ask failed:', error)
     return NextResponse.json({ error: 'Could not process that question' }, { status: 500 })
   }
 }
 
 /**
- * The publisher's DENIALS. Publish owns this table — Researcher is never asked
- * to read it, and the knowledge/KG schema is not involved.
- *
- * Denials, not allowances, and the distinction is not academic. This previously
- * sent an ALLOW-list built from stored rows, but a row exists only for a source
- * the owner has actually toggled. Every source without a row — which is most of
- * them — was therefore treated as denied. Touching one entry in the sources
- * panel switched off every slide in the deck, retrieval returned nothing, and
- * the deck answered `no_evidence` to questions plainly covered by its own
- * slides. The publish UI meanwhile *synthesised* defaults for display, so it
- * showed everything as allowed while the filter allowed none of it.
- *
- * A caller can always enumerate what it has DENIED. It cannot enumerate
- * everything it allows, because a source it has never seen is allowed by
- * default. So the deny-list is the only shape that is correct under partial
- * knowledge.
+ * Read current explicit document grants (`file-v1:<uuid>`) and slide denials
+ * separately for this deck on every question.
  */
-async function deniedSourceRefs(deckId: string): Promise<string[]> {
+async function currentDeckSourceGrants(deckId: string): Promise<{
+  allowedDocumentRefs: string[]
+  excludedSlideRefs: string[]
+}> {
   const rows = await prisma.publishedDeckSource.findMany({
-    where: { publishedDeckId: deckId, allowedForQa: false },
-    select: { sourceRef: true },
+    where: { publishedDeckId: deckId },
+    select: { sourceRef: true, sourceKind: true, allowedForQa: true },
   })
-  return expandDeniedSlideRefs(rows.map((row) => row.sourceRef))
+  const allowedDocs = new Set<string>()
+  const deniedSlides: string[] = []
+  for (const row of rows) {
+    const kind = (row.sourceKind || '').trim().toLowerCase()
+    if (kind === 'document') {
+      if (row.allowedForQa === true && isCanonicalDocumentRef(row.sourceRef)) {
+        allowedDocs.add(row.sourceRef)
+      }
+    } else if (kind === 'deck') {
+      if (row.allowedForQa === false) {
+        deniedSlides.push(row.sourceRef)
+      }
+    }
+  }
+  return {
+    allowedDocumentRefs: [...allowedDocs].sort(),
+    excludedSlideRefs: expandDeniedSlideRefs(deniedSlides),
+  }
 }
 
 function isSerializationConflict(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false
   const e = error as { code?: unknown; meta?: { code?: unknown } }
   return e.code === 'P2034' || e.code === '40001' || e.meta?.code === '40001'
+}
+
+function isUniqueConstraintViolation(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const e = error as { code?: unknown; meta?: { code?: unknown } }
+  return e.code === 'P2002' || e.code === '23505' || e.meta?.code === '23505'
 }
 
 async function updateQuestion(
@@ -652,16 +744,6 @@ async function updateQuestion(
   })
 }
 
-/**
- * Charge the publisher for what was actually spent.
- *
- * Metered, never estimated, and never taken from the client. Within plan caps
- * this writes a ledger row only; past them it draws on the prepaid wallet.
- *
- * Failures here are logged and swallowed on purpose: we have already paid the
- * provider, and throwing away a good answer over a bookkeeping error would be
- * strictly worse for the asker, the publisher, and us.
- */
 async function meterQuestion(params: {
   ownerId: string
   questionId: string
@@ -677,7 +759,6 @@ async function meterQuestion(params: {
     userId: params.ownerId,
     amountCents: costCents,
     tokens: params.tokens,
-    // Idempotent: a retry of the same question cannot double-charge.
     sourceRef: `deck_qa:${params.questionId}`,
     metadata: { kind: 'deck_qa', slug: params.slug, questionId: params.questionId },
   }

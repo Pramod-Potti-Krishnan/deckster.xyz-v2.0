@@ -10,6 +10,8 @@ import { isPublishVisibility, serializePublishedDeck } from '@/lib/publish/seria
 import { linkOriginOf } from '@/lib/studio-p2-publish';
 import { refreshQaCorpus, teardownQaCorpus } from '@/lib/publish/qa-corpus';
 import { clampVisitorBurst, clampVisitorDaily } from '@/lib/publish/qa-limits';
+import { isQaBackendConfigured } from '@/lib/publish/qa';
+import type { QaCorpusBuildClaim } from '@/lib/publish/qa-corpus';
 
 /**
  * PATCH /api/publish/[slug]
@@ -204,6 +206,7 @@ export async function PATCH(
     // record on each attempt. On a lost CAS, re-read and retry ONCE, then 409.
     let current = existing;
     let updated = null;
+    let buildClaim: QaCorpusBuildClaim | null = null;
     for (let attempt = 0; attempt < 2 && !updated; attempt++) {
       const nextVisibility = data.visibility ?? current.visibility;
       const nextPasscodeHash =
@@ -215,11 +218,41 @@ export async function PATCH(
         );
       }
 
+      const attemptData: Record<string, unknown> = { ...data };
+      let attemptClaim: QaCorpusBuildClaim | null = null;
+
+      if (data.qaEnabled === true && !current.qaEnabled) {
+        // Enabling questions: treat omitted qaAutoAnswer as false, and claim
+        // the build token atomically at request time BEFORE scheduling after().
+        const explicitAutoAnswer = body.qaAutoAnswer === true;
+        attemptData.qaAutoAnswer = explicitAutoAnswer;
+        if (!current.revokedAt && isQaBackendConfigured()) {
+          const nextVersion = current.version + 1;
+          attemptData.qaCorpusStatus = 'building';
+          attemptData.qaCorpusVersion = nextVersion;
+          attemptClaim = {
+            corpusVersion: nextVersion,
+            snapshotPresentationId: current.snapshotPresentationId,
+            qaAutoAnswer: explicitAutoAnswer,
+          };
+        } else {
+          attemptData.qaCorpusStatus = 'none';
+          attemptData.qaCorpusVersion = null;
+        }
+      } else if (data.qaEnabled === false) {
+        // Disabling questions: clear automatic-answer consent and corpus
+        // readiness/token atomically.
+        attemptData.qaAutoAnswer = false;
+        attemptData.qaCorpusStatus = 'none';
+        attemptData.qaCorpusVersion = null;
+      }
+
       const res = await prisma.publishedDeck.updateMany({
         where: { id: current.id, version: current.version },
-        data: { ...data, version: { increment: 1 } },
+        data: { ...attemptData, version: { increment: 1 } },
       });
       if (res.count > 0) {
+        buildClaim = attemptClaim;
         updated = await prisma.publishedDeck.findUnique({ where: { id: existing.id } });
         break;
       }
@@ -237,12 +270,9 @@ export async function PATCH(
       );
     }
 
-    // Q&A is off by default, so a deck's first publish never built a corpus.
-    // Switching it ON is therefore the moment to build one — otherwise the
-    // owner enables the feature and every question defers with 'not_ready'
-    // until they happen to republish.
-    if (data.qaEnabled === true && !existing.qaEnabled) {
-      after(() => refreshQaCorpus(updated.id));
+    if (buildClaim) {
+      const claim = buildClaim;
+      after(() => refreshQaCorpus(updated.id, claim));
     }
 
     return NextResponse.json({ deck: serializePublishedDeck(updated, linkOriginOf(req)) });
@@ -336,6 +366,8 @@ export async function DELETE(
         where: { id: current.id, version: current.version },
         data: {
           revokedAt: new Date(),
+          qaCorpusStatus: 'none',
+          qaCorpusVersion: null,
           staleSnapshotIds: stagedStale,
           version: { increment: 1 },
         },

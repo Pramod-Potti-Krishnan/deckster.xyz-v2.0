@@ -31,9 +31,46 @@ export interface QaCorpusSource {
   chunk_count: number
 }
 
+/** Server-only eligible upload metadata returned by Researcher POST /api/v1/qa/documents. */
+export interface ResearcherEligibleDocument {
+  /** Internal Researcher session ID — SERVER ONLY, NEVER send to the browser. */
+  session_id: string
+  document_id: string
+  source_ref: string
+  display_name: string
+  uploaded_at: string | null
+  chunk_count: number
+}
+
+export interface ResearcherUnavailableDocument {
+  display_name: string
+  uploaded_at: string | null
+  reason: string
+}
+
+export interface ResearcherQaDocumentsResult {
+  documents: ResearcherEligibleDocument[]
+  unavailable: ResearcherUnavailableDocument[]
+}
+
+export interface SelectedDocumentGroup {
+  session_id: string
+  document_ids: string[]
+}
+
+export interface FreezeQaCorpusResult {
+  status: string
+  policy?: string
+  copied_document_refs?: string[]
+  total: number
+  written?: number
+  chunk_counts_by_kind?: Record<string, number>
+}
+
 /** How long we wait on Researcher before giving the asker a defer instead. */
 const ANSWER_TIMEOUT_MS = 25_000
 const FREEZE_TIMEOUT_MS = 120_000
+const DOCUMENTS_TIMEOUT_MS = 15_000
 
 function qaHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
@@ -75,7 +112,35 @@ async function post<T>(path: string, body: unknown, timeoutMs: number): Promise<
 }
 
 /**
+ * List eligible supporting uploads for verified server-derived sessions
+ * without copying any file content. SERVER ONLY — never expose `session_id`
+ * from the result to the browser.
+ */
+export async function listResearcherQaDocuments(params: {
+  sessionIds: string[]
+  ownerUserId: string
+  ownerEmail?: string | null
+}): Promise<ResearcherQaDocumentsResult> {
+  const data = await post<Partial<ResearcherQaDocumentsResult>>(
+    '/api/v1/qa/documents',
+    {
+      session_ids: params.sessionIds,
+      owner_user_id: params.ownerUserId,
+      owner_email: params.ownerEmail ?? null,
+    },
+    DOCUMENTS_TIMEOUT_MS
+  )
+  return {
+    documents: Array.isArray(data?.documents) ? data.documents : [],
+    unavailable: Array.isArray(data?.unavailable) ? data.unavailable : [],
+  }
+}
+
+/**
  * Ask a question against a frozen corpus.
+ *
+ * `allowedDocumentRefs` (explicit canonical `file-v1:<uuid>` grants) travels
+ * separately from `excludedSourceRefs` (slide denials). Never retries on timeout.
  *
  * Returns the FULL, tier-blind citation set — Researcher's gates verify against
  * all the evidence, so filtering happens later, at the serialization boundary
@@ -90,7 +155,9 @@ export async function askResearcher(params: {
   tonePreset: string
   toneInstruction?: string | null
   allowedSourceRefs?: string[] | null
-  /** The publisher's DENIALS. Absence of a decision means allowed. */
+  /** Explicit per-file `file-v1:<uuid>` grants. Empty array allows NO documents. */
+  allowedDocumentRefs: string[]
+  /** The publisher's slide DENIALS. Absence of a slide decision means allowed. */
   excludedSourceRefs?: string[] | null
 }): Promise<QaAnswerResult> {
   return post<QaAnswerResult>(
@@ -103,10 +170,8 @@ export async function askResearcher(params: {
       owner_name: params.ownerName,
       tone_preset: params.tonePreset,
       tone_instruction: params.toneInstruction ?? null,
-      // Deliberately null: an allow-list cannot be built from partial
-      // knowledge without silently denying everything unlisted. Denials are
-      // sent instead — see `deniedSourceRefs` in the ask route.
       allowed_source_refs: params.allowedSourceRefs ?? null,
+      allowed_document_refs: params.allowedDocumentRefs,
       excluded_source_refs: params.excludedSourceRefs ?? [],
     },
     ANSWER_TIMEOUT_MS
@@ -116,33 +181,43 @@ export async function askResearcher(params: {
 /**
  * Freeze a published deck's Q&A corpus.
  *
- * `excludedSourceRefs` is the publisher's allowlist travelling IN on this call.
- * Researcher never reads publish's tables to discover it, and a denied source is
- * enforced by NOT COPYING it — so the bytes are absent, not merely filtered.
+ * Sends ONLY grouped `{session_id, document_ids}` of explicitly approved
+ * uploads plus the verified owner identity, alongside excluded slide refs.
+ * Empty `selectedDocuments` means ZERO files are copied.
  */
 export async function freezeQaCorpus(params: {
   qaCorpusId: string
   corpusVersion: number
   presentation: unknown
-  sessionId?: string | null
+  selectedDocuments: SelectedDocumentGroup[]
+  ownerUserId: string
+  ownerEmail?: string | null
   excludedSourceRefs?: string[]
-}): Promise<{ status: string; total: number; written?: number }> {
-  return post(
+}): Promise<FreezeQaCorpusResult> {
+  return post<FreezeQaCorpusResult>(
     '/api/v1/qa/corpus/freeze',
     {
       qa_corpus_id: params.qaCorpusId,
       corpus_version: params.corpusVersion,
       presentation: params.presentation,
-      session_id: params.sessionId ?? null,
+      selected_documents: params.selectedDocuments,
+      owner_user_id: params.ownerUserId,
+      owner_email: params.ownerEmail ?? null,
       excluded_source_refs: params.excludedSourceRefs ?? [],
     },
     FREEZE_TIMEOUT_MS
   )
 }
 
-export async function listQaCorpusSources(qaCorpusId: string): Promise<QaCorpusSource[]> {
+export async function listQaCorpusSources(
+  qaCorpusId: string,
+  corpusVersion: number
+): Promise<QaCorpusSource[]> {
+  if (!Number.isSafeInteger(corpusVersion) || corpusVersion <= 0) {
+    return []
+  }
   const response = await fetch(
-    `${getResearcherBaseUrl()}/api/v1/qa/corpus/${encodeURIComponent(qaCorpusId)}/sources`,
+    `${getResearcherBaseUrl()}/api/v1/qa/corpus/${encodeURIComponent(qaCorpusId)}/sources?corpus_version=${corpusVersion}`,
     { headers: qaHeaders(), cache: 'no-store' }
   )
   if (!response.ok) {

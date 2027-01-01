@@ -20,6 +20,8 @@ import {
 import { isPublishVisibility, serializePublishedDeck } from '@/lib/publish/serialize';
 import { linkOriginOf } from '@/lib/studio-p2-publish';
 import { refreshQaCorpus } from '@/lib/publish/qa-corpus';
+import { isLegacyCorpusStatus, type QaCorpusBuildClaim } from '@/lib/publish/qa-corpus';
+import { isQaBackendConfigured } from '@/lib/publish/qa';
 import { resolveAuthoritativeSlotPresentationId } from '@/lib/studio-deck-bindings'; // PL-70 B3a
 
 /**
@@ -195,6 +197,7 @@ export async function POST(req: NextRequest) {
     let record: PublishedDeck | null = null;
     // true only when the previously-live snapshot is confirmed gone
     let snapshotDeleted = true;
+    let claimedBuild: QaCorpusBuildClaim | null = null;
     if (existing) {
       // Republish: swap the DB pointer FIRST, then reap the old snapshot.
       // Deleting before the update would, if the update throws, leave the live
@@ -213,6 +216,15 @@ export async function POST(req: NextRequest) {
       const stagedStale = willReapOld
         ? Array.from(new Set([...carriedStale, oldSnapshotId]))
         : carriedStale;
+      // Atomically clear readiness and old corpus token on snapshot swap.
+      // If Q&A is enabled on a non-legacy, non-paused deck and Q&A is
+      // configured, claim the fresh build token synchronously in the same CAS.
+      const nextVersion = existing.version + 1;
+      const shouldClaimRebuild =
+        existing.qaEnabled &&
+        !isLegacyCorpusStatus(existing.qaCorpusStatus) &&
+        existing.qaCorpusStatus !== 'needs_rebuild' &&
+        isQaBackendConfigured();
       // Swap the pointer under an optimistic version-CAS: the update only lands
       // if nobody else mutated this record since we read `existing`. Without it,
       // a concurrent lifecycle op would clobber the stale-id sweep (losing a
@@ -229,6 +241,12 @@ export async function POST(req: NextRequest) {
           version: { increment: 1 },
           republishedAt: new Date(),
           revokedAt: null,
+          qaCorpusStatus: shouldClaimRebuild
+            ? 'building'
+            : existing.qaEnabled
+              ? 'needs_rebuild'
+              : 'none',
+          qaCorpusVersion: shouldClaimRebuild ? nextVersion : null,
           ...(visibility !== undefined ? { visibility } : {}),
           ...(passcodeHash !== undefined ? { passcodeHash } : {}),
           ...(allowPdf !== undefined ? { allowPdf } : {}),
@@ -254,6 +272,13 @@ export async function POST(req: NextRequest) {
           { error: 'Publish state changed, please retry' },
           { status: 409 }
         );
+      }
+      if (shouldClaimRebuild) {
+        claimedBuild = {
+          corpusVersion: nextVersion,
+          snapshotPresentationId: snapshot.snapshotId,
+          qaAutoAnswer: existing.qaAutoAnswer === true,
+        };
       }
       // The old snapshot id is already durably parked by the CAS above. Reap it
       // AFTER the pointer swap (never fail the request). On success, best-effort
@@ -299,6 +324,10 @@ export async function POST(req: NextRequest) {
             sourceUpdatedAt,
             visibility: visibility ?? 'unlisted',
             passcodeHash: passcodeHash ?? null,
+            qaEnabled: false,
+            qaAutoAnswer: false,
+            qaCorpusStatus: 'none',
+            qaCorpusVersion: null,
             ...(allowPdf !== undefined ? { allowPdf } : {}),
             ...(allowPptx !== undefined ? { allowPptx } : {}),
           },
@@ -330,8 +359,9 @@ export async function POST(req: NextRequest) {
     // A republish invalidates the old corpus: it was frozen from the previous
     // snapshot, so leaving it would answer questions about slides that are no
     // longer published.
-    if (record.qaEnabled) {
-      after(() => refreshQaCorpus(record.id));
+    if (claimedBuild) {
+      const claim = claimedBuild;
+      after(() => refreshQaCorpus(record.id, claim));
     }
 
     return NextResponse.json({ deck: serializePublishedDeck(record, linkOriginOf(req)), snapshotDeleted });

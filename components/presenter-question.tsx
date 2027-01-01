@@ -34,6 +34,18 @@ import { STUDIO_P2_PUBLISH_ENABLED } from '@/lib/studio-p2-publish'
 
 export type AskMode = 'written' | 'presenter'
 
+function newAskRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
 interface Citation {
   label: string
   slideNumber?: number | null
@@ -89,6 +101,7 @@ export function PresenterQuestion({
   // running chat invites a conversation the presenter is not having.
   const [asked, setAsked] = useState<AskedQuestion | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const pendingRequestRef = useRef<{ text: string; requestId: string } | null>(null)
 
   useEffect(() => {
     if (open) inputRef.current?.focus()
@@ -97,18 +110,27 @@ export function PresenterQuestion({
   const submit = useCallback(async () => {
     const text = question.trim()
     if (text.length < 3) return
+    const requestId =
+      pendingRequestRef.current && pendingRequestRef.current.text === text
+        ? pendingRequestRef.current.requestId
+        : newAskRequestId()
+    pendingRequestRef.current = { text, requestId }
+
     const asking = mode
     setSending(true)
     setError(null)
-    setQuestion('')
     try {
       const response = await fetch(`/api/publish/${slug}/ask`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: text }),
+        body: JSON.stringify({ question: text, requestId }),
       })
       const data = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(data?.error || 'That question could not be sent.')
+      if (!response.ok) {
+        throw new Error(data?.error || 'That question could not be sent.')
+      }
+      pendingRequestRef.current = null
+      setQuestion('')
 
       // The same browser-side thread the written panel reads, so a question
       // asked mid-presentation is still in the record afterwards — and for a
@@ -291,7 +313,13 @@ export function PresenterQuestion({
           <textarea
             ref={inputRef}
             value={question}
-            onChange={(e) => setQuestion(e.target.value)}
+            onChange={(e) => {
+              const next = e.target.value
+              if (pendingRequestRef.current && pendingRequestRef.current.text !== next.trim()) {
+                pendingRequestRef.current = null
+              }
+              setQuestion(next)
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()

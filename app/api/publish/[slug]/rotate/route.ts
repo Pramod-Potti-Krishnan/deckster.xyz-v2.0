@@ -165,6 +165,8 @@ export async function POST(
             slideCount,
             sourceUpdatedAt,
             staleSnapshotIds: stagedStale,
+            qaCorpusStatus: existing.qaEnabled ? 'needs_rebuild' : 'none',
+            qaCorpusVersion: null,
             version: { increment: 1 },
           },
         });

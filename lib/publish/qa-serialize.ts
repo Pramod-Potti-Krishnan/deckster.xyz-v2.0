@@ -56,6 +56,51 @@ export interface ViewerOptions {
   slug: string
   citeWebSources: boolean
   ownerName: string
+  /**
+   * Whether machine-generated text and citations from this question row may be
+   * projected to the visitor. When false (deck Off, stale/unready corpus, or
+   * question predates current `consent_ready` build), ONLY owner replies are
+   * projected so older machine answers are never resurrected.
+   */
+  allowMachineAnswer?: boolean
+}
+
+export interface ThreadDeckState {
+  qaEnabled: boolean
+  qaAutoAnswer: boolean
+  qaCorpusStatus: string
+  qaCorpusVersion: number | null
+}
+
+/**
+ * Whether a stored machine answer on `question` is still eligible to show on a
+ * visitor follow-up page or thread API response.
+ *
+ * Returns false when Q&A or automatic answers are Off, when the deck is not on
+ * a `consent_ready` build with a positive `qaCorpusVersion`, or when the
+ * question predates the current `consent_ready` build (`deckVersion < qaCorpusVersion`).
+ */
+export function allowMachineAnswerInThread(
+  question: { deckVersion?: number | null },
+  deck: ThreadDeckState
+): boolean {
+  if (!deck.qaEnabled || deck.qaAutoAnswer !== true) return false
+  if (deck.qaCorpusStatus !== 'consent_ready') return false
+  if (
+    typeof deck.qaCorpusVersion !== 'number' ||
+    !Number.isSafeInteger(deck.qaCorpusVersion) ||
+    deck.qaCorpusVersion <= 0
+  ) {
+    return false
+  }
+  if (
+    typeof question.deckVersion !== 'number' ||
+    !Number.isSafeInteger(question.deckVersion) ||
+    question.deckVersion < deck.qaCorpusVersion
+  ) {
+    return false
+  }
+  return true
 }
 
 /**
@@ -127,32 +172,49 @@ export function deferExplanation(gateReason: string | null | undefined): string 
  */
 export function serializeThreadForAsker(row: QuestionRow, options: ViewerOptions) {
   const hasOwnerAnswer = !!row.ownerAnswer
-  const answer = hasOwnerAnswer ? row.ownerAnswer : row.aiAnswer
-  const { citations, provenanceLine } = citationsForViewer(
-    row.aiCitations as never,
-    options
-  )
+  const allowMachine = options.allowMachineAnswer !== false
+  const visibleMachineAnswer = !hasOwnerAnswer && allowMachine ? row.aiAnswer : null
+  const answer = hasOwnerAnswer ? row.ownerAnswer : visibleMachineAnswer
+  const { citations, provenanceLine } =
+    !hasOwnerAnswer && allowMachine
+      ? citationsForViewer(row.aiCitations as never, options)
+      : { citations: [], provenanceLine: null }
+
+  const effectiveStatus = hasOwnerAnswer
+    ? 'owner_answered'
+    : !allowMachine
+      ? 'deferred'
+      : row.status === 'blocked'
+        ? 'deferred'
+        : row.status
+
+  const awaitingOwner = !hasOwnerAnswer && effectiveStatus !== 'answered'
 
   return {
     id: row.id,
     question: row.question,
     // 'answered' | 'deferred' | 'owner_answered'. 'blocked' is reported as
     // 'deferred': telling someone they were blocked only teaches them to evade it.
-    status: row.status === 'blocked' ? 'deferred' : row.status,
+    status: effectiveStatus,
     answer: answer ?? null,
     // Only a human answer carries a name. A machine answer never does.
     answeredBy: hasOwnerAnswer ? options.ownerName : null,
     // An owner's own words are not a retrieval result, so they carry no
     // citations — attaching the machine's would misattribute the evidence.
-    citations: hasOwnerAnswer ? [] : citations,
-    provenanceLine: hasOwnerAnswer ? null : provenanceLine,
-    awaitingOwner: !hasOwnerAnswer && row.status !== 'answered',
+    citations: hasOwnerAnswer || !allowMachine ? [] : citations,
+    provenanceLine: hasOwnerAnswer || !allowMachine ? null : provenanceLine,
+    awaitingOwner,
     // Why it was not answered automatically. A blocked asker gets the generic
     // fallback, never anything that reveals the block.
-    deferReason:
-      hasOwnerAnswer || row.status === 'answered'
-        ? null
-        : deferExplanation(row.status === 'blocked' ? null : row.gateReason),
+    deferReason: !awaitingOwner
+      ? null
+      : deferExplanation(
+          row.status === 'blocked'
+            ? null
+            : !allowMachine && row.status === 'answered'
+              ? 'not_ready'
+              : row.gateReason
+        ),
     askedAt: row.createdAt.toISOString(),
     answeredAt: row.ownerAnsweredAt?.toISOString() ?? null,
   }
