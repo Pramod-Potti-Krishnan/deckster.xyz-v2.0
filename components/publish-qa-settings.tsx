@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -306,13 +306,20 @@ export function PublishQaSettings({
   const [sources, setSources] = useState<QaSource[] | null>(null)
   const [unavailableSources, setUnavailableSources] = useState<UnavailableQaSource[]>([])
   const [inventoryAvailable, setInventoryAvailable] = useState(true)
-  const [deckVersion, setDeckVersion] = useState<number | null>(null)
+  const [sourcesLoadError, setSourcesLoadError] = useState(false)
+  const [deckVersion, setDeckVersion] = useState<number | null>(
+    typeof record.version === 'number' ? record.version : null
+  )
   const [sourcesOpen, setSourcesOpen] = useState(false)
   const [corpusStatus, setCorpusStatus] = useState(record.qaCorpusStatus)
   const [rebuilding, setRebuilding] = useState(false)
   // Unchecked by default when enabling questions or rebuilding a legacy deck.
   const [enableAutoAnswer, setEnableAutoAnswer] = useState(false)
   const [legacyAutoAnswer, setLegacyAutoAnswer] = useState(false)
+  const recordRef = useRef(record)
+  recordRef.current = record
+  const onRecordChangeRef = useRef(onRecordChange)
+  onRecordChangeRef.current = onRecordChange
 
   const patch = useCallback(
     async (field: string, body: Record<string, unknown>) => {
@@ -328,6 +335,7 @@ export function PublishQaSettings({
         if (!response.ok) throw new Error(data.error || 'Could not save that setting')
         if (data.deck) {
           const nextDeck = data.deck as SerializedPublishedDeck
+          if (typeof nextDeck.version === 'number') setDeckVersion(nextDeck.version)
           onRecordChange(nextDeck)
           setCorpusStatus(nextDeck.qaCorpusStatus)
           if (!nextDeck.qaEnabled) {
@@ -348,15 +356,26 @@ export function PublishQaSettings({
   }, [record.qaCorpusStatus])
 
   useEffect(() => {
+    if (typeof record.version === 'number') {
+      setDeckVersion(record.version)
+    }
+  }, [record.version])
+
+  useEffect(() => {
     if (!record.qaEnabled) {
       setEnableAutoAnswer(false)
     }
   }, [record.qaEnabled])
 
   const loadSources = useCallback(async () => {
+    setSourcesLoadError(false)
     try {
       const response = await fetch(`/api/publish/${record.slug}/qa-sources`)
-      if (!response.ok) return
+      if (!response.ok) {
+        setSourcesLoadError(true)
+        setInventoryAvailable(false)
+        return
+      }
       const data = await response.json()
       const nextSources = ((data?.sources ?? []) as QaSource[]).filter((row) => {
         const kind = (row.sourceKind || '').trim().toLowerCase()
@@ -367,7 +386,22 @@ export function PublishQaSettings({
       setInventoryAvailable(data?.inventoryAvailable !== false)
       if (typeof data?.deckVersion === 'number') setDeckVersion(data.deckVersion)
       if (typeof data?.corpusStatus === 'string') setCorpusStatus(data.corpusStatus)
+      const currentRecord = recordRef.current
+      const nextRecord: SerializedPublishedDeck = {
+        ...currentRecord,
+        ...(typeof data?.deckVersion === 'number' ? { version: data.deckVersion } : {}),
+        ...(typeof data?.corpusStatus === 'string' ? { qaCorpusStatus: data.corpusStatus } : {}),
+        ...(typeof data?.qaAutoAnswer === 'boolean' ? { qaAutoAnswer: data.qaAutoAnswer } : {}),
+      }
+      if (
+        nextRecord.version !== currentRecord.version ||
+        nextRecord.qaCorpusStatus !== currentRecord.qaCorpusStatus ||
+        nextRecord.qaAutoAnswer !== currentRecord.qaAutoAnswer
+      ) {
+        onRecordChangeRef.current(nextRecord)
+      }
     } catch {
+      setSourcesLoadError(true)
       setInventoryAvailable(false)
     }
   }, [record.slug])
@@ -389,9 +423,16 @@ export function PublishQaSettings({
           onRecordChange({
             ...record,
             qaCorpusStatus: data.status,
+            ...(typeof data.deckVersion === 'number' ? { version: data.deckVersion } : {}),
             ...(typeof data.qaAutoAnswer === 'boolean' ? { qaAutoAnswer: data.qaAutoAnswer } : {}),
           })
-          if (sourcesOpen) void loadSources()
+          if (sourcesOpen) {
+            void loadSources()
+          } else {
+            setSources(null)
+            setUnavailableSources([])
+            setSourcesLoadError(false)
+          }
         }
       } catch {
         // Transient; the next tick tries again.
@@ -405,6 +446,7 @@ export function PublishQaSettings({
 
   const rebuildCorpus = useCallback(
     async (options?: { legacyAutoAnswer?: boolean }) => {
+      if (savingSourceRef !== null) return
       setRebuilding(true)
       setError(null)
       try {
@@ -424,34 +466,33 @@ export function PublishQaSettings({
         onRecordChange({
           ...record,
           qaCorpusStatus: 'building',
+          ...(typeof data?.deckVersion === 'number' ? { version: data.deckVersion } : {}),
           ...(typeof data?.qaAutoAnswer === 'boolean' ? { qaAutoAnswer: data.qaAutoAnswer } : {}),
         })
       } catch (e) {
         setError(e instanceof Error ? e.message : 'Could not start the rebuild')
+      } finally {
         setRebuilding(false)
       }
     },
-    [record, onRecordChange]
+    [record, onRecordChange, savingSourceRef]
   )
 
   useEffect(() => {
-    if (sourcesOpen && sources === null) void loadSources()
-  }, [sourcesOpen, sources, loadSources])
+    if (sourcesOpen && sources === null && !sourcesLoadError) void loadSources()
+  }, [sourcesOpen, sources, sourcesLoadError, loadSources])
 
   const toggleSource = useCallback(
     async (
       source: { sourceRef: string; sourceKind: string; allowedForQa: boolean },
       next: boolean
     ) => {
+      if (savingSourceRef !== null || saving !== null) return
       if (deckVersion === null) {
         setError('Still loading deck version. Please try again.')
         await loadSources()
         return
       }
-
-      const prevSources = sources
-      const prevUnavailable = unavailableSources
-      const prevStatus = corpusStatus
 
       setSavingSourceRef(source.sourceRef)
       setError(null)
@@ -483,9 +524,6 @@ export function PublishQaSettings({
         })
         const data = await response.json().catch(() => ({}))
         if (response.status === 409) {
-          setSources(prevSources)
-          setUnavailableSources(prevUnavailable)
-          setCorpusStatus(prevStatus)
           setError(data.error || 'Settings changed in another tab. Reloading latest state.')
           await loadSources()
           return
@@ -502,6 +540,7 @@ export function PublishQaSettings({
         onRecordChange({
           ...record,
           qaCorpusStatus: nextStatus,
+          ...(typeof data.deckVersion === 'number' ? { version: data.deckVersion } : {}),
           ...(typeof data.qaAutoAnswer === 'boolean' ? { qaAutoAnswer: data.qaAutoAnswer } : {}),
         })
         setSources((current) =>
@@ -525,18 +564,17 @@ export function PublishQaSettings({
           })
         )
       } catch (e) {
-        setSources(prevSources)
-        setUnavailableSources(prevUnavailable)
-        setCorpusStatus(prevStatus)
         setError(e instanceof Error ? e.message : 'Could not update that source')
+        await loadSources()
       } finally {
         setSavingSourceRef(null)
       }
     },
-    [record, onRecordChange, deckVersion, sources, unavailableSources, corpusStatus, loadSources]
+    [record, onRecordChange, deckVersion, savingSourceRef, saving, loadSources]
   )
 
-  const busy = disabled || saving !== null
+  const sourceSaving = savingSourceRef !== null
+  const busy = disabled || saving !== null || sourceSaving
   const documentSources = (sources ?? []).filter(
     (row) => row.sourceKind.trim().toLowerCase() === 'document'
   )
@@ -624,7 +662,7 @@ export function PublishQaSettings({
             legacyAutoAnswer={legacyAutoAnswer}
             onLegacyAutoAnswerChange={setLegacyAutoAnswer}
             onRebuild={rebuildCorpus}
-            disabled={disabled}
+            disabled={busy}
           />
 
           <div className="space-y-1.5">
@@ -762,7 +800,12 @@ export function PublishQaSettings({
           <div className="rounded-md border border-gray-200 dark:border-slate-700 studio-publish-sources">
             <button
               type="button"
-              onClick={() => setSourcesOpen((value) => !value)}
+              onClick={() => {
+                setSourcesOpen((value) => {
+                  if (!value) setSourcesLoadError(false)
+                  return !value
+                })
+              }}
               className="flex w-full items-center justify-between px-3 py-2 text-sm text-slate-800 dark:text-slate-200"
               aria-expanded={sourcesOpen}
             >
@@ -775,9 +818,16 @@ export function PublishQaSettings({
             {sourcesOpen && (
               <div className="space-y-4 border-t border-gray-100 px-3 py-3 dark:border-slate-700">
                 {sources === null ? (
-                  <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <Loader2 className="h-3 w-3 animate-spin" /> Loading…
-                  </p>
+                  sourcesLoadError ? (
+                    <div className="flex items-start gap-1.5 rounded bg-amber-50 px-2 py-1.5 text-xs text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" />
+                      <span>Could not load supporting files and slides right now.</span>
+                    </div>
+                  ) : (
+                    <p className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <Loader2 className="h-3 w-3 animate-spin" /> Loading…
+                    </p>
+                  )
                 ) : (
                   <>
                     {/* Supporting files: one switch per eligible file, NO bulk enable */}
@@ -798,9 +848,11 @@ export function PublishQaSettings({
                       )}
 
                       {documentSources.length === 0 && unavailableSources.length === 0 ? (
-                        <p className="text-xs text-muted-foreground">
-                          No supporting files uploaded for this deck.
-                        </p>
+                        inventoryAvailable && !sourcesLoadError ? (
+                          <p className="text-xs text-muted-foreground">
+                            No supporting files uploaded for this deck.
+                          </p>
+                        ) : null
                       ) : (
                         <div className="space-y-2.5">
                           {documentSources.map((source) => {
@@ -818,8 +870,7 @@ export function PublishQaSettings({
                               .filter(Boolean)
                               .join(' · ')
                             const rowDisabled =
-                              disabled ||
-                              savingSourceRef === source.sourceRef ||
+                              busy ||
                               (!source.allowedForQa && source.canTurnOn === false)
 
                             return (
@@ -924,7 +975,7 @@ export function PublishQaSettings({
                                           )
                                         }
                                       }}
-                                      disabled={disabled || savingSourceRef === item.sourceRef}
+                                      disabled={busy}
                                       className="mt-0.5 flex-shrink-0"
                                     />
                                   )}
@@ -943,8 +994,8 @@ export function PublishQaSettings({
                       </p>
                       {slideSources.length === 0 ? (
                         <p className="text-xs text-muted-foreground">
-                          Slides are included by default once built. Rebuild or republish the deck
-                          to list individual slide controls.
+                          Slides are included by default once built. Rebuild the deck to list
+                          individual slide controls.
                         </p>
                       ) : (
                         <div className="space-y-1.5">
@@ -963,7 +1014,7 @@ export function PublishQaSettings({
                                 aria-label={`Use ${source.sourceLabel || source.sourceRef} to answer viewer questions`}
                                 checked={source.allowedForQa}
                                 onCheckedChange={(next) => void toggleSource(source, next)}
-                                disabled={disabled || savingSourceRef === source.sourceRef}
+                                disabled={busy}
                                 className="flex-shrink-0"
                               />
                             </div>

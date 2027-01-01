@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { unlockCookieName, verifyUnlockCookie } from '@/lib/publish/passcode'
 import { PublishedViewer } from '@/components/published-viewer'
 import { PublishPasscodeGate } from '@/components/publish-passcode-gate'
+import { isQaBackendConfigured } from '@/lib/publish/qa'
 import { serializeFaqForViewer } from '@/lib/publish/qa-serialize'
 
 import { getPublicLayoutBaseUrl } from '@/lib/publish/service-urls'
@@ -98,7 +99,7 @@ export default async function PublishedDeckPage({ params }: PublishedDeckPagePro
       allowPdf={deck.allowPdf}
       allowPptx={deck.allowPptx}
       ownerName={ownerName}
-      qaEnabled={deck.qaEnabled}
+      qaEnabled={deck.qaEnabled && isQaBackendConfigured()}
       initialFaq={initialFaq}
     />
   )

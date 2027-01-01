@@ -102,12 +102,14 @@ export function PresenterQuestion({
   const [asked, setAsked] = useState<AskedQuestion | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const pendingRequestRef = useRef<{ text: string; requestId: string } | null>(null)
+  const sendingRef = useRef(false)
 
   useEffect(() => {
     if (open) inputRef.current?.focus()
   }, [open])
 
   const submit = useCallback(async () => {
+    if (sending || sendingRef.current) return
     const text = question.trim()
     if (text.length < 3) return
     const requestId =
@@ -117,6 +119,7 @@ export function PresenterQuestion({
     pendingRequestRef.current = { text, requestId }
 
     const asking = mode
+    sendingRef.current = true
     setSending(true)
     setError(null)
     try {
@@ -163,9 +166,10 @@ export function PresenterQuestion({
     } catch (e) {
       setError(e instanceof Error ? e.message : 'That question could not be sent.')
     } finally {
+      sendingRef.current = false
       setSending(false)
     }
-  }, [question, mode, slug, onQueueForPresenter, questionTime])
+  }, [sending, question, mode, slug, onQueueForPresenter, questionTime])
 
   if (!open) return null
 
@@ -323,13 +327,14 @@ export function PresenterQuestion({
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()
-                void submit()
+                if (!sending) void submit()
               }
             }}
             rows={2}
             maxLength={500}
             placeholder="Type your question…"
-            className="flex-1 resize-none rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-indigo-400 dark:border-slate-700 dark:bg-slate-800"
+            disabled={sending}
+            className="flex-1 resize-none rounded-md border border-gray-200 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-indigo-400 disabled:opacity-60 dark:border-slate-700 dark:bg-slate-800"
           />
           <button
             onClick={() => void submit()}

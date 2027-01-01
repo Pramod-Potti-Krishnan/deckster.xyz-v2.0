@@ -5,7 +5,7 @@
 // Built dark behind NEXT_PUBLIC_STUDIO_COMP4_HELPER_QA_ENABLED (default OFF).
 // Uses ONLY @/ imports + react + lucide-react so published-viewer proofs load cleanly.
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Send, Square, Volume2, VolumeX, X } from 'lucide-react'
 import {
   HELPER_DISCLOSURE_COPY,
@@ -24,6 +24,18 @@ import {
   type HelperPlayerState,
 } from '@/lib/studio-comp4-helper-qa'
 import '@/components/publish/companion-qa-helper.css'
+
+function newAskRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
 
 export interface CompanionQaHelperProps {
   /** Published deck slug — always calls existing POST /api/publish/[slug]/ask */
@@ -109,6 +121,8 @@ export function CompanionQaHelper({
   const [provenanceLine, setProvenanceLine] = useState<string | null>(null)
   const [muted, setMuted] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const pendingRequestRef = useRef<{ text: string; requestId: string } | null>(null)
+  const submittingRef = useRef(false)
 
   const displayName = useMemo(() => safeCompanionDisplayName(companionName), [companionName])
   const initialLetter = displayName.charAt(0).toUpperCase() || 'F'
@@ -131,9 +145,21 @@ export function CompanionQaHelper({
 
   const handleSubmit = useCallback(async () => {
     const trimmed = question.trim()
-    if (trimmed.length < 3 || playerState.status === 'absent' || playerState.status === 'thinking') {
+    if (
+      trimmed.length < 3 ||
+      playerState.status === 'absent' ||
+      playerState.status === 'thinking' ||
+      submittingRef.current
+    ) {
       return
     }
+    const requestId =
+      pendingRequestRef.current && pendingRequestRef.current.text === trimmed
+        ? pendingRequestRef.current.requestId
+        : newAskRequestId()
+    pendingRequestRef.current = { text: trimmed, requestId }
+
+    submittingRef.current = true
     setErrorMessage(null)
     setCitations([])
     setProvenanceLine(null)
@@ -146,7 +172,7 @@ export function CompanionQaHelper({
       const response = await fetch(publishedDeckAskEndpoint(slug), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: trimmed }),
+        body: JSON.stringify({ question: trimmed, requestId }),
       })
       const payload = await response.json().catch(() => null)
       if (!response.ok) {
@@ -162,6 +188,7 @@ export function CompanionQaHelper({
         )
         return
       }
+      pendingRequestRef.current = null
       const parsed = parsePublishedAskResponse(payload)
       setCitations(parsed.citations)
       setProvenanceLine(parsed.provenanceLine)
@@ -186,6 +213,8 @@ export function CompanionQaHelper({
           voiceId,
         }),
       )
+    } finally {
+      submittingRef.current = false
     }
   }, [question, playerState.status, presenterPlaying, onPausePresenter, slug, voiceId])
 
@@ -348,7 +377,13 @@ export function CompanionQaHelper({
           type="text"
           className="comp4-input"
           value={question}
-          onChange={(event) => setQuestion(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value
+            if (pendingRequestRef.current && pendingRequestRef.current.text !== next.trim()) {
+              pendingRequestRef.current = null
+            }
+            setQuestion(next)
+          }}
           placeholder={`Ask ${displayName}`}
           aria-label={`Ask ${displayName}`}
           maxLength={500}
