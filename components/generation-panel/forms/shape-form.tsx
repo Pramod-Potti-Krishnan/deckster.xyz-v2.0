@@ -17,6 +17,7 @@ import { parseTemplateSlotCatalog } from '@/lib/text-slot-catalog'
 import './studio-shape-icon.css'
 
 const STUDIO_VISUAL_FORMS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+const isManualGeometryEnabled = () => process.env.NEXT_PUBLIC_STUDIO_MANUAL_GEOMETRY_ENABLED === 'true'
 const DEFAULTS = TEXT_LABS_ELEMENT_DEFAULTS.SHAPE
 type ShapeOverrideField =
   | 'sides'
@@ -200,11 +201,17 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
 
   const [geometryEdited, setGeometryEdited] = useState(controlsDraft?.geometryEdited ?? false)
   const geometryContextRef = useRef<ElementContext | null>(controlsDraft?.geometryContext ?? null)
+  const previousTargetIdRef = useRef<string | null | undefined>(targetElementId)
 
   // Initialize from canvas context (grid→pixel)
   useEffect(() => {
+    const manualEnabled = isManualGeometryEnabled()
+    if (manualEnabled && previousTargetIdRef.current !== targetElementId) {
+      previousTargetIdRef.current = targetElementId
+      setGeometryEdited(false)
+    }
     if (elementContext) {
-      if (STUDIO_VISUAL_FORMS) {
+      if (STUDIO_VISUAL_FORMS || manualEnabled) {
         if (targetElementId && elementContext.elementId && targetElementId !== elementContext.elementId) return
         const previous = geometryContextRef.current
         const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
@@ -219,7 +226,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
       setWidthPx(elementContext.width * GRID_CELL_SIZE)
       setHeightPx(elementContext.height * GRID_CELL_SIZE)
     }
-  }, [elementContext, STUDIO_VISUAL_FORMS ? targetElementId : null])
+  }, [elementContext, STUDIO_VISUAL_FORMS || isManualGeometryEnabled() ? targetElementId : null])
 
   // Padding
   const [paddingConfig, setPaddingConfig] = useState<TextLabsPaddingConfig>(controlsDraft?.paddingConfig ?? initialFormData?.paddingConfig ?? {
@@ -230,7 +237,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
   const [showPadding, setShowPadding] = useState(controlsDraft?.showPadding ?? false)
 
   const markExplicit = useCallback((...fields: ShapeOverrideField[]) => {
-    if (STUDIO_VISUAL_FORMS && fields.includes('position')) setGeometryEdited(true)
+    if ((STUDIO_VISUAL_FORMS || isManualGeometryEnabled()) && fields.includes('position')) setGeometryEdited(true)
     setExplicitFields(previous => {
       const next = new Set(previous)
       fields.forEach(field => next.add(field))
@@ -248,7 +255,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
   }, [])
 
   const resetToAuto = useCallback(() => {
-    if (STUDIO_VISUAL_FORMS) setGeometryEdited(false)
+    if (STUDIO_VISUAL_FORMS || isManualGeometryEnabled()) setGeometryEdited(false)
     setCount(1)
     setSides(6)
     setFillColor('#3B82F6')
@@ -465,10 +472,19 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
         position_height: gridH,
         auto_position: false,
       },
+      ...(isManualGeometryEnabled() && geometryEdited ? {
+        uiManualPosition: {
+          start_col: x < 0 ? snapGrid(x / GRID_CELL_SIZE + 1) : startCol,
+          start_row: y < 0 ? snapGrid(y / GRID_CELL_SIZE + 1) : startRow,
+          position_width: widthPx <= 0 ? snapGrid(widthPx / GRID_CELL_SIZE) : gridW,
+          position_height: heightPx <= 0 ? snapGrid(heightPx / GRID_CELL_SIZE) : gridH,
+          auto_position: false,
+        },
+      } : {}),
       paddingConfig,
     }
     onSubmit(formData)
-  }, [prompt, count, shapeType, sides, fillColor, strokeColor, strokeWidth, opacity, rotation, size, targetBackground, x, y, widthPx, heightPx, startCol, startRow, gridW, gridH, explicitFields, advancedModified, zIndex, presentationId, useDeckTheme, themeOverrides, paddingConfig, onSubmit, noBorderFromPrompt, groundHex])
+  }, [prompt, count, shapeType, sides, fillColor, strokeColor, strokeWidth, opacity, rotation, size, targetBackground, x, y, widthPx, heightPx, startCol, startRow, gridW, gridH, explicitFields, advancedModified, zIndex, presentationId, useDeckTheme, themeOverrides, paddingConfig, geometryEdited, onSubmit, noBorderFromPrompt, groundHex])
 
   useEffect(() => {
     registerSubmit(handleSubmit)

@@ -50,6 +50,7 @@ import {
 import './studio-content-fields.css'
 
 const STUDIO_CONTENT_FIELDS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+const isManualGeometryEnabled = () => process.env.NEXT_PUBLIC_STUDIO_MANUAL_GEOMETRY_ENABLED === 'true'
 
 const DEFAULTS = TEXT_LABS_ELEMENT_DEFAULTS.TEXT_BOX
 
@@ -300,6 +301,7 @@ export function TextBoxForm({
   const geometryContextRef = useRef<ElementContext | null>(initialControls?.geometryContext ?? null)
   const roleContextRef = useRef<string | null>(initialControls?.roleContext ?? null)
   const previousTargetIdentity = useRef<string | null>(null)
+  const previousTargetValueRef = useRef<string>(targetValue)
   const { tokens: themeTokens, loading: themeLoading, error: themeError } = useDeckThemePalette(presentationId)
 
   const targetIdentity = STUDIO_CONTENT_FIELDS
@@ -313,7 +315,7 @@ export function TextBoxForm({
         previousTargetIdentity.current = targetResetKey
         return
       }
-      if (STUDIO_CONTENT_FIELDS) setGeometryEdited(false)
+      if (STUDIO_CONTENT_FIELDS || isManualGeometryEnabled()) setGeometryEdited(false)
       const saved = readSavedTextBoxGenerationConfig(existingTextTarget?.generationConfig)
       setStructure(saved?.structure ?? 'auto')
       setCount(saved?.count ?? 1)
@@ -339,8 +341,15 @@ export function TextBoxForm({
   }, [initialControls, existingTextTarget?.generationConfig, targetResetKey])
 
   useEffect(() => {
+    if (isManualGeometryEnabled() && previousTargetValueRef.current !== targetValue) {
+      setGeometryEdited(false)
+    }
+    previousTargetValueRef.current = targetValue
+  }, [targetValue])
+
+  useEffect(() => {
     if (!elementContext) return
-    if (STUDIO_CONTENT_FIELDS) {
+    if (STUDIO_CONTENT_FIELDS || isManualGeometryEnabled()) {
       if (activeTargetId && elementContext.elementId && activeTargetId !== elementContext.elementId) return
       const previous = geometryContextRef.current
       const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
@@ -357,10 +366,23 @@ export function TextBoxForm({
       position_width: elementContext.width,
       position_height: elementContext.height,
     }))
-  }, [elementContext, STUDIO_CONTENT_FIELDS ? activeTargetId : null])
+  }, [elementContext, STUDIO_CONTENT_FIELDS || isManualGeometryEnabled() ? activeTargetId : null])
 
   const updatePositionConfig = useCallback((next: TextLabsPositionConfig) => {
-    if (STUDIO_CONTENT_FIELDS) {
+    const manualEnabled = isManualGeometryEnabled()
+    if (STUDIO_CONTENT_FIELDS || manualEnabled) {
+      const editedSizeWhileAuto = manualEnabled
+        && next.auto_position
+        && positionConfig.auto_position
+        && (
+          next.position_width !== positionConfig.position_width
+          || next.position_height !== positionConfig.position_height
+        )
+      if (editedSizeWhileAuto) {
+        setGeometryEdited(true)
+        setPositionConfig({ ...next, auto_position: false })
+        return
+      }
       setGeometryEdited(!next.auto_position)
       if (next.auto_position && elementContext
         && (!activeTargetId || !elementContext.elementId || activeTargetId === elementContext.elementId)) {
@@ -374,7 +396,7 @@ export function TextBoxForm({
       }
     }
     setPositionConfig(next)
-  }, [activeTargetId, elementContext])
+  }, [activeTargetId, elementContext, positionConfig.auto_position, positionConfig.position_height, positionConfig.position_width])
 
   const area = useMemo(() => ({
     start_col: positionConfig.start_col,
@@ -624,13 +646,22 @@ export function TextBoxForm({
   const stepsLabelled = TEXTBOX_REQUEST_FIDELITY_ENABLED && structure === 'SEQUENTIAL'
 
   const onSubmit = useCallback((formData: TextLabsFormData) => {
+    const manualPosition = isManualGeometryEnabled()
+      && formData.componentType === 'TEXT_BOX'
+      && isBodyText
+      && geometryEdited
+      && formData.count <= 1
+      && formData.positionConfig
+      ? { ...formData.positionConfig, auto_position: false }
+      : undefined
     if (!TEXTBOX_REQUEST_FIDELITY_ENABLED || formData.componentType !== 'TEXT_BOX') {
-      onSubmitDirect(formData)
+      onSubmitDirect(manualPosition ? { ...formData, uiManualPosition: manualPosition } : formData)
       return
     }
     const geometry = effectiveTextGeometry(geometryMode, textBoxManualGeometryForRequest(manualGeometryOverrides, { isBodyText }))
     onSubmitDirect({
       ...formData,
+      ...(manualPosition ? { uiManualPosition: manualPosition } : {}),
       ...(isBodyText && countAuto ? { countAuto: true } : {}),
       ...(isBodyText && typedCardLimit !== null && formData.count > 1 ? { cardsInOneElement: true } : {}),
       // Text Labs reads multi_box_color_mode only for separate COMPOSE boxes, never for one typed element.
@@ -641,7 +672,7 @@ export function TextBoxForm({
       textboxConfig: textBoxConfigForRequest(textboxOverrides, { isBodyText, structure }),
       generationConfig: { ...formData.generationConfig, countAuto },
     })
-  }, [countAuto, geometryMode, isBodyText, manualGeometryOverrides, onSubmitDirect, structure, textboxOverrides, typedCardLimit])
+  }, [countAuto, geometryEdited, geometryMode, isBodyText, manualGeometryOverrides, onSubmitDirect, structure, textboxOverrides, typedCardLimit])
 
   const handleSubmit = useCallback(() => {
     const bodyCount = isBodyText ? count : 1
