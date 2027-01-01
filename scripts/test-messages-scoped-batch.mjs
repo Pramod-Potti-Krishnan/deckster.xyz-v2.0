@@ -44,13 +44,78 @@ const MUTANTS = {
     'const validTimestamps = fulfilledTimestamps.filter(',
     'const validTimestamps = messages.map((m: any) => new Date(m.timestamp)).filter(',
   ],
-  'regress lastMessageAt on older repeat save': [
-    '...(shouldAdvanceLastMessageAt\n              ? { lastMessageAt: latestTimestamp }\n              : {}),',
-    'lastMessageAt: latestTimestamp,',
+  'replace atomic OR/lt with stale snapshot comparison': [
+    `        const now = new Date();
+        const advanced = await prisma.chatSession.updateMany({
+          where: {
+            id: sessionId,
+            userId: user.id,
+            OR: [
+              { lastMessageAt: null },
+              { lastMessageAt: { lt: latestTimestamp } }
+            ]
+          },
+          data: {
+            lastMessageAt: latestTimestamp,
+            updatedAt: now
+          }
+        });
+
+        if (advanced.count === 0) {
+          await prisma.chatSession.updateMany({
+            where: { id: sessionId, userId: user.id },
+            data: { updatedAt: now }
+          });
+        }`,
+    `        const existingLastMessageAt = chatSession.lastMessageAt
+          ? new Date(chatSession.lastMessageAt)
+          : null;
+        const shouldAdvanceLastMessageAt =
+          !existingLastMessageAt ||
+          Number.isNaN(existingLastMessageAt.getTime()) ||
+          latestTimestamp > existingLastMessageAt;
+
+        await prisma.chatSession.updateMany({
+          where: { id: sessionId, userId: user.id },
+          data: {
+            ...(shouldAdvanceLastMessageAt
+              ? { lastMessageAt: latestTimestamp }
+              : {}),
+            updatedAt: new Date()
+          }
+        });`,
   ],
-  'drop userId predicate from chatSession write': [
+  'drop lastMessageAt null branch from conditional OR': [
+    '              { lastMessageAt: null },\n              { lastMessageAt: { lt: latestTimestamp } }',
+    '              { lastMessageAt: { lt: latestTimestamp } }',
+  ],
+  'use lte instead of lt in conditional updateMany': [
+    '{ lastMessageAt: { lt: latestTimestamp } }',
+    '{ lastMessageAt: { lte: latestTimestamp } }',
+  ],
+  'skip updatedAt fallback on zero-match updateMany': [
+    'if (advanced.count === 0) {',
+    'if (false && advanced.count === 0) {',
+  ],
+  'overwrite lastMessageAt in zero-match fallback': [
+    'data: { updatedAt: now }',
+    'data: { lastMessageAt: latestTimestamp, updatedAt: now }',
+  ],
+  'drop userId from conditional chatSession updateMany': [
+    '            id: sessionId,\n            userId: user.id,\n            OR: [',
+    '            id: sessionId,\n            OR: [',
+  ],
+  'drop userId from fallback chatSession updateMany': [
     'where: { id: sessionId, userId: user.id },',
     'where: { id: sessionId },',
+  ],
+  'touch updatedAt when zero rows succeed': [
+    'if (successful > 0) {',
+    'if (successful === 0) { await prisma.chatSession.updateMany({ where: { id: sessionId, userId: user.id }, data: { updatedAt: new Date() } }); }\n    if (successful > 0) {',
+  ],
+  'touch updatedAt when no valid timestamps': [
+    'if (validTimestamps.length > 0) {',
+    'if (validTimestamps.length === 0) { await prisma.chatSession.updateMany({ where: { id: sessionId, userId: user.id }, data: { updatedAt: new Date() } }); } else if (validTimestamps.length > 0) {',
   ],
   'restore userText preview log': [
     'console.log(`[API] Saving ${messages.length} messages to session ${sessionId}`);',
@@ -108,11 +173,57 @@ function makeDb({ yieldOps = false } = {}) {
   const messages = new Map()
   const calls = []
   let beforeCreateHook = null
+  const createGates = new Map()
+  let beforeSessionUpdateManyHook = null
 
   const maybeYield = async () => { if (yieldOps) await tick() }
+  const toComparable = v => (v instanceof Date ? v.getTime() : v)
+  const matchesFilter = (rowVal, filter) => {
+    for (const [op, target] of Object.entries(filter)) {
+      if (target === undefined) continue
+      if (op === 'equals') {
+        if (target === null) {
+          if (rowVal !== null) return false
+        } else if (rowVal == null || toComparable(rowVal) !== toComparable(target)) {
+          return false
+        }
+      } else if (op === 'lt' || op === 'lte' || op === 'gt' || op === 'gte') {
+        // SQL/Prisma semantics: NULL never satisfies <, <=, >, >=
+        if (rowVal == null || target == null) return false
+        const a = toComparable(rowVal)
+        const b = toComparable(target)
+        if (typeof a === 'number' && Number.isNaN(a)) return false
+        if (typeof b === 'number' && Number.isNaN(b)) return false
+        if (op === 'lt' && !(a < b)) return false
+        if (op === 'lte' && !(a <= b)) return false
+        if (op === 'gt' && !(a > b)) return false
+        if (op === 'gte' && !(a >= b)) return false
+      } else {
+        throw new Error(`Unsupported Prisma filter operator: ${op}`)
+      }
+    }
+    return true
+  }
   const matchesWhere = (row, where) => {
     for (const [key, val] of Object.entries(where)) {
       if (val === undefined) continue // mirrors Prisma's undefined filter omission
+      if (key === 'OR') {
+        if (!Array.isArray(val) || !val.some(clause => matchesWhere(row, clause))) return false
+        continue
+      }
+      if (key === 'AND') {
+        const clauses = Array.isArray(val) ? val : [val]
+        if (!clauses.every(clause => matchesWhere(row, clause))) return false
+        continue
+      }
+      if (val !== null && typeof val === 'object' && !(val instanceof Date)) {
+        if (!matchesFilter(row[key], val)) return false
+        continue
+      }
+      if (val instanceof Date) {
+        if (!(row[key] instanceof Date) || row[key].getTime() !== val.getTime()) return false
+        continue
+      }
       if (row[key] !== val) return false
     }
     return true
@@ -127,19 +238,24 @@ function makeDb({ yieldOps = false } = {}) {
     },
     chatSession: {
       async findUnique({ where }) {
-        calls.push({ op: 'chatSession.findUnique', where })
         const s = sessions.get(where.id)
-        return s ? { ...s } : null
+        const snapshot = s ? { ...s } : null
+        calls.push({ op: 'chatSession.findUnique', where, result: snapshot })
+        return snapshot
       },
       async update({ where, data }) {
-        calls.push({ op: 'chatSession.update', where, data })
+        calls.push({ op: 'chatSession.update', where: structuredClone(where), data: { ...data } })
         const s = sessions.get(where.id)
         if (!s || !matchesWhere(s, where)) throw new Error('P2025')
         Object.assign(s, data)
         return { ...s }
       },
       async updateMany({ where, data }) {
-        calls.push({ op: 'chatSession.updateMany', where, data })
+        if (beforeSessionUpdateManyHook) {
+          const hook = beforeSessionUpdateManyHook
+          beforeSessionUpdateManyHook = null
+          await hook({ where, data })
+        }
         let count = 0
         for (const s of sessions.values()) {
           if (matchesWhere(s, where)) {
@@ -147,6 +263,7 @@ function makeDb({ yieldOps = false } = {}) {
             count++
           }
         }
+        calls.push({ op: 'chatSession.updateMany', where: structuredClone(where), data: { ...data }, count })
         return { count }
       },
     },
@@ -169,10 +286,15 @@ function makeDb({ yieldOps = false } = {}) {
       async create({ data }) {
         calls.push({ op: 'chatMessage.create', data: { ...data } })
         await maybeYield()
+        if (createGates.has(data.id)) {
+          const gate = createGates.get(data.id)
+          createGates.delete(data.id)
+          await gate.wait()
+        }
         if (beforeCreateHook) {
           const hook = beforeCreateHook
           beforeCreateHook = null
-          hook(data)
+          await hook(data)
         }
         if (messages.has(data.id)) throw P2002()
         const row = {
@@ -207,10 +329,36 @@ function makeDb({ yieldOps = false } = {}) {
     calls,
     prisma,
     onNextCreate(fn) { beforeCreateHook = fn },
+    onNextSessionUpdateMany(fn) { beforeSessionUpdateManyHook = fn },
+    gateCreate(msgId) {
+      let arrivedResolve
+      let releaseResolve
+      const arrived = new Promise(r => { arrivedResolve = r })
+      const release = new Promise(r => { releaseResolve = r })
+      const gate = {
+        arrived,
+        release: () => releaseResolve(),
+        wait: async () => { arrivedResolve(); await release },
+      }
+      createGates.set(msgId, gate)
+      return gate
+    },
   }
 }
 
-function loadRoute(db) {
+function makeClockDate(getNowMs) {
+  return class ClockDate extends Date {
+    constructor(...args) {
+      if (args.length === 0) super(getNowMs())
+      else super(...args)
+    }
+    static now() {
+      return getNowMs()
+    }
+  }
+}
+
+function loadRoute(db, { getNowMs } = {}) {
   const src = readRouteSource()
   const logs = []
   const capture = (...args) => logs.push(args.map(a => (typeof a === 'string' ? a : JSON.stringify(a))).join(' '))
@@ -226,11 +374,12 @@ function loadRoute(db) {
     '@/lib/auth-options': { authOptions: {} },
     '@/lib/prisma': { prisma: db.prisma },
   }
+  const RouteDate = getNowMs ? makeClockDate(getNowMs) : Date
   vm.runInNewContext(compiled.outputText, {
     module: mod,
     exports: mod.exports,
     Promise,
-    Date,
+    Date: RouteDate,
     Error,
     URL,
     console: { log: capture, warn: capture, error: capture, info: capture, debug: capture },
@@ -433,8 +582,17 @@ if (!MUTANT) {
   eq(db.sessions.get('sess_alice_1').lastMessageAt.toISOString(), T3, 'messages_scoped_batch: lastMessageAt uses latest successful row (T3), never failed row (T_BAD)')
   eq(db.messages.get('msg_bob_locked').payload, { text: 'Bob' }, 'messages_scoped_batch: mixed batch leaves foreign row untouched')
   const sessionWrites = db.calls.filter(c => c.op.startsWith('chatSession.update'))
-  eq(sessionWrites.length, 1, 'messages_scoped_batch: one scoped session update for mixed batch')
-  eq(sessionWrites[0].where, { id: 'sess_alice_1', userId: ALICE.id }, 'messages_scoped_batch: session write carries verified id and userId predicate')
+  eq(sessionWrites.length, 1, 'messages_scoped_batch: one conditional session update when advancing lastMessageAt')
+  eq(
+    sessionWrites[0].where,
+    {
+      id: 'sess_alice_1',
+      userId: ALICE.id,
+      OR: [{ lastMessageAt: null }, { lastMessageAt: { lt: T3 } }],
+    },
+    'messages_scoped_batch: session write carries verified id, userId, and atomic OR/lt predicate'
+  )
+  eq(sessionWrites[0].count, 1, 'messages_scoped_batch: conditional session update matched row')
 
   // Repeat-saving an older message must not regress lastMessageAt backwards
   const older = await route.post('sess_alice_1', {
@@ -485,6 +643,269 @@ if (!MUTANT) {
   eq((await route.post('sess_missing', { messages: [{ id: 'x' }] })).status, 404, 'messages_scoped_batch: missing session returns 404')
   eq((await route.post('sess_bob_1', { messages: [{ id: 'x' }] })).status, 403, 'messages_scoped_batch: foreign session returns 403')
   eq((await route.post('sess_alice_1', { messages: [] })).status, 400, 'messages_scoped_batch: empty messages array returns 400')
+}
+
+// ---------------------------------------------------------------- 7. atomic lastMessageAt ordering, null/equal/all-failed, and zero-match updatedAt
+{
+  const T_08 = '2026-12-31T08:00:00.000Z'
+  const T_09 = '2026-12-31T09:00:00.000Z'
+  const T_10 = '2026-12-31T10:00:00.000Z'
+  const NOW_1 = '2026-12-31T10:00:01.000Z'
+  const NOW_2 = '2026-12-31T10:00:05.000Z'
+  const NOW_3 = '2026-12-31T10:00:10.000Z'
+  const NOW_4 = '2026-12-31T10:00:20.000Z'
+  const NOW_5 = '2026-12-31T10:00:30.000Z'
+
+  // 7a. lastMessageAt: null initial case advances both lastMessageAt and updatedAt in one write
+  {
+    let clockMs = Date.parse(NOW_1)
+    const db = makeDb()
+    const route = loadRoute(db, { getNowMs: () => clockMs })
+    route.as(ALICE.email)
+    eq(db.sessions.get('sess_alice_1').lastMessageAt, null, 'messages_scoped_batch: initial session starts with lastMessageAt null')
+
+    const res = await route.post('sess_alice_1', {
+      messages: [{ id: 'm_null_init', messageType: 'user', timestamp: T_09, payload: { text: 'first' } }],
+    })
+    eq([res.status, res.body], [200, { saved: 1, failed: 0, total: 1 }], 'messages_scoped_batch: null initial save succeeds')
+    eq(db.sessions.get('sess_alice_1').lastMessageAt.toISOString(), T_09, 'messages_scoped_batch: null lastMessageAt advances to T_09')
+    eq(db.sessions.get('sess_alice_1').updatedAt.toISOString(), NOW_1, 'messages_scoped_batch: null initial save updates updatedAt together')
+    const writes = db.calls.filter(c => c.op === 'chatSession.updateMany')
+    eq(writes.length, 1, 'messages_scoped_batch: null initial save uses a single conditional updateMany')
+    eq(
+      writes[0],
+      {
+        op: 'chatSession.updateMany',
+        where: { id: 'sess_alice_1', userId: ALICE.id, OR: [{ lastMessageAt: null }, { lastMessageAt: { lt: T_09 } }] },
+        data: { lastMessageAt: T_09, updatedAt: NOW_1 },
+        count: 1,
+      },
+      'messages_scoped_batch: null initial conditional updateMany matches expected predicate, data, and count'
+    )
+  }
+
+  // 7b. Both completion orders against ONE stale initial read (08:00): 09:00->10:00 AND 10:00->09:00
+  for (const order of ['09_then_10', '10_then_09']) {
+    let clockMs = Date.parse(NOW_1)
+    const db = makeDb()
+    db.sessions.get('sess_alice_1').lastMessageAt = new Date(T_08)
+    db.sessions.get('sess_alice_1').updatedAt = new Date(T_08)
+    const route = loadRoute(db, { getNowMs: () => clockMs })
+    route.as(ALICE.email)
+
+    const g09 = db.gateCreate('m_09')
+    const g10 = db.gateCreate('m_10')
+
+    const p09 = route.post('sess_alice_1', {
+      messages: [{ id: 'm_09', messageType: 'user', timestamp: T_09, payload: { text: '09:00 batch' } }],
+    })
+    const p10 = route.post('sess_alice_1', {
+      messages: [{ id: 'm_10', messageType: 'user', timestamp: T_10, payload: { text: '10:00 batch' } }],
+    })
+
+    // Both concurrent requests finish chatSession.findUnique against the SAME stale 08:00 snapshot before either updates chatSession
+    await Promise.all([g09.arrived, g10.arrived])
+    const reads = db.calls.filter(c => c.op === 'chatSession.findUnique')
+    eq(reads.length, 2, `messages_scoped_batch (${order}): both requests read chatSession before either finishes`)
+    eq(
+      reads.map(r => r.result.lastMessageAt.toISOString()),
+      [T_08, T_08],
+      `messages_scoped_batch (${order}): both requests observed the exact same stale 08:00 snapshot`
+    )
+    eq(
+      db.calls.filter(c => c.op === 'chatSession.updateMany').length,
+      0,
+      `messages_scoped_batch (${order}): zero session writes before gates release`
+    )
+
+    if (order === '09_then_10') {
+      clockMs = Date.parse(NOW_1)
+      g09.release()
+      const r09 = await p09
+      eq([r09.status, r09.body], [200, { saved: 1, failed: 0, total: 1 }], 'messages_scoped_batch (09_then_10): 09:00 batch succeeds first')
+      eq(db.sessions.get('sess_alice_1').lastMessageAt.toISOString(), T_09, 'messages_scoped_batch (09_then_10): lastMessageAt advances to 09:00')
+      eq(db.sessions.get('sess_alice_1').updatedAt.toISOString(), NOW_1, 'messages_scoped_batch (09_then_10): updatedAt reflects first completion')
+
+      clockMs = Date.parse(NOW_2)
+      g10.release()
+      const r10 = await p10
+      eq([r10.status, r10.body], [200, { saved: 1, failed: 0, total: 1 }], 'messages_scoped_batch (09_then_10): 10:00 batch succeeds second')
+      eq(db.sessions.get('sess_alice_1').lastMessageAt.toISOString(), T_10, 'messages_scoped_batch (09_then_10): maximum 10:00 survives')
+      eq(db.sessions.get('sess_alice_1').updatedAt.toISOString(), NOW_2, 'messages_scoped_batch (09_then_10): updatedAt reflects second completion')
+      const writes = db.calls.filter(c => c.op === 'chatSession.updateMany')
+      eq(writes.map(w => w.count), [1, 1], 'messages_scoped_batch (09_then_10): both strictly newer saves match conditional updateMany once')
+    } else {
+      clockMs = Date.parse(NOW_1)
+      g10.release()
+      const r10 = await p10
+      eq([r10.status, r10.body], [200, { saved: 1, failed: 0, total: 1 }], 'messages_scoped_batch (10_then_09): 10:00 batch succeeds first')
+      eq(db.sessions.get('sess_alice_1').lastMessageAt.toISOString(), T_10, 'messages_scoped_batch (10_then_09): lastMessageAt advances to 10:00')
+      eq(db.sessions.get('sess_alice_1').updatedAt.toISOString(), NOW_1, 'messages_scoped_batch (10_then_09): updatedAt set at first completion')
+
+      const callsBeforeSecond = db.calls.length
+      clockMs = Date.parse(NOW_2)
+      g09.release()
+      const r09 = await p09
+      eq([r09.status, r09.body], [200, { saved: 1, failed: 0, total: 1 }], 'messages_scoped_batch (10_then_09): stale 09:00 batch still saves message')
+      eq(db.sessions.get('sess_alice_1').lastMessageAt.toISOString(), T_10, 'messages_scoped_batch (10_then_09): maximum 10:00 survives when 09:00 finishes second')
+      eq(db.sessions.get('sess_alice_1').updatedAt.toISOString(), NOW_2, 'messages_scoped_batch (10_then_09): updatedAt still updates on zero-match fallback')
+
+      const secondWrites = db.calls.slice(callsBeforeSecond).filter(c => c.op === 'chatSession.updateMany')
+      eq(secondWrites.length, 2, 'messages_scoped_batch (10_then_09): stale finisher runs conditional updateMany (0) then updatedAt-only fallback (1)')
+      eq(
+        secondWrites[0],
+        {
+          op: 'chatSession.updateMany',
+          where: { id: 'sess_alice_1', userId: ALICE.id, OR: [{ lastMessageAt: null }, { lastMessageAt: { lt: T_09 } }] },
+          data: { lastMessageAt: T_09, updatedAt: NOW_2 },
+          count: 0,
+        },
+        'messages_scoped_batch (10_then_09): conditional updateMany matches 0 rows against 10:00'
+      )
+      eq(
+        secondWrites[1],
+        {
+          op: 'chatSession.updateMany',
+          where: { id: 'sess_alice_1', userId: ALICE.id },
+          data: { updatedAt: NOW_2 },
+          count: 1,
+        },
+        'messages_scoped_batch (10_then_09): fallback updateMany touches ONLY updatedAt under same id and userId'
+      )
+    }
+    ok(db.messages.has('m_09') && db.messages.has('m_10'), `messages_scoped_batch (${order}): both messages persisted`)
+  }
+
+  // 7c. Reverse completion order starting from a single stale null snapshot (10:00 finishes before 09:00)
+  {
+    let clockMs = Date.parse(NOW_1)
+    const db = makeDb()
+    const route = loadRoute(db, { getNowMs: () => clockMs })
+    route.as(ALICE.email)
+
+    const g09 = db.gateCreate('m_null_09')
+    const g10 = db.gateCreate('m_null_10')
+    const p09 = route.post('sess_alice_1', {
+      messages: [{ id: 'm_null_09', messageType: 'user', timestamp: T_09, payload: { text: '09' } }],
+    })
+    const p10 = route.post('sess_alice_1', {
+      messages: [{ id: 'm_null_10', messageType: 'user', timestamp: T_10, payload: { text: '10' } }],
+    })
+
+    await Promise.all([g09.arrived, g10.arrived])
+    eq(
+      db.calls.filter(c => c.op === 'chatSession.findUnique').map(r => r.result.lastMessageAt),
+      [null, null],
+      'messages_scoped_batch (null race): both requests read stale lastMessageAt: null'
+    )
+
+    g10.release()
+    await p10
+    clockMs = Date.parse(NOW_2)
+    g09.release()
+    await p09
+    eq(db.sessions.get('sess_alice_1').lastMessageAt.toISOString(), T_10, 'messages_scoped_batch (null race): 10:00 survives after stale-null 09:00 finishes second')
+    eq(db.sessions.get('sess_alice_1').updatedAt.toISOString(), NOW_2, 'messages_scoped_batch (null race): updatedAt advances on zero-match fallback')
+  }
+
+  // 7d. Equal timestamp case (10:00 vs 10:00): conditional updateMany returns 0, fallback touches ONLY updatedAt
+  {
+    let clockMs = Date.parse(NOW_1)
+    const db = makeDb()
+    db.sessions.get('sess_alice_1').lastMessageAt = new Date(T_10)
+    db.sessions.get('sess_alice_1').updatedAt = new Date(NOW_1)
+    const route = loadRoute(db, { getNowMs: () => clockMs })
+    route.as(ALICE.email)
+
+    clockMs = Date.parse(NOW_3)
+    const eqRes = await route.post('sess_alice_1', {
+      messages: [{ id: 'm_eq_10', messageType: 'user', timestamp: T_10, payload: { text: 'same minute' } }],
+    })
+    eq([eqRes.status, eqRes.body], [200, { saved: 1, failed: 0, total: 1 }], 'messages_scoped_batch (equal): equal timestamp save succeeds')
+    eq(db.sessions.get('sess_alice_1').lastMessageAt.toISOString(), T_10, 'messages_scoped_batch (equal): lastMessageAt stays 10:00')
+    eq(db.sessions.get('sess_alice_1').updatedAt.toISOString(), NOW_3, 'messages_scoped_batch (equal): updatedAt advances via fallback')
+    const eqWrites = db.calls.filter(c => c.op === 'chatSession.updateMany')
+    eq(eqWrites.length, 2, 'messages_scoped_batch (equal): conditional updateMany (0) + updatedAt-only fallback (1)')
+    eq(eqWrites[0].count, 0, 'messages_scoped_batch (equal): strict lt does not match equal timestamp')
+    eq(
+      eqWrites[1],
+      {
+        op: 'chatSession.updateMany',
+        where: { id: 'sess_alice_1', userId: ALICE.id },
+        data: { updatedAt: NOW_3 },
+        count: 1,
+      },
+      'messages_scoped_batch (equal): fallback updates ONLY updatedAt under same id and userId'
+    )
+  }
+
+  // 7e. All-failed rows and invalid-timestamp-only saved rows skip BOTH chatSession writes
+  {
+    let clockMs = Date.parse(NOW_1)
+    const db = makeDb()
+    const route = loadRoute(db, { getNowMs: () => clockMs })
+
+    // Seed Bob's foreign message and Alice's baseline message at 10:00
+    route.as(BOB.email)
+    await route.post('sess_bob_1', {
+      messages: [{ id: 'm_bob_only', messageType: 'user', timestamp: T_08, payload: { text: 'bob' } }],
+    })
+    route.as(ALICE.email)
+    await route.post('sess_alice_1', {
+      messages: [{ id: 'm_alice_base', messageType: 'user', timestamp: T_10, payload: { text: 'base' } }],
+    })
+    eq(db.sessions.get('sess_alice_1').lastMessageAt.toISOString(), T_10, 'messages_scoped_batch (all-failed): baseline lastMessageAt is 10:00')
+    eq(db.sessions.get('sess_alice_1').updatedAt.toISOString(), NOW_1, 'messages_scoped_batch (all-failed): baseline updatedAt is NOW_1')
+
+    // All-failed batch: foreign ID + missing ID
+    db.calls.length = 0
+    clockMs = Date.parse(NOW_4)
+    const allFailed = await route.post('sess_alice_1', {
+      messages: [
+        { id: 'm_bob_only', messageType: 'user', timestamp: '2026-12-31T23:00:00.000Z', payload: { text: 'bad1' } },
+        { messageType: 'user', timestamp: '2026-12-31T23:30:00.000Z', payload: { text: 'bad2' } },
+      ],
+    })
+    eq([allFailed.status, allFailed.body], [200, { saved: 0, failed: 2, total: 2 }], 'messages_scoped_batch (all-failed): all rows fail')
+    eq(db.calls.filter(c => c.op.startsWith('chatSession.update')).length, 0, 'messages_scoped_batch (all-failed): zero chatSession writes')
+    eq(db.sessions.get('sess_alice_1').lastMessageAt.toISOString(), T_10, 'messages_scoped_batch (all-failed): lastMessageAt untouched')
+    eq(db.sessions.get('sess_alice_1').updatedAt.toISOString(), NOW_1, 'messages_scoped_batch (all-failed): updatedAt untouched')
+
+    // Saved row with invalid timestamp only (repeat save succeeds on chatMessage.updateMany, zero valid timestamps)
+    db.calls.length = 0
+    clockMs = Date.parse(NOW_5)
+    const invalidTsOnly = await route.post('sess_alice_1', {
+      messages: [{ id: 'm_alice_base', messageType: 'user', timestamp: 'not-a-valid-date', payload: { text: 'base-v2' } }],
+    })
+    eq([invalidTsOnly.status, invalidTsOnly.body], [200, { saved: 1, failed: 0, total: 1 }], 'messages_scoped_batch (invalid-ts): repeat save succeeds with no valid timestamps')
+    eq(db.calls.filter(c => c.op.startsWith('chatSession.update')).length, 0, 'messages_scoped_batch (invalid-ts): zero chatSession writes when no saved row has a valid timestamp')
+    eq(db.sessions.get('sess_alice_1').lastMessageAt.toISOString(), T_10, 'messages_scoped_batch (invalid-ts): lastMessageAt untouched')
+    eq(db.sessions.get('sess_alice_1').updatedAt.toISOString(), NOW_1, 'messages_scoped_batch (invalid-ts): updatedAt untouched')
+  }
+
+  // 7f. Owner scope (userId) enforced on BOTH conditional and fallback chatSession.updateMany
+  {
+    let clockMs = Date.parse(NOW_2)
+    const db = makeDb()
+    db.sessions.get('sess_alice_1').lastMessageAt = new Date(T_08)
+    db.sessions.get('sess_alice_1').updatedAt = new Date(T_08)
+    const route = loadRoute(db, { getNowMs: () => clockMs })
+    route.as(ALICE.email)
+
+    // Simulate ownership change after findUnique before chatSession.updateMany runs
+    db.onNextSessionUpdateMany(() => {
+      db.sessions.get('sess_alice_1').userId = BOB.id
+    })
+    const res = await route.post('sess_alice_1', {
+      messages: [{ id: 'm_owner_race', messageType: 'user', timestamp: T_10, payload: { text: 'race' } }],
+    })
+    eq([res.status, res.body], [200, { saved: 1, failed: 0, total: 1 }], 'messages_scoped_batch (owner race): handler completes without crashing')
+    const ownerWrites = db.calls.filter(c => c.op === 'chatSession.updateMany')
+    eq(ownerWrites.length, 2, 'messages_scoped_batch (owner race): both conditional and fallback writes checked owner')
+    eq(ownerWrites.map(w => w.count), [0, 0], 'messages_scoped_batch (owner race): neither write matches when userId changed')
+    eq(db.sessions.get('sess_alice_1').lastMessageAt.toISOString(), T_08, 'messages_scoped_batch (owner race): lastMessageAt untouched')
+    eq(db.sessions.get('sess_alice_1').updatedAt.toISOString(), T_08, 'messages_scoped_batch (owner race): updatedAt untouched')
+  }
 }
 
 console.log(`messages_scoped_batch: ${checks} checks passed${MUTANT ? ` (mutant ${MUTANT})` : ''}`)

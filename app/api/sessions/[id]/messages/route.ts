@@ -145,7 +145,7 @@ export async function POST(
     const successful = fulfilledTimestamps.length;
     const failed = results.length - successful;
 
-    // Advance session lastMessageAt using successful rows only
+    // Advance session lastMessageAt atomically using successful rows only
     if (successful > 0) {
       const validTimestamps = fulfilledTimestamps.filter(
         t => !Number.isNaN(t.getTime())
@@ -155,23 +155,28 @@ export async function POST(
         const latestTimestamp = validTimestamps.reduce((latest, msgTime) => {
           return msgTime > latest ? msgTime : latest;
         });
-        const existingLastMessageAt = chatSession.lastMessageAt
-          ? new Date(chatSession.lastMessageAt)
-          : null;
-        const shouldAdvanceLastMessageAt =
-          !existingLastMessageAt ||
-          Number.isNaN(existingLastMessageAt.getTime()) ||
-          latestTimestamp > existingLastMessageAt;
-
-        await prisma.chatSession.updateMany({
-          where: { id: sessionId, userId: user.id },
+        const now = new Date();
+        const advanced = await prisma.chatSession.updateMany({
+          where: {
+            id: sessionId,
+            userId: user.id,
+            OR: [
+              { lastMessageAt: null },
+              { lastMessageAt: { lt: latestTimestamp } }
+            ]
+          },
           data: {
-            ...(shouldAdvanceLastMessageAt
-              ? { lastMessageAt: latestTimestamp }
-              : {}),
-            updatedAt: new Date()
+            lastMessageAt: latestTimestamp,
+            updatedAt: now
           }
         });
+
+        if (advanced.count === 0) {
+          await prisma.chatSession.updateMany({
+            where: { id: sessionId, userId: user.id },
+            data: { updatedAt: now }
+          });
+        }
       }
     }
 
