@@ -13,6 +13,7 @@ import { resolveDraftThemeSource } from '@/lib/visual-form-draft'
 import './studio-image-form.css'
 
 const STUDIO_IMAGE_FORM = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+const isManualGeometryEnabled = () => process.env.NEXT_PUBLIC_STUDIO_MANUAL_GEOMETRY_ENABLED === 'true'
 
 const DEFAULTS = TEXT_LABS_ELEMENT_DEFAULTS.IMAGE
 type ImageOverrideField = 'style' | 'quality' | 'corners' | 'border' | 'position' | 'aspectRatio'
@@ -161,9 +162,10 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
 
   const [geometryEdited, setGeometryEdited] = useState(geometryDraft?.geometryEdited ?? false)
   const geometryContextRef = useRef<ElementContext | null>(geometryDraft?.geometryContext ?? null)
+  const previousTargetIdRef = useRef<string | null | undefined>(targetElementId)
 
   const markExplicit = useCallback((...fields: ImageOverrideField[]) => {
-    if (STUDIO_IMAGE_FORM && fields.includes('position')) setGeometryEdited(true)
+    if ((STUDIO_IMAGE_FORM || isManualGeometryEnabled()) && fields.includes('position')) setGeometryEdited(true)
     setExplicitFields(previous => {
       const next = new Set(previous)
       fields.forEach(field => next.add(field))
@@ -181,7 +183,7 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
   }, [])
 
   const resetToAuto = useCallback(() => {
-    if (STUDIO_IMAGE_FORM) setGeometryEdited(false)
+    if (STUDIO_IMAGE_FORM || isManualGeometryEnabled()) setGeometryEdited(false)
     setStyle('realistic')
     setQuality('standard')
     setCorners('square')
@@ -201,8 +203,20 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
 
   // Initialize position from canvas context
   useEffect(() => {
+    const manualEnabled = isManualGeometryEnabled()
+    if (manualEnabled && previousTargetIdRef.current !== targetElementId) {
+      previousTargetIdRef.current = targetElementId
+      setGeometryEdited(false)
+      setExplicitFields(previous => {
+        if (!previous.has('position') && !previous.has('aspectRatio')) return previous
+        const next = new Set(previous)
+        next.delete('position')
+        next.delete('aspectRatio')
+        return next
+      })
+    }
     if (elementContext) {
-      if (STUDIO_IMAGE_FORM) {
+      if (STUDIO_IMAGE_FORM || manualEnabled) {
         if (targetElementId && elementContext.elementId && targetElementId !== elementContext.elementId) return
         const previous = geometryContextRef.current
         const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
@@ -211,6 +225,15 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
         geometryContextRef.current = { ...elementContext }
         if (geometryEdited && sameOwner && sameBounds) return
         setGeometryEdited(false)
+        if (manualEnabled && !sameOwner) {
+          setExplicitFields(prev => {
+            if (!prev.has('position') && !prev.has('aspectRatio')) return prev
+            const next = new Set(prev)
+            next.delete('position')
+            next.delete('aspectRatio')
+            return next
+          })
+        }
       }
       setStartCol(elementContext.startCol)
       setStartRow(elementContext.startRow)
@@ -219,7 +242,7 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
       setSelectedAspectRatio('custom')
       setSelectedPositionPreset(null)
     }
-  }, [elementContext, STUDIO_IMAGE_FORM ? targetElementId : null])
+  }, [elementContext, STUDIO_IMAGE_FORM || isManualGeometryEnabled() ? targetElementId : null])
 
   // A generated placeholder becomes an existing image without remounting this
   // form. Move it onto image-aware editing at that transition, while retaining
@@ -342,7 +365,19 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
     return formData
   }, [prompt, operation, style, quality, corners, border, startCol, startRow, width, height, selectedAspectRatio, explicitFields, advancedModified, zIndex, presentationId, useDeckTheme, themeOverrides, paddingConfig])
 
-  const handleSubmit = useCallback(() => onSubmit(buildFormData()), [onSubmit, buildFormData])
+  const handleSubmit = useCallback(() => {
+    const formData = buildFormData()
+    if (isManualGeometryEnabled() && geometryEdited) {
+      formData.uiManualPosition = {
+        start_col: startCol,
+        start_row: startRow,
+        position_width: width,
+        position_height: height,
+        auto_position: false,
+      }
+    }
+    onSubmit(formData)
+  }, [onSubmit, buildFormData, geometryEdited, startCol, startRow, width, height])
 
   useEffect(() => {
     if (!STUDIO_IMAGE_FORM || !onDraftChange) return
@@ -535,7 +570,7 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
             ]}
             onChange={(_, v) => {
               if (v === 'auto') {
-                if (STUDIO_IMAGE_FORM) setGeometryEdited(false)
+                if (STUDIO_IMAGE_FORM || isManualGeometryEnabled()) setGeometryEdited(false)
                 setStartCol(elementContext?.startCol ?? 2)
                 setStartRow(elementContext?.startRow ?? 4)
                 setWidth(elementContext?.width ?? DEFAULTS.width)

@@ -1,6 +1,6 @@
 'use client'
 
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   TableCellMark,
   TableColumnBrief,
@@ -26,6 +26,7 @@ import './studio-specialist-forms.css'
 const STUDIO_SPECIALIST_FORMS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
 // R10: the manual row count is the DATA rows (the header row is added on top); label it so. Request values unchanged.
 const TABLE_DATA_ROWS_LABEL = process.env.NEXT_PUBLIC_TABLE_DATA_ROWS_LABEL_ENABLED === 'true'
+const isManualGeometryEnabled = () => process.env.NEXT_PUBLIC_STUDIO_MANUAL_GEOMETRY_ENABLED === 'true'
 
 const DEFAULTS = TEXT_LABS_ELEMENT_DEFAULTS.TABLE
 const COLUMN_KINDS: TableColumnKind[] = [
@@ -215,12 +216,31 @@ export function TableForm({
     position_height: DEFAULTS.height,
     auto_position: false,
   })
+  const [geometryEdited, setGeometryEdited] = useState(false)
+  const geometryContextRef = useRef<ElementContext | null>(null)
   const [paddingConfig, setPaddingConfig] = useState<TextLabsPaddingConfig>(() => initialTableFormData?.paddingConfig ?? { top: 0, right: 0, bottom: 0, left: 0 })
 
   useEffect(() => registerMandatoryConfig(null), [registerMandatoryConfig])
 
   useEffect(() => {
-    if (!elementContext) return
+    if (!elementContext) {
+      if (isManualGeometryEnabled() && geometryContextRef.current !== null) {
+        geometryContextRef.current = null
+        setGeometryEdited(false)
+      }
+      return
+    }
+    if (isManualGeometryEnabled()) {
+      const previous = geometryContextRef.current
+      const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
+      const sameBounds = previous?.startCol === elementContext.startCol
+        && previous?.startRow === elementContext.startRow
+        && previous?.width === elementContext.width
+        && previous?.height === elementContext.height
+      geometryContextRef.current = { ...elementContext }
+      if (geometryEdited && sameOwner && sameBounds) return
+      setGeometryEdited(false)
+    }
     setPositionConfig(previous => ({
       ...previous,
       start_col: elementContext.startCol,
@@ -229,6 +249,37 @@ export function TableForm({
       position_height: elementContext.height,
     }))
   }, [elementContext])
+
+  const updatePositionConfig = useCallback((next: TextLabsPositionConfig) => {
+    if (!isManualGeometryEnabled()) {
+      setPositionConfig(next)
+      return
+    }
+    const editedSizeWhileAuto = next.auto_position
+      && positionConfig.auto_position
+      && (
+        next.position_width !== positionConfig.position_width
+        || next.position_height !== positionConfig.position_height
+      )
+    if (editedSizeWhileAuto) {
+      setGeometryEdited(true)
+      setPositionConfig({ ...next, auto_position: false })
+      return
+    }
+    setGeometryEdited(!next.auto_position)
+    if (next.auto_position && elementContext) {
+      geometryContextRef.current = { ...elementContext }
+      setPositionConfig({
+        ...next,
+        start_col: elementContext.startCol,
+        start_row: elementContext.startRow,
+        position_width: elementContext.width,
+        position_height: elementContext.height,
+      })
+      return
+    }
+    setPositionConfig(next)
+  }, [elementContext, positionConfig.auto_position, positionConfig.position_height, positionConfig.position_width])
 
   const updatePatch = useCallback(<K extends keyof TableConfig>(field: K, value: TableConfig[K] | undefined) => {
     setPatch(previous => {
@@ -361,9 +412,12 @@ export function TableForm({
       generationConfig,
       tableConfig,
       positionConfig: positionModified ? positionConfig : undefined,
+      ...(isManualGeometryEnabled() && geometryEdited ? {
+        uiManualPosition: { ...positionConfig, auto_position: false },
+      } : {}),
       paddingConfig: paddingModified ? paddingConfig : undefined,
     })
-  }, [advancedModified, count, generationConfig, onSubmit, paddingConfig, paddingModified, positionConfig, positionModified, presentationId, prompt, tableConfig, themeOverrides, useDeckTheme, zIndex, zIndexModified])
+  }, [advancedModified, count, generationConfig, geometryEdited, onSubmit, paddingConfig, paddingModified, positionConfig, positionModified, presentationId, prompt, tableConfig, themeOverrides, useDeckTheme, zIndex, zIndexModified])
 
   useEffect(() => {
     onDraftChange?.({
@@ -548,7 +602,7 @@ export function TableForm({
 
           <CollapsibleSection title="Positioning" isOpen={showPositioning} onToggle={() => setShowPositioning(!showPositioning)}>
             <div className="space-y-2.5">
-              <PositionPresets positionConfig={positionConfig} onChange={setPositionConfig} elementType="TABLE" onAdvancedModified={() => setPositionModified(true)} />
+              <PositionPresets positionConfig={positionConfig} onChange={updatePositionConfig} elementType="TABLE" onAdvancedModified={() => setPositionModified(true)} />
               <ZIndexInput value={zIndex} onChange={setZIndex} onAdvancedModified={() => setZIndexModified(true)} />
             </div>
           </CollapsibleSection>

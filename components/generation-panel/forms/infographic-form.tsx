@@ -36,6 +36,7 @@ import { STUDIO_EMPTY_PROMPT_GUARD_ENABLED } from '@/lib/studio-empty-prompt-gua
 import './studio-content-fields.css'
 
 const STUDIO_CONTENT_FIELDS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+const isManualGeometryEnabled = () => process.env.NEXT_PUBLIC_STUDIO_MANUAL_GEOMETRY_ENABLED === 'true'
 
 const DEFAULTS = TEXT_LABS_ELEMENT_DEFAULTS.INFOGRAPHIC
 const INFOGRAPHIC_OVERRIDE_KEYS = [
@@ -161,6 +162,7 @@ export function InfographicForm({
   )
   const geometryContextRef = useRef<ElementContext | null>(controlsDraft?.geometryContext ?? null)
   const geometryContextInitializedRef = useRef(false)
+  const previousTargetIdRef = useRef<string | null | undefined>(targetElementId)
   const [zIndex, setZIndex] = useState(controlsDraft?.zIndex ?? DEFAULTS.zIndex)
   const { themeSource, updateThemeSource, useDeckTheme, themeOverrides } = useThemeSourceState(presentationId, controlsDraft?.themeSource)
 
@@ -175,8 +177,13 @@ export function InfographicForm({
   const canUseReferenceImage = !designPathLocked || existingMode === 'v1'
 
   useEffect(() => {
+    const manualEnabled = isManualGeometryEnabled()
+    if (manualEnabled && previousTargetIdRef.current !== targetElementId) {
+      previousTargetIdRef.current = targetElementId
+      setGeometryEdited(false)
+    }
     if (!elementContext) return
-    if (STUDIO_CONTENT_FIELDS) {
+    if (STUDIO_CONTENT_FIELDS || manualEnabled) {
       // Blank tracking updates after panel activation. Ignore another target's
       // transient context until the active draft's native identity arrives.
       if (targetElementId && elementContext.elementId && targetElementId !== elementContext.elementId) return
@@ -205,7 +212,7 @@ export function InfographicForm({
     setWidth(elementContext.width)
     setHeight(elementContext.height)
     setPositionPreset('custom')
-  }, [elementContext, STUDIO_CONTENT_FIELDS ? targetElementId : null])
+  }, [elementContext, STUDIO_CONTENT_FIELDS || isManualGeometryEnabled() ? targetElementId : null])
 
   // A refine target can be a raster V1 image or V2 HTML persisted through the
   // diagram renderer. Preserve that path instead of silently reverting V2 to V1.
@@ -452,7 +459,16 @@ export function InfographicForm({
     setManualContentError(null)
     setOverrides({})
     setSegmentColorsInput('')
-  }, [])
+    if (isManualGeometryEnabled()) {
+      setGeometryEdited(false)
+      setPositionModified(false)
+      setPositionPreset('custom')
+      setStartCol(elementContext?.startCol ?? 2)
+      setStartRow(elementContext?.startRow ?? 4)
+      setWidth(elementContext?.width ?? DEFAULTS.width)
+      setHeight(elementContext?.height ?? DEFAULTS.height)
+    }
+  }, [elementContext])
 
   const setManualMode = useCallback(() => {
     setSegmentCount(undefined)
@@ -481,7 +497,7 @@ export function InfographicForm({
     setWidth(preset.width)
     setHeight(preset.height)
     setPositionModified(true)
-    if (STUDIO_CONTENT_FIELDS) setGeometryEdited(true)
+    if (STUDIO_CONTENT_FIELDS || isManualGeometryEnabled()) setGeometryEdited(true)
   }, [])
 
   useEffect(() => {
@@ -551,11 +567,21 @@ export function InfographicForm({
       useDeckTheme,
       themeOverrides,
       infographicConfig,
+      ...(isManualGeometryEnabled() && geometryEdited ? {
+        uiManualPosition: {
+          start_col: startCol,
+          start_row: startRow,
+          position_width: width,
+          position_height: height,
+          auto_position: false,
+        },
+      } : {}),
       referenceImage: submitMode === 'v1' ? referenceImage : null,
     })
   }, [
     contentMode,
     existingMode,
+    geometryEdited,
     height,
     mode,
     onSubmit,
@@ -1017,7 +1043,7 @@ export function InfographicForm({
                         setter(Number(event.target.value))
                         setPositionPreset('custom')
                         setPositionModified(true)
-                        if (STUDIO_CONTENT_FIELDS) setGeometryEdited(true)
+                        if (STUDIO_CONTENT_FIELDS || isManualGeometryEnabled()) setGeometryEdited(true)
                       }}
                       className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-600 dark:bg-slate-800"
                     />

@@ -13,6 +13,7 @@ import { resolveDraftThemeSource } from '@/lib/visual-form-draft'
 import './studio-shape-icon.css'
 
 const STUDIO_VISUAL_FORMS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+const isManualGeometryEnabled = () => process.env.NEXT_PUBLIC_STUDIO_MANUAL_GEOMETRY_ENABLED === 'true'
 const DEFAULTS = TEXT_LABS_ELEMENT_DEFAULTS.ICON_LABEL
 type IconOverrideField = 'size' | 'style' | 'font' | 'color' | 'stroke' | 'background' | 'exclusions' | 'position' | 'padding'
 
@@ -128,10 +129,16 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
 
   const [geometryEdited, setGeometryEdited] = useState(controlsDraft?.geometryEdited ?? false)
   const geometryContextRef = useRef<ElementContext | null>(controlsDraft?.geometryContext ?? null)
+  const previousTargetIdRef = useRef<string | null | undefined>(targetElementId)
 
   useEffect(() => {
+    const manualEnabled = isManualGeometryEnabled()
+    if (manualEnabled && previousTargetIdRef.current !== targetElementId) {
+      previousTargetIdRef.current = targetElementId
+      setGeometryEdited(false)
+    }
     if (!elementContext) return
-    if (STUDIO_VISUAL_FORMS) {
+    if (STUDIO_VISUAL_FORMS || manualEnabled) {
       if (targetElementId && elementContext.elementId && targetElementId !== elementContext.elementId) return
       const previous = geometryContextRef.current
       const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
@@ -148,10 +155,10 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
       position_height: elementContext.height,
       auto_position: false,
     })
-  }, [elementContext, STUDIO_VISUAL_FORMS ? targetElementId : null])
+  }, [elementContext, STUDIO_VISUAL_FORMS || isManualGeometryEnabled() ? targetElementId : null])
 
   const markExplicit = useCallback((field: IconOverrideField) => {
-    if (STUDIO_VISUAL_FORMS && field === 'position') setGeometryEdited(true)
+    if ((STUDIO_VISUAL_FORMS || isManualGeometryEnabled()) && field === 'position') setGeometryEdited(true)
     setExplicitFields(previous => new Set(previous).add(field))
     setAdvancedModified(true)
   }, [])
@@ -165,7 +172,7 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
   }, [])
 
   const resetToAuto = useCallback(() => {
-    if (STUDIO_VISUAL_FORMS) setGeometryEdited(false)
+    if (STUDIO_VISUAL_FORMS || isManualGeometryEnabled()) setGeometryEdited(false)
     setCount(1)
     setSize('medium')
     setStyle('circle')
@@ -292,10 +299,13 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
         } : {}),
       },
       positionConfig,
+      ...(isManualGeometryEnabled() && geometryEdited ? {
+        uiManualPosition: { ...positionConfig, auto_position: false },
+      } : {}),
       paddingConfig,
     }
     onSubmit(formData)
-  }, [prompt, count, operation, mode, size, style, font, color, strokeWidth, targetBackground, excludeIconsInput, explicitFields, advancedModified, zIndex, presentationId, useDeckTheme, themeOverrides, positionConfig, paddingConfig, onSubmit])
+  }, [prompt, count, operation, mode, size, style, font, color, strokeWidth, targetBackground, excludeIconsInput, explicitFields, advancedModified, zIndex, presentationId, useDeckTheme, themeOverrides, positionConfig, paddingConfig, onSubmit, geometryEdited])
 
   useEffect(() => {
     registerSubmit(handleSubmit)
