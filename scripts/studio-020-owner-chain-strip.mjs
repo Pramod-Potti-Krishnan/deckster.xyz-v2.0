@@ -1,0 +1,85 @@
+// Exact reverse-hunk strip for Piece 020 (owner-chain) Studio publish owner forwarding.
+// Pure zero-I/O helper: peels Piece 020 hunks from lib/publish/layout.ts and the three publish routes
+// so historical Row-5 / Block-A byte-pin checks compare against their exact pre-020 baselines.
+
+const HUNKS = {
+  'lib/publish/layout.ts': [
+    [
+      "function cleanPublishOwnerUserId(ownerUserId?: string | null): string | null {\n  if (typeof ownerUserId !== 'string') return null\n  const owner = ownerUserId.trim()\n  if (!owner || owner.length > 320 || owner.includes(',') || !/^[\\x21-\\x7e]+$/.test(owner)) {\n    return null\n  }\n  return owner\n}\n\nfunction withVerifiedPublishOwner(\n  authHeaders: Record<string, string>,\n  ownerUserId?: string | null,\n): Record<string, string> {\n  const owner = cleanPublishOwnerUserId(ownerUserId)\n  if (Object.keys(authHeaders).length > 0 && owner) {\n    return { ...authHeaders, 'X-Deckster-User-Id': owner }\n  }\n  return authHeaders\n}\n\n",
+      '',
+    ],
+    [
+      'export async function snapshotPresentation(\n  presentationId: string,\n  ownerUserId?: string,\n): Promise<SnapshotResult | null> {\n  try {\n    const authHeaders = withVerifiedPublishOwner(layoutServerAuthHeaders(), ownerUserId) // ROW5-SERVER-AUTH\n',
+      'export async function snapshotPresentation(presentationId: string): Promise<SnapshotResult | null> {\n  try {\n    const authHeaders = layoutServerAuthHeaders() // ROW5-SERVER-AUTH\n',
+    ],
+    [
+      "export async function deletePresentationSnapshot(\n  presentationId: string,\n  ownerUserId?: string,\n): Promise<DeleteResult> {\n  try {\n    const deleteInit: { method: string; headers: Record<string, string> } = {\n      method: 'DELETE',\n      headers: { 'X-Publish-Key': process.env.LAYOUT_PUBLISH_KEY || '', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH\n    }\n    const owner = cleanPublishOwnerUserId(ownerUserId)\n    if (owner && 'X-Layout-Service-Token' in deleteInit.headers) {\n      deleteInit.headers['X-Deckster-User-Id'] = owner\n    }\n    const response = await fetch(\n      `${getLayoutServiceBaseUrl()}/api/presentations/${presentationId}`,\n      deleteInit\n    )\n",
+      "export async function deletePresentationSnapshot(presentationId: string): Promise<DeleteResult> {\n  try {\n    const response = await fetch(\n      `${getLayoutServiceBaseUrl()}/api/presentations/${presentationId}`,\n      {\n        method: 'DELETE',\n        headers: { 'X-Publish-Key': process.env.LAYOUT_PUBLISH_KEY || '', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH\n      }\n    )\n",
+    ],
+    [
+      'export async function retryDeleteStaleSnapshots(\n  ids: readonly string[],\n  deckRef?: string,\n  ownerUserId?: string,\n): Promise<string[]> {\n',
+      'export async function retryDeleteStaleSnapshots(\n  ids: readonly string[],\n  deckRef?: string,\n): Promise<string[]> {\n',
+    ],
+    [
+      '      const { ok } = await deletePresentationSnapshot(id, ownerUserId)\n',
+      '      const { ok } = await deletePresentationSnapshot(id)\n',
+    ],
+    [
+      'export async function getPresentationMeta(\n  presentationId: string,\n  ownerUserId?: string,\n): Promise<PresentationMeta> {\n  try {\n    const authHeaders = withVerifiedPublishOwner(layoutServerAuthHeaders(), ownerUserId) // ROW5-SERVER-AUTH\n',
+      'export async function getPresentationMeta(presentationId: string): Promise<PresentationMeta> {\n  try {\n    const authHeaders = layoutServerAuthHeaders() // ROW5-SERVER-AUTH\n',
+    ],
+    [
+      'export async function getPresentationSlideCount(\n  presentationId: string,\n  ownerUserId?: string,\n): Promise<number | null> {\n  const { slideCount } = await getPresentationMeta(presentationId, ownerUserId)\n',
+      'export async function getPresentationSlideCount(presentationId: string): Promise<number | null> {\n  const { slideCount } = await getPresentationMeta(presentationId)\n',
+    ],
+    [
+      'export async function getPresentationUpdatedAt(\n  presentationId: string,\n  ownerUserId?: string,\n): Promise<string | null> {\n  const { updatedAt } = await getPresentationMeta(presentationId, ownerUserId)\n',
+      'export async function getPresentationUpdatedAt(presentationId: string): Promise<string | null> {\n  const { updatedAt } = await getPresentationMeta(presentationId)\n',
+    ],
+    [
+      'export async function getPresentationUpdatedAtWithRetry(\n  presentationId: string,\n  attempts = 2,\n  delayMs = 250,\n  ownerUserId?: string,\n): Promise<string | null> {\n  for (let i = 0; i < attempts; i++) {\n    const updatedAt = await getPresentationUpdatedAt(presentationId, ownerUserId)\n',
+      'export async function getPresentationUpdatedAtWithRetry(\n  presentationId: string,\n  attempts = 2,\n  delayMs = 250,\n): Promise<string | null> {\n  for (let i = 0; i < attempts; i++) {\n    const updatedAt = await getPresentationUpdatedAt(presentationId)\n',
+    ],
+    [
+      'export async function getSnapshotSlideCountWithRetry(\n  snapshotId: string,\n  attempts = 3,\n  delayMs = 250,\n  ownerUserId?: string,\n): Promise<number | null> {\n  for (let i = 0; i < attempts; i++) {\n    const count = await getPresentationSlideCount(snapshotId, ownerUserId)\n',
+      'export async function getSnapshotSlideCountWithRetry(\n  snapshotId: string,\n  attempts = 3,\n  delayMs = 250,\n): Promise<number | null> {\n  for (let i = 0; i < attempts; i++) {\n    const count = await getPresentationSlideCount(snapshotId)\n',
+    ],
+  ],
+  'app/api/publish/by-session/[sessionId]/route.ts': [
+    [
+      '    const { updatedAt, slideCount } = await getPresentationMeta(currentSourceId, user.id);\n',
+      '    const { updatedAt, slideCount } = await getPresentationMeta(currentSourceId);\n',
+    ],
+  ],
+}
+
+function countOccurrences(haystack, needle) {
+  let count = 0
+  let pos = 0
+  while (true) {
+    const idx = haystack.indexOf(needle, pos)
+    if (idx === -1) return count
+    count += 1
+    pos = idx + needle.length
+  }
+}
+
+export function strip020OwnerChain(rel, text) {
+  if (typeof text !== 'string' || !Object.hasOwn(HUNKS, rel)) return text
+  const hunks = HUNKS[rel]
+  let matched = 0
+  for (let i = 0; i < hunks.length; i += 1) {
+    const n = countOccurrences(text, hunks[i][0])
+    if (n > 1) throw new Error(`strip020OwnerChain(${rel}): hunk #${i} appeared ${n} times`)
+    if (n === 1) matched += 1
+  }
+  if (matched === 0) return text
+  if (matched !== hunks.length) {
+    throw new Error(`strip020OwnerChain(${rel}): partial match (${matched}/${hunks.length})`)
+  }
+  let out = text
+  for (const [after, before] of hunks) {
+    out = out.replace(after, () => before)
+  }
+  return out
+}

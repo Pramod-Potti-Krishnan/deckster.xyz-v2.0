@@ -94,9 +94,9 @@ export async function POST(
     // taken only afterwards can record a write the frozen copy doesn't contain,
     // and the next comparison would then wrongly report the link up to date.
     // Best-effort with one retry; never fails the rotate.
-    const sourceUpdatedAtBefore = await getPresentationUpdatedAtWithRetry(sourcePresentationId);
+    const sourceUpdatedAtBefore = await getPresentationUpdatedAtWithRetry(sourcePresentationId, 2, 250, user.id);
 
-    const snapshot = await snapshotPresentation(sourcePresentationId);
+    const snapshot = await snapshotPresentation(sourcePresentationId, user.id);
     if (!snapshot) {
       return NextResponse.json(
         { error: 'Failed to re-snapshot the presentation. Please try again.' },
@@ -111,11 +111,11 @@ export async function POST(
     // the last publish). The previous/source counts go stale, so a fallback could
     // persist a count that doesn't match what viewers receive. Bounded retry (the
     // snapshot was just created), then fail closed.
-    const slideCount = await getSnapshotSlideCountWithRetry(snapshot.snapshotId);
+    const slideCount = await getSnapshotSlideCountWithRetry(snapshot.snapshotId, 3, 250, user.id);
     if (!slideCount || slideCount <= 0) {
       // Couldn't read the authoritative count — drop the just-created snapshot so
       // it doesn't orphan, then ask to retry rather than persist a wrong count.
-      await deletePresentationSnapshot(snapshot.snapshotId);
+      await deletePresentationSnapshot(snapshot.snapshotId, user.id);
       return NextResponse.json(
         { error: 'Could not read the published slide count; please retry' },
         { status: 502 }
@@ -126,7 +126,7 @@ export async function POST(
     // Rotate re-snapshots, so it re-baselines staleness exactly as
     // POST /api/publish does — pre-snapshot value wins when the two differ, the
     // post-snapshot one is only a fallback for an unreadable pre-snapshot read.
-    const sourceUpdatedAtAfter = await getPresentationUpdatedAt(sourcePresentationId);
+    const sourceUpdatedAtAfter = await getPresentationUpdatedAt(sourcePresentationId, user.id);
     const sourceUpdatedAt = resolveStalenessBaseline(
       sourceUpdatedAtBefore,
       sourceUpdatedAtAfter,
@@ -134,7 +134,7 @@ export async function POST(
     );
 
     // Self-heal: retry earlier failed deletes (safe anytime — unreferenced).
-    const carriedStale = await retryDeleteStaleSnapshots(existing.staleSnapshotIds, existing.id);
+    const carriedStale = await retryDeleteStaleSnapshots(existing.staleSnapshotIds, existing.id, user.id);
     // Pre-park the old snapshot id IN THE SAME version-CAS that swaps the pointer,
     // BEFORE attempting the external Layout delete. Once the swap lands, the old
     // id is already durably recorded in staleSnapshotIds, so no later failure — a
@@ -181,7 +181,7 @@ export async function POST(
           // the winner's record (same source-deck lineage) so a future sweep
           // retries it. A failed park here is a compound double-failure:
           // acceptable residual, so it stays non-fatal and we still return 409.
-          const { ok } = await deletePresentationSnapshot(snapshot.snapshotId);
+          const { ok } = await deletePresentationSnapshot(snapshot.snapshotId, user.id);
           if (!ok) {
             await prisma.publishedDeck.update({
               where: { id: existing.id },
@@ -203,7 +203,7 @@ export async function POST(
     if (swapCount === 0) {
       // Exhausted slug-collision retries — drop the just-created snapshot so it
       // doesn't orphan.
-      await deletePresentationSnapshot(snapshot.snapshotId);
+      await deletePresentationSnapshot(snapshot.snapshotId, user.id);
       return NextResponse.json(
         { error: 'Failed to rotate link. Please try again.' },
         { status: 500 }
@@ -220,7 +220,7 @@ export async function POST(
     // tell the owner the truth (the old copy is still being cleaned up).
     let snapshotDeleted = true;
     if (willReapOld) {
-      const { ok } = await deletePresentationSnapshot(oldSnapshotId);
+      const { ok } = await deletePresentationSnapshot(oldSnapshotId, user.id);
       snapshotDeleted = ok;
       if (ok) {
         const fresh = await prisma.publishedDeck.findUnique({ where: { id: existing.id } });

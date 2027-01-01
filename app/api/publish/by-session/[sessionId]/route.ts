@@ -88,7 +88,7 @@ export async function GET(
     const boundFinalId = await resolveAuthoritativeSlotPresentationId(prisma, { sessionId: deck.sessionId, userId: deck.userId, slot: 'final', legacyPresentationId: chatSession?.finalPresentationId, route: 'publish.by_session' }); // PL-70 B3a
     const currentSourceId =
       boundFinalId || deck.sourcePresentationId; // PL-70 B3a
-    const { updatedAt, slideCount } = await getPresentationMeta(currentSourceId);
+    const { updatedAt, slideCount } = await getPresentationMeta(currentSourceId, user.id);
 
     // Report UNKNOWN, not "current", when either side is missing: a record
     // published before this column existed (sourceUpdatedAt null) or a Layout
