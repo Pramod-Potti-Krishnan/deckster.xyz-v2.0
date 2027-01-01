@@ -6,7 +6,13 @@ import { cn } from '@/lib/utils'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/hooks/use-toast'
-import { getPresentation, updateSlideNarration, SlideNarrationFields } from '@/lib/layout-service-client'
+import {
+  getPresentation,
+  narrationPayloadByteLength,
+  NARRATION_KEEPALIVE_MAX_BYTES,
+  SlideNarrationFields,
+  updateSlideNarration,
+} from '@/lib/layout-service-client'
 import { DeckQaInbox } from '@/components/deck-qa-inbox'
 import { SlideScriptPreview } from '@/components/slide-script-preview'
 import { CHAT_ELEMENT_EDIT_ENABLED, NOTES_UPDATED_EVENT } from '@/lib/chat-element-edit-wire' // CHAT-ELEMENT-EDIT (NEXT_PUBLIC_STUDIO_CHAT_ELEMENT_EDIT, default off): Director wrote a slide's notes from chat
@@ -29,7 +35,13 @@ const DRAIN_BACKOFF_MS = 600
 const DRAIN_RETRY_MS = 3000
 
 type NotesTab = 'script' | 'notes' | 'references' | 'qa'
-type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'syncing'
+type SaveState = 'idle' | 'saving' | 'saved' | 'error' | 'syncing' | 'conflict'
+
+export interface SlideNotesDeckVersionStep {
+  deckId: string
+  before: string
+  after: string
+}
 
 const NOTES_TABS: NotesTab[] = ['script', 'notes', 'references', 'qa']
 
@@ -50,6 +62,8 @@ type DirtyField = keyof SlideNarrationDraft
 interface SaverState {
   // Dirty fields awaiting a save, keyed by stable slide_id (globally unique).
   pending: Map<string, Set<DirtyField>>
+  // Conflicted fields awaiting user resolution, keyed by stable slide_id.
+  conflicted: Map<string, Set<DirtyField>>
   // At most one active drain per presentation (guards this deck's updated_at token
   // against concurrent debounce/retry fires racing each other).
   isSaving: boolean
@@ -60,16 +74,82 @@ interface SaverState {
   retryTimer: ReturnType<typeof setTimeout> | null
   // Per-outage hard-error toast de-dup for THIS deck (reset on a successful save).
   errorToastShown: boolean
+  // Per-conflict toast de-dup for THIS deck (reset on a successful save).
+  conflictToastShown: boolean
 }
 
 function createSaverState(): SaverState {
   return {
     pending: new Map(),
+    conflicted: new Map(),
     isSaving: false,
     updatedAt: null,
     retryTimer: null,
     errorToastShown: false,
+    conflictToastShown: false,
   }
+}
+
+interface SlideNarrationBaseline {
+  script?: string
+  notes?: string
+  references?: string[]
+}
+
+function extractServerBaseline(slide: any): Required<SlideNarrationBaseline> {
+  const references = Array.isArray(slide?.references)
+    ? slide.references.filter((item: unknown): item is string => typeof item === 'string' && Boolean(item))
+    : typeof slide?.references === 'string'
+      ? textToReferences(slide.references)
+      : []
+  return {
+    script: typeof slide?.script === 'string' ? slide.script : '',
+    notes:
+      (typeof slide?.speaker_notes === 'string' && slide.speaker_notes) ||
+      (typeof slide?.content?.speaker_notes === 'string' && slide.content.speaker_notes) ||
+      '',
+    references,
+  }
+}
+
+function arraysEqual(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index])
+}
+
+function serverFieldsEqualInitial(
+  fresh: Record<string, any> | null,
+  slideId: string,
+  fields: SlideNarrationFields,
+  baselines: Map<string, SlideNarrationBaseline>,
+): boolean {
+  if (!fresh || !Array.isArray(fresh.slides)) return false
+  const slide = fresh.slides.find((s: any) => s?.slide_id === slideId)
+  if (!slide) return false
+  const initial = baselines.get(slideId)
+  if (!initial) return false
+  const server = extractServerBaseline(slide)
+  if (fields.script !== undefined) {
+    if (initial.script === undefined || server.script !== initial.script) return false
+  }
+  if (fields.speaker_notes !== undefined) {
+    if (initial.notes === undefined || server.notes !== initial.notes) return false
+  }
+  if (fields.references !== undefined) {
+    if (initial.references === undefined || !arraysEqual(server.references, initial.references)) return false
+  }
+  return true
+}
+
+function commitSavedBaseline(
+  baselines: Map<string, SlideNarrationBaseline>,
+  slideId: string,
+  fields: SlideNarrationFields,
+) {
+  const entry: SlideNarrationBaseline = { ...(baselines.get(slideId) ?? {}) }
+  if (fields.script !== undefined) entry.script = fields.script
+  if (fields.speaker_notes !== undefined) entry.notes = fields.speaker_notes
+  if (fields.references !== undefined) entry.references = [...fields.references]
+  baselines.set(slideId, entry)
 }
 
 interface SlideNotesPanelProps {
@@ -85,6 +165,10 @@ interface SlideNotesPanelProps {
   currentSlideIndex: number
   /** SlideUpdate payload from the WebSocket — speaker_notes fallback source */
   slideStructure?: any
+  /** Called after every acknowledged narration PATCH with (deckId, before, after). */
+  onDeckVersionStep?: (step: SlideNotesDeckVersionStep) => void
+  /** Reports whenever any notes saver becomes dirty/in-flight/conflicted or settles clean. */
+  onDirtyStateChange?: (dirtyOrInFlight: boolean) => void
 }
 
 function emptyDraft(): SlideNarrationDraft {
@@ -133,6 +217,8 @@ export function SlideNotesPanel({
   currentSlideIndex,
   slideStructure,
   sessionId = null,
+  onDeckVersionStep,
+  onDirtyStateChange,
 }: SlideNotesPanelProps) {
   const studioShell = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
   const { toast } = useToast()
@@ -194,6 +280,18 @@ export function SlideNotesPanel({
   // Keyed by `${slide_id}:${field}`; slide_ids are globally unique, so this safely
   // persists across deck switches (it is NOT reset on presentation change).
   const editedFieldsRef = useRef<Set<string>>(new Set())
+  // Initial server values of each slide's narration fields (updated from authoritative
+  // reads for unedited fields and after each acknowledged PATCH). Used on 409 to prove
+  // whether the server fields being edited still equal their initial values.
+  const baselinesRef = useRef<Map<string, SlideNarrationBaseline>>(new Map())
+  // Monotonic per-field edit revision so keepalive acks only clear fields that were
+  // not re-edited while the keepalive PATCH was in flight.
+  const fieldRevisionRef = useRef<Map<string, number>>(new Map())
+  const onDeckVersionStepRef = useRef(onDeckVersionStep)
+  onDeckVersionStepRef.current = onDeckVersionStep
+  const onDirtyStateChangeRef = useRef(onDirtyStateChange)
+  onDirtyStateChangeRef.current = onDirtyStateChange
+  const lastDirtyReportedRef = useRef(false)
   const draftsRef = useRef(drafts)
   draftsRef.current = drafts
   // Latest presentation id — so an in-flight save for a since-swapped deck never
@@ -216,6 +314,25 @@ export function SlideNotesPanel({
     }
     return saver
   }, [])
+
+  const hasAnyDirtyOrInFlight = useCallback((): boolean => {
+    for (const saver of saversRef.current.values()) {
+      if (saver.isSaving) return true
+      if (saver.conflicted.size > 0) return true
+      for (const dirty of saver.pending.values()) {
+        if (dirty.size > 0) return true
+      }
+    }
+    return false
+  }, [])
+
+  const syncDirtyState = useCallback(() => {
+    const dirty = hasAnyDirtyOrInFlight()
+    if (dirty !== lastDirtyReportedRef.current) {
+      lastDirtyReportedRef.current = dirty
+      onDirtyStateChangeRef.current?.(dirty)
+    }
+  }, [hasAnyDirtyOrInFlight])
 
   const [saveState, setSaveState] = useState<SaveState>('idle')
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -282,7 +399,8 @@ export function SlideNotesPanel({
   // We only reset the on-screen id map and the shared save indicator.
   useEffect(() => {
     setSlideIds([])
-    setSaveState('idle')
+    const existing = presentationId ? saversRef.current.get(presentationId) : undefined
+    setSaveState(existing && existing.conflicted.size > 0 ? 'conflict' : 'idle')
   }, [presentationId])
 
   // Merge a freshly-fetched deck into local state: refresh the id map and fill
@@ -354,7 +472,27 @@ export function SlideNotesPanel({
             editedFieldsRef.current.add(`${realId}:${field}`)
             editedFieldsRef.current.delete(`${placeholder}:${field}`)
           }
+          const placeholderRev = fieldRevisionRef.current.get(`${placeholder}:${field}`)
+          if (placeholderRev !== undefined) {
+            const realRev = fieldRevisionRef.current.get(`${realId}:${field}`) ?? 0
+            fieldRevisionRef.current.set(`${realId}:${field}`, Math.max(realRev, placeholderRev))
+            fieldRevisionRef.current.delete(`${placeholder}:${field}`)
+          }
         })
+      })
+
+      // Record initial server baselines for unedited fields on resolved slides.
+      // Never overwrite the baseline of a field the user is already editing so a 409
+      // refetch still compares against the pre-edit server value.
+      slides.forEach((slide: any, index: number) => {
+        const id = ids[index]
+        if (isPlaceholder(id)) return
+        const serverBase = extractServerBaseline(slide)
+        const existing: SlideNarrationBaseline = { ...(baselinesRef.current.get(id) ?? {}) }
+        if (!editedFieldsRef.current.has(`${id}:script`)) existing.script = serverBase.script
+        if (!editedFieldsRef.current.has(`${id}:notes`)) existing.notes = serverBase.notes
+        if (!editedFieldsRef.current.has(`${id}:references`)) existing.references = [...serverBase.references]
+        baselinesRef.current.set(id, existing)
       })
 
       setDrafts((prev) => {
@@ -482,6 +620,17 @@ export function SlideNotesPanel({
     [],
   )
 
+  const markConflicted = useCallback(
+    (saver: SaverState, slideId: string, fields: SlideNarrationFields) => {
+      const set = saver.conflicted.get(slideId) ?? new Set<DirtyField>()
+      if (fields.script !== undefined) set.add('script')
+      if (fields.speaker_notes !== undefined) set.add('notes')
+      if (fields.references !== undefined) set.add('references')
+      saver.conflicted.set(slideId, set)
+    },
+    [],
+  )
+
   // Persist queued narration edits via the concurrency-guarded PATCH (addressed
   // by stable slide_id). Runs SEQUENTIALLY so each save's fresh updated_at threads
   // into the next — parallel writes would race the deck's updated_at and 409 each
@@ -515,19 +664,22 @@ export function SlideNotesPanel({
         if (!expected) {
           // No baseline — the required guard can't be satisfied; retry next pass.
           requeue(saver, job.slideId, job.fields)
-          hadConflict = true
+          hadError = true
           continue
         }
 
+        let attemptedExpected = expected
         let result = await updateSlideNarration(
           targetPresentationId,
           job.slideId,
           job.fields,
-          expected,
+          attemptedExpected,
         )
 
-        // 409 → the deck moved under us. Refetch, re-apply this slide's draft onto
-        // the fresh state, and retry ONCE with the fresh updated_at (bounded).
+        // 409 → the deck moved under us. Refetch and retry ONCE ONLY if the server
+        // fields being edited still equal their initial values (same-tab canvas edit).
+        // Otherwise retain the draft and tell the user to resolve the conflict.
+        let unresolvableConflict = false
         if (result.status === 409) {
           const fresh = await getPresentation(targetPresentationId)
           let freshUpdatedAt = result.currentUpdatedAt ?? null
@@ -535,19 +687,28 @@ export function SlideNotesPanel({
             if (!freshUpdatedAt) {
               freshUpdatedAt = typeof fresh.updated_at === 'string' ? fresh.updated_at : null
             }
-            // Only fold fresh state into the on-screen drafts for the live deck.
-            // The user's edited fields survive (editedFieldsRef gates them), so
-            // the retry still carries their pending draft (job.fields).
+            // Only fold fresh unedited state into on-screen drafts for the live deck.
+            // The user's edited fields survive (editedFieldsRef gates them).
             if (isCurrent()) mergeDeck(fresh, targetPresentationId)
           }
-          if (freshUpdatedAt) {
+          const canSafeRetry = Boolean(
+            freshUpdatedAt
+            && serverFieldsEqualInitial(fresh, job.slideId, job.fields, baselinesRef.current),
+          )
+          if (canSafeRetry && freshUpdatedAt) {
             saver.updatedAt = freshUpdatedAt
+            attemptedExpected = freshUpdatedAt
             result = await updateSlideNarration(
               targetPresentationId,
               job.slideId,
               job.fields,
-              freshUpdatedAt,
+              attemptedExpected,
             )
+            if (!result.success && result.status === 409) {
+              unresolvableConflict = true
+            }
+          } else {
+            unresolvableConflict = true
           }
         }
 
@@ -555,11 +716,29 @@ export function SlideNotesPanel({
           // A successful save means any prior outage is over — allow the next
           // hard error to surface a fresh toast for THIS deck.
           saver.errorToastShown = false
-          if (result.updatedAt) saver.updatedAt = result.updatedAt
-        } else if (result.status === 409) {
-          // Still conflicting after one retry — back off softly; next pass tries.
+          saver.conflictToastShown = false
+          commitSavedBaseline(baselinesRef.current, job.slideId, job.fields)
+          if (result.updatedAt) {
+            saver.updatedAt = result.updatedAt
+            onDeckVersionStepRef.current?.({
+              deckId: targetPresentationId,
+              before: attemptedExpected,
+              after: result.updatedAt,
+            })
+          }
+        } else if (result.status === 409 || unresolvableConflict) {
+          // Conflict: retain draft, stop automatic overwrite retries, and tell the user to resolve it.
           hadConflict = true
-          requeue(saver, job.slideId, job.fields)
+          markConflicted(saver, job.slideId, job.fields)
+          if (!saver.conflictToastShown) {
+            saver.conflictToastShown = true
+            toast({
+              title: 'Notes conflict — draft kept',
+              description:
+                'These notes changed elsewhere before your edit saved. Your draft was kept — copy it or reload the deck to resolve the conflict.',
+              variant: 'destructive',
+            })
+          }
         } else {
           hadError = true
           requeue(saver, job.slideId, job.fields)
@@ -583,7 +762,7 @@ export function SlideNotesPanel({
       // it can weigh the whole backlog across passes — return what this pass saw.
       return { hadError, hadConflict }
     },
-    [mergeDeck, requeue, toast],
+    [markConflicted, mergeDeck, requeue, toast],
   )
 
   // Is there anything the drain can save right now? Drainable = a real slide_id
@@ -654,6 +833,7 @@ export function SlideNotesPanel({
       if (saver.isSaving) return
       if (!hasDrainablePending(saver)) return
       saver.isSaving = true
+      syncDirtyState()
       // Only drive the shared save indicator when this IS the on-screen deck; an
       // off-screen deck draining in the background must not hijack the UI.
       const ownsUi = () => targetPresentationId === presentationIdRef.current
@@ -666,15 +846,22 @@ export function SlideNotesPanel({
           if (jobs.length === 0) break
           const result = await runNarrationSaves(targetPresentationId, saver, jobs)
           hadError = result.hadError
-          if (result.hadError || result.hadConflict) {
+          if (result.hadConflict) break
+          if (result.hadError) {
             await new Promise((resolve) => setTimeout(resolve, DRAIN_BACKOFF_MS))
           }
         }
       } finally {
         saver.isSaving = false
+        syncDirtyState()
       }
 
       const stillPending = hasDrainablePending(saver)
+      const hasConflict = saver.conflicted.size > 0
+      let hasParkedPending = false
+      for (const dirty of saver.pending.values()) {
+        if (dirty.size > 0) { hasParkedPending = true; break }
+      }
 
       // An off-screen deck never touches the on-screen UI, but still schedules a
       // fallback retry if it couldn't fully drain, so it recovers on its own.
@@ -683,11 +870,16 @@ export function SlideNotesPanel({
         return
       }
 
-      if (stillPending) {
-        // Persistent conflict/error after the bounded passes — surface it and
+      if (hasConflict) {
+        setSaveState('conflict')
+        if (stillPending) scheduleDrainRetry(targetPresentationId)
+      } else if (stillPending) {
+        // Persistent error after the bounded passes — surface it and
         // schedule a fallback retry so it recovers without another edit.
         setSaveState(hadError ? 'error' : 'syncing')
         scheduleDrainRetry(targetPresentationId)
+      } else if (hasParkedPending) {
+        setSaveState('syncing')
       } else {
         setSaveState('saved')
         if (savedIndicatorRef.current) clearTimeout(savedIndicatorRef.current)
@@ -696,7 +888,7 @@ export function SlideNotesPanel({
         }, SAVED_INDICATOR_MS)
       }
     },
-    [getSaver, hasDrainablePending, buildJobs, runNarrationSaves, scheduleDrainRetry],
+    [getSaver, hasDrainablePending, buildJobs, runNarrationSaves, scheduleDrainRetry, syncDirtyState],
   )
   drainSavesRef.current = drainSaves
 
@@ -745,6 +937,144 @@ export function SlideNotesPanel({
     }
   }, [slideIds, presentationId, hasDrainablePending, flushPending])
 
+  // Flush notes immediately on tab hide (visibilitychange -> hidden) using
+  // layout-service-client keepalive for a SINGLE ready, idle PATCH under 60 KB.
+  // Never clear pending or report success without server acknowledgement.
+  const flushKeepaliveOnHidden = useCallback(() => {
+    const dirtySavers: Array<[string, SaverState]> = []
+    for (const entry of saversRef.current.entries()) {
+      const saver = entry[1]
+      if (saver.isSaving || saver.conflicted.size > 0) return
+      let hasPending = false
+      for (const dirty of saver.pending.values()) {
+        if (dirty.size > 0) { hasPending = true; break }
+      }
+      if (hasPending) dirtySavers.push(entry)
+    }
+    if (dirtySavers.length !== 1) return
+
+    const [targetPresentationId, saver] = dirtySavers[0]
+    const expected = saver.updatedAt
+    if (!expected) return
+
+    let singleJob: {
+      slideId: string
+      fields: SlideNarrationFields
+      revisions: Partial<Record<DirtyField, number>>
+    } | null = null
+
+    for (const [slideId, dirty] of saver.pending.entries()) {
+      if (dirty.size === 0) continue
+      const draft = draftsRef.current[slideId]
+      if (!draft || isPlaceholder(slideId)) return
+      if (singleJob !== null) return
+      const fields: SlideNarrationFields = {}
+      const revisions: Partial<Record<DirtyField, number>> = {}
+      if (dirty.has('script')) {
+        fields.script = draft.script
+        revisions.script = fieldRevisionRef.current.get(`${slideId}:script`) ?? 0
+      }
+      if (dirty.has('notes')) {
+        fields.speaker_notes = draft.notes
+        revisions.notes = fieldRevisionRef.current.get(`${slideId}:notes`) ?? 0
+      }
+      if (dirty.has('references')) {
+        fields.references = textToReferences(draft.references)
+        revisions.references = fieldRevisionRef.current.get(`${slideId}:references`) ?? 0
+      }
+      if (Object.keys(fields).length === 0) continue
+      singleJob = { slideId, fields, revisions }
+    }
+    if (!singleJob) return
+
+    if (narrationPayloadByteLength(singleJob.fields, expected) >= NARRATION_KEEPALIVE_MAX_BYTES) {
+      return
+    }
+
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+
+    saver.isSaving = true
+    syncDirtyState()
+    const ownsUi = () => targetPresentationId === presentationIdRef.current
+    if (ownsUi()) setSaveState('saving')
+
+    const job = singleJob
+    void updateSlideNarration(
+      targetPresentationId,
+      job.slideId,
+      job.fields,
+      expected,
+      { keepalive: true },
+    ).then((result) => {
+      if (result.success) {
+        saver.errorToastShown = false
+        saver.conflictToastShown = false
+        commitSavedBaseline(baselinesRef.current, job.slideId, job.fields)
+        const pendingSet = saver.pending.get(job.slideId)
+        if (pendingSet) {
+          ;(['script', 'notes', 'references'] as DirtyField[]).forEach((field) => {
+            if (
+              job.revisions[field] !== undefined
+              && (fieldRevisionRef.current.get(`${job.slideId}:${field}`) ?? 0) === job.revisions[field]
+            ) {
+              pendingSet.delete(field)
+            }
+          })
+          if (pendingSet.size === 0) saver.pending.delete(job.slideId)
+        }
+        if (result.updatedAt) {
+          saver.updatedAt = result.updatedAt
+          onDeckVersionStepRef.current?.({
+            deckId: targetPresentationId,
+            before: expected,
+            after: result.updatedAt,
+          })
+        }
+      }
+
+      saver.isSaving = false
+      const stillPending = hasDrainablePending(saver)
+      let hasAnyPending = false
+      for (const dirty of saver.pending.values()) {
+        if (dirty.size > 0) { hasAnyPending = true; break }
+      }
+      syncDirtyState()
+
+      if (result.success) {
+        if (stillPending) {
+          drainSavesRef.current?.(targetPresentationId)
+        } else if (ownsUi() && saver.conflicted.size === 0 && !hasAnyPending) {
+          setSaveState('saved')
+          if (savedIndicatorRef.current) clearTimeout(savedIndicatorRef.current)
+          savedIndicatorRef.current = setTimeout(() => {
+            setSaveState((prev) => (prev === 'saved' ? 'idle' : prev))
+          }, SAVED_INDICATOR_MS)
+        }
+      } else {
+        if (ownsUi()) setSaveState(result.status === 409 ? 'syncing' : 'error')
+        if (stillPending) scheduleDrainRetry(targetPresentationId)
+      }
+    }).catch(() => {
+      saver.isSaving = false
+      syncDirtyState()
+      if (ownsUi()) setSaveState('error')
+      if (hasDrainablePending(saver)) scheduleDrainRetry(targetPresentationId)
+    })
+  }, [hasDrainablePending, scheduleDrainRetry, syncDirtyState])
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushKeepaliveOnHidden()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
+  }, [flushKeepaliveOnHidden])
+
   useEffect(() => {
     return () => {
       if (savedIndicatorRef.current) clearTimeout(savedIndicatorRef.current)
@@ -755,8 +1085,9 @@ export function SlideNotesPanel({
           saver.retryTimer = null
         }
       }
+      syncDirtyState()
     }
-  }, [])
+  }, [syncDirtyState])
 
   const handleFieldChange = useCallback((field: DirtyField, value: string) => {
     const slideIndex = currentSlideIndex
@@ -764,19 +1095,27 @@ export function SlideNotesPanel({
     // any placeholder fallback so a pre-resolution edit can't collide across decks.
     const pid = presentationIdRef.current
     const slideId = slideIdsRef.current[slideIndex] ?? placeholderId(pid, slideIndex)
-    editedFieldsRef.current.add(`${slideId}:${field}`)
+    const fieldKey = `${slideId}:${field}`
+    editedFieldsRef.current.add(fieldKey)
+    fieldRevisionRef.current.set(fieldKey, (fieldRevisionRef.current.get(fieldKey) ?? 0) + 1)
+    let isConflictedField = false
     if (pid) {
       const saver = getSaver(pid)
-      const set = saver.pending.get(slideId) ?? new Set<DirtyField>()
-      set.add(field)
-      saver.pending.set(slideId, set)
+      if (saver.conflicted.get(slideId)?.has(field)) {
+        isConflictedField = true
+      } else {
+        const set = saver.pending.get(slideId) ?? new Set<DirtyField>()
+        set.add(field)
+        saver.pending.set(slideId, set)
+      }
+      syncDirtyState()
     }
     setDrafts((prev) => ({
       ...prev,
       [slideId]: { ...(prev[slideId] ?? emptyDraft()), [field]: value },
     }))
-    scheduleSave()
-  }, [currentSlideIndex, getSaver, scheduleSave])
+    if (!isConflictedField) scheduleSave()
+  }, [currentSlideIndex, getSaver, scheduleSave, syncDirtyState])
 
   // --- Render ---------------------------------------------------------------
   const currentSlideId = effectiveSlideIds[currentSlideIndex] ?? placeholderId(presentationId, currentSlideIndex)
@@ -788,8 +1127,10 @@ export function SlideNotesPanel({
     : draft.notes || wsNotesByIndex[currentSlideIndex] || ''
   const disabled = !presentationId
   const fieldHelpId = useId()
-  const saveHelp = !disabled && (saveState === 'error' || saveState === 'syncing')
-    ? `${saveState === 'error' ? 'Changes are not saved yet.' : 'Changes are still waiting to save.'} Studio will retry while this workspace stays open.`
+  const saveHelp = !disabled && (saveState === 'error' || saveState === 'syncing' || saveState === 'conflict')
+    ? saveState === 'conflict'
+      ? 'These notes changed elsewhere. Your draft was kept — copy your changes or reload the deck to resolve the conflict.'
+      : `${saveState === 'error' ? 'Changes are not saved yet.' : 'Changes are still waiting to save.'} Studio will retry while this workspace stays open.`
     : null
   const describedBy = (field: string) => studioShell
     ? `${fieldHelpId}-${field}${saveHelp && activeTab !== 'qa' ? ` ${fieldHelpId}-save` : ''}`
@@ -885,6 +1226,9 @@ export function SlideNotesPanel({
                 {saveState === 'error' && (
                   <span className="text-amber-600 dark:text-amber-400">Not saved</span>
                 )}
+                {saveState === 'conflict' && (
+                  <span className="text-amber-600 dark:text-amber-400">Conflict — resolve to save</span>
+                )}
                 <span>Slide {currentSlideIndex + 1}</span>
               </div>
             </div>
@@ -893,7 +1237,7 @@ export function SlideNotesPanel({
               <p
                 id={`${fieldHelpId}-save`}
                 data-studio-notes-save-help={saveState}
-                role={saveState === 'error' ? 'alert' : undefined}
+                role={saveState === 'error' || saveState === 'conflict' ? 'alert' : undefined}
               >
                 {saveHelp}
               </p>

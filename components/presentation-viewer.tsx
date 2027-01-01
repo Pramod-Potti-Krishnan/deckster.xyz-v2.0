@@ -105,7 +105,7 @@ import { useTheme } from 'next-themes'
 import Link from 'next/link'
 import { SlideThumbnailStrip, SlideThumbnail, type SlideComposeThumbnailJob } from './slide-thumbnail-strip'
 import type { SlideRefineTarget } from '@/lib/slide-refinement'
-import { SlideNotesPanel } from './slide-notes-panel'
+import { SlideNotesPanel, type SlideNotesDeckVersionStep } from './slide-notes-panel'
 import { CHAT_ELEMENT_EDIT_ENABLED } from '@/lib/chat-element-edit-wire' // CHAT-ELEMENT-EDIT (NEXT_PUBLIC_STUDIO_CHAT_ELEMENT_EDIT, default off): the viewer's save acks and edit mode, for an element edit from chat
 import { publishViewerSaveEvent, registerChatEditViewer } from '@/lib/chat-element-edit-save' // CHAT-ELEMENT-EDIT
 import { CHAT_STALE_VIEWER_GUARD_ENABLED } from '@/lib/chat-stale-viewer-guard' // CHAT-STALE-VIEWER-GUARD CHAT-PARITY (NEXT_PUBLIC_STUDIO_CHAT_STALE_VIEWER_GUARD, default off): a chat add or edit after a chat deck change; Reload deck ends a remembered save error
@@ -4230,6 +4230,98 @@ export function PresentationViewer({
     return () => window.removeEventListener('message', handleSaveAck) // CHAT-STALE-VIEWER-GUARD CHAT-PARITY
   }, []) // CHAT-STALE-VIEWER-GUARD CHAT-PARITY
 
+  // Piece 055: relay acknowledged notes PATCH version pairs to the current edit frame
+  // and bind beforeunload while either saver (notes or canvas) is dirty or in flight.
+  const notesVersionPresentationIdRef = useRef(presentationId)
+  notesVersionPresentationIdRef.current = presentationId
+  const notesDirtyOrInFlightRef = useRef(false)
+  const canvasDirtyStatusRef = useRef<SaveStatus>('saved')
+  const canvasHasPendingRef = useRef(false)
+  const canvasSavingRef = useRef(false)
+  const beforeUnloadBoundRef = useRef(false)
+  const handleBeforeUnloadRef = useRef((event: BeforeUnloadEvent) => {
+    event.preventDefault()
+    event.returnValue = ''
+    return ''
+  })
+
+  const syncBeforeUnloadBinding = useCallback(() => {
+    if (typeof window === 'undefined') return
+    const dirtyOrInFlight = (
+      notesDirtyOrInFlightRef.current
+      || canvasSavingRef.current
+      || canvasDirtyStatusRef.current !== 'saved'
+      || canvasHasPendingRef.current
+      || pendingDiagramStatesRef.current.size > 0
+      || diagramStateTimersRef.current.size > 0
+    )
+    if (dirtyOrInFlight && !beforeUnloadBoundRef.current) {
+      window.addEventListener('beforeunload', handleBeforeUnloadRef.current)
+      beforeUnloadBoundRef.current = true
+    } else if (!dirtyOrInFlight && beforeUnloadBoundRef.current) {
+      window.removeEventListener('beforeunload', handleBeforeUnloadRef.current)
+      beforeUnloadBoundRef.current = false
+    }
+  }, [])
+
+  const handleNotesDirtyStateChange = useCallback((dirtyOrInFlight: boolean) => {
+    notesDirtyOrInFlightRef.current = dirtyOrInFlight
+    syncBeforeUnloadBinding()
+  }, [syncBeforeUnloadBinding])
+
+  const handleNotesDeckVersionStep = useCallback((step: SlideNotesDeckVersionStep) => {
+    const iframe = iframeRef.current
+    if (!iframe) return
+    if (!step.deckId || !step.before || !step.after || step.before === step.after) return
+    if (!notesVersionPresentationIdRef.current || step.deckId !== notesVersionPresentationIdRef.current) return
+    postCommand(iframe, 'recordDeckVersionStep', {
+      deckId: step.deckId,
+      before: step.before,
+      after: step.after,
+    })
+  }, [])
+
+  useEffect(() => {
+    canvasSavingRef.current = isSaving
+    canvasDirtyStatusRef.current = saveStatus
+    syncBeforeUnloadBinding()
+  }, [isSaving, saveStatus, syncBeforeUnloadBinding])
+
+  useEffect(() => {
+    canvasHasPendingRef.current = false
+    canvasDirtyStatusRef.current = 'saved'
+    canvasSavingRef.current = false
+    syncBeforeUnloadBinding()
+  }, [approvedIframeNavigationUrl, presentationId, syncBeforeUnloadBinding])
+
+  useEffect(() => {
+    const handleCanvasSaveUnloadSignal = (event: MessageEvent) => {
+      if (!VIEWER_ORIGIN || LAYOUT_URL_CONFIG_ERROR || !isTrustedLayoutViewerMessage(event, iframeRef.current, VIEWER_ORIGIN)) return
+      const type = event.data?.type
+      if (type !== 'save_status' && type !== 'saveStatusChanged') return
+      const status = event.data.status as SaveStatus
+      if (!['saved', 'unsaved', 'saving', 'error'].includes(status)) return
+      canvasDirtyStatusRef.current = status
+      if (typeof event.data.hasPendingChanges === 'boolean') {
+        canvasHasPendingRef.current = event.data.hasPendingChanges
+      } else {
+        canvasHasPendingRef.current = status !== 'saved'
+      }
+      syncBeforeUnloadBinding()
+    }
+    window.addEventListener('message', handleCanvasSaveUnloadSignal)
+    return () => window.removeEventListener('message', handleCanvasSaveUnloadSignal)
+  }, [syncBeforeUnloadBinding])
+
+  useEffect(() => {
+    return () => {
+      if (beforeUnloadBoundRef.current && typeof window !== 'undefined') {
+        window.removeEventListener('beforeunload', handleBeforeUnloadRef.current)
+        beforeUnloadBoundRef.current = false
+      }
+    }
+  }, [])
+
   // Listen for text box selection events from iframe
   useEffect(() => {
     const handleMessage = async (event: MessageEvent) => {
@@ -5166,6 +5258,8 @@ export function PresentationViewer({
               currentSlideIndex={Math.max(0, currentSlide - 1)}
               slideStructure={slideStructure}
               sessionId={sessionId ?? null}
+              onDeckVersionStep={handleNotesDeckVersionStep}
+              onDirtyStateChange={handleNotesDirtyStateChange}
             />
           )}
 
