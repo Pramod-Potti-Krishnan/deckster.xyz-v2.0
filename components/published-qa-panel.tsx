@@ -14,6 +14,7 @@ import {
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { readThreads, rememberThread, type ThreadEntry } from '@/lib/publish/qa-threads'
+import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 
 import './studio-published-viewer.css'
 
@@ -171,9 +172,14 @@ export function PublishedQaPanel({
   // an approved FAQ answer is already on the page in its own section.
   const [instantAnswers, setInstantAnswers] = useState<ThreadView[]>([])
   const [loadingThreads, setLoadingThreads] = useState(false)
-  const [copiedToken, setCopiedToken] = useState<string | null>(null)
+  const { copy } = useCopyToClipboard()
+  const [copiedState, setCopiedState] = useState<{ slug: string; token: string } | null>(null)
+  const [manualCopy, setManualCopy] = useState<{ slug: string; token: string; url: string; attempt: number } | null>(null)
   const [openFaqId, setOpenFaqId] = useState<string | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const manualCopyInputRef = useRef<HTMLInputElement>(null)
+  const copiedResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const copyRequestSeqRef = useRef(0)
   const entriesRef = useRef<ThreadEntry[]>([])
   const pendingRequestRef = useRef<{ text: string; requestId: string } | null>(null)
 
@@ -286,22 +292,75 @@ export function PublishedQaPanel({
     }
   }, [question, slug, loadThreads])
 
-  const handleCopyLink = useCallback((token: string) => {
-    const url = `${window.location.origin}/p/${slug}/q/${token}`
-    navigator.clipboard?.writeText(url).then(
-      () => {
-        setCopiedToken(token)
-        setTimeout(() => setCopiedToken(null), 2000)
-      },
-      () => {}
-    )
-  }, [slug])
+  const clearCopiedResetTimer = useCallback(() => {
+    if (copiedResetTimerRef.current) {
+      clearTimeout(copiedResetTimerRef.current)
+      copiedResetTimerRef.current = null
+    }
+  }, [])
+
+  const resetCopyFeedback = useCallback(() => {
+    copyRequestSeqRef.current += 1
+    clearCopiedResetTimer()
+    setCopiedState(null)
+    setManualCopy(null)
+  }, [clearCopiedResetTimer])
+
+  useEffect(() => {
+    return () => {
+      copyRequestSeqRef.current += 1
+      clearCopiedResetTimer()
+    }
+  }, [clearCopiedResetTimer])
 
   const threadTokens = useMemo(
     () => new Map(entriesRef.current.map((entry) => [entry.questionId, entry.token])),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [threads]
   )
+
+  const threadSignature = useMemo(
+    () =>
+      threads
+        .map((thread) => `${thread.id}:${thread.awaitingOwner ? '1' : '0'}:${threadTokens.get(thread.id) ?? ''}`)
+        .join('|'),
+    [threads, threadTokens]
+  )
+
+  useEffect(() => {
+    resetCopyFeedback()
+  }, [slug, threadSignature, open, resetCopyFeedback])
+
+  useEffect(() => {
+    if (!open || !manualCopy || manualCopy.slug !== slug) return
+    const input = manualCopyInputRef.current
+    if (!input) return
+    input.focus?.()
+    input.select?.()
+  }, [open, manualCopy, slug])
+
+  const handleCopyLink = useCallback(async (token: string) => {
+    const seq = ++copyRequestSeqRef.current
+    const url = `${window.location.origin}/p/${slug}/q/${token}`
+    clearCopiedResetTimer()
+    setCopiedState(null)
+    setManualCopy((prev) => (prev && prev.slug === slug && prev.token === token ? prev : null))
+
+    const ok = await copy(url)
+    if (seq !== copyRequestSeqRef.current) return
+
+    if (ok) {
+      setManualCopy(null)
+      setCopiedState({ slug, token })
+      copiedResetTimerRef.current = setTimeout(() => {
+        copiedResetTimerRef.current = null
+        setCopiedState(null)
+      }, 2000)
+    } else {
+      setCopiedState(null)
+      setManualCopy({ slug, token, url, attempt: seq })
+    }
+  }, [slug, copy, clearCopiedResetTimer])
 
   if (!open) return null
 
@@ -425,22 +484,51 @@ export function PublishedQaPanel({
                           Bookmark this link — {ownerName}&apos;s answer appears here. Clear your
                           cookies without it and this thread is lost.
                         </p>
-                        {threadTokens.get(thread.id) && (
-                          <button
-                            onClick={() => handleCopyLink(threadTokens.get(thread.id)!)}
-                            className="mt-1.5 inline-flex items-center gap-1.5 rounded-md border border-gray-200 px-2 py-1 text-xs text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700"
-                          >
-                            {copiedToken === threadTokens.get(thread.id) ? (
-                              <>
-                                <Check className="h-3 w-3" /> Copied
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="h-3 w-3" /> Copy my link
-                              </>
-                            )}
-                          </button>
-                        )}
+                        {threadTokens.get(thread.id) && (() => {
+                          const token = threadTokens.get(thread.id)!
+                          const isCopied = copiedState?.slug === slug && copiedState.token === token
+                          const showManualCopy = manualCopy?.slug === slug && manualCopy.token === token
+                          return (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => { void handleCopyLink(token) }}
+                                className="mt-1.5 inline-flex items-center gap-1.5 rounded-md border border-gray-200 px-2 py-1 text-xs text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700"
+                              >
+                                {isCopied ? (
+                                  <>
+                                    <Check className="h-3 w-3" /> Copied
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3 w-3" /> Copy my link
+                                  </>
+                                )}
+                              </button>
+                              {showManualCopy && (
+                                <div className="mt-2 space-y-1">
+                                  <label
+                                    htmlFor={`qa-manual-copy-${thread.id}`}
+                                    className="block text-xs font-medium text-amber-700 dark:text-amber-400"
+                                  >
+                                    Copy this link manually
+                                  </label>
+                                  <input
+                                    id={`qa-manual-copy-${thread.id}`}
+                                    ref={manualCopyInputRef}
+                                    type="text"
+                                    readOnly
+                                    value={manualCopy.url}
+                                    aria-label="Copy this link manually"
+                                    onFocus={(e) => e.currentTarget.select?.()}
+                                    onClick={(e) => e.currentTarget.select?.()}
+                                    className="w-full rounded-md border border-amber-300 bg-amber-50 px-2 py-1 font-mono text-xs text-slate-900 select-all focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 dark:border-amber-700 dark:bg-slate-900 dark:text-slate-100"
+                                  />
+                                </div>
+                              )}
+                            </>
+                          )
+                        })()}
                       </div>
                     )}
                     </QaExchange>

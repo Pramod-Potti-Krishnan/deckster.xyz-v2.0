@@ -1,8 +1,9 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
+import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -41,7 +42,12 @@ export default function AdminCouponsPage() {
   const [showCreate, setShowCreate] = useState(false)
   const [isCreating, setIsCreating] = useState(false)
   const [togglingId, setTogglingId] = useState<string | null>(null)
+  const { copy } = useCopyToClipboard()
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [manualCopy, setManualCopy] = useState<{ id: string; code: string; attempt: number } | null>(null)
+  const manualCopyInputRef = useRef<HTMLInputElement>(null)
+  const copiedResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const copyRequestSeqRef = useRef(0)
   const [createError, setCreateError] = useState<string | null>(null)
 
   const [newCode, setNewCode] = useState('')
@@ -136,10 +142,52 @@ export default function AdminCouponsPage() {
     }
   }
 
-  const copyCode = (code: string, id: string) => {
-    navigator.clipboard.writeText(code)
-    setCopiedId(id)
-    setTimeout(() => setCopiedId(null), 2000)
+  const clearCopiedResetTimer = useCallback(() => {
+    if (copiedResetTimerRef.current) {
+      clearTimeout(copiedResetTimerRef.current)
+      copiedResetTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      copyRequestSeqRef.current += 1
+      clearCopiedResetTimer()
+    }
+  }, [clearCopiedResetTimer])
+
+  useEffect(() => {
+    if (!manualCopy) return
+    if (!coupons.some((c) => c.id === manualCopy.id)) {
+      setManualCopy(null)
+      return
+    }
+    const input = manualCopyInputRef.current
+    if (!input) return
+    input.focus?.()
+    input.select?.()
+  }, [manualCopy, coupons])
+
+  const copyCode = async (code: string, id: string) => {
+    const seq = ++copyRequestSeqRef.current
+    clearCopiedResetTimer()
+    setCopiedId(null)
+    setManualCopy((prev) => (prev && prev.id === id ? prev : null))
+
+    const ok = await copy(code)
+    if (seq !== copyRequestSeqRef.current) return
+
+    if (ok) {
+      setManualCopy(null)
+      setCopiedId(id)
+      copiedResetTimerRef.current = setTimeout(() => {
+        copiedResetTimerRef.current = null
+        setCopiedId(null)
+      }, 2000)
+    } else {
+      setCopiedId(null)
+      setManualCopy({ id, code, attempt: seq })
+    }
   }
 
   if (status === 'loading' || isLoading || isAdmin === null) {
@@ -334,13 +382,19 @@ export default function AdminCouponsPage() {
                       <div className="flex-1 min-w-0 space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <button
+                            type="button"
                             className="font-mono text-lg font-bold tracking-wider flex items-center gap-1 hover:text-purple-600 transition-colors"
-                            onClick={() => copyCode(coupon.code, coupon.id)}
-                            title="Click to copy"
+                            onClick={() => { void copyCode(coupon.code, coupon.id) }}
+                            title={copiedId === coupon.id ? 'Copied' : 'Click to copy'}
                           >
                             {coupon.code}
                             {copiedId === coupon.id ? (
-                              <Check className="h-4 w-4 text-green-600" />
+                              <>
+                                <Check className="h-4 w-4 text-green-600" />
+                                <span className="text-xs font-sans font-medium tracking-normal text-green-600">
+                                  Copied
+                                </span>
+                              </>
                             ) : (
                               <Copy className="h-3 w-3 text-muted-foreground" />
                             )}
@@ -366,6 +420,27 @@ export default function AdminCouponsPage() {
                         </div>
                         {coupon.note && (
                           <p className="text-xs text-muted-foreground italic">{coupon.note}</p>
+                        )}
+                        {manualCopy?.id === coupon.id && (
+                          <div className="mt-2 flex flex-col gap-1 max-w-xs">
+                            <label
+                              htmlFor={`coupon-manual-copy-${coupon.id}`}
+                              className="text-xs font-medium text-amber-700"
+                            >
+                              Copy this code manually
+                            </label>
+                            <input
+                              id={`coupon-manual-copy-${coupon.id}`}
+                              ref={manualCopyInputRef}
+                              type="text"
+                              readOnly
+                              value={manualCopy.code}
+                              aria-label="Copy this code manually"
+                              onFocus={(e) => e.currentTarget.select?.()}
+                              onClick={(e) => e.currentTarget.select?.()}
+                              className="w-full rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 font-mono text-sm text-slate-900 select-all focus:border-purple-500 focus:outline-none focus:ring-1 focus:ring-purple-500"
+                            />
+                          </div>
                         )}
                       </div>
                       <Button

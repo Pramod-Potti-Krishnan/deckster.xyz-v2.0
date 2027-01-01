@@ -1296,7 +1296,7 @@ await check('inviteJourney / admin coupons: labels codes by credits, hides tier 
   const adminPageWorld = makeWorld({
     env: {},
     stubs: {
-      react: { ...React, useState: rt.useState, useEffect: rt.useEffect, useRef: rt.useRef },
+      react: { ...React, useState: rt.useState, useEffect: rt.useEffect, useRef: rt.useRef, useCallback: fn => fn },
       'next-auth/react': { useSession: () => ({ data: activeAdminSession, status: 'authenticated' }) },
       'next/navigation': { useRouter: () => ({ push: () => {} }) },
       'date-fns': { format: () => 'Dec 31, 2026' },
@@ -1310,6 +1310,7 @@ await check('inviteJourney / admin coupons: labels codes by credits, hides tier 
       },
       navigator: { clipboard: { writeText: () => Promise.resolve() } },
       setTimeout: () => 1,
+      clearTimeout: () => {},
     },
   })
   const adminPage = adminPageWorld.load('app/admin/coupons/page.tsx')
