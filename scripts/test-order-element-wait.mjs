@@ -814,7 +814,7 @@ async function elementWaitBudget() {
     assert.equal(h.requests.length, 1)
   })
 
-  await test('retired viewer lease clears timers and suppresses Still waiting and timeout copy', async () => {
+  await test('retired viewer lease aborts cleanly at 30s without manual abort, Still waiting, or timeout copy', async () => {
     const h = createHarness({
       wait90Flag: 'true',
       textboxFlag: 'true',
@@ -823,14 +823,83 @@ async function elementWaitBudget() {
     })
     const work = h.api.handleGenerate(h.form('IMAGE'))
     await h.advance(10_000)
+    assert.equal(h.hookTimerCount, 2)
+
     h.setLease(false)
-    await h.advance(20_000) // hits 30s Still waiting check -> sees retired lease -> clears timers
+    await h.advance(20_000) // hits 30s Still waiting check -> sees retired lease -> clears timers & aborts cleanly
+    assert.equal(h.now, 30_000)
+    assert.equal(h.requests[0].signal.aborted, true, 'retired lease aborts stalled request without hanging')
+    assert.equal(h.hookTimerCount, 0, 'retired lease clears all timers')
+    const result = await work
+    assert.equal(result.status, 'failed')
+    assert.equal(h.panel.isGenerating, false, 'busy state settles on its own')
     assert.equal(h.toasts.some(t => t.title === 'Still waiting'), false)
-    assert.equal(h.hookTimerCount, 0, 'retired lease clears timers instead of firing Still waiting')
-    h.controllers[0].abort()
-    await work
-    assert.equal(h.panel.error, null)
+    assert.equal(h.panel.error, null, 'retired lease does not write timeout copy to panel')
     assert.equal(insertionCommands(h.commands).length, 0)
+    assert.equal(h.requests.length, 1)
+  })
+
+  await test('theme change suppresses Still waiting at 30s while preserving 90s deadline abort (no hang)', async () => {
+    const h = createHarness({
+      wait90Flag: 'true',
+      textboxFlag: 'true',
+      type: 'IMAGE',
+      stalled: true,
+    })
+    const form = { ...h.form('IMAGE'), useDeckTheme: true }
+    const work = h.api.handleGenerate(form)
+    await h.advance(10_000)
+    assert.equal(h.hookTimerCount, 2)
+
+    h.setTheme({
+      status: 'applied',
+      requestId: 'theme-2',
+      presentationId: 'deck-1',
+      themeFingerprint: 'theme-b',
+      error: null,
+    })
+    await h.advance(20_000) // hits 30s Still waiting check -> suppresses notice, keeps 90s deadline alive
+    assert.equal(h.now, 30_000)
+    assert.equal(h.toasts.some(t => t.title === 'Still waiting'), false, 'theme change suppresses Still waiting')
+    assert.equal(
+      h.commands.some(c => c.action === 'setElementGenerationState' && c.args.label === 'Still waiting'),
+      false,
+      'theme change suppresses Still waiting overlay',
+    )
+    assert.equal(h.hookTimerCount, 1, '90s deadline timer remains armed so stalled request cannot hang')
+    assert.equal(h.requests[0].signal.aborted, false)
+
+    await h.advance(60_000) // hits 90s deadline -> aborts cleanly
+    assert.equal(h.now, 90_000)
+    assert.equal(h.requests[0].signal.aborted, true, 'stalled request aborts at 90s deadline')
+    const result = await work
+    assert.equal(result.status, 'failed')
+    assert.equal(h.panel.isGenerating, false)
+    assert.equal(h.hookTimerCount, 0, 'all timers cleared after 90s deadline')
+    assert.equal(insertionCommands(h.commands).length, 0)
+    assert.equal(h.requests.length, 1)
+  })
+
+  await test('manual abort immediately before presentation change stays classified as manual abort', async () => {
+    const h = createHarness({
+      wait90Flag: 'true',
+      textboxFlag: 'true',
+      immediateFeedbackFlag: 'true',
+      type: 'IMAGE',
+      stalled: true,
+    })
+    const work = h.api.handleGenerate(h.form('IMAGE'))
+    await h.advance(10_000)
+    // Manually abort synchronously, then switch presentations before the catch microtask runs.
+    h.controllers[0].abort()
+    h.params.presentationId = 'deck-2'
+    h.render()
+    assert.equal(h.hookTimerCount, 0)
+    const result = await work
+    assert.equal(result.status, 'failed')
+    assert.equal(h.panel.error, null)
+    assert.equal(h.toasts.some(t => t.title === 'Element generation failed'), false)
+    assert.equal(h.panel.isGenerating, false)
   })
 
   assert.equal(blockedSockets, 0, 'zero network sockets attempted')

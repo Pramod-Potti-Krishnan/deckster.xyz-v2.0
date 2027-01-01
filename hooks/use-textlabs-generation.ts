@@ -1476,15 +1476,17 @@ export function useTextLabsGeneration({
       if (generationTimeoutMs > ELEMENT_STILL_WAITING_DELAY_MS) {
         stillWaitingTimerId = setTimeout(() => {
           stillWaitingTimerId = null
-          if (
-            waitSettled
-            || controller.signal.aborted
-            || !presentationIsStillAuthoritative()
-            || generationTargetError()
-          ) {
+          if (waitSettled || controller.signal.aborted) {
             clearWaitTimers()
             return
           }
+          if (!presentationIsStillAuthoritative()) {
+            if (abortReason === null) abortReason = 'owner_change'
+            clearWaitTimers()
+            controller.abort()
+            return
+          }
+          if (generationTargetError()) return
           const overlayTargetId = (
             currentBlankId && blankOverlayActive && !blankTrackingWasRemoved
           )
@@ -1514,7 +1516,9 @@ export function useTextLabsGeneration({
             clearWaitTimers()
             return
           }
-          if (abortReason === null) abortReason = 'owner_change'
+          if (abortReason === null && !controller.signal.aborted) {
+            abortReason = 'owner_change'
+          }
           clearWaitTimers()
           if (!controller.signal.aborted) controller.abort()
         },
