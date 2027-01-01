@@ -579,7 +579,22 @@ function sendCommand(
           reportLayoutCommandAck(action) // NEXT_PUBLIC_STUDIO_DECK_CHANGED_NOTICE: other tabs hear about deck-changing acks (no-op with the flag off)
         } else {
           settle(() => {
-            reject(new Error(event.data.error || 'Command failed'))
+            const rawError = event.data.error
+            const isConflict = event.data.deckChanged === true
+              || event.data.code === 'DECK_CHANGED'
+              || (typeof rawError === 'string' && rawError.includes('DECK_CHANGED'))
+              || Boolean(rawError && typeof rawError === 'object' && (rawError as Record<string, unknown>).code === 'DECK_CHANGED')
+            const errorMessage = typeof rawError === 'string' && rawError
+              ? rawError
+              : rawError && typeof rawError === 'object' && typeof (rawError as Record<string, unknown>).message === 'string'
+                ? (isConflict ? `${String((rawError as Record<string, unknown>).message)} (DECK_CHANGED)` : String((rawError as Record<string, unknown>).message))
+                : 'Command failed'
+            const commandError = new Error(errorMessage) as Error & { code?: string; deckChanged?: boolean }
+            if (isConflict) {
+              commandError.code = 'DECK_CHANGED'
+              commandError.deckChanged = true
+            }
+            reject(commandError)
           })
         }
       }
@@ -624,6 +639,49 @@ function postCommand(
     { action, params, requestId: createViewerRequestId() },
     getLayoutViewerOrigin(iframe, VIEWER_ORIGIN),
   )
+}
+
+const STRUCTURAL_DECK_CONFLICT_ACTIONS = new Set([
+  'addSlide',
+  'deleteSlide',
+  'deleteSlides',
+  'reorderSlides',
+  'duplicateSlide',
+  'changeSlideLayout',
+  'restoreVersion',
+  'updateDerivativeElements',
+  'clearDerivativeElements',
+  'setTheme',
+])
+
+function isDeckChangedCommandReply(data: unknown): boolean {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false
+  const record = data as Record<string, unknown>
+  if (record.success !== false) return false
+  const action = typeof record.action === 'string'
+    ? record.action
+    : typeof record.command === 'string'
+      ? record.command
+      : ''
+  if (record.deckChanged === true || record.code === 'DECK_CHANGED') return true
+  if (!STRUCTURAL_DECK_CONFLICT_ACTIONS.has(action)) return false
+  const error = record.error
+  if (typeof error === 'string' && error.includes('DECK_CHANGED')) return true
+  if (error && typeof error === 'object' && (error as Record<string, unknown>).code === 'DECK_CHANGED') return true
+  return false
+}
+
+function isDeckChangedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const record = error as { code?: unknown; deckChanged?: unknown; message?: unknown }
+  if (record.deckChanged === true || record.code === 'DECK_CHANGED') return true
+  return typeof record.message === 'string' && record.message.includes('DECK_CHANGED')
+}
+
+const DECK_CONFLICT_TOAST = {
+  title: 'This deck was updated',
+  description: 'Another change updated this deck. Your drafts were kept — reload the deck before trying again.',
+  variant: 'destructive' as const,
 }
 
 const DEFAULT_LAYOUT_COMMAND_TIMEOUT_MS = 5_000
@@ -2230,6 +2288,17 @@ export function PresentationViewer({
     }
   }, [onEditModeChange, studioShell, beginStudioViewerInteraction])
 
+  // Piece 060: surface stale deck conflicts from failed structural commands without reloading or retrying.
+  const surfaceDeckCommandConflict = useCallback((showToast = false) => {
+    nativeSnapshotDirtyRef.current = true
+    setNativeSnapshotSafetyRevision(value => value + 1)
+    setSaveStatus('error')
+    reportDeckSaveRefused()
+    if (showToast) {
+      toast(DECK_CONFLICT_TOAST)
+    }
+  }, [toast])
+
   // Add slide handler
   const handleAddSlide = useCallback(async (layoutId: SlideLayoutType, options?: { position?: number; backgroundColor?: string }) => {
     if (isBuildMutatingRef.current) return
@@ -2527,6 +2596,10 @@ export function PresentationViewer({
       }
     } catch (error) {
       if (!isCurrentSlideMutation()) { reportRetiredAdd(); return }
+      if (isDeckChangedError(error)) {
+        surfaceDeckCommandConflict(true)
+        return
+      }
       console.error('Error adding slide:', error)
       toast({
         title: committedSlideNumber
@@ -2551,7 +2624,7 @@ export function PresentationViewer({
       }
     }
   }, [currentSlide, totalSlides, toast, ensureEditMode, studioShell, renderSlideMutationOwner, captureThumbnailInvalidation,
-    onThumbnailMutationCapture, studioCanonicalThumbnails, slideStructure, slidesModifiedByCrud, presentationId, captureStudioNativeSlideFrame])
+    onThumbnailMutationCapture, studioCanonicalThumbnails, slideStructure, slidesModifiedByCrud, presentationId, captureStudioNativeSlideFrame, surfaceDeckCommandConflict])
 
   // Duplicate slide handler
   const handleDuplicateSlide = useCallback(async (slideIndex: number) => {
@@ -2591,6 +2664,10 @@ export function PresentationViewer({
       }
     } catch (error) {
       if (!mutation.isCurrent()) { mutation.reportUnconfirmed('duplicate'); return }
+      if (isDeckChangedError(error)) {
+        surfaceDeckCommandConflict(true)
+        return
+      }
       if (studioShell && error instanceof Error && /command timeout/i.test(error.message)) {
         mutation.reportUnconfirmed('duplicate'); return
       }
@@ -2601,7 +2678,7 @@ export function PresentationViewer({
         variant: 'destructive'
       })
     } finally { mutation.release() }
-  }, [totalSlides, toast, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation])
+  }, [totalSlides, toast, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, surfaceDeckCommandConflict])
 
   // Open delete dialog for single slide
   const handleOpenDeleteDialog = useCallback((slideIndex: number) => {
@@ -2733,6 +2810,10 @@ export function PresentationViewer({
       debugLog(`🗑️ Bulk deleted ${deletedCount} slide(s), ${remainingCount} remaining`)
     } catch (error) {
       if (!mutation.isCurrent()) { mutation.reportUnconfirmed('delete'); return }
+      if (isDeckChangedError(error)) {
+        surfaceDeckCommandConflict(true)
+        return
+      }
       if (studioShell && error instanceof Error && /command timeout/i.test(error.message)) {
         mutation.reportUnconfirmed('delete'); return
       }
@@ -2758,7 +2839,7 @@ export function PresentationViewer({
       }
       mutation.release()
     }
-  }, [slidesToDelete, totalSlides, currentSlide, toast, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation])
+  }, [slidesToDelete, totalSlides, currentSlide, toast, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, surfaceDeckCommandConflict])
 
   // Change slide layout handler
   const handleChangeLayout = useCallback(async (slideIndex: number, newLayout: SlideLayoutType) => {
@@ -2787,6 +2868,10 @@ export function PresentationViewer({
       }
     } catch (error) {
       if (!mutation.isCurrent()) { mutation.reportUnconfirmed('layout change'); return }
+      if (isDeckChangedError(error)) {
+        surfaceDeckCommandConflict(true)
+        return
+      }
       if (studioShell && error instanceof Error && /command timeout/i.test(error.message)) {
         mutation.reportUnconfirmed('layout change'); return
       }
@@ -2797,7 +2882,7 @@ export function PresentationViewer({
         variant: 'destructive'
       })
     } finally { mutation.release() }
-  }, [toast, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation])
+  }, [toast, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, surfaceDeckCommandConflict])
   const replacePicture = useStudioReplacePicture({ enabled: STUDIO_REPLACE_SLIDE_PICTURE_ENABLED && studioShell, deckOpen: Boolean(approvedPresentationUrl && presentationId), viewerReady: viewerIsReady, presenting: isFullscreen, presentationId, frameUrl: approvedPresentationUrl, activeVersion, currentSlide, railSlideId: slideThumbnails[currentSlide - 1]?.slideId ?? null, railSlideTitle: slideThumbnails[currentSlide - 1]?.title ?? null, tabPausedHint: studioTabPausedHint, templateMode: templateModeOn, building: Boolean(isGenerating || studioPartialArtifact || buildMutating), studioBusy: Boolean(studioFormatBusy), composeJobs, mutationPending: isSlideMutationPending, send: sendCommand, getIframe: () => iframeRef.current, begin: beginStudioNativeSlideMutation, isTrustedReply: (event, frame) => VIEWER_ORIGIN !== null && !LAYOUT_URL_CONFIG_ERROR && isTrustedLayoutViewerMessage(event, frame, VIEWER_ORIGIN), afterReplace: () => { reportDeckChange('element'); if (presentationId) onThumbnailInvalidatedRef.current?.(presentationId); slideRailRefreshRef.current() }, onReloadDeck: onReplacePictureReloadDeck }) // REPLACE-PICTURE (NEXT_PUBLIC_STUDIO_REPLACE_SLIDE_PICTURE): the Replace picture action for the slide on screen; off, it reads and sends nothing
 
   // Reorder slides handler
@@ -2831,6 +2916,10 @@ export function PresentationViewer({
       }
     } catch (error) {
       if (!mutation.isCurrent()) { mutation.reportUnconfirmed('reorder'); return }
+      if (isDeckChangedError(error)) {
+        surfaceDeckCommandConflict(true)
+        return
+      }
       if (studioShell && error instanceof Error && /command timeout/i.test(error.message)) {
         mutation.reportUnconfirmed('reorder'); return
       }
@@ -2841,7 +2930,7 @@ export function PresentationViewer({
         variant: 'destructive'
       })
     } finally { mutation.release() }
-  }, [currentSlide, toast, ensureEditMode, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation])
+  }, [currentSlide, toast, ensureEditMode, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, surfaceDeckCommandConflict])
 
   // === Layout Service v7.5.3 API Handlers ===
 
@@ -3356,6 +3445,7 @@ export function PresentationViewer({
     }
     if (studioShell && !isReadOnlyElementCommand) viewerInteractionIntentRef.current += 1
 
+    try {
     if (STUDIO_SLIDE_OPS_VIA_VIEWER_ENABLED && isSlideOpViewerAction(action)) { // SLIDE-OPS-VIA-VIEWER: the slide panel's duplicate / delete / layout change are the viewer's own commands
       const loadRevisionAtSend = studioComposeLoadRevisionRef.current // SLIDE-OPS-VIA-VIEWER: the frame lifetime when the command goes out
       const result = await sendCommand(iframeRef.current, action, params, { timeoutMs: SLIDE_OP_VIEWER_TIMEOUT_MS }) // SLIDE-OPS-VIA-VIEWER: it saves what is pending first, so it gets the mutating-command budget
@@ -3377,7 +3467,7 @@ export function PresentationViewer({
         if (tracked.entered) { setIsEditMode(true); onEditModeChangeRef.current?.(true) } // INSERT-PERSIST
       } // INSERT-PERSIST
       const timeoutMs = LAYOUT_ELEMENT_COMMAND_TIMEOUTS[action] ?? DEFAULT_LAYOUT_COMMAND_TIMEOUT_MS
-      return sendCommand(iframeRef.current, action, params, { timeoutMs })
+      return await sendCommand(iframeRef.current, action, params, { timeoutMs })
     }
 
     // Elementor command - call Elementor API (auto-injects into Layout Service)
@@ -3465,8 +3555,12 @@ export function PresentationViewer({
 
     // Unknown command - try sending to iframe anyway (backwards compatibility)
     console.warn(`[ElementCommand] Unknown command type: ${action}, sending to iframe`)
-    return sendCommand(iframeRef.current, action, params)
-  }, [presentationId, currentSlide, triggerIframeRefresh, studioShell])
+    return await sendCommand(iframeRef.current, action, params)
+    } catch (error) {
+      if (isDeckChangedError(error)) surfaceDeckCommandConflict(false)
+      throw error
+    }
+  }, [presentationId, currentSlide, triggerIframeRefresh, studioShell, surfaceDeckCommandConflict])
 
   const captureStudioElementGeneration = useCallback((): StudioElementGenerationLease | null => {
     if (isBuildMutatingRef.current) return null
@@ -4321,6 +4415,18 @@ export function PresentationViewer({
       }
     }
   }, [])
+
+  // Piece 060: surface stale deck conflicts from failed structural commands (including
+  // Master / Theme / Restore / Slide CRUD replies) without reloading or retrying.
+  useEffect(() => {
+    const handleStructuralCommandConflict = (event: MessageEvent) => {
+      if (!VIEWER_ORIGIN || LAYOUT_URL_CONFIG_ERROR || !isTrustedLayoutViewerMessage(event, iframeRef.current, VIEWER_ORIGIN)) return
+      if (!isDeckChangedCommandReply(event.data)) return
+      surfaceDeckCommandConflict(false)
+    }
+    window.addEventListener('message', handleStructuralCommandConflict)
+    return () => window.removeEventListener('message', handleStructuralCommandConflict)
+  }, [surfaceDeckCommandConflict])
 
   // Listen for text box selection events from iframe
   useEffect(() => {

@@ -63,6 +63,7 @@ import {
   stripNotesSave055,
 } from './studio-055-notes-save-strip.mjs'
 import { stripBuildGuard054 } from './studio-054-build-guard-strip.mjs'
+import { stripVersionCheck060 } from './studio-060-version-check-strip.mjs'
 
 const require = createRequire(import.meta.url)
 const ts = require('typescript')
@@ -1297,9 +1298,10 @@ console.log('6. studio-055-notes-save-strip.mjs exact recovery & drift/duplicate
 await check('stripNotesSave055 recovers 86f7e097 byte-for-byte for all 3 product files and composes with stripBuildGuard054', () => {
   for (const rel of NOTES_SAVE_055_FILES) {
     const baseText = execFileSync('git', ['show', `${NOTES_SAVE_055_BASE_COMMIT}:${rel}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
-    const peeled = stripNotesSave055(rel, readFile(rel))
+    const after055 = stripVersionCheck060(rel, readFile(rel))
+    const peeled = stripNotesSave055(rel, after055)
     assert.equal(peeled, baseText, `${rel} must recover ${NOTES_SAVE_055_BASE_COMMIT.slice(0, 8)} byte-for-byte`)
-    const edited = `${readFile(rel)}\n// unrelated-edit-sentinel\n`
+    const edited = `${after055}\n// unrelated-edit-sentinel\n`
     assert.notEqual(stripNotesSave055(rel, edited), baseText)
     assert.ok(stripNotesSave055(rel, edited).endsWith('\n// unrelated-edit-sentinel\n'))
     assert.throws(() => stripNotesSave055(rel, peeled), { code: 'ERR_ASSERTION' })
@@ -1309,13 +1311,13 @@ await check('stripNotesSave055 recovers 86f7e097 byte-for-byte for all 3 product
   // Composition with stripBuildGuard054 recovers ecdeff44 byte-for-byte for components/presentation-viewer.tsx
   const ecdeff44 = 'ecdeff44103504eb1c487b54081c88dfd20357c8'
   const baseViewer = execFileSync('git', ['show', `${ecdeff44}:${NOTES_SAVE_055_VIEWER}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
-  const composedViewer = stripBuildGuard054(NOTES_SAVE_055_VIEWER, stripNotesSave055(NOTES_SAVE_055_VIEWER, readFile(NOTES_SAVE_055_VIEWER)))
+  const composedViewer = stripBuildGuard054(NOTES_SAVE_055_VIEWER, stripNotesSave055(NOTES_SAVE_055_VIEWER, stripVersionCheck060(NOTES_SAVE_055_VIEWER, readFile(NOTES_SAVE_055_VIEWER))))
   assert.equal(composedViewer, baseViewer, 'stripBuildGuard054(stripNotesSave055(presentation-viewer.tsx)) must recover ecdeff44 byte-for-byte')
 })
 
 await check('every hunk in NOTES_SAVE_055_PAIRS throws ERR_ASSERTION on 0-match drift and on 2-match duplication', () => {
   for (const [rel, pairs] of Object.entries(NOTES_SAVE_055_PAIRS)) {
-    const current = readFile(rel)
+    const current = stripVersionCheck060(rel, readFile(rel))
     for (const [after, _before, label] of pairs) {
       const mid = Math.max(1, Math.floor(after.length / 2))
       const broken = `${after.slice(0, mid)}/*DRIFT*/${after.slice(mid)}`
