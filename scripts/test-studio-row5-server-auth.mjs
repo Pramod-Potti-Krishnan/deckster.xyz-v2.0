@@ -19,6 +19,7 @@ import {
 } from './studio-row5-server-auth-strip.mjs'
 import { LATER_CHANGE_FILES, LATER_STRIPS, stripLaterChanges, stripLaterEnvBlocks } from './studio-later-changes.mjs'
 import { stripBlockA } from './studio-block-a-strip.mjs' // BLOCK-A-JOIN (CA2-2378 §B): peel Block A innermost before forward stripLaterChanges on shared layout.ts lines
+import { strip020OwnerChain } from './studio-020-owner-chain-strip.mjs' // PIECE-020: peel Piece 020 publish owner hunks before Block A / Row-5 byte pins
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -656,7 +657,7 @@ await check('2. Strip restores every modified file byte-for-byte to origin/uat b
   for (const rel of STUDIO_ROW5_SERVER_AUTH_SCOPE_FILES) {
     assert.ok(LATER_CHANGE_FILES.has(rel), `${rel} missing from LATER_CHANGE_FILES`)
     if (newFiles.has(rel)) continue
-    const cur = stripPeers(rel, read(rel))
+    const cur = stripPeers(rel, strip020OwnerChain(rel, read(rel)))
     const orig = stripPeers(rel, git('show', `${base}:${rel}`))
     const stripped = stripStudioRow5ServerAuth(rel, cur)
     assert.equal(stripped, orig, `${rel} strip mismatch`)
@@ -676,7 +677,7 @@ await check('3. stripLaterChanges / stripLaterEnvBlocks parity with base; .env.e
     'app/api/presentations/[id]/duplicate/route.ts',
   ]) {
     assert.equal(
-      stripLaterChanges(rel, stripBlockA(rel, read(rel))),
+      stripLaterChanges(rel, stripBlockA(rel, strip020OwnerChain(rel, read(rel)))),
       stripLaterChanges(rel, git('show', `${base}:${rel}`)),
       `stripLaterChanges parity mismatch on ${rel}`
     )

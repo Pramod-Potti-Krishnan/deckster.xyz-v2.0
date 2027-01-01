@@ -151,10 +151,13 @@ export async function POST(req: NextRequest) {
     // permanently disable staleness for this deck, so it's worth a second try.
     const sourceUpdatedAtBefore = await getPresentationUpdatedAtWithRetry(
       finalPresentationId, // PL-70 B3a
+      2,
+      250,
+      user.id,
     );
 
     // Freeze the deck: snapshot on the Layout Service
-    const snapshot = await snapshotPresentation(finalPresentationId); // PL-70 B3a
+    const snapshot = await snapshotPresentation(finalPresentationId, user.id); // PL-70 B3a
     if (!snapshot) {
       return NextResponse.json(
         { error: 'Failed to snapshot the presentation. Please try again.' },
@@ -168,11 +171,11 @@ export async function POST(req: NextRequest) {
     // add/delete, so falling back to them could persist a count that doesn't
     // match the snapshot (the PPTX export then silently emits the wrong number
     // of slides). Bounded retry (the snapshot was just created), then fail closed.
-    const slideCount = await getSnapshotSlideCountWithRetry(snapshot.snapshotId);
+    const slideCount = await getSnapshotSlideCountWithRetry(snapshot.snapshotId, 3, 250, user.id);
     if (!slideCount || slideCount <= 0) {
       // Couldn't read the authoritative count — drop the just-created snapshot so
       // it doesn't orphan, then ask to retry rather than publish a wrong count.
-      await deletePresentationSnapshot(snapshot.snapshotId);
+      await deletePresentationSnapshot(snapshot.snapshotId, user.id);
       return NextResponse.json(
         { error: 'Could not read the published slide count; please retry' },
         { status: 502 }
@@ -186,7 +189,7 @@ export async function POST(req: NextRequest) {
     // when the pre-snapshot read came back unknown. Best-effort throughout —
     // neither read throws, and a null is simply stored as "unknown" (surfaced to
     // the owner as "can't verify", never as "up to date").
-    const sourceUpdatedAtAfter = await getPresentationUpdatedAt(finalPresentationId); // PL-70 B3a
+    const sourceUpdatedAtAfter = await getPresentationUpdatedAt(finalPresentationId, user.id); // PL-70 B3a
     const sourceUpdatedAt = resolveStalenessBaseline(
       sourceUpdatedAtBefore,
       sourceUpdatedAtAfter,
@@ -207,7 +210,7 @@ export async function POST(req: NextRequest) {
       // slug pointing at a destroyed snapshot (iframe → 404) and orphan the new one.
       const oldSnapshotId = existing.snapshotPresentationId;
       // Self-heal: retry earlier failed deletes (safe anytime — unreferenced).
-      const carriedStale = await retryDeleteStaleSnapshots(existing.staleSnapshotIds, existing.id);
+      const carriedStale = await retryDeleteStaleSnapshots(existing.staleSnapshotIds, existing.id, user.id);
       // Pre-park the old snapshot id IN THE SAME version-CAS that swaps the
       // pointer, BEFORE attempting the external Layout delete. Once the swap
       // lands, the old id is already durably recorded in staleSnapshotIds, so no
@@ -266,7 +269,7 @@ export async function POST(req: NextRequest) {
         // the winner's record (same source-deck lineage) so a future sweep
         // retries it. A failed park here is a compound double-failure: acceptable
         // residual, so it stays non-fatal and we still return the 409.
-        const { ok } = await deletePresentationSnapshot(snapshot.snapshotId);
+        const { ok } = await deletePresentationSnapshot(snapshot.snapshotId, user.id);
         if (!ok) {
           await prisma.publishedDeck.update({
             where: { id: existing.id },
@@ -292,7 +295,7 @@ export async function POST(req: NextRequest) {
       // non-fatal — the next op's sweep deletes the already-gone id (404 → ok)
       // and drops it. On failure, leave it parked (already recorded).
       if (willReapOld) {
-        const { ok } = await deletePresentationSnapshot(oldSnapshotId);
+        const { ok } = await deletePresentationSnapshot(oldSnapshotId, user.id);
         snapshotDeleted = ok;
         if (ok) {
           const fresh = await prisma.publishedDeck.findUnique({ where: { id: existing.id } });
@@ -339,7 +342,7 @@ export async function POST(req: NextRequest) {
         });
       } catch (error: any) {
         if (error?.code === 'P2002') {
-          await deletePresentationSnapshot(snapshot.snapshotId);
+          await deletePresentationSnapshot(snapshot.snapshotId, user.id);
           return NextResponse.json(
             { error: 'This deck was just published in another request; please refresh.' },
             { status: 409 }

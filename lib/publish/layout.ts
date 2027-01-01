@@ -11,6 +11,26 @@ import { layoutServerAuthHeaders } from '@/lib/layout-server-auth' // ROW5-SERVE
 
 export { getLayoutServiceBaseUrl }
 
+function cleanPublishOwnerUserId(ownerUserId?: string | null): string | null {
+  if (typeof ownerUserId !== 'string') return null
+  const owner = ownerUserId.trim()
+  if (!owner || owner.length > 320 || owner.includes(',') || !/^[\x21-\x7e]+$/.test(owner)) {
+    return null
+  }
+  return owner
+}
+
+function withVerifiedPublishOwner(
+  authHeaders: Record<string, string>,
+  ownerUserId?: string | null,
+): Record<string, string> {
+  const owner = cleanPublishOwnerUserId(ownerUserId)
+  if (Object.keys(authHeaders).length > 0 && owner) {
+    return { ...authHeaders, 'X-Deckster-User-Id': owner }
+  }
+  return authHeaders
+}
+
 export interface SnapshotResult {
   snapshotId: string
   sourceId: string
@@ -20,9 +40,12 @@ export interface SnapshotResult {
  * Freeze the current state of a presentation into a new write-locked copy.
  * POST /api/presentations/{id}/snapshot -> {"snapshot_id", "source_id"}
  */
-export async function snapshotPresentation(presentationId: string): Promise<SnapshotResult | null> {
+export async function snapshotPresentation(
+  presentationId: string,
+  ownerUserId?: string,
+): Promise<SnapshotResult | null> {
   try {
-    const authHeaders = layoutServerAuthHeaders() // ROW5-SERVER-AUTH
+    const authHeaders = withVerifiedPublishOwner(layoutServerAuthHeaders(), ownerUserId) // ROW5-SERVER-AUTH
     const response = await fetch(
       `${getLayoutServiceBaseUrl()}/api/presentations/${presentationId}/snapshot`,
       { method: 'POST', ...(Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {}) } // ROW5-SERVER-AUTH
@@ -62,14 +85,22 @@ export interface DeleteResult {
  * and Railway layout env PUBLISH_DELETE_KEY. Server-side only — never exposed
  * to the client bundle.
  */
-export async function deletePresentationSnapshot(presentationId: string): Promise<DeleteResult> {
+export async function deletePresentationSnapshot(
+  presentationId: string,
+  ownerUserId?: string,
+): Promise<DeleteResult> {
   try {
+    const deleteInit: { method: string; headers: Record<string, string> } = {
+      method: 'DELETE',
+      headers: { 'X-Publish-Key': process.env.LAYOUT_PUBLISH_KEY || '', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH
+    }
+    const owner = cleanPublishOwnerUserId(ownerUserId)
+    if (owner && 'X-Layout-Service-Token' in deleteInit.headers) {
+      deleteInit.headers['X-Deckster-User-Id'] = owner
+    }
     const response = await fetch(
       `${getLayoutServiceBaseUrl()}/api/presentations/${presentationId}`,
-      {
-        method: 'DELETE',
-        headers: { 'X-Publish-Key': process.env.LAYOUT_PUBLISH_KEY || '', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH
-      }
+      deleteInit
     )
     if (response.ok || response.status === 404) return { ok: true }
     console.error('[Publish] Snapshot delete failed:', presentationId, response.status)
@@ -95,6 +126,7 @@ const STALE_SNAPSHOT_BACKLOG_WARN_THRESHOLD = 20
 export async function retryDeleteStaleSnapshots(
   ids: readonly string[],
   deckRef?: string,
+  ownerUserId?: string,
 ): Promise<string[]> {
   if (!ids || ids.length === 0) return []
   // De-dup: the stored backlog can contain repeats, and there is no point
@@ -103,7 +135,7 @@ export async function retryDeleteStaleSnapshots(
   const stillStale: string[] = []
   await Promise.all(
     unique.map(async (id) => {
-      const { ok } = await deletePresentationSnapshot(id)
+      const { ok } = await deletePresentationSnapshot(id, ownerUserId)
       if (!ok) stillStale.push(id)
     })
   )
@@ -149,9 +181,12 @@ const PRESENTATION_META_TIMEOUT_MS = 5000
  * abort), because the callers use this for advisory signals that must not break
  * a publish — or make a published deck look unpublished.
  */
-export async function getPresentationMeta(presentationId: string): Promise<PresentationMeta> {
+export async function getPresentationMeta(
+  presentationId: string,
+  ownerUserId?: string,
+): Promise<PresentationMeta> {
   try {
-    const authHeaders = layoutServerAuthHeaders() // ROW5-SERVER-AUTH
+    const authHeaders = withVerifiedPublishOwner(layoutServerAuthHeaders(), ownerUserId) // ROW5-SERVER-AUTH
     const response = await fetch(
       `${getLayoutServiceBaseUrl()}/api/presentations/${presentationId}`,
       { signal: AbortSignal.timeout(PRESENTATION_META_TIMEOUT_MS), ...(Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {}) } // ROW5-SERVER-AUTH
@@ -171,8 +206,11 @@ export async function getPresentationMeta(presentationId: string): Promise<Prese
 /**
  * Slide count: read slides.length off the full deck JSON.
  */
-export async function getPresentationSlideCount(presentationId: string): Promise<number | null> {
-  const { slideCount } = await getPresentationMeta(presentationId)
+export async function getPresentationSlideCount(
+  presentationId: string,
+  ownerUserId?: string,
+): Promise<number | null> {
+  const { slideCount } = await getPresentationMeta(presentationId, ownerUserId)
   return slideCount
 }
 
@@ -192,8 +230,11 @@ export async function getPresentationSlideCount(presentationId: string): Promise
  * difference. We prefer that false positive (a redundant republish) to the false
  * negative this whole signal exists to kill (a silently stale public link).
  */
-export async function getPresentationUpdatedAt(presentationId: string): Promise<string | null> {
-  const { updatedAt } = await getPresentationMeta(presentationId)
+export async function getPresentationUpdatedAt(
+  presentationId: string,
+  ownerUserId?: string,
+): Promise<string | null> {
+  const { updatedAt } = await getPresentationMeta(presentationId, ownerUserId)
   return updatedAt
 }
 
@@ -210,9 +251,10 @@ export async function getPresentationUpdatedAtWithRetry(
   presentationId: string,
   attempts = 2,
   delayMs = 250,
+  ownerUserId?: string,
 ): Promise<string | null> {
   for (let i = 0; i < attempts; i++) {
-    const updatedAt = await getPresentationUpdatedAt(presentationId)
+    const updatedAt = await getPresentationUpdatedAt(presentationId, ownerUserId)
     if (updatedAt != null) return updatedAt
     if (i < attempts - 1) await new Promise((resolve) => setTimeout(resolve, delayMs))
   }
@@ -272,9 +314,10 @@ export async function getSnapshotSlideCountWithRetry(
   snapshotId: string,
   attempts = 3,
   delayMs = 250,
+  ownerUserId?: string,
 ): Promise<number | null> {
   for (let i = 0; i < attempts; i++) {
-    const count = await getPresentationSlideCount(snapshotId)
+    const count = await getPresentationSlideCount(snapshotId, ownerUserId)
     if (count && count > 0) return count
     if (i < attempts - 1) await new Promise((resolve) => setTimeout(resolve, delayMs))
   }
