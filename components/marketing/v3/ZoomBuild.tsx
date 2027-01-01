@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, type CSSProperties, type PointerEvent } from "react"
 import Link from "next/link"
-import { track } from "@vercel/analytics"
 import { snapToAdjacent } from "@/components/marketing/SnapDeck/use-snap-navigation"
 import { V3_CONTENT, showcaseAlt } from "@/lib/marketing/v3-content"
 import { BuildCta } from "./BuildCta"
@@ -51,7 +50,6 @@ export function ZoomBuild() {
   const sectionRef = useRef<HTMLElement>(null)
   const stageRef = useRef<HTMLDivElement>(null)
   const worldRef = useRef<HTMLDivElement>(null)
-  const lastAltRef = useRef<string>("deck")
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
   const copy = V3_CONTENT.zoom
 
@@ -88,10 +86,6 @@ export function ZoomBuild() {
           card.setAttribute("aria-hidden", String(!visible))
         })
         labels.forEach((label) => label.classList.toggle("is-on", label.dataset.alt === alt))
-      }
-      if (lastAltRef.current !== alt) {
-        lastAltRef.current = alt
-        track("zoom_stop", { alt })
       }
       if (indicator) indicator.style.top = `${(p * 100).toFixed(1)}%`
       zSlide?.classList.toggle("sl--waterfall", p > .86)
