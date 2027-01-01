@@ -742,6 +742,8 @@ function mountAddSlideV2({
     regenerateButton: () => one(n => n.type === 'button' && hasClass(n, 'asv2-regenerate'), 'regenerate button'),
     modeRegenerateButton: () => one(n => n.type === 'button' && hasClass(n, 'asv2-mode-regenerate'), 'regenerate mode button'),
     modeAddButton: () => one(n => n.type === 'button' && hasClass(n, 'asv2-mode') && !hasClass(n, 'asv2-mode-regenerate'), 'add mode button'),
+    typeRadio: value => one(n => n.type === 'input' && n.props?.type === 'radio' && String(n.props?.name).endsWith('-type') && n.props?.value === value, `slide type ${value}`),
+    subtypeRadio: value => one(n => n.type === 'input' && n.props?.type === 'radio' && String(n.props?.name).endsWith('-subtype') && !String(n.props?.name).endsWith('-regen-subtype') && n.props?.value === value, `content subtype ${value}`),
     errorText: () => {
       const node = all(n => hasClass(n, 'asv2-error'))[0]
       return node ? textOf(node) : null
@@ -753,6 +755,17 @@ function mountAddSlideV2({
     type(value) {
       one(n => n.type === 'textarea', 'textarea').props.onChange({ target: { value } })
       render()
+    },
+    selectType(value) {
+      one(n => n.type === 'input' && n.props?.type === 'radio' && String(n.props?.name).endsWith('-type') && n.props?.value === value, `slide type ${value}`).props.onChange()
+      render()
+    },
+    selectSubtype(value) {
+      one(n => n.type === 'input' && n.props?.type === 'radio' && String(n.props?.name).endsWith('-subtype') && !String(n.props?.name).endsWith('-regen-subtype') && n.props?.value === value, `content subtype ${value}`).props.onChange()
+      render()
+    },
+    clickClose() {
+      one(n => n.type === 'button' && hasClass(n, 'asv2-close'), 'close button').props.onClick()
     },
     switchToRegenerate() {
       one(n => n.type === 'button' && hasClass(n, 'asv2-mode-regenerate'), 'regen mode').props.onClick()
@@ -1405,6 +1418,175 @@ async function runAddSlideV2Suite(panelSource = ADD_SLIDE_V2_SRC) {
     m2.render()
     check(assert.equal, m2.placeholders.length, 1, 'V2 Regenerate reopened second wanted request accepted')
   }
+
+  // 2G. CA2-2422 §A.3 Case 1: Send succeeds while closed, then panel reopened -> input is empty and Generate is off
+  for (const draftSpec of [
+    { label: 'default content/auto', slideType: null, contentSubtype: null, text: 'Phased rollout summary before close' },
+    { label: 'content/chart', slideType: 'content', contentSubtype: 'chart', text: 'Quarterly revenue chart before close' },
+    { label: 'title hero', slideType: 'title', contentSubtype: null, text: 'Q4 Launch Plan' },
+  ]) {
+    const sharedStorage = createMemoryStorage()
+    const wait = deferred()
+    const key = addV2LibAll.addSlideV2DraftKey('sess-v2-1', 'pres-v2-1')
+
+    const m1 = mountAddSlideV2({ panelSource, storage: sharedStorage, onFetch: () => wait.promise })
+    if (draftSpec.slideType) m1.selectType(draftSpec.slideType)
+    if (draftSpec.contentSubtype) m1.selectSubtype(draftSpec.contentSubtype)
+    m1.type(draftSpec.text)
+    check(assert.equal, sharedStorage.map.has(key), true, `CA2-2422 Case 1 (${draftSpec.label}): draft saved before send`)
+
+    m1.clickGenerateRaw()
+    m1.render()
+    check(assert.equal, m1.requests.length, 1, `CA2-2422 Case 1 (${draftSpec.label}): one request dispatched`)
+    check(assert.equal, m1.generateButton().props.disabled, true, `CA2-2422 Case 1 (${draftSpec.label}): Generate disabled while pending`)
+
+    // Close panel with X (unmounts AddSlideV2Panel) while send is in flight
+    m1.clickClose()
+    check(assert.equal, m1.closes.length, 1, `CA2-2422 Case 1 (${draftSpec.label}): close triggered`)
+    m1.unmount()
+
+    // Send succeeds while panel is closed
+    wait.resolve(mockResponse(acceptedBody(m1.requests[0].body, { kind: 'compose' }), 202))
+    await settle()
+    check(assert.equal, m1.placeholders.length, 1, `CA2-2422 Case 1 (${draftSpec.label}): placeholder accepted while closed`)
+    check(assert.equal, m1.lateWrites, 0, `CA2-2422 Case 1 (${draftSpec.label}): zero late React state writes on unmounted panel`)
+    check(assert.equal, sharedStorage.map.has(key), false, `CA2-2422 Case 1 (${draftSpec.label}): matching stored draft cleared on closed success`)
+
+    // Reopen panel -> input is empty and Generate is off (no stale sent text / double-pay risk)
+    const m2 = mountAddSlideV2({ panelSource, storage: sharedStorage })
+    check(assert.equal, m2.textarea().props.value, '', `CA2-2422 Case 1 (${draftSpec.label}): reopened input is empty`)
+    check(assert.equal, m2.generateButton().props.disabled, true, `CA2-2422 Case 1 (${draftSpec.label}): Generate button is off on reopen`)
+    m2.clickGenerateRaw()
+    check(assert.equal, m2.requests.length, 0, `CA2-2422 Case 1 (${draftSpec.label}): cannot accidentally resubmit cleared draft`)
+  }
+
+  // 2H. CA2-2422 §A.3 Case 2: Panel closed while sending, reopened and another text/type/subtype edited before send settles -> newly edited draft stays
+  for (const editCase of [
+    {
+      label: 'different text',
+      initial: { slideType: 'content', contentSubtype: 'auto', text: 'First draft sent before close' },
+      edit: m => m.type('Second draft typed before first send settles'),
+      expected: { slideType: 'content', contentSubtype: 'auto', text: 'Second draft typed before first send settles' },
+    },
+    {
+      label: 'different slideType (same text)',
+      initial: { slideType: 'content', contentSubtype: 'auto', text: 'Q4 Launch Plan' },
+      edit: m => m.selectType('title'),
+      expected: { slideType: 'title', contentSubtype: 'auto', text: 'Q4 Launch Plan' },
+    },
+    {
+      label: 'different contentSubtype (same text)',
+      initial: { slideType: 'content', contentSubtype: 'auto', text: 'Q4 Revenue Trends' },
+      edit: m => m.selectSubtype('chart'),
+      expected: { slideType: 'content', contentSubtype: 'chart', text: 'Q4 Revenue Trends' },
+    },
+  ]) {
+    const sharedStorage = createMemoryStorage()
+    const wait = deferred()
+    const key = addV2LibAll.addSlideV2DraftKey('sess-v2-1', 'pres-v2-1')
+
+    const m1 = mountAddSlideV2({ panelSource, storage: sharedStorage, onFetch: () => wait.promise })
+    m1.selectType(editCase.initial.slideType)
+    m1.selectSubtype(editCase.initial.contentSubtype)
+    m1.type(editCase.initial.text)
+    m1.clickGenerateRaw()
+    m1.render()
+    check(assert.equal, m1.requests.length, 1)
+
+    // Close mid-flight, then reopen BEFORE send settles and edit the draft
+    m1.clickClose()
+    m1.unmount()
+
+    const m2 = mountAddSlideV2({ panelSource, storage: sharedStorage })
+    check(assert.equal, m2.textarea().props.value, editCase.initial.text, `CA2-2422 Case 2 (${editCase.label}): draft present before settle`)
+    editCase.edit(m2)
+
+    // First send settles with 202 -> must NOT clear or overwrite the newly edited draft
+    wait.resolve(mockResponse(acceptedBody(m1.requests[0].body, { kind: 'compose' }), 202))
+    await settle()
+    m2.render()
+
+    check(assert.equal, m1.lateWrites, 0, `CA2-2422 Case 2 (${editCase.label}): zero late writes on unmounted panel`)
+    check(assert.equal, sharedStorage.map.has(key), true, `CA2-2422 Case 2 (${editCase.label}): stored draft preserved`)
+    check(assert.deepEqual, JSON.parse(sharedStorage.map.get(key)), editCase.expected, `CA2-2422 Case 2 (${editCase.label}): stored draft matches newly edited draft`)
+    check(assert.equal, m2.textarea().props.value, editCase.expected.text, `CA2-2422 Case 2 (${editCase.label}): live textarea untouched`)
+    check(assert.equal, m2.generateButton().props.disabled, false, `CA2-2422 Case 2 (${editCase.label}): Generate stays ready for new draft`)
+
+    // Closing and reopening again confirms the new draft persisted in storage
+    m2.unmount()
+    const m3 = mountAddSlideV2({ panelSource, storage: sharedStorage })
+    check(assert.equal, m3.textarea().props.value, editCase.expected.text, `CA2-2422 Case 2 (${editCase.label}): new text survives another reopen`)
+    check(assert.equal, m3.typeRadio(editCase.expected.slideType).props.checked, true, `CA2-2422 Case 2 (${editCase.label}): new slideType survives another reopen`)
+    if (editCase.expected.slideType === 'content') {
+      check(assert.equal, m3.subtypeRadio(editCase.expected.contentSubtype).props.checked, true, `CA2-2422 Case 2 (${editCase.label}): new contentSubtype survives another reopen`)
+    }
+    check(assert.equal, m3.generateButton().props.disabled, false, `CA2-2422 Case 2 (${editCase.label}): Generate enabled after reopen`)
+  }
+
+  // 2I. CA2-2422 §A.3 Case 3: Send refused/failed while closed -> stored draft text stays on reopen
+  for (const failureKind of ['http-503', 'lost-reply', 'timeout-ambiguous', 'submit-throw']) {
+    const sharedStorage = createMemoryStorage()
+    const wait = deferred()
+    const key = addV2LibAll.addSlideV2DraftKey('sess-v2-1', 'pres-v2-1')
+    let abortSignal = null
+
+    const m1 = mountAddSlideV2({
+      panelSource,
+      storage: sharedStorage,
+      timeoutMs: 25,
+      ...(failureKind === 'submit-throw'
+        ? { propsOver: { submit: () => wait.promise } }
+        : {
+          onFetch: entry => {
+            if (failureKind === 'timeout-ambiguous') {
+              abortSignal = entry.signal
+              return new Promise((_resolve, reject) => {
+                entry.signal.addEventListener('abort', () => reject(new Error('aborted')))
+              })
+            }
+            return wait.promise
+          },
+        }),
+    })
+    m1.selectSubtype('chart')
+    m1.type('Draft that must survive refusal while closed')
+    m1.clickGenerateRaw()
+    m1.render()
+
+    // Close panel while send is in flight
+    m1.clickClose()
+    m1.unmount()
+
+    // Refuse / fail while closed
+    if (failureKind === 'http-503') wait.resolve(mockResponse({ error: 'Composer refused' }, 503))
+    else if (failureKind === 'lost-reply') wait.reject(new Error('socket closed'))
+    else if (failureKind === 'submit-throw') wait.reject(new Error('unexpected submit failure'))
+    else await new Promise(r => setTimeout(r, 60))
+    await settle()
+
+    if (failureKind === 'timeout-ambiguous') check(assert.equal, abortSignal?.aborted, true, 'CA2-2422 Case 3 (timeout-ambiguous): request aborted')
+    check(assert.equal, m1.placeholders.length, 0, `CA2-2422 Case 3 (${failureKind}): no placeholder on failure`)
+    check(assert.equal, m1.lateWrites, 0, `CA2-2422 Case 3 (${failureKind}): zero late writes on unmounted panel`)
+    check(assert.equal, sharedStorage.map.has(key), true, `CA2-2422 Case 3 (${failureKind}): stored draft kept after closed refusal/failure`)
+    check(assert.deepEqual, JSON.parse(sharedStorage.map.get(key)), {
+      slideType: 'content',
+      contentSubtype: 'chart',
+      text: 'Draft that must survive refusal while closed',
+    }, `CA2-2422 Case 3 (${failureKind}): exact stored draft preserved`)
+
+    // Reopen panel -> stored draft text stays and user can explicitly retry
+    const m2 = mountAddSlideV2({ panelSource, storage: sharedStorage })
+    check(assert.equal, m2.textarea().props.value, 'Draft that must survive refusal while closed', `CA2-2422 Case 3 (${failureKind}): draft text restored on reopen`)
+    check(assert.equal, m2.subtypeRadio('chart').props.checked, true, `CA2-2422 Case 3 (${failureKind}): subtype restored on reopen`)
+    check(assert.equal, m2.generateButton().props.disabled, false, `CA2-2422 Case 3 (${failureKind}): Generate enabled for explicit retry`)
+
+    m2.clickGenerateRaw()
+    await settle()
+    m2.render()
+    check(assert.equal, m2.requests.length, 1, `CA2-2422 Case 3 (${failureKind}): explicit retry after reopen succeeds`)
+    check(assert.equal, m2.placeholders.length, 1, `CA2-2422 Case 3 (${failureKind}): retry placeholder accepted`)
+    check(assert.equal, sharedStorage.map.has(key), false, `CA2-2422 Case 3 (${failureKind}): draft cleared after retry succeeds`)
+  }
 }
 
 // =========================================================================
@@ -1559,9 +1741,98 @@ const mutants = [
     'AddSlideV2Panel: drop unmount storage-clear guard',
     () => runAddSlideV2Suite(mutateExact(
       ADD_SLIDE_V2_SRC,
-      '      const result = await submit(request)\n      if (submitLockRef.current !== lock) return',
+      [
+        '      const result = await submit(request)',
+        '      if (submitLockRef.current !== lock) {',
+        '        if (result.ok) {',
+        '          const stored = loadAddSlideV2Draft(storage, draftKey, options)',
+        '          if (stored.slideType === draft.slideType && stored.contentSubtype === draft.contentSubtype && stored.text === draft.text) {',
+        '            clearAddSlideV2Draft(storage, draftKey)',
+        '          }',
+        '        }',
+        '        return',
+        '      }',
+      ].join('\n'),
       '      const result = await submit(request)',
       'drop V2 unmount guard',
+    )),
+  ],
+  [
+    'AddSlideV2Panel: return without clearing matching draft on closed success (CA2-2422)',
+    () => runAddSlideV2Suite(mutateExact(
+      ADD_SLIDE_V2_SRC,
+      [
+        '      if (submitLockRef.current !== lock) {',
+        '        if (result.ok) {',
+        '          const stored = loadAddSlideV2Draft(storage, draftKey, options)',
+        '          if (stored.slideType === draft.slideType && stored.contentSubtype === draft.contentSubtype && stored.text === draft.text) {',
+        '            clearAddSlideV2Draft(storage, draftKey)',
+        '          }',
+        '        }',
+        '        return',
+        '      }',
+      ].join('\n'),
+      '      if (submitLockRef.current !== lock) return',
+      'CA2-2422 regression: bare return while closed',
+    )),
+  ],
+  [
+    'AddSlideV2Panel: clear stored draft unconditionally on closed success (ignores edits)',
+    () => runAddSlideV2Suite(mutateExact(
+      ADD_SLIDE_V2_SRC,
+      [
+        '          const stored = loadAddSlideV2Draft(storage, draftKey, options)',
+        '          if (stored.slideType === draft.slideType && stored.contentSubtype === draft.contentSubtype && stored.text === draft.text) {',
+        '            clearAddSlideV2Draft(storage, draftKey)',
+        '          }',
+      ].join('\n'),
+      '          clearAddSlideV2Draft(storage, draftKey)',
+      'CA2-2422 drop draft equality check',
+    )),
+  ],
+  [
+    'AddSlideV2Panel: ignore slideType when comparing stored draft after closed success',
+    () => runAddSlideV2Suite(mutateExact(
+      ADD_SLIDE_V2_SRC,
+      'if (stored.slideType === draft.slideType && stored.contentSubtype === draft.contentSubtype && stored.text === draft.text)',
+      'if (stored.contentSubtype === draft.contentSubtype && stored.text === draft.text)',
+      'CA2-2422 drop slideType equality check',
+    )),
+  ],
+  [
+    'AddSlideV2Panel: ignore contentSubtype when comparing stored draft after closed success',
+    () => runAddSlideV2Suite(mutateExact(
+      ADD_SLIDE_V2_SRC,
+      'if (stored.slideType === draft.slideType && stored.contentSubtype === draft.contentSubtype && stored.text === draft.text)',
+      'if (stored.slideType === draft.slideType && stored.text === draft.text)',
+      'CA2-2422 drop contentSubtype equality check',
+    )),
+  ],
+  [
+    'AddSlideV2Panel: clear stored draft on closed refusal (missing result.ok check)',
+    () => runAddSlideV2Suite(mutateExact(
+      ADD_SLIDE_V2_SRC,
+      [
+        '      if (submitLockRef.current !== lock) {',
+        '        if (result.ok) {',
+        '          const stored = loadAddSlideV2Draft(storage, draftKey, options)',
+        '          if (stored.slideType === draft.slideType && stored.contentSubtype === draft.contentSubtype && stored.text === draft.text) {',
+        '            clearAddSlideV2Draft(storage, draftKey)',
+        '          }',
+        '        }',
+        '        return',
+        '      }',
+      ].join('\n'),
+      [
+        '      if (submitLockRef.current !== lock) {',
+        '        const stored = loadAddSlideV2Draft(storage, draftKey, options)',
+        '        if (stored.slideType === draft.slideType && stored.contentSubtype === draft.contentSubtype && stored.text === draft.text) {',
+        '          clearAddSlideV2Draft(storage, draftKey)',
+        '        }',
+        '        return',
+        '      }',
+      ].join('\n'),
+      'CA2-2422 drop result.ok check on closed clear',
     )),
   ],
 ]
