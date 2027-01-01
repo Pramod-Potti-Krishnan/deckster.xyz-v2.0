@@ -1,0 +1,2146 @@
+/**
+ * Piece 055 V2 — Keep speaker notes with the slide on screen.
+ *
+ * Strictly gated behind NEXT_PUBLIC_STUDIO_NOTES_SAVE_V2_ENABLED === 'true' (default OFF).
+ * Pure, DOM-free state machine and per-deck single-writer controller:
+ *   - One map per open deck, keyed by stable slide ID and field (script, speaker_notes, references).
+ *   - Rule 1: The picture decides the order (composeGetState + parseStudioNativeSlideOrder only).
+ *   - Rule 2: Old reads cannot replace text (confirmed-save counter, frame generation, read number,
+ *             compare every pending field on every slide before adopting any server stamp).
+ *   - Rule 3: A draft survives until saved or explicitly discarded (exact 4-row precedence table,
+ *             unanswered submission history, 15 s request bound, confirmed-only Reload deck).
+ *   - Rule 4: Every conflict has a way out (current frame number + field name, Go to slide by ID,
+ *             status-area fallback when absent from frame, Keep mine re-comparison, Use the other
+ *             text per-field, confirmed slide deletion notice, whole-deck-missing stop + Retry).
+ *   - Existing save contract: verified PATCH only relays recordDeckVersionStep once to the same
+ *     current trusted edit frame; hidden tab flushes at most one idle, compared, ready PATCH
+ *     with keepalive when complete UTF-8 body < 60,000 bytes.
+ */
+
+import {
+  NARRATION_KEEPALIVE_MAX_BYTES,
+  NOTES_V2_REQUEST_TIMEOUT_MS,
+  narrationPayloadByteLength,
+  type PresentationNotesReadV2Result,
+  type SlideNarrationFields,
+  type SlideNarrationUpdateV2Result,
+} from '@/lib/layout-service-client'
+import {
+  parseStudioNativeSlideOrder,
+  type StudioNativeSlideOrder,
+} from '@/lib/studio-native-slide-order'
+
+export const STUDIO_NOTES_SAVE_V2_ENABLED =
+  process.env.NEXT_PUBLIC_STUDIO_NOTES_SAVE_V2_ENABLED === 'true'
+
+export function isStudioNotesSaveV2Enabled(): boolean {
+  return process.env.NEXT_PUBLIC_STUDIO_NOTES_SAVE_V2_ENABLED === 'true'
+}
+
+export const NOTES_V2_DEBOUNCE_MS = 800
+export const NOTES_V2_SAVED_INDICATOR_MS = 2000
+export const NOTES_V2_CONFLICT_BACKOFF_BASE_MS = 600
+export const NOTES_V2_ERROR_BACKOFF_BASE_MS = 1000
+export const NOTES_V2_MAX_BACKOFF_MS = 2000
+
+export type NotesFieldKey = 'script' | 'speaker_notes' | 'references'
+export type NotesTabKey = 'script' | 'notes' | 'references' | 'qa'
+
+export const NOTES_FIELD_KEYS: readonly NotesFieldKey[] = [
+  'script',
+  'speaker_notes',
+  'references',
+] as const
+
+export function fieldKeyToTabKey(field: NotesFieldKey): 'script' | 'notes' | 'references' {
+  return field === 'speaker_notes' ? 'notes' : field
+}
+
+export function tabKeyToFieldKey(tab: 'script' | 'notes' | 'references'): NotesFieldKey {
+  return tab === 'notes' ? 'speaker_notes' : tab
+}
+
+export function fieldDisplayLabel(field: NotesFieldKey): string {
+  switch (field) {
+    case 'script':
+      return 'Slide script'
+    case 'speaker_notes':
+      return 'Speaker notes'
+    case 'references':
+      return 'References'
+  }
+}
+
+/** References may arrive as an array (canonical) or legacy free text. */
+export function referencesToTextV2(value: unknown): string {
+  if (Array.isArray(value)) return value.filter(Boolean).join('\n')
+  if (typeof value === 'string') return value
+  return ''
+}
+
+export function textToReferencesV2(value: string): string[] {
+  return value
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+}
+
+export type FieldWireValue = string | string[]
+
+export function fieldWireValue(field: NotesFieldKey, text: string): FieldWireValue {
+  return field === 'references' ? textToReferencesV2(text) : text
+}
+
+export function fieldValuesEqual(
+  field: NotesFieldKey,
+  a: FieldWireValue,
+  b: FieldWireValue,
+): boolean {
+  if (field === 'references') {
+    const arrA = Array.isArray(a) ? a : textToReferencesV2(String(a ?? ''))
+    const arrB = Array.isArray(b) ? b : textToReferencesV2(String(b ?? ''))
+    if (arrA.length !== arrB.length) return false
+    for (let i = 0; i < arrA.length; i += 1) {
+      if (arrA[i] !== arrB[i]) return false
+    }
+    return true
+  }
+  return String(a ?? '') === String(b ?? '')
+}
+
+export function isFieldWireValueEmpty(field: NotesFieldKey, value: FieldWireValue): boolean {
+  if (field === 'references') {
+    const arr = Array.isArray(value) ? value : textToReferencesV2(String(value ?? ''))
+    return arr.length === 0
+  }
+  return String(value ?? '') === ''
+}
+
+export interface ExtractedStoredSlide {
+  slideId: string
+  script: string
+  speaker_notes: string
+  references: string[]
+  referencesText: string
+}
+
+/**
+ * Extract slide narration fields from a Layout GET slide object.
+ * Rule 2: Use top-level speaker_notes string even when empty ("").
+ * Fall back to content.speaker_notes ONLY when top-level speaker_notes is absent.
+ */
+export function extractStoredSlideFields(slide: Record<string, any>): ExtractedStoredSlide | null {
+  const slideId =
+    typeof slide?.slide_id === 'string' && slide.slide_id.trim().length > 0
+      ? slide.slide_id
+      : null
+  if (!slideId) return null
+
+  const script = typeof slide?.script === 'string' ? slide.script : ''
+  const speaker_notes =
+    typeof slide?.speaker_notes === 'string'
+      ? slide.speaker_notes
+      : typeof slide?.content?.speaker_notes === 'string'
+        ? slide.content.speaker_notes
+        : ''
+  const referencesText = referencesToTextV2(slide?.references)
+  const references = textToReferencesV2(referencesText)
+  return { slideId, script, speaker_notes, references, referencesText }
+}
+
+export interface UnansweredSubmission {
+  attemptId: number
+  revision: number
+  draftText: string
+  wireValue: FieldWireValue
+  expectedUpdatedAt: string
+}
+
+export interface FieldConflict {
+  serverText: string
+  serverWireValue: FieldWireValue
+  inspectedUpdatedAt: string
+}
+
+export interface KeepMineIntent {
+  expectedServerWire: FieldWireValue
+  expectedServerText: string
+  expectedInspectedStamp: string
+  requestedAtRevision: number
+}
+
+export interface FieldEntry {
+  baselineKnown: boolean
+  baselineText: string
+  baselineWireValue: FieldWireValue
+  draftText: string
+  revision: number
+  cleanRevision: number
+  dirty: boolean
+  unanswered: UnansweredSubmission[]
+  conflict: FieldConflict | null
+  keepMineIntent: KeepMineIntent | null
+}
+
+function createFieldEntry(field: NotesFieldKey): FieldEntry {
+  const emptyWire: FieldWireValue = field === 'references' ? [] : ''
+  return {
+    baselineKnown: false,
+    baselineText: '',
+    baselineWireValue: emptyWire,
+    draftText: '',
+    revision: 0,
+    cleanRevision: 0,
+    dirty: false,
+    unanswered: [],
+    conflict: null,
+    keepMineIntent: null,
+  }
+}
+
+export interface RemovedSlideNotice {
+  slideId: string
+  fields: Array<{
+    field: NotesFieldKey
+    label: string
+    text: string
+  }>
+}
+
+export type SaveUiState = 'idle' | 'saving' | 'saved' | 'syncing' | 'error'
+export type SelectionStatus = 'idle' | 'confirming' | 'confirmed' | 'error'
+
+export interface DeckState {
+  deckId: string
+  slides: Map<string, Record<NotesFieldKey, FieldEntry>>
+  /** Last compared/confirmed server updated_at stamp for this deck. */
+  updatedAt: string | null
+  /** Incremented on each confirmed PATCH acknowledgement. */
+  confirmedSaveSeq: number
+  /** Incremented on each GET request started for this deck. */
+  latestReadSeq: number
+  /** Incremented on each explicit confirmed Reload deck for this deck. */
+  reloadGen: number
+  /** Frame generation currently associated with this deck when on screen. */
+  frameGen: number
+  /** True after an uncertain result (timeout, lost reply, 5xx, unacked 200); requires GET before next write. */
+  needsReadBeforeWrite: boolean
+  /** Stamp refused by 409; GET returning this exact stamp must not trigger an immediate retry. */
+  refusedStamp: string | null
+  /** True while single writer for this deck is active. */
+  isWriting: boolean
+  /** Active GET promise metadata so drain-pre-read coalesces with an already in-flight read of the same context. */
+  inFlightRead: {
+    saveSeq: number
+    frameGen: number
+    reloadGen: number
+    promise: Promise<'ok' | 'stale' | 'stale_refused_stamp' | 'not_found' | 'error'>
+  } | null
+  /** Active write promise so confirmed reload waits for any in-flight write to settle. */
+  inFlightWritePromise: Promise<void> | null
+  /** True while an explicit confirmed reload is waiting/fetching. */
+  reloading: boolean
+  /** True when fresh GET returned 404 (whole deck missing); stops automatic retries. */
+  deckMissing: boolean
+  /** Last read or write error message for status/Retry UI. */
+  lastError: string | null
+  /** True when a read has succeeded at least once for this deck (since last reload). */
+  hasCompletedRead: boolean
+  /** Confirmed deleted slides whose unsaved text is kept selectable until dismissed. */
+  removedNotices: RemovedSlideNotice[]
+  /** Debounce timer (800 ms) for this deck. */
+  debounceTimer: ReturnType<typeof setTimeout> | null
+  /** Backoff retry timer for this deck. */
+  retryTimer: ReturnType<typeof setTimeout> | null
+  /** Saved indicator clear timer for this deck. */
+  savedIndicatorTimer: ReturnType<typeof setTimeout> | null
+  /** Consecutive backoff steps (reset on confirmed save or clean settle). */
+  backoffAttempts: number
+  /** Whether this save cycle already spent its single immediate 409 retry. */
+  immediate409RetryUsed: boolean
+  /** Current save status shown when this deck is active. */
+  saveState: SaveUiState
+  /** Error toast dedup per outage. */
+  errorToastShown: boolean
+}
+
+function createDeckState(deckId: string, frameGen: number): DeckState {
+  return {
+    deckId,
+    slides: new Map(),
+    updatedAt: null,
+    confirmedSaveSeq: 0,
+    latestReadSeq: 0,
+    reloadGen: 0,
+    frameGen,
+    needsReadBeforeWrite: false,
+    refusedStamp: null,
+    isWriting: false,
+    inFlightRead: null,
+    inFlightWritePromise: null,
+    reloading: false,
+    deckMissing: false,
+    lastError: null,
+    hasCompletedRead: false,
+    removedNotices: [],
+    debounceTimer: null,
+    retryTimer: null,
+    savedIndicatorTimer: null,
+    backoffAttempts: 0,
+    immediate409RetryUsed: false,
+    saveState: 'idle',
+    errorToastShown: false,
+  }
+}
+
+export interface NotesV2ConflictView {
+  deckId: string
+  slideId: string
+  field: NotesFieldKey
+  tab: 'script' | 'notes' | 'references'
+  fieldLabel: string
+  /** 1-based slide number in the current confirmed frame, or null if absent from the frame. */
+  frameSlideNumber: number | null
+  /** 0-based visual index in the current confirmed frame, or null if absent from the frame. */
+  frameVisualIndex: number | null
+  /** Exact conflict title, e.g. "Slide 3 · Speaker notes changed elsewhere". */
+  title: string
+  draftText: string
+  serverText: string
+  inspectedUpdatedAt: string
+  isOnActiveSlide: boolean
+}
+
+export interface NotesV2Snapshot {
+  presentationId: string | null
+  selectionStatus: SelectionStatus
+  selectionError: string | null
+  confirmedSlideIds: string[]
+  confirmedVisualIndex: number | null
+  activeSlideId: string | null
+  activeDraft: {
+    script: string
+    notes: string
+    references: string
+  }
+  activeFieldConflicts: {
+    script: NotesV2ConflictView | null
+    notes: NotesV2ConflictView | null
+    references: NotesV2ConflictView | null
+  }
+  allConflicts: NotesV2ConflictView[]
+  removedNotices: RemovedSlideNotice[]
+  saveState: SaveUiState
+  lastError: string | null
+  deckMissing: boolean
+  reloading: boolean
+  hasUnsavedOrInFlightCurrentDeck: boolean
+  hasUnsavedOrInFlightAnyDeck: boolean
+  canRetrySync: boolean
+  canRetryOrder: boolean
+  inputDisabled: boolean
+  copyableDrafts: Array<{
+    slideId: string
+    frameSlideNumber: number | null
+    field: NotesFieldKey
+    label: string
+    text: string
+  }>
+}
+
+export interface DeckVersionStepRelay {
+  deckId: string
+  before: string
+  after: string
+  frameGen: number
+}
+
+export interface NotesSaveV2ControllerDeps {
+  getPresentation: (presentationId: string) => Promise<PresentationNotesReadV2Result>
+  updateSlideNarration: (
+    presentationId: string,
+    slideId: string,
+    fields: SlideNarrationFields,
+    expectedUpdatedAt: string,
+    options?: { keepalive?: boolean; timeoutMs?: number },
+  ) => Promise<SlideNarrationUpdateV2Result>
+  /** Read live frame state via trusted composeGetState command. */
+  readFrameState: () => Promise<unknown>
+  /** Relay a verified local PATCH version step once to the exact same current trusted edit frame. */
+  relayDeckVersionStep: (step: DeckVersionStepRelay) => void
+  /** Optional identity token for the currently mounted edit iframe (must match between dispatch and ack). */
+  getCurrentFrameToken?: () => unknown
+  /** Navigate the viewer to a 0-based visual index (for conflict "Go to slide" by ID). */
+  navigateToVisualIndex?: (visualIndex: number) => void
+  onStateChange?: (snapshot: NotesV2Snapshot) => void
+  onDirtyChange?: (dirtyAnyDeck: boolean, dirtyCurrentDeck: boolean) => void
+  onToast?: (toast: { title: string; description: string; variant?: 'default' | 'destructive' }) => void
+  setTimeoutFn?: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
+  clearTimeoutFn?: (id: ReturnType<typeof setTimeout>) => void
+  debounceMs?: number
+  savedIndicatorMs?: number
+}
+
+export interface StructuralMutationHandle {
+  succeeded: () => void
+  failed: (options: { refused: boolean; ambiguous?: boolean }) => void
+}
+
+/**
+ * Pure 4-row per-field reconciliation table (Rule 3).
+ * Mutates `entry` in place against `storedText`/`storedWire` at `serverStamp`.
+ */
+export function reconcileFieldAgainstStored(
+  field: NotesFieldKey,
+  entry: FieldEntry,
+  storedText: string,
+  storedWire: FieldWireValue,
+  serverStamp: string,
+): 'clean_match' | 'adopted_unanswered' | 'keep_queued' | 'conflict' {
+  // Handle an active Keep-Mine intent first: compare server value against the exact value the user inspected.
+  if (entry.keepMineIntent) {
+    const intent = entry.keepMineIntent
+    entry.keepMineIntent = null
+    if (fieldValuesEqual(field, storedWire, fieldWireValue(field, entry.draftText))) {
+      entry.baselineKnown = true
+      entry.baselineText = storedText
+      entry.baselineWireValue = storedWire
+      entry.cleanRevision = entry.revision
+      entry.dirty = false
+      entry.unanswered = []
+      entry.conflict = null
+      return 'clean_match'
+    }
+    if (fieldValuesEqual(field, storedWire, intent.expectedServerWire)) {
+      // Server still has the exact inspected value: promote it as baseline so Keep mine may write!
+      entry.baselineKnown = true
+      entry.baselineText = storedText
+      entry.baselineWireValue = storedWire
+      entry.conflict = null
+      entry.dirty = true
+      return 'keep_queued'
+    }
+    // Server changed AGAIN since user inspected the conflict: show the NEW choice!
+    entry.conflict = {
+      serverText: storedText,
+      serverWireValue: storedWire,
+      inspectedUpdatedAt: serverStamp,
+    }
+    entry.dirty = true
+    return 'conflict'
+  }
+
+  const draftWire = fieldWireValue(field, entry.draftText)
+
+  // Row 1: Stored equals current draft -> mark ONLY the matching revision clean.
+  // A GET proves equality but NEVER a local version step.
+  if (fieldValuesEqual(field, storedWire, draftWire)) {
+    entry.baselineKnown = true
+    entry.baselineText = storedText
+    entry.baselineWireValue = storedWire
+    entry.cleanRevision = entry.revision
+    entry.dirty = false
+    entry.unanswered = []
+    entry.conflict = null
+    return 'clean_match'
+  }
+
+  // Row 2: Stored equals any unanswered submission for this field -> adopt as baseline, keep later edits queued.
+  let matchedSubmissionRev = -1
+  for (const sub of entry.unanswered) {
+    if (fieldValuesEqual(field, storedWire, sub.wireValue)) {
+      if (sub.revision > matchedSubmissionRev) {
+        matchedSubmissionRev = sub.revision
+      }
+    }
+  }
+  if (matchedSubmissionRev >= 0) {
+    entry.baselineKnown = true
+    entry.baselineText = storedText
+    entry.baselineWireValue = storedWire
+    entry.cleanRevision = Math.max(entry.cleanRevision, matchedSubmissionRev)
+    entry.unanswered = entry.unanswered.filter((sub) => sub.revision > matchedSubmissionRev)
+    entry.conflict = null
+    entry.dirty = entry.revision > entry.cleanRevision
+    return 'adopted_unanswered'
+  }
+
+  // Row 3: Stored equals baseline, OR (baseline unknown AND stored value empty) -> keep current edit queued.
+  if (
+    (entry.baselineKnown && fieldValuesEqual(field, storedWire, entry.baselineWireValue))
+    || (!entry.baselineKnown && isFieldWireValueEmpty(field, storedWire))
+  ) {
+    entry.baselineKnown = true
+    entry.baselineText = storedText
+    entry.baselineWireValue = storedWire
+    entry.conflict = null
+    entry.dirty = true
+    return 'keep_queued'
+  }
+
+  // Row 4: Anything else -> retain both texts, lock ONLY this field, omit from writes, continue other fields.
+  entry.conflict = {
+    serverText: storedText,
+    serverWireValue: storedWire,
+    inspectedUpdatedAt: serverStamp,
+  }
+  entry.dirty = true
+  return 'conflict'
+}
+
+export class NotesSaveV2Controller {
+  private readonly deps: NotesSaveV2ControllerDeps
+  private readonly setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
+  private readonly clearTimer: (id: ReturnType<typeof setTimeout>) => void
+  private readonly debounceMs: number
+  private readonly savedIndicatorMs: number
+
+  private readonly decks = new Map<string, DeckState>()
+  private disposed = false
+  private attemptSeq = 0
+
+  // Active viewport / frame tracking (Rule 1: picture decides the order)
+  private activeDeckId: string | null = null
+  private frameGen = 0
+  private frameReady = false
+  private confirmSeq = 0
+  private selectionStatus: SelectionStatus = 'idle'
+  private selectionError: string | null = null
+  private confirmedOrder: StudioNativeSlideOrder | null = null
+  private structuralInFlightCount = 0
+  private pendingNavigationToken = 0
+  private activeNavigationToken: number | null = null
+
+  private lastReportedDirtyAny: boolean | null = null
+  private lastReportedDirtyCurrent: boolean | null = null
+
+  constructor(deps: NotesSaveV2ControllerDeps) {
+    this.deps = deps
+    this.setTimer = deps.setTimeoutFn ?? ((fn: () => void, ms: number) => setTimeout(fn, ms))
+    this.clearTimer = deps.clearTimeoutFn ?? ((id: ReturnType<typeof setTimeout>) => clearTimeout(id))
+    this.debounceMs = deps.debounceMs ?? NOTES_V2_DEBOUNCE_MS
+    this.savedIndicatorMs = deps.savedIndicatorMs ?? NOTES_V2_SAVED_INDICATOR_MS
+  }
+
+  private getOrCreateDeck(deckId: string): DeckState {
+    let deck = this.decks.get(deckId)
+    if (!deck) {
+      deck = createDeckState(deckId, deckId === this.activeDeckId ? this.frameGen : 0)
+      this.decks.set(deckId, deck)
+    }
+    return deck
+  }
+
+  private getOrCreateSlideEntries(
+    deck: DeckState,
+    slideId: string,
+  ): Record<NotesFieldKey, FieldEntry> {
+    let slide = deck.slides.get(slideId)
+    if (!slide) {
+      slide = {
+        script: createFieldEntry('script'),
+        speaker_notes: createFieldEntry('speaker_notes'),
+        references: createFieldEntry('references'),
+      }
+      deck.slides.set(slideId, slide)
+    }
+    return slide
+  }
+
+  private isDeckUnsavedOrInFlight(deck: DeckState): boolean {
+    if (deck.isWriting || deck.reloading) return true
+    for (const fields of deck.slides.values()) {
+      for (const key of NOTES_FIELD_KEYS) {
+        const e = fields[key]
+        if (e.dirty || e.conflict !== null || e.unanswered.length > 0 || e.keepMineIntent !== null) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  private hasDeckWritablePending(deck: DeckState): boolean {
+    if (deck.reloading || deck.deckMissing) return false
+    for (const fields of deck.slides.values()) {
+      for (const key of NOTES_FIELD_KEYS) {
+        const e = fields[key]
+        if (e.keepMineIntent !== null) return true
+        if (e.dirty && e.conflict === null) return true
+      }
+    }
+    return false
+  }
+
+  private hasUnknownBaselineDirty(deck: DeckState): boolean {
+    for (const fields of deck.slides.values()) {
+      for (const key of NOTES_FIELD_KEYS) {
+        const e = fields[key]
+        if (e.dirty && e.conflict === null && !e.baselineKnown) return true
+      }
+    }
+    return false
+  }
+
+  private hasDeckConflicts(deck: DeckState): boolean {
+    for (const fields of deck.slides.values()) {
+      for (const key of NOTES_FIELD_KEYS) {
+        if (fields[key].conflict !== null) return true
+      }
+    }
+    return false
+  }
+
+  public hasAnyUnsavedOrInFlight(): boolean {
+    for (const deck of this.decks.values()) {
+      if (this.isDeckUnsavedOrInFlight(deck)) return true
+    }
+    return false
+  }
+
+  public hasDeckUnsavedOrInFlight(deckId: string | null): boolean {
+    if (!deckId) return false
+    const deck = this.decks.get(deckId)
+    return deck ? this.isDeckUnsavedOrInFlight(deck) : false
+  }
+
+  public getDeckStateForTest(deckId: string): DeckState | undefined {
+    return this.decks.get(deckId)
+  }
+
+  private emit(): void {
+    if (this.disposed) return
+    const snapshot = this.getSnapshot()
+    const dirtyAny = snapshot.hasUnsavedOrInFlightAnyDeck
+    const dirtyCurrent = snapshot.hasUnsavedOrInFlightCurrentDeck
+    if (dirtyAny !== this.lastReportedDirtyAny || dirtyCurrent !== this.lastReportedDirtyCurrent) {
+      this.lastReportedDirtyAny = dirtyAny
+      this.lastReportedDirtyCurrent = dirtyCurrent
+      this.deps.onDirtyChange?.(dirtyAny, dirtyCurrent)
+    }
+    this.deps.onStateChange?.(snapshot)
+  }
+
+  public getSnapshot(): NotesV2Snapshot {
+    const deckId = this.activeDeckId
+    const deck = deckId ? this.decks.get(deckId) ?? null : null
+    const confirmedSlideIds = this.confirmedOrder ? [...this.confirmedOrder.slideIds] : []
+    const confirmedVisualIndex = this.confirmedOrder ? this.confirmedOrder.currentVisualIndex : null
+    const activeSlideId =
+      this.selectionStatus === 'confirmed' && this.confirmedOrder
+        ? this.confirmedOrder.slideIds[this.confirmedOrder.currentVisualIndex] ?? null
+        : null
+
+    const activeEntries =
+      deck && activeSlideId ? deck.slides.get(activeSlideId) ?? null : null
+
+    const activeDraft = {
+      script: activeEntries?.script.draftText ?? '',
+      notes: activeEntries?.speaker_notes.draftText ?? '',
+      references: activeEntries?.references.draftText ?? '',
+    }
+
+    const allConflicts: NotesV2ConflictView[] = []
+    const activeFieldConflicts: NotesV2Snapshot['activeFieldConflicts'] = {
+      script: null,
+      notes: null,
+      references: null,
+    }
+    const copyableDrafts: NotesV2Snapshot['copyableDrafts'] = []
+
+    if (deck) {
+      for (const [slideId, fields] of deck.slides.entries()) {
+        const frameIdx = confirmedSlideIds.indexOf(slideId)
+        const frameSlideNumber = frameIdx >= 0 ? frameIdx + 1 : null
+        for (const key of NOTES_FIELD_KEYS) {
+          const entry = fields[key]
+          if (entry.dirty || entry.conflict !== null) {
+            copyableDrafts.push({
+              slideId,
+              frameSlideNumber,
+              field: key,
+              label: fieldDisplayLabel(key),
+              text: entry.draftText,
+            })
+          }
+          if (entry.conflict) {
+            const label = fieldDisplayLabel(key)
+            const tab = fieldKeyToTabKey(key)
+            const title =
+              frameSlideNumber !== null
+                ? `Slide ${frameSlideNumber} · ${label} changed elsewhere`
+                : `${label} changed elsewhere`
+            const view: NotesV2ConflictView = {
+              deckId: deck.deckId,
+              slideId,
+              field: key,
+              tab,
+              fieldLabel: label,
+              frameSlideNumber,
+              frameVisualIndex: frameIdx >= 0 ? frameIdx : null,
+              title,
+              draftText: entry.draftText,
+              serverText: entry.conflict.serverText,
+              inspectedUpdatedAt: entry.conflict.inspectedUpdatedAt,
+              isOnActiveSlide: activeSlideId !== null && slideId === activeSlideId,
+            }
+            allConflicts.push(view)
+            if (view.isOnActiveSlide) {
+              activeFieldConflicts[tab] = view
+            }
+          }
+        }
+      }
+    }
+
+    const saveState: SaveUiState = deck ? deck.saveState : 'idle'
+    const deckMissing = Boolean(deck?.deckMissing)
+    const reloading = Boolean(deck?.reloading)
+    const lastError = deck?.lastError ?? null
+    const hasUnsavedCurrent = deck ? this.isDeckUnsavedOrInFlight(deck) : false
+    const hasUnsavedAny = this.hasAnyUnsavedOrInFlight()
+
+    const canRetryOrder = Boolean(deckId && this.selectionStatus === 'error')
+    const canRetrySync = Boolean(
+      deck
+      && (deck.deckMissing
+        || deck.saveState === 'error'
+        || deck.lastError !== null
+        || deck.needsReadBeforeWrite),
+    )
+
+    const inputDisabled =
+      !deckId
+      || this.selectionStatus !== 'confirmed'
+      || !activeSlideId
+      || reloading
+      || deckMissing
+
+    return {
+      presentationId: deckId,
+      selectionStatus: this.selectionStatus,
+      selectionError: this.selectionError,
+      confirmedSlideIds,
+      confirmedVisualIndex,
+      activeSlideId,
+      activeDraft,
+      activeFieldConflicts,
+      allConflicts,
+      removedNotices: deck ? deck.removedNotices.map((n) => ({ ...n, fields: n.fields.map((f) => ({ ...f })) })) : [],
+      saveState,
+      lastError,
+      deckMissing,
+      reloading,
+      hasUnsavedOrInFlightCurrentDeck: hasUnsavedCurrent,
+      hasUnsavedOrInFlightAnyDeck: hasUnsavedAny,
+      canRetrySync,
+      canRetryOrder,
+      inputDisabled,
+      copyableDrafts,
+    }
+  }
+
+  // ==========================================================================
+  // Rule 1: Frame & Lifecycle Coordination
+  // ==========================================================================
+
+  /**
+   * Switch active deck (e.g. presentationId prop changed).
+   * Keeps the previous deck completely isolated and triggers flush if it has pending work.
+   */
+  public setActiveDeck(nextDeckId: string | null, options?: { ready?: boolean }): void {
+    if (this.disposed) return
+    const prevDeckId = this.activeDeckId
+    if (prevDeckId === nextDeckId) {
+      if (options?.ready !== undefined && options.ready !== this.frameReady) {
+        this.frameReady = options.ready
+        if (nextDeckId && this.frameReady) {
+          void this.confirmFrame('ready', { alsoReadDeck: true })
+        }
+      }
+      return
+    }
+
+    // Flush the outgoing deck's debounced timer straight away (isolated on its own DeckState!)
+    if (prevDeckId) {
+      const prevDeck = this.decks.get(prevDeckId)
+      if (prevDeck) {
+        if (prevDeck.debounceTimer !== null) {
+          this.clearTimer(prevDeck.debounceTimer)
+          prevDeck.debounceTimer = null
+        }
+        if (this.hasDeckWritablePending(prevDeck)) {
+          void this.drainDeck(prevDeckId)
+        }
+      }
+    }
+
+    this.activeDeckId = nextDeckId
+    this.frameGen += 1
+    this.confirmSeq += 1
+    this.confirmedOrder = null
+    this.selectionError = null
+    this.structuralInFlightCount = 0
+    this.activeNavigationToken = null
+    this.frameReady = Boolean(options?.ready)
+
+    if (!nextDeckId) {
+      this.selectionStatus = 'idle'
+      this.emit()
+      return
+    }
+
+    const nextDeck = this.getOrCreateDeck(nextDeckId)
+    nextDeck.frameGen = this.frameGen
+    this.selectionStatus = 'confirming'
+    this.emit()
+
+    if (this.frameReady) {
+      void this.confirmFrame('deck-switch', { alsoReadDeck: true })
+    } else {
+      // Even before iframe ready, kick off initial deck GET if not yet read so texts are ready.
+      if (!nextDeck.hasCompletedRead && !nextDeck.deckMissing) {
+        void this.fetchDeck(nextDeckId, { reason: 'initial' })
+      }
+    }
+  }
+
+  /**
+   * Called when the editing iframe loads / becomes ready (new frame lifetime or automatic URL change).
+   * NEVER discards drafts or conflicts — a new frame confirms its own selection and refreshes clean fields.
+   */
+  public onFrameReady(reason: 'ready' | 'automatic-refresh' = 'ready'): void {
+    if (this.disposed) return
+    this.frameReady = true
+    this.frameGen += 1
+    this.confirmSeq += 1
+    this.confirmedOrder = null
+    this.selectionError = null
+    this.structuralInFlightCount = 0
+    this.activeNavigationToken = null
+
+    if (!this.activeDeckId) {
+      this.selectionStatus = 'idle'
+      this.emit()
+      return
+    }
+
+    const deck = this.getOrCreateDeck(this.activeDeckId)
+    deck.frameGen = this.frameGen
+    this.selectionStatus = 'confirming'
+    this.emit()
+
+    void this.confirmFrame(reason, { alsoReadDeck: true })
+  }
+
+  /**
+   * Called when approvedIframeNavigationUrl changes on the SAME deck (automatic refresh / chat reload).
+   * Increments frame generation and freezes input until the new frame loads and confirms its own selection.
+   * NEVER clears drafts or conflicts!
+   */
+  public onAutomaticFrameAddressChange(isReadyNow = false): void {
+    if (this.disposed) return
+    this.frameGen += 1
+    this.confirmSeq += 1
+    this.confirmedOrder = null
+    this.selectionError = null
+    this.frameReady = isReadyNow
+    if (this.activeDeckId) {
+      const deck = this.getOrCreateDeck(this.activeDeckId)
+      deck.frameGen = this.frameGen
+      this.selectionStatus = 'confirming'
+      this.emit()
+      if (isReadyNow) {
+        void this.confirmFrame('automatic-refresh', { alsoReadDeck: true })
+      }
+    } else {
+      this.selectionStatus = 'idle'
+      this.emit()
+    }
+  }
+
+  /**
+   * Called when Director slideStructure / build / chat updates arrive.
+   * NEVER reassigns activeSlideId from slideStructure or slide count!
+   * Instead confirms the actual frame and reads fresh deck texts.
+   */
+  public onBuildOrChatChange(): void {
+    if (this.disposed || !this.activeDeckId) return
+    if (this.frameReady && this.structuralInFlightCount === 0) {
+      void this.confirmFrame('build-or-chat', { alsoReadDeck: true })
+    } else {
+      void this.fetchDeck(this.activeDeckId, { reason: 'build-or-chat' })
+    }
+  }
+
+  /**
+   * Called before dispatching goToSlide from the viewer.
+   * Freezes input while navigating and suppresses stale intermediate confirm replies.
+   */
+  public beginSelectionChange(): number {
+    this.pendingNavigationToken += 1
+    const token = this.pendingNavigationToken
+    this.activeNavigationToken = token
+    this.confirmSeq += 1
+    if (this.activeDeckId) {
+      this.selectionStatus = 'confirming'
+      this.selectionError = null
+      this.emit()
+    }
+    return token
+  }
+
+  /**
+   * Called after goToSlide settles (or on an external selection change reported by the frame).
+   */
+  public confirmSelectionChange(navigationToken?: number): void {
+    if (this.disposed || !this.activeDeckId) return
+    if (navigationToken !== undefined) {
+      if (this.activeNavigationToken !== navigationToken) return
+      this.activeNavigationToken = null
+    } else if (this.activeNavigationToken !== null) {
+      // A goToSlide navigation is currently in flight; wait for its completion confirm.
+      return
+    }
+    if (this.structuralInFlightCount > 0) return
+    if (!this.frameReady) {
+      this.selectionStatus = 'confirming'
+      this.emit()
+      return
+    }
+    void this.confirmFrame('selection', { alsoReadDeck: false })
+  }
+
+  /**
+   * Called when a structural viewer command starts (move, add, duplicate, delete).
+   * Freezes input during uncertain selection, keeps drafts, and NEVER blocks slide movement.
+   */
+  public beginStructuralChange(
+    kind: 'move' | 'add' | 'duplicate' | 'delete',
+  ): StructuralMutationHandle {
+    const startDeckId = this.activeDeckId
+    const startFrameGen = this.frameGen
+    const previousConfirmed = this.confirmedOrder
+      ? {
+          nativeCount: this.confirmedOrder.nativeCount,
+          currentVisualIndex: this.confirmedOrder.currentVisualIndex,
+          slideIds: [...this.confirmedOrder.slideIds],
+        }
+      : null
+    const previousStatus = this.selectionStatus
+    const previousError = this.selectionError
+    let settled = false
+
+    this.structuralInFlightCount += 1
+    this.confirmSeq += 1
+    const startConfirmSeq = this.confirmSeq
+
+    if (this.activeDeckId) {
+      this.selectionStatus = 'confirming'
+      this.selectionError = null
+      this.emit()
+    }
+
+    return {
+      succeeded: () => {
+        if (settled) return
+        settled = true
+        this.structuralInFlightCount = Math.max(0, this.structuralInFlightCount - 1)
+        if (this.disposed) return
+        // If frame changed or deck changed or a newer structural mutation superseded us, ignore.
+        if (this.activeDeckId !== startDeckId || this.frameGen !== startFrameGen) return
+        if (this.structuralInFlightCount > 0 || this.confirmSeq !== startConfirmSeq) return
+        void this.confirmFrame(kind, { alsoReadDeck: true })
+      },
+      failed: ({ refused, ambiguous }) => {
+        if (settled) return
+        settled = true
+        this.structuralInFlightCount = Math.max(0, this.structuralInFlightCount - 1)
+        if (this.disposed) return
+        if (this.activeDeckId !== startDeckId || this.frameGen !== startFrameGen) return
+        if (this.structuralInFlightCount > 0 || this.confirmSeq !== startConfirmSeq) return
+
+        if (refused && !ambiguous) {
+          // Rule 1: On refusal retain previous confirmed selection if frame is unchanged.
+          // Never claim confirmed if selection was NOT previously confirmed!
+          if (previousStatus === 'confirmed' && previousConfirmed) {
+            this.confirmedOrder = previousConfirmed
+            this.selectionStatus = 'confirmed'
+            this.selectionError = null
+          } else {
+            this.confirmedOrder = null
+            this.selectionStatus = previousStatus === 'error' ? 'error' : 'error'
+            this.selectionError = previousError ?? 'Could not confirm which slide is shown.'
+          }
+          this.emit()
+          return
+        }
+
+        // Ambiguous failure or timeout: read the actual frame again to be certain.
+        void this.confirmFrame(`${kind}-recovery`, { alsoReadDeck: false })
+      },
+    }
+  }
+
+  /**
+   * Request `composeGetState` from the trusted viewer command path and validate via
+   * `parseStudioNativeSlideOrder`. Tagged with (deckId, frameGen, requestSeq); late replies ignored.
+   */
+  public async confirmFrame(
+    reason: string,
+    options?: { alsoReadDeck?: boolean },
+  ): Promise<boolean> {
+    if (this.disposed || !this.activeDeckId) return false
+    const deckId = this.activeDeckId
+    const frameGen = this.frameGen
+    const requestSeq = ++this.confirmSeq
+
+    this.selectionStatus = 'confirming'
+    this.selectionError = null
+    this.emit()
+
+    const deck = this.getOrCreateDeck(deckId)
+    if (options?.alsoReadDeck && !deck.reloading) {
+      void this.fetchDeck(deckId, { reason })
+    }
+
+    let receipt: unknown = null
+    let failedMessage: string | null = null
+    try {
+      receipt = await this.deps.readFrameState()
+    } catch (error) {
+      failedMessage = error instanceof Error ? error.message : 'Slide identity request failed'
+    }
+
+    if (this.disposed) return false
+    // Ignore late or retired replies (different deck, frame generation, or superseded request number).
+    if (
+      this.activeDeckId !== deckId
+      || this.frameGen !== frameGen
+      || this.confirmSeq !== requestSeq
+    ) {
+      return false
+    }
+
+    const order = parseStudioNativeSlideOrder(receipt)
+    if (!order) {
+      this.confirmedOrder = null
+      this.selectionStatus = 'error'
+      this.selectionError = failedMessage
+        ? `Could not confirm the slide on screen (${failedMessage}).`
+        : 'Could not confirm which slide is on screen. Retry to continue editing.'
+      this.emit()
+      return false
+    }
+
+    this.confirmedOrder = order
+    this.selectionStatus = 'confirmed'
+    this.selectionError = null
+    this.emit()
+
+    // Ensure at least one initial deck GET has been requested for this deck.
+    if (!deck.hasCompletedRead && !deck.reloading && !deck.deckMissing && !options?.alsoReadDeck) {
+      void this.fetchDeck(deckId, { reason: 'after-confirm' })
+    }
+    return true
+  }
+
+  public retryFrameConfirmation(): void {
+    if (this.disposed || !this.activeDeckId) return
+    void this.confirmFrame('retry', { alsoReadDeck: true })
+  }
+
+  // ==========================================================================
+  // User Editing (increment revision, 800 ms debounce, stable ID only)
+  // ==========================================================================
+
+  public editActiveField(field: NotesFieldKey, value: string): boolean {
+    if (this.disposed) return false
+    if (!this.activeDeckId || this.selectionStatus !== 'confirmed' || !this.confirmedOrder) {
+      return false
+    }
+    const deck = this.decks.get(this.activeDeckId)
+    if (!deck || deck.reloading || deck.deckMissing) return false
+    const slideId = this.confirmedOrder.slideIds[this.confirmedOrder.currentVisualIndex]
+    if (!slideId) return false
+    return this.editField(this.activeDeckId, slideId, field, value)
+  }
+
+  public editField(deckId: string, slideId: string, field: NotesFieldKey, value: string): boolean {
+    if (this.disposed || !deckId || !slideId) return false
+    const deck = this.getOrCreateDeck(deckId)
+    if (deck.reloading || deck.deckMissing) return false
+
+    const slide = this.getOrCreateSlideEntries(deck, slideId)
+    const entry = slide[field]
+
+    entry.draftText = value
+    entry.revision += 1
+    entry.dirty = true
+    // If the user edits a field that was previously in a keepMineIntent, clear stale intent
+    // (the field remains locked if conflict !== null so they can explicitly click Keep mine).
+    if (entry.conflict !== null) {
+      entry.keepMineIntent = null
+    }
+
+    // Cancel any "Saved" fade timer on new edit.
+    if (deck.savedIndicatorTimer !== null) {
+      this.clearTimer(deck.savedIndicatorTimer)
+      deck.savedIndicatorTimer = null
+    }
+    if (deck.saveState === 'saved') {
+      deck.saveState = 'idle'
+    }
+    deck.immediate409RetryUsed = false
+
+    this.emit()
+
+    // Only schedule debounced save if this field is NOT locked in a conflict
+    // (or if other unlocked fields on this deck are dirty).
+    if (entry.conflict === null) {
+      this.scheduleDebounce(deckId)
+    }
+    return true
+  }
+
+  private scheduleDebounce(deckId: string): void {
+    const deck = this.decks.get(deckId)
+    if (!deck || deck.reloading || deck.deckMissing) return
+    if (deck.debounceTimer !== null) {
+      this.clearTimer(deck.debounceTimer)
+      deck.debounceTimer = null
+    }
+    const expectedReloadGen = deck.reloadGen
+    deck.debounceTimer = this.setTimer(() => {
+      deck.debounceTimer = null
+      if (this.disposed || deck.reloadGen !== expectedReloadGen || deck.reloading || deck.deckMissing) {
+        return
+      }
+      void this.drainDeck(deckId)
+    }, this.debounceMs)
+  }
+
+  private scheduleBackoffRetry(deckId: string, baseMs: number): void {
+    const deck = this.decks.get(deckId)
+    if (!deck || deck.reloading || deck.deckMissing) return
+    if (deck.retryTimer !== null) {
+      this.clearTimer(deck.retryTimer)
+      deck.retryTimer = null
+    }
+    const delay = Math.min(
+      NOTES_V2_MAX_BACKOFF_MS,
+      baseMs * Math.pow(2, Math.min(deck.backoffAttempts, 3)),
+    )
+    deck.backoffAttempts += 1
+    const expectedReloadGen = deck.reloadGen
+    deck.retryTimer = this.setTimer(() => {
+      deck.retryTimer = null
+      if (this.disposed || deck.reloadGen !== expectedReloadGen || deck.reloading || deck.deckMissing) {
+        return
+      }
+      void this.drainDeck(deckId)
+    }, delay)
+  }
+
+  // ==========================================================================
+  // Rule 2: Authoritative Deck Read (discard stale, compare ALL pending fields)
+  // ==========================================================================
+
+  public async fetchDeck(
+    deckId: string,
+    options?: { reason?: string; forceEvenIfMissing?: boolean; allowCoalesce?: boolean },
+  ): Promise<'ok' | 'stale' | 'stale_refused_stamp' | 'not_found' | 'error'> {
+    if (this.disposed) return 'stale'
+    const deck = this.getOrCreateDeck(deckId)
+    if (deck.reloading && options?.reason !== 'confirmed-reload') return 'stale'
+    if (deck.deckMissing && !options?.forceEvenIfMissing) return 'not_found'
+
+    // If caller only needs an initial read (not a fresh post-409/structural read) and an identical
+    // read is already in flight for the exact same (saveSeq, frameGen, reloadGen), coalesce onto it.
+    if (
+      options?.allowCoalesce
+      && deck.inFlightRead
+      && deck.inFlightRead.saveSeq === deck.confirmedSaveSeq
+      && deck.inFlightRead.frameGen === deck.frameGen
+      && deck.inFlightRead.reloadGen === deck.reloadGen
+    ) {
+      return deck.inFlightRead.promise
+    }
+
+    // Rule 2: Record confirmed-save counter, frame generation, reload generation, and read number at GET start.
+    const startSaveSeq = deck.confirmedSaveSeq
+    const startFrameGen = deck.frameGen
+    const startReloadGen = deck.reloadGen
+    const readSeq = ++deck.latestReadSeq
+
+    const runRead = async (): Promise<'ok' | 'stale' | 'stale_refused_stamp' | 'not_found' | 'error'> => {
+      const result = await this.deps.getPresentation(deckId)
+
+      if (this.disposed) return 'stale'
+      // Discard entire reply if context retired (confirmed reload or frame change) or superseded by newer GET.
+      if (deck.reloadGen !== startReloadGen) return 'stale'
+      if (deck.latestReadSeq !== readSeq) return 'stale'
+      if (deck.frameGen !== startFrameGen) {
+        // Frame generation moved while GET was in flight: discard and re-read if still active/needed.
+        if (this.activeDeckId === deckId && !deck.reloading) {
+          void this.fetchDeck(deckId, { reason: 'after-retired-frame-get' })
+        }
+        return 'stale'
+      }
+      if (deck.confirmedSaveSeq !== startSaveSeq) {
+        // Rule 2: Overtaken by an acknowledged save -> discard ENTIRE reply including stamp!
+        // Request one fresh read if still needed (e.g. structural refresh or needsReadBeforeWrite).
+        const stillNeedsFreshRead =
+          deck.needsReadBeforeWrite
+          || options?.reason === 'move'
+          || options?.reason === 'add'
+          || options?.reason === 'duplicate'
+          || options?.reason === 'delete'
+          || options?.reason === 'build-or-chat'
+          || options?.reason === 'automatic-refresh'
+          || options?.reason === 'ready'
+          || options?.reason === 'retry'
+          || options?.reason === 'external-write'
+        if (stillNeedsFreshRead && !deck.reloading) {
+          void this.fetchDeck(deckId, { reason: 'after-overtaken-get' })
+        }
+        return 'stale'
+      }
+
+      if (result.kind === 'not_found') {
+        // Rule 4: Whole deck missing -> stop automatic retries, keep drafts selectable to copy, offer Retry.
+        deck.deckMissing = true
+        deck.lastError = 'This deck could not be found. Your drafts were kept so you can copy them.'
+        deck.saveState = 'error'
+        if (deck.debounceTimer !== null) {
+          this.clearTimer(deck.debounceTimer)
+          deck.debounceTimer = null
+        }
+        if (deck.retryTimer !== null) {
+          this.clearTimer(deck.retryTimer)
+          deck.retryTimer = null
+        }
+        this.emit()
+        return 'not_found'
+      }
+
+      if (result.kind === 'error') {
+        // Incomplete or failed read NEVER proves deletion!
+        // Always surface Not saved + Retry on read failure/timeout (Rule 3: 15 s bound + Retry).
+        deck.lastError = result.timedOut
+          ? 'Timed out reading notes from server.'
+          : result.message || 'Could not load notes from server.'
+        deck.saveState = 'error'
+        this.emit()
+        return 'error'
+      }
+
+      // Complete deck read succeeded (200 with slides array).
+      deck.deckMissing = false
+      deck.lastError = null
+      const presentation = result.presentation
+      const serverStamp =
+        typeof presentation.updated_at === 'string' && presentation.updated_at.trim().length > 0
+          ? presentation.updated_at
+          : null
+
+      // Rule 2: If GET still returns the exact stamp refused by 409, do NOT retry that write!
+      if (deck.refusedStamp !== null && serverStamp === deck.refusedStamp) {
+        deck.saveState = 'syncing'
+        this.emit()
+        return 'stale_refused_stamp'
+      }
+
+      // Build stable-ID map of returned slides (NEVER merge or reorder by index!).
+      const serverSlidesById = new Map<string, ExtractedStoredSlide>()
+      const rawSlides = Array.isArray(presentation.slides) ? presentation.slides : []
+      for (const raw of rawSlides) {
+        const extracted = extractStoredSlideFields(raw)
+        if (extracted) {
+          serverSlidesById.set(extracted.slideId, extracted)
+        }
+      }
+
+      // Rule 4: Fresh complete deck read confirming slide deletion -> stop that ID's writes,
+      // remove its locks and dirty count, and show "Slide removed. Your text was not saved."
+      // with selectable unsaved text until dismissed. Never attach to neighbour.
+      for (const [existingSlideId, fields] of [...deck.slides.entries()]) {
+        if (serverSlidesById.has(existingSlideId)) continue
+        const unsavedFields: RemovedSlideNotice['fields'] = []
+        for (const key of NOTES_FIELD_KEYS) {
+          const entry = fields[key]
+          if (entry.dirty || entry.conflict !== null || entry.unanswered.length > 0) {
+            unsavedFields.push({
+              field: key,
+              label: fieldDisplayLabel(key),
+              text: entry.draftText,
+            })
+          }
+        }
+        deck.slides.delete(existingSlideId)
+        if (unsavedFields.length > 0) {
+          const existingIdx = deck.removedNotices.findIndex((n) => n.slideId === existingSlideId)
+          if (existingIdx >= 0) {
+            deck.removedNotices[existingIdx] = { slideId: existingSlideId, fields: unsavedFields }
+          } else {
+            deck.removedNotices.push({ slideId: existingSlideId, fields: unsavedFields })
+          }
+        }
+      }
+
+      // Rule 2 & Rule 3: Compare EVERY pending field on EVERY slide BEFORE adopting the server stamp!
+      // (Synchronous after await, rechecking current revision & draftText on every field.)
+      for (const [slideId, storedSlide] of serverSlidesById.entries()) {
+        const slideEntries = this.getOrCreateSlideEntries(deck, slideId)
+        for (const key of NOTES_FIELD_KEYS) {
+          const entry = slideEntries[key]
+          const storedText = key === 'references' ? storedSlide.referencesText : storedSlide[key]
+          const storedWire: FieldWireValue = key === 'references' ? storedSlide.references : storedSlide[key]
+          const isPending =
+            entry.dirty
+            || entry.conflict !== null
+            || entry.unanswered.length > 0
+            || entry.keepMineIntent !== null
+
+          if (!isPending) {
+            entry.baselineKnown = true
+            entry.baselineText = storedText
+            entry.baselineWireValue = storedWire
+            entry.draftText = storedText
+            entry.cleanRevision = entry.revision
+            entry.dirty = false
+            entry.conflict = null
+          } else {
+            reconcileFieldAgainstStored(key, entry, storedText, storedWire, serverStamp ?? '')
+          }
+        }
+      }
+
+      // Adopt the compared server stamp AFTER comparing every pending field on every slide.
+      if (serverStamp) {
+        deck.updatedAt = serverStamp
+      }
+      deck.refusedStamp = null
+      deck.needsReadBeforeWrite = false
+      deck.hasCompletedRead = true
+
+      if (!this.hasDeckWritablePending(deck) && !deck.isWriting) {
+        if (deck.saveState === 'error' || deck.saveState === 'syncing') {
+          deck.saveState = 'idle'
+        }
+      }
+
+      this.emit()
+
+      // If clean/safe pending edits exist and writer is idle (and no debounce timer is waiting), drain.
+      if (
+        !deck.isWriting
+        && !deck.reloading
+        && !deck.deckMissing
+        && deck.debounceTimer === null
+        && this.hasDeckWritablePending(deck)
+        && options?.reason !== 'drain-pre-read'
+        && options?.reason !== 'drain-409'
+        && options?.reason !== 'drain-404'
+        && options?.reason !== 'keep-mine-read'
+      ) {
+        void this.drainDeck(deckId)
+      }
+
+      return 'ok'
+    }
+
+    const readPromise = runRead().finally(() => {
+      if (deck.inFlightRead?.promise === readPromise) {
+        deck.inFlightRead = null
+      }
+    })
+    deck.inFlightRead = {
+      saveSeq: startSaveSeq,
+      frameGen: startFrameGen,
+      reloadGen: startReloadGen,
+      promise: readPromise,
+    }
+    return readPromise
+  }
+
+  // ==========================================================================
+  // Single Writer Per Deck (Rule 2, Rule 3, Existing Save Contract)
+  // ==========================================================================
+
+  private pickNextSafeSlideJob(deck: DeckState): {
+    slideId: string
+    fields: SlideNarrationFields
+    sentFields: Array<{
+      field: NotesFieldKey
+      draftText: string
+      wireValue: FieldWireValue
+      revision: number
+      attemptId: number
+    }>
+    requiresKeepMineRead: boolean
+  } | null {
+    for (const [slideId, entries] of deck.slides.entries()) {
+      // If any field on this slide has a keepMineIntent waiting for stamp/value check, handle it first.
+      for (const key of NOTES_FIELD_KEYS) {
+        const e = entries[key]
+        if (e.keepMineIntent) {
+          const intent = e.keepMineIntent
+          const needsRead =
+            deck.needsReadBeforeWrite
+            || !deck.updatedAt
+            || deck.updatedAt !== intent.expectedInspectedStamp
+          if (needsRead) {
+            return { slideId, fields: {}, sentFields: [], requiresKeepMineRead: true }
+          }
+          // Current stamp matches inspected stamp exactly: promote inspected value as baseline and unlock!
+          e.baselineKnown = true
+          e.baselineText = intent.expectedServerText
+          e.baselineWireValue = intent.expectedServerWire
+          e.conflict = null
+          e.keepMineIntent = null
+          e.dirty = !fieldValuesEqual(key, intent.expectedServerWire, fieldWireValue(key, e.draftText))
+          if (!e.dirty) {
+            e.cleanRevision = e.revision
+            e.unanswered = []
+          }
+        }
+      }
+
+      const payload: SlideNarrationFields = {}
+      const sentFields: Array<{
+        field: NotesFieldKey
+        draftText: string
+        wireValue: FieldWireValue
+        revision: number
+        attemptId: number
+      }> = []
+
+      for (const key of NOTES_FIELD_KEYS) {
+        const entry = entries[key]
+        if (!entry.dirty || entry.conflict !== null) continue
+        const wire = fieldWireValue(key, entry.draftText)
+        if (key === 'script') payload.script = wire as string
+        else if (key === 'speaker_notes') payload.speaker_notes = wire as string
+        else payload.references = wire as string[]
+        sentFields.push({
+          field: key,
+          draftText: entry.draftText,
+          wireValue: wire,
+          revision: entry.revision,
+          attemptId: ++this.attemptSeq,
+        })
+      }
+
+      if (sentFields.length > 0) {
+        return { slideId, fields: payload, sentFields, requiresKeepMineRead: false }
+      }
+    }
+    return null
+  }
+
+  public async drainDeck(deckId: string): Promise<void> {
+    if (this.disposed) return
+    const deck = this.decks.get(deckId)
+    if (!deck || deck.isWriting || deck.reloading || deck.deckMissing) return
+    if (!this.hasDeckWritablePending(deck) && !deck.needsReadBeforeWrite) return
+
+    deck.isWriting = true
+    if (deck.retryTimer !== null) {
+      this.clearTimer(deck.retryTimer)
+      deck.retryTimer = null
+    }
+    if (deck.savedIndicatorTimer !== null) {
+      this.clearTimer(deck.savedIndicatorTimer)
+      deck.savedIndicatorTimer = null
+    }
+
+    const expectedReloadGen = deck.reloadGen
+    const isValid = () => !this.disposed && deck.reloadGen === expectedReloadGen && !deck.reloading
+
+    const run = async (): Promise<void> => {
+      let anyConfirmedSaveInPass = false
+      let shouldScheduleBackoff: number | null = null
+
+      try {
+        while (isValid() && !deck.deckMissing) {
+          // Rule 2 & 3: Always read & compare before dispatching if we lack a stamp, have never
+          // completed a read, have a refused stamp awaiting fresh GET, have any dirty field with an
+          // unknown baseline, or had an uncertain result.
+          if (
+            !deck.updatedAt
+            || !deck.hasCompletedRead
+            || deck.needsReadBeforeWrite
+            || deck.refusedStamp !== null
+            || this.hasUnknownBaselineDirty(deck)
+          ) {
+            const coalesceInitial = !deck.hasCompletedRead && !deck.needsReadBeforeWrite && deck.refusedStamp === null
+            deck.saveState = 'syncing'
+            this.emit()
+            const readOutcome = await this.fetchDeck(deckId, {
+              reason: 'drain-pre-read',
+              allowCoalesce: coalesceInitial,
+            })
+            if (!isValid() || deck.deckMissing) return
+            if (readOutcome === 'stale') {
+              // Superseded or overtaken — loop will recheck.
+              continue
+            }
+            if (readOutcome === 'stale_refused_stamp') {
+              shouldScheduleBackoff = NOTES_V2_CONFLICT_BACKOFF_BASE_MS
+              return
+            }
+            if (readOutcome === 'error') {
+              deck.saveState = 'error'
+              shouldScheduleBackoff = NOTES_V2_ERROR_BACKOFF_BASE_MS
+              return
+            }
+            if (!deck.updatedAt) {
+              deck.saveState = 'error'
+              deck.lastError = 'Missing presentation version stamp.'
+              shouldScheduleBackoff = NOTES_V2_ERROR_BACKOFF_BASE_MS
+              return
+            }
+          }
+
+          const job = this.pickNextSafeSlideJob(deck)
+          if (!job) break
+
+          if (job.requiresKeepMineRead) {
+            deck.saveState = 'syncing'
+            this.emit()
+            const readOutcome = await this.fetchDeck(deckId, { reason: 'keep-mine-read' })
+            if (!isValid() || deck.deckMissing) return
+            if (readOutcome === 'stale') continue
+            if (readOutcome === 'stale_refused_stamp') {
+              shouldScheduleBackoff = NOTES_V2_CONFLICT_BACKOFF_BASE_MS
+              return
+            }
+            if (readOutcome === 'error') {
+              deck.saveState = 'error'
+              shouldScheduleBackoff = NOTES_V2_ERROR_BACKOFF_BASE_MS
+              return
+            }
+            continue
+          }
+
+          const expectedStamp = deck.updatedAt
+          const dispatchFrameGen = deck.frameGen
+          const dispatchFrameToken = this.deps.getCurrentFrameToken?.()
+          const slideEntries = deck.slides.get(job.slideId)
+          if (!slideEntries) continue
+
+          // Rule 3: Record each sent value and revision BEFORE dispatch.
+          for (const sf of job.sentFields) {
+            slideEntries[sf.field].unanswered.push({
+              attemptId: sf.attemptId,
+              revision: sf.revision,
+              draftText: sf.draftText,
+              wireValue: sf.wireValue,
+              expectedUpdatedAt: expectedStamp,
+            })
+          }
+
+          deck.saveState = 'saving'
+          deck.lastError = null
+          this.emit()
+
+          const patchResult = await this.deps.updateSlideNarration(
+            deckId,
+            job.slideId,
+            job.fields,
+            expectedStamp,
+            { timeoutMs: NOTES_V2_REQUEST_TIMEOUT_MS },
+          )
+
+          if (!isValid()) {
+            // Confirmed reload invalidated this write's callbacks! Never touch state or relay step!
+            return
+          }
+
+          const retireAttemptIds = () => {
+            const curSlide = deck.slides.get(job.slideId)
+            if (!curSlide) return
+            const ids = new Set(job.sentFields.map((s) => s.attemptId))
+            for (const sf of job.sentFields) {
+              curSlide[sf.field].unanswered = curSlide[sf.field].unanswered.filter(
+                (u) => !ids.has(u.attemptId),
+              )
+            }
+          }
+
+          if (patchResult.kind === 'ok') {
+            // Strict confirmed success: ok === true, matching slide_id, real updated_at.
+            deck.confirmedSaveSeq += 1
+            deck.updatedAt = patchResult.updatedAt
+            deck.refusedStamp = null
+            deck.backoffAttempts = 0
+            deck.immediate409RetryUsed = false
+            deck.errorToastShown = false
+            deck.lastError = null
+            anyConfirmedSaveInPass = true
+
+            const curSlide = deck.slides.get(job.slideId)
+            if (curSlide) {
+              for (const sf of job.sentFields) {
+                const entry = curSlide[sf.field]
+                entry.baselineKnown = true
+                entry.baselineText = sf.draftText
+                entry.baselineWireValue = sf.wireValue
+                entry.cleanRevision = Math.max(entry.cleanRevision, sf.revision)
+                // Retire submissions through that revision; keep any newer typing!
+                entry.unanswered = entry.unanswered.filter((u) => u.revision > sf.revision)
+                entry.dirty = entry.revision > entry.cleanRevision
+                if (!entry.dirty) {
+                  entry.unanswered = []
+                }
+              }
+            }
+
+            // Existing save contract: relay recordDeckVersionStep ONCE to the exact same current trusted edit frame.
+            const currentFrameToken = this.deps.getCurrentFrameToken?.()
+            if (
+              expectedStamp
+              && patchResult.updatedAt
+              && expectedStamp !== patchResult.updatedAt
+              && this.activeDeckId === deckId
+              && this.frameGen === dispatchFrameGen
+              && (this.deps.getCurrentFrameToken === undefined || currentFrameToken === dispatchFrameToken)
+            ) {
+              this.deps.relayDeckVersionStep({
+                deckId,
+                before: expectedStamp,
+                after: patchResult.updatedAt,
+                frameGen: dispatchFrameGen,
+              })
+            }
+
+            this.emit()
+
+            // If user typed newer characters while PATCH was in flight and debounce is running,
+            // stop immediate loop if debounce timer is pending so rapid typing stays debounced;
+            // otherwise continue draining other dirty slides immediately!
+            if (deck.debounceTimer !== null) {
+              // Check if any OTHER slide still has dirty fields ready to drain right now.
+              const nextJob = this.pickNextSafeSlideJob(deck)
+              if (!nextJob || nextJob.slideId === job.slideId) {
+                break
+              }
+            }
+            continue
+          }
+
+          if (patchResult.kind === 'conflict') {
+            // 409: Explicitly refused -> retire THIS attempt, never replay using 409 stamp alone!
+            retireAttemptIds()
+            deck.refusedStamp = expectedStamp
+            deck.saveState = 'syncing'
+            this.emit()
+
+            const readOutcome = await this.fetchDeck(deckId, { reason: 'drain-409' })
+            if (!isValid() || deck.deckMissing) return
+
+            if (readOutcome === 'stale_refused_stamp') {
+              // Rule 2: Read still returned the refused stamp -> do NOT retry that write; back off!
+              shouldScheduleBackoff = NOTES_V2_CONFLICT_BACKOFF_BASE_MS
+              return
+            }
+            if (readOutcome === 'error') {
+              deck.saveState = 'error'
+              shouldScheduleBackoff = NOTES_V2_ERROR_BACKOFF_BASE_MS
+              return
+            }
+            if (readOutcome === 'stale') {
+              continue
+            }
+
+            // Rule 3: After a 409 read and compare again. Retry a safe save ONCE immediately, then back off.
+            if (!this.hasDeckWritablePending(deck)) {
+              break
+            }
+            if (!deck.immediate409RetryUsed) {
+              deck.immediate409RetryUsed = true
+              continue
+            }
+            deck.saveState = 'syncing'
+            shouldScheduleBackoff = NOTES_V2_CONFLICT_BACKOFF_BASE_MS
+            return
+          }
+
+          if (patchResult.kind === 'not_found') {
+            // Rule 4: Slide 404 alone proves nothing! Retire refused attempt and do a fresh complete deck read.
+            retireAttemptIds()
+            deck.saveState = 'syncing'
+            this.emit()
+
+            const readOutcome = await this.fetchDeck(deckId, { reason: 'drain-404' })
+            if (!isValid() || deck.deckMissing) return
+            if (readOutcome === 'error') {
+              // Failed read NEVER proves deletion! Keep draft and offer Retry.
+              deck.saveState = 'error'
+              shouldScheduleBackoff = NOTES_V2_ERROR_BACKOFF_BASE_MS
+              return
+            }
+            // If slide was confirmed deleted by the fresh GET, fetchDeck removed it & posted the notice.
+            // Continue draining any remaining slides if present.
+            continue
+          }
+
+          if (patchResult.kind === 'refused') {
+            // Explicit non-409/404 client refusal (400/401/403/422): retire attempt, show Not saved + Retry.
+            retireAttemptIds()
+            deck.saveState = 'error'
+            deck.lastError = patchResult.message
+            this.emit()
+            if (!deck.errorToastShown) {
+              deck.errorToastShown = true
+              this.deps.onToast?.({
+                title: 'Failed to save notes',
+                description: patchResult.message || 'Your latest edits could not be saved.',
+                variant: 'destructive',
+              })
+            }
+            return
+          }
+
+          // Uncertain result (timeout, lost reply, network error, 5xx, unacknowledged 200):
+          // Rule 3: Keep ALL unanswered attempts! Read before any further dispatch for this deck!
+          // Show "Not saved" + Retry; never label saved!
+          deck.needsReadBeforeWrite = true
+          deck.saveState = 'error'
+          deck.lastError = patchResult.kind === 'uncertain' && patchResult.timedOut
+            ? 'Save timed out. Your text was kept.'
+            : patchResult.message || 'Could not confirm whether your notes saved.'
+          if (!deck.errorToastShown) {
+            deck.errorToastShown = true
+            this.deps.onToast?.({
+              title: 'Failed to save notes',
+              description: deck.lastError,
+              variant: 'destructive',
+            })
+          }
+          shouldScheduleBackoff = NOTES_V2_ERROR_BACKOFF_BASE_MS
+          this.emit()
+          return
+        }
+      } finally {
+        deck.isWriting = false
+        deck.inFlightWritePromise = null
+
+        if (isValid() && !deck.deckMissing) {
+          if (shouldScheduleBackoff !== null && (this.hasDeckWritablePending(deck) || deck.needsReadBeforeWrite)) {
+            this.scheduleBackoffRetry(deckId, shouldScheduleBackoff)
+          } else if (anyConfirmedSaveInPass && !this.hasDeckWritablePending(deck) && !deck.needsReadBeforeWrite) {
+            deck.saveState = 'saved'
+            deck.savedIndicatorTimer = this.setTimer(() => {
+              deck.savedIndicatorTimer = null
+              if (!this.disposed && deck.reloadGen === expectedReloadGen && deck.saveState === 'saved') {
+                deck.saveState = 'idle'
+                this.emit()
+              }
+            }, this.savedIndicatorMs)
+          } else if (!this.hasDeckWritablePending(deck) && !deck.needsReadBeforeWrite && deck.saveState !== 'error') {
+            deck.saveState = 'idle'
+          }
+          this.emit()
+        }
+      }
+    }
+
+    const promise = run()
+    deck.inFlightWritePromise = promise
+    await promise
+  }
+
+  // ==========================================================================
+  // Rule 4: Conflict Resolution, Go To Slide, Removed Notices, Retry
+  // ==========================================================================
+
+  public resolveKeepMine(deckId: string, slideId: string, field: NotesFieldKey): void {
+    if (this.disposed) return
+    const deck = this.decks.get(deckId)
+    if (!deck || deck.reloading || deck.deckMissing) return
+    const slide = deck.slides.get(slideId)
+    if (!slide) return
+    const entry = slide[field]
+    if (!entry.conflict) return
+
+    entry.keepMineIntent = {
+      expectedServerWire: entry.conflict.serverWireValue,
+      expectedServerText: entry.conflict.serverText,
+      expectedInspectedStamp: entry.conflict.inspectedUpdatedAt,
+      requestedAtRevision: entry.revision,
+    }
+    this.emit()
+    void this.drainDeck(deckId)
+  }
+
+  public resolveUseOther(deckId: string, slideId: string, field: NotesFieldKey): void {
+    if (this.disposed) return
+    const deck = this.decks.get(deckId)
+    if (!deck || deck.reloading) return
+    const slide = deck.slides.get(slideId)
+    if (!slide) return
+    const entry = slide[field]
+    if (!entry.conflict) return
+
+    // Rule 4: Take ONLY this field's displayed server value, clear its lock, keep unrelated edits & leave warning.
+    const chosenText = entry.conflict.serverText
+    const chosenWire = entry.conflict.serverWireValue
+    entry.baselineKnown = true
+    entry.baselineText = chosenText
+    entry.baselineWireValue = chosenWire
+    entry.draftText = chosenText
+    entry.cleanRevision = entry.revision
+    entry.dirty = false
+    entry.unanswered = []
+    entry.conflict = null
+    entry.keepMineIntent = null
+
+    if (!this.hasDeckWritablePending(deck) && !deck.isWriting && !this.hasDeckConflicts(deck) && !deck.needsReadBeforeWrite) {
+      deck.saveState = 'idle'
+    }
+    this.emit()
+  }
+
+  public goToConflictSlide(slideId: string): boolean {
+    if (this.disposed || !this.confirmedOrder) return false
+    const idx = this.confirmedOrder.slideIds.indexOf(slideId)
+    if (idx < 0) return false
+    this.deps.navigateToVisualIndex?.(idx)
+    return true
+  }
+
+  public dismissRemovedNotice(deckId: string, slideId: string): void {
+    if (this.disposed) return
+    const deck = this.decks.get(deckId)
+    if (!deck) return
+    deck.removedNotices = deck.removedNotices.filter((n) => n.slideId !== slideId)
+    this.emit()
+  }
+
+  public retryDeckSync(deckId: string): void {
+    if (this.disposed) return
+    const deck = this.decks.get(deckId)
+    if (!deck || deck.reloading) return
+    if (deck.retryTimer !== null) {
+      this.clearTimer(deck.retryTimer)
+      deck.retryTimer = null
+    }
+    deck.backoffAttempts = 0
+    deck.immediate409RetryUsed = false
+    deck.lastError = null
+
+    if (deck.deckMissing) {
+      void this.fetchDeck(deckId, { reason: 'retry', forceEvenIfMissing: true }).then((outcome) => {
+        if (outcome === 'ok' && !this.disposed && this.hasDeckWritablePending(deck)) {
+          void this.drainDeck(deckId)
+        }
+      })
+      return
+    }
+
+    if (this.hasDeckWritablePending(deck) || deck.needsReadBeforeWrite) {
+      void this.drainDeck(deckId)
+    } else {
+      void this.fetchDeck(deckId, { reason: 'retry' })
+    }
+  }
+
+  // ==========================================================================
+  // Rule 3: Explicit Confirmed Reload Deck (ONLY thing that clears drafts/conflicts)
+  // ==========================================================================
+
+  public async confirmReloadDeck(deckId: string): Promise<void> {
+    if (this.disposed || !deckId) return
+    const deck = this.getOrCreateDeck(deckId)
+
+    // 1. Invalidate ALL old callbacks and timers for THIS deck only.
+    deck.reloadGen += 1
+    const myReloadGen = deck.reloadGen
+    if (deck.debounceTimer !== null) {
+      this.clearTimer(deck.debounceTimer)
+      deck.debounceTimer = null
+    }
+    if (deck.retryTimer !== null) {
+      this.clearTimer(deck.retryTimer)
+      deck.retryTimer = null
+    }
+    if (deck.savedIndicatorTimer !== null) {
+      this.clearTimer(deck.savedIndicatorTimer)
+      deck.savedIndicatorTimer = null
+    }
+
+    const pendingInFlight = deck.inFlightWritePromise
+
+    // 2. Clear this deck's drafts, conflicts, unanswered submissions, and removed notices together.
+    deck.slides.clear()
+    deck.removedNotices = []
+    deck.updatedAt = null
+    deck.needsReadBeforeWrite = false
+    deck.refusedStamp = null
+    deck.deckMissing = false
+    deck.lastError = null
+    deck.hasCompletedRead = false
+    deck.backoffAttempts = 0
+    deck.immediate409RetryUsed = false
+    deck.errorToastShown = false
+    deck.reloading = true
+    deck.saveState = 'syncing'
+    this.emit()
+
+    // 3. Wait for any in-flight write for this deck to settle before reading current saved state.
+    if (pendingInFlight) {
+      try {
+        await pendingInFlight
+      } catch {
+        /* ignore settled error from discarded generation */
+      }
+    }
+
+    if (this.disposed || deck.reloadGen !== myReloadGen) return
+
+    // 4. Reload current saved state from server.
+    const outcome = await this.fetchDeck(deckId, {
+      reason: 'confirmed-reload',
+      forceEvenIfMissing: true,
+    })
+
+    if (this.disposed || deck.reloadGen !== myReloadGen) return
+
+    deck.reloading = false
+    if (outcome === 'ok') {
+      deck.saveState = 'idle'
+    }
+    this.emit()
+
+    if (this.activeDeckId === deckId && this.frameReady) {
+      void this.confirmFrame('confirmed-reload', { alsoReadDeck: false })
+    }
+  }
+
+  // ==========================================================================
+  // Existing Save Contract: Hidden-Tab Keepalive Flush (at most 1, < 60,000 bytes)
+  // ==========================================================================
+
+  public handleVisibilityHidden(): Promise<boolean> {
+    if (this.disposed) return Promise.resolve(false)
+
+    // Choose at most ONE idle, compared, ready notes PATCH across open decks (prefer active deck).
+    const candidateIds: string[] = []
+    if (this.activeDeckId && this.decks.has(this.activeDeckId)) {
+      candidateIds.push(this.activeDeckId)
+    }
+    for (const id of this.decks.keys()) {
+      if (id !== this.activeDeckId) candidateIds.push(id)
+    }
+
+    for (const deckId of candidateIds) {
+      const deck = this.decks.get(deckId)
+      if (!deck) continue
+      // Must be strictly IDLE (no second writer!), compared (hasCompletedRead + updatedAt), and not uncertain!
+      if (
+        deck.isWriting
+        || deck.reloading
+        || deck.deckMissing
+        || deck.needsReadBeforeWrite
+        || !deck.hasCompletedRead
+        || !deck.updatedAt
+        || deck.refusedStamp !== null
+      ) {
+        continue
+      }
+
+      // Find ready slides (safe dirty fields with known baseline, no conflict, no unanswered submissions, no keepMineIntent).
+      let candidateSlideId: string | null = null
+      let candidateFields: SlideNarrationFields | null = null
+      let candidateSent: Array<{
+        field: NotesFieldKey
+        draftText: string
+        wireValue: FieldWireValue
+        revision: number
+        attemptId: number
+      }> = []
+
+      for (const [slideId, entries] of deck.slides.entries()) {
+        const payload: SlideNarrationFields = {}
+        const sent: typeof candidateSent = []
+        let hasUncertainOnSlide = false
+
+        for (const key of NOTES_FIELD_KEYS) {
+          const entry = entries[key]
+          if (!entry.dirty) continue
+          if (entry.conflict !== null || entry.keepMineIntent !== null) continue
+          if (!entry.baselineKnown || entry.unanswered.length > 0) {
+            hasUncertainOnSlide = true
+            break
+          }
+          const wire = fieldWireValue(key, entry.draftText)
+          if (key === 'script') payload.script = wire as string
+          else if (key === 'speaker_notes') payload.speaker_notes = wire as string
+          else payload.references = wire as string[]
+          sent.push({
+            field: key,
+            draftText: entry.draftText,
+            wireValue: wire,
+            revision: entry.revision,
+            attemptId: ++this.attemptSeq,
+          })
+        }
+
+        if (hasUncertainOnSlide) continue
+        if (sent.length > 0) {
+          candidateSlideId = slideId
+          candidateFields = payload
+          candidateSent = sent
+          break
+        }
+      }
+
+      if (!candidateSlideId || !candidateFields || candidateSent.length === 0) continue
+
+      const expectedStamp = deck.updatedAt
+      // Strictly under 60,000 UTF-8 bytes (59,999 sends, 60,000 stays pending!).
+      const bodyBytes = narrationPayloadByteLength(candidateFields, expectedStamp)
+      if (bodyBytes >= NARRATION_KEEPALIVE_MAX_BYTES) {
+        // Keep larger work pending; send ZERO keepalive fetches!
+        return Promise.resolve(false)
+      }
+
+      // Acquire single writer lock BEFORE dispatching — no second writer!
+      if (deck.debounceTimer !== null) {
+        this.clearTimer(deck.debounceTimer)
+        deck.debounceTimer = null
+      }
+      deck.isWriting = true
+      const expectedReloadGen = deck.reloadGen
+      const dispatchFrameGen = deck.frameGen
+      const dispatchFrameToken = this.deps.getCurrentFrameToken?.()
+      const slideEntries = deck.slides.get(candidateSlideId)!
+      for (const sf of candidateSent) {
+        slideEntries[sf.field].unanswered.push({
+          attemptId: sf.attemptId,
+          revision: sf.revision,
+          draftText: sf.draftText,
+          wireValue: sf.wireValue,
+          expectedUpdatedAt: expectedStamp,
+        })
+      }
+      deck.saveState = 'saving'
+      this.emit()
+
+      const runKeepalive = async (): Promise<boolean> => {
+        try {
+          const patchResult = await this.deps.updateSlideNarration(
+            deckId,
+            candidateSlideId!,
+            candidateFields!,
+            expectedStamp,
+            { keepalive: true, timeoutMs: NOTES_V2_REQUEST_TIMEOUT_MS },
+          )
+
+          if (this.disposed || deck.reloadGen !== expectedReloadGen || deck.reloading) {
+            return false
+          }
+
+          if (patchResult.kind === 'ok') {
+            deck.confirmedSaveSeq += 1
+            deck.updatedAt = patchResult.updatedAt
+            deck.refusedStamp = null
+            deck.backoffAttempts = 0
+            deck.lastError = null
+            const curSlide = deck.slides.get(candidateSlideId!)
+            if (curSlide) {
+              for (const sf of candidateSent) {
+                const entry = curSlide[sf.field]
+                entry.baselineKnown = true
+                entry.baselineText = sf.draftText
+                entry.baselineWireValue = sf.wireValue
+                entry.cleanRevision = Math.max(entry.cleanRevision, sf.revision)
+                entry.unanswered = entry.unanswered.filter((u) => u.revision > sf.revision)
+                entry.dirty = entry.revision > entry.cleanRevision
+                if (!entry.dirty) entry.unanswered = []
+              }
+            }
+            const currentFrameToken = this.deps.getCurrentFrameToken?.()
+            if (
+              expectedStamp !== patchResult.updatedAt
+              && this.activeDeckId === deckId
+              && this.frameGen === dispatchFrameGen
+              && (this.deps.getCurrentFrameToken === undefined || currentFrameToken === dispatchFrameToken)
+            ) {
+              this.deps.relayDeckVersionStep({
+                deckId,
+                before: expectedStamp,
+                after: patchResult.updatedAt,
+                frameGen: dispatchFrameGen,
+              })
+            }
+            deck.saveState = this.hasDeckWritablePending(deck) ? 'idle' : 'saved'
+            this.emit()
+            return true
+          }
+
+          if (patchResult.kind === 'conflict' || patchResult.kind === 'not_found' || patchResult.kind === 'refused') {
+            const curSlide = deck.slides.get(candidateSlideId!)
+            if (curSlide) {
+              const ids = new Set(candidateSent.map((s) => s.attemptId))
+              for (const sf of candidateSent) {
+                curSlide[sf.field].unanswered = curSlide[sf.field].unanswered.filter(
+                  (u) => !ids.has(u.attemptId),
+                )
+              }
+            }
+            if (patchResult.kind === 'conflict') {
+              deck.refusedStamp = expectedStamp
+            }
+            deck.needsReadBeforeWrite = true
+            deck.saveState = 'error'
+            this.emit()
+            return false
+          }
+
+          // Uncertain / network / unacknowledged / too_large: keep unanswered & pending, NEVER mark saved!
+          deck.needsReadBeforeWrite = true
+          deck.saveState = 'error'
+          this.emit()
+          return false
+        } finally {
+          deck.isWriting = false
+          deck.inFlightWritePromise = null
+          this.emit()
+        }
+      }
+
+      const p = runKeepalive()
+      deck.inFlightWritePromise = p.then(() => {})
+      return p
+    }
+
+    return Promise.resolve(false)
+  }
+
+  public dispose(): void {
+    this.disposed = true
+    for (const deck of this.decks.values()) {
+      if (deck.debounceTimer !== null) {
+        this.clearTimer(deck.debounceTimer)
+        deck.debounceTimer = null
+      }
+      if (deck.retryTimer !== null) {
+        this.clearTimer(deck.retryTimer)
+        deck.retryTimer = null
+      }
+      if (deck.savedIndicatorTimer !== null) {
+        this.clearTimer(deck.savedIndicatorTimer)
+        deck.savedIndicatorTimer = null
+      }
+    }
+  }
+}
+
+export function createNotesSaveV2Controller(
+  deps: NotesSaveV2ControllerDeps,
+): NotesSaveV2Controller {
+  return new NotesSaveV2Controller(deps)
+}

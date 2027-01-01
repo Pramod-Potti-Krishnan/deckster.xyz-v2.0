@@ -13,6 +13,7 @@
 //   4. Unrelated edits in any pinned product file survive every strip and turn byte-pin tests RED.
 
 import { VERSION_CHECK_060_PAIRS, stripVersionCheck060 } from './studio-060-version-check-strip.mjs'
+import { stripNotesSaveV2055Idempotent } from './studio-055-notes-save-v2-strip.mjs'
 import { BUILD_GUARD_054_PAIRS, stripBuildGuard054, stripBuildGuard054Later } from './studio-054-build-guard-strip.mjs'
 import { STOP_ONLY_028_PAIRS, stripStopOnly028 } from './studio-028-stop-only-strip.mjs'
 import { strip052FrozenLink } from './studio-052-frozen-link-strip.mjs'
@@ -321,6 +322,7 @@ export function stripJoinStudio3(rel, text) {
       .replace(/^  if \(rel === PAGE \|\| rel === HOOK \|\| rel === '\.env\.example'\) text = stripJoinStudio3\(rel, text\) \/\/ JOIN3-STRIP\n/gm, '')
   }
   let out = text
+  out = stripNotesSaveV2055Idempotent(rel, out)
   out = applyPairsIdempotent('060', rel, out, VERSION_CHECK_060_PAIRS, stripVersionCheck060, SIGS_060)
   if (rel === '.env.example') {
     out = stripBuildGuard054Later(rel, out)

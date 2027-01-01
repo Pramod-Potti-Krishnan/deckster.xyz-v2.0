@@ -22,6 +22,7 @@ import {
   VERSION_CHECK_060_VIEWER,
   stripVersionCheck060,
 } from './studio-060-version-check-strip.mjs'
+import { stripNotesSaveV2055 } from './studio-055-notes-save-v2-strip.mjs'
 import { stripBuildGuard054 } from './studio-054-build-guard-strip.mjs'
 
 const require = createRequire(import.meta.url)
@@ -857,9 +858,9 @@ await check('stripVersionCheck060 peels 060 cleanly to 2315f098 and composes wit
       encoding: 'utf8',
       maxBuffer: 1 << 26,
     })
-    const peeled = stripVersionCheck060(rel, readFile(rel))
+    const peeled = stripVersionCheck060(rel, stripNotesSaveV2055(rel, readFile(rel)))
     assert.equal(peeled, base054, `${rel} peeled of 060 must recover ${repaired054.slice(0, 8)} byte-for-byte`)
-    const edited = `${readFile(rel)}\n// unrelated-edit-sentinel\n`
+    const edited = `${stripNotesSaveV2055(rel, readFile(rel))}\n// unrelated-edit-sentinel\n`
     assert.notEqual(stripVersionCheck060(rel, edited), peeled)
     assert.ok(stripVersionCheck060(rel, edited).endsWith('\n// unrelated-edit-sentinel\n'))
     assert.throws(() => stripVersionCheck060(rel, peeled), { code: 'ERR_ASSERTION' })
@@ -874,7 +875,7 @@ await check('stripVersionCheck060 peels 060 cleanly to 2315f098 and composes wit
   })
   const composed = stripBuildGuard054(
     VERSION_CHECK_060_VIEWER,
-    stripVersionCheck060(VERSION_CHECK_060_VIEWER, readFile(VERSION_CHECK_060_VIEWER)),
+    stripVersionCheck060(VERSION_CHECK_060_VIEWER, stripNotesSaveV2055(VERSION_CHECK_060_VIEWER, readFile(VERSION_CHECK_060_VIEWER))),
   )
   assert.equal(composed, baseViewer, 'stripBuildGuard054(stripVersionCheck060(viewer)) must recover ecdeff44')
 })
