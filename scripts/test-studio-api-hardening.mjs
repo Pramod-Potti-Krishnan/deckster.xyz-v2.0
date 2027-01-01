@@ -114,11 +114,28 @@ const activate = read('app/api/sessions/[id]/activate/route.ts')
 assert.match(activate, /chatSession\.userId !== userId/)
 assert.equal(activate.includes('chatSession.userId !== session.user.email'), false)
 
-// #9 admin routes + middleware + server admin layout go through isAdminEmail.
+// #9 admin routes + middleware + server admin layout go through isAdminEmail, and all 6 human admin API handlers require live approval.
 for (const route of ['app/api/admin/users/route.ts', 'app/api/admin/users/approve/route.ts', 'app/api/admin/coupons/route.ts', 'app/api/admin/coupons/[id]/route.ts', 'app/api/admin/cleanup-sessions/route.ts', 'middleware.ts', 'app/admin/layout.tsx']) {
   const src = read(route)
   assert.match(src, /isAdminEmail\(/, route)
   assert.equal(/!==? process\.env\.DEV_BYPASS_EMAIL|=== process\.env\.DEV_BYPASS_EMAIL/.test(src), false, route)
+}
+for (const [route, expectedCalls] of [
+  ['app/api/admin/users/route.ts', 1],
+  ['app/api/admin/users/approve/route.ts', 1],
+  ['app/api/admin/coupons/route.ts', 2],
+  ['app/api/admin/coupons/[id]/route.ts', 1],
+  ['app/api/admin/cleanup-sessions/route.ts', 1],
+]) {
+  const src = read(route)
+  assert.match(src, /import \{[^}]*requireApprovedUser[^}]*\} from ['"]@\/lib\/api-hardening['"]/, route)
+  assert.equal((src.match(/requireApprovedUser\(\)/g) ?? []).length, expectedCalls, `${route} calls requireApprovedUser() ${expectedCalls} time(s)`)
+}
+{
+  const cleanupSrc = read('app/api/admin/cleanup-sessions/route.ts')
+  const postIdx = cleanupSrc.indexOf('export async function POST(')
+  assert.ok(postIdx > 0, 'cleanup-sessions exports POST')
+  assert.equal(cleanupSrc.slice(postIdx).includes('requireApprovedUser'), false, 'cleanup-sessions POST stays cron-only without requireApprovedUser')
 }
 
 // #7 unlock + #6 speak wiring.
@@ -141,7 +158,16 @@ const repo = new URL('..', import.meta.url).pathname
 const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
 const BASE = process.env.API_HARDENING_BASE || strip.BASE_COMMIT
 const hasCommit = commit => { try { git('cat-file', '-e', `${commit}^{commit}`); return true } catch { return false } }
-const PIECE_002_SUPERSEDED = new Set(['middleware.ts', 'lib/api-hardening.ts', 'scripts/test-studio-api-hardening.mjs'])
+const PIECE_002_SUPERSEDED = new Set([
+  'middleware.ts',
+  'lib/api-hardening.ts',
+  'scripts/test-studio-api-hardening.mjs',
+  'app/api/admin/users/route.ts',
+  'app/api/admin/users/approve/route.ts',
+  'app/api/admin/coupons/route.ts',
+  'app/api/admin/coupons/[id]/route.ts',
+  'app/api/admin/cleanup-sessions/route.ts',
+])
 const baseOf = rel => { try { return git('show', `${BASE}:${rel}`) } catch { return null } }
 const otherStrips = (rel, text) => typeof text !== 'string' ? text : ((t) => rel !== 'prisma/schema.prisma' ? t : LATER_STRIPS.filter(fn => fn !== strip.stripApiHardening).reduce((out, fn) => { const next = typeof fn === 'function' ? fn(rel, out) : out; return typeof next === 'string' ? next : out }, t))(LATER_STRIPS.slice(LATER_STRIPS.indexOf(strip.stripApiHardening) + 1).reduce((out, fn) => { const next = typeof fn === 'function' ? fn(rel, out) : out; return typeof next === 'string' ? next : out }, text)) // LATER-CHANGES: registry read (STUDIO-VOICE-CORE, carrier 2): every owned file is first read past the changes registered AFTER this one (the voice port teaches the legal short links proof two lines); then, as before, // LATER-CHANGES: registry read (API-HARDENING, Option L chain): the schema is read as this change left it, whatever the changes registered before it marked in it (#576's schema model, added after BASE); every other owned file is compared as before, because the registered strips of changes already in BASE put back older text this change's pairs do not expect
 
@@ -207,7 +233,7 @@ if (hasCommit(BASE) && hasCommit(PREPROMO_BASE)) {
   // mutants: each must be caught.
   const mutants = {
     'coupons back to DEV_BYPASS_EMAIL': f => ({ ...f, 'app/api/admin/coupons/route.ts': f['app/api/admin/coupons/route.ts'].replace('return isAdminEmail(email)', 'return !!email && email === process.env.DEV_BYPASS_EMAIL') }),
-    'cleanup-sessions edit lost a context byte': f => ({ ...f, 'app/api/admin/cleanup-sessions/route.ts': f['app/api/admin/cleanup-sessions/route.ts'].replace("import { isAdminEmail } from '@/lib/api-hardening-core'\n", "import { isAdminEmail } from '@/lib/api-hardening-core';\n") }),
+    'ws-token edit lost a context byte': f => ({ ...f, 'app/api/director/ws-token/route.ts': f['app/api/director/ws-token/route.ts'].replace("import { requireApprovedUser } from '@/lib/api-hardening'\n", "import { requireApprovedUser } from '@/lib/api-hardening';\n") }),
     'mock-token deleted again': f => ({ ...f, 'app/api/dev/mock-token/route.ts': undefined }),
     'mock-token edited': f => ({ ...f, 'app/api/dev/mock-token/route.ts': f['app/api/dev/mock-token/route.ts'] + '\n' }),
     'env block twice': f => ({ ...f, '.env.example': f['.env.example'] + '\n' + strip.API_HARDENING_ENV_BLOCK }),
@@ -1046,7 +1072,509 @@ async function revoked_admin() {
   console.log(`  revoked_admin: ${checks} assertions passed`)
 }
 
+async function admin_api_approval() {
+  let checks = 0
+  const ok = (cond, msg) => { assert.ok(cond, msg); checks += 1 }
+  const eq = (a, b, msg) => { assert.deepEqual(a, b, msg); checks += 1 }
+
+  const DEV_ADMIN_EMAIL = 'dev-admin@example.test'
+  const LIST_ADMIN_EMAIL = 'ops-admin@example.test'
+  const MEMBER_EMAIL = 'member@example.test'
+  const CRON_SECRET = 'cron-secret-test-value'
+
+  const HARDENING_MODES = [
+    {
+      label: 'hardening-off',
+      env: { DEV_BYPASS_EMAIL: DEV_ADMIN_EMAIL, ADMIN_EMAILS: LIST_ADMIN_EMAIL, CRON_SECRET },
+      adminEmail: DEV_ADMIN_EMAIL,
+      nonAdminEmails: [LIST_ADMIN_EMAIL, MEMBER_EMAIL],
+    },
+    {
+      label: 'hardening-on',
+      env: {
+        STUDIO_API_HARDENING_V1_ENABLED: 'true',
+        DEV_BYPASS_EMAIL: DEV_ADMIN_EMAIL,
+        ADMIN_EMAILS: ` ${LIST_ADMIN_EMAIL.toUpperCase()} , backup-ops@example.test `,
+        CRON_SECRET,
+      },
+      adminEmail: LIST_ADMIN_EMAIL,
+      nonAdminEmails: [DEV_ADMIN_EMAIL, MEMBER_EMAIL],
+    },
+  ]
+
+  function makeAdminHarness({ file, env, session, dbUser, dbThrows = false, abandonedSessions = null }) {
+    const counters = {
+      sessionCalls: 0,
+      approvalLookups: 0,
+      bodyReads: 0,
+      paramsReads: 0,
+      adminDbReads: 0,
+      adminDbWrites: 0,
+    }
+    const hardening = makeHardeningHarness()
+    Object.assign(hardening.state.env, env)
+    hardening.state.session = session
+    hardening.state.dbUser = dbUser
+    hardening.state.dbThrows = dbThrows
+
+    const wrappedHardening = {
+      ...hardening.mod,
+      requireApprovedUser: async () => {
+        const before = hardening.state.approvalLookups
+        const res = await hardening.mod.requireApprovedUser()
+        counters.approvalLookups += hardening.state.approvalLookups - before
+        return res
+      },
+    }
+
+    const oldDate = new Date(Date.now() - 48 * 60 * 60 * 1000)
+    const defaultAbandoned = abandonedSessions ?? [
+      {
+        id: 'draft-1',
+        userId: 'u-old',
+        createdAt: oldDate,
+        geminiStoreName: 'stores/old-1',
+        uploadedFiles: [{ id: 'f1', fileName: 'deck.pdf', fileSize: 1024, geminiFileUri: 'uri/1', geminiStoreName: 'stores/old-1' }],
+      },
+    ]
+
+    const prisma = {
+      user: {
+        count: async () => { counters.adminDbReads += 1; return 2 },
+        findMany: async () => {
+          counters.adminDbReads += 1
+          return [{ id: 'u-member', email: MEMBER_EMAIL, name: 'Member', image: null, approved: false, approvedAt: null, approvedBy: null, createdAt: oldDate, tier: 'starter' }]
+        },
+        update: async (args) => {
+          counters.adminDbWrites += 1
+          return { id: args.where.id, email: MEMBER_EMAIL, approved: args.data.approved }
+        },
+      },
+      coupon: {
+        count: async () => { counters.adminDbReads += 1; return 1 },
+        groupBy: async () => { counters.adminDbReads += 1; return [{ valueCents: 1000, _sum: { timesRedeemed: 2 } }] },
+        findMany: async () => {
+          counters.adminDbReads += 1
+          return [{ id: 'c1', code: 'TEST10', valueCents: 1000, active: true, _count: { redemptions: 2 } }]
+        },
+        findUnique: async () => { counters.adminDbReads += 1; return null },
+        create: async ({ data }) => { counters.adminDbWrites += 1; return { id: 'c-new', ...data } },
+        update: async ({ where, data }) => { counters.adminDbWrites += 1; return { id: where.id, code: 'TEST10', ...data } },
+      },
+      chatSession: {
+        findMany: async () => { counters.adminDbReads += 1; return defaultAbandoned },
+        deleteMany: async () => { counters.adminDbWrites += 1; return { count: defaultAbandoned.length } },
+      },
+      uploadedFile: {
+        deleteMany: async () => { counters.adminDbWrites += 1; return { count: defaultAbandoned.reduce((s, x) => s + x.uploadedFiles.length, 0) } },
+      },
+      chatMessage: {
+        deleteMany: async () => { counters.adminDbWrites += 1; return { count: 0 } },
+      },
+      sessionStateCache: {
+        deleteMany: async () => { counters.adminDbWrites += 1; return { count: 0 } },
+      },
+    }
+
+    const mod = loadRealModule(file, {
+      env,
+      deps: {
+        'next-auth': {
+          getServerSession: async () => {
+            counters.sessionCalls += 1
+            return session
+          },
+        },
+        '@/lib/auth-options': { authOptions: {} },
+        '@/lib/api-hardening': wrappedHardening,
+        '@/lib/prisma': { prisma },
+      },
+    })
+    return { mod, counters }
+  }
+
+  const HUMAN_HANDLERS = [
+    {
+      name: 'GET /api/admin/users',
+      file: 'app/api/admin/users/route.ts',
+      p2Variants: [undefined, 'true'],
+      signedOutStatus: () => 401,
+      nonAdminStatus: 403,
+      nonAdminError: 'Forbidden - Admin access required',
+      okStatus: 200,
+      expectsBodyRead: false,
+      expectsWrite: false,
+      invoke: (mod, counters) => mod.GET({ nextUrl: new URL('https://studio.test/api/admin/users?page=1&limit=25') }),
+    },
+    {
+      name: 'POST /api/admin/users/approve',
+      file: 'app/api/admin/users/approve/route.ts',
+      p2Variants: [undefined],
+      signedOutStatus: () => 401,
+      nonAdminStatus: 403,
+      nonAdminError: 'Forbidden - Admin access required',
+      okStatus: 200,
+      expectsBodyRead: true,
+      expectsWrite: true,
+      invoke: (mod, counters) => mod.POST({
+        json: async () => { counters.bodyReads += 1; return { userId: 'u-target', approved: true } },
+      }),
+    },
+    {
+      name: 'GET /api/admin/coupons',
+      file: 'app/api/admin/coupons/route.ts',
+      p2Variants: [undefined, 'true'],
+      signedOutStatus: (p2) => (p2 === 'true' ? 401 : 403),
+      nonAdminStatus: 403,
+      nonAdminError: 'Forbidden',
+      okStatus: 200,
+      expectsBodyRead: false,
+      expectsWrite: false,
+      invoke: (mod, counters) => mod.GET({ nextUrl: new URL('https://studio.test/api/admin/coupons?page=1&limit=25') }),
+    },
+    {
+      name: 'POST /api/admin/coupons',
+      file: 'app/api/admin/coupons/route.ts',
+      p2Variants: [undefined, 'true'],
+      signedOutStatus: (p2) => (p2 === 'true' ? 401 : 403),
+      nonAdminStatus: 403,
+      nonAdminError: 'Forbidden',
+      okStatus: 201,
+      expectsBodyRead: true,
+      expectsWrite: true,
+      invoke: (mod, counters) => mod.POST({
+        json: async () => { counters.bodyReads += 1; return { code: 'SAVE20', valueCents: 2000, tier: 'pro' } },
+      }),
+    },
+    {
+      name: 'PATCH /api/admin/coupons/[id]',
+      file: 'app/api/admin/coupons/[id]/route.ts',
+      p2Variants: [undefined, 'true'],
+      signedOutStatus: (p2) => (p2 === 'true' ? 401 : 403),
+      nonAdminStatus: 403,
+      nonAdminError: 'Forbidden',
+      okStatus: 200,
+      expectsBodyRead: true,
+      expectsWrite: true,
+      invoke: (mod, counters) => mod.PATCH(
+        { json: async () => { counters.bodyReads += 1; return { active: false } } },
+        {
+          params: {
+            then(resolve, reject) {
+              counters.paramsReads += 1
+              return Promise.resolve({ id: 'c1' }).then(resolve, reject)
+            },
+          },
+        },
+      ),
+    },
+    {
+      name: 'GET /api/admin/cleanup-sessions (human)',
+      file: 'app/api/admin/cleanup-sessions/route.ts',
+      p2Variants: [undefined],
+      signedOutStatus: () => 401,
+      nonAdminStatus: 401,
+      nonAdminError: 'Unauthorized',
+      okStatus: 200,
+      expectsBodyRead: false,
+      expectsWrite: false,
+      invoke: (mod) => mod.GET({ headers: new Headers() }),
+    },
+  ]
+
+  // 1. Exercise all 6 actual human admin handlers across both hardening modes (and P2 admin shell variants).
+  for (const mode of HARDENING_MODES) {
+    for (const h of HUMAN_HANDLERS) {
+      for (const p2Flag of h.p2Variants) {
+        const env = p2Flag ? { ...mode.env, NEXT_PUBLIC_STUDIO_P2_ADMIN: p2Flag } : { ...mode.env }
+        const tag = `${h.name} [${mode.label}${p2Flag ? ',p2' : ''}]`
+
+        // (a) Signed out -> existing session check rejects BEFORE requireApprovedUser
+        {
+          const { mod, counters } = makeAdminHarness({ file: h.file, env, session: null, dbUser: null })
+          const res = await h.invoke(mod, counters)
+          eq(res.status, h.signedOutStatus(p2Flag), `${tag} signed-out status`)
+          eq(counters.approvalLookups, 0, `${tag} signed-out: 0 approval lookups`)
+          eq(counters.bodyReads, 0, `${tag} signed-out: 0 body reads`)
+          eq(counters.adminDbReads, 0, `${tag} signed-out: 0 admin DB reads`)
+          eq(counters.adminDbWrites, 0, `${tag} signed-out: 0 admin DB writes`)
+        }
+
+        // (b) Signed in non-admin (incl. DEV_BYPASS_EMAIL when hardening ON, ADMIN_EMAILS when OFF) -> rejected BEFORE requireApprovedUser
+        for (const badEmail of mode.nonAdminEmails) {
+          const { mod, counters } = makeAdminHarness({
+            file: h.file,
+            env,
+            session: { user: { id: 'u-other', email: badEmail, approved: true } },
+            dbUser: { id: 'u-other', approved: true },
+          })
+          const res = await h.invoke(mod, counters)
+          eq(res.status, h.nonAdminStatus, `${tag} non-admin (${badEmail}) status`)
+          eq((await res.json()).error, h.nonAdminError, `${tag} non-admin (${badEmail}) error`)
+          eq(counters.approvalLookups, 0, `${tag} non-admin (${badEmail}): 0 approval lookups`)
+          eq(counters.bodyReads, 0, `${tag} non-admin (${badEmail}): 0 body reads`)
+          eq(counters.adminDbReads, 0, `${tag} non-admin (${badEmail}): 0 admin DB reads`)
+          eq(counters.adminDbWrites, 0, `${tag} non-admin (${badEmail}): 0 admin DB writes`)
+        }
+
+        // (c) Admin email missing session.user.id -> requireApprovedUser returns 401 no-store unchanged
+        {
+          const { mod, counters } = makeAdminHarness({
+            file: h.file,
+            env,
+            session: { user: { email: mode.adminEmail, approved: true } },
+            dbUser: { id: 'u-admin', approved: true },
+          })
+          const res = await h.invoke(mod, counters)
+          eq(res.status, 401, `${tag} missing user.id -> 401`)
+          eq((await res.json()).error, 'Unauthorized', `${tag} missing user.id -> error unchanged`)
+          eq(res.headers.get('cache-control'), 'no-store', `${tag} missing user.id -> no-store`)
+          eq(counters.bodyReads, 0, `${tag} missing user.id: 0 body reads`)
+          eq(counters.paramsReads, 0, `${tag} missing user.id: 0 params reads`)
+          eq(counters.adminDbReads, 0, `${tag} missing user.id: 0 admin DB reads`)
+          eq(counters.adminDbWrites, 0, `${tag} missing user.id: 0 admin DB writes`)
+        }
+
+        // (d) Revoked admin holding stale approved JWT -> 403 account_pending_approval (no-store), 0 body/DB work
+        for (const [denyLabel, dbUser] of [
+          ['revoked (approved=false)', { id: 'u-admin', approved: false }],
+          ['missing DB user row', null],
+        ]) {
+          const { mod, counters } = makeAdminHarness({
+            file: h.file,
+            env,
+            session: { user: { id: 'u-admin', email: mode.adminEmail, approved: true } },
+            dbUser,
+          })
+          const res = await h.invoke(mod, counters)
+          eq(res.status, 403, `${tag} ${denyLabel} -> 403`)
+          eq((await res.json()).error, 'account_pending_approval', `${tag} ${denyLabel} -> error unchanged`)
+          eq(res.headers.get('cache-control'), 'no-store', `${tag} ${denyLabel} -> no-store`)
+          eq(counters.approvalLookups, 1, `${tag} ${denyLabel}: 1 live approval lookup`)
+          eq(counters.bodyReads, 0, `${tag} ${denyLabel}: 0 body reads`)
+          eq(counters.paramsReads, 0, `${tag} ${denyLabel}: 0 params reads`)
+          eq(counters.adminDbReads, 0, `${tag} ${denyLabel}: 0 admin DB reads`)
+          eq(counters.adminDbWrites, 0, `${tag} ${denyLabel}: 0 admin DB writes`)
+        }
+
+        // (e) Approval DB lookup error -> 503 non-cacheable unchanged, 0 body/DB work
+        {
+          const { mod, counters } = makeAdminHarness({
+            file: h.file,
+            env,
+            session: { user: { id: 'u-admin', email: mode.adminEmail, approved: true } },
+            dbUser: { id: 'u-admin', approved: true },
+            dbThrows: true,
+          })
+          const res = await h.invoke(mod, counters)
+          eq(res.status, 503, `${tag} lookup error -> 503`)
+          eq((await res.json()).error, 'Could not verify account approval', `${tag} lookup error -> error unchanged`)
+          eq(res.headers.get('cache-control'), 'no-store', `${tag} lookup error -> non-cacheable no-store`)
+          eq(counters.approvalLookups, 1, `${tag} lookup error: 1 live approval lookup`)
+          eq(counters.bodyReads, 0, `${tag} lookup error: 0 body reads`)
+          eq(counters.paramsReads, 0, `${tag} lookup error: 0 params reads`)
+          eq(counters.adminDbReads, 0, `${tag} lookup error: 0 admin DB reads`)
+          eq(counters.adminDbWrites, 0, `${tag} lookup error: 0 admin DB writes`)
+        }
+
+        // (f) Approved admin (even with stale JWT approved=false) -> proceeds normally
+        {
+          const { mod, counters } = makeAdminHarness({
+            file: h.file,
+            env,
+            session: { user: { id: 'u-admin', email: mode.adminEmail, approved: false } },
+            dbUser: { id: 'u-admin', approved: true },
+          })
+          const res = await h.invoke(mod, counters)
+          eq(res.status, h.okStatus, `${tag} approved admin -> ${h.okStatus}`)
+          eq(counters.approvalLookups, 1, `${tag} approved admin: 1 live approval lookup`)
+          eq(counters.bodyReads, h.expectsBodyRead ? 1 : 0, `${tag} approved admin: body read`)
+          if (h.expectsWrite) {
+            ok(counters.adminDbWrites >= 1, `${tag} approved admin performs admin DB write`)
+          } else {
+            ok(counters.adminDbReads >= 1, `${tag} approved admin performs admin DB read`)
+            eq(counters.adminDbWrites, 0, `${tag} approved admin performs 0 writes on read route`)
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Cleanup-sessions: preserve dev 404s and test BOTH cron paths independently (no requireApprovedUser() on valid cron GET or cron-only POST).
+  for (const mode of HARDENING_MODES) {
+    // (a) Dev deployment 404 preserved on GET (valid cron AND approved admin) and POST (valid cron)
+    {
+      const devEnv = { ...mode.env, STUDIO_V4_DEV_DEPLOYMENT: 'true' }
+      const getCron = makeAdminHarness({
+        file: 'app/api/admin/cleanup-sessions/route.ts',
+        env: devEnv,
+        session: { user: { id: 'u-admin', email: mode.adminEmail, approved: true } },
+        dbUser: { id: 'u-admin', approved: true },
+      })
+      const rGet = await getCron.mod.GET({ headers: new Headers({ authorization: `Bearer ${CRON_SECRET}` }) })
+      eq(rGet.status, 404, `cleanup-sessions GET [${mode.label}] dev 404 preserved`)
+      eq(getCron.counters.sessionCalls, 0, `cleanup-sessions GET [${mode.label}] dev 404: 0 session reads`)
+      eq(getCron.counters.approvalLookups, 0, `cleanup-sessions GET [${mode.label}] dev 404: 0 approval lookups`)
+      eq(getCron.counters.adminDbReads, 0, `cleanup-sessions GET [${mode.label}] dev 404: 0 DB reads`)
+
+      const rPost = await getCron.mod.POST({ headers: new Headers({ authorization: `Bearer ${CRON_SECRET}` }) })
+      eq(rPost.status, 404, `cleanup-sessions POST [${mode.label}] dev 404 preserved`)
+      eq(getCron.counters.approvalLookups, 0, `cleanup-sessions POST [${mode.label}] dev 404: 0 approval lookups`)
+      eq(getCron.counters.adminDbReads, 0, `cleanup-sessions POST [${mode.label}] dev 404: 0 DB reads`)
+      eq(getCron.counters.adminDbWrites, 0, `cleanup-sessions POST [${mode.label}] dev 404: 0 DB writes`)
+    }
+
+    // (b) GET valid cron path succeeds WITHOUT session or requireApprovedUser() (even if approval DB would throw!)
+    {
+      const { mod, counters } = makeAdminHarness({
+        file: 'app/api/admin/cleanup-sessions/route.ts',
+        env: mode.env,
+        session: null,
+        dbUser: null,
+        dbThrows: true,
+      })
+      const res = await mod.GET({ headers: new Headers({ authorization: `Bearer ${CRON_SECRET}` }) })
+      eq(res.status, 200, `cleanup-sessions GET valid cron [${mode.label}] -> 200`)
+      const body = await res.json()
+      eq(body.dryRun, true, `cleanup-sessions GET valid cron [${mode.label}] dryRun=true`)
+      eq(body.wouldDelete, 1, `cleanup-sessions GET valid cron [${mode.label}] lists abandoned session`)
+      eq(counters.sessionCalls, 0, `cleanup-sessions GET valid cron [${mode.label}]: skips getServerSession`)
+      eq(counters.approvalLookups, 0, `cleanup-sessions GET valid cron [${mode.label}]: skips requireApprovedUser`)
+      eq(counters.adminDbReads, 1, `cleanup-sessions GET valid cron [${mode.label}]: runs dry-run query`)
+      eq(counters.adminDbWrites, 0, `cleanup-sessions GET valid cron [${mode.label}]: 0 writes`)
+    }
+
+    // (c) GET wrong bearer token / empty CRON_SECRET falls through to human path (revoked admin still gets 403, signed-out gets 401)
+    {
+      const wrongNoSession = makeAdminHarness({
+        file: 'app/api/admin/cleanup-sessions/route.ts',
+        env: mode.env,
+        session: null,
+        dbUser: null,
+      })
+      const r1 = await wrongNoSession.mod.GET({ headers: new Headers({ authorization: 'Bearer wrong-secret' }) })
+      eq(r1.status, 401, `cleanup-sessions GET wrong bearer + no session [${mode.label}] -> 401`)
+      eq(wrongNoSession.counters.approvalLookups, 0, `cleanup-sessions GET wrong bearer + no session [${mode.label}]: 0 approval lookups`)
+      eq(wrongNoSession.counters.adminDbReads, 0, `cleanup-sessions GET wrong bearer + no session [${mode.label}]: 0 DB reads`)
+
+      const emptySecret = makeAdminHarness({
+        file: 'app/api/admin/cleanup-sessions/route.ts',
+        env: { ...mode.env, CRON_SECRET: '' },
+        session: null,
+        dbUser: null,
+      })
+      const r2 = await emptySecret.mod.GET({ headers: new Headers({ authorization: 'Bearer ' }) })
+      eq(r2.status, 401, `cleanup-sessions GET empty CRON_SECRET [${mode.label}] -> 401`)
+      eq(emptySecret.counters.adminDbReads, 0, `cleanup-sessions GET empty CRON_SECRET [${mode.label}]: 0 DB reads`)
+
+      const wrongWithRevoked = makeAdminHarness({
+        file: 'app/api/admin/cleanup-sessions/route.ts',
+        env: mode.env,
+        session: { user: { id: 'u-admin', email: mode.adminEmail, approved: true } },
+        dbUser: { id: 'u-admin', approved: false },
+      })
+      const r3 = await wrongWithRevoked.mod.GET({ headers: new Headers({ authorization: 'Bearer wrong-secret' }) })
+      eq(r3.status, 403, `cleanup-sessions GET wrong bearer + revoked admin [${mode.label}] -> 403`)
+      eq((await r3.json()).error, 'account_pending_approval', `cleanup-sessions GET wrong bearer + revoked admin [${mode.label}] -> account_pending_approval`)
+      eq(r3.headers.get('cache-control'), 'no-store', `cleanup-sessions GET wrong bearer + revoked admin [${mode.label}] -> no-store`)
+      eq(wrongWithRevoked.counters.adminDbReads, 0, `cleanup-sessions GET wrong bearer + revoked admin [${mode.label}]: 0 DB reads`)
+    }
+
+    // (d) POST cron-only path succeeds WITHOUT session or requireApprovedUser() (and rejects missing/wrong secret)
+    {
+      const unsetSecret = makeAdminHarness({
+        file: 'app/api/admin/cleanup-sessions/route.ts',
+        env: { ...mode.env, CRON_SECRET: undefined },
+        session: null,
+        dbUser: null,
+        dbThrows: true,
+      })
+      const rMissing = await unsetSecret.mod.POST({ headers: new Headers({ authorization: `Bearer ${CRON_SECRET}` }) })
+      eq(rMissing.status, 500, `cleanup-sessions POST missing CRON_SECRET [${mode.label}] -> 500`)
+      eq(unsetSecret.counters.approvalLookups, 0, `cleanup-sessions POST missing CRON_SECRET [${mode.label}]: 0 approval lookups`)
+      eq(unsetSecret.counters.adminDbReads, 0, `cleanup-sessions POST missing CRON_SECRET [${mode.label}]: 0 DB reads`)
+
+      const badBearer = makeAdminHarness({
+        file: 'app/api/admin/cleanup-sessions/route.ts',
+        env: mode.env,
+        session: { user: { id: 'u-admin', email: mode.adminEmail, approved: true } },
+        dbUser: { id: 'u-admin', approved: true },
+        dbThrows: true,
+      })
+      const rWrong = await badBearer.mod.POST({ headers: new Headers({ authorization: 'Bearer wrong' }) })
+      eq(rWrong.status, 401, `cleanup-sessions POST wrong bearer [${mode.label}] -> 401 even with approved admin session`)
+      eq(badBearer.counters.sessionCalls, 0, `cleanup-sessions POST wrong bearer [${mode.label}]: 0 session calls`)
+      eq(badBearer.counters.approvalLookups, 0, `cleanup-sessions POST wrong bearer [${mode.label}]: 0 approval lookups`)
+      eq(badBearer.counters.adminDbReads, 0, `cleanup-sessions POST wrong bearer [${mode.label}]: 0 DB reads`)
+      eq(badBearer.counters.adminDbWrites, 0, `cleanup-sessions POST wrong bearer [${mode.label}]: 0 DB writes`)
+
+      const validPost = makeAdminHarness({
+        file: 'app/api/admin/cleanup-sessions/route.ts',
+        env: mode.env,
+        session: null,
+        dbUser: null,
+        dbThrows: true,
+      })
+      const rOk = await validPost.mod.POST({ headers: new Headers({ authorization: `Bearer ${CRON_SECRET}` }) })
+      eq(rOk.status, 200, `cleanup-sessions POST valid cron [${mode.label}] -> 200`)
+      const body = await rOk.json()
+      eq(body.success, true, `cleanup-sessions POST valid cron [${mode.label}] success=true`)
+      eq(body.sessionsDeleted, 1, `cleanup-sessions POST valid cron [${mode.label}] deletes abandoned session`)
+      eq(validPost.counters.sessionCalls, 0, `cleanup-sessions POST valid cron [${mode.label}]: skips getServerSession`)
+      eq(validPost.counters.approvalLookups, 0, `cleanup-sessions POST valid cron [${mode.label}]: skips requireApprovedUser`)
+      eq(validPost.counters.adminDbReads, 1, `cleanup-sessions POST valid cron [${mode.label}]: reads abandoned sessions`)
+      eq(validPost.counters.adminDbWrites, 4, `cleanup-sessions POST valid cron [${mode.label}]: runs all 4 deleteMany calls`)
+
+      const emptyPost = makeAdminHarness({
+        file: 'app/api/admin/cleanup-sessions/route.ts',
+        env: mode.env,
+        session: null,
+        dbUser: null,
+        dbThrows: true,
+        abandonedSessions: [],
+      })
+      const rEmpty = await emptyPost.mod.POST({ headers: new Headers({ authorization: `Bearer ${CRON_SECRET}` }) })
+      eq(rEmpty.status, 200, `cleanup-sessions POST valid cron empty [${mode.label}] -> 200`)
+      eq((await rEmpty.json()).cleaned, 0, `cleanup-sessions POST valid cron empty [${mode.label}] cleaned=0`)
+      eq(emptyPost.counters.approvalLookups, 0, `cleanup-sessions POST valid cron empty [${mode.label}]: skips requireApprovedUser`)
+      eq(emptyPost.counters.adminDbWrites, 0, `cleanup-sessions POST valid cron empty [${mode.label}]: 0 deletes when none abandoned`)
+    }
+  }
+
+  // 3. Already-open admin window: one admin succeeds while approved, then approval is revoked in DB while the stale JWT stays approved=true -> next call to every human admin action gets 403 with 0 body/DB work.
+  for (const mode of HARDENING_MODES) {
+    const staleJwt = { user: { id: 'u-live-admin', email: mode.adminEmail, approved: true } }
+    const dbRow = { id: 'u-live-admin', approved: true }
+    const liveHandlers = HUMAN_HANDLERS.map(h => ({
+      h,
+      harness: makeAdminHarness({ file: h.file, env: mode.env, session: staleJwt, dbUser: dbRow }),
+    }))
+    // While approved: first admin action succeeds
+    const initial = await liveHandlers[0].h.invoke(liveHandlers[0].harness.mod, liveHandlers[0].harness.counters)
+    eq(initial.status, 200, `open admin window [${mode.label}]: approved admin can list users`)
+    // Revoke in DB (stale JWT unchanged!)
+    dbRow.approved = false
+    for (const { h, harness } of liveHandlers) {
+      harness.counters.bodyReads = 0
+      harness.counters.paramsReads = 0
+      harness.counters.adminDbReads = 0
+      harness.counters.adminDbWrites = 0
+      const res = await h.invoke(harness.mod, harness.counters)
+      eq(res.status, 403, `open admin window revoked [${mode.label}] ${h.name} -> 403`)
+      eq((await res.json()).error, 'account_pending_approval', `open admin window revoked [${mode.label}] ${h.name} -> account_pending_approval`)
+      eq(res.headers.get('cache-control'), 'no-store', `open admin window revoked [${mode.label}] ${h.name} -> no-store`)
+      eq(harness.counters.bodyReads, 0, `open admin window revoked [${mode.label}] ${h.name}: 0 body reads`)
+      eq(harness.counters.paramsReads, 0, `open admin window revoked [${mode.label}] ${h.name}: 0 params reads`)
+      eq(harness.counters.adminDbReads, 0, `open admin window revoked [${mode.label}] ${h.name}: 0 admin DB reads`)
+      eq(harness.counters.adminDbWrites, 0, `open admin window revoked [${mode.label}] ${h.name}: 0 admin DB writes`)
+    }
+  }
+
+  console.log(`  admin_api_approval: ${checks} assertions passed`)
+}
+
 await approved_routes()
 await revoked_admin()
+await admin_api_approval()
 
 console.log('test-studio-api-hardening: all checks passed')

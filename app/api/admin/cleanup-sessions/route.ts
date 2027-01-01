@@ -4,6 +4,7 @@ import { authOptions } from '@/lib/auth-options'
 import { prisma } from '@/lib/prisma'
 import { isStudioDevDeployment } from '@/lib/dev-deployment'
 import { isAdminEmail } from '@/lib/api-hardening-core'
+import { requireApprovedUser } from '@/lib/api-hardening'
 
 /**
  * Cleanup abandoned draft sessions
@@ -34,11 +35,14 @@ function isAdmin(email: string | null | undefined): boolean {
   return isAdminEmail(email)
 }
 
-async function canReadDryRun(req: NextRequest): Promise<boolean> {
+async function canReadDryRun(req: NextRequest): Promise<NextResponse | null> {
   const cronSecret = process.env.CRON_SECRET
-  if (cronSecret && req.headers.get('authorization') === `Bearer ${cronSecret}`) return true
+  if (cronSecret && req.headers.get('authorization') === `Bearer ${cronSecret}`) return null
   const session = await getServerSession(authOptions).catch(() => null)
-  return !!session?.user && isAdmin(session.user.email)
+  if (!session?.user || !isAdmin(session.user.email)) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+  return await requireApprovedUser()
 }
 
 /**
@@ -51,9 +55,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Not found' }, { status: 404 })
   }
   try {
-    if (!(await canReadDryRun(req))) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-    }
+    const denied = await canReadDryRun(req)
+    if (denied) return denied
 
     const cutoffTime = new Date(
       Date.now() - ABANDONMENT_THRESHOLD_HOURS * 60 * 60 * 1000
