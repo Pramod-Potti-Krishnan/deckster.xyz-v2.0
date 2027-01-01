@@ -61,11 +61,49 @@ test('the IP hash is keyed, so it cannot be brute-forced back to an IP', () => {
   assert.notEqual(hashAskerIp('203.0.113.8'), withSecret);
 });
 
-test('the client IP is the first x-forwarded-for entry, not the last', () => {
-  // The last entry is the proxy nearest us; trusting it would put every visitor
-  // in one bucket and rate-limit the whole internet as a single caller.
-  const headers = new Headers({ 'x-forwarded-for': '203.0.113.7, 70.41.3.18, 150.172.238.178' });
-  assert.equal(clientIpFrom(headers), '203.0.113.7');
+test('one visitor and two visitors use validated x-vercel-forwarded-for addresses', () => {
+  const visitorA = new Headers({ 'x-vercel-forwarded-for': '203.0.113.7' });
+  const visitorB = new Headers({ 'x-vercel-forwarded-for': '198.51.100.42' });
+  assert.equal(clientIpFrom(visitorA), '203.0.113.7');
+  assert.equal(clientIpFrom(visitorB), '198.51.100.42');
+  assert.notEqual(hashAskerIp(clientIpFrom(visitorA)), hashAskerIp(clientIpFrom(visitorB)));
+
+  // IPv6 literals are accepted and normalised to lowercase so casing does not split buckets.
+  assert.equal(clientIpFrom(new Headers({ 'x-vercel-forwarded-for': ' 2001:DB8::1 ' })), '2001:db8::1');
+  assert.equal(clientIpFrom(new Headers({ 'x-vercel-forwarded-for': '2001:db8::1' })), '2001:db8::1');
+});
+
+test('forged x-forwarded-for, x-real-ip, multi-IP, and invalid proxy headers fall back to unknown', () => {
+  // Forged caller headers without Vercel's overwriting header all share the unknown bucket.
+  assert.equal(clientIpFrom(new Headers({ 'x-forwarded-for': '203.0.113.7' })), 'unknown');
+  assert.equal(clientIpFrom(new Headers({ 'x-forwarded-for': '203.0.113.7, 70.41.3.18' })), 'unknown');
+  assert.equal(clientIpFrom(new Headers({ 'x-real-ip': '203.0.113.7' })), 'unknown');
+
+  // When Vercel sets x-vercel-forwarded-for, a forged x-forwarded-for is ignored.
+  const forgedAlongside = new Headers({
+    'x-forwarded-for': '198.51.100.99',
+    'x-vercel-forwarded-for': '203.0.113.7',
+  });
+  assert.equal(clientIpFrom(forgedAlongside), '203.0.113.7');
+
+  // Multiple IPs, ports, zone suffixes, and invalid strings are rejected to the shared bucket.
+  for (const bad of [
+    '',
+    '   ',
+    '203.0.113.7, 198.51.100.2',
+    '203.0.113.7:8080',
+    '[2001:db8::1]',
+    'fe80::1%eth0',
+    '999.999.999.999',
+    'not-an-ip',
+    '01.02.03.04',
+  ]) {
+    assert.equal(
+      clientIpFrom(new Headers({ 'x-vercel-forwarded-for': bad })),
+      'unknown',
+      `accepted invalid proxy IP ${JSON.stringify(bad)}`
+    );
+  }
 });
 
 test('a request with no forwarding headers falls back to a shared bucket', () => {
@@ -327,11 +365,281 @@ test('the thread list is capped, dropping the OLDEST first', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Public text-only speech closure & unconditional unlock limits (Piece 005)
+// ---------------------------------------------------------------------------
+
+function loadWithShims(relPath, shims = {}, globals = {}) {
+  const source = fs.readFileSync(new URL(relPath, import.meta.url), 'utf8');
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  });
+  const mod = { exports: {} };
+  const localRequire = (id) => (id in shims ? shims[id] : require(id));
+  vm.runInNewContext(compiled.outputText, {
+    module: mod,
+    exports: mod.exports,
+    require: localRequire,
+    process,
+    Buffer,
+    Date,
+    Headers,
+    Promise,
+    Number,
+    String,
+    Math,
+    console,
+    decodeURIComponent,
+    encodeURIComponent,
+    JSON,
+    ...globals,
+  });
+  return mod.exports;
+}
+
+function makeNextResponseShim() {
+  return {
+    json(body, init = {}) {
+      const setCookies = [];
+      return {
+        status: init.status ?? 200,
+        headers: new Headers(init.headers ?? {}),
+        body,
+        cookies: {
+          set(name, value, options) {
+            setCookies.push({ name, value, options });
+          },
+          getAll() {
+            return setCookies;
+          },
+        },
+      };
+    },
+  };
+}
+
+test('public_text_only', async () => {
+  const NextResponse = makeNextResponseShim();
+  let workAttempted = 0;
+  const trap = new Proxy(
+    {},
+    {
+      get() {
+        workAttempted += 1;
+        throw new Error('speak route attempted work before returning 404');
+      },
+    }
+  );
+  const speakRoute = loadWithShims('../app/api/narration/speak/route.ts', {
+    'next/server': { NextResponse, NextRequest: class {} },
+    '@/lib/prisma': { prisma: trap },
+    '@/lib/narration/spoken': trap,
+    '@/lib/narration/tts': trap,
+    '@/lib/narration/voice-store': trap,
+    '@/lib/wallet': trap,
+  });
+
+  // Both public kinds (answer and announcement) plus malformed/empty bodies return 404 before any work.
+  for (const payload of [
+    { slug: 'northwind-q3', kind: 'answer', questionId: 'q-1' },
+    { slug: 'northwind-q3', kind: 'announcement' },
+    null,
+  ]) {
+    let jsonRead = 0;
+    const req = {
+      headers: new Headers({ 'x-vercel-forwarded-for': '203.0.113.7' }),
+      json: async () => {
+        jsonRead += 1;
+        if (payload === null) throw new SyntaxError('bad json');
+        return payload;
+      },
+    };
+    const res = await speakRoute.POST(req);
+    assert.equal(res.status, 404, `expected 404 for ${JSON.stringify(payload)}`);
+    assert.equal(jsonRead, 0, 'speak route must return 404 before parsing the request body');
+    assert.equal(workAttempted, 0, 'speak route must perform zero DB/TTS/wallet work');
+  }
+
+  // PublishedPresenter removes both /api/narration/speak fetches, passes canSpeak={false},
+  // keeps the visual time notice, and never queues answers.
+  const presenterSrc = fs.readFileSync(new URL('../components/published-presenter.tsx', import.meta.url), 'utf8');
+  assert.equal(presenterSrc.includes('/api/narration/speak'), false, 'PublishedPresenter still calls /api/narration/speak');
+  assert.ok(presenterSrc.includes('canSpeak={false}'), 'PublishedPresenter must pass canSpeak={false}');
+  assert.ok(presenterSrc.includes('Running long — switching to the short version so we finish.'), 'visual time notice missing');
+  assert.equal(presenterSrc.includes('setQueued('), false, 'PublishedPresenter must never queue answers');
+});
+
+test('unlock_limits', async () => {
+  const prevHardening = process.env.STUDIO_API_HARDENING_V1_ENABLED;
+  // Explicitly OFF: limits must run unconditionally with no feature switch.
+  process.env.STUDIO_API_HARDENING_V1_ENABLED = 'false';
+
+  try {
+    const NextResponse = makeNextResponseShim();
+    const passcodeMod = load('../lib/publish/passcode.ts');
+    const hardeningCore = load('../lib/api-hardening-core.ts');
+    const validPasscode = 'northwind-2026';
+    const storedHash = passcodeMod.hashPasscode(validPasscode);
+
+    const events = [];
+    let verifyCalls = 0;
+    let countShouldFail = false;
+
+    const unlockRoute = loadWithShims(
+      '../app/api/publish/[slug]/unlock/route.ts',
+      {
+        'next/server': { NextResponse, NextRequest: class {} },
+        '@/lib/prisma': {
+          prisma: {
+            publishedDeck: {
+              findUnique: async ({ where }) =>
+                where.slug === 'northwind-q3'
+                  ? {
+                      id: 'deck-northwind',
+                      slug: 'northwind-q3',
+                      revokedAt: null,
+                      visibility: 'restricted',
+                      passcodeHash: storedHash,
+                    }
+                  : null,
+            },
+          },
+        },
+        '@/lib/publish/passcode': {
+          ...passcodeMod,
+          verifyPasscode: (passcode, hash) => {
+            verifyCalls += 1;
+            return passcodeMod.verifyPasscode(passcode, hash);
+          },
+        },
+        '@/lib/publish/qa-limits': mod,
+        '@/lib/api-hardening': {
+          ...hardeningCore,
+          countRateEvents: async ({ bucket, scope, subject, since }) => {
+            if (countShouldFail) throw new Error('rate store unavailable');
+            return events.filter(
+              (ev) =>
+                ev.bucket === bucket &&
+                (!scope || ev.scope === scope) &&
+                (!subject || ev.subject === subject) &&
+                ev.createdAt >= since
+            ).length;
+          },
+          recordRateEvent: async (bucket, scope, subject) => {
+            events.push({ bucket, scope, subject, createdAt: new Date() });
+          },
+        },
+      },
+      {
+        setTimeout: (fn) => {
+          fn();
+          return 0;
+        },
+        console: { ...console, error: () => {} },
+      }
+    );
+
+    const callUnlock = (passcode, headersObj = {}) =>
+      unlockRoute.POST(
+        {
+          headers: new Headers(headersObj),
+          json: async () => ({ passcode }),
+        },
+        { params: Promise.resolve({ slug: 'northwind-q3' }) }
+      );
+
+    // 1. Implausible lengths skip scrypt verification yet record failures.
+    const tooShort = await callUnlock('12345', { 'x-vercel-forwarded-for': '203.0.113.10' });
+    assert.equal(tooShort.status, 401);
+    assert.equal(verifyCalls, 0, 'short passcode must skip verifyPasscode');
+
+    const tooLong = await callUnlock('x'.repeat(129), { 'x-vercel-forwarded-for': '203.0.113.10' });
+    assert.equal(tooLong.status, 401);
+    assert.equal(verifyCalls, 0, 'overlong passcode must skip verifyPasscode');
+
+    // 2. One visitor: 3 more wrong attempts hit the 5-failure per-IP limit; 6th gets 429 + Retry-After before scrypt.
+    for (let i = 0; i < 3; i += 1) {
+      const wrong = await callUnlock('wrong-passcode', { 'x-vercel-forwarded-for': '203.0.113.10' });
+      assert.equal(wrong.status, 401);
+    }
+    assert.equal(verifyCalls, 3);
+
+    const lockedVisitor1 = await callUnlock(validPasscode, { 'x-vercel-forwarded-for': '203.0.113.10' });
+    assert.equal(lockedVisitor1.status, 429);
+    assert.equal(lockedVisitor1.headers.get('Retry-After'), '900');
+    assert.equal(verifyCalls, 3, 'locked-out visitor must not trigger verifyPasscode');
+
+    // Forging x-forwarded-for does not bypass Visitor 1's lockout when x-vercel-forwarded-for is set.
+    const forgedBypass = await callUnlock(validPasscode, {
+      'x-vercel-forwarded-for': '203.0.113.10',
+      'x-forwarded-for': '198.51.100.77',
+    });
+    assert.equal(forgedBypass.status, 429);
+    assert.equal(forgedBypass.headers.get('Retry-After'), '900');
+    assert.equal(verifyCalls, 3);
+
+    // 3. Two visitors: Visitor 2 has an independent bucket and unlocks with the valid passcode + cookie.
+    const visitor2Ok = await callUnlock(validPasscode, { 'x-vercel-forwarded-for': '198.51.100.42' });
+    assert.equal(visitor2Ok.status, 200);
+    assert.equal(visitor2Ok.body.success, true);
+    assert.equal(verifyCalls, 4);
+    const cookiesSet = visitor2Ok.cookies.getAll();
+    assert.equal(cookiesSet.length, 1);
+    assert.equal(cookiesSet[0].name, passcodeMod.unlockCookieName('northwind-q3'));
+    assert.equal(cookiesSet[0].options.httpOnly, true);
+
+    // 4. Forged x-forwarded-for (rotating values) and no header at all share the 'unknown' bucket.
+    const beforeUnknownVerify = verifyCalls;
+    for (let i = 1; i <= 4; i += 1) {
+      const res = await callUnlock('wrong-passcode', { 'x-forwarded-for': `192.0.2.${i}` });
+      assert.equal(res.status, 401);
+    }
+    const noHeader5th = await callUnlock('wrong-passcode', {});
+    assert.equal(noHeader5th.status, 401);
+    assert.equal(verifyCalls, beforeUnknownVerify + 5);
+
+    const noHeaderLocked = await callUnlock(validPasscode, {});
+    assert.equal(noHeaderLocked.status, 429);
+    assert.equal(noHeaderLocked.headers.get('Retry-After'), '900');
+    const forgedRotatedLocked = await callUnlock(validPasscode, { 'x-forwarded-for': '192.0.2.99' });
+    assert.equal(forgedRotatedLocked.status, 429);
+    assert.equal(forgedRotatedLocked.headers.get('Retry-After'), '900');
+    assert.equal(verifyCalls, beforeUnknownVerify + 5, 'shared unknown bucket lockout must stop verification');
+
+    // 5. Per-deck cap (50 failures across visitors) blocks even a brand-new visitor IP before verification.
+    while (events.length < hardeningCore.UNLOCK_MAX_FAILURES_PER_SLUG) {
+      events.push({
+        bucket: hardeningCore.RATE_BUCKET_UNLOCK,
+        scope: 'deck-northwind',
+        subject: hashAskerIp(`198.51.100.${events.length}`),
+        createdAt: new Date(),
+      });
+    }
+    const beforeDeckCapVerify = verifyCalls;
+    const deckLocked = await callUnlock(validPasscode, { 'x-vercel-forwarded-for': '203.0.113.250' });
+    assert.equal(deckLocked.status, 429);
+    assert.equal(deckLocked.headers.get('Retry-After'), '900');
+    assert.equal(verifyCalls, beforeDeckCapVerify, 'deck cap must reject before verifyPasscode');
+
+    // 6. Fail closed when rate-limit counts fail: 503, zero verification, zero cookie.
+    events.length = 0;
+    countShouldFail = true;
+    const beforeFailClosedVerify = verifyCalls;
+    const failClosed = await callUnlock(validPasscode, { 'x-vercel-forwarded-for': '198.51.100.42' });
+    assert.equal(failClosed.status, 503);
+    assert.equal(verifyCalls, beforeFailClosedVerify, 'count failure must fail closed before verifyPasscode');
+    assert.equal(failClosed.cookies.getAll().length, 0, 'count failure must never set unlock cookie');
+  } finally {
+    if (prevHardening === undefined) delete process.env.STUDIO_API_HARDENING_V1_ENABLED;
+    else process.env.STUDIO_API_HARDENING_V1_ENABLED = prevHardening;
+  }
+});
+
+// ---------------------------------------------------------------------------
 
 let failed = 0;
 for (const [name, fn] of tests) {
   try {
-    fn();
+    await fn();
     console.log(`  ✓ ${name}`);
   } catch (error) {
     failed += 1;
