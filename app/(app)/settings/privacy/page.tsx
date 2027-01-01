@@ -16,7 +16,7 @@ export const dynamic = "force-dynamic"
 // NEXT_PUBLIC_STUDIO_LAUNCH_WORDING (default off): launched wording instead of promises and developer-speak; off, this file is exactly as before.
 const LAUNCH_WORDING = process.env.NEXT_PUBLIC_STUDIO_LAUNCH_WORDING === "true"
 
-const EXPORT_JSON_LABEL = "Profile, chats, file details and billing history"
+const EXPORT_JSON_LABEL = "Export"
 const SUPPORT_EMAIL = "support@deckster.xyz"
 const ACCOUNT_DELETION_MAILTO =
   "mailto:support@deckster.xyz?subject=Account%20deletion%20request"
@@ -28,8 +28,8 @@ export default function PrivacySettingsPage() {
 }
 
 function StudioPrivacySettingsPage() {
-  const { user, isLoading } = useAuth()
-  const owner = user?.id ?? null
+  const { user, isLoading, isAuthenticated } = useAuth()
+  const owner = user?.id && isAuthenticated && !isLoading ? user.id : null
   return <StudioAccountPrivacy key={owner ?? "signed-out"} owner={owner} authLoading={isLoading} />
 }
 
@@ -124,8 +124,8 @@ function StudioAccountPrivacy({ owner, authLoading }: { owner: string | null; au
 }
 
 function ClassicPrivacySettingsPage() {
-  const { user, isLoading } = useAuth()
-  const owner = user?.id ?? null
+  const { user, isLoading, isAuthenticated } = useAuth()
+  const owner = user?.id && isAuthenticated && !isLoading ? user.id : null
 
   return (
     <>

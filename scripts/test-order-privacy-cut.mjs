@@ -6,21 +6,27 @@
 //   2. Verifies rendered layout and both ZoomBuild components (signed-out & signed-in mocks) emit
 //      zero analytics scripts or events across scroll stops and button clicks.
 //   3. Verifies both privacy views (StudioAccountPrivacy V4 shell + ClassicPrivacySettingsPage) in
-//      app/(app)/settings/privacy/page.tsx across signed-in, signed-out, and LAUNCH_WORDING states:
-//      Activity Tracking toggle hidden (zero /api/preferences fetches/patches; stored choices intact),
-//      accurate JSON export label "Profile, chats, file details and billing history", slide download
-//      direction to each deck (/dashboard), and "Request account deletion" linking to the exact
-//      support address on app/help/page.tsx (support@deckster.xyz) + /help.
-//   4. Verifies DELETE /api/account returns 401 unauthenticated and 409 authenticated BEFORE any
+//      app/(app)/settings/privacy/page.tsx across signed-in, signed-out, loading, and LAUNCH_WORDING
+//      states: Activity Tracking toggle hidden (zero /api/preferences fetches/patches; stored choices
+//      intact), EXPORT_JSON_LABEL === "Export" (including disabled state), enabled ONLY when signed in,
+//      adjacent JSON scope sentence preserved, slide download direction to each deck (/dashboard), and
+//      "Request account deletion" linking to support@deckster.xyz + /help.
+//   4. Verifies app/(app)/settings/security/page.tsx across both shells, sign-in states, and
+//      LAUNCH_WORDING states: Authentication preserved, Danger Zone / typed confirmation / delete &
+//      sign-out flow replaced by Account deletion card with exact verification copy, IDENTICAL
+//      "Request account deletion" link target as Privacy, /help link, and ZERO DELETE or sign-out calls.
+//   5. Verifies DELETE /api/account returns 401 unauthenticated and 409 authenticated BEFORE any
 //      side effects (zero DB/Stripe/storage calls, zero bypass flag), with support@deckster.xyz
 //      direction and preserved operational error logging.
-//   5. Verifies switch gate helper (NEXT_PUBLIC_STUDIO_ANALYTICS_GATE on +
-//      NEXT_PUBLIC_STUDIO_ANALYTICS_SERVED off => false) and negative-control mutation detection.
+//   6. Verifies scripts/studio-075-privacy-cut-strip.mjs exact-once inverse recovery, wording
+//      conditional preservation, unrelated-edit detection, and drift/duplication RED failures.
+//   7. Verifies switch gate helper and negative-control mutation detection.
 //
 // Usage: node scripts/test-order-privacy-cut.mjs
 // Offline only: host network guard installed; zero real DB, UAT, or external calls.
 
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import dns from "node:dns"
 import fs from "node:fs"
 import net from "node:net"
@@ -28,9 +34,22 @@ import path from "node:path"
 import vm from "node:vm"
 import { fileURLToPath } from "node:url"
 import ts from "typescript"
+import {
+  PRIVACY_CUT_075_ACCOUNT_PAIRS,
+  PRIVACY_CUT_075_PAIRS,
+  stripPrivacyCut075,
+  stripPrivacyCut075AccountRoute,
+} from "./studio-075-privacy-cut-strip.mjs"
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const read = (rel) => fs.readFileSync(path.join(REPO, rel), "utf8")
+const git = (...args) =>
+  execFileSync("git", args, {
+    cwd: REPO,
+    encoding: "utf8",
+    maxBuffer: 1 << 28,
+    stdio: ["ignore", "pipe", "pipe"],
+  })
 
 // Install offline host network guard so no accidental network call can ever escape.
 const origConnect = net.Socket.prototype.connect
@@ -133,9 +152,23 @@ function expandComponents(tree) {
 const HELP_SOURCE = read("app/help/page.tsx")
 const HELP_EMAILS = [...new Set(HELP_SOURCE.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) ?? [])]
 const CANONICAL_SUPPORT_EMAIL = "support@deckster.xyz"
+const EXPECTED_DELETION_MAILTO =
+  "mailto:support@deckster.xyz?subject=Account%20deletion%20request"
+const EXPECTED_EXPORT_SENTENCE =
+  "Downloads a JSON export of your profile, chats, file details and billing history."
+const EXPECTED_SECURITY_VERIFY_SENTENCE =
+  "Support will verify your identity before removing your account."
 
-function renderPrivacyPage({ shell, owner, authLoading = false, launchWording = false, source = read("app/(app)/settings/privacy/page.tsx") }) {
+function renderPrivacyPage({
+  shell,
+  owner,
+  authLoading = false,
+  isAuthenticated = Boolean(owner) && !authLoading,
+  launchWording = false,
+  source = read("app/(app)/settings/privacy/page.tsx"),
+}) {
   const networkLog = []
+  const signOutLog = []
   const compiled = transpile(source, "app/(app)/settings/privacy/page.tsx")
   const mod = { exports: {} }
 
@@ -162,11 +195,17 @@ function renderPrivacyPage({ shell, owner, authLoading = false, launchWording = 
     react: reactStub,
     "react/jsx-runtime": { jsx, jsxs: jsx, Fragment },
     "next/link": { __esModule: true, default: LinkComp },
+    "next-auth/react": {
+      signOut: (opts) => {
+        signOutLog.push(opts)
+        throw new Error("Privacy page must never invoke signOut")
+      },
+    },
     "@/hooks/use-auth": {
       useAuth: () => ({
         user: owner ? { id: owner, name: "Avery Novak", email: "avery.novak@example.invalid" } : undefined,
         isLoading: authLoading,
-        isAuthenticated: Boolean(owner) && !authLoading,
+        isAuthenticated,
       }),
     },
     "@/components/ui/button": { Button: ButtonComp },
@@ -209,7 +248,109 @@ function renderPrivacyPage({ shell, owner, authLoading = false, launchWording = 
   })
 
   const tree = expandComponents(mod.exports.default())
-  return { tree, networkLog, text: renderText(tree) }
+  return { tree, networkLog, signOutLog, text: renderText(tree) }
+}
+
+function renderSecurityPage({
+  shell,
+  owner,
+  authLoading = false,
+  isAuthenticated = Boolean(owner) && !authLoading,
+  launchWording = false,
+  source = read("app/(app)/settings/security/page.tsx"),
+}) {
+  const networkLog = []
+  const signOutLog = []
+  const compiled = transpile(source, "app/(app)/settings/security/page.tsx")
+  const mod = { exports: {} }
+
+  const LinkComp = ({ href, children, ...rest }) => jsx("a", { href, ...rest, children })
+  const ButtonComp = ({ asChild, children, disabled, ...rest }) => {
+    if (asChild && children && typeof children === "object") {
+      return { ...children, props: { ...rest, ...children.props } }
+    }
+    return jsx("button", { disabled, ...rest, children })
+  }
+
+  const reactStub = {
+    useState() {
+      throw new Error("Security page must not hold deletion state")
+    },
+    useEffect() {
+      throw new Error("Security page must not run deletion effects")
+    },
+    useRef() {
+      throw new Error("Security page must not hold deletion refs")
+    },
+  }
+
+  const deps = {
+    react: reactStub,
+    "react/jsx-runtime": { jsx, jsxs: jsx, Fragment },
+    "next/link": { __esModule: true, default: LinkComp },
+    "next-auth/react": {
+      signOut: (opts) => {
+        signOutLog.push(opts)
+        throw new Error("Security page must never import or invoke signOut")
+      },
+    },
+    "@/hooks/use-auth": {
+      useAuth: () => ({
+        user: owner ? { id: owner, name: "Avery Novak", email: "avery.novak@example.invalid" } : undefined,
+        isLoading: authLoading,
+        isAuthenticated,
+      }),
+    },
+    "@/components/ui/button": { Button: ButtonComp },
+    "@/components/ui/card": {
+      Card: "Card",
+      CardContent: "CardContent",
+      CardDescription: "CardDescription",
+      CardHeader: "CardHeader",
+      CardTitle: "CardTitle",
+    },
+    "@/components/ui/badge": { Badge: "Badge" },
+    "@/components/ui/input": {
+      Input: () => {
+        throw new Error("Input must not be rendered on the security page")
+      },
+    },
+    "@/components/ui/alert": {
+      Alert: () => {
+        throw new Error("Alert must not be rendered on the security page")
+      },
+      AlertDescription: () => {
+        throw new Error("AlertDescription must not be rendered on the security page")
+      },
+    },
+    "lucide-react": new Proxy({}, { get: (_t, key) => `Icon:${String(key)}` }),
+    "@/components/settings/studio-security.css": {},
+  }
+
+  vm.runInNewContext(compiled, {
+    module: mod,
+    exports: mod.exports,
+    process: {
+      env: {
+        NEXT_PUBLIC_STUDIO_V4_SHELL: shell ? "true" : "false",
+        NEXT_PUBLIC_STUDIO_LAUNCH_WORDING: launchWording ? "true" : "false",
+      },
+    },
+    fetch: async (url, init) => {
+      networkLog.push({ method: init?.method ?? "GET", url: String(url) })
+      throw new Error("Security page must never call fetch")
+    },
+    require(id) {
+      if (id === "next-auth/react") {
+        throw new Error("Security page must not import next-auth/react")
+      }
+      if (id in deps) return deps[id]
+      throw new Error(`Unexpected import in security page: ${id}`)
+    },
+  })
+
+  const tree = expandComponents(mod.exports.default())
+  return { tree, networkLog, signOutLog, text: renderText(tree) }
 }
 
 function loadAccountRoute({ session, sessionError = null, env = {}, source = read("app/api/account/route.ts") }) {
@@ -626,21 +767,37 @@ await check("6. Switch gate note check: NEXT_PUBLIC_STUDIO_ANALYTICS_GATE=true +
   )
 })
 
-await check("7. privacyCut: both privacy views (V4 & Classic), signed-in & signed-out, launch wording off & on", () => {
+await check("7. privacyCut: both privacy views (V4 & Classic), signed-in/signed-out/loading, Export label & adjacent sentence", () => {
   const privacySrc = read("app/(app)/settings/privacy/page.tsx")
   const foundEmails = [...new Set(privacySrc.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) ?? [])]
   assert.deepEqual(foundEmails, [CANONICAL_SUPPORT_EMAIL], "Must use ONLY the Help page support email")
+  assert.ok(privacySrc.includes('const EXPORT_JSON_LABEL = "Export"'), 'EXPORT_JSON_LABEL must be "Export"')
   assert.equal(privacySrc.includes("/api/preferences"), false, "Must not read or mutate stored /api/preferences")
   assert.equal(/method\s*:\s*["']DELETE["']/.test(privacySrc), false, "Must not issue DELETE /api/account")
+  assert.equal(/\bsignOut\b/.test(privacySrc), false, "Must not invoke signOut")
+
+  const authCases = [
+    { name: "signed-in", owner: "synthetic-user-075", authLoading: false, isAuthenticated: true, exportEnabled: true },
+    { name: "signed-out", owner: null, authLoading: false, isAuthenticated: false, exportEnabled: false },
+    { name: "loading", owner: "synthetic-user-075", authLoading: true, isAuthenticated: false, exportEnabled: false },
+    { name: "unauthenticated-user", owner: "synthetic-user-075", authLoading: false, isAuthenticated: false, exportEnabled: false },
+  ]
 
   for (const shell of [true, false]) {
-    for (const owner of ["synthetic-user-075", null]) {
+    for (const authCase of authCases) {
       for (const launchWording of [false, true]) {
-        const label = `shell=${shell} signedIn=${Boolean(owner)} launch=${launchWording}`
-        const { tree, networkLog, text } = renderPrivacyPage({ shell, owner, launchWording })
+        const label = `shell=${shell} auth=${authCase.name} launch=${launchWording}`
+        const { tree, networkLog, signOutLog, text } = renderPrivacyPage({
+          shell,
+          owner: authCase.owner,
+          authLoading: authCase.authLoading,
+          isAuthenticated: authCase.isAuthenticated,
+          launchWording,
+        })
 
-        // Zero network traffic (no analytics, no /api/preferences reads/writes)
+        // Zero network traffic and zero sign-outs
         assert.deepEqual(networkLog, [], `${label}: zero network requests`)
+        assert.deepEqual(signOutLog, [], `${label}: zero signOut calls`)
 
         // Toggle completely hidden; stored choices untouched
         const switches = collectNodes(tree, (n) => n.type === "Switch" || n.props?.role === "switch")
@@ -652,24 +809,28 @@ await check("7. privacyCut: both privacy views (V4 & Classic), signed-in & signe
         assert.ok(text.includes("Profile Visibility"), `${label}: Profile Visibility kept`)
         assert.ok(text.includes(launchWording ? "Private" : "Planned"), `${label}: Profile Visibility badge kept`)
 
-        // Accurate JSON export scope + slide downloads directed to each deck
-        assert.ok(text.includes("Profile, chats, file details and billing history"), `${label}: exact JSON label present`)
+        // Adjacent JSON scope sentence & separate deck link preserved
+        assert.ok(text.includes(EXPECTED_EXPORT_SENTENCE), `${label}: exact adjacent JSON export sentence present`)
         assert.ok(/slides/i.test(text) && /each deck/i.test(text), `${label}: slide downloads directed to each deck`)
         const decksLinks = collectNodes(tree, (n) => n.type === "a" && n.props.href === "/dashboard")
         assert.ok(decksLinks.length >= 1, `${label}: link to /dashboard for each deck`)
 
+        // Export button says "Export" (including disabled state) and is enabled ONLY when signed in
         const exportLinks = collectNodes(tree, (n) => n.type === "a" && n.props.href === "/api/account/export")
         const disabledExportBtns = collectNodes(
           tree,
-          (n) => n.type === "button" && n.props.disabled === true && renderText(n).trim() === "Profile, chats, file details and billing history"
+          (n) => n.type === "button" && n.props.disabled === true && renderText(n).trim() === "Export"
         )
-        if (owner) {
-          assert.equal(exportLinks.length, 1, `${label}: signed-in JSON export link present`)
-          assert.equal(renderText(exportLinks[0]).trim(), "Profile, chats, file details and billing history")
+        if (authCase.exportEnabled) {
+          assert.equal(exportLinks.length, 1, `${label}: signed-in Export link present`)
+          assert.equal(renderText(exportLinks[0]).trim(), "Export", `${label}: signed-in Export label is "Export"`)
+          assert.equal(disabledExportBtns.length, 0, `${label}: signed-in does not render disabled Export button`)
         } else {
-          assert.equal(exportLinks.length, 0, `${label}: signed-out does not expose broken 401 export link`)
-          assert.equal(disabledExportBtns.length, 1, `${label}: signed-out shows disabled export button with accurate label`)
-          assert.ok(collectNodes(tree, (n) => n.type === "a" && n.props.href === "/auth/signin").length >= 1, `${label}: signed-out links to /auth/signin`)
+          assert.equal(exportLinks.length, 0, `${label}: non-signed-in does not expose enabled export link`)
+          assert.equal(disabledExportBtns.length, 1, `${label}: non-signed-in shows disabled "Export" button`)
+          if (!authCase.authLoading) {
+            assert.ok(collectNodes(tree, (n) => n.type === "a" && n.props.href === "/auth/signin").length >= 1, `${label}: signed-out links to /auth/signin`)
+          }
         }
 
         // Request account deletion linking to exact Help support address + /help
@@ -677,8 +838,7 @@ await check("7. privacyCut: both privacy views (V4 & Classic), signed-in & signe
           tree,
           (n) =>
             n.type === "a" &&
-            typeof n.props.href === "string" &&
-            n.props.href.startsWith(`mailto:${CANONICAL_SUPPORT_EMAIL}`) &&
+            n.props.href === EXPECTED_DELETION_MAILTO &&
             renderText(n).trim() === "Request account deletion"
         )
         assert.equal(deletionLinks.length, 1, `${label}: exact 'Request account deletion' mailto link`)
@@ -689,7 +849,80 @@ await check("7. privacyCut: both privacy views (V4 & Classic), signed-in & signe
   }
 })
 
-await check("8. DELETE /api/account returns 401 signed-out and 409 signed-in BEFORE any side effects (no bypass)", async () => {
+await check("8. Security & Privacy parity across both shells, sign-in states, and launch wording: identical deletion target, zero DELETE/signOut, Authentication preserved", () => {
+  const securitySrc = read("app/(app)/settings/security/page.tsx")
+  const foundEmails = [...new Set(securitySrc.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) ?? [])]
+  assert.deepEqual(foundEmails, [CANONICAL_SUPPORT_EMAIL], "Security page must use ONLY Help support email")
+  assert.equal(securitySrc.includes("next-auth/react"), false, "Security page must not import next-auth/react")
+  assert.equal(/\bsignOut\b/.test(securitySrc), false, "Security page must not reference signOut")
+  assert.equal(/\bfetch\s*\(/.test(securitySrc), false, "Security page must not call fetch")
+  assert.equal(securitySrc.includes("/api/account"), false, "Security page must not reference /api/account")
+  assert.equal(/method\s*:\s*["']DELETE["']/.test(securitySrc), false, "Security page must not issue DELETE")
+  assert.equal(/\b(useState|useEffect|useRef)\b/.test(securitySrc), false, "Security page must remove deletion state/effects")
+
+  const authStates = [
+    { name: "signed-in", owner: "synthetic-user-075", authLoading: false, isAuthenticated: true },
+    { name: "signed-out", owner: null, authLoading: false, isAuthenticated: false },
+    { name: "loading", owner: "synthetic-user-075", authLoading: true, isAuthenticated: false },
+  ]
+
+  for (const shell of [true, false]) {
+    for (const state of authStates) {
+      for (const launchWording of [false, true]) {
+        const label = `shell=${shell} auth=${state.name} launch=${launchWording}`
+        const sec = renderSecurityPage({ shell, ...state, launchWording })
+        const priv = renderPrivacyPage({ shell, ...state, launchWording })
+
+        assert.deepEqual(sec.networkLog, [], `${label}: Security zero network calls`)
+        assert.deepEqual(sec.signOutLog, [], `${label}: Security zero signOut calls`)
+        assert.deepEqual(priv.networkLog, [], `${label}: Privacy zero network calls`)
+        assert.deepEqual(priv.signOutLog, [], `${label}: Privacy zero signOut calls`)
+
+        // Preserved Authentication section on Security
+        assert.ok(sec.text.includes("Authentication"), `${label}: Authentication heading preserved`)
+        assert.ok(sec.text.includes("Google Sign-In"), `${label}: Google Sign-In preserved`)
+        assert.ok(sec.text.includes("Two-Factor Authentication"), `${label}: Two-Factor Authentication preserved`)
+        assert.ok(sec.text.includes(launchWording ? "Via Google" : "Planned"), `${label}: 2FA badge preserved`)
+        if (state.name === "signed-in") {
+          assert.ok(sec.text.includes("Currently signed in with Google") && sec.text.includes("Connected"), `${label}: signed-in status preserved`)
+        } else if (state.name === "loading") {
+          assert.ok(sec.text.includes("Verifying your sign-in…") && sec.text.includes("Checking…"), `${label}: loading status preserved`)
+        } else {
+          assert.ok(sec.text.includes("Your sign-in could not be verified.") && sec.text.includes("Unverified"), `${label}: signed-out status preserved`)
+        }
+
+        // Danger Zone, typed confirmation, and delete/sign-out UI gone on Security
+        assert.equal(sec.text.includes("Danger Zone"), false, `${label}: Danger Zone removed`)
+        assert.equal(sec.text.includes("Delete Account"), false, `${label}: Delete Account removed`)
+        assert.equal(sec.text.includes("Delete My Account"), false, `${label}: Delete My Account removed`)
+        assert.equal(collectNodes(sec.tree, (n) => n.type === "button").length, 0, `${label}: zero delete buttons`)
+        assert.equal(collectNodes(sec.tree, (n) => typeof n.props?.onClick === "function").length, 0, `${label}: zero click handlers`)
+
+        // Account deletion card with exact verification sentence, /help, and identical mailto target as Privacy
+        assert.ok(sec.text.includes("Account deletion"), `${label}: Account deletion card title present`)
+        assert.ok(sec.text.includes(EXPECTED_SECURITY_VERIFY_SENTENCE), `${label}: exact verification sentence present`)
+
+        const secDelLinks = collectNodes(
+          sec.tree,
+          (n) => n.type === "a" && renderText(n).trim() === "Request account deletion"
+        )
+        const privDelLinks = collectNodes(
+          priv.tree,
+          (n) => n.type === "a" && renderText(n).trim() === "Request account deletion"
+        )
+        assert.equal(secDelLinks.length, 1, `${label}: Security has one 'Request account deletion' link`)
+        assert.equal(privDelLinks.length, 1, `${label}: Privacy has one 'Request account deletion' link`)
+        assert.equal(secDelLinks[0].props.href, EXPECTED_DELETION_MAILTO, `${label}: Security mailto exact`)
+        assert.equal(secDelLinks[0].props.href, privDelLinks[0].props.href, `${label}: Security and Privacy deletion targets identical`)
+
+        const secHelpLinks = collectNodes(sec.tree, (n) => n.type === "a" && n.props.href === "/help")
+        assert.equal(secHelpLinks.length, 1, `${label}: Security includes /help link`)
+      }
+    }
+  }
+})
+
+await check("9. DELETE /api/account returns 401 signed-out and 409 signed-in BEFORE any side effects (no bypass)", async () => {
   const src = read("app/api/account/route.ts")
   const foundEmails = [...new Set(src.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) ?? [])]
   assert.deepEqual(foundEmails, [CANONICAL_SUPPORT_EMAIL], "DELETE route must use ONLY Help support email")
@@ -722,7 +955,7 @@ await check("8. DELETE /api/account returns 401 signed-out and 409 signed-in BEF
     assert.ok(res.body.error.includes("/help"))
     assert.equal(res.body.action, "Request account deletion")
     assert.equal(res.body.supportEmail, CANONICAL_SUPPORT_EMAIL)
-    assert.ok(res.body.contactHref.startsWith(`mailto:${CANONICAL_SUPPORT_EMAIL}`))
+    assert.equal(res.body.contactHref, EXPECTED_DELETION_MAILTO)
     assert.equal(res.body.helpHref, "/help")
     assert.deepEqual(sideEffects, [], "Zero DB, Stripe, storage, or fetch side effects on 409")
   }
@@ -739,7 +972,7 @@ await check("8. DELETE /api/account returns 401 signed-out and 409 signed-in BEF
   assert.deepEqual(sideEffects, [])
 })
 
-await check("9. Preserved surfaces: stored preferences API, export API, auth cookies, and metering stay intact", () => {
+await check("10. Preserved surfaces: stored preferences API, export API, auth cookies, and metering stay intact", () => {
   const prefsSrc = read("app/api/preferences/route.ts")
   assert.ok(prefsSrc.includes("activityTracking"), "UserPreferences.activityTracking schema/API preserved")
   const exportSrc = read("app/api/account/export/route.ts")
@@ -749,7 +982,58 @@ await check("9. Preserved surfaces: stored preferences API, export API, auth coo
   assert.ok(fs.existsSync(path.join(REPO, "app/api/usage/quota/route.ts")), "Quota/metering route preserved")
 })
 
-await check("10. Negative controls catch analytics re-entry, wrong support email, or 200 partial delete", async () => {
+await check("11. studio-075-privacy-cut-strip.mjs: exact b2f4f798 recovery, wording preserved, unrelated edits caught, drift/duplicate RED", () => {
+  const UAT_BASE = "b2f4f798ab0e168978a02cc2b5c0967971dd86d5"
+
+  // Privacy & Security recover exact b2f4f798 byte-for-byte with LAUNCH_WORDING intact
+  for (const [rel, pairs] of Object.entries(PRIVACY_CUT_075_PAIRS)) {
+    const cur = read(rel)
+    const base = git("show", `${UAT_BASE}:${rel}`)
+    const recovered = stripPrivacyCut075(rel, cur)
+    assert.equal(recovered, base, `${rel}: stripPrivacyCut075 must recover b2f4f798 byte-for-byte`)
+    assert.ok(recovered.includes('const LAUNCH_WORDING = process.env.NEXT_PUBLIC_STUDIO_LAUNCH_WORDING === "true"'), `${rel}: LAUNCH_WORDING declaration preserved`)
+
+    // Unrelated edit outside hunks is preserved verbatim and caught against b2f4f798
+    const unrelated = cur + "\n// synthetic unrelated edit\n"
+    const strippedUnrelated = stripPrivacyCut075(rel, unrelated)
+    assert.notEqual(strippedUnrelated, base, `${rel}: unrelated edit must NOT be masked`)
+    assert.ok(strippedUnrelated.endsWith("\n// synthetic unrelated edit\n"), `${rel}: unrelated edit preserved verbatim`)
+
+    // Re-applying to already-stripped file fails RED (0 matches)
+    assert.throws(() => stripPrivacyCut075(rel, recovered), { code: "ERR_ASSERTION" }, `${rel}: re-apply fails RED`)
+
+    // Every single hunk fails RED on 0-match drift AND on 2-match duplication
+    for (let i = 0; i < pairs.length; i += 1) {
+      const [after] = pairs[i]
+      const drifted = cur.replace(after, `${after.slice(0, Math.max(1, after.length - 1))}X`)
+      assert.throws(() => stripPrivacyCut075(rel, drifted), { code: "ERR_ASSERTION" }, `${rel} hunk #${i + 1}: 0-match drift fails RED`)
+      const duplicated = `${cur}\n${after}`
+      assert.throws(() => stripPrivacyCut075(rel, duplicated), { code: "ERR_ASSERTION" }, `${rel} hunk #${i + 1}: 2-match duplication fails RED`)
+    }
+  }
+
+  // Account route inverse recovers exact b2f4f798 byte-for-byte and fails RED on drift/duplication
+  for (const [rel, pairs] of Object.entries(PRIVACY_CUT_075_ACCOUNT_PAIRS)) {
+    const cur = read(rel)
+    const base = git("show", `${UAT_BASE}:${rel}`)
+    const recovered = stripPrivacyCut075AccountRoute(rel, cur)
+    assert.equal(recovered, base, `${rel}: stripPrivacyCut075AccountRoute must recover b2f4f798 byte-for-byte`)
+    assert.notEqual(stripPrivacyCut075AccountRoute(rel, cur + "\n// unrelated\n"), base)
+    for (let i = 0; i < pairs.length; i += 1) {
+      const [after] = pairs[i]
+      const drifted = cur.replace(after, `${after.slice(0, Math.max(1, after.length - 1))}X`)
+      assert.throws(() => stripPrivacyCut075AccountRoute(rel, drifted), { code: "ERR_ASSERTION" }, `${rel} hunk #${i + 1}: drift fails RED`)
+      const duplicated = `${cur}\n${after}`
+      assert.throws(() => stripPrivacyCut075AccountRoute(rel, duplicated), { code: "ERR_ASSERTION" }, `${rel} hunk #${i + 1}: duplicate fails RED`)
+    }
+  }
+
+  // Untouched files pass through unchanged
+  assert.equal(stripPrivacyCut075("app/help/page.tsx", "untouched"), "untouched")
+  assert.equal(stripPrivacyCut075AccountRoute("app/help/page.tsx", "untouched"), "untouched")
+})
+
+await check("12. Negative controls catch analytics re-entry, wrong support email, wrong Export label, Security DELETE/signOut, or 200 partial delete", async () => {
   // Mutant A: re-importing and mounting @vercel/analytics in layout fails
   const badLayout =
     `import { Analytics } from '@vercel/analytics/next'\n` +
@@ -764,7 +1048,7 @@ await check("10. Negative controls catch analytics re-entry, wrong support email
   const { mod: badMod } = loadAnalyticsModule(badAnalytics)
   assert.throws(() => badMod.trackCta("header_sign_in"), /must never call fetch/)
 
-  // Mutant C: inventing another support address on privacy page fails
+  // Mutant C: inventing another support address on privacy or security page fails
   const badPrivacy = read("app/(app)/settings/privacy/page.tsx").replaceAll(
     CANONICAL_SUPPORT_EMAIL,
     "privacy-invented@deckster.xyz"
@@ -780,6 +1064,36 @@ await check("10. Negative controls catch analytics re-entry, wrong support email
   })
   const badRes = await badAcctMod.DELETE()
   assert.notEqual(badRes.status, 409)
+
+  // Mutant E: reverting EXPORT_JSON_LABEL from "Export" fails rendered label check
+  const badExportLabel = read("app/(app)/settings/privacy/page.tsx").replace(
+    'const EXPORT_JSON_LABEL = "Export"',
+    'const EXPORT_JSON_LABEL = "Profile, chats, file details and billing history"'
+  )
+  const badExportRendered = renderPrivacyPage({ shell: true, owner: null, source: badExportLabel })
+  const disabledExport = collectNodes(
+    badExportRendered.tree,
+    (n) => n.type === "button" && n.props.disabled === true && renderText(n).trim() === "Export"
+  )
+  assert.equal(disabledExport.length, 0)
+
+  // Mutant F: re-introducing next-auth/react signOut in Security page fails
+  const badSecuritySignOut =
+    `import { signOut } from "next-auth/react"\n` +
+    read("app/(app)/settings/security/page.tsx").replace(
+      "export default function SecuritySettingsPage() {",
+      "export default function SecuritySettingsPage() {\n  void signOut"
+    )
+  assert.throws(() => renderSecurityPage({ shell: true, owner: "u1", source: badSecuritySignOut }), /must not import next-auth\/react/)
+
+  // Mutant G: diverging Security deletion link href from Privacy is caught
+  const badSecurityHref = read("app/(app)/settings/security/page.tsx").replace(
+    EXPECTED_DELETION_MAILTO,
+    "mailto:support@deckster.xyz?subject=Different"
+  )
+  const badSecRendered = renderSecurityPage({ shell: true, owner: "u1", source: badSecurityHref })
+  const badSecLink = collectNodes(badSecRendered.tree, (n) => n.type === "a" && renderText(n).trim() === "Request account deletion")[0]
+  assert.notEqual(badSecLink.props.href, EXPECTED_DELETION_MAILTO)
 })
 
 // Restore network hooks before exiting.
