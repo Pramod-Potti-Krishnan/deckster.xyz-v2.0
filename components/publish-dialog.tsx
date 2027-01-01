@@ -840,8 +840,14 @@ export function PublishDialog({
       if (!data?.deck) throw new Error('The server did not return the rotated deck')
       setRecord(data.deck)
       setConfirmRotate(false)
-      // Preserve the stale indicator on rotation: rotating a frozen link does
-      // not republish draft changes (only Republish re-baselines staleness).
+      if (data.frozenCopy !== true) {
+        // Legacy re-snapshot rotate (STUDIO_FROZEN_ROTATION_ENABLED OFF):
+        // server re-baselined staleness and slide count from the live draft.
+        setStaleness(stalenessAfterResnapshot(data.deck))
+        setCurrentSlideCount(data.deck?.slideCount ?? null)
+      }
+      // When data.frozenCopy === true, leave staleness and currentSlideCount
+      // alone so the stale indicator stays visible until Republish.
       const cleanupFailed = data.snapshotDeleted === false
       setCleanupPending(cleanupFailed)
       if (cleanupFailed) {

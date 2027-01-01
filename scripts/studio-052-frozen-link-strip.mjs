@@ -1,8 +1,8 @@
 // Exact reverse-hunk strip for Piece 052 (frozen-link) Studio changes.
 // Pure zero-I/O helper: peels Piece 052 hunks from the 6 modified Studio publish files
-// back to Piece 020 HEAD (41287463e1370bad6feeb99219f89ad193df6885) so historical byte-pin checks compare against their exact baselines.
+// back to repaired Piece 020 HEAD (b326b86e66c438ff7779091e6f0e6b249adf3da4) so historical byte-pin checks compare against their exact baselines.
 
-export const PIECE_052_BASE_COMMIT = '41287463e1370bad6feeb99219f89ad193df6885'
+export const PIECE_052_BASE_COMMIT = 'b326b86e66c438ff7779091e6f0e6b249adf3da4'
 
 export const PIECE_052_SCOPE_FILES = new Set([
   'lib/publish/layout.ts',
@@ -64,14 +64,6 @@ const HUNKS = {
     [
       "    for (let attempt = 0; attempt < 2 && !updated; attempt++) {\n      const currentPasscodeChanged =\n        data.passcodeHash !== undefined &&\n        (data.passcodeHash !== null || current.passcodeHash !== null);\n      const currentAccessChanged =\n        currentPasscodeChanged ||\n        (data.visibility !== undefined && data.visibility !== current.visibility);\n      if (frozenRotation && !current.revokedAt && currentAccessChanged) {\n        return NextResponse.json(\n          { error: 'Publish state changed, please retry' },\n          { status: 409 }\n        );\n      }\n\n      const nextVisibility = data.visibility ?? current.visibility;\n",
       "    for (let attempt = 0; attempt < 2 && !updated; attempt++) {\n      const nextVisibility = data.visibility ?? current.visibility;\n"
-    ],
-    [
-      "    for (let attempt = 0; attempt < 2 && revokedCount === 0; attempt++) {\n      // Self-heal: retry earlier failed deletes (safe anytime — unreferenced).\n      const carriedStale = await retryDeleteStaleSnapshots(current.staleSnapshotIds, existing.id, user.id);\n      // Pre-park the snapshot being revoked IN THE SAME version-CAS that flips\n      // revokedAt, BEFORE the external Layout delete. Once the revoke lands, the\n",
-      "    for (let attempt = 0; attempt < 2 && revokedCount === 0; attempt++) {\n      // Self-heal: retry earlier failed deletes (safe anytime — unreferenced).\n      const carriedStale = await retryDeleteStaleSnapshots(current.staleSnapshotIds, existing.id);\n      // Pre-park the snapshot being revoked IN THE SAME version-CAS that flips\n      // revokedAt, BEFORE the external Layout delete. Once the revoke lands, the\n"
-    ],
-    [
-      "    let snapshotDeleted = true;\n    if (revokedSnapshotId) {\n      const { ok } = await deletePresentationSnapshot(revokedSnapshotId, user.id);\n      snapshotDeleted = ok;\n      if (ok) {\n",
-      "    let snapshotDeleted = true;\n    if (revokedSnapshotId) {\n      const { ok } = await deletePresentationSnapshot(revokedSnapshotId);\n      snapshotDeleted = ok;\n      if (ok) {\n"
     ],
     [
       "    }\n\n    const remainingStale = Array.isArray(revoked.staleSnapshotIds)\n      ? revoked.staleSnapshotIds.length\n      : 0;\n    if (remainingStale > 0) snapshotDeleted = false;\n\n    // Drop the frozen corpus with the deck. /ask already refuses a revoked\n    // deck before it reads anything, so this is hygiene rather than the\n",
@@ -164,7 +156,7 @@ const HUNKS = {
       "\n      const setupFailed = STUDIO_PUBLISH && steps.some((item) => item.status === 'failed')\n      toast({\n        title: setupFailed ? 'Deck published · setup needs attention' : 'Your deck is live',\n        description: setupFailed ? 'Review the setup results before sharing.' : 'Share the link with your audience.',\n      })\n    } catch (error) {\n      if (STUDIO_PUBLISH) {\n"
     ],
     [
-      "      setRecord(data.deck)\n      setConfirmRotate(false)\n      // Preserve the stale indicator on rotation: rotating a frozen link does\n      // not republish draft changes (only Republish re-baselines staleness).\n      const cleanupFailed = data.snapshotDeleted === false\n      setCleanupPending(cleanupFailed)\n      if (cleanupFailed) {\n        toast({\n          title: CLEANUP_PENDING_ERROR,\n          description: data.cleanupError || CLEANUP_PENDING_ERROR,\n          variant: 'destructive',\n        })\n      } else {\n        toast({\n          title: 'Link rotated',\n          description: 'The old link no longer works and the previous copy has been removed. Share the new one.',\n        })\n      }\n    } catch (error) {\n      toast({\n",
+      "      setRecord(data.deck)\n      setConfirmRotate(false)\n      if (data.frozenCopy !== true) {\n        // Legacy re-snapshot rotate (STUDIO_FROZEN_ROTATION_ENABLED OFF):\n        // server re-baselined staleness and slide count from the live draft.\n        setStaleness(stalenessAfterResnapshot(data.deck))\n        setCurrentSlideCount(data.deck?.slideCount ?? null)\n      }\n      // When data.frozenCopy === true, leave staleness and currentSlideCount\n      // alone so the stale indicator stays visible until Republish.\n      const cleanupFailed = data.snapshotDeleted === false\n      setCleanupPending(cleanupFailed)\n      if (cleanupFailed) {\n        toast({\n          title: CLEANUP_PENDING_ERROR,\n          description: data.cleanupError || CLEANUP_PENDING_ERROR,\n          variant: 'destructive',\n        })\n      } else {\n        toast({\n          title: 'Link rotated',\n          description: 'The old link no longer works and the previous copy has been removed. Share the new one.',\n        })\n      }\n    } catch (error) {\n      toast({\n",
       "      setRecord(data.deck)\n      setConfirmRotate(false)\n      // Rotate re-snapshots too, so it re-baselines staleness server-side (same\n      // \"unless the baseline couldn't be read\" caveat as republish).\n      setStaleness(stalenessAfterResnapshot(data.deck))\n      setCurrentSlideCount(data.deck?.slideCount ?? null)\n      toast({\n        title: 'Link rotated',\n        description: data.snapshotDeleted\n          ? 'The old link no longer works and the previous copy has been removed. Share the new one.'\n          : 'The old link is disabled and the new one is live. The previous copy is still being cleaned up.',\n      })\n    } catch (error) {\n      toast({\n"
     ],
     [
