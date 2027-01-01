@@ -72,7 +72,12 @@ import {
   sendLayoutMutationWithReconciliation,
 } from '@/lib/layout-command-result'
 import {
+  ELEMENT_GENERATION_TIMEOUT_MESSAGE,
+  ELEMENT_STILL_WAITING_DELAY_MS,
+  ELEMENT_STILL_WAITING_DESCRIPTION,
+  ELEMENT_STILL_WAITING_MESSAGE,
   isDiagramGenerationType,
+  isElementWait90Enabled,
   resolveElementGenerationTimeoutMs,
 } from '@/lib/element-generation-timeout'
 import {
@@ -329,6 +334,10 @@ export function useTextLabsGeneration({
   const freshDiagramAttemptHandoffsRef = useRef<
     DiagramFreshAttemptHandoffRegistry<TextLabsResponse>
   >(new Map())
+  const activeElementWaitEntriesRef = useRef<Set<{
+    epoch: number
+    abortForOwnerChange: () => void
+  }>>(new Set())
   const generationHookMountedRef = useRef(true)
   useEffect(() => {
     generationHookMountedRef.current = true
@@ -336,6 +345,10 @@ export function useTextLabsGeneration({
       generationHookMountedRef.current = false
       if (studio) placeholderMountRevisionRef.current += 1
       freshDiagramAttemptHandoffsRef.current.clear()
+      for (const entry of activeElementWaitEntriesRef.current) {
+        entry.abortForOwnerChange()
+      }
+      activeElementWaitEntriesRef.current.clear()
     }
   }, [studio])
   const activePresentationTargetRef = useRef({
@@ -349,6 +362,15 @@ export function useTextLabsGeneration({
     }
   }
   const renderPresentationTarget = activePresentationTargetRef.current
+  useEffect(() => {
+    const currentEpoch = renderPresentationTarget.epoch
+    for (const entry of activeElementWaitEntriesRef.current) {
+      if (entry.epoch !== currentEpoch) {
+        entry.abortForOwnerChange()
+        activeElementWaitEntriesRef.current.delete(entry)
+      }
+    }
+  }, [renderPresentationTarget.epoch])
 
   // PASS2-J3 P1 (flag NEXT_PUBLIC_STUDIO_ELEMENT_PLACEHOLDER_FIX, Studio shell only, default off): choosing an Add Element card puts
   // nothing on the slide. The card click's placeholder insertion is held back (lib/element-placeholder-defer.ts) and sent only when
@@ -1408,16 +1430,101 @@ export function useTextLabsGeneration({
 
     // Structured planning and creative rendering are internal Text Labs work
     // and can exceed the short no-research timeout without invoking Researcher.
+    const elementWait90Enabled = isElementWait90Enabled()
     const generationTimeoutMs = resolveElementGenerationTimeoutMs(
       formData.componentType,
       effectiveResearchMode,
     )
     const controller = new AbortController()
     const browserDeadlineAtMs = Date.now() + generationTimeoutMs
-    const timeoutId = setTimeout(
-      () => controller.abort(),
+    let waitSettled = false
+    let abortReason: 'timeout' | 'manual' | 'owner_change' | null = null
+    let timeoutId: ReturnType<typeof setTimeout> | null = null
+    let stillWaitingTimerId: ReturnType<typeof setTimeout> | null = null
+    let waitEntry: { epoch: number; abortForOwnerChange: () => void } | null = null
+    const clearWaitTimers = () => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId)
+        timeoutId = null
+      }
+      if (stillWaitingTimerId !== null) {
+        clearTimeout(stillWaitingTimerId)
+        stillWaitingTimerId = null
+      }
+      if (waitEntry) {
+        activeElementWaitEntriesRef.current.delete(waitEntry)
+        waitEntry = null
+      }
+    }
+    timeoutId = setTimeout(
+      () => {
+        timeoutId = null
+        if (waitSettled || controller.signal.aborted) return
+        if (elementWait90Enabled && !presentationIsStillAuthoritative()) {
+          abortReason = 'owner_change'
+          clearWaitTimers()
+          controller.abort()
+          return
+        }
+        abortReason = 'timeout'
+        clearWaitTimers()
+        controller.abort()
+      },
       generationTimeoutMs,
     )
+    if (elementWait90Enabled) {
+      if (generationTimeoutMs > ELEMENT_STILL_WAITING_DELAY_MS) {
+        stillWaitingTimerId = setTimeout(() => {
+          stillWaitingTimerId = null
+          if (waitSettled || controller.signal.aborted) {
+            clearWaitTimers()
+            return
+          }
+          if (!presentationIsStillAuthoritative()) {
+            if (abortReason === null) abortReason = 'owner_change'
+            clearWaitTimers()
+            controller.abort()
+            return
+          }
+          if (generationTargetError()) return
+          const overlayTargetId = (
+            currentBlankId && blankOverlayActive && !blankTrackingWasRemoved
+          )
+            ? currentBlankId
+            : (refineContext && refineOverlayActive)
+              ? refineContext.elementId
+              : null
+          if (overlayTargetId && generationLayoutServiceApis?.sendElementCommand) {
+            void generationLayoutServiceApis.sendElementCommand('setElementGenerationState', {
+              elementId: overlayTargetId,
+              generating: true,
+              label: ELEMENT_STILL_WAITING_MESSAGE,
+            }).catch(error => {
+              console.warn('[TextLabs] Failed to update still-waiting overlay:', error)
+            })
+          }
+          toast({
+            title: ELEMENT_STILL_WAITING_MESSAGE,
+            description: ELEMENT_STILL_WAITING_DESCRIPTION,
+          })
+        }, ELEMENT_STILL_WAITING_DELAY_MS)
+      }
+      waitEntry = {
+        epoch: expectedPresentationTarget.epoch,
+        abortForOwnerChange: () => {
+          if (waitSettled) {
+            clearWaitTimers()
+            return
+          }
+          if (abortReason === null && !controller.signal.aborted) {
+            abortReason = 'owner_change'
+          }
+          clearWaitTimers()
+          if (!controller.signal.aborted) controller.abort()
+        },
+      }
+      activeElementWaitEntriesRef.current.add(waitEntry)
+    }
     let generatedRefineContext: RefineContext | null = null
     const requiresGroundedChartData = formData.componentType === 'CHART'
       && formData.chartConfig.requested_data_source_mode === 'auto'
@@ -1485,6 +1592,7 @@ export function useTextLabsGeneration({
             Date.now(),
           )
           if (backendDeadlineMs === null) {
+            if (elementWait90Enabled) abortReason = 'timeout'
             controller.abort()
             throw new DOMException(
               'Insufficient remaining time for diagram generation',
@@ -1525,6 +1633,7 @@ export function useTextLabsGeneration({
               options.generationAttemptId = attemptId
               if (attemptId !== initialAttemptId) {
                 if (freshBackendDeadlineMs === undefined) {
+                  if (elementWait90Enabled) abortReason = 'timeout'
                   throw new DOMException(
                     'Insufficient remaining time for fresh diagram recovery',
                     'AbortError',
@@ -1578,6 +1687,11 @@ export function useTextLabsGeneration({
         } else {
           response = await sendTextLabsMessage(sessionId, message, options, controller.signal)
         }
+      }
+
+      if (elementWait90Enabled) {
+        waitSettled = true
+        clearWaitTimers()
       }
 
       if (response.error) {
@@ -2175,15 +2289,29 @@ export function useTextLabsGeneration({
       return { status: 'inserted', presentationId: expectedPresentationTarget.presentationId,
         slideIndex: generationSlideIndex, elementIds: [...insertedElementIds] }
     } catch (err) {
+      if (elementWait90Enabled) {
+        waitSettled = true
+        clearWaitTimers()
+      }
       if (chatAddScope) await chatAddScope.cancel() // CHAT-ADD-TARGETED: an insert that failed leaves no scope open (Layout would hold this slide's change marks for up to 30 s)
       staleGuardWatch?.close() // CHAT-STALE-VIEWER-GUARD CHAT-ADD-TARGETED: a failed insert leaves no save watch subscribed
-      if (immediateFailureFeedbackEnabled) failureRecoveryStarted = true
-      let errorRetryStrategy = diagramRequestWasDispatched
+      const isAbortFailure = controller.signal.aborted
+        || (err instanceof Error && err.name === 'AbortError')
+      const isTimeoutAbort = isAbortFailure && (
+        !elementWait90Enabled || abortReason === 'timeout'
+      )
+      const isManualAbort = elementWait90Enabled
+        && isAbortFailure
+        && abortReason !== 'timeout'
+        && abortReason !== 'owner_change'
+      if (immediateFailureFeedbackEnabled && !isManualAbort) failureRecoveryStarted = true
+      let errorRetryStrategy = diagramRequestWasDispatched && !isManualAbort
         ? diagramRetryStrategyForFailure(err)
         : null
       if (!studio || presentationIsStillAuthoritative()) {
         if (
-          diagramRequestWasDispatched
+          !isManualAbort
+          && diagramRequestWasDispatched
           && dispatchedDiagramRequestFingerprint
           && errorRetryStrategy === 'resume_same_attempt'
           && isAmbiguousDiagramRequestFailure(err)
@@ -2198,12 +2326,13 @@ export function useTextLabsGeneration({
         }
       }
       let errorMessage = 'Generation failed'
-      if (
-        controller.signal.aborted
-        || (err instanceof Error && err.name === 'AbortError')
-      ) {
+      if (isManualAbort) {
+        errorMessage = 'Generation cancelled.'
+      } else if (isTimeoutAbort) {
         const timeoutSeconds = generationTimeoutMs / 1000
-        errorMessage = `Generation timed out after ${timeoutSeconds} seconds. Try again or simplify your prompt.`
+        errorMessage = elementWait90Enabled
+          ? ELEMENT_GENERATION_TIMEOUT_MESSAGE
+          : `Generation timed out after ${timeoutSeconds} seconds. Try again or simplify your prompt.`
       } else if (err instanceof TextLabsRequestError) {
         errorRetryStrategy = err.retryStrategy
         const reference = err.requestId
@@ -2245,7 +2374,7 @@ export function useTextLabsGeneration({
         // reloaded and its actual lifecycle state can be inspected.
         insertedElementIds.length = 0
       }
-      publishImmediateFailure(errorMessage, errorRetryStrategy)
+      if (!isManualAbort) publishImmediateFailure(errorMessage, errorRetryStrategy)
       if (
         !presentationTargetChanged &&
         (!immediateFailureFeedbackEnabled || failureRecoveryIsCurrent()) &&
@@ -2266,12 +2395,15 @@ export function useTextLabsGeneration({
             )
           }),
         )
-        if (rollbackResults.some(result => (
+        const rollbackFailed = rollbackResults.some(result => (
           result.status === 'rejected' || !layoutCommandSucceeded(result.value)
-        ))) {
+        ))
+        if (rollbackFailed) {
           errorMessage += ' Some generated elements could not be removed; reload the slide before retrying.'
         }
-        publishImmediateFailure(errorMessage, errorRetryStrategy)
+        if (!isManualAbort || rollbackFailed) {
+          publishImmediateFailure(errorMessage, errorRetryStrategy)
+        }
         insertedElementIds.length = 0
       }
       // Restore placeholder on failure
@@ -2359,37 +2491,40 @@ export function useTextLabsGeneration({
       }
       // OFF retains legacy publication after recovery. ON has already shown
       // the failure and restores it synchronously whenever owned resume clears it.
-      if (immediateFailureFeedbackEnabled) {
-        // An awaited rollback/restore can outlive the original viewer lease.
-        // Keep the final recovery advice accurate without writing its new panel.
-        if (!presentationIsStillAuthoritative()) {
-          errorMessage = PRESENTATION_CHANGED_DURING_GENERATION
-          errorRetryStrategy = 'do_not_retry'
-        }
-        publishImmediateFailure(errorMessage, errorRetryStrategy)
-      } else if (!studio || presentationIsStillAuthoritative()) {
-        const latestPanel = generationPanel.getSnapshot()
-        const ownsCurrentPanel = currentBlankId
-          ? latestPanel.blankElementId === currentBlankId || latestPanel.blankElementId === restoredBlankElementId
-          : refineContext
-            ? latestPanel.editElementId === refineContext.elementId
-            : !latestPanel.isOpen
-        if (currentBlankId && currentBlankInfo && (!latestPanel.isOpen || ownsCurrentPanel)) {
-          setGenerationError(errorMessage)
-          generationPanel.setRetryStrategy(errorRetryStrategy)
-        } else if (ownsCurrentPanel || !latestPanel.isOpen) {
-          setGenerationError(errorMessage)
-          generationPanel.setRetryStrategy(errorRetryStrategy)
-        } else {
-          toast({
-            title: 'Element generation failed',
-            description: errorMessage,
-          })
+      if (!isManualAbort) {
+        if (immediateFailureFeedbackEnabled) {
+          // An awaited rollback/restore can outlive the original viewer lease.
+          // Keep the final recovery advice accurate without writing its new panel.
+          if (!presentationIsStillAuthoritative()) {
+            errorMessage = PRESENTATION_CHANGED_DURING_GENERATION
+            errorRetryStrategy = 'do_not_retry'
+          }
+          publishImmediateFailure(errorMessage, errorRetryStrategy)
+        } else if (!studio || presentationIsStillAuthoritative()) {
+          const latestPanel = generationPanel.getSnapshot()
+          const ownsCurrentPanel = currentBlankId
+            ? latestPanel.blankElementId === currentBlankId || latestPanel.blankElementId === restoredBlankElementId
+            : refineContext
+              ? latestPanel.editElementId === refineContext.elementId
+              : !latestPanel.isOpen
+          if (currentBlankId && currentBlankInfo && (!latestPanel.isOpen || ownsCurrentPanel)) {
+            setGenerationError(errorMessage)
+            generationPanel.setRetryStrategy(errorRetryStrategy)
+          } else if (ownsCurrentPanel || !latestPanel.isOpen) {
+            setGenerationError(errorMessage)
+            generationPanel.setRetryStrategy(errorRetryStrategy)
+          } else {
+            toast({
+              title: 'Element generation failed',
+              description: errorMessage,
+            })
+          }
         }
       }
       return failureOutcome(errorMessage)
       } finally {
-        clearTimeout(timeoutId)
+        waitSettled = true
+        clearWaitTimers()
       }
     } finally {
       await cleanupGenerationLifecycle()

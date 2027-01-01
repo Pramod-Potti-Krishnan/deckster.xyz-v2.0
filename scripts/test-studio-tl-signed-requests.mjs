@@ -207,6 +207,115 @@ async function clientChecks(clientText) {
     await assert.rejects(pending, e => e.name === 'AbortError'); checks++
     eq(tlCalls(f).length, 1, 'aborted while waiting: no resend')
   }
+  const trackSignal = () => {
+    const ac = new AbortController()
+    const active = new Set()
+    const origAdd = ac.signal.addEventListener.bind(ac.signal)
+    const origRemove = ac.signal.removeEventListener.bind(ac.signal)
+    ac.signal.addEventListener = (type, fn, opts) => {
+      if (type === 'abort') active.add(fn)
+      return origAdd(type, fn, opts)
+    }
+    ac.signal.removeEventListener = (type, fn, opts) => {
+      if (type === 'abort') active.delete(fn)
+      return origRemove(type, fn, opts)
+    }
+    return { ac, active }
+  }
+  { // already-aborted signal rejects before minting or dispatching
+    let headerCalls = 0
+    const f = fakeFetch({ mint: [], tl: [] })
+    const fetchSigned = lib.createTextLabsSignedFetch({
+      fetchImpl: f.fetchImpl,
+      cache: { async header() { headerCalls++; return {} }, invalidate() {} },
+    })
+    const { ac, active } = trackSignal()
+    ac.abort()
+    await assert.rejects(fetchSigned('https://tl/api/chat/message', { ...init, signal: ac.signal }), e => e.name === 'AbortError'); checks++
+    eq(headerCalls, 0, 'pre-aborted signal never calls cache.header()')
+    eq(f.calls.length, 0, 'pre-aborted signal never calls fetchImpl')
+    eq(active.size, 0, 'pre-aborted signal attaches zero abort listeners')
+  }
+  { // normal resolution cleans up the abort listener in finally
+    const f = fakeFetch({ mint: [mintOk(1)], tl: [res(200, { ok: true })] })
+    const fetchSigned = lib.createTextLabsSignedFetch({ fetchImpl: f.fetchImpl, cache: lib.createTextLabsTokenCache({ fetchImpl: f.fetchImpl, now }) })
+    const { ac, active } = trackSignal()
+    const out = await fetchSigned('https://tl/api/chat/message', { ...init, signal: ac.signal })
+    eq(out.status, 200, 'signal-bearing normal request succeeds')
+    eq(active.size, 0, 'abort listener removed in finally after normal mint')
+  }
+  const settleWithin = (promise, ms, label) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), ms)
+    promise.then(
+      v => { clearTimeout(timer); resolve(v) },
+      e => { clearTimeout(timer); reject(e) },
+    )
+  })
+  { // stalled initial mint aborts on caller signal; late resolution triggers zero delayed dispatch; shared mint survives for second waiter
+    let resolveMint
+    const mintPending = new Promise(resolve => { resolveMint = resolve })
+    const f = fakeFetch({ mint: [() => mintPending], tl: [res(200, { ok: true })] })
+    const cache = lib.createTextLabsTokenCache({ fetchImpl: f.fetchImpl, now })
+    const fetchSigned = lib.createTextLabsSignedFetch({ fetchImpl: f.fetchImpl, cache })
+    const first = trackSignal()
+    const second = trackSignal()
+    const p1 = fetchSigned('https://tl/api/chat/message', { ...init, signal: first.ac.signal })
+    const p2 = fetchSigned('https://tl/api/chat/message', { ...init, signal: second.ac.signal })
+    await Promise.resolve()
+    eq(f.calls.filter(c => c.url.startsWith('/api/identity')).length, 1, 'two waiters share one stalled mint')
+    first.ac.abort()
+    await assert.rejects(settleWithin(p1, 50, 'aborted initial mint'), e => e.name === 'AbortError'); checks++
+    eq(first.active.size, 0, 'aborted waiter removes its listener in finally')
+    eq(tlCalls(f).length, 0, 'aborted waiter makes zero dispatch')
+    resolveMint(mintOk(5))
+    const out2 = await settleWithin(p2, 50, 'surviving waiter after shared mint')
+    eq(out2.status, 200, 'surviving waiter finishes after shared mint resolves')
+    eq(second.active.size, 0, 'surviving waiter removes its listener in finally')
+    eq(tlCalls(f).length, 1, 'only the surviving waiter dispatches once; aborted waiter never dispatches late')
+    ok(Boolean(tlCalls(f)[0].init.headers['X-MR-Identity-Token']), 'surviving waiter carries the shared minted token')
+  }
+  { // stalled 401 re-mint aborts on caller signal; late re-mint resolution triggers zero delayed resend
+    let resolveRemint, markRemintStarted
+    const remintStarted = new Promise(resolve => { markRemintStarted = resolve })
+    const remintPending = new Promise(resolve => { resolveRemint = resolve })
+    const f = fakeFetch({
+      mint: [mintOk(6), () => { markRemintStarted(); return remintPending }],
+      tl: [gate(401, 'SIGNED_REQUEST_EXPIRED')],
+    })
+    const fetchSigned = lib.createTextLabsSignedFetch({ fetchImpl: f.fetchImpl, cache: lib.createTextLabsTokenCache({ fetchImpl: f.fetchImpl, now }) })
+    const { ac, active } = trackSignal()
+    const pending = fetchSigned('https://tl/api/chat/message', { ...init, signal: ac.signal })
+    await settleWithin(remintStarted, 50, 're-mint start')
+    eq(f.calls.filter(c => c.url.startsWith('/api/identity')).length, 2, 're-mint started after 401')
+    eq(tlCalls(f).length, 1, 'initial 401 request sent once')
+    ac.abort()
+    await assert.rejects(settleWithin(pending, 50, 'aborted re-mint'), e => e.name === 'AbortError'); checks++
+    eq(active.size, 0, 'aborted re-mint removes its listener in finally')
+    resolveRemint(mintOk(7))
+    for (let i = 0; i < 30; i++) await Promise.resolve()
+    eq(tlCalls(f).length, 1, 'late re-mint resolution never dispatches a delayed resend')
+  }
+  { // race after header resolves: abort fires right as awaitHeader exits before fetchImpl; pre-fetchImpl signal recheck blocks dispatch
+    let resolveHeader
+    const headerPromise = new Promise(resolve => { resolveHeader = resolve })
+    const f = fakeFetch({ mint: [], tl: [res(200, { ok: true })] })
+    const fetchSigned = lib.createTextLabsSignedFetch({
+      fetchImpl: f.fetchImpl,
+      cache: { header: () => headerPromise, invalidate() {} },
+    })
+    const { ac, active } = trackSignal()
+    const trackedRemove = ac.signal.removeEventListener
+    ac.signal.removeEventListener = (type, fn, opts) => {
+      const out = trackedRemove(type, fn, opts)
+      if (type === 'abort') ac.abort()
+      return out
+    }
+    const pending = fetchSigned('https://tl/api/chat/message', { ...init, signal: ac.signal })
+    resolveHeader({ 'X-MR-Identity-Token': tokenFor(8) })
+    await assert.rejects(pending, e => e.name === 'AbortError'); checks++
+    eq(active.size, 0, 'post-header abort race cleans up listener in finally')
+    eq(tlCalls(f).length, 0, 'pre-fetchImpl signal recheck blocks dispatch')
+  }
   eq(lib.textLabsGateCode({ detail: { error_code: 'RATE_LIMITED' } }), 'RATE_LIMITED', 'gate code from detail')
   eq(lib.textLabsGateCode({ error_code: 'RATE_LIMITED' }), null, 'only detail.error_code counts')
   ok(/Reload the page/.test(lib.textLabsGateMessage('SIGNED_REQUEST_EXPIRED')), 'a final 401: reload the page')
@@ -272,7 +381,11 @@ const MUTANTS = [
   [CLIENT, 'no wait cap', s => s.replace('Math.min(retryAfterSeconds * 1000, TL_RATE_LIMIT_MAX_WAIT_MS)', 'retryAfterSeconds * 1000')],
   [CLIENT, 'any 429 resent', s => s.replace("if (code !== 'RATE_LIMITED' || retryAfterSeconds === null) return response", '')],
   [CLIENT, 'loose browser flag', s => s.replace("process.env.NEXT_PUBLIC_STUDIO_TL_SIGNED_REQUESTS === 'true'", 'Boolean(process.env.NEXT_PUBLIC_STUDIO_TL_SIGNED_REQUESTS)')],
-  [CLIENT, 'headers replaced', s => s.replace('headers: { ...(init.headers as Record<string, string> | undefined), ...(await deps.cache.header()) },', 'headers: { ...(await deps.cache.header()) },')],
+  [CLIENT, 'headers replaced', s => s.replace('headers: { ...(init.headers as Record<string, string> | undefined), ...authHeaders },', 'headers: { ...authHeaders },')],
+  [CLIENT, 'no pre-send abort check', s => s.replace('      if (init.signal?.aborted) throw abortError()\n      const authHeaders = await awaitHeader(deps.cache, init.signal)', '      const authHeaders = await awaitHeader(deps.cache, init.signal)')],
+  [CLIENT, 'mint wait ignores signal', s => s.replace('const authHeaders = await awaitHeader(deps.cache, init.signal)', 'const authHeaders = await deps.cache.header()')],
+  [CLIENT, 'no listener cleanup in finally', s => s.replace("if (onAbort) signal.removeEventListener?.('abort', onAbort)", 'void onAbort')],
+  [CLIENT, 'no pre-fetchImpl signal recheck', s => s.replace('      const authHeaders = await awaitHeader(deps.cache, init.signal)\n      if (init.signal?.aborted) throw abortError()', '      const authHeaders = await awaitHeader(deps.cache, init.signal)')],
 ]
 
 await mintChecks(SRC[MINT])
