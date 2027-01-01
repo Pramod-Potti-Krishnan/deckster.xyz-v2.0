@@ -556,8 +556,20 @@ export function SlideNotesPanel({
     getPresentation(presentationId).then((presentation) => {
       if (cancelled || !presentation) return
       const { updatedAt } = mergeDeck(presentation, presentationId)
-      // Store into THIS presentation's saver (keyed, so no on-screen guard needed).
-      if (updatedAt) getSaver(presentationId).updatedAt = updatedAt
+      // Store into THIS presentation's saver ONLY when seeding an unset baseline
+      // or while the saver has no pending, in-flight, or conflicted edits.
+      // Fast-forwarding updatedAt while dirty would bypass the 409 conflict guard
+      // and could silently overwrite a foreign-tab edit.
+      if (updatedAt) {
+        const saver = getSaver(presentationId)
+        let hasPending = false
+        for (const dirty of saver.pending.values()) {
+          if (dirty.size > 0) { hasPending = true; break }
+        }
+        if (!saver.updatedAt || (!saver.isSaving && saver.conflicted.size === 0 && !hasPending)) {
+          saver.updatedAt = updatedAt
+        }
+      }
     })
 
     return () => {
@@ -611,11 +623,12 @@ export function SlideNotesPanel({
   // pass / retry re-attempts them (never leaks into another deck's queue).
   const requeue = useCallback(
     (saver: SaverState, slideId: string, fields: SlideNarrationFields) => {
+      const conflicted = saver.conflicted.get(slideId)
       const set = saver.pending.get(slideId) ?? new Set<DirtyField>()
-      if (fields.script !== undefined) set.add('script')
-      if (fields.speaker_notes !== undefined) set.add('notes')
-      if (fields.references !== undefined) set.add('references')
-      saver.pending.set(slideId, set)
+      if (fields.script !== undefined && !conflicted?.has('script')) set.add('script')
+      if (fields.speaker_notes !== undefined && !conflicted?.has('notes')) set.add('notes')
+      if (fields.references !== undefined && !conflicted?.has('references')) set.add('references')
+      if (set.size > 0) saver.pending.set(slideId, set)
     },
     [],
   )
@@ -623,10 +636,21 @@ export function SlideNotesPanel({
   const markConflicted = useCallback(
     (saver: SaverState, slideId: string, fields: SlideNarrationFields) => {
       const set = saver.conflicted.get(slideId) ?? new Set<DirtyField>()
-      if (fields.script !== undefined) set.add('script')
-      if (fields.speaker_notes !== undefined) set.add('notes')
-      if (fields.references !== undefined) set.add('references')
+      const pending = saver.pending.get(slideId)
+      if (fields.script !== undefined) {
+        set.add('script')
+        pending?.delete('script')
+      }
+      if (fields.speaker_notes !== undefined) {
+        set.add('notes')
+        pending?.delete('notes')
+      }
+      if (fields.references !== undefined) {
+        set.add('references')
+        pending?.delete('references')
+      }
       saver.conflicted.set(slideId, set)
+      if (pending && pending.size === 0) saver.pending.delete(slideId)
     },
     [],
   )
@@ -771,7 +795,11 @@ export function SlideNotesPanel({
   const hasDrainablePending = useCallback((saver: SaverState) => {
     for (const [slideId, dirty] of saver.pending) {
       if (isPlaceholder(slideId) || dirty.size === 0) continue
-      if (draftsRef.current[slideId]) return true
+      if (!draftsRef.current[slideId]) continue
+      const conflicted = saver.conflicted.get(slideId)
+      for (const field of dirty) {
+        if (!conflicted?.has(field)) return true
+      }
     }
     return false
   }, [])
@@ -791,10 +819,11 @@ export function SlideNotesPanel({
           parked.set(slideId, dirty)
           return
         }
+        const conflicted = saver.conflicted.get(slideId)
         const payload: SlideNarrationFields = {}
-        if (dirty.has('script')) payload.script = draft.script
-        if (dirty.has('notes')) payload.speaker_notes = draft.notes
-        if (dirty.has('references')) payload.references = textToReferences(draft.references)
+        if (dirty.has('script') && !conflicted?.has('script')) payload.script = draft.script
+        if (dirty.has('notes') && !conflicted?.has('notes')) payload.speaker_notes = draft.notes
+        if (dirty.has('references') && !conflicted?.has('references')) payload.references = textToReferences(draft.references)
         if (Object.keys(payload).length > 0) jobs.push({ slideId, fields: payload })
       })
       saver.pending = parked

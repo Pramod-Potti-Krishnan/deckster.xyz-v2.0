@@ -495,11 +495,18 @@ export async function updateSlideNarration(
     let data: Record<string, unknown> | null = null
     try {
       const parsed = await response.json()
-      if (parsed && typeof parsed === 'object') data = parsed as Record<string, unknown>
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        data = parsed as Record<string, unknown>
+      }
     } catch {
       data = null
     }
-    if (!data || data.ok === false) {
+    const updatedAt =
+      data && typeof data.updated_at === 'string' && data.updated_at.length > 0
+        ? data.updated_at
+        : undefined
+    const acknowledged = Boolean(data && (data.ok === true || (data.ok !== false && updatedAt)))
+    if (!acknowledged) {
       return {
         success: false,
         status: response.status,
@@ -512,7 +519,7 @@ export async function updateSlideNarration(
     return {
       success: true,
       status: 200,
-      updatedAt: typeof data.updated_at === 'string' ? data.updated_at : undefined,
+      updatedAt,
     }
   } catch (error) {
     console.error('[LayoutService] updateSlideNarration failed:', error)

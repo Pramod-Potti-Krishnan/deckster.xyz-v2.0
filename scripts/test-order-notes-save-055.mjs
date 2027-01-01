@@ -625,10 +625,18 @@ await check('updateSlideNarration: normal PATCH omits keepalive, keepalive <60 K
   assert.equal(rTrunc.success, false)
   assert.equal(rTrunc.error?.code, 'UNACKNOWLEDGED_RESPONSE')
 
-  // Unacknowledged 200 ({ ok: false }) -> success: false!
-  nextResponse = { ok: true, status: 200, json: async () => ({ ok: false }) }
-  const rNotOk = await client.updateSlideNarration('deck-1', 'slide_1', { speaker_notes: 'a' }, 'T1', { keepalive: true })
-  assert.equal(rNotOk.success, false)
+  // Unacknowledged 200 ({ ok: false }, {}, [], { updated_at: '' }) -> success: false!
+  for (const unackedBody of [{ ok: false }, { ok: false, updated_at: 'T1' }, {}, [], { updated_at: '' }, null, 'ok']) {
+    nextResponse = { ok: true, status: 200, json: async () => unackedBody }
+    const rUnacked = await client.updateSlideNarration('deck-1', 'slide_1', { speaker_notes: 'a' }, 'T1', { keepalive: true })
+    assert.equal(rUnacked.success, false, `200 ${JSON.stringify(unackedBody)} must fail closed as unacknowledged`)
+    assert.equal(rUnacked.error?.code, 'UNACKNOWLEDGED_RESPONSE')
+  }
+
+  // Explicit { ok: true } without updated_at -> acknowledged!
+  nextResponse = { ok: true, status: 200, json: async () => ({ ok: true }) }
+  const rOkOnly = await client.updateSlideNarration('deck-1', 'slide_1', { speaker_notes: 'a' }, 'T1')
+  assert.equal(rOkOnly.success, true)
 
   // Network rejection -> success: false!
   nextResponse = () => Promise.reject(new TypeError('Failed to fetch'))
@@ -804,6 +812,135 @@ await check('foreignStepRejected: foreign-tab edit to same field (notes/script/r
   }
 })
 
+await check('foreignStepRejected: mid-flight typing into a conflicted field NEVER fires a 2nd overwrite PATCH (single-slide and multi-slide)', async () => {
+  // Multi-slide repro: foreign tab edits Slide 0 (T0 -> T1). Local user edits Slide 0 + Slide 1.
+  // While Slide 0's doomed PATCH is in flight, user types another char into Slide 0.
+  // Slide 0 conflicts; Slide 1 safely retries (T1 -> T2, moving saver.updatedAt = T2).
+  // Conflicted Slide 0 MUST NOT drain on the next pass with T2 and overwrite FOREIGN TAB EDIT!
+  let holdSlide0Patch = true
+  let releaseSlide0Patch = null
+  const h = createNotesPanelHarness({
+    customFetch(call, { stored }) {
+      if (call.method === 'PATCH' && holdSlide0Patch && call.url.includes('/slide_a0/narration')) {
+        holdSlide0Patch = false
+        return new Promise((resolve) => {
+          releaseSlide0Patch = () => resolve({
+            ok: false,
+            status: 409,
+            json: async () => ({ detail: 'Presentation changed since read', current_updated_at: stored.updated_at }),
+          })
+        })
+      }
+      return undefined
+    },
+  })
+  h.render()
+  await settle()
+  h.root.flush()
+
+  // Foreign tab edits Slide 0 notes (T0 -> T1)
+  h.stored.slides[0].speaker_notes = 'FOREIGN TAB EDIT'
+  h.stored.updated_at = h.nextVersion()
+
+  // Local user edits Slide 0 and Slide 1 before debounce fires
+  h.typeIn('Speaker notes', 'Local A1')
+  h.render({ currentSlideIndex: 1 })
+  h.typeIn('Speaker notes', 'Local B1 (non-conflicting)')
+
+  // Advance 800ms -> Slide 0 PATCH starts in flight
+  await h.clock.advance(800)
+  assert.ok(releaseSlide0Patch, 'Slide 0 PATCH in flight')
+
+  // User switches back to Slide 0 and types another char WHILE Slide 0 PATCH is still in flight!
+  h.render({ currentSlideIndex: 0 })
+  h.typeIn('Speaker notes', 'Local A2 (typed mid-flight)')
+
+  // Release Slide 0 409 -> Slide 0 marks conflicted, Slide 1 safely retries (T1 -> T2)!
+  releaseSlide0Patch()
+  await settle()
+  await h.clock.advance(10_000)
+  h.root.flush()
+
+  assert.equal(h.stored.slides[0].speaker_notes, 'FOREIGN TAB EDIT', 'Slide 0 foreign edit MUST NOT be overwritten')
+  assert.equal(h.stored.slides[1].speaker_notes, 'Local B1 (non-conflicting)', 'Slide 1 non-conflicting edit still saved')
+  const slide0Patches = h.patches().filter((c) => c.url.includes('/slide_a0/narration'))
+  assert.equal(slide0Patches.length, 1, 'Slide 0 must NEVER send a 2nd automatic PATCH after mid-flight typing')
+  assert.equal(h.textareaByLabel('Speaker notes').props.value, 'Local A2 (typed mid-flight)', 'latest local draft retained')
+  assert.match(h.statusText(), /Conflict/i)
+  assert.equal(h.currentDirty(), true, 'beforeunload remains armed while conflicted')
+
+  h.unmount()
+})
+
+await check('foreignStepRejected: background getPresentation on slide-list change while dirty NEVER fast-forwards updatedAt to bypass 409 conflict guard (same-tab slide add still retries once)', async () => {
+  // Case A: foreign tab edits Slide 0 notes AND adds a slide while local user has unsaved edits in 800ms debounce
+  {
+    const h = createNotesPanelHarness()
+    h.render()
+    await settle()
+    h.root.flush()
+
+    // Local user edits Slide 0 notes (inside 800 ms debounce)
+    h.typeIn('Speaker notes', 'Local draft before slide add')
+
+    // Foreign tab edits Slide 0 notes AND adds Slide 2 (T0 -> T2)
+    h.stored.slides[0].speaker_notes = 'FOREIGN TAB EDIT + SLIDE ADD'
+    h.stored.slides.push({ slide_id: 'slide_c2', script: '', speaker_notes: '', references: [] })
+    h.stored.updated_at = h.nextVersion()
+
+    // slideListLength changes 2 -> 3, triggering background getPresentation effect!
+    h.render({
+      slideStructure: { slides: h.stored.slides.map((s) => ({ slide_id: s.slide_id, speaker_notes: s.speaker_notes })) },
+    })
+    await settle()
+    h.root.flush()
+
+    // Now 800 ms debounce fires -> MUST send original T0, hit 409, catch foreign edit, 0 retries!
+    await h.clock.advance(800)
+    h.root.flush()
+
+    assert.equal(h.patches().length, 1, 'must hit 409 on original T0 with 0 retries')
+    assert.equal(h.stored.slides[0].speaker_notes, 'FOREIGN TAB EDIT + SLIDE ADD', 'foreign edit MUST NOT be overwritten')
+    assert.equal(h.textareaByLabel('Speaker notes').props.value, 'Local draft before slide add')
+    assert.match(h.statusText(), /Conflict/i)
+    assert.equal(h.currentDirty(), true)
+    h.unmount()
+  }
+
+  // Case B: SAME-TAB slide add while dirty (Slide 0 notes on server still equal initial!) -> 409 safe retry ONCE -> 200!
+  {
+    const h = createNotesPanelHarness()
+    h.render()
+    await settle()
+    h.root.flush()
+    const t0 = h.stored.updated_at
+
+    h.typeIn('Speaker notes', 'Local draft during same-tab slide add')
+
+    // Same-tab slide add bumps updated_at (T0 -> T1) without changing Slide 0 speaker_notes
+    h.stored.slides.push({ slide_id: 'slide_c2', script: '', speaker_notes: '', references: [] })
+    const t1 = h.nextVersion()
+    h.stored.updated_at = t1
+
+    h.render({
+      slideStructure: { slides: h.stored.slides.map((s) => ({ slide_id: s.slide_id, speaker_notes: s.speaker_notes })) },
+    })
+    await settle()
+    h.root.flush()
+
+    await h.clock.advance(800)
+    h.root.flush()
+    const t2 = h.stored.updated_at
+
+    assert.equal(h.patches().length, 2, 'T0 hits 409, verifies initial fields match, retries ONCE with T1 -> 200')
+    assert.equal(h.patches()[0].body.expected_updated_at, t0)
+    assert.equal(h.patches()[1].body.expected_updated_at, t1)
+    assert.deepEqual(plain(h.versionSteps), [{ deckId: 'deck-055', before: t1, after: t2 }])
+    assert.equal(h.stored.slides[0].speaker_notes, 'Local draft during same-tab slide add')
+    h.unmount()
+  }
+})
+
 await check('foreignStepRejected: PresentationViewer.handleNotesDeckVersionStep rejects wrong deckId, empty/no-op steps, and missing iframe', () => {
   const viewer = createViewer055Harness({ presentationId: 'deck-A' })
 
@@ -959,32 +1096,36 @@ await check('dirtyUnload: visibilitychange hidden flushes single ready idle <60 
   viewer.unmount()
 })
 
-await check('dirtyUnload: keepalive without ack (network fail / unparseable 200) NEVER reports success and keeps dirty + beforeunload armed', async () => {
-  const h = createNotesPanelHarness({
-    customFetch(call) {
-      if (call.method === 'PATCH' && call.keepalive) {
-        return Promise.reject(new TypeError('Failed to fetch'))
-      }
-      return undefined
-    },
-  })
-  h.render()
-  await settle()
-  h.root.flush()
+await check('dirtyUnload: keepalive without ack (network fail / 200 {} / 200 []) NEVER reports success and keeps dirty + beforeunload armed', async () => {
+  for (const mode of ['reject', 'empty-object', 'empty-array']) {
+    const h = createNotesPanelHarness({
+      customFetch(call) {
+        if (call.method === 'PATCH' && call.keepalive) {
+          if (mode === 'reject') return Promise.reject(new TypeError('Failed to fetch'))
+          if (mode === 'empty-object') return Promise.resolve({ ok: true, status: 200, json: async () => ({}) })
+          return Promise.resolve({ ok: true, status: 200, json: async () => [] })
+        }
+        return undefined
+      },
+    })
+    h.render()
+    await settle()
+    h.root.flush()
 
-  h.typeIn('Speaker notes', 'Keepalive fails')
-  h.triggerHidden()
-  await settle()
-  h.root.flush()
+    h.typeIn('Speaker notes', `Keepalive unacked (${mode})`)
+    h.triggerHidden()
+    await settle()
+    h.root.flush()
 
-  assert.equal(h.patches().length, 1)
-  assert.equal(h.patches()[0].keepalive, true)
-  assert.doesNotMatch(h.statusText(), /Saved/)
-  assert.match(h.statusText(), /Not saved/)
-  assert.equal(h.currentDirty(), true, 'still dirty after unacked keepalive')
-  assert.equal(h.versionSteps.length, 0)
+    assert.equal(h.patches().length, 1)
+    assert.equal(h.patches()[0].keepalive, true)
+    assert.doesNotMatch(h.statusText(), /Saved/, `${mode}: must NEVER report Saved without ack`)
+    assert.match(h.statusText(), /Not saved/)
+    assert.equal(h.currentDirty(), true, `${mode}: still dirty after unacked keepalive`)
+    assert.equal(h.versionSteps.length, 0)
 
-  h.unmount()
+    h.unmount()
+  }
 })
 
 await check('dirtyUnload: hidden keepalive SKIPPED (0 fetches, never falsely acked) for >=60 KB, multi-slide, busy, and missing updatedAt; newer edit during keepalive preserved', async () => {
