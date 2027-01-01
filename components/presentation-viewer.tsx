@@ -1777,14 +1777,21 @@ export function PresentationViewer({
         onEditModeChange?.(Boolean(observed.isEditing))
         return
       }
+      let response: any
       if (isEditMode) {
-        await sendCommand(iframeRef.current, 'exitEditMode')
+        response = await sendCommand(iframeRef.current, 'exitEditMode')
       } else {
-        await sendCommand(iframeRef.current, 'enterEditMode')
+        response = await sendCommand(iframeRef.current, 'enterEditMode')
       }
-      setIsEditMode(prev => !prev)
-      onEditModeChange?.(!isEditMode)
-      debugLog(`✏️ Edit mode: ${!isEditMode ? 'ON' : 'OFF'}`)
+      if (typeof response?.isEditing === 'boolean') {
+        setIsEditMode(response.isEditing)
+        onEditModeChange?.(response.isEditing)
+        debugLog(`✏️ Edit mode: ${response.isEditing ? 'ON' : 'OFF'}`)
+      } else {
+        setIsEditMode(prev => !prev)
+        onEditModeChange?.(!isEditMode)
+        debugLog(`✏️ Edit mode: ${!isEditMode ? 'ON' : 'OFF'}`)
+      }
     } catch (error) {
       console.error('Error toggling edit mode:', error)
     }
@@ -1990,6 +1997,19 @@ export function PresentationViewer({
     }
   }, [studioShell, beginStudioViewerInteraction])
 
+  const hasOpenEscapeDialogRef = useRef(false)
+  hasOpenEscapeDialogRef.current = Boolean(
+    showDeleteDialog
+    || showTemplateSave
+    || showTemplateIngest
+    || showVersionHistory
+    || versionHistoryV2Open
+    || showPresentationSettings
+    || showThemePanel
+    || toolbarTemplateMenuOpen
+    || toolbarTemplatePickerOpen,
+  )
+
   // Keyboard shortcuts (handlers are now defined above)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -2033,10 +2053,28 @@ export function PresentationViewer({
           e.preventDefault()
           handlePrevSlide()
           break
-        case 'Escape':
+        case 'Escape': {
+          if (e.defaultPrevented || e.isComposing || e.keyCode === 229) break
+          if (isFullscreenRef.current || Boolean(document.fullscreenElement)) break
+          if (hasOpenEscapeDialogRef.current) break
+          const openDialogNodes = document.querySelectorAll(
+            '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"][data-state="open"], [role="listbox"][data-state="open"]',
+          )
+          const hasVisibleDomDialog = Array.from(openDialogNodes).some((node) => {
+            const el = node as HTMLElement
+            if (el.hidden || el.hasAttribute?.('hidden')) return false
+            if (el.getAttribute?.('aria-hidden') === 'true') return false
+            if (el.getAttribute?.('data-state') === 'closed') return false
+            if (el.style?.display === 'none' || el.style?.visibility === 'hidden') return false
+            if (el.classList?.contains?.('hidden')) return false
+            return true
+          })
+          if (hasVisibleDomDialog) break
+          if (!isEditMode) break
           e.preventDefault()
-          handleToggleOverview()
+          void handleToggleEditModeButton(false)
           break
+        }
         case 'g':
         case 'G':
           e.preventDefault()
@@ -2057,7 +2095,7 @@ export function PresentationViewer({
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [handleNextSlide, handlePrevSlide, handleToggleOverview, isEditMode, handleForceSave, handleToggleGrid, handleToggleBorders, handleToggleEditModeButton, isGenerating, studioShell])
+  }, [handleNextSlide, handlePrevSlide, isEditMode, handleForceSave, handleToggleGrid, handleToggleBorders, handleToggleEditModeButton, isGenerating, studioShell])
 
   // Lazy edit mode: automatically enter edit mode when needed
   const ensureEditMode = useCallback(async (
@@ -4237,6 +4275,21 @@ export function PresentationViewer({
     window.addEventListener('message', handleMessage)
     return () => window.removeEventListener('message', handleMessage)
   }, [onElementMoved, studioShell])
+
+  // Listen for edit mode transitions from the active viewer iframe
+  useEffect(() => {
+    const handleMessage = (event: MessageEvent) => {
+      if (!VIEWER_ORIGIN || LAYOUT_URL_CONFIG_ERROR || !isTrustedLayoutViewerMessage(event, iframeRef.current, VIEWER_ORIGIN)) return
+      if (event.data?.type !== 'editModeChanged' || typeof event.data.isEditing !== 'boolean') return
+      const nextEditing = event.data.isEditing
+      setIsEditMode(nextEditing)
+      onEditModeChangeRef.current?.(nextEditing)
+      debugLog(`✏️ Edit mode changed by viewer: ${nextEditing ? 'ON' : 'OFF'}`)
+    }
+
+    window.addEventListener('message', handleMessage)
+    return () => window.removeEventListener('message', handleMessage)
+  }, [])
 
   return (
     <div data-studio-v4-viewer={studioShell ? "true" : undefined} data-studio-v4-fullscreen={isFullscreen ? "true" : undefined} ref={containerRef} className={`relative flex flex-col h-full ${className} ${isFullscreen ? 'bg-black' : ''}`}>
