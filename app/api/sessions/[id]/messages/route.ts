@@ -3,6 +3,14 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth-options';
 import { prisma } from '@/lib/prisma';
 
+function isUniqueConstraintError(error: unknown): boolean {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { code?: unknown }).code === 'P2002'
+  );
+}
+
 /**
  * POST /api/sessions/[id]/messages
  * Batch save messages for a session
@@ -75,55 +83,101 @@ export async function POST(
       );
     }
 
-    // Log received messages for debugging
+    // Log batch count without message text previews
     console.log(`[API] Saving ${messages.length} messages to session ${sessionId}`);
-    messages.forEach((msg, i) => {
-      if (msg.userText) {
-        console.log(`[API] Message ${i} (${msg.id}): userText = "${msg.userText.substring(0, 30)}..."`);
-      }
-    });
 
-    // Batch insert messages with deduplication (upsert)
+    // Batch save messages scoped to the verified session
     const results = await Promise.allSettled(
       messages.map(async (msg: any) => {
-        return prisma.chatMessage.upsert({
-          where: { id: msg.id },
-          update: {
-            // Only update if content might have changed
-            payload: msg.payload,
-            // FIXED: Only update userText if new value is provided (don't overwrite with null)
-            ...(msg.userText ? { userText: msg.userText } : {})
-          },
-          create: {
-            id: msg.id,
-            sessionId: sessionId,
-            messageType: msg.messageType,
-            timestamp: new Date(msg.timestamp),
-            payload: msg.payload,
-            userText: msg.userText || null
-          }
+        if (!msg || typeof msg.id !== 'string' || msg.id.length === 0) {
+          throw new Error('Message save failed');
+        }
+
+        const timestamp = new Date(msg.timestamp);
+        const updateData = {
+          // Only update if content might have changed
+          payload: msg.payload,
+          // Only update userText if new value is provided (don't overwrite with null)
+          ...(msg.userText ? { userText: msg.userText } : {})
+        };
+
+        const updated = await prisma.chatMessage.updateMany({
+          where: { id: msg.id, sessionId },
+          data: updateData
         });
+
+        if (updated.count > 0) {
+          return timestamp;
+        }
+
+        try {
+          await prisma.chatMessage.create({
+            data: {
+              id: msg.id,
+              sessionId,
+              messageType: msg.messageType,
+              timestamp,
+              payload: msg.payload,
+              userText: msg.userText || null
+            }
+          });
+          return timestamp;
+        } catch (error) {
+          if (isUniqueConstraintError(error)) {
+            const retried = await prisma.chatMessage.updateMany({
+              where: { id: msg.id, sessionId },
+              data: updateData
+            });
+            if (retried.count > 0) {
+              return timestamp;
+            }
+            throw new Error('Message save failed');
+          }
+          throw error;
+        }
       })
     );
 
     // Count successes and failures
-    const successful = results.filter(r => r.status === 'fulfilled').length;
-    const failed = results.filter(r => r.status === 'rejected').length;
+    const fulfilledTimestamps = results
+      .filter((r): r is PromiseFulfilledResult<Date> => r.status === 'fulfilled')
+      .map(r => r.value);
+    const successful = fulfilledTimestamps.length;
+    const failed = results.length - successful;
 
-    // Update session lastMessageAt
-    if (successful > 0 && messages.length > 0) {
-      const latestTimestamp = messages.reduce((latest, msg) => {
-        const msgTime = new Date(msg.timestamp);
-        return msgTime > latest ? msgTime : latest;
-      }, new Date(0));
+    // Advance session lastMessageAt atomically using successful rows only
+    if (successful > 0) {
+      const validTimestamps = fulfilledTimestamps.filter(
+        t => !Number.isNaN(t.getTime())
+      );
 
-      await prisma.chatSession.update({
-        where: { id: sessionId },
-        data: {
-          lastMessageAt: latestTimestamp,
-          updatedAt: new Date()
+      if (validTimestamps.length > 0) {
+        const latestTimestamp = validTimestamps.reduce((latest, msgTime) => {
+          return msgTime > latest ? msgTime : latest;
+        });
+        const now = new Date();
+        const advanced = await prisma.chatSession.updateMany({
+          where: {
+            id: sessionId,
+            userId: user.id,
+            OR: [
+              { lastMessageAt: null },
+              { lastMessageAt: { lt: latestTimestamp } }
+            ]
+          },
+          data: {
+            lastMessageAt: latestTimestamp,
+            updatedAt: now
+          }
+        });
+
+        if (advanced.count === 0) {
+          await prisma.chatSession.updateMany({
+            where: { id: sessionId, userId: user.id },
+            data: { updatedAt: now }
+          });
         }
-      });
+      }
     }
 
     return NextResponse.json({
