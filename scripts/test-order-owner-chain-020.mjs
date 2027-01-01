@@ -404,13 +404,14 @@ await check('5. POST /api/publish/[slug]/rotate forwards verified user.id on EVE
   ])
 })
 
-await check('6. studio-020-owner-chain-strip.mjs restores ALL 4 modified Studio files byte-for-byte to pre/join-studio-2 (bd57f184) and is idempotent', () => {
+await check('6. studio-020-owner-chain-strip.mjs restores ALL 5 modified Studio files byte-for-byte to pre/join-studio-2 (bd57f184) and is idempotent', () => {
   const base = 'bd57f1848d905888092839ace0a77f4b85b9231f'
   for (const rel of [
     'lib/publish/layout.ts',
     'app/api/publish/route.ts',
     'app/api/publish/by-session/[sessionId]/route.ts',
     'app/api/publish/[slug]/rotate/route.ts',
+    'lib/textlabs-client.ts',
   ]) {
     const cur = read(rel)
     const orig = git('show', `${base}:${rel}`)
@@ -418,6 +419,136 @@ await check('6. studio-020-owner-chain-strip.mjs restores ALL 4 modified Studio 
     assert.equal(stripped, orig, `${rel} strip mismatch against ${base}`)
     assert.equal(strip020OwnerChain(rel, stripped), orig, `${rel} strip not idempotent`)
   }
+})
+
+await check('7. lib/textlabs-client.ts createSession uses plain fetch when NEXT_PUBLIC_STUDIO_TL_SIGNED_REQUESTS is OFF and signed fetch when ON, preserving body and AbortSignal', async () => {
+  const loadSignedFetch = (fetchImpl) => {
+    const mod = { exports: {} }
+    vm.runInNewContext(compileTs(read('lib/text-labs-signed-fetch.ts'), 'lib/text-labs-signed-fetch.ts'), {
+      module: mod,
+      exports: mod.exports,
+      process: { env: { NEXT_PUBLIC_STUDIO_TL_SIGNED_REQUESTS: 'true' } },
+      fetch: fetchImpl,
+      setTimeout,
+      clearTimeout,
+      Date,
+      Math,
+      DOMException,
+      Number,
+      require: (id) => { throw new Error(`unexpected import ${id}`) },
+    }, { filename: 'lib/text-labs-signed-fetch.ts' })
+    return mod.exports
+  }
+
+  const loadTextLabsClient = (env, fetchImpl, signedModFactory) => {
+    const mod = { exports: {} }
+    const reqFn = (id) => {
+      if (id === '@/lib/service-url') {
+        return {
+          inspectServiceUrl: () => ({ url: 'https://textlabs.example.test', error: null }),
+          requireServiceUrl: () => 'https://textlabs.example.test',
+        }
+      }
+      if (id === '@/types/textlabs') return { INSERTION_METHOD_MAP: {}, TEXT_LABS_ELEMENT_DEFAULTS: {} }
+      if (id === '@/lib/element-semantic-type') return { semanticTypeForInsertion: (v) => v }
+      if (id === '@/lib/textlabs-theme-metadata') return { resolveElementThemeMetadata: () => ({ themeVariantId: null, themeBindings: null }) }
+      if (id === '@/lib/element-provenance') return { parseThemeVariantSource: () => null, responseStyleOwner: () => null }
+      if (id === '@/lib/element-research-policy') return { isNonResearchVisualElement: () => false }
+      if (id === '@/lib/text-labs-signed-fetch') {
+        if (!signedModFactory) throw new Error('signed fetch must NOT be imported when flag is OFF')
+        return signedModFactory()
+      }
+      throw new Error(`Unexpected import ${id} in lib/textlabs-client.ts`)
+    }
+    vm.runInNewContext(compileTs(read('lib/textlabs-client.ts'), 'lib/textlabs-client.ts'), {
+      module: mod,
+      exports: mod.exports,
+      require: reqFn,
+      process: { env: { NEXT_PUBLIC_ELEMENTOR_URL: 'https://textlabs.example.test', ...env } },
+      fetch: fetchImpl,
+      AbortController,
+      AbortSignal,
+      DOMException,
+      FormData,
+      Blob,
+      console: { log() {}, warn() {}, error() {} },
+    }, { filename: 'lib/textlabs-client.ts' })
+    return mod.exports
+  }
+
+  const DECK_UUID = '11111111-2222-3333-4444-555555555555'
+
+  // (a) OFF: exact baseline plain fetch, ZERO dynamic import of text-labs-signed-fetch, preserves body & AbortSignal
+  for (const flagVal of [undefined, '', 'false', '1', 'TRUE']) {
+    const calls = []
+    const fetchStub = async (url, init) => {
+      calls.push({ url, init })
+      return { ok: true, status: 200, json: async () => ({ session_id: 'sess-off', message: 'Session created' }) }
+    }
+    const env = flagVal === undefined ? {} : { NEXT_PUBLIC_STUDIO_TL_SIGNED_REQUESTS: flagVal }
+    const client = loadTextLabsClient(env, fetchStub, null)
+    const ac = new AbortController()
+    const res1 = await client.createSession(DECK_UUID, ac.signal)
+    assert.equal(res1.session_id, 'sess-off')
+    assert.equal(calls.length, 1)
+    assert.equal(calls[0].url, 'https://textlabs.example.test/api/canvas/session')
+    assert.equal(calls[0].init.method, 'POST')
+    assert.deepEqual(plain(calls[0].init.headers), { 'Content-Type': 'application/json' })
+    assert.equal(calls[0].init.body, JSON.stringify({ presentation_id: DECK_UUID }))
+    assert.equal(calls[0].init.signal, ac.signal)
+
+    await client.createSession(undefined, ac.signal)
+    assert.equal(calls[1].init.body, '{}')
+    assert.equal(calls[1].init.signal, ac.signal)
+  }
+
+  // (b) ON: uses textLabsSignedFetch, attaches X-MR-Identity-Token, preserves body & AbortSignal, re-mints on 401
+  const calls = []
+  let mintCount = 0
+  let sessionAttempts = 0
+  const makeJsonRes = (status, body) => {
+    const text = JSON.stringify(body)
+    const build = () => ({ status, ok: status >= 200 && status < 300, json: async () => JSON.parse(text), clone: () => build() })
+    return build()
+  }
+  const fetchOn = async (url, init = {}) => {
+    calls.push({ url, init })
+    if (url === '/api/identity/text-labs-token') {
+      mintCount += 1
+      return makeJsonRes(200, { token: `signed-tok-${mintCount}.sig`, expires_at: Math.floor(Date.now() / 1000) + 540 })
+    }
+    sessionAttempts += 1
+    if (sessionAttempts === 1) {
+      return makeJsonRes(401, { detail: { error_code: 'SIGNED_REQUEST_EXPIRED', message: 'expired' } })
+    }
+    return makeJsonRes(200, { session_id: 'sess-on', message: 'Session created' })
+  }
+  const signedLib = loadSignedFetch(fetchOn)
+  const clientOn = loadTextLabsClient(
+    { NEXT_PUBLIC_STUDIO_TL_SIGNED_REQUESTS: 'true' },
+    fetchOn,
+    () => signedLib,
+  )
+  const acOn = new AbortController()
+  const created = await clientOn.createSession(DECK_UUID, acOn.signal)
+  assert.equal(created.session_id, 'sess-on')
+  const sessionCalls = calls.filter((c) => c.url === 'https://textlabs.example.test/api/canvas/session')
+  assert.equal(sessionCalls.length, 2, 'expired token re-mints and resends once')
+  assert.equal(sessionCalls[0].init.headers['X-MR-Identity-Token'], 'signed-tok-1.sig')
+  assert.equal(sessionCalls[1].init.headers['X-MR-Identity-Token'], 'signed-tok-2.sig')
+  assert.equal(sessionCalls[1].init.headers['Content-Type'], 'application/json')
+  assert.equal(sessionCalls[1].init.body, JSON.stringify({ presentation_id: DECK_UUID }))
+  assert.equal(sessionCalls[1].init.signal, acOn.signal)
+
+  // (c) ON with pre-aborted AbortSignal: aborts cleanly without dispatching
+  const callsBeforeAbort = calls.length
+  const aborted = new AbortController()
+  aborted.abort()
+  await assert.rejects(
+    clientOn.createSession(DECK_UUID, aborted.signal),
+    (err) => err && err.name === 'AbortError',
+  )
+  assert.equal(calls.length, callsBeforeAbort, 'pre-aborted signal must not dispatch')
 })
 
 console.log(`\nALL ${passed} PIECE 020 STUDIO CHECKS PASSED.`)

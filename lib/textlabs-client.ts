@@ -131,7 +131,9 @@ export async function createSession(
   presentationId?: string | null,
   signal?: AbortSignal,
 ): Promise<TextLabsSessionResponse> {
-  const response = await fetch(`${getTextLabsServiceUrl()}/api/canvas/session`, {
+  // NEXT_PUBLIC_STUDIO_TL_SIGNED_REQUESTS (default off): canvas session creation carries Studio's short-lived identity token. Loaded only when on.
+  const signed = process.env.NEXT_PUBLIC_STUDIO_TL_SIGNED_REQUESTS === 'true' ? await import('@/lib/text-labs-signed-fetch') : null
+  const response = await (signed ? signed.textLabsSignedFetch : fetch)(`${getTextLabsServiceUrl()}/api/canvas/session`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(presentationId ? { presentation_id: presentationId } : {}),
