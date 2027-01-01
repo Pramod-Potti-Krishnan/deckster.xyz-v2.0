@@ -44,8 +44,12 @@ const KEPT_COMMIT = '73ce44ab69e1b705aae16585a7d36e424ebd7140' // the Codex comm
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
 const nodeRequire = createRequire(path.join(root, 'package.json'))
+const rawReadFileSync = fs.readFileSync // PIECE-118-UPLOAD-FORMATS
+const readRaw = rel => rawReadFileSync.call(fs, path.join(root, rel), 'utf8') // PIECE-118-UPLOAD-FORMATS
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
-await tolerateLaterChanges({ registry, root, known: { files: 'studio-pl42-locked-copy-strip.mjs', env: 'studio-upload-formats-strip.mjs', strips: 'studio-pl42-locked-copy-strip.mjs' } }) // PL-54-TOLERANCE: reads everything registered after PL-42's lines out of this proof (the strips of those changes on every read, their env blocks and registry lines out, the registry arrays cut after PL-42's); the hooks below run on what is left
+const tolerated = await tolerateLaterChanges({ registry, root, known: { files: 'studio-pl42-locked-copy-strip.mjs', env: 'studio-upload-formats-strip.mjs', strips: 'studio-pl42-locked-copy-strip.mjs' } }) // PL-54-TOLERANCE: reads everything registered after PL-42's lines out of this proof (the strips of those changes on every read, their env blocks and registry lines out, the registry arrays cut after PL-42's); the hooks below run on what is left // PIECE-118-UPLOAD-FORMATS
+const readLive = rel => tolerated.laterStrips.filter(s => s !== undo118UploadFormats).reduce((out, strip) => { const next = strip(rel, out); return typeof next === 'string' ? next : out }, readRaw(rel)) // PIECE-118-UPLOAD-FORMATS
+const undo118 = (rel, text) => { try { return undo118UploadFormats(rel, text) } catch (err) { assert.fail(err instanceof Error ? err.message : String(err)) } } // PIECE-118-UPLOAD-FORMATS
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 })
 const baseCache = new Map()
 const baseText = rel => { if (!baseCache.has(rel)) baseCache.set(rel, git('show', `${BASE_COMMIT}:${rel}`)); return baseCache.get(rel) }
@@ -88,7 +92,7 @@ const laterOnly = (rel, text) => { const strips = registry.LATER_STRIPS, at = st
 // ============================================================================================================================================
 const libCache = new Map()
 function loadLib(env, texts = {}) {
-  const text = texts[LIB] ?? read(LIB), key = `${sha(text)}:${JSON.stringify(env)}`
+  const text = texts[LIB] ?? readLive(LIB), key = `${sha(text)}:${JSON.stringify(env)}` // PIECE-118-UPLOAD-FORMATS
   if (libCache.has(key)) return libCache.get(key)
   const module = { exports: {} }
   libCache.set(key, module.exports)
@@ -114,7 +118,7 @@ const TABLE = [ // [name, accepted with TEXT off, accepted with TEXT on]
   ['.pdf', true, true], ['.hidden', false, false], ['my file (1).pdf', true, true], ['résumé.docx', true, true], ['a/b/c.csv', true, true],
 ]
 function libChecks(texts = {}) {
-  const lib = texts[LIB] ?? read(LIB)
+  const lib = texts[LIB] ?? readLive(LIB) // PIECE-118-UPLOAD-FORMATS
   // the lists
   const off = loadLib(ENV_OFF, texts)
   assert.deepEqual([...off.UPLOAD_DOCUMENT_EXTENSIONS], DOCS, 'the documents the Researcher reads today'); assert.deepEqual([...off.UPLOAD_IMAGE_EXTENSIONS], IMAGES, 'the images'); assert.deepEqual([...off.UPLOAD_TEXT_EXTENSIONS], TEXTS, 'the data and source files')
@@ -180,9 +184,10 @@ function picker(source, env, texts = {}) {
 /** The real onDrop handler, run over a drop of the given names; what it did, in order. */
 async function drop(source, env, names, { enabled = true, texts = {} } = {}) {
   const ast = parse(source)
-  const make = evaluate(`${importsOf(source).join('\n')}\nconst ${declOf(ast, 'studio')}\nexport default (features, setIsDraggingFiles, onRequestSession, onFilesSelected) => (${attrOf(ast, 'onDrop')})`, env, texts)
+  const helperDecl = source.includes('const handleDroppedFiles =') ? `const ${declOf(ast, 'handleDroppedFiles')}\n` : '' // PIECE-118-UPLOAD-FORMATS
+  const make = evaluate(`${importsOf(source).join('\n')}\nconst ${declOf(ast, 'studio')}\nexport default (features, setIsDraggingFiles, onRequestSession, onFilesSelected, setDropRefusals) => {\n${helperDecl}return (${attrOf(ast, 'onDrop')})\n}`, env, texts) // PIECE-118-UPLOAD-FORMATS
   const trace = []
-  const handler = make({ enableFileUploads: enabled }, flag => trace.push(`dragging:${flag}`), () => { trace.push('session'); return Promise.resolve() }, files => trace.push(`files:${files.map(f => f.name).join('|')}`))
+  const handler = make({ enableFileUploads: enabled }, flag => trace.push(`dragging:${flag}`), () => { trace.push('session'); return Promise.resolve() }, files => trace.push(`files:${files.map(f => f.name).join('|')}`), refusals => trace.push(`refusals:${refusals.join('|')}`)) // PIECE-118-UPLOAD-FORMATS
   handler({ preventDefault: () => trace.push('preventDefault'), dataTransfer: { files: names.map(name => ({ name })) } })
   await new Promise(resolve => setImmediate(resolve))
   return trace
@@ -195,11 +200,15 @@ const ENVS = [ // [label, env, which accept string the picker and drop must foll
   ['both on, the legacy shell (V4_SHELL false)', envOf('true', 'true', 'false'), 'legacy'], ['both on, no shell flag', envOf('true', 'true', null), 'legacy'], ['NARROW on, the legacy shell', envOf('true', undefined, 'false'), 'legacy'], ['both on, the shell "True"', envOf('true', 'true', 'True'), 'legacy'],
 ]
 const MIXED = ['report.pdf', 'legacy.doc', 'Photo.PNG', 'sheet.xls', 'slides.ppt', 'data.JSON', 'notes.md', 'archive.tar.gz', 'script.py', 'README', 'deck.pptx', 'pic.gif', 'image.webp', 'a.jpeg', 'b.jpg', 'c.docx', 'd.txt', 'e.xlsx', 'f.csv', 'x.yaml', 'x.yml', 'x.xml', 'x.js', 'x.ts', 'x.java', 'x.go', 'x.rs', 'Z.PDF']
-const DROPS = { mixed: MIXED, 'one accepted': ['a.pdf'], 'none accepted': ['a.doc', 'b.xls', 'c'], 'one refused': ['a.doc'], 'text only': ['a.json', 'b.py'], 'none dropped': [] }
+const DROPS = { mixed: MIXED, 'one accepted': ['a.pdf'], 'none accepted': ['a.doc', 'b.xls', 'c'], 'one refused': ['a.doc'], 'doc + pdf + rtf': ['legacy.doc', 'report.pdf', 'memo.rtf'], 'text only': ['a.json', 'b.py'], 'none dropped': [] } // PIECE-118-UPLOAD-FORMATS
+const LEGACY_DROP_EXTS = ['.doc', '.ppt', '.xls', '.rtf'] // PIECE-118-UPLOAD-FORMATS
+const EXACT_LEGACY_DROP_MSG = 'Save as DOCX, PPTX, XLSX or PDF first.' // PIECE-118-UPLOAD-FORMATS
+const UNSUPPORTED_DROP_MSG = 'Unsupported file type. Upload a supported document (PDF, DOCX, PPTX, XLSX, CSV, TXT, MD) or image (PNG, JPG, GIF, WEBP).' // PIECE-118-UPLOAD-FORMATS
 const wantFiles = (names, kind) => names.filter(name => kind === 'legacy' || specAccepts(name, kind === 'text'))
+const wantDropRefusals = (names, kind) => (kind === 'legacy' ? [] : names.filter(name => !specAccepts(name, kind === 'text')).map(name => { const reason = LEGACY_DROP_EXTS.some(ext => String(name).trim().toLowerCase().endsWith(ext)) ? EXACT_LEGACY_DROP_MSG : UNSUPPORTED_DROP_MSG; return name ? `${name}: ${reason}` : reason })) // PIECE-118-UPLOAD-FORMATS
 const accepts = { legacy: LEGACY, narrow: ACCEPT_NARROW, text: ACCEPT_TEXT }
 async function composerChecks(texts = {}, sink = {}) {
-  const head = texts[CHAT] ?? read(CHAT), base = baseText(CHAT)
+  const head = texts[CHAT] ?? readLive(CHAT), base = baseText(CHAT) // PIECE-118-UPLOAD-FORMATS
   const traces = [], pickers = []
   for (const [label, env, kind] of ENVS) {
     const before = picker(base, env), after = picker(head, env, texts)
@@ -208,37 +217,42 @@ async function composerChecks(texts = {}, sink = {}) {
     if (kind === 'legacy') { assert.equal(sha(after.html), sha(before.html), `${label}: flag off, the picker's markup is dev's, sha256 equal`); pickers.push([sha(before.html), sha(after.html)]) }
     for (const [dropLabel, names] of Object.entries(DROPS)) {
       const was = await drop(base, env, names), now = await drop(head, env, names, { texts })
-      const want = wantFiles(names, kind), expected = [`preventDefault`, 'dragging:false', ...(want.length ? ['session', `files:${want.join('|')}`] : [])]
+      const want = wantFiles(names, kind)
+      const refusals = wantDropRefusals(names, kind) // PIECE-118-UPLOAD-FORMATS
+      const expected = [`preventDefault`, 'dragging:false', ...(kind !== 'legacy' && names.length ? [`refusals:${refusals.join('|')}`] : []), ...(want.length ? ['session', `files:${want.join('|')}`] : [])] // PIECE-118-UPLOAD-FORMATS
       assert.deepEqual(was, [`preventDefault`, 'dragging:false', ...(names.length ? ['session', `files:${names.join('|')}`] : [])], `${label} / ${dropLabel}: dev's drop sends every file`)
-      assert.deepEqual(now, expected, `${label} / ${dropLabel}: the drop follows the ${kind} list${want.length ? '' : ' (none left: no session, nothing sent)'}`)
+      assert.deepEqual(now, expected, `${label} / ${dropLabel}: the drop follows the ${kind} list with refusal messages${want.length ? '' : ' (none left: no session, nothing sent)'}`) // PIECE-118-UPLOAD-FORMATS
       if (kind === 'legacy') { assert.equal(sha(JSON.stringify(now)), sha(JSON.stringify(was)), `${label} / ${dropLabel}: flag off, the drop's trace is dev's, sha256 equal`); traces.push([sha(JSON.stringify(was)), sha(JSON.stringify(now))]) }
     }
     // uploads off: nothing happens, with the flag on or off (dev's own guard stands)
     assert.deepEqual(await drop(head, env, MIXED, { enabled: false, texts }), await drop(base, env, MIXED, { enabled: false }), `${label}: with file uploads off the drop does what dev's does`)
   }
-  // the order of the files that go on is the order they were dropped in
-  assert.deepEqual((await drop(head, envOf('true', 'true'), ['z.pdf', 'b.doc', 'a.png', 'y.json'], { texts }))[3], 'files:z.pdf|a.png|y.json')
+  // the order of the files that go on is the order they were dropped in, and left-out legacy files report the exact picker message (CA2-2439 §B)
+  const ordered = await drop(head, envOf('true', 'true'), ['z.pdf', 'b.doc', 'a.png', 'y.json'], { texts }) // PIECE-118-UPLOAD-FORMATS
+  assert.deepEqual(ordered, ['preventDefault', 'dragging:false', `refusals:b.doc: ${EXACT_LEGACY_DROP_MSG}`, 'session', 'files:z.pdf|a.png|y.json']) // PIECE-118-UPLOAD-FORMATS
   sink.pickers = pickers; sink.traces = traces
   composerTextChecks(texts)
 }
 function composerTextChecks(texts = {}) {
-  const head = texts[CHAT] ?? read(CHAT), ast = parse(head), lines = head.split('\n')
+  const head = texts[CHAT] ?? readLive(CHAT), ast = parse(head), lines = head.split('\n') // PIECE-118-UPLOAD-FORMATS
   // the lib is imported statically, at the top level, on a marked line; never required inside the render
   const imports = ast.statements.filter(s => ts.isImportDeclaration(s) && s.moduleSpecifier.getText(ast).includes('studio-upload-formats'))
   assert.equal(imports.length, 1, 'one static import of the lib, at the top level'); assert.ok(MARKER_RE.test(lines[ast.getLineAndCharacterOfPosition(imports[0].getStart(ast)).line]), 'the import line carries the marker')
   assert.ok(imports[0].importClause && !imports[0].importClause.isTypeOnly && imports[0].importClause.namedBindings && ts.isNamedImports(imports[0].importClause.namedBindings), 'a plain named import (not a type import, not a namespace)')
-  assert.deepEqual(imports[0].importClause.namedBindings.elements.map(e => e.name.text), ['STUDIO_UPLOAD_ACCEPT', 'acceptsUploadFile'], 'it takes the accept string and the helper')
+  assert.deepEqual(imports[0].importClause.namedBindings.elements.map(e => e.name.text), ['STUDIO_UPLOAD_ACCEPT', 'acceptsUploadFile', 'uploadFormatRejectionMessage', 'LEGACY_UPLOAD_FORMAT_ERROR'], 'it takes the accept string, helper, and refusal message helpers') // PIECE-118-UPLOAD-FORMATS
   assert.doesNotMatch(head, /require\s*\(\s*['"]@\/lib\/studio-upload-formats|import\s*\(\s*['"]@\/lib\/studio-upload-formats|typeof import\(/, 'no require, dynamic import or import type inside the render')
   assert.equal((head.match(/studio-upload-formats/g) || []).length, 2 + 0, 'the lib is named by the import line and the accept line\'s comment only (the lib\'s own path)') // the import path, the spread's comment
   // three marked lines in three places
   const marked = lines.map((line, i) => (MARKER_RE.test(line) ? i : -1)).filter(i => i >= 0)
   assert.equal(marked.length, 3, 'three marked lines in the composer (the import, the accept spread, the drop)')
   const [imp, spread, dropLine] = marked
-  assert.ok(lines[imp].startsWith('import { STUDIO_UPLOAD_ACCEPT, acceptsUploadFile } from \'@/lib/studio-upload-formats\''), 'the import')
+  assert.ok(lines[imp].startsWith('import { STUDIO_UPLOAD_ACCEPT, acceptsUploadFile, uploadFormatRejectionMessage, LEGACY_UPLOAD_FORMAT_ERROR } from \'@/lib/studio-upload-formats\''), 'the import') // PIECE-118-UPLOAD-FORMATS
   assert.ok(lines[spread].trim().startsWith('{...(studio && STUDIO_UPLOAD_ACCEPT ? { accept: STUDIO_UPLOAD_ACCEPT } : ({} as { accept?: string }))}'), 'the spread: the Studio shell and the narrow flag, else nothing (the empty object is typed so that the base\'s accept above is not an overwritten attribute for tsc, TS2783)')
   assert.ok(/^\s*accept="/.test(lines[spread - 1]) && /^\s*onChange=\{/.test(lines[spread + 1]), 'the spread sits right after the base\'s accept attribute (it overrides it only when on) and before onChange')
-  assert.ok(lines[dropLine].trim().startsWith('if (studio && STUDIO_UPLOAD_ACCEPT) files.splice(0, files.length, ...files.filter(file => acceptsUploadFile(file.name)))'), 'the drop line: only with the Studio shell and the narrow flag, the dropped list is cut to what the picker offers')
-  assert.ok(lines[dropLine - 1].trim() === 'const files = Array.from(e.dataTransfer.files)' && lines[dropLine + 1].trim() === 'if (files.length > 0) {', 'the drop line sits between the list and the base\'s own length test (so a drop with nothing left asks for no session)')
+  assert.ok(lines[dropLine].trim().startsWith('handleDroppedFiles(files)'), 'the drop line invokes the shared drop filter before requesting a session (CA2-2439 §B)') // PIECE-118-UPLOAD-FORMATS
+  assert.ok(lines[dropLine - 1].trim() === 'const files = Array.from(e.dataTransfer.files)', 'the drop line sits right after collecting the dropped files') // PIECE-118-UPLOAD-FORMATS
+  assert.ok(head.includes('if (studio && STUDIO_UPLOAD_ACCEPT) {') && head.includes('setDropRefusals(refusals)') && head.includes('if (usable.length === 0) return'), 'shared drop filter checks studio + STUDIO_UPLOAD_ACCEPT, surfaces refusal status lines, and stops before session creation when none remain') // PIECE-118-UPLOAD-FORMATS
+  assert.ok(head.includes('data-studio-upload-drop-refusal="true"') && head.includes('role="status"'), 'drop refusal notice renders visible status lines') // PIECE-118-UPLOAD-FORMATS
   assert.equal((head.match(/acceptsUploadFile/g) || []).length, 2, 'the helper is used once (and imported once)'); assert.equal((head.match(/STUDIO_UPLOAD_ACCEPT/g) || []).length, 4, 'the accept string is imported once and used twice (the spread has it twice)')
   // the picker's own onChange path and the base's other lines are untouched (an <input accept> is a hint a person can widen in the file dialog; this change does not add a filter there)
   assert.equal((head.match(/acceptsUploadFile\(/g) || []).length, 1, 'only the drop filters files')
@@ -248,7 +262,7 @@ function composerTextChecks(texts = {}) {
 // C. only insertions: the strip gives dev's composer byte for byte
 // ============================================================================================================================================
 function diffChecks(texts = {}, strip = STRIP_FN, edits = EDITS) {
-  const now = texts[CHAT] ?? read(CHAT), base = baseText(CHAT)
+  const now = undo118(CHAT, texts[CHAT] ?? read(CHAT)), base = baseText(CHAT) // PIECE-118-UPLOAD-FORMATS
   const out = strip(CHAT, laterOnly(CHAT, now))
   assert.equal(out, base, `${CHAT}: without this change's lines the composer is dev's, byte for byte`); assert.equal(strip(CHAT, out), out, `${CHAT}: stripping twice changes nothing more`); assert.notEqual(now, base, `${CHAT}: the change is there to strip`)
   const diff = lineDiff(base, laterOnly(CHAT, now))
@@ -261,11 +275,11 @@ function diffChecks(texts = {}, strip = STRIP_FN, edits = EDITS) {
   assert.equal(STRIP_FN(CHAT, 5), 5, 'a text that is not a string comes back as it is'); assert.equal(STRIP_FN(CHAT, 'x\nSTUDIO-UPLOAD-FORMATS\n'), 'x\nSTUDIO-UPLOAD-FORMATS\n', 'a text with no edit in it comes back as it is')
   // the strip gives dev's bytes for every existing file this change edits (the composer, .env.example, the registry, the older proofs), twice over
   assert.deepEqual([...READ_FILES].sort(), [CHAT, ENV, REGISTRY, ...PIN_FILES].sort(), 'the files an older proof reads through the strip are the ones this change edits')
-  for (const rel of READ_FILES) { const mine = laterOnly(rel, texts[rel] ?? read(rel)); assert.equal(strip(rel, mine), baseText(rel), `${rel}: without this change's lines it is dev's, byte for byte`); assert.equal(strip(rel, strip(rel, mine)), baseText(rel), `${rel}: putting back twice changes nothing more`) }
+  for (const rel of READ_FILES) { const mine = laterOnly(rel, rel === CHAT ? undo118(rel, texts[rel] ?? read(rel)) : (texts[rel] ?? read(rel))); assert.equal(strip(rel, mine), baseText(rel), `${rel}: without this change's lines it is dev's, byte for byte`); assert.equal(strip(rel, strip(rel, mine)), baseText(rel), `${rel}: putting back twice changes nothing more`) } // PIECE-118-UPLOAD-FORMATS
   assert.equal(edits[ENV].length, 1, 'one pair for .env.example: the block, last'); assert.equal(edits[ENV][0][0], `\n${ENV_BLOCK}`, 'the blank line and the whole block'); assert.equal(edits[ENV][0][1], '')
   assert.equal(edits[REGISTRY].length, 3, 'three pairs for the registry: its three lines'); assert.ok(edits[REGISTRY].every(([has, was]) => was === '' && has.endsWith('\n') && has.includes('studio-upload-formats-strip.mjs') && has.includes('// LATER-CHANGE: FRONTEND-1, Upload formats:')), 'each a whole marked line')
   // the files this change must not touch are dev's, byte for byte (the upload hook, the validator, the page: the drop is cut in the composer only)
-  for (const rel of ['app/builder/page.tsx', 'hooks/use-file-upload.ts', 'lib/file-validation.ts', 'components/file-upload-button.tsx']) assert.equal(laterOnly(rel, rel === 'lib/file-validation.ts' ? undo118UploadFormats(rel, texts[rel] ?? read(rel)) : (texts[rel] ?? read(rel))), baseText(rel), `${rel} is dev's file, byte for byte`) // PIECE-118-UPLOAD-FORMATS
+  for (const rel of ['app/builder/page.tsx', 'hooks/use-file-upload.ts', 'lib/file-validation.ts', 'components/file-upload-button.tsx']) assert.equal(laterOnly(rel, rel === 'lib/file-validation.ts' ? undo118(rel, texts[rel] ?? read(rel)) : (texts[rel] ?? read(rel))), baseText(rel), `${rel} is dev's file, byte for byte`) // PIECE-118-UPLOAD-FORMATS
 }
 const PIN_GAINS = { // [lines gained, lines lost (the three that rewrite one line)]
   'scripts/test-studio-chat-element-edit.mjs': [1, 0], 'scripts/test-studio-deck-sync-truth.mjs': [1, 0], 'scripts/test-studio-connectors-gdrive-composer.mjs': [1, 0], 'scripts/test-studio-my-companions-wiring.mjs': [3, 1], 'scripts/test-studio-research-by-level.mjs': [8, 2],
@@ -346,11 +360,11 @@ function registryChecks(text = stripPl42LockedCopy(REGISTRY, read(REGISTRY))) { 
   assert.ok(registry.LATER_STRIPS.includes(STRIP_FN), 'the strip is registered'); assert.ok(registry.LATER_ENV_BLOCKS.includes(ENV_BLOCK), 'the block is registered')
   assert.ok([...SCOPE].every(rel => registry.LATER_CHANGE_FILES.has(rel)), 'every scope file is registered')
   assert.ok(registry.LATER_STRIPS.includes(STRIP_FN) && registry.LATER_STRIPS.slice(registry.LATER_STRIPS.indexOf(STRIP_FN) + 1).every(strip => strip === stripPl42LockedCopy), 'the strip runs last, but for PL-42\'s (the order the changes were stacked)'); assert.equal(registry.LATER_ENV_BLOCKS.at(-1), ENV_BLOCK, 'the block is the last')
-  assert.equal(registry.stripLaterChanges(CHAT, read(CHAT)), registry.stripLaterChanges(CHAT, baseText(CHAT)), `${CHAT}: read through the registry it is dev's (older proofs read it like that)`)
+  assert.equal(registry.stripLaterChanges(CHAT, undo118(CHAT, read(CHAT))), registry.stripLaterChanges(CHAT, baseText(CHAT)), `${CHAT}: read through the registry it is dev's (older proofs read it like that)`) // PIECE-118-UPLOAD-FORMATS
   assert.equal(registry.stripLaterChanges(ENV, read(ENV)), registry.stripLaterChanges(ENV, baseText(ENV)), `${ENV}: read through the registry it is dev's`)
   for (const rel of PIN_FILES) assert.equal(registry.stripLaterChanges(rel, read(rel)), registry.stripLaterChanges(rel, baseText(rel)), `${rel}: read through the registry it is dev's`)
   // the neighbouring strips leave each other's lines alone, whichever order they run in
-  const now = laterOnly(CHAT, read(CHAT))   // PL-42's strip (registered after this one) puts the one replaced sentence of the composer back first
+  const now = laterOnly(CHAT, undo118(CHAT, read(CHAT))) // PL-42's strip (registered after this one) puts the one replaced sentence of the composer back first // PIECE-118-UPLOAD-FORMATS
   assert.equal(STRIP_FN(CHAT, now), baseText(CHAT), 'this strip gives dev\'s composer')
   const others = registry.LATER_STRIPS.filter(strip => strip !== STRIP_FN).reduce((out, strip) => { const next = strip(CHAT, out); return typeof next === 'string' ? next : out }, now)
   for (const [has] of EDITS[CHAT]) assert.ok(others.includes(has), 'no other registered strip takes this change\'s lines out of the composer')
@@ -429,7 +443,7 @@ function oneReadChecks(texts = {}) {
   for (const rel of git('grep', '-l', '-E', '-e', 'STUDIO_UPLOAD_(FORMATS_NARROW|TEXT_FORMATS)', '--', 'app', 'hooks', 'components', 'lib').split('\n').filter(Boolean)) assert.ok([LIB, CHAT].includes(rel), `${rel}: only the lib (and the composer's marked comment) name the flags`)
   assert.equal((texts[CHAT] ?? read(CHAT)).split('\n').filter(l => l.includes('STUDIO_UPLOAD_FORMATS_NARROW')).length, 1, 'the composer names the narrow flag once, in the comment of its spread; the text flag not at all')
   assert.equal((texts[CHAT] ?? read(CHAT)).includes('STUDIO_UPLOAD_TEXT_FORMATS'), false, 'the composer does not name the text flag')
-  for (const rel of ['hooks/use-file-upload.ts', 'lib/file-validation.ts']) assert.equal((rel === 'lib/file-validation.ts' ? undo118UploadFormats(rel, texts[rel] ?? read(rel)) : (texts[rel] ?? read(rel))).includes('studio-upload-formats'), false, `${rel}: the upload hook and the validator do not know the lib`) // PIECE-118-UPLOAD-FORMATS
+  for (const rel of ['hooks/use-file-upload.ts', 'lib/file-validation.ts']) assert.equal((rel === 'lib/file-validation.ts' ? undo118(rel, texts[rel] ?? read(rel)) : (texts[rel] ?? read(rel))).includes('studio-upload-formats'), false, `${rel}: the upload hook and the validator do not know the lib`) // PIECE-118-UPLOAD-FORMATS
 }
 
 // ============================================================================================================================================
@@ -458,10 +472,10 @@ if (sink.pickers) {
 // ============================================================================================================================================
 // H. mutants: one edit of the real sources each, fed to the same checks
 // ============================================================================================================================================
-const TX = (rel, from, to) => ({ [rel]: swap(read(rel), from, to) })
-const lineOf = needle => { const hits = read(CHAT).split('\n').filter(l => l.includes(needle)); if (hits.length !== 1) throw new SwapError(`exactly one composer line holds ${JSON.stringify(needle)} (found ${hits.length})`); return hits[0] }
-const DROP_LINE = () => lineOf('files.splice(0, files.length'), SPREAD_LINE = () => lineOf('{...(studio && STUDIO_UPLOAD_ACCEPT'), IMPORT_LINE = () => lineOf("from '@/lib/studio-upload-formats'")
-const withoutLine = line => swap(read(CHAT), `${line}\n`, '')
+const TX = (rel, from, to) => ({ [rel]: swap(readLive(rel), from, to) }) // PIECE-118-UPLOAD-FORMATS
+const lineOf = needle => { const hits = readLive(CHAT).split('\n').filter(l => l.includes(needle)); if (hits.length !== 1) throw new SwapError(`exactly one composer line holds ${JSON.stringify(needle)} (found ${hits.length})`); return hits[0] } // PIECE-118-UPLOAD-FORMATS
+const DROP_LINE = () => lineOf('handleDroppedFiles(files)'), SPREAD_LINE = () => lineOf('{...(studio && STUDIO_UPLOAD_ACCEPT'), IMPORT_LINE = () => lineOf("from '@/lib/studio-upload-formats'") // PIECE-118-UPLOAD-FORMATS
+const withoutLine = line => swap(readLive(CHAT), `${line}\n`, '') // PIECE-118-UPLOAD-FORMATS
 const libMut = (from, to) => TX(LIB, from, to)
 const chatMut = (from, to) => TX(CHAT, from, to)
 const allLib = async texts => { libChecks(texts); await composerChecks(texts) }
@@ -486,31 +500,33 @@ await mutant('lib: the helper ignores its TEXT argument', () => allLib(libMut('r
 await mutant('lib: the helper\'s default is always TEXT on', () => allLib(libMut('textFormats: boolean = STUDIO_UPLOAD_TEXT_FORMATS', 'textFormats: boolean = true')))
 await mutant('lib: the helper has its own list (a format the picker does not offer is taken)', () => allLib(libMut('return uploadExtensions(textFormats).some(extension => lower.endsWith(extension))', "return [...uploadExtensions(textFormats), '.rtf'].some(extension => lower.endsWith(extension))")))
 await mutant('lib: the helper refuses a name it should take (uppercase image)', () => allLib(libMut('name.toLowerCase()', "name.toLowerCase().replace('.jpg', '')")))
-await mutant('lib: the returned list is a shared one (a caller can change it)', () => allLib({ [LIB]: swap(swap(read(LIB), '=> [...UPLOAD_DOCUMENT_EXTENSIONS, ...UPLOAD_IMAGE_EXTENSIONS, ...(textFormats ? UPLOAD_TEXT_EXTENSIONS : [])]', '=> (textFormats ? [...SHARED, ...UPLOAD_TEXT_EXTENSIONS] : SHARED)'), 'export const uploadExtensions', 'const SHARED: string[] = [...UPLOAD_DOCUMENT_EXTENSIONS, ...UPLOAD_IMAGE_EXTENSIONS]\nexport const uploadExtensions') }))
+await mutant('lib: the returned list is a shared one (a caller can change it)', () => allLib({ [LIB]: swap(swap(readLive(LIB), '=> [...UPLOAD_DOCUMENT_EXTENSIONS, ...UPLOAD_IMAGE_EXTENSIONS, ...(textFormats ? UPLOAD_TEXT_EXTENSIONS : [])]', '=> (textFormats ? [...SHARED, ...UPLOAD_TEXT_EXTENSIONS] : SHARED)'), 'export const uploadExtensions', 'const SHARED: string[] = [...UPLOAD_DOCUMENT_EXTENSIONS, ...UPLOAD_IMAGE_EXTENSIONS]\nexport const uploadExtensions') })) // PIECE-118-UPLOAD-FORMATS
 await mutant('lib: the flag is read non-literally', () => allLib(libMut(NARROW_READ, `process.env['${NARROW}'] === 'true'`)))
 await mutant('lib: the flag is read through a destructured env', () => allLib(libMut(NARROW_READ, `(({ ${NARROW}: v }) => v)(process.env) === 'true'`)))
 await mutant('lib: a third env read', () => allLib(libMut('export const STUDIO_UPLOAD_ACCEPT', `export const STUDIO_UPLOAD_EXTRA = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'\nexport const STUDIO_UPLOAD_ACCEPT`)))
-await mutant('lib: the lib imports something', () => allLib({ [LIB]: `import type { X } from '@/lib/x'\n${read(LIB)}` }))
+await mutant('lib: the lib imports something', () => allLib({ [LIB]: `import type { X } from '@/lib/x'\n${readLive(LIB)}` })) // PIECE-118-UPLOAD-FORMATS
 await mutant('lib: the lib reads the flag twice', () => allLib(libMut('export const STUDIO_UPLOAD_ACCEPT: string | undefined = uploadAccept(STUDIO_UPLOAD_FORMATS_NARROW,', `export const STUDIO_UPLOAD_ACCEPT: string | undefined = uploadAccept(process.env.${NARROW} === 'true',`)))
 await mutant('composer: the drop line is missing (a dropped .doc still goes on)', () => allLib({ [CHAT]: withoutLine(DROP_LINE()) }))
 await mutant('composer: the drop line has no marker', () => composerTextChecks(chatMut('// STUDIO-UPLOAD-FORMATS: with the narrow flag on', '// with the narrow flag on')))
-await mutant('composer: the drop filter ignores the Studio shell', () => allLib(chatMut('if (studio && STUDIO_UPLOAD_ACCEPT) files.splice', 'if (STUDIO_UPLOAD_ACCEPT) files.splice')))
-await mutant('composer: the drop filter does not look at the narrow flag (it cuts the list with the flag off)', () => allLib(chatMut('if (studio && STUDIO_UPLOAD_ACCEPT) files.splice', 'if (studio) files.splice')))
-await mutant('composer: the drop filter is inverted', () => allLib(chatMut('files.filter(file => acceptsUploadFile(file.name))', 'files.filter(file => !acceptsUploadFile(file.name))')))
+await mutant('composer: the drop filter ignores the Studio shell', () => allLib(chatMut('if (studio && STUDIO_UPLOAD_ACCEPT) {', 'if (STUDIO_UPLOAD_ACCEPT) {'))) // PIECE-118-UPLOAD-FORMATS
+await mutant('composer: the drop filter does not look at the narrow flag (it cuts the list with the flag off)', () => allLib(chatMut('if (studio && STUDIO_UPLOAD_ACCEPT) {', 'if (studio) {'))) // PIECE-118-UPLOAD-FORMATS
+await mutant('composer: the drop filter is inverted', () => allLib(chatMut('if (acceptsUploadFile(file.name)) {', 'if (!acceptsUploadFile(file.name)) {'))) // PIECE-118-UPLOAD-FORMATS
 await mutant('composer: the drop filter checks the TEXT list always off', () => allLib(chatMut('acceptsUploadFile(file.name)', 'acceptsUploadFile(file.name, false)')))
-await mutant('composer: the drop filter reorders the files', () => allLib(chatMut('files.splice(0, files.length, ...files.filter(file => acceptsUploadFile(file.name)))', 'files.splice(0, files.length, ...files.filter(file => acceptsUploadFile(file.name)).reverse())')))
+await mutant('composer: the drop filter reorders the files', () => allLib(chatMut('onFilesSelected(usable)', 'onFilesSelected([...usable].reverse())'))) // PIECE-118-UPLOAD-FORMATS
 await mutant('composer: the drop filter looks at the whole file, not its name (type)', () => allLib(chatMut('acceptsUploadFile(file.name)', 'acceptsUploadFile(file.type)')))
-await mutant('composer: the drop line sits after the base\'s length test (a drop with nothing left still asks for a session)', () => allLib({ [CHAT]: swap(withoutLine(DROP_LINE()), '          if (files.length > 0) {\n            onRequestSession().then(() => {', `          if (files.length > 0) {\n${DROP_LINE()}\n            onRequestSession().then(() => {`) }))
+await mutant('composer: the drop filter still requests a session when none remain', () => allLib(chatMut('if (usable.length === 0) return', 'if (false) return'))) // PIECE-118-UPLOAD-FORMATS
+await mutant('composer: the drop filter silently skips refusals without telling the user', () => allLib(chatMut('setDropRefusals(refusals)', 'setDropRefusals([])'))) // PIECE-118-UPLOAD-FORMATS
+await mutant('composer: the drop filter uses the wrong refusal message', () => allLib(chatMut('uploadFormatRejectionMessage?.(file.name) ?? LEGACY_UPLOAD_FORMAT_ERROR', "'Unsupported file.'"))) // PIECE-118-UPLOAD-FORMATS
 await mutant('composer: the picker\'s spread sets accept to undefined with the flag off', () => allLib(chatMut('{...(studio && STUDIO_UPLOAD_ACCEPT ? { accept: STUDIO_UPLOAD_ACCEPT } : ({} as { accept?: string }))}', '{...(studio ? { accept: STUDIO_UPLOAD_ACCEPT } : ({} as { accept?: string }))}')))
 await mutant('composer: the picker\'s spread ignores the Studio shell', () => allLib(chatMut('{...(studio && STUDIO_UPLOAD_ACCEPT ? { accept: STUDIO_UPLOAD_ACCEPT } : ({} as { accept?: string }))}', '{...(STUDIO_UPLOAD_ACCEPT ? { accept: STUDIO_UPLOAD_ACCEPT } : ({} as { accept?: string }))}')))
 await mutant('composer: the picker\'s spread comes before the accept (the base\'s accept wins)', () => allLib({ [CHAT]: swap(withoutLine(SPREAD_LINE()), '      multiple\n      accept=', `      multiple\n${SPREAD_LINE()}\n      accept=`) }))
-await mutant('composer: the lib is required inside the render', () => composerTextChecks(chatMut("import { STUDIO_UPLOAD_ACCEPT, acceptsUploadFile } from '@/lib/studio-upload-formats' // STUDIO-UPLOAD-FORMATS\n", "const { STUDIO_UPLOAD_ACCEPT, acceptsUploadFile } = require('@/lib/studio-upload-formats') // STUDIO-UPLOAD-FORMATS\n")))
+await mutant('composer: the lib is required inside the render', () => composerTextChecks(chatMut("import { STUDIO_UPLOAD_ACCEPT, acceptsUploadFile, uploadFormatRejectionMessage, LEGACY_UPLOAD_FORMAT_ERROR } from '@/lib/studio-upload-formats' // STUDIO-UPLOAD-FORMATS\n", "const { STUDIO_UPLOAD_ACCEPT, acceptsUploadFile, uploadFormatRejectionMessage, LEGACY_UPLOAD_FORMAT_ERROR } = require('@/lib/studio-upload-formats') // STUDIO-UPLOAD-FORMATS\n"))) // PIECE-118-UPLOAD-FORMATS
 await mutant('composer: the import has no marker', () => diffChecks(chatMut("from '@/lib/studio-upload-formats' // STUDIO-UPLOAD-FORMATS\n", "from '@/lib/studio-upload-formats'\n")))
-await mutant('composer: the import is a type import of the whole module', () => composerTextChecks(chatMut("import { STUDIO_UPLOAD_ACCEPT, acceptsUploadFile } from", "import * as UPLOAD from")))
+await mutant('composer: the import is a type import of the whole module', () => composerTextChecks(chatMut("import { STUDIO_UPLOAD_ACCEPT, acceptsUploadFile, uploadFormatRejectionMessage, LEGACY_UPLOAD_FORMAT_ERROR } from", "import * as UPLOAD from"))) // PIECE-118-UPLOAD-FORMATS
 await mutant('composer: a base line is rewritten (the base\'s accept)', () => diffChecks(chatMut('accept=".pdf,.docx,.doc,', 'accept=".pdf,.docx,.doc,.rtf,')))
 await mutant('composer: a base line is rewritten and marked (the onChange)', () => diffChecks(chatMut("        console.log(`[ChatInput] File input onChange fired,", "        console.log(`[ChatInput] File input onChange fired (x),")))
-await mutant('composer: a line is added without the marker', () => diffChecks(chatMut('          if (files.length > 0) {\n            onRequestSession()', '          void 0\n          if (files.length > 0) {\n            onRequestSession()')))
-await mutant('composer: a fourth marked line', () => diffChecks(chatMut('          if (files.length > 0) {\n            onRequestSession()', '          void 0 // STUDIO-UPLOAD-FORMATS\n          if (files.length > 0) {\n            onRequestSession()')))
+await mutant('composer: a line is added without the marker', () => diffChecks(chatMut('          const files = Array.from(e.dataTransfer.files)\n', '          void 0\n          const files = Array.from(e.dataTransfer.files)\n'))) // PIECE-118-UPLOAD-FORMATS
+await mutant('composer: a fourth marked line', () => diffChecks(chatMut('          const files = Array.from(e.dataTransfer.files)\n', '          void 0 // STUDIO-UPLOAD-FORMATS\n          const files = Array.from(e.dataTransfer.files)\n'))) // PIECE-118-UPLOAD-FORMATS
 await mutant('composer: the picker\'s own onChange also filters (a file filter outside the drop)', () => composerTextChecks(chatMut('          onFilesSelected(files)\n        }\n        if (fileInputRef.current) {', '          onFilesSelected(files.filter(f => acceptsUploadFile(f.name)))\n        }\n        if (fileInputRef.current) {')))
 await mutant('composer: another file (the upload hook) knows the lib', () => oneReadChecks({ 'hooks/use-file-upload.ts': `${read('hooks/use-file-upload.ts')}\n// studio-upload-formats\n` }))
 await mutant('composer: another file (the upload hook) reads a flag', () => oneReadChecks({ 'hooks/use-file-upload.ts': `${read('hooks/use-file-upload.ts')}\nconst x = process.env.${NARROW}\n` }))

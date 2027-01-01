@@ -144,27 +144,185 @@ function extractChatHandlers(env, sourceOverrides = {}) {
     assert.equal(hits.length, 1, `ChatInput has one ${name} attribute`)
     return hits[0]
   }
+  const React = nodeRequire('react')
+  const { renderToStaticMarkup } = nodeRequire('react-dom/server')
   const uploadLib = loadTsModule(LIB, { env, sourceOverrides })
   const snippet = `
-import { STUDIO_UPLOAD_ACCEPT, acceptsUploadFile } from '@/lib/studio-upload-formats'
+import React from 'react'
+import { AlertCircle, X } from 'lucide-react'
+import { STUDIO_UPLOAD_ACCEPT, acceptsUploadFile, uploadFormatRejectionMessage, LEGACY_UPLOAD_FORMAT_ERROR } from '@/lib/studio-upload-formats'
 export function build(opts) {
   const { fileInputRef, onFilesSelected, features, setIsDraggingFiles, onRequestSession } = opts
+  let dropRefusals = []
+  const setDropRefusals = (next) => {
+    dropRefusals = typeof next === 'function' ? next(dropRefusals) : next
+  }
   const ${findDecl('studio')}
   const ${findDecl('hiddenFileInput')}
+  const ${findDecl('handleDroppedFiles')}
+  const renderDropRefusalNotice = () => {
+    const ${findDecl('dropRefusalNotice')}
+    return dropRefusalNotice
+  }
   const ${findDecl('v2Drop')}
   const classicOnDrop = ${findAttr('onDrop')}
-  return { hiddenFileInput, v2Drop, classicOnDrop }
+  return {
+    hiddenFileInput,
+    v2Drop,
+    classicOnDrop,
+    getDropRefusals: () => [...dropRefusals],
+    renderNoticeHtml: () => {
+      const node = renderDropRefusalNotice()
+      return node ? renderToStaticMarkup(node) : ''
+    },
+    getNoticeNode: () => renderDropRefusalNotice(),
+  }
 }
 `
   const out = transpile(CHAT, snippet)
   const exports = {}
-  new Function('exports', 'require', 'process', 'console', out)(
+  const lucideStub = {
+    AlertCircle: () => React.createElement('svg', { 'data-icon': 'AlertCircle' }),
+    X: () => React.createElement('svg', { 'data-icon': 'X' }),
+  }
+  new Function('exports', 'require', 'process', 'console', 'renderToStaticMarkup', out)(
     exports,
-    id => (id === '@/lib/studio-upload-formats' ? uploadLib : nodeRequire(id)),
+    id => {
+      if (id === '@/lib/studio-upload-formats') return uploadLib
+      if (id === 'lucide-react') return lucideStub
+      if (id === 'react') return React
+      return nodeRequire(id)
+    },
+    { env },
+    { log() {}, warn() {}, error() {} },
+    renderToStaticMarkup,
+  )
+  return { build: exports.build, renderToStaticMarkup }
+}
+
+function mountRealChatInput(env, sourceOverrides = {}) {
+  const React = nodeRequire('react')
+  const { renderToStaticMarkup } = nodeRequire('react-dom/server')
+  const slots = []
+  let cursor = 0
+  const reactStub = {
+    ...React,
+    useState(initial) {
+      const i = cursor++
+      if (!(i in slots)) slots[i] = { value: typeof initial === 'function' ? initial() : initial }
+      return [
+        slots[i].value,
+        next => {
+          slots[i].value = typeof next === 'function' ? next(slots[i].value) : next
+        },
+      ]
+    },
+    useRef(initial) {
+      const i = cursor++
+      return (slots[i] ??= { current: initial })
+    },
+    useCallback: fn => fn,
+    useMemo: fn => fn(),
+    useEffect() {},
+    useLayoutEffect() {},
+  }
+  const passthrough = ({ children }) => React.createElement(React.Fragment, null, children)
+  const nothing = () => null
+  const uploadLib = loadTsModule(LIB, { env, sourceOverrides })
+  const chatV2Lib = loadTsModule('lib/studio-chat-v2.ts', { env, sourceOverrides })
+  let lastV2Props = null
+  const stubs = {
+    react: { ...reactStub, default: reactStub },
+    'react/jsx-runtime': nodeRequire('react/jsx-runtime'),
+    'lucide-react': new Proxy({}, {
+      get: (_, name) => (name === '__esModule' ? false : function Icon() { return React.createElement('svg', { 'data-icon': String(name) }) }),
+    }),
+    '@/components/ui/button': { Button: ({ children }) => React.createElement('button', null, children) },
+    '@/components/ui/textarea': { Textarea: p => React.createElement('textarea', { placeholder: p.placeholder }) },
+    '@/components/ui/switch': { Switch: () => React.createElement('button', { role: 'switch' }) },
+    '@/components/ui/dropdown-menu': { DropdownMenu: passthrough, DropdownMenuContent: passthrough, DropdownMenuTrigger: passthrough },
+    '@/components/file-chip': { FileChip: () => React.createElement('span', { 'data-file-chip': 'true' }) },
+    '@/components/builder/chat/mention-popover': { SlideMentionPopover: nothing },
+    '@/lib/mdc-mentions': { filterMentionSlides: () => [], mentionToken: () => '' },
+    '@/lib/mdc-flags': { CHAT_MENTIONS: false },
+    '@/lib/config': { getThemeBuilderUrl: () => 'https://theme.test.invalid', features: { enableFileUploads: true } },
+    '@/lib/service-url': { ServiceUrlConfigError: class extends Error {} },
+    '@/lib/theme-builder': { FALLBACK_THEME_PRESETS: [], isValidThemeHex: () => true, normalizeThemePresetId: v => v },
+    '@/hooks/use-theme-profiles': { useThemeProfiles: () => ({ loading: false, error: null, listThemes: async () => null, saveTheme: async () => null, setStandardTheme: async () => null, clearStandardTheme: async () => true, deleteTheme: async () => true }) },
+    '@/hooks/use-templates': { isTemplateGenerationReady: () => false, templateGenerationUnavailableReason: () => '' },
+    './template-picker': { TemplatePicker: nothing },
+    './studio-composer-hint': { StudioComposerHint: passthrough },
+    './studio-theme-menu': { StudioThemeMenu: nothing },
+    '@/lib/studio-composer-popups': { nextComposerPopup: () => null, keepPopupOpenForDropdownList: () => {} },
+    '@/lib/studio-chat-clean': { STUDIO_CHAT_CLEAN_ENABLED: false, CHAT_CLEAN_TEXTAREA_MIN_HEIGHT: 44 },
+    '@/components/builder/chat/studio-chat-clean': { StudioChatCleanSendSide: nothing },
+    '@/components/builder/chat/studio-chat-commands': { useStudioChatCommands: () => ({ menu: null, onKeyDown: () => false, textareaProps: {}, templatePicker: {} }) },
+    '@/lib/studio-chat-parity': { CHAT_PARITY_THEME_LIBRARY_EVENT: 'x', STUDIO_CHAT_PARITY_THEMES_ENABLED: false },
+    './gdrive-composer': { GdriveAttachMenu: nothing, GdriveChipsBar: nothing },
+    './voice-call/voice-call-buttons': { VoiceCallButtons: nothing },
+    '@/lib/studio-voice-call-ui': { callEndFocusGoesToComposer: () => false },
+    'next/dynamic': { default: () => nothing },
+    '@/lib/studio-knowledge-search': { STUDIO_KNOWLEDGE_SEARCH_ON: false },
+    '@/lib/studio-upload-formats': uploadLib,
+    './chat-v2/studio-chat-v2-box': {
+      StudioChatV2Box: props => {
+        lastV2Props = props
+        return React.createElement('div', { 'data-mock-chat-v2-box': 'true' }, props.above)
+      },
+    },
+    './chat-v2/studio-chat-v2-template': { ChatV2TemplateBody: nothing, chatV2TemplateContentProps: () => ({}) },
+    '@/lib/studio-chat-v2': chatV2Lib,
+  }
+  const source = sourceOverrides[CHAT] ?? readRaw(CHAT)
+  const mod = { exports: {} }
+  new Function('module', 'exports', 'require', 'process', 'console', transpile(CHAT, source))(
+    mod,
+    mod.exports,
+    spec => {
+      assert.ok(spec in stubs, `unexpected ChatInput import ${spec}`)
+      return stubs[spec]
+    },
     { env },
     { log() {}, warn() {}, error() {} },
   )
-  return exports.build
+  const { ChatInput } = mod.exports
+  const render = props => {
+    cursor = 0
+    lastV2Props = null
+    const tree = ChatInput({
+      inputMessage: '',
+      onInputChange() {},
+      onSubmit() {},
+      uploadedFiles: [],
+      onFilesSelected() {},
+      onRemoveFile() {},
+      onClearAllFiles() {},
+      pendingActionInput: null,
+      onCancelAction() {},
+      researchEnabled: false,
+      onResearchEnabledChange() {},
+      webSearchEnabled: false,
+      onWebSearchEnabledChange() {},
+      knowledgeGraphEnabled: false,
+      onKnowledgeGraphEnabledChange() {},
+      showKnowledgeGraphToggle: false,
+      knowledgeGraphAccess: 'unavailable',
+      onKnowledgeGraphAccessClick() {},
+      isReady: true,
+      isLoadingSession: false,
+      connected: true,
+      connecting: false,
+      user: { id: 'u-118' },
+      currentSessionId: 'chat-118',
+      onRequestSession: async () => {},
+      buildTheme: { mode: 'auto' },
+      onBuildThemeChange() {},
+      ...props,
+    })
+    const html = renderToStaticMarkup(tree)
+    return { tree, html, v2Props: lastV2Props }
+  }
+  return { render }
 }
 
 function makeUploadHookHarness(env, sourceOverrides = {}) {
@@ -370,7 +528,7 @@ export async function uploadFormatMatrix(sourceOverrides = {}) {
   // 3. Picker (selection) & Drop through real ChatInput + real useFileUpload: 0 storage calls on refusal
   for (const shell of ['true', 'false']) {
     const envOn = { [SHELL_ENV]: shell, [NARROW_ENV]: 'true' }
-    const buildChat = extractChatHandlers(envOn, sourceOverrides)
+    const { build: buildChat } = extractChatHandlers(envOn, sourceOverrides)
 
     // 3a. Picker selection of legacy files (.doc, .ppt, .xls, .rtf) -> rejected before any storage request
     {
@@ -422,40 +580,199 @@ export async function uploadFormatMatrix(sourceOverrides = {}) {
       assert.ok(hook.toasts.some(t => t.title === 'Invalid files' && t.description.includes(EXACT_LEGACY_MESSAGE)))
     }
 
-    // 3c. Drop of legacy files on classic onDrop AND Studio v2Drop -> zero storage calls
+    // 3c. Drop on classic onDrop AND Studio v2Drop (CA2-2439 §B): visible refusal status lines, mixed continuation, zero session on all-invalid
     for (const dropKind of ['classicOnDrop', 'v2Drop']) {
-      const hook = makeUploadHookHarness(envOn, sourceOverrides)
-      const api = hook.render()
-      let sessionRequests = 0
-      const handlers = buildChat({
-        fileInputRef: { current: null },
-        onFilesSelected: files => { void api.handleFilesSelected(files) },
-        features: { enableFileUploads: true },
-        setIsDraggingFiles() {},
-        onRequestSession: async () => { sessionRequests += 1 },
-      })
-      const legacyBatch = [makeFile('legacy.doc'), makeFile('deck.ppt'), makeFile('sheet.xls'), makeFile('memo.rtf')]
-      if (dropKind === 'classicOnDrop') {
-        handlers.classicOnDrop({ preventDefault() {}, dataTransfer: { files: legacyBatch } })
-      } else {
-        handlers.v2Drop(legacyBatch)
+      // (i) .doc alone -> 1 refusal, 0 sessions (in Studio shell), 0 storage calls
+      {
+        const hook = makeUploadHookHarness(envOn, sourceOverrides)
+        const api = hook.render()
+        let sessionRequests = 0
+        const forwarded = []
+        const handlers = buildChat({
+          fileInputRef: { current: null },
+          onFilesSelected: files => { forwarded.push(...files.map(f => f.name)); void api.handleFilesSelected(files) },
+          features: { enableFileUploads: true },
+          setIsDraggingFiles() {},
+          onRequestSession: async () => { sessionRequests += 1 },
+        })
+        const onlyDoc = [makeFile('legacy.doc')]
+        if (dropKind === 'classicOnDrop') {
+          handlers.classicOnDrop({ preventDefault() {}, dataTransfer: { files: onlyDoc } })
+        } else {
+          handlers.v2Drop(onlyDoc)
+        }
+        await new Promise(r => setImmediate(r))
+        assert.equal(hook.requests.length, 0, `${dropKind} (shell=${shell}): zero storage requests for .doc alone`)
+        if (shell === 'true') {
+          assert.equal(sessionRequests, 0, `${dropKind} (studio): 0 sessions requested when no dropped files are usable`)
+          assert.deepEqual(forwarded, [], `${dropKind} (studio): 0 files forwarded`)
+          assert.deepEqual(handlers.getDropRefusals(), [`legacy.doc: ${EXACT_LEGACY_MESSAGE}`], `${dropKind} (studio): 1 visible refusal line with exact picker message`)
+          const html = handlers.renderNoticeHtml()
+          assert.equal((html.match(/data-studio-upload-drop-refusal="true"/g) || []).length, 1, `${dropKind} (studio): 1 status line rendered`)
+          assert.ok(html.includes('role="status"') && html.includes(EXACT_LEGACY_MESSAGE), `${dropKind} (studio): rendered status line carries exact message`)
+        } else {
+          assert.equal(handlers.getDropRefusals().length, 0, `${dropKind} (non-studio): ChatInput does not partition without studio shell`)
+          assert.ok(hook.toasts.some(t => t.title === 'Invalid files' && t.description.includes(`legacy.doc: ${EXACT_LEGACY_MESSAGE}`)), `${dropKind} (non-studio): validateFile rejects .doc with exact message`)
+        }
       }
-      await new Promise(r => setImmediate(r))
-      assert.equal(hook.requests.length, 0, `${dropKind} (shell=${shell}): zero storage requests for legacy drop`)
-      if (shell === 'true') {
-        assert.equal(sessionRequests, 0, `${dropKind} (studio): filtered before session request`)
-      } else {
-        assert.ok(hook.toasts.some(t => t.title === 'Invalid files' && t.description.includes(EXACT_LEGACY_MESSAGE)), `${dropKind} (classic): rejected in validateFile with exact message`)
+
+      // (ii) .doc + .pdf + .rtf -> 2 refusals, 1 session, ONLY .pdf forwarded in order
+      {
+        const hook = makeUploadHookHarness(envOn, sourceOverrides)
+        const api = hook.render()
+        let sessionRequests = 0
+        const forwarded = []
+        const handlers = buildChat({
+          fileInputRef: { current: null },
+          onFilesSelected: files => { forwarded.push(...files.map(f => f.name)); void api.handleFilesSelected(files) },
+          features: { enableFileUploads: true },
+          setIsDraggingFiles() {},
+          onRequestSession: async () => { sessionRequests += 1 },
+        })
+        const mixedBatch = [makeFile('legacy.doc'), makeFile('report.pdf'), makeFile('memo.rtf')]
+        if (dropKind === 'classicOnDrop') {
+          handlers.classicOnDrop({ preventDefault() {}, dataTransfer: { files: mixedBatch } })
+        } else {
+          handlers.v2Drop(mixedBatch)
+        }
+        await new Promise(r => setTimeout(r, 10))
+        const prepared = hook.requests.filter(r => r.stage === 'prepare').map(r => r.body.filename)
+        assert.deepEqual(prepared, ['report.pdf'], `${dropKind} (shell=${shell}): only PDF reaches storage`)
+        assert.equal(sessionRequests, 1, `${dropKind} (shell=${shell}): exactly 1 session requested for mixed drop`)
+        if (shell === 'true') {
+          assert.deepEqual(forwarded, ['report.pdf'], `${dropKind} (studio): only PDF forwarded to onFilesSelected`)
+          assert.deepEqual(handlers.getDropRefusals(), [
+            `legacy.doc: ${EXACT_LEGACY_MESSAGE}`,
+            `memo.rtf: ${EXACT_LEGACY_MESSAGE}`,
+          ], `${dropKind} (studio): 2 visible refusal lines for .doc and .rtf`)
+          const html = handlers.renderNoticeHtml()
+          assert.equal((html.match(/data-studio-upload-drop-refusal="true"/g) || []).length, 2, `${dropKind} (studio): 2 status lines rendered`)
+        } else {
+          assert.ok(hook.toasts.some(t => t.title === 'Invalid files' && t.description.includes(`legacy.doc: ${EXACT_LEGACY_MESSAGE}`) && t.description.includes(`memo.rtf: ${EXACT_LEGACY_MESSAGE}`)), `${dropKind} (non-studio): validateFile rejects both .doc and .rtf`)
+        }
+      }
+
+      // (iii) all 4 legacy formats (.doc, .ppt, .xls, .rtf) -> 4 refusals, 0 sessions in Studio shell, 0 storage calls
+      {
+        const hook = makeUploadHookHarness(envOn, sourceOverrides)
+        const api = hook.render()
+        let sessionRequests = 0
+        const handlers = buildChat({
+          fileInputRef: { current: null },
+          onFilesSelected: files => { void api.handleFilesSelected(files) },
+          features: { enableFileUploads: true },
+          setIsDraggingFiles() {},
+          onRequestSession: async () => { sessionRequests += 1 },
+        })
+        const legacyBatch = [makeFile('legacy.doc'), makeFile('deck.ppt'), makeFile('sheet.xls'), makeFile('memo.rtf')]
+        if (dropKind === 'classicOnDrop') {
+          handlers.classicOnDrop({ preventDefault() {}, dataTransfer: { files: legacyBatch } })
+        } else {
+          handlers.v2Drop(legacyBatch)
+        }
+        await new Promise(r => setImmediate(r))
+        assert.equal(hook.requests.length, 0, `${dropKind} (shell=${shell}): zero storage requests for all-legacy batch`)
+        if (shell === 'true') {
+          assert.equal(sessionRequests, 0, `${dropKind} (studio): 0 sessions for all-legacy batch`)
+          assert.deepEqual(handlers.getDropRefusals(), legacyBatch.map(f => `${f.name}: ${EXACT_LEGACY_MESSAGE}`))
+        }
       }
     }
   }
 
-  // 3d. Picker & Drop switch-OFF parity: legacy.doc still reaches upload pipeline as before
+  // 3d. Real mounted ChatInput render proof for BOTH Studio composer shells (Classic Studio & Chat V2 Studio)
+  for (const chatV2 of ['false', 'true']) {
+    const envStudio = { [SHELL_ENV]: 'true', [NARROW_ENV]: 'true', NEXT_PUBLIC_STUDIO_CHAT_V2: chatV2 }
+    const mounted = mountRealChatInput(envStudio, sourceOverrides)
+    const hook = makeUploadHookHarness(envStudio, sourceOverrides)
+    const hookApi = hook.render()
+    let sessions = 0
+    const forwardedBatches = []
+    const props = {
+      onRequestSession: async () => { sessions += 1 },
+      onFilesSelected: files => {
+        forwardedBatches.push(files.map(f => f.name))
+        void hookApi.handleFilesSelected(files)
+      },
+    }
+    const triggerDrop = (rendered, files) => {
+      if (chatV2 === 'true') {
+        assert.ok(rendered.v2Props?.drop?.onFiles, 'Chat V2 mounts StudioChatV2Box with drop.onFiles')
+        rendered.v2Props.drop.onFiles(files)
+      } else {
+        assert.equal(typeof rendered.tree.props.onDrop, 'function', 'Classic Studio mounts root div with onDrop')
+        rendered.tree.props.onDrop({ preventDefault() {}, dataTransfer: { files } })
+      }
+    }
+
+    // Initial render: 0 refusal status lines
+    const r0 = mounted.render(props)
+    assert.equal((r0.html.match(/data-studio-upload-drop-refusal="true"/g) || []).length, 0, `mounted chatV2=${chatV2}: clean initial render`)
+
+    // Drop .doc alone -> 1 visible status line, 0 sessions, 0 forwarded
+    triggerDrop(r0, [makeFile('legacy.doc')])
+    await new Promise(r => setImmediate(r))
+    const r1 = mounted.render(props)
+    assert.equal(sessions, 0, `mounted chatV2=${chatV2}: .doc alone -> 0 sessions`)
+    assert.deepEqual(forwardedBatches, [], `mounted chatV2=${chatV2}: .doc alone -> 0 forwarded`)
+    assert.equal((r1.html.match(/data-studio-upload-drop-refusal="true"/g) || []).length, 1, `mounted chatV2=${chatV2}: .doc alone -> 1 visible status line`)
+    assert.ok(r1.html.includes(`legacy.doc: ${EXACT_LEGACY_MESSAGE}`), `mounted chatV2=${chatV2}: .doc alone shows exact message`)
+
+    // Drop .doc + .pdf + .rtf -> 2 visible status lines, 1 session, ONLY .pdf forwarded
+    triggerDrop(r1, [makeFile('legacy.doc'), makeFile('report.pdf'), makeFile('memo.rtf')])
+    await new Promise(r => setTimeout(r, 10))
+    const r2 = mounted.render(props)
+    assert.equal(sessions, 1, `mounted chatV2=${chatV2}: mixed drop -> 1 session`)
+    assert.deepEqual(forwardedBatches, [['report.pdf']], `mounted chatV2=${chatV2}: mixed drop -> only report.pdf forwarded`)
+    assert.equal((r2.html.match(/data-studio-upload-drop-refusal="true"/g) || []).length, 2, `mounted chatV2=${chatV2}: mixed drop -> 2 visible status lines`)
+    assert.ok(r2.html.includes(`legacy.doc: ${EXACT_LEGACY_MESSAGE}`) && r2.html.includes(`memo.rtf: ${EXACT_LEGACY_MESSAGE}`), `mounted chatV2=${chatV2}: mixed drop shows both refusals`)
+
+    // Preserves order + image/size/count checks: drop .ppt + valid photo.png + empty.pdf + huge.docx
+    const preToasts = hook.toasts.length
+    triggerDrop(r2, [makeFile('deck.ppt'), makeFile('photo.png', 2048), makeFile('empty.pdf', 0), makeFile('huge.docx', 101 * 1024 * 1024)])
+    await new Promise(r => setTimeout(r, 10))
+    const r3 = mounted.render(props)
+    assert.equal(sessions, 2, `mounted chatV2=${chatV2}: mixed with image/size -> 1 additional session`)
+    assert.deepEqual(forwardedBatches.at(-1), ['photo.png', 'empty.pdf', 'huge.docx'], `mounted chatV2=${chatV2}: accepted files keep exact drop order`)
+    assert.equal((r3.html.match(/data-studio-upload-drop-refusal="true"/g) || []).length, 1, `mounted chatV2=${chatV2}: 1 refusal for deck.ppt`)
+    assert.ok(hook.toasts.slice(preToasts).some(t => t.title === 'Invalid files' && t.description.includes('File is empty') && t.description.includes('exceeds 100 MB limit')), `mounted chatV2=${chatV2}: empty/size checks preserved`)
+
+    // Count check (>5 files) preserved; clean valid drop clears previous refusal status lines
+    const preCountToasts = hook.toasts.length
+    triggerDrop(r3, Array.from({ length: 6 }, (_, i) => makeFile(`f${i}.pdf`)))
+    await new Promise(r => setImmediate(r))
+    const r4 = mounted.render(props)
+    assert.equal((r4.html.match(/data-studio-upload-drop-refusal="true"/g) || []).length, 0, `mounted chatV2=${chatV2}: clean drop clears prior refusal lines`)
+    assert.ok(hook.toasts.slice(preCountToasts).some(t => t.title === 'Too many files'), `mounted chatV2=${chatV2}: max-file count check preserved`)
+
+    // Switch OFF parity on mounted ChatInput: .doc + .pdf + .rtf passes all 3 through with 0 refusal lines
+    for (const offVal of [undefined, 'false', 'True', '1']) {
+      const envOff = offVal === undefined
+        ? { [SHELL_ENV]: 'true', NEXT_PUBLIC_STUDIO_CHAT_V2: chatV2 }
+        : { [SHELL_ENV]: 'true', [NARROW_ENV]: offVal, NEXT_PUBLIC_STUDIO_CHAT_V2: chatV2 }
+      const offMounted = mountRealChatInput(envOff, sourceOverrides)
+      let offSessions = 0
+      const offForwarded = []
+      const offProps = {
+        onRequestSession: async () => { offSessions += 1 },
+        onFilesSelected: files => { offForwarded.push(files.map(f => f.name)) },
+      }
+      const o0 = offMounted.render(offProps)
+      triggerDrop(o0, [makeFile('legacy.doc'), makeFile('report.pdf'), makeFile('memo.rtf')])
+      await new Promise(r => setImmediate(r))
+      const o1 = offMounted.render(offProps)
+      assert.equal(offSessions, 1, `mounted off (${JSON.stringify(offVal)}, chatV2=${chatV2}): 1 session`)
+      assert.deepEqual(offForwarded, [['legacy.doc', 'report.pdf', 'memo.rtf']], `mounted off (${JSON.stringify(offVal)}, chatV2=${chatV2}): passes all dropped files through in order`)
+      assert.equal((o1.html.match(/data-studio-upload-drop-refusal="true"/g) || []).length, 0, `mounted off (${JSON.stringify(offVal)}, chatV2=${chatV2}): 0 refusal status lines`)
+    }
+  }
+
+  // 3e. Picker switch-OFF parity: legacy.doc still reaches upload pipeline as before
   {
     const envOff = { [SHELL_ENV]: 'true' }
     const hook = makeUploadHookHarness(envOff, sourceOverrides)
     const api = hook.render()
-    const buildChat = extractChatHandlers(envOff, sourceOverrides)
+    const { build: buildChat } = extractChatHandlers(envOff, sourceOverrides)
     const { hiddenFileInput } = buildChat({
       fileInputRef: { current: { value: '' } },
       onFilesSelected: files => { void api.handleFilesSelected(files) },
@@ -584,7 +901,7 @@ async function runStandalone() {
     await uploadFormatMatrix()
   })
 
-  await check('3. negative-control mutants (6/6 caught)', async () => {
+  await check('3. negative-control mutants (10/10 caught)', async () => {
     const swap = (text, from, to) => {
       assert.equal(text.split(from).length, 2, `unique swap target: ${from.slice(0, 60)}`)
       return text.replace(from, () => to)
@@ -596,6 +913,10 @@ async function runStandalone() {
       ['.rtf omitted from legacy list', { [LIB]: swap(readRaw(LIB), "['.doc', '.ppt', '.xls', '.rtf']", "['.doc', '.ppt', '.xls']") }],
       ['server admission bypassed', { [ROUTE]: swap(readRaw(ROUTE), 'if (!isUploadFormatsNarrow()) return null', 'return null') }],
       ['server admission ignores storage_path spoof', { [ROUTE]: swap(readRaw(ROUTE), 'const pathRejection = uploadFormatRejectionMessage(body.storage_path, textFormats)', 'const pathRejection = null') }],
+      ['chat-input drop silently drops without refusal notice', { [CHAT]: swap(readRaw(CHAT), 'setDropRefusals(refusals)', 'setDropRefusals([])') }],
+      ['chat-input v2Drop bypasses shared handleDroppedFiles', { [CHAT]: swap(readRaw(CHAT), 'const v2Drop = (files: File[]) => { handleDroppedFiles(files) }', 'const v2Drop = (files: File[]) => { const u = studio && STUDIO_UPLOAD_ACCEPT ? files.filter(f => acceptsUploadFile(f.name)) : files; if (u.length > 0) onRequestSession().then(() => onFilesSelected(u)) }') }],
+      ['chat-input drop requests session even when 0 accepted remain', { [CHAT]: swap(readRaw(CHAT), 'if (usable.length === 0) return', 'if (false) return') }],
+      ['chat-input drop filters even when switch is OFF', { [CHAT]: swap(readRaw(CHAT), 'if (studio && STUDIO_UPLOAD_ACCEPT) {', 'if (studio) {') }],
     ]
     for (const [label, overrides] of mutants) {
       let caught = false
@@ -611,8 +932,10 @@ async function runStandalone() {
 
   await check('4. strict exact-once strip helper (scripts/studio-118-upload-formats-strip.mjs) matches e4938f6b byte-for-byte', async () => {
     const stripMod = await import('./studio-118-upload-formats-strip.mjs')
+    const { stripChatV2 } = await import('./studio-chat-v2-strip.mjs')
     const { PIECE_118_BASE_COMMIT, PIECE_118_STRIP_FILES, undo118UploadFormats } = stripMod
     assert.equal(PIECE_118_BASE_COMMIT, 'e4938f6b7091a06ad99a1bacec2de95a9f21d956')
+    assert.ok(PIECE_118_STRIP_FILES.includes(CHAT), 'strip helper covers components/builder/chat-input.tsx')
     for (const rel of PIECE_118_STRIP_FILES) {
       const current = readRaw(rel)
       const base = git('show', `${PIECE_118_BASE_COMMIT}:${rel}`)
@@ -623,11 +946,28 @@ async function runStandalone() {
       const withExtra = `${current}\n// unrelated-marker-118\n`
       assert.equal(undo118UploadFormats(rel, withExtra), `${base}\n// unrelated-marker-118\n`, `${rel}: unrelated edit survives`)
     }
+    // Commutes cleanly with stripChatV2 on components/builder/chat-input.tsx (required when registered in LATER_STRIPS)
+    const rawChat = readRaw(CHAT)
+    const baseChat = git('show', `${PIECE_118_BASE_COMMIT}:${CHAT}`)
+    assert.equal(
+      undo118UploadFormats(CHAT, stripChatV2(CHAT, rawChat)),
+      stripChatV2(CHAT, undo118UploadFormats(CHAT, rawChat)),
+      'undo118UploadFormats commutes with stripChatV2 on chat-input.tsx',
+    )
+    assert.equal(
+      undo118UploadFormats(CHAT, stripChatV2(CHAT, rawChat)),
+      stripChatV2(CHAT, baseChat),
+      'stripChatV2 -> undo118UploadFormats matches stripChatV2(e4938f6b)',
+    )
     // Unowned file returns untouched
     assert.equal(undo118UploadFormats('lib/other.ts', 'hello'), 'hello')
-    // Drift trap (signature present, hunk mutated) throws
-    const drifted = readRaw(VALIDATION).replace('LEGACY_UPLOAD_FORMAT_ERROR,', 'LEGACY_UPLOAD_FORMAT_ERROR ,')
-    assert.throws(() => undo118UploadFormats(VALIDATION, drifted), /drifted|partial match|expected exact 1/i)
+    // Drift traps (signature present, hunk mutated) throw on file-validation AND chat-input (both non-CHAT-V2 and CHAT-V2 hunks)
+    const driftedFv = readRaw(VALIDATION).replace('LEGACY_UPLOAD_FORMAT_ERROR,', 'LEGACY_UPLOAD_FORMAT_ERROR ,')
+    assert.throws(() => undo118UploadFormats(VALIDATION, driftedFv), /drifted|partial match|expected exact 1/i)
+    const driftedChat = readRaw(CHAT).replace('setDropRefusals(refusals)', 'setDropRefusals( refusals )')
+    assert.throws(() => undo118UploadFormats(CHAT, driftedChat), /drifted|partial match|expected exact 1/i)
+    const driftedChatV2 = readRaw(CHAT).replace('const v2Drop = (files: File[]) => { handleDroppedFiles(files) }', 'const v2Drop = (files: File[]) => { handleDroppedFiles( files ) }')
+    assert.throws(() => undo118UploadFormats(CHAT, driftedChatV2), /drifted|partial match|expected exact 1/i)
     // Duplicate trap throws
     const dup = readRaw(LIB) + '\n' + readRaw(LIB)
     assert.throws(() => undo118UploadFormats(LIB, dup), /appeared 2 times|expected exact 1/i)
