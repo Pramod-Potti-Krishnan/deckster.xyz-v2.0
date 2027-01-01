@@ -3,7 +3,7 @@
 import { HEX, at, con, fit, keep, lab } from './colour'
 import { SHIP, type Sv2Palette, type Sv2Theme } from './ship-themes'
 import type { BuildThemeSelection } from '@/lib/theme-builder'
-import { normalizeThemePresetId } from '@/lib/theme-builder'
+import { CANONICAL_THEME_PRESET_IDS, normalizeThemePresetId } from '@/lib/theme-builder'
 import type { SavedThemeProfile } from '@/hooks/use-theme-profiles'
 import type { BrandRecord } from '@/lib/studio-brand-kit'
 
@@ -46,6 +46,8 @@ const darkOf = (p: Sv2Palette): Sv2Palette => {
 }
 export const pal = (t: Sv2Theme, f: SlideForm): Sv2Palette => (f === 'dark' && !t.dk ? darkOf(t.p) : t.p)
 
+/** The shipped presets offered in the Themes page and starting row (the picker's canonical list). Look-ups below still keep all ten in `SHIP`. */
+export const OFFERED_SHIP: Sv2Theme[] = SHIP.filter(t => CANONICAL_THEME_PRESET_IDS.some(id => id === t.id))
 export const allThemes = (mine: Sv2Theme[]): Sv2Theme[] => [...mine, ...SHIP]
 const lookup = (mine: Sv2Theme[], id: string): Sv2Theme | undefined => allThemes(mine).find(t => t.id === id)
 
