@@ -3,9 +3,16 @@ import { NextRequest, NextResponse } from 'next/server';
 import { after } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth-options';
+import { passcodeLengthPlausible } from '@/lib/api-hardening-core';
 import { prisma } from '@/lib/prisma';
 import { hashPasscode, MIN_PASSCODE_LENGTH } from '@/lib/publish/passcode';
-import { deletePresentationSnapshot, retryDeleteStaleSnapshots } from '@/lib/publish/layout';
+import {
+  copyPublishedSnapshot,
+  deletePresentationSnapshot,
+  getLayoutServiceBaseUrl,
+  isStudioFrozenRotationEnabled,
+  retryDeleteStaleSnapshots,
+} from '@/lib/publish/layout';
 import { isPublishVisibility, serializePublishedDeck } from '@/lib/publish/serialize';
 import { linkOriginOf } from '@/lib/studio-p2-publish';
 import { isLegacyCorpusStatus, refreshQaCorpus, teardownQaCorpus } from '@/lib/publish/qa-corpus';
@@ -108,10 +115,15 @@ export async function PATCH(
 
     if (body.visibility !== undefined) data.visibility = body.visibility;
     if (typeof body.passcode === 'string') {
-      // Enforce a minimum passcode length at set time (empty string clears it)
-      if (body.passcode.length > 0 && body.passcode.length < MIN_PASSCODE_LENGTH) {
+      // Enforce unlock passcode length bounds at set time (empty string clears it)
+      if (body.passcode.length > 0 && !passcodeLengthPlausible(body.passcode, MIN_PASSCODE_LENGTH)) {
         return NextResponse.json(
-          { error: `Passcode must be at least ${MIN_PASSCODE_LENGTH} characters` },
+          {
+            error:
+              body.passcode.length < MIN_PASSCODE_LENGTH
+                ? `Passcode must be at least ${MIN_PASSCODE_LENGTH} characters`
+                : 'Passcode must be 128 characters or fewer.',
+          },
           { status: 400 }
         );
       }
@@ -192,11 +204,191 @@ export async function PATCH(
       data.qaReserveMinutes = Math.min(480, Math.max(0, Math.trunc(body.qaReserveMinutes)));
     }
 
+    const retryCleanupRequested = body.retryCleanup === true;
+    if (retryCleanupRequested && Object.keys(data).length === 0) {
+      let current = existing;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const pendingIds = Array.isArray(current.staleSnapshotIds) ? current.staleSnapshotIds : [];
+        if (pendingIds.length === 0) {
+          return NextResponse.json({
+            deck: serializePublishedDeck(current, linkOriginOf(req)),
+            snapshotDeleted: true,
+            pendingCleanupCount: 0,
+          });
+        }
+        const stillStale = await retryDeleteStaleSnapshots(pendingIds, existing.id, user.id);
+        const confirmedGone = new Set(pendingIds.filter((id) => !stillStale.includes(id)));
+        if (confirmedGone.size === 0) {
+          return NextResponse.json({
+            deck: serializePublishedDeck(current, linkOriginOf(req)),
+            snapshotDeleted: false,
+            pendingCleanupCount: pendingIds.length,
+            cleanupError: 'Old access may still work. Retry removal.',
+          });
+        }
+        const nextStale = pendingIds.filter((id) => !confirmedGone.has(id));
+        const res = await prisma.publishedDeck.updateMany({
+          where: { id: current.id, version: current.version },
+          data: {
+            staleSnapshotIds: nextStale,
+            version: { increment: 1 },
+          },
+        });
+        if (res.count > 0) {
+          const updatedRecord = await prisma.publishedDeck.findUnique({ where: { id: existing.id } });
+          if (!updatedRecord) {
+            return NextResponse.json({ error: 'Published deck not found' }, { status: 404 });
+          }
+          const remaining = Array.isArray(updatedRecord.staleSnapshotIds)
+            ? updatedRecord.staleSnapshotIds.length
+            : 0;
+          const allDeleted = remaining === 0;
+          return NextResponse.json({
+            deck: serializePublishedDeck(updatedRecord, linkOriginOf(req)),
+            snapshotDeleted: allDeleted,
+            pendingCleanupCount: remaining,
+            ...(!allDeleted ? { cleanupError: 'Old access may still work. Retry removal.' } : {}),
+          });
+        }
+        const fresh = await prisma.publishedDeck.findUnique({ where: { id: existing.id } });
+        if (!fresh) {
+          return NextResponse.json({ error: 'Published deck not found' }, { status: 404 });
+        }
+        current = fresh;
+      }
+      return NextResponse.json(
+        { error: 'Publish state changed, please retry' },
+        { status: 409 }
+      );
+    }
+
     if (Object.keys(data).length === 0) {
       return NextResponse.json(
         { error: 'No fields to update' },
         { status: 400 }
       );
+    }
+
+    // STUDIO_FROZEN_ROTATION_ENABLED (Piece 052, default OFF): changes to
+    // passcode or visibility on a live published deck replace the public copy
+    // by copying ONLY the frozen snapshot record (never the editable draft),
+    // preserving slug, title, source, baseline, and slide count, deferring Q&A
+    // until refreshed against the new copy, and parking the old snapshot ID
+    // until Layout confirms deletion.
+    const passcodeChanged =
+      data.passcodeHash !== undefined &&
+      (data.passcodeHash !== null || existing.passcodeHash !== null);
+    const accessChanged =
+      passcodeChanged ||
+      (data.visibility !== undefined && data.visibility !== existing.visibility);
+    const frozenRotation =
+      typeof isStudioFrozenRotationEnabled === 'function'
+        ? isStudioFrozenRotationEnabled()
+        : process.env.STUDIO_FROZEN_ROTATION_ENABLED === 'true';
+    if (frozenRotation && !existing.revokedAt && accessChanged) {
+      const nextVisibility = data.visibility ?? existing.visibility;
+      const nextPasscodeHash =
+        data.passcodeHash !== undefined ? data.passcodeHash : existing.passcodeHash;
+      if (nextVisibility === 'restricted' && !nextPasscodeHash) {
+        return NextResponse.json(
+          { error: 'A passcode is required for restricted visibility' },
+          { status: 400 }
+        );
+      }
+
+      getLayoutServiceBaseUrl();
+
+      const copied = await copyPublishedSnapshot(existing.snapshotPresentationId, user.id);
+      if (!copied) {
+        return NextResponse.json(
+          { error: 'Failed to copy the published presentation. Please try again.' },
+          { status: 502 }
+        );
+      }
+
+      const oldSnapshotId = existing.snapshotPresentationId;
+      const carriedStale = await retryDeleteStaleSnapshots(existing.staleSnapshotIds, existing.id, user.id);
+      const willReapOld = Boolean(oldSnapshotId && oldSnapshotId !== copied.snapshotId);
+      const stagedStale = willReapOld
+        ? Array.from(new Set([...carriedStale, oldSnapshotId]))
+        : carriedStale;
+
+      const attemptData: Record<string, unknown> = {
+        ...data,
+        snapshotPresentationId: copied.snapshotId,
+        staleSnapshotIds: stagedStale,
+      };
+      const nextQaEnabled = data.qaEnabled !== undefined ? data.qaEnabled : existing.qaEnabled;
+      if (data.qaEnabled === false) {
+        attemptData.qaAutoAnswer = false;
+        attemptData.qaCorpusStatus = 'none';
+        attemptData.qaCorpusVersion = null;
+      } else if (data.qaEnabled === true && !existing.qaEnabled) {
+        attemptData.qaAutoAnswer = body.qaAutoAnswer === true;
+        attemptData.qaCorpusStatus = 'needs_rebuild';
+        attemptData.qaCorpusVersion = null;
+      } else if (nextQaEnabled) {
+        attemptData.qaCorpusStatus = 'needs_rebuild';
+        attemptData.qaCorpusVersion = null;
+        if (isLegacyCorpusStatus(existing.qaCorpusStatus)) {
+          attemptData.qaAutoAnswer = false;
+        }
+      } else {
+        attemptData.qaCorpusStatus = 'none';
+        attemptData.qaCorpusVersion = null;
+      }
+
+      const res = await prisma.publishedDeck.updateMany({
+        where: { id: existing.id, version: existing.version },
+        data: { ...attemptData, version: { increment: 1 } },
+      });
+      if (res.count === 0) {
+        const { ok } = await deletePresentationSnapshot(copied.snapshotId, user.id);
+        if (!ok) {
+          await prisma.publishedDeck.update({
+            where: { id: existing.id },
+            data: { staleSnapshotIds: { push: copied.snapshotId }, version: { increment: 1 } },
+          }).catch(() => {});
+        }
+        return NextResponse.json(
+          { error: 'Publish state changed, please retry' },
+          { status: 409 }
+        );
+      }
+
+      let snapshotDeleted = true;
+      if (willReapOld) {
+        const { ok } = await deletePresentationSnapshot(oldSnapshotId, user.id);
+        snapshotDeleted = ok;
+        if (ok) {
+          const fresh = await prisma.publishedDeck.findUnique({ where: { id: existing.id } });
+          if (fresh && fresh.staleSnapshotIds.includes(oldSnapshotId)) {
+            await prisma.publishedDeck.updateMany({
+              where: { id: existing.id, version: fresh.version },
+              data: {
+                staleSnapshotIds: fresh.staleSnapshotIds.filter((sid) => sid !== oldSnapshotId),
+                version: { increment: 1 },
+              },
+            }).catch(() => {});
+          }
+        }
+      }
+
+      const updatedRecord = await prisma.publishedDeck.findUnique({ where: { id: existing.id } });
+      if (!updatedRecord) {
+        return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+      }
+      const remainingStale = Array.isArray(updatedRecord.staleSnapshotIds)
+        ? updatedRecord.staleSnapshotIds.length
+        : 0;
+      if (remainingStale > 0) snapshotDeleted = false;
+
+      return NextResponse.json({
+        deck: serializePublishedDeck(updatedRecord, linkOriginOf(req)),
+        snapshotDeleted,
+        pendingCleanupCount: remainingStale,
+        ...(!snapshotDeleted ? { cleanupError: 'Old access may still work. Retry removal.' } : {}),
+      });
     }
 
     // Apply the settings change under an optimistic version-CAS so a concurrent
@@ -350,7 +542,7 @@ export async function DELETE(
     let revokedCount = 0;
     for (let attempt = 0; attempt < 2 && revokedCount === 0; attempt++) {
       // Self-heal: retry earlier failed deletes (safe anytime — unreferenced).
-      const carriedStale = await retryDeleteStaleSnapshots(current.staleSnapshotIds, existing.id);
+      const carriedStale = await retryDeleteStaleSnapshots(current.staleSnapshotIds, existing.id, user.id);
       // Pre-park the snapshot being revoked IN THE SAME version-CAS that flips
       // revokedAt, BEFORE the external Layout delete. Once the revoke lands, the
       // id is already durably recorded in staleSnapshotIds, so no later failure —
@@ -405,7 +597,7 @@ export async function DELETE(
     const revokedSnapshotId = current.snapshotPresentationId;
     let snapshotDeleted = true;
     if (revokedSnapshotId) {
-      const { ok } = await deletePresentationSnapshot(revokedSnapshotId);
+      const { ok } = await deletePresentationSnapshot(revokedSnapshotId, user.id);
       snapshotDeleted = ok;
       if (ok) {
         const fresh = await prisma.publishedDeck.findUnique({ where: { id: existing.id } });
@@ -427,13 +619,27 @@ export async function DELETE(
       return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
     }
 
+    const remainingStale = Array.isArray(revoked.staleSnapshotIds)
+      ? revoked.staleSnapshotIds.length
+      : 0;
+    if (remainingStale > 0) snapshotDeleted = false;
+
     // Drop the frozen corpus with the deck. /ask already refuses a revoked
     // deck before it reads anything, so this is hygiene rather than the
     // security boundary — but leaving a corpus behind for a deck the owner
     // deliberately revoked is not a defensible default.
     after(() => teardownQaCorpus(revoked.id));
 
-    return NextResponse.json({ deck: serializePublishedDeck(revoked, linkOriginOf(req)), snapshotDeleted });
+    return NextResponse.json({
+      deck: serializePublishedDeck(revoked, linkOriginOf(req)),
+      snapshotDeleted,
+      ...(!snapshotDeleted
+        ? {
+            pendingCleanupCount: remainingStale,
+            cleanupError: 'Old access may still work. Retry removal.',
+          }
+        : {}),
+    });
 
   } catch (error) {
     if (error instanceof ServiceUrlConfigError) return NextResponse.json({ error: error.message, code: error.code }, { status: 503 })

@@ -5,7 +5,7 @@ import { after } from 'next/server';
 import { getServerSession } from 'next-auth';
 import type { PublishedDeck } from '@prisma/client';
 import { authOptions } from '@/lib/auth-options';
-import { requireApprovedUser } from '@/lib/api-hardening';
+import { passcodeLengthPlausible, requireApprovedUser } from '@/lib/api-hardening';
 import { prisma } from '@/lib/prisma';
 import { generateSlug } from '@/lib/publish/slug';
 import { hashPasscode, MIN_PASSCODE_LENGTH } from '@/lib/publish/passcode';
@@ -80,10 +80,15 @@ export async function POST(req: NextRequest) {
     const visibility: string | undefined = body.visibility;
     const passcode: string | undefined =
       typeof body.passcode === 'string' ? body.passcode : undefined;
-    // Enforce a minimum passcode length at set time (empty string clears it)
-    if (passcode !== undefined && passcode.length > 0 && passcode.length < MIN_PASSCODE_LENGTH) {
+    // Enforce unlock passcode length bounds at set time (empty string clears it)
+    if (passcode !== undefined && passcode.length > 0 && !passcodeLengthPlausible(passcode, MIN_PASSCODE_LENGTH)) {
       return NextResponse.json(
-        { error: `Passcode must be at least ${MIN_PASSCODE_LENGTH} characters` },
+        {
+          error:
+            passcode.length < MIN_PASSCODE_LENGTH
+              ? `Passcode must be at least ${MIN_PASSCODE_LENGTH} characters`
+              : 'Passcode must be 128 characters or fewer.',
+        },
         { status: 400 }
       );
     }
@@ -358,6 +363,11 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
     }
 
+    const remainingStale = Array.isArray(record.staleSnapshotIds) ? record.staleSnapshotIds.length : 0;
+    if (remainingStale > 0) {
+      snapshotDeleted = false;
+    }
+
     // Rebuild the Q&A corpus AFTER the response. Embedding a deck takes tens of
     // seconds; awaiting it would make every publish that slow, and a corpus
     // failure would surface as a failed publish for something the owner may not
@@ -372,7 +382,16 @@ export async function POST(req: NextRequest) {
       after(() => refreshQaCorpus(record.id, claim));
     }
 
-    return NextResponse.json({ deck: serializePublishedDeck(record, linkOriginOf(req)), snapshotDeleted });
+    return NextResponse.json({
+      deck: serializePublishedDeck(record, linkOriginOf(req)),
+      snapshotDeleted,
+      ...(!snapshotDeleted
+        ? {
+            pendingCleanupCount: remainingStale,
+            cleanupError: 'Old access may still work. Retry removal.',
+          }
+        : {}),
+    });
 
   } catch (error) {
     if (error instanceof ServiceUrlConfigError) return NextResponse.json({ error: error.message, code: error.code }, { status: 503 })

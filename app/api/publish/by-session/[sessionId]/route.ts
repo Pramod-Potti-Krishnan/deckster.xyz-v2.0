@@ -72,8 +72,12 @@ export async function GET(
     // A revoked record has no live link, so nothing consumes the verdict — skip
     // the multi-MB deck GET entirely rather than pay for an answer that is only
     // read in the live branch of the dialog.
+    const pendingCleanupCount = Array.isArray(deck.staleSnapshotIds) ? deck.staleSnapshotIds.length : 0;
     if (req.nextUrl.searchParams.get('checkStale') !== '1' || deck.revokedAt) {
-      return NextResponse.json({ deck: serializePublishedDeck(deck, linkOriginOf(req)) });
+      return NextResponse.json({
+        deck: serializePublishedDeck(deck, linkOriginOf(req)),
+        ...(pendingCleanupCount > 0 ? { pendingCleanupCount } : {}),
+      });
     }
 
     // Staleness: compare the LIVE source deck's current updated_at against the
@@ -109,6 +113,7 @@ export async function GET(
       staleness,
       isStale: staleness === 'stale',
       currentSlideCount: slideCount,
+      ...(pendingCleanupCount > 0 ? { pendingCleanupCount } : {}),
     });
 
   } catch (error) {
