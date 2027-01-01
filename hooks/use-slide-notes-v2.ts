@@ -118,6 +118,9 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
   const controllerRef = useRef<NotesSaveV2Controller | null>(null)
   const [snapshot, setSnapshot] = useState<NotesV2Snapshot | null>(null)
   const [notesDirtyAny, setNotesDirtyAny] = useState(false)
+  const [canvasPendingChanges, setCanvasPendingChanges] = useState(false)
+  const effectiveCanvasDirty = canvasDirtyOrInFlight || canvasPendingChanges
+  latestRef.current.canvasDirtyOrInFlight = effectiveCanvasDirty
 
   if (enabled && !controllerRef.current) {
     const controller = createNotesSaveV2Controller({
@@ -267,12 +270,41 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
     return () => window.removeEventListener(NOTES_UPDATED_EVENT, onNotesUpdated)
   }, [enabled])
 
-  // Hidden tab keepalive flush (at most ONE idle, compared, ready notes PATCH < 60,000 bytes).
+  // Track explicit canvas saveStatusChanged hasPendingChanges without conflating entering Edit Mode.
+  useEffect(() => {
+    if (!enabled) return
+    setCanvasPendingChanges(false)
+  }, [enabled, presentationId, approvedIframeNavigationUrl])
+
+  useEffect(() => {
+    if (!enabled || typeof window === 'undefined') return
+    const onSaveStatusMessage = (event: MessageEvent) => {
+      const origin = latestRef.current.viewerOrigin
+      if (!origin || latestRef.current.layoutUrlConfigError) return
+      const win = iframeRef.current?.contentWindow
+      if (!win || event.source !== win || event.origin !== origin) return
+      const data = event.data
+      if (!data || typeof data !== 'object') return
+      const type = (data as Record<string, unknown>).type
+      if (type !== 'save_status' && type !== 'saveStatusChanged') return
+      const hasPending = (data as Record<string, unknown>).hasPendingChanges
+      if (typeof hasPending === 'boolean') {
+        setCanvasPendingChanges(hasPending)
+      }
+    }
+    window.addEventListener('message', onSaveStatusMessage)
+    return () => window.removeEventListener('message', onSaveStatusMessage)
+  }, [enabled, iframeRef])
+
+  // Hidden tab keepalive flush (at most ONE idle, compared, ready notes PATCH < 60,000 bytes)
+  // and resume draining remaining slides / newer edits when the tab returns visible.
   useEffect(() => {
     if (!enabled || typeof document === 'undefined') return
     const onVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         void controllerRef.current?.handleVisibilityHidden()
+      } else if (document.visibilityState === 'visible') {
+        controllerRef.current?.handleVisibilityVisible()
       }
     }
     document.addEventListener('visibilitychange', onVisibilityChange)
@@ -280,7 +312,7 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
   }, [enabled])
 
   // Warn before leaving while EITHER canvas saver OR notes V2 saver has unresolved/in-flight work.
-  const shouldWarnBeforeUnload = enabled && (canvasDirtyOrInFlight || notesDirtyAny)
+  const shouldWarnBeforeUnload = enabled && (effectiveCanvasDirty || notesDirtyAny)
   useEffect(() => {
     if (!shouldWarnBeforeUnload || typeof window === 'undefined') return
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -306,6 +338,7 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
         controllerRef.current!.confirmSelectionChange(token),
       onFrameLoaded: () => {
         prevReadyRef.current = true
+        setCanvasPendingChanges(false)
         frameInstanceByGenRef.current = {
           frameGen: frameInstanceByGenRef.current.frameGen + 1,
           iframe: iframeRef.current,
