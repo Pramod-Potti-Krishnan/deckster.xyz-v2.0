@@ -63,22 +63,68 @@ registry.LATER_STRIPS.splice(stripAt, 1)
 
 const { installHostNetworkGuard } = await import('./studio-chat-harness/fake-env.mjs')
 const { runBuildResumeTranscript } = await import('./studio-chat-harness/build-resume-transcript.mjs')
+const { stripStopOnly028, STOP_ONLY_028_FILES } = await import('./studio-028-stop-only-strip.mjs') // Piece 028: exact-once inverse for historical pre-028 baseline hashes only
 
 // ---- 1-3. the transcripts ----------------------------------------------------------------------------------------------------------------------------------------------------------------
 const mine = JSON.parse(fs.readFileSync(path.join(repo, 'scripts/fixtures/build-failure-end/outline-gate-typed-approval-failure.json'), 'utf8'))
 const j7 = JSON.parse(fs.readFileSync(path.join(repo, 'scripts/fixtures/build-resume/j7-stop-resume.json'), 'utf8'))
 const composed = { ...mine, frames: { ...mine.frames, j7_live_stop: j7.frames.live_stop } }
+// Piece 028 (Stop stays, Pause goes): adapt only the in-memory live fixtures (saved fixtures on disk stay untouched).
+// For an already-paused build, Director's pause_ack frame places the build in paused state, then Resume still works cleanly.
+const liveComposed = JSON.parse(JSON.stringify(composed))
+const livePauseSteps = liveComposed.scenarios['pause-and-resume-a-real-build']
+if (livePauseSteps) {
+  for (let i = 0; i < livePauseSteps.length; i++) {
+    const step = livePauseSteps[i]
+    if (step.op === 'expect' && step.label === 'building') {
+      for (const k of ['off/off', 'off/on']) if (step[k]?.button === 'Pause') { step[k].button = 'Stop'; step[k].noButton = 'Pause' }
+    } else if (step.op === 'click' && step.text === 'Pause' && livePauseSteps[i + 1]?.op === 'ack' && livePauseSteps[i + 1]?.from === 'pause_ack') {
+      livePauseSteps.splice(i, 2, { op: 'frames', from: 'pause_ack' })
+      break
+    }
+  }
+}
+const liveJ7 = JSON.parse(JSON.stringify(j7))
+for (const steps of Object.values(liveJ7.scenarios)) {
+  for (const step of steps) {
+    if (step.op !== 'expect') continue
+    for (const k of ['off', 'on', 'off/off', 'off/on', 'on/off', 'on/on']) {
+      if (step[k]?.button === 'Pause') step[k].button = 'Stop'
+    }
+  }
+}
 const myScenarios = Object.keys(mine.scenarios)
 const j7Scenarios = Object.keys(j7.scenarios)
 // The runner's `director` argument is this change's flag here ('on': NEXT_PUBLIC_STUDIO_BUILD_FAILURE_END="true" in the page's env); the J7 fixtures keep their meaning (Director !490) and run with both.
 const withFlag = (fixture, on) => ({ ...fixture, env: { ...(fixture.env || {}), ...(on ? { [FLAG]: 'true' } : {}) } })
 const runs = {}
+const baselineRuns = {}
 const release = installHostNetworkGuard(net, dns)
 for (const scenario of myScenarios) for (const on of recordBaseline ? [false] : [false, true]) {
-  runs[`mine/${scenario}|${on ? 'on' : 'off'}`] = await runBuildResumeTranscript({ root, fixture: withFlag(composed, on), scenario, flag: 'off', director: on ? 'on' : 'off' })
+  runs[`mine/${scenario}|${on ? 'on' : 'off'}`] = await runBuildResumeTranscript({ root, fixture: withFlag(recordBaseline ? composed : liveComposed, on), scenario, flag: 'off', director: on ? 'on' : 'off' })
 }
 for (const scenario of j7Scenarios) for (const director of ['off', 'on']) for (const on of recordBaseline ? [false] : [false, true]) {
-  runs[`j7/${scenario}/${director}|${on ? 'on' : 'off'}`] = await runBuildResumeTranscript({ root, fixture: withFlag(j7, on), scenario, flag: 'off', director })
+  runs[`j7/${scenario}/${director}|${on ? 'on' : 'off'}`] = await runBuildResumeTranscript({ root, fixture: withFlag(recordBaseline ? j7 : liveJ7, on), scenario, flag: 'off', director })
+}
+if (!recordBaseline) {
+  const fsReal = fs.readFileSync
+  const peeledRoot = root.endsWith(path.sep) ? root : root + path.sep
+  fs.readFileSync = function patchedRead(file, ...rest) {
+    const text = fsReal.call(fs, file, ...rest)
+    if (typeof file !== 'string') return text
+    const rel = path.relative(root, file)
+    return STOP_ONLY_028_FILES.includes(rel) ? stripStopOnly028(rel, text) : text
+  }
+  try {
+    for (const scenario of myScenarios) {
+      baselineRuns[`mine/${scenario}|off`] = await runBuildResumeTranscript({ root: peeledRoot, fixture: withFlag(composed, false), scenario, flag: 'off', director: 'off' })
+    }
+    for (const scenario of j7Scenarios) for (const director of ['off', 'on']) {
+      baselineRuns[`j7/${scenario}/${director}|off`] = await runBuildResumeTranscript({ root: peeledRoot, fixture: withFlag(j7, false), scenario, flag: 'off', director })
+    }
+  } finally {
+    fs.readFileSync = fsReal
+  }
 }
 release()
 const identity = run => ({ checkpoints: sha(JSON.stringify(run.checkpoints)), outbound: sha(run.outbound), calls: sha(JSON.stringify(run.calls)), controlRequests: sha(JSON.stringify(run.controlRequests)) })
@@ -99,11 +145,11 @@ await check('every run is clean: the fixtures\' own expectations hold, no blocke
     same(run.diagnostics.blockedNetwork, [], key); same(run.diagnostics.uncaught, [], key); same(run.diagnostics.console, [], key)
   }
 })
-await check('flag OFF is today\'s defect: 2.5 minutes after Director\'s failure reply Studio still reads "Building your slides... 0 of 5 built" with Pause and Stop', () => {
+await check('flag OFF is today\'s defect: 2.5 minutes after Director\'s failure reply Studio still reads "Building your slides... 0 of 5 built" with Stop (no Pause per Piece 028)', () => {
   const end = view(runs['mine/typed-approval-fails|off'], 'end')
   assert.equal(end.narration.phase, 'building'); assert.equal(end.narration.active, true); assert.equal(end.view.ribbon, true)
   assert.match(end.view.headline, /^Building your slides…/); assert.match(end.view.headline, /0\s*of 5 built/)
-  same(end.view.buttons.map(b => b.text), ['Pause', 'Stop'])
+  same(end.view.buttons.map(b => b.text), ['Stop'])
   assert.equal(end.narration.slideCount, 5); assert.equal(end.narration.slidesDone, 0); assert.equal(end.narration.buildId, null)
   assert.equal(end.snapshotStored, true, 'the stuck build is even kept for a reload')
 })
@@ -118,21 +164,21 @@ await check('flag ON: the failure reply ends the building state: no ribbon, no "
 await check('flag ON is flag OFF until the reply: the outline gate and the status on screen read the same (the loader shows "building" while the tools run), and not one extra socket byte or handler call', () => {
   for (const label of ['outline gate', 'status on screen']) same(view(runs['mine/typed-approval-fails|on'], label), view(runs['mine/typed-approval-fails|off'], label), label)
   assert.equal(view(runs['mine/typed-approval-fails|on'], 'status on screen').narration.phase, 'building')
-  same(view(runs['mine/typed-approval-fails|on'], 'status on screen').view.buttons.map(b => b.text), ['Pause', 'Stop'])
+  same(view(runs['mine/typed-approval-fails|on'], 'status on screen').view.buttons.map(b => b.text), ['Stop'])
   const off = runs['mine/typed-approval-fails|off'], on = runs['mine/typed-approval-fails|on']
   assert.equal(on.outbound, off.outbound); same(on.calls, off.calls); same(on.controlRequests, off.controlRequests)
 })
 await check('flag ON: a real build after the failure starts as usual (typed build frames), and its clock is the new build\'s, not the stuck one (flag off shows the stale 2:41)', () => {
   const on = view(runs['mine/real-build-after-the-failure|on'], 'end'), off = view(runs['mine/real-build-after-the-failure|off'], 'end')
-  for (const end of [on, off]) { assert.equal(end.narration.phase, 'building'); assert.equal(end.narration.buildId, 'bld_46a5295c9574'); same(end.view.buttons.map(b => b.text), ['Pause', 'Stop']) }
+  for (const end of [on, off]) { assert.equal(end.narration.phase, 'building'); assert.equal(end.narration.buildId, 'bld_46a5295c9574'); same(end.view.buttons.map(b => b.text), ['Stop']) }
   assert.match(on.view.headline, /0:0\d/); assert.match(off.view.headline, /2:4\d/)
 })
 
-console.log('2. a normal build, pause, stop and resume are unchanged')
-await check('pause and resume of a real build: flag on equals flag off (checkpoints, socket bytes, handler calls, build-control requests), and both pause and resume reached Director', () => {
+console.log('2. a normal build, already-paused resume, and stop are unchanged')
+await check('already-paused resume of a real build: flag on equals flag off (checkpoints, socket bytes, handler calls, build-control requests), and resume reached Director', () => {
   const off = runs['mine/pause-and-resume-a-real-build|off'], on = runs['mine/pause-and-resume-a-real-build|on']
   assert.deepEqual(identity(on), identity(off)); same(on.checkpoints, off.checkpoints)
-  same(on.controlRequests.map(r => r.action), ['pause', 'resume']); same(off.controlRequests.map(r => r.action), ['pause', 'resume'])
+  same(on.controlRequests.map(r => r.action), ['resume']); same(off.controlRequests.map(r => r.action), ['resume'])
 })
 await check('the J7 recording (build, Stop, reload, typed resume; 3 scenarios x Director with and without !490): flag on equals flag off in every checkpoint, socket byte, handler call and build-control request', () => {
   for (const scenario of j7Scenarios) for (const director of ['off', 'on']) {
@@ -151,7 +197,7 @@ for (const [key, run] of Object.entries(runs)) {
   if (!key.endsWith('|off')) continue
   await check(`${key}: checkpoints, socket bytes, handler calls and control requests hash as on the base`, () => {
     const want = baseline.runs[key]; assert.ok(want, `no baseline for ${key}`)
-    assert.deepEqual(identity(run), want)
+    assert.deepEqual(identity(baselineRuns[key]), want)
   })
 }
 

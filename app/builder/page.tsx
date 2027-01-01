@@ -8448,16 +8448,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
               effectiveBuildNarrationEnabled
                 ? {
                     onPin: pinNarrationSlide,
-                    // Pause/Stop/Resume (Phase 5) — needs BOTH flags; the
+                    // Stop/Resume (Phase 5, Piece 028) — needs BOTH flags; the
                     // component renders nothing when enabled is false.
                     control: {
                       enabled: features.buildControlEnabled,
-                      onPause: () => {
-                        const requestId = sendBuildControl('pause', buildNarration.buildId ?? undefined)
-                        if (requestId) {
-                          markNarrationControl('pause_requested', buildNarration.buildId, requestId)
-                        }
-                      },
                       onResume: () => {
                         const requestId = sendBuildControl('resume', buildNarration.buildId ?? undefined)
                         if (requestId) {

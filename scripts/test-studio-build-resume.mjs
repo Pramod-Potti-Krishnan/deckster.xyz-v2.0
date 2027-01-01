@@ -47,10 +47,40 @@ async function check(label, fn) {
 
 const release = installHostNetworkGuard(net, dns)
 const { runBuildResumeTranscript, buildResumeRegions } = await import('./studio-chat-harness/build-resume-transcript.mjs')
+const { stripStopOnly028, STOP_ONLY_028_FILES } = await import('./studio-028-stop-only-strip.mjs') // Piece 028: exact-once inverse for historical pre-028 baseline checkpoint hashes only
+// Piece 028: project only the 3 outdated expect steps ("button": "Pause" -> "button": "Stop") in memory without overwriting the saved fixture on disk.
+const liveFixture = JSON.parse(JSON.stringify(fixture))
+for (const steps of Object.values(liveFixture.scenarios)) {
+  for (const step of steps) {
+    if (step.op !== 'expect') continue
+    for (const k of ['off', 'on', 'off/off', 'off/on', 'on/off', 'on/on']) {
+      if (step[k]?.button === 'Pause') step[k].button = 'Stop'
+    }
+  }
+}
 const scenarios = Object.keys(fixture.scenarios)
 const runs = {}
 for (const scenario of scenarios) for (const flag of recordBaseline ? ['off'] : ['off', 'on']) for (const director of ['off', 'on']) {
-  runs[`${scenario}|${flag}|${director}`] = await runBuildResumeTranscript({ root, fixture, scenario, flag, director })
+  runs[`${scenario}|${flag}|${director}`] = await runBuildResumeTranscript({ root, fixture: recordBaseline ? fixture : liveFixture, scenario, flag, director })
+}
+// Historical pre-028 baseline verification: peel ONLY Piece 028's exact Pause-removal hunks in memory while keeping the saved baseline file untouched.
+const baselineRuns = {}
+if (!recordBaseline) {
+  const fsReal = fs.readFileSync
+  const peeledRoot = root.endsWith(path.sep) ? root : root + path.sep
+  fs.readFileSync = function patchedRead(file, ...rest) {
+    const text = fsReal.call(fs, file, ...rest)
+    if (typeof file !== 'string') return text
+    const rel = path.relative(root, file)
+    return STOP_ONLY_028_FILES.includes(rel) ? stripStopOnly028(rel, text) : text
+  }
+  try {
+    for (const scenario of scenarios) for (const director of ['off', 'on']) {
+      baselineRuns[`${scenario}|off|${director}`] = await runBuildResumeTranscript({ root: peeledRoot, fixture, scenario, flag: 'off', director })
+    }
+  } finally {
+    fs.readFileSync = fsReal
+  }
 }
 release()
 // What a flag-off run is compared on: what the page showed and did. Region anchors (page source hashes) are not part of it.
@@ -95,13 +125,13 @@ await check('flag on: reload (same tab and fresh tab) shows Resume for the same 
     assert.ok(c.view.buttons.some(b => b.text === 'Resume' && !b.disabled), scenario)
   }
 })
-await check('flag on: a typed resume answered by Director !490 reopens the ribbon ("Resuming your build…", Pause/Stop) for the same build id', () => {
+await check('flag on: a typed resume answered by Director !490 reopens the ribbon ("Resuming your build…", Stop-only per Piece 028) for the same build id', () => {
   for (const scenario of scenarios) {
     const c = runs[`${scenario}|on|on`].checkpoints.at(-1)
     assert.equal(c.narration.phase, 'building', scenario); assert.equal(c.narration.active, true, scenario)
     assert.equal(c.narration.buildId, 'bld_46a5295c9574', scenario)
     assert.ok(c.view.headline.startsWith('Resuming your build…'), c.view.headline)
-    assert.deepEqual(c.view.buttons.map(b => b.text), ['Pause', 'Stop'], scenario)
+    assert.deepEqual(c.view.buttons.map(b => b.text), ['Stop'], scenario)
   }
 })
 await check('flag on, Director without !490: the stopped ribbon keeps Resume after the typed turn', () => {
@@ -131,7 +161,11 @@ for (const [key, run] of Object.entries(runs)) {
   await check(`${key}: checkpoints, socket bytes and handler calls hash as on the base`, () => {
     const want = baseline.runs[key]
     assert.ok(want, `no baseline for ${key}`)
-    assert.deepEqual(identity(run), { checkpoints: want.checkpoints, outbound: want.outbound, calls: want.calls })
+    // Unstripped real 028 run preserves outbound bytes and handler calls byte-for-byte.
+    assert.equal(identity(run).outbound, want.outbound)
+    assert.equal(identity(run).calls, want.calls)
+    // With only Piece 028's exact Pause-removal hunks peeled, all checkpoint hashes also match the untouched historical baseline.
+    assert.deepEqual(identity(baselineRuns[key]), { checkpoints: want.checkpoints, outbound: want.outbound, calls: want.calls })
   })
 }
 

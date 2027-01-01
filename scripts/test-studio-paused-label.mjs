@@ -48,6 +48,7 @@ async function check(label, fn) {
 const registry = await import('./studio-later-changes.mjs')
 const stripModule = await import('./studio-paused-label-strip.mjs')
 const { stripPausedLabel, BASE_COMMIT, PAUSED_LABEL_FILES, PAUSED_LABEL_SCOPE_FILES, PAUSED_LABEL_ENV_BLOCK, PAUSED_LABEL_SUBJECT, PAUSED_LABEL_MARKER_RE, PAUSED_LABEL_PIN_EDITS } = stripModule
+const { stripStopOnly028 } = await import('./studio-028-stop-only-strip.mjs') // Piece 028 (Stop stays, Pause goes): exact-once inverse for historical pre-028 PauseStopControl baseline hashes only
 
 const React = (await import('react')).default
 const { renderToStaticMarkup } = await import('react-dom/server')
@@ -70,10 +71,18 @@ const alertDialog = () => ({ __esModule: true, AlertDialog: ({ open, children })
   AlertDialogContent: passChildren, AlertDialogHeader: passChildren, AlertDialogFooter: passChildren, AlertDialogTitle: passChildren, AlertDialogDescription: passChildren,
   AlertDialogCancel: ({ children }) => React.createElement('button', null, children), AlertDialogAction: ({ children }) => React.createElement('button', null, children) })
 
-async function world({ flagOn, shell = true, ribbonText = null }) {
+async function world({ flagOn, shell = true, ribbonText = null, peel028 = false }) {
   const processEnv = { ...BASE_ENV, ...(shell ? PROFILES.studio : PROFILES.classic), NEXT_PUBLIC_BUILD_NARRATION: 'true', NEXT_PUBLIC_BUILD_CONTROL: 'true', ...(flagOn ? { [FLAG]: 'true' } : {}) }
   const env = createEnvironment({ processEnv })
   const fileStubs = { 'components/ui/alert-dialog': alertDialog() }
+  const fsReal = fs.readFileSync
+  if (peel028) {
+    fs.readFileSync = function patchedRead(file, ...rest) {
+      const text = fsReal.call(fs, file, ...rest)
+      return typeof file === 'string' && path.relative(root, file) === 'components/build-narration/pause-stop-control.tsx' ? stripStopOnly028('components/build-narration/pause-stop-control.tsx', text) : text
+    }
+  }
+  try {
   const loader = createModuleLoader({ root, globals: env.globals, stubs: { ...(await esmPackages(root)), react: React, 'lucide-react': lucideStub(React), 'framer-motion': framerMotion() }, fileStubs })
   if (ribbonText !== null) { // a mutant: the ribbon's text compiled in the loader's context, its imports resolved to the real siblings
     const compiled = ts.transpileModule(ribbonText, { fileName: RIBBON, reportDiagnostics: true, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true, isolatedModules: true } })
@@ -85,6 +94,9 @@ async function world({ flagOn, shell = true, ribbonText = null }) {
     return { loader, ribbon: mod.exports.StageRibbon, lib: requires['@/lib/build-narration-heuristics'] }
   }
   return { loader, ribbon: loader.load(RIBBON).StageRibbon, lib: loader.load('lib/build-narration-heuristics.ts') }
+  } finally {
+    if (peel028) fs.readFileSync = fsReal
+  }
 }
 
 const T = 1_790_000_000_000
@@ -164,7 +176,7 @@ await check('flag ON changes only the headline\'s words: the icon, timer, "N of 
     assert.deepEqual(buttonsOf(b), buttonsOf(a), `${name}: the buttons`)
   }
   assert.match(on.pausedBuilding.markup, /1 of 5 built/); assert.deepEqual(buttonsOf(on.pausedBuilding.markup), ['Resume', 'Stop'])
-  assert.deepEqual(buttonsOf(on.paused.markup), ['Resume', 'Stop']); assert.deepEqual(buttonsOf(on.running.markup), ['Pause', 'Stop'])
+  assert.deepEqual(buttonsOf(on.paused.markup), ['Resume', 'Stop']); assert.deepEqual(buttonsOf(on.running.markup), ['Stop']) // Piece 028: Pause button removed; Stop stays, and paused builds keep Resume + Stop
 })
 await check('the same without the Studio shell (the classic Builder): flag on is flag off but for the headline, flag off is its own', () => {
   for (const name of Object.keys(offClassic)) {
@@ -175,10 +187,18 @@ await check('the same without the Studio shell (the classic Builder): flag on is
 
 console.log('2. flag off is byte-identical to the base')
 const baseline = JSON.parse(fs.readFileSync(baselineFile, 'utf8'))
-await check(`every state's flag-off markup (Studio shell and classic) hashes as the base tree's: ${Object.keys(baseline.runs).length} renders`, () => {
+await check(`every state's flag-off markup (Studio shell and classic) hashes as the base tree's: ${Object.keys(baseline.runs).length} renders`, async () => {
+  // Already-paused/stopped/resuming states match the historical base fixture UNSTRIPPED (Resume + Stop preserved byte-for-byte).
+  for (const name of ['paused', 'pausedBuilding', 'paused in the typed phase', 'resume asked for (paused)', 'failed, control paused (restored)', 'stopped']) {
+    assert.equal(sha(off[name].markup), baseline.runs[`shell|${name}`], `unstripped shell|${name}`)
+    assert.equal(sha(offClassic[name].markup), baseline.runs[`classic|${name}`], `unstripped classic|${name}`)
+  }
+  // All 24 renders match the untouched historical base fixture when only Piece 028's exact Pause-removal hunks are peeled from pause-stop-control.tsx (stage-ribbon.tsx stays unstripped).
+  const peeledShell = await drawAll({ flagOn: false, shell: true, peel028: true })
+  const peeledClassic = await drawAll({ flagOn: false, shell: false, peel028: true })
   const now = {}
-  for (const [name, d] of Object.entries(off)) now[`shell|${name}`] = sha(d.markup)
-  for (const [name, d] of Object.entries(offClassic)) now[`classic|${name}`] = sha(d.markup)
+  for (const [name, d] of Object.entries(peeledShell)) now[`shell|${name}`] = sha(d.markup)
+  for (const [name, d] of Object.entries(peeledClassic)) now[`classic|${name}`] = sha(d.markup)
   assert.deepEqual(now, baseline.runs)
 })
 await check('the strip gives the base ribbon back byte for byte (the committed file), and the page / hook / reducer are not touched by this change', () => {
@@ -204,7 +224,7 @@ async function mutantChecks(ribbonText) {
   for (const name of ['paused', 'pausedBuilding', 'resume asked for (paused)', 'paused in the typed phase', 'failed, control paused (restored)']) assert.equal(headlineOf(n[name].markup), 'Paused', name)
   for (const name of ['running', 'pause asked for', 'resumed', 'stopped', 'stop asked for', 'failed', 'complete']) assert.equal(n[name].markup, o[name].markup, name)
   assert.equal(headlineOf(o.pausedBuilding.markup), 'Building your slides…', 'flag off is today\'s')
-  for (const [name, d] of Object.entries(o)) assert.equal(sha(d.markup), baseline.runs[`shell|${name}`], `flag off ${name}`)
+  for (const [name, d] of Object.entries(o)) assert.equal(sha(d.markup), sha(off[name].markup), `flag off ${name}`) // Piece 028: compare unstripped mutant against unstripped flag-off (base hash recovery proved in §2)
   for (const name of Object.keys(o)) { const a = o[name].markup, b = n[name].markup; if (a !== b) { assert.equal(b, a.replace(`>${headlineOf(a)}</p>`, '>Paused</p>'), name); assert.deepEqual(buttonsOf(b), buttonsOf(a), name) } }
 }
 const ribbonText = read(RIBBON)
