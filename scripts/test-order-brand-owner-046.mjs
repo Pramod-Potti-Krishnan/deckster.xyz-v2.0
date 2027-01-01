@@ -55,9 +55,12 @@ const PROFILE_B = {
 
 const NOT_TRUE = [undefined, '', '   ', 'false', 'FALSE', 'False', '0', '1', 'yes', 'True', 'TRUE', ' true', 'true ']
 const readRaw = rel => fs.readFileSync(path.join(repoRoot, rel), 'utf8')
+const cleanGitEnv = () =>
+  Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')))
 const git = (...args) =>
   execFileSync('git', ['-C', repoRoot, ...args], {
     encoding: 'utf8',
+    env: cleanGitEnv(),
     maxBuffer: 64 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'ignore'],
   })
