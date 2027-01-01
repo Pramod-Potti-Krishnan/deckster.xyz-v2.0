@@ -5,9 +5,10 @@
 // connect, folders, where it looks, pause, disconnect, the document switch and the counts. This computer stays a Coming-soon notice (WP-8) unless the live switch AND Knowledge search (the chat
 // that sends the folder's files) are on: then (WP-7b, use-local-folder.ts) the person chooses one folder with the browser's picker and it shows as a connected source. Off, none of that code runs.
 // `preview` is for pictures and tests: it fixes the state, fetches nothing, and turns every control on with no side effect. The page never passes it.
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { useTheme } from "next-themes"
+import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard"
 import { Sv2Page, Sv2Tabs, useSv2Toast } from "../frame/primitives"
 import { Ic } from "./icons"
 import { AddDialog, AskDialog, CutDialog, FoldDialog, MineDialog, SeeDialog, WipeDialog } from "./dialogs"
@@ -43,6 +44,7 @@ export function Sv2KnowledgeScreen({ preview }: { preview?: KnowledgePreview }) 
   const local = useLocalFolder(live && localOn)
   const { resolvedTheme } = useTheme()
   const toast = useSv2Toast()
+  const { copy } = useCopyToClipboard()
   const [view, setView] = useState<KnView>(preview?.view ?? "sources")
   const [src, setSrc] = useState<SrcKey>(preview?.src ?? "drive")
   const [dlg, setDlg] = useState<KnDlg>(preview?.dlg ?? null)
@@ -50,6 +52,11 @@ export function Sv2KnowledgeScreen({ preview }: { preview?: KnowledgePreview }) 
   const [picked, setPicked] = useState<number[]>(preview?.fold?.picked ?? [])
   const [busy, setBusy] = useState(false)
   const [fold, setFold] = useState<{ loading: boolean; list: { id: string; name: string }[]; error: string | null } | null>(null)
+  const [copiedSrc, setCopiedSrc] = useState<SrcKey | null>(null)
+  const [manualCopy, setManualCopy] = useState<{ src: SrcKey; value: string; attempt: number } | null>(null)
+  const manualCopyInputRef = useRef<HTMLInputElement>(null)
+  const copiedResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const copyRequestSeqRef = useRef(0)
 
   const pcConn: Conns = live && localOn && local.folder ? { pc: { st: local.folder.paused ? "pause" : "on", scope: { kind: "folders", names: [local.folder.name] } } } : {}
   const conns: Conns = preview ? preview.conns ?? {} : liveOn ? (localOn ? { ...lv.conns, ...pcConn } : lv.conns) : load.conns
@@ -157,6 +164,64 @@ export function Sv2KnowledgeScreen({ preview }: { preview?: KnowledgePreview }) 
     // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per landing, when the sources have loaded
   }, [landing, lv.status])
 
+  const clearCopiedResetTimer = useCallback(() => {
+    if (copiedResetTimerRef.current) {
+      clearTimeout(copiedResetTimerRef.current)
+      copiedResetTimerRef.current = null
+    }
+  }, [])
+
+  const resetCopyFeedback = useCallback(() => {
+    copyRequestSeqRef.current += 1
+    clearCopiedResetTimer()
+    setCopiedSrc(null)
+    setManualCopy(null)
+  }, [clearCopiedResetTimer])
+
+  useEffect(() => {
+    return () => {
+      copyRequestSeqRef.current += 1
+      clearCopiedResetTimer()
+    }
+  }, [clearCopiedResetTimer])
+
+  const currentSrcStatus = conns[src]?.st ?? null
+  useEffect(() => {
+    resetCopyFeedback()
+  }, [src, effView, currentSrcStatus, resetCopyFeedback])
+
+  const showManualCopy = effView === "source" && currentSrcStatus === "admin" && manualCopy?.src === src
+  useEffect(() => {
+    if (!showManualCopy) return
+    const input = manualCopyInputRef.current
+    if (!input) return
+    input.focus?.()
+    input.select?.()
+  }, [showManualCopy, manualCopy])
+
+  const handleCopyRequest = useCallback(async (k: SrcKey) => {
+    const seq = ++copyRequestSeqRef.current
+    const value = ADMIN_REQUEST(SOURCES[k].name)
+    clearCopiedResetTimer()
+    setCopiedSrc(null)
+    setManualCopy(prev => (prev && prev.src === k ? prev : null))
+
+    const ok = await copy(value)
+    if (seq !== copyRequestSeqRef.current) return
+
+    if (ok) {
+      setManualCopy(null)
+      setCopiedSrc(k)
+      copiedResetTimerRef.current = setTimeout(() => {
+        copiedResetTimerRef.current = null
+        setCopiedSrc(null)
+      }, 2000)
+    } else {
+      setCopiedSrc(null)
+      setManualCopy({ src: k, value, attempt: seq })
+    }
+  }, [copy, clearCopiedResetTimer])
+
   const ctl: PageCtl = {
     caps: { pause: !live || liveOn, copy: true, usageFail },
     openDlg: d => setDlg(d),
@@ -166,10 +231,7 @@ export function Sv2KnowledgeScreen({ preview }: { preview?: KnowledgePreview }) 
     pause: k => { void togglePause(k) }, // preview: nothing to pause (the button shows live data only, or a Coming-soon notice)
     folders: k => { if (k === "pc" && localOn) void chooseFolder(); else void openFolders(k) }, // pc: choose another folder with the browser's picker
     cut: k => { setSrc(k); setDlg("cut") },
-    copyRequest: k => {
-      void navigator.clipboard?.writeText(ADMIN_REQUEST(SOURCES[k].name)).catch(() => undefined)
-      toast.say("Copied. Paste it in a message to your administrator.")
-    },
+    copyRequest: k => { void handleCopyRequest(k) },
     reconnect: k => { void connect(k) },
     retry: () => { void refetch() },
   }
@@ -197,6 +259,41 @@ export function Sv2KnowledgeScreen({ preview }: { preview?: KnowledgePreview }) 
         {(effView === "sources" || effView === "source") && nConn ? <Btn t="Connect a source" c="b p onlyw" i="plus" onClick={() => setDlg("add")} /> : null}
       </div>
       {body}
+      {showManualCopy && manualCopy ? (
+        <div
+          className="msg"
+          role="region"
+          aria-label="Copy this request manually"
+          style={{ marginTop: 16, flexDirection: "column", alignItems: "stretch", gap: 8 }}
+        >
+          <label
+            htmlFor={`kn-manual-copy-${src}`}
+            style={{ display: "inline-flex", alignItems: "center", gap: 8, fontWeight: 600 }}
+          >
+            <Ic n="lock" />
+            <span>Copy this request manually</span>
+          </label>
+          <input
+            id={`kn-manual-copy-${src}`}
+            ref={manualCopyInputRef}
+            type="text"
+            readOnly
+            value={manualCopy.value}
+            aria-label="Copy this request manually"
+            onFocus={e => e.currentTarget.select?.()}
+            onClick={e => e.currentTarget.select?.()}
+            style={{
+              width: "100%",
+              border: "1px solid var(--ln)",
+              borderRadius: 8,
+              padding: "8px 10px",
+              background: "var(--cd)",
+              color: "var(--ink)",
+              fontSize: 13.5,
+            }}
+          />
+        </div>
+      ) : null}
     </div>
     {dlg === "see" ? <SeeDialog onClose={close} /> : null}
     {dlg === "add" ? <AddDialog conns={conns} onPick={k => { setSrc(k); setDlg("ask") }} onClose={close} /> : null}
@@ -207,6 +304,10 @@ export function Sv2KnowledgeScreen({ preview }: { preview?: KnowledgePreview }) 
     {dlg === "cut" ? <CutDialog src={src} onKeep={close} onCut={() => { if (!busy) void afterCut("one") }} onClose={close} /> : null}
     {dlg === "mine" ? <MineDialog searchOn={docsOn} onToggleSearch={live ? (liveOn ? () => { void toggleDocs() } : undefined) : () => undefined} canWipe={nConn > 0} onWipe={() => setDlg("wipe")} onClose={close} /> : null}
     {dlg === "wipe" ? <WipeDialog n={nConn} onKeep={close} onWipe={() => { if (!busy) void afterCut("all") }} onClose={close} /> : null}
-    {preview?.toast ? <div className="toast" role="status"><span>{preview.toast.text}</span>{preview.toast.undo ? <button type="button" onClick={close}>Undo</button> : null}</div> : toast.node}
+    {preview?.toast
+      ? <div className="toast" role="status"><span>{preview.toast.text}</span>{preview.toast.undo ? <button type="button" onClick={close}>Undo</button> : null}</div>
+      : copiedSrc && effView === "source" && copiedSrc === src
+        ? <div className="toast" role="status" aria-live="polite"><span>Copied. Paste it in a message to your administrator.</span></div>
+        : toast.node}
   </Sv2Page>
 }
