@@ -323,7 +323,7 @@ export function stripJoinStudio3(rel, text) {
   }
   if (rel === APP_TEXT_STRIP) {
     return text
-      .replace(/^import \{ stripJoinStudio3 \} from '\.\/studio-join3-strip\.mjs' \/\/ JOIN3-STRIP\n/gm, '')
+      .replace(/^import \{ stripJoinStudio3 \} from '\.\/studio-join3-strip\.mjs' \/\/ JOIN3-STRIP\n\n/gm, '')
       .replace(/^  if \(rel === REGISTRY\) text = text\.replace\(\/\^\.\*import\\\('\\\.\\\/studio-join3-strip\\\.mjs'\\\)\.\*\\n\/gm, ''\) \/\/ JOIN3-STRIP\n/gm, '')
       .replace(/^  if \(rel === REGISTRY\) text = text\.replace\(\/\^\.\*import\\\('\\\.\\\/studio-054-build-guard-strip\\\.mjs'\\\)\.\*\\n\/gm, ''\) \/\/ JOIN3-STRIP\n/gm, '')
       .replace(/^  if \(rel === REGISTRY\) text = text\.replace\(\/\^\.\*import\\\('\\\.\\\/studio-118-upload-formats-strip\\\.mjs'\\\)\.\*\\n\/gm, ''\) \/\/ JOIN3-STRIP\n/gm, '')
