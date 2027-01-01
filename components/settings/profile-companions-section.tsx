@@ -15,6 +15,7 @@ import {
   buildProfileCompanionCards,
   defaultVoiceForPresenterType,
   fetchProfileCompanions,
+  isUserCompanionId,
   saveCompanionPresenterProfile,
   savePrimaryCompanion,
   voiceSampleUrl,
@@ -35,6 +36,9 @@ import {
   studioCompanionOn,
   withCompanionChoice,
 } from "@/lib/studio-companion"
+
+const STUDIO_STOCK_ONLY_ENABLED =
+  process.env.NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED === "true"
 
 const NO_HUMAN_PROFILES: readonly ProfileCompanionBase[] = []
 const HUMAN_PROFILES: readonly ProfileCompanionBase[] = RELEASED_HUMAN_COMPANION_IDS.map((id) => {
@@ -141,8 +145,11 @@ function ProfileCompanionsInner({
       if (!active) return
       setAccountState({
         session: sessionToken,
-        ownedCompanions: result.ownedCompanions,
-        primaryCompanionId: result.primaryCompanionId,
+        ownedCompanions: STUDIO_STOCK_ONLY_ENABLED ? [] : result.ownedCompanions,
+        primaryCompanionId:
+          STUDIO_STOCK_ONLY_ENABLED && isUserCompanionId(result.primaryCompanionId)
+            ? DEFAULT_PRIMARY_COMPANION_ID
+            : result.primaryCompanionId,
         loaded: true,
         pilotTaoAvailable: result.pilotTaoAvailable,
         pilotHumanAvailable: result.pilotHumanAvailable,
@@ -161,13 +168,17 @@ function ProfileCompanionsInner({
   }, [stopPreview])
 
   const currentOwned =
-    sessionToken !== null && accountState?.session === sessionToken
+    !STUDIO_STOCK_ONLY_ENABLED && sessionToken !== null && accountState?.session === sessionToken
       ? accountState.ownedCompanions
       : []
-  const currentPrimaryId =
+  const rawPrimaryId =
     sessionToken !== null && accountState?.session === sessionToken
       ? accountState.primaryCompanionId
       : DEFAULT_PRIMARY_COMPANION_ID
+  const currentPrimaryId =
+    STUDIO_STOCK_ONLY_ENABLED && isUserCompanionId(rawPrimaryId)
+      ? DEFAULT_PRIMARY_COMPANION_ID
+      : rawPrimaryId
 
   const pilotTaoAvailable = sessionToken !== null && accountState?.session === sessionToken &&
     accountState.pilotTaoAvailable === true
@@ -223,6 +234,7 @@ function ProfileCompanionsInner({
   const handleMakePrimary = useCallback(
     async (card: ProfileCompanionCard) => {
       if (card.isPrimary || savingPrimaryId !== null || sessionToken === null) return
+      if (STUDIO_STOCK_ONLY_ENABLED && (card.kind !== "stock" || isUserCompanionId(card.id))) return
       setSavingPrimaryId(card.id)
       setErrorMessage("")
       setStatusMessage("")
@@ -249,7 +261,7 @@ function ProfileCompanionsInner({
   )
 
   const openEditor = useCallback((card: ProfileCompanionCard) => {
-    if (card.kind !== "private") return
+    if (STUDIO_STOCK_ONLY_ENABLED || card.kind !== "private") return
     setErrorMessage("")
     setStatusMessage("")
     const existing = card.presenterProfile
@@ -275,7 +287,7 @@ function ProfileCompanionsInner({
 
   const handleSaveProfile = useCallback(
     async (card: ProfileCompanionCard) => {
-      if (!editor || editor.cardId !== card.id || sessionToken === null) return
+      if (STUDIO_STOCK_ONLY_ENABLED || !editor || editor.cardId !== card.id || sessionToken === null) return
       if (!editor.presenterType || !editor.voiceId) return
       setSavingProfileId(card.id)
       setErrorMessage("")

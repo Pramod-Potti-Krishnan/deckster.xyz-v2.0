@@ -13,6 +13,9 @@
 
 /** The switch (lib/studio-chat-v2.ts studioChatV2On, read here with literal env reads because this file stays import-free). */
 export const studioCompanionOn = (): boolean => process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && process.env.NEXT_PUBLIC_STUDIO_CHAT_V2 === 'true'
+export const STUDIO_STOCK_ONLY_FLAG = 'NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED'
+/** Stock-only first-release switch (exact "true", default off, build-time literal read). */
+export const studioStockOnlyOn = (): boolean => process.env.NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED === 'true'
 
 export const DEFAULT_COMPANION_ID = 'maya'
 /** The cast (packs committed under public/companions/) and the name each goes by. */
@@ -85,13 +88,15 @@ export function companionLockOf(id: unknown, name?: unknown): CompanionLock | nu
 export function companionPhoto(id: string, small = false): string {
   if (isReleasedHumanCompanionId(id) && isHumanCompanionUatOrigin()) return releasedHumanCompanionPortrait(id)
   if (id === 'tao' && pilotTaoOn()) return TAO_PORTRAIT
+  if (studioStockOnlyOn() && isOwnCompanion(id)) return `/companions/${DEFAULT_COMPANION_ID}/icon-${small ? 64 : 96}.webp`
   return isOwnCompanion(id) ? `/api/avatar/pack/${id}/portrait-512.webp` : `/companions/${isCastCompanion(id) ? id : DEFAULT_COMPANION_ID}/icon-${small ? 64 : 96}.webp`
 }
 
 function view(lock: CompanionLock, from: StudioCompanion['from'], voiceId: string | null = null): StudioCompanion {
   return Object.freeze({ id: lock.id, name: lock.name, photo: companionPhoto(lock.id), photoSmall: companionPhoto(lock.id, true), voiceId, from })
 }
-export const MAYA: StudioCompanion = view({ id: DEFAULT_COMPANION_ID, name: CAST[DEFAULT_COMPANION_ID]! }, 'default')
+const MAYA_LOCK: CompanionLock = Object.freeze({ id: DEFAULT_COMPANION_ID, name: CAST[DEFAULT_COMPANION_ID]! })
+export const MAYA: StudioCompanion = view(MAYA_LOCK, 'default')
 
 // ---- the account read (Settings) ---------------------------------------------------------------------------------------------------------------------------------
 /** What GET /api/avatar/companions said: not yet (or it failed: no lock is taken from it), or an answer (a choice, or none: Maya), with the own companions the account still has. */
@@ -108,7 +113,8 @@ export function readCompanionChoice(status: unknown, json: unknown, pilotHumanAv
   if (status !== 200 || !isRecord(json)) return { answered: false, id: null }
   const id = json.primary_companion_id
   const humanAllowed = pilotHumanAvailable && isHumanCompanionUatOrigin() && isReleasedHumanCompanionId(id)
-  return { answered: true, id: json.chosen === true && (isCastCompanion(id) || isOwnCompanion(id) || humanAllowed) ? id : null }
+  const ownAllowed = !studioStockOnlyOn() && isOwnCompanion(id)
+  return { answered: true, id: json.chosen === true && (isCastCompanion(id) || ownAllowed || humanAllowed) ? id : null }
 }
 // GET /api/avatar/companion-choice, asked and read: the ONE place that asks it (the store below and Settings' Companions section both call it). Never throws: no fetch, a network error or any answer // CHAT-V2-FIX-K2
 // readCompanionChoice does not take is { answered: false }. `fetchFn` is the page's fetch unless a test hands in its own. // CHAT-V2-FIX-K2
@@ -124,8 +130,11 @@ export async function fetchCompanionChoice(fetchFn?: CompanionFetch | null, pilo
 // The primary companion Settings' Companions section draws. The companions GET answers Felix both for "chose Felix" and for "chose nothing", so with the Studio chat on the choice route decides, the // CHAT-V2-FIX-K2
 // same answer the chat reads: nothing chosen is Maya (the chat's default), a choice is that companion. Not answered (or the switch off): the server's own answer, as before. // CHAT-V2-FIX-K2
 export function settingsPrimaryCompanionId(serverPrimaryId: string, choice: CompanionChoiceRead | null | undefined): string { // CHAT-V2-FIX-K2
-  if (!studioCompanionOn() || !choice || !choice.answered) return serverPrimaryId // CHAT-V2-FIX-K2
-  return choice.id ?? DEFAULT_COMPANION_ID // CHAT-V2-FIX-K2
+  if (!studioCompanionOn() || !choice || !choice.answered) {
+    return studioCompanionOn() && studioStockOnlyOn() && isOwnCompanion(serverPrimaryId) ? DEFAULT_COMPANION_ID : serverPrimaryId
+  }
+  const chosenId = studioStockOnlyOn() && isOwnCompanion(choice.id) ? null : choice.id
+  return chosenId ?? DEFAULT_COMPANION_ID // CHAT-V2-FIX-K2
 } // CHAT-V2-FIX-K2
 // Settings' read of the account's companions (any { ok, primaryCompanionId }), with the primary the chat will use. Switch off: the same promise back, nothing asked. On: one more GET (the choice route) once the // CHAT-V2-FIX-K2
 // companions answered, and only for an answer that was ok (a failed read keeps its own default). // CHAT-V2-FIX-K2
@@ -140,14 +149,17 @@ export function withCompanionChoice<T extends { ok: boolean; primaryCompanionId:
 export function readAccountCompanion(status: unknown, json: unknown, choice?: CompanionChoiceRead): AccountCompanionRead {
   if (status === 404) return { settled: true, choice: null, owned: [] }
   if (status !== 200 || !isRecord(json) || !Array.isArray(json.companions)) return ACCOUNT_UNREAD
+  const stockOnly = studioStockOnlyOn()
   const listed = new Map<string, { name: string; voiceId: string | null }>()
-  for (const item of json.companions) {
-    if (!isRecord(item) || !isOwnCompanion(item.id) || listed.has(item.id)) continue
-    const name = cleanCompanionName(item.displayName)
-    if (!name) continue
-    const profile = isRecord(item.presenter_profile) ? item.presenter_profile : null
-    const voiceId = profile && typeof profile.voice_id === 'string' && VOICES.includes(profile.voice_id) ? profile.voice_id : null
-    listed.set(item.id, { name, voiceId })
+  if (!stockOnly) {
+    for (const item of json.companions) {
+      if (!isRecord(item) || !isOwnCompanion(item.id) || listed.has(item.id)) continue
+      const name = cleanCompanionName(item.displayName)
+      if (!name) continue
+      const profile = isRecord(item.presenter_profile) ? item.presenter_profile : null
+      const voiceId = profile && typeof profile.voice_id === 'string' && VOICES.includes(profile.voice_id) ? profile.voice_id : null
+      listed.set(item.id, { name, voiceId })
+    }
   }
   const owned = [...listed.keys()]
   const named = own(json, 'primary_companion_id') // CHAT-V2-FIX-K: Felix here may be the server's fallback, so the choice route decides
@@ -161,7 +173,7 @@ export function readAccountCompanion(status: unknown, json: unknown, choice?: Co
   const capability = pilotHumanAvailable ? { pilotHumanAvailable: true as const } : {}
   const castChoice = isCastCompanion(primary) ? companionLockOf(primary) : null
   if (castChoice) return { settled: true, choice: { ...castChoice, voiceId: null }, owned, ...capability }
-  const mine = isOwnCompanion(primary) ? listed.get(primary) : undefined
+  const mine = !stockOnly && isOwnCompanion(primary) ? listed.get(primary) : undefined
   return { settled: true, choice: mine ? { id: primary as string, name: mine.name, voiceId: mine.voiceId } : null, owned, ...capability }
 }
 
@@ -172,13 +184,19 @@ function canUseHumanCompanion(id: string, account: AccountCompanionRead): boolea
 
 // ---- which companion ---------------------------------------------------------------------------------------------------------------------------------------------
 export function resolveCompanion(input: { echo?: CompanionLock | null; lock?: CompanionLock | null; account: AccountCompanionRead }): StudioCompanion {
-  const drawable = (lock: CompanionLock): boolean => canUseHumanCompanion(lock.id, input.account) &&
+  const stockOnly = studioStockOnlyOn()
+  const drawable = (lock: CompanionLock): boolean =>
+    (!stockOnly || !isOwnCompanion(lock.id)) &&
+    canUseHumanCompanion(lock.id, input.account) &&
     (!isOwnCompanion(lock.id) || !input.account.settled || input.account.owned.includes(lock.id))
   const voiceOf = (id: string): string | null => isReleasedHumanCompanionId(id)
     ? RELEASED_HUMAN_COMPANIONS[id].voice
     : input.account.choice && input.account.choice.id === id ? input.account.choice.voiceId : null
   const locked = input.echo ? { lock: input.echo, from: 'director' as const } : input.lock ? { lock: input.lock, from: 'lock' as const } : null
-  if (locked) return drawable(locked.lock) ? view(locked.lock, locked.from, voiceOf(locked.lock.id)) : MAYA
+  if (locked) {
+    if (stockOnly && isOwnCompanion(locked.lock.id)) return view(MAYA_LOCK, locked.from, null)
+    return drawable(locked.lock) ? view(locked.lock, locked.from, voiceOf(locked.lock.id)) : MAYA
+  }
   const choice = input.account.choice
   return choice && drawable(choice) ? view(choice, 'settings', voiceOf(choice.id)) : MAYA
 }
@@ -226,6 +244,7 @@ export function writeCompanionLock(storage: CompanionStorage | null | undefined,
 export function companionHandshake(lock: CompanionLock | null | undefined, humanAuthorized = false): { companion_id: string; companion_name: string } | null {
   const clean = lock ? companionLockOf(lock.id, lock.name) : null
   if (!clean || (isReleasedHumanCompanionId(clean.id) && (!humanAuthorized || !studioCompanionOn() || !isHumanCompanionUatOrigin()))) return null
+  if (studioStockOnlyOn() && isOwnCompanion(clean.id)) return { companion_id: MAYA_LOCK.id, companion_name: MAYA_LOCK.name }
   return { companion_id: clean.id, companion_name: clean.name }
 }
 /** Director's echo (sync_response.payload.companion = { id, name }), read strictly; anything else is no echo. */
@@ -279,15 +298,17 @@ function createStore() {
     current = next
     for (const listener of [...listeners]) listener()
   }
+  const stockLock = (lock: CompanionLock): CompanionLock =>
+    studioStockOnlyOn() && isOwnCompanion(lock.id) ? MAYA_LOCK : lock
   /** A conversation is locked the first time its companion is settled: Director's echo, an existing lock, or the account's answer (its choice, else Maya). Returns the lock, or null while unsettled. */
   const settle = (id: string | null): CompanionLock | null => {
     if (!isLockableSession(id)) return null
     const echo = echoes.get(id)
-    if (echo) return canUseHumanCompanion(echo.id, account) ? echo : null
+    if (echo) return canUseHumanCompanion(echo.id, account) ? stockLock(echo) : null
     const lock = lockFor(id)
-    if (lock) return canUseHumanCompanion(lock.id, account) ? lock : null
+    if (lock) return canUseHumanCompanion(lock.id, account) ? stockLock(lock) : null
     if (!account.settled) return null
-    const pick = account.choice ? { id: account.choice.id, name: account.choice.name } : { id: MAYA.id, name: MAYA.name }
+    const pick = account.choice ? stockLock({ id: account.choice.id, name: account.choice.name }) : MAYA_LOCK
     if (!canUseHumanCompanion(pick.id, account)) return null
     if (!writeCompanionLock(storageOf(), id, pick)) {
       temporaryLocks.set(id, pick)
@@ -340,7 +361,7 @@ function createStore() {
       const locked = echoes.get(id) ?? lockFor(id)
       if (locked && !canUseHumanCompanion(locked.id, account)) return
       echoes.set(id, lock)
-      writeCompanionLock(storageOf(), id, lock, true)
+      if (!(studioStockOnlyOn() && isOwnCompanion(lock.id))) writeCompanionLock(storageOf(), id, lock, true)
       if (id === session) publish()
     },
     /** The handshake's two params for this socket's conversation, once its companion is settled (it is locked then); nothing while it is not. */
