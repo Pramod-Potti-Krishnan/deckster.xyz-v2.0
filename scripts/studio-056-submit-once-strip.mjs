@@ -1,5 +1,5 @@
 // Piece 056 (E01-3) test-only comparison helper: reverses ONLY the exact synchronous submit-lock
-// hunks added from b2f4f798 to 643214b8 in components/studio-add-slide-v2.tsx and
+// hunks added on pre/b-056-submit-once from b2f4f798 in components/studio-add-slide-v2.tsx and
 // components/slide-generation-panel/index.tsx, in memory, for historical base-commit source pins.
 //
 // Rules:
@@ -14,7 +14,7 @@ const SLIDE_PANEL = 'components/slide-generation-panel/index.tsx'
 
 export const SUBMIT_ONCE_056_FILES = [ADD_SLIDE_V2, SLIDE_PANEL]
 
-/** [after (643214b8), before (b2f4f798), label] per file, applied in order. */
+/** [after (pre/b-056-submit-once), before (b2f4f798), label] per file, applied in order. */
 export const SUBMIT_ONCE_056_PAIRS = {
   [ADD_SLIDE_V2]: [
     [
@@ -62,7 +62,15 @@ export const SUBMIT_ONCE_056_PAIRS = {
     [
       [
         '      const result = await submit(request)',
-        '      if (submitLockRef.current !== lock) return',
+        '      if (submitLockRef.current !== lock) {',
+        '        if (result.ok) {',
+        '          const stored = loadAddSlideV2Draft(storage, draftKey, options)',
+        '          if (stored.slideType === draft.slideType && stored.contentSubtype === draft.contentSubtype && stored.text === draft.text) {',
+        '            clearAddSlideV2Draft(storage, draftKey)',
+        '          }',
+        '        }',
+        '        return',
+        '      }',
         '      if (result.ok) {',
         '',
       ].join('\n'),

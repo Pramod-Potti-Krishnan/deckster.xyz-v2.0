@@ -225,7 +225,15 @@ export function AddSlideV2Panel<TTheme = unknown>({
     setTracked(null)
     try {
       const result = await submit(request)
-      if (submitLockRef.current !== lock) return
+      if (submitLockRef.current !== lock) {
+        if (result.ok) {
+          const stored = loadAddSlideV2Draft(storage, draftKey, options)
+          if (stored.slideType === draft.slideType && stored.contentSubtype === draft.contentSubtype && stored.text === draft.text) {
+            clearAddSlideV2Draft(storage, draftKey)
+          }
+        }
+        return
+      }
       if (result.ok) {
         dispatch({ type: 'reset' })
         clearAddSlideV2Draft(storage, draftKey)
