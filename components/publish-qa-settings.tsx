@@ -499,7 +499,11 @@ export function PublishQaSettings({
         const nextStatus = typeof data.corpusStatus === 'string' ? data.corpusStatus : 'needs_rebuild'
         if (typeof data.deckVersion === 'number') setDeckVersion(data.deckVersion)
         setCorpusStatus(nextStatus)
-        onRecordChange({ ...record, qaCorpusStatus: nextStatus })
+        onRecordChange({
+          ...record,
+          qaCorpusStatus: nextStatus,
+          ...(typeof data.qaAutoAnswer === 'boolean' ? { qaAutoAnswer: data.qaAutoAnswer } : {}),
+        })
         setSources((current) =>
           (current ?? []).map((row) => {
             const allowed = row.sourceRef === source.sourceRef ? next : row.allowedForQa

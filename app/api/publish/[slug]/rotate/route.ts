@@ -17,6 +17,7 @@ import {
 import { serializePublishedDeck } from '@/lib/publish/serialize';
 import { linkOriginOf } from '@/lib/studio-p2-publish';
 import { resolveAuthoritativeSlotPresentationId } from '@/lib/studio-deck-bindings'; // PL-70 B3a
+import { isLegacyCorpusStatus } from '@/lib/publish/qa-corpus';
 
 /**
  * POST /api/publish/[slug]/rotate
@@ -167,6 +168,7 @@ export async function POST(
             staleSnapshotIds: stagedStale,
             qaCorpusStatus: existing.qaEnabled ? 'needs_rebuild' : 'none',
             qaCorpusVersion: null,
+            ...(isLegacyCorpusStatus(existing.qaCorpusStatus) ? { qaAutoAnswer: false } : {}),
             version: { increment: 1 },
           },
         });

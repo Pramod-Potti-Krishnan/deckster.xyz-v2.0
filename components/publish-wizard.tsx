@@ -106,7 +106,13 @@ export function PublishWizard({
     allowPdf: record?.allowPdf ?? true,
     allowPptx: record?.allowPptx ?? true,
     qaEnabled: record?.qaEnabled ?? false,
-    qaAutoAnswer: record?.qaEnabled ? (record.qaAutoAnswer === true) : false,
+    qaAutoAnswer:
+      record?.qaEnabled &&
+      record.qaCorpusStatus !== 'ready' &&
+      record.qaCorpusStatus !== 'partial' &&
+      record.qaCorpusStatus !== 'slides_ready'
+        ? record.qaAutoAnswer === true
+        : false,
     narrationEnabled: record?.narrationEnabled ?? false,
     narrationBudgetMinutes: record?.narrationBudgetMinutes ?? null,
     qaReserveMinutes: record?.qaReserveMinutes ?? null,

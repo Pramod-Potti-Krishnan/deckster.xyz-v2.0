@@ -8,7 +8,7 @@ import { hashPasscode, MIN_PASSCODE_LENGTH } from '@/lib/publish/passcode';
 import { deletePresentationSnapshot, retryDeleteStaleSnapshots } from '@/lib/publish/layout';
 import { isPublishVisibility, serializePublishedDeck } from '@/lib/publish/serialize';
 import { linkOriginOf } from '@/lib/studio-p2-publish';
-import { refreshQaCorpus, teardownQaCorpus } from '@/lib/publish/qa-corpus';
+import { isLegacyCorpusStatus, refreshQaCorpus, teardownQaCorpus } from '@/lib/publish/qa-corpus';
 import { clampVisitorBurst, clampVisitorDaily } from '@/lib/publish/qa-limits';
 import { isQaBackendConfigured } from '@/lib/publish/qa';
 import type { QaCorpusBuildClaim } from '@/lib/publish/qa-corpus';
@@ -368,6 +368,7 @@ export async function DELETE(
           revokedAt: new Date(),
           qaCorpusStatus: 'none',
           qaCorpusVersion: null,
+          ...(isLegacyCorpusStatus(current.qaCorpusStatus) ? { qaAutoAnswer: false } : {}),
           staleSnapshotIds: stagedStale,
           version: { increment: 1 },
         },

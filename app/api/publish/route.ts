@@ -220,9 +220,10 @@ export async function POST(req: NextRequest) {
       // If Q&A is enabled on a non-legacy, non-paused deck and Q&A is
       // configured, claim the fresh build token synchronously in the same CAS.
       const nextVersion = existing.version + 1;
+      const wasLegacy = isLegacyCorpusStatus(existing.qaCorpusStatus);
       const shouldClaimRebuild =
         existing.qaEnabled &&
-        !isLegacyCorpusStatus(existing.qaCorpusStatus) &&
+        !wasLegacy &&
         existing.qaCorpusStatus !== 'needs_rebuild' &&
         isQaBackendConfigured();
       // Swap the pointer under an optimistic version-CAS: the update only lands
@@ -247,6 +248,7 @@ export async function POST(req: NextRequest) {
               ? 'needs_rebuild'
               : 'none',
           qaCorpusVersion: shouldClaimRebuild ? nextVersion : null,
+          ...(wasLegacy ? { qaAutoAnswer: false } : {}),
           ...(visibility !== undefined ? { visibility } : {}),
           ...(passcodeHash !== undefined ? { passcodeHash } : {}),
           ...(allowPdf !== undefined ? { allowPdf } : {}),

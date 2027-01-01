@@ -25,6 +25,7 @@ import {
   canonicalDocumentRef,
   isCanonicalDocumentRef,
   isCorpusUsable,
+  isLegacyCorpusStatus,
   shortDocumentId,
 } from '@/lib/publish/qa-corpus'
 import { getPresentationJson } from '@/lib/publish/layout'
@@ -602,7 +603,14 @@ export async function PATCH(
     const txOutcome = await prisma.$transaction(async (tx) => {
       const currentDeck = await tx.publishedDeck.findUnique({
         where: { id: owned.deck.id },
-        select: { id: true, userId: true, revokedAt: true, version: true },
+        select: {
+          id: true,
+          userId: true,
+          revokedAt: true,
+          version: true,
+          qaCorpusStatus: true,
+          qaAutoAnswer: true,
+        },
       })
       if (!currentDeck || currentDeck.userId !== owned.userId) {
         return { outcome: 'not_found' as const }
@@ -613,6 +621,9 @@ export async function PATCH(
       if (currentDeck.version !== expectedVersion) {
         return { outcome: 'conflict' as const }
       }
+
+      const wasLegacy = isLegacyCorpusStatus(currentDeck.qaCorpusStatus)
+      const nextAutoAnswer = wasLegacy ? false : currentDeck.qaAutoAnswer === true
 
       const existingRows = await tx.publishedDeckSource.findMany({
         where: { publishedDeckId: owned.deck.id },
@@ -644,6 +655,7 @@ export async function PATCH(
           version: { increment: 1 },
           qaCorpusStatus: 'needs_rebuild',
           qaCorpusVersion: null,
+          ...(wasLegacy ? { qaAutoAnswer: false } : {}),
         },
       })
       if (cas.count === 0) {
@@ -691,7 +703,7 @@ export async function PATCH(
         })
       }
 
-      return { outcome: 'ok' as const, nextVersion: expectedVersion + 1 }
+      return { outcome: 'ok' as const, nextVersion: expectedVersion + 1, qaAutoAnswer: nextAutoAnswer }
     })
 
     if (txOutcome.outcome === 'not_found') {
@@ -724,6 +736,7 @@ export async function PATCH(
       deckVersion: txOutcome.nextVersion,
       corpusStatus: 'needs_rebuild',
       corpusVersion: null,
+      qaAutoAnswer: txOutcome.qaAutoAnswer,
       needsRefreeze: true,
       message: 'Questions go to you until you rebuild',
     })

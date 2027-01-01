@@ -1244,6 +1244,177 @@ scenarioTest('7. Legacy link (ready/partial/slides_ready + unversioned doc decis
   const inspected = await researcher.inspect();
   assert.equal(inspected.model_calls, 0);
   assert.ok(!JSON.stringify(inspected.frozen_rows).includes('DELTA-42'));
+
+  // 4. Legacy opt-in bypass regressions: leaving legacy status via source toggle,
+  //    republish, rotate, or revoke MUST atomically clear qaAutoAnswer=false so
+  //    unconsented qaAutoAnswer=true can NEVER slip into consent_ready!
+  const docLeg = await researcher.docId(chatSessionId, 'job-leg-1');
+  await researcher.configure({
+    bindings: { [chatSessionId]: { session_id: chatSessionId, user_id: ownerId, durable: true } },
+    jobs: { [chatSessionId]: [{ job_id: 'job-leg-1', file_name: 'Annex.pdf', status: 'ready', created_at: '2026-12-10T10:00:00Z' }] },
+    text_chunks: [{
+      session_id: chatSessionId, document_id: docLeg.document_id, document_filename: 'Annex.pdf',
+      chunk_index: 0, text: 'Annex SLA clause is 30 days.', page_number: 1, token_count: 8,
+    }],
+  });
+
+  // 4a. Legacy source-toggle (ready -> needs_rebuild) clears qaAutoAnswer=false;
+  //     subsequent ordinary Rebuild now ({}) lands consent_ready with qaAutoAnswer=false!
+  for (const legacyStatus of ['ready', 'partial', 'slides_ready']) {
+    const d = world.db.decks.get(deck.id);
+    d.qaCorpusStatus = legacyStatus;
+    d.qaCorpusVersion = d.version;
+    d.qaAutoAnswer = true;
+    d.revokedAt = null;
+    const panelLegacy = await world.renderQaSettingsPanel(d);
+    const afterToggle = await panelLegacy.clickSwitch('Annex.pdf', true);
+    assert.equal(world.db.decks.get(deck.id).qaCorpusStatus, 'needs_rebuild');
+    assert.equal(world.db.decks.get(deck.id).qaCorpusVersion, null);
+    assert.equal(world.db.decks.get(deck.id).qaAutoAnswer, false, `PATCH /qa-sources from ${legacyStatus} must clear qaAutoAnswer`);
+    assert.equal(afterToggle.record.qaAutoAnswer, false, 'PublishQaSettings must propagate cleared qaAutoAnswer');
+
+    const rebAfterToggle = await world.routes.qaCorpusRoute.POST(world.makeReq({}), { params: Promise.resolve({ slug: deck.slug }) });
+    assert.equal(rebAfterToggle.status, 200);
+    assert.equal(rebAfterToggle.body.qaAutoAnswer, false);
+    await world.drainAfter();
+    assert.equal(world.db.decks.get(deck.id).qaCorpusStatus, 'consent_ready');
+    assert.equal(world.db.decks.get(deck.id).qaAutoAnswer, false, `rebuild after legacy ${legacyStatus} toggle must keep qaAutoAnswer=false`);
+    const askBlocked = await world.routes.askRoute.POST(
+      world.makeReq({ question: 'What is the annex SLA clause?', requestId: randomUUID() }),
+      { params: Promise.resolve({ slug: deck.slug }) }
+    );
+    assert.equal(askBlocked.body.status, 'deferred');
+    assert.equal(askBlocked.body.deferReason, 'disabled');
+    // Reset doc choice Off for next iteration
+    await world.routes.qaSourcesRoute.PATCH(
+      world.makeReq({ sourceRef: docLeg.source_ref, sourceKind: 'document', allowedForQa: false, expectedVersion: world.db.decks.get(deck.id).version }),
+      { params: Promise.resolve({ slug: deck.slug }) }
+    );
+  }
+
+  // 4b. Legacy republish (POST /api/publish) clears qaAutoAnswer=false
+  {
+    const d = world.db.decks.get(deck.id);
+    d.qaCorpusStatus = 'ready';
+    d.qaCorpusVersion = d.version;
+    d.qaAutoAnswer = true;
+    const repub = await world.routes.publishRoute.POST(world.makeReq({ sessionId: chatSessionId }));
+    assert.equal(repub.status, 200);
+    assert.equal(world.db.decks.get(deck.id).qaCorpusStatus, 'needs_rebuild');
+    assert.equal(world.db.decks.get(deck.id).qaCorpusVersion, null);
+    assert.equal(world.db.decks.get(deck.id).qaAutoAnswer, false, 'legacy republish must clear qaAutoAnswer');
+  }
+
+  // 4c. Legacy rotate (POST /api/publish/[slug]/rotate) clears qaAutoAnswer=false
+  {
+    const d = world.db.decks.get(deck.id);
+    d.qaCorpusStatus = 'partial';
+    d.qaCorpusVersion = d.version;
+    d.qaAutoAnswer = true;
+    const rot = await world.routes.rotateRoute.POST(world.makeReq({}), { params: Promise.resolve({ slug: d.slug }) });
+    assert.equal(rot.status, 200);
+    assert.equal(world.db.decks.get(deck.id).qaCorpusStatus, 'needs_rebuild');
+    assert.equal(world.db.decks.get(deck.id).qaCorpusVersion, null);
+    assert.equal(world.db.decks.get(deck.id).qaAutoAnswer, false, 'legacy rotate must clear qaAutoAnswer');
+  }
+
+  // 4d. Legacy revoke (DELETE /api/publish/[slug]) clears qaAutoAnswer=false
+  {
+    const d = world.db.decks.get(deck.id);
+    d.qaCorpusStatus = 'slides_ready';
+    d.qaCorpusVersion = d.version;
+    d.qaAutoAnswer = true;
+    const del = await world.routes.deckRoute.DELETE(world.makeReq(), { params: Promise.resolve({ slug: d.slug }) });
+    assert.equal(del.status, 200);
+    assert.equal(world.db.decks.get(deck.id).qaCorpusStatus, 'none');
+    assert.equal(world.db.decks.get(deck.id).qaCorpusVersion, null);
+    assert.equal(world.db.decks.get(deck.id).qaAutoAnswer, false, 'legacy revoke must clear qaAutoAnswer');
+  }
+
+  // 4e. PublishWizard starts qaAutoAnswer=false for legacy decks (never pre-checked),
+  //     while preserving qaAutoAnswer=true for already consent_ready decks.
+  {
+    const capturedChoices = [];
+    const jsx = (type, props) => ({ type, props: props || {} });
+    const uiProxy = new Proxy({}, { get: (_t, prop) => (p) => jsx(String(prop), p) });
+    for (const status of ['ready', 'partial', 'slides_ready', 'consent_ready']) {
+      let stateIdx = 0;
+      const states = [];
+      const wizardMod = loadStudioModule(
+        '@/components/publish-wizard',
+        {
+          react: {
+            useState: (init) => {
+              const i = stateIdx++;
+              if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
+              return [states[i], (v) => { states[i] = typeof v === 'function' ? v(states[i]) : v; }];
+            },
+            useRef: (init) => ({ current: init }),
+            useCallback: (fn) => fn,
+            useMemo: (fn) => fn(),
+            useEffect: () => {},
+            useLayoutEffect: () => {},
+            forwardRef: (fn) => fn,
+          },
+          'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+          'lucide-react': uiProxy,
+          '@/components/ui/button': uiProxy,
+          '@/components/ui/input': uiProxy,
+          '@/components/ui/label': uiProxy,
+          '@/components/ui/switch': uiProxy,
+          '@/components/narration-voice-picker': uiProxy,
+          '@/components/studio-publish-preview': uiProxy,
+          '@/components/publish-p2': {
+            ...uiProxy,
+            PublishCapabilityRows: (p) => jsx('PublishCapabilityRows', p),
+            PublishDoneLink: (p) => jsx('PublishDoneLink', p),
+            PublishPasscodeCounter: (p) => jsx('PublishPasscodeCounter', p),
+            PublishPasscodeInput: (p) => jsx('PublishPasscodeInput', p),
+            PublishQuestionsNote: (p) => jsx('PublishQuestionsNote', p),
+            PublishRecordReview: (p) => jsx('PublishRecordReview', p),
+            publishedLink: () => '/p/test',
+          },
+          '@/lib/narration/budget': {
+            resolveBudget: () => ({ narrationMinutes: 5, qaReserveMinutes: 2, totalMinutes: 7 }),
+            suggestedReserveMinutes: () => 2,
+          },
+          '@/lib/studio-p2-publish': {
+            audienceCopy: () => ({ title: '', hint: '' }),
+            passcodeShortBy: () => 0,
+            publishChoicesFor: () => [],
+            STUDIO_P2_PUBLISH_ENABLED: false,
+          },
+          '@/lib/studio-p2-polish': {
+            STUDIO_P2_POLISH_ATTR: 'data-p2-polish',
+            STUDIO_P2_POLISH_ENABLED: false,
+          },
+          './studio-publish.css': {},
+        },
+        new Map()
+      );
+      wizardMod.PublishWizard({
+        sessionId: chatSessionId,
+        deckPreview: null,
+        slideCount: 2,
+        record: {
+          visibility: 'unlisted', allowPdf: true, allowPptx: true,
+          qaEnabled: true, qaAutoAnswer: true, qaCorpusStatus: status,
+          narrationEnabled: false, hasPasscode: false,
+        },
+        busy: false,
+        progress: null,
+        onPublish: () => {},
+        onCancel: () => {},
+      });
+      capturedChoices.push([status, states[1].qaAutoAnswer]);
+    }
+    assert.deepEqual(capturedChoices, [
+      ['ready', false],
+      ['partial', false],
+      ['slides_ready', false],
+      ['consent_ready', true],
+    ]);
+  }
 });
 
 // (8) New Yes before/after rebuild + (9) Off during freeze
