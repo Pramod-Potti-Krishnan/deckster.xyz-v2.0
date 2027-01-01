@@ -51,6 +51,70 @@ const HUNKS = {
       '    const { updatedAt, slideCount } = await getPresentationMeta(currentSourceId);\n',
     ],
   ],
+  'app/api/publish/route.ts': [
+    [
+      '    const sourceUpdatedAtBefore = await getPresentationUpdatedAtWithRetry(\n      finalPresentationId, // PL-70 B3a\n      2,\n      250,\n      user.id,\n    );\n',
+      '    const sourceUpdatedAtBefore = await getPresentationUpdatedAtWithRetry(\n      finalPresentationId, // PL-70 B3a\n    );\n',
+    ],
+    [
+      '    const snapshot = await snapshotPresentation(finalPresentationId, user.id); // PL-70 B3a\n',
+      '    const snapshot = await snapshotPresentation(finalPresentationId); // PL-70 B3a\n',
+    ],
+    [
+      '    const slideCount = await getSnapshotSlideCountWithRetry(snapshot.snapshotId, 3, 250, user.id);\n    if (!slideCount || slideCount <= 0) {\n      // Couldn\'t read the authoritative count — drop the just-created snapshot so\n      // it doesn\'t orphan, then ask to retry rather than publish a wrong count.\n      await deletePresentationSnapshot(snapshot.snapshotId, user.id);\n',
+      '    const slideCount = await getSnapshotSlideCountWithRetry(snapshot.snapshotId);\n    if (!slideCount || slideCount <= 0) {\n      // Couldn\'t read the authoritative count — drop the just-created snapshot so\n      // it doesn\'t orphan, then ask to retry rather than publish a wrong count.\n      await deletePresentationSnapshot(snapshot.snapshotId);\n',
+    ],
+    [
+      '    const sourceUpdatedAtAfter = await getPresentationUpdatedAt(finalPresentationId, user.id); // PL-70 B3a\n',
+      '    const sourceUpdatedAtAfter = await getPresentationUpdatedAt(finalPresentationId); // PL-70 B3a\n',
+    ],
+    [
+      '      const carriedStale = await retryDeleteStaleSnapshots(existing.staleSnapshotIds, existing.id, user.id);\n',
+      '      const carriedStale = await retryDeleteStaleSnapshots(existing.staleSnapshotIds, existing.id);\n',
+    ],
+    [
+      '        const { ok } = await deletePresentationSnapshot(snapshot.snapshotId, user.id);\n',
+      '        const { ok } = await deletePresentationSnapshot(snapshot.snapshotId);\n',
+    ],
+    [
+      '      if (willReapOld) {\n        const { ok } = await deletePresentationSnapshot(oldSnapshotId, user.id);\n',
+      '      if (willReapOld) {\n        const { ok } = await deletePresentationSnapshot(oldSnapshotId);\n',
+    ],
+    [
+      "        if (error?.code === 'P2002') {\n          await deletePresentationSnapshot(snapshot.snapshotId, user.id);\n",
+      "        if (error?.code === 'P2002') {\n          await deletePresentationSnapshot(snapshot.snapshotId);\n",
+    ],
+  ],
+  'app/api/publish/[slug]/rotate/route.ts': [
+    [
+      '    const sourceUpdatedAtBefore = await getPresentationUpdatedAtWithRetry(sourcePresentationId, 2, 250, user.id);\n\n    const snapshot = await snapshotPresentation(sourcePresentationId, user.id);\n',
+      '    const sourceUpdatedAtBefore = await getPresentationUpdatedAtWithRetry(sourcePresentationId);\n\n    const snapshot = await snapshotPresentation(sourcePresentationId);\n',
+    ],
+    [
+      "    const slideCount = await getSnapshotSlideCountWithRetry(snapshot.snapshotId, 3, 250, user.id);\n    if (!slideCount || slideCount <= 0) {\n      // Couldn't read the authoritative count — drop the just-created snapshot so\n      // it doesn't orphan, then ask to retry rather than persist a wrong count.\n      await deletePresentationSnapshot(snapshot.snapshotId, user.id);\n",
+      "    const slideCount = await getSnapshotSlideCountWithRetry(snapshot.snapshotId);\n    if (!slideCount || slideCount <= 0) {\n      // Couldn't read the authoritative count — drop the just-created snapshot so\n      // it doesn't orphan, then ask to retry rather than persist a wrong count.\n      await deletePresentationSnapshot(snapshot.snapshotId);\n",
+    ],
+    [
+      '    const sourceUpdatedAtAfter = await getPresentationUpdatedAt(sourcePresentationId, user.id);\n',
+      '    const sourceUpdatedAtAfter = await getPresentationUpdatedAt(sourcePresentationId);\n',
+    ],
+    [
+      '    const carriedStale = await retryDeleteStaleSnapshots(existing.staleSnapshotIds, existing.id, user.id);\n',
+      '    const carriedStale = await retryDeleteStaleSnapshots(existing.staleSnapshotIds, existing.id);\n',
+    ],
+    [
+      '          const { ok } = await deletePresentationSnapshot(snapshot.snapshotId, user.id);\n',
+      '          const { ok } = await deletePresentationSnapshot(snapshot.snapshotId);\n',
+    ],
+    [
+      "    if (swapCount === 0) {\n      // Exhausted slug-collision retries — drop the just-created snapshot so it\n      // doesn't orphan.\n      await deletePresentationSnapshot(snapshot.snapshotId, user.id);\n",
+      "    if (swapCount === 0) {\n      // Exhausted slug-collision retries — drop the just-created snapshot so it\n      // doesn't orphan.\n      await deletePresentationSnapshot(snapshot.snapshotId);\n",
+    ],
+    [
+      '    if (willReapOld) {\n      const { ok } = await deletePresentationSnapshot(oldSnapshotId, user.id);\n',
+      '    if (willReapOld) {\n      const { ok } = await deletePresentationSnapshot(oldSnapshotId);\n',
+    ],
+  ],
 }
 
 function countOccurrences(haystack, needle) {

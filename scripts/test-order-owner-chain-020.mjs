@@ -3,15 +3,18 @@
 // Run: node scripts/test-order-owner-chain-020.mjs
 
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { strip020OwnerChain } from './studio-020-owner-chain-strip.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8')
 const plain = (v) => JSON.parse(JSON.stringify(v))
+const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
 
 function compileTs(src, rel) {
   const res = ts.transpileModule(src, {
@@ -399,6 +402,22 @@ await check('5. POST /api/publish/[slug]/rotate forwards verified user.id on EVE
     ['retryDeleteStaleSnapshots', ['snap-stale-1'], 'pub-1', OWNER_A],
     ['deletePresentationSnapshot', 'snap-old', OWNER_A],
   ])
+})
+
+await check('6. studio-020-owner-chain-strip.mjs restores ALL 4 modified Studio files byte-for-byte to pre/join-studio-2 (bd57f184) and is idempotent', () => {
+  const base = 'bd57f1848d905888092839ace0a77f4b85b9231f'
+  for (const rel of [
+    'lib/publish/layout.ts',
+    'app/api/publish/route.ts',
+    'app/api/publish/by-session/[sessionId]/route.ts',
+    'app/api/publish/[slug]/rotate/route.ts',
+  ]) {
+    const cur = read(rel)
+    const orig = git('show', `${base}:${rel}`)
+    const stripped = strip020OwnerChain(rel, cur)
+    assert.equal(stripped, orig, `${rel} strip mismatch against ${base}`)
+    assert.equal(strip020OwnerChain(rel, stripped), orig, `${rel} strip not idempotent`)
+  }
 })
 
 console.log(`\nALL ${passed} PIECE 020 STUDIO CHECKS PASSED.`)
