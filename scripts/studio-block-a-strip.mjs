@@ -779,3 +779,21 @@ export function stripBlockASessionPatch001(rel, text) {
   if (typeof text !== 'string' || rel !== 'app/api/sessions/[id]/route.ts') return text
   return replaceAllExactOnce(rel, text, BLOCK_A_SESSION_PATCH_001_HUNKS)
 }
+
+/** Subtract ONLY the exact line-multiplicity delta of Block A's Piece 009 hunks from a raw git diff of components/presentation-viewer.tsx. */
+export function stripBlockAViewerDiff(relative, source, lines) {
+  if (relative !== 'components/presentation-viewer.tsx') return lines
+  const stripped = stripBlockAExact(relative, source)
+  const counts = new Map()
+  for (const line of source.split('\n')) counts.set(line, (counts.get(line) ?? 0) + 1)
+  for (const line of stripped.split('\n')) counts.set(line, (counts.get(line) ?? 0) - 1)
+  return lines.filter(entry => {
+    if (!/^[+-](?![+-])/.test(entry)) return true
+    const line = entry.slice(1)
+    const amount = counts.get(line) ?? 0
+    const direction = entry[0] === '+' ? 1 : -1
+    if (amount * direction <= 0) return true
+    counts.set(line, amount - direction)
+    return false
+  })
+}
