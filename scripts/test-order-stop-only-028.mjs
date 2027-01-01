@@ -42,6 +42,7 @@ import {
   STOP_ONLY_028_PAIRS,
   stripStopOnly028,
 } from './studio-028-stop-only-strip.mjs'
+import { stripBuildGuard054 } from './studio-054-build-guard-strip.mjs'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const release = installHostNetworkGuard(net, dns)
@@ -643,10 +644,11 @@ await check('stripStopOnly028 recovers pre/join-studio-2 (bd57f184) byte-for-byt
   const baseCommit = 'bd57f1848d905888092839ace0a77f4b85b9231f'
   for (const rel of STOP_ONLY_028_FILES) {
     const baseText = execFileSync('git', ['show', `${baseCommit}:${rel}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
-    const peeled = stripStopOnly028(rel, readFile(rel))
+    const after028 = stripBuildGuard054(rel, readFile(rel))
+    const peeled = stripStopOnly028(rel, after028)
     assert.equal(peeled, baseText, `${rel} must recover bd57f184 byte-for-byte`)
     // Unrelated edits outside 028 hunks are preserved verbatim (so comparison against base catches them RED)
-    const edited = `${readFile(rel)}\n// unrelated-edit-sentinel\n`
+    const edited = `${after028}\n// unrelated-edit-sentinel\n`
     assert.notEqual(stripStopOnly028(rel, edited), baseText, `${rel}: unrelated edit must not be hidden`)
     assert.ok(stripStopOnly028(rel, edited).endsWith('\n// unrelated-edit-sentinel\n'))
     // Re-applying fails RED (exact 1 match required)
@@ -657,7 +659,7 @@ await check('stripStopOnly028 recovers pre/join-studio-2 (bd57f184) byte-for-byt
 
 await check('every hunk in STOP_ONLY_028_PAIRS throws ERR_ASSERTION on 0-match drift and on 2-match duplication', () => {
   for (const [rel, pairs] of Object.entries(STOP_ONLY_028_PAIRS)) {
-    const current = readFile(rel)
+    const current = stripBuildGuard054(rel, readFile(rel))
     for (const [after, _before, label] of pairs) {
       const mid = Math.max(1, Math.floor(after.length / 2))
       const broken = `${after.slice(0, mid)}/*DRIFT*/${after.slice(mid)}`

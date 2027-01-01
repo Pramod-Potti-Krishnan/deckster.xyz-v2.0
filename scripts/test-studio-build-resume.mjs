@@ -48,6 +48,7 @@ async function check(label, fn) {
 const release = installHostNetworkGuard(net, dns)
 const { runBuildResumeTranscript, buildResumeRegions } = await import('./studio-chat-harness/build-resume-transcript.mjs')
 const { stripStopOnly028, STOP_ONLY_028_FILES } = await import('./studio-028-stop-only-strip.mjs') // Piece 028: exact-once inverse for historical pre-028 baseline checkpoint hashes only
+const { stripBuildGuard054, BUILD_GUARD_054_FILES } = await import('./studio-054-build-guard-strip.mjs') // Piece 054: exact-once inverse for historical pre-054 baseline checkpoint hashes only
 // Piece 028: project only the 3 outdated expect steps ("button": "Pause" -> "button": "Stop") in memory without overwriting the saved fixture on disk.
 const liveFixture = JSON.parse(JSON.stringify(fixture))
 for (const steps of Object.values(liveFixture.scenarios)) {
@@ -72,7 +73,8 @@ if (!recordBaseline) {
     const text = fsReal.call(fs, file, ...rest)
     if (typeof file !== 'string') return text
     const rel = path.relative(root, file)
-    return STOP_ONLY_028_FILES.includes(rel) ? stripStopOnly028(rel, text) : text
+    const without054 = BUILD_GUARD_054_FILES.includes(rel) ? stripBuildGuard054(rel, text) : text
+    return STOP_ONLY_028_FILES.includes(rel) ? stripStopOnly028(rel, without054) : without054
   }
   try {
     for (const scenario of scenarios) for (const director of ['off', 'on']) {

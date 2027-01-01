@@ -1861,6 +1861,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const [templateReuseAwaitingInput, setTemplateReuseAwaitingInput] = useState(false)
   const [isGeneratingStrawman, setIsGeneratingStrawman] = useState(false)
   const isGeneratingFinalRef = useRef(false)
+  const BUILD_MUTATING_REASON = 'Available when the build ends.'
+  const BUILD_MUTATING_PHASES = new Set<string>(['planning', 'building', 'qa', 'finalizing'])
+  const BUILD_SETTLED_PHASES = new Set<string>(['stopped', 'paused', 'error', 'complete'])
+  const isBuildMutatingRef = useRef(false)
   // Build Narration: the WS hook's options are constructed before the
   // narration hook exists, so typed-frame callbacks route through this ref
   // (populated in an effect after useBuildNarration below).
@@ -2214,6 +2218,13 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const saveSessionOnFirstAction = useCallback(() => { void saveSessionOnFirstActionRef.current?.() }, [])
 
   const handleSelectTemplate = useCallback((template: BuilderTemplateSelection) => {
+    if (isBuildMutatingRef.current) {
+      toast({
+        title: 'Build in progress',
+        description: BUILD_MUTATING_REASON,
+      })
+      return
+    }
     if (templateSelectionLockedRef.current) {
       toast({
         title: 'Build selections locked',
@@ -2243,6 +2254,13 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }, [currentSlideIndex, toast, retireStudioVoiceOwner, saveSessionOnFirstAction])
 
   const handleBuildThemeChange = useCallback((next: BuildThemeSelection) => {
+    if (isBuildMutatingRef.current) {
+      toast({
+        title: 'Build in progress',
+        description: BUILD_MUTATING_REASON,
+      })
+      return
+    }
     if (templateSelectionLockedRef.current) {
       toast({
         title: 'Build selections locked',
@@ -2263,6 +2281,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }, [toast, saveSessionOnFirstAction])
 
   const handleActiveBuildThemeProfileChange = useCallback((profile: ActiveBuildThemeProfile | null) => {
+    if (isBuildMutatingRef.current) return
     if (templateSelectionLockedRef.current) {
       toast({
         title: 'Build selections locked',
@@ -2276,6 +2295,13 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }, [toast, saveSessionOnFirstAction])
 
   const handleClearTemplate = useCallback(() => {
+    if (isBuildMutatingRef.current) {
+      toast({
+        title: 'Build in progress',
+        description: BUILD_MUTATING_REASON,
+      })
+      return
+    }
     if (templateSelectionLockedRef.current) {
       toast({
         title: 'Build selections locked',
@@ -2314,6 +2340,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     overrideKey: string,
     patch: TemplateModeOverride,
   ) => {
+    if (isBuildMutatingRef.current) return
     setTemplateOverrides((previous) => {
       const slideKey = String(slideIndex)
       const currentSlide = previous[slideKey] ?? {}
@@ -2330,6 +2357,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }, [])
 
   const handleTemplateBlueprintChange = useCallback((blueprint: TemplateBlueprint) => {
+    if (isBuildMutatingRef.current) return
     setTemplateSnapshot((previous) => previous
       ? { ...previous, template_blueprint: blueprint }
       : previous
@@ -2338,6 +2366,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }, [])
 
   const handleTemplateBlueprintSave = useCallback(async () => {
+    if (isBuildMutatingRef.current) return
     if (!activeTemplate || !templateSnapshot?.template_blueprint) return
 
     setTemplateBlueprintSaving(true)
@@ -2397,6 +2426,13 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }, [generationPanel, retireStudioVoiceOwner])
 
   const handleTemplateModeChange = useCallback(async (enabled: boolean) => {
+    if (enabled && isBuildMutatingRef.current) {
+      toast({
+        title: 'Build in progress',
+        description: BUILD_MUTATING_REASON,
+      })
+      return
+    }
     if (enabled !== templateModeOn) retireStudioVoiceOwner()
     if (!enabled) {
       if (studioShell) {
@@ -2404,7 +2440,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         studioFormatRequestRef.current = null
         setStudioFormatOpen(false); setStudioFormatTarget(null); setStudioFormatLoading(false); setStudioFormatError(null)
       }
-      if (templateBlueprintDirty && templateSnapshot?.template_blueprint && activeTemplate) {
+      if (!isBuildMutatingRef.current && templateBlueprintDirty && templateSnapshot?.template_blueprint && activeTemplate) {
         await handleTemplateBlueprintSave()
       }
       studioFormatTemplateModeRef.current = false
@@ -3451,6 +3487,53 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const effectiveSlideStructure = studioPartialMetadata ? null : slideStructure
   const effectiveActiveVersion = studioPartialMetadata ? 'final' : activeVersion
   const effectiveIsBlankPresentation = studioPartialMetadata ? false : isBlankPresentation
+  const studioPartialCandidate = studioPartialCandidateRef.current
+  const studioPartialPending = Boolean(studioShell && effectiveBuildNarrationEnabled
+    && studioPartialCandidate?.scope === studioPartialAuthority.scope
+    && studioPartialCandidate.buildId === buildNarration.buildId
+    && studioPartialCandidate.presentationId === buildNarration.buildPresentationId
+    && studioPartialCandidate.presentationId !== effectivePresentationId
+    && !templateModeOn && !templateModeSourcePresentationUrl
+    && !hasStudioPartialStageVersionIntent(studioPartialVersionIntentRef.current, studioPartialAuthority, buildNarration.buildId))
+  // Piece 054: explicit build-write guard for the displayed session, independent of the legacy overlay.
+  // Stays active through planning, building, QA, finalizing, partial filling, active generation, and outstanding Stop/Resume
+  // until confirmed server stop, error, or completion.
+  const displayedBuildSessionId = currentSessionId || wsSessionId || null
+  const buildSessionCommitted = !currentSessionId
+    || currentSessionIdRef.current === currentSessionId
+    || currentSessionIdRef.current === null
+  const buildMatchesDisplayedSession = buildSessionCommitted
+    && (!displayedBuildSessionId || !wsSessionId || wsSessionId === displayedBuildSessionId)
+  const narrationSettledForDisplayedSession = buildMatchesDisplayedSession
+    && effectiveBuildNarrationEnabled
+    && BUILD_SETTLED_PHASES.has(buildNarration.phase)
+    && buildNarration.control !== 'stop_requested'
+    && buildNarration.control !== 'resume_requested'
+    && buildNarration.control !== 'pause_requested'
+  const activeGenerationMutating = buildMatchesDisplayedSession && (
+    ((isGeneratingFinal || isGeneratingStrawman) && !narrationSettledForDisplayedSession)
+    || (currentStatus?.status === 'generating' && !narrationSettledForDisplayedSession)
+  )
+  const buildStopPending = buildMatchesDisplayedSession
+    && effectiveBuildNarrationEnabled
+    && (buildNarration.control === 'stop_requested' || buildNarration.control === 'resume_requested')
+  const buildPhaseMutating = buildMatchesDisplayedSession
+    && effectiveBuildNarrationEnabled
+    && BUILD_MUTATING_PHASES.has(buildNarration.phase)
+  const buildPartialFilling = buildMatchesDisplayedSession
+    && (narrationCenterStage === 'final_fill' || studioPartialPending)
+    && !narrationSettledForDisplayedSession
+  const isBuildMutating = activeGenerationMutating || buildStopPending || buildPhaseMutating || buildPartialFilling
+  isBuildMutatingRef.current = isBuildMutating
+  const prevBuildSettledRef = useRef(false)
+  useEffect(() => {
+    const enteredSettled = narrationSettledForDisplayedSession && !prevBuildSettledRef.current
+    prevBuildSettledRef.current = narrationSettledForDisplayedSession
+    if (!enteredSettled) return
+    setIsGeneratingFinal(false)
+    setIsGeneratingStrawman(false)
+    setTemplateReuseAwaitingInput(false)
+  }, [narrationSettledForDisplayedSession])
   // MULTITAB J2 P1 (flag NEXT_PUBLIC_STUDIO_DECK_CHANGED_NOTICE, default off): "This deck changed in another tab". Reload deck is the
   // deck-mutation reload that already exists (a new refresh token on the viewer URL + the rail's inventory re-read); it runs only on the
   // user's click. Off: the hook creates no channel, listener or request and the notice renders nothing.
@@ -4300,6 +4383,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }
 
   const handleSlideComposerAccepted = useCallback((job: SlideComposeAcceptedJob) => {
+    if (isBuildMutatingRef.current) return
     const isCurrentSession = captureStudioSlideComposeSessionOwner()
     if (studioShell && (!isCurrentSession() || job.request.session_id !== questionSubmissionScopeRef.current.sessionId)) return
     const isCurrentOwner = captureStudioSlideComposeOwner()
@@ -4433,6 +4517,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   ])
 
   const handleRetrySlideCompose = useCallback(async (jobId: string) => {
+    if (isBuildMutatingRef.current) return
     const existing = slideComposeJobs[jobId]
     if (!existing) return
     const isCurrentSession = captureStudioSlideComposeSessionOwner()
@@ -4572,6 +4657,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }, [])
 
   const handleOpenSlideRefine = useCallback((target: SlideRefineTarget) => {
+    if (isBuildMutatingRef.current) return
     setSlideGenerationMode('refine')
     setSlideRefineTarget(target)
     setSelectedLayoutSlideIndex(Math.max(0, target.slide_index))
@@ -4580,6 +4666,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }, [bringToFront])
 
   const handleOpenSlideCompose = useCallback(() => {
+    if (isBuildMutatingRef.current) return
     setSlideGenerationMode('compose')
     setSlideRefineTarget(null)
     setShowFormatPanel(true)
@@ -4709,6 +4796,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }
 
   const handleStudioSyncSelectionRequestStart = useCallback(async (lane: 'compose' | 'refine' = 'compose'): Promise<object | null> => {
+    if (isBuildMutatingRef.current) throw new Error(BUILD_MUTATING_REASON)
     if (!studioShell) return null
     if (!isCurrentSlideBuiltOwner()) throw new Error('Slide request owner retired')
     const sequence = ++studioSyncSequenceRef.current
@@ -5140,8 +5228,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   })
 
   const studioFormatBusy = templateModeOn || generationPanel.isOpen || generationPanel.isGenerating
-    || isGeneratingFinal || isGeneratingStrawman || templateBlueprintSaving || templateReuseAwaitingInput
-    || (buildNarration.active && !['idle', 'complete'].includes(buildNarration.phase))
+    || isBuildMutating || templateBlueprintSaving || templateReuseAwaitingInput
     || Object.values(slideComposeJobs).some(job => job.status === 'building')
     || !studioViewerSafety?.ready || Boolean(studioViewerSafety?.busy || studioViewerSafety?.error)
   const studioFormatScopeRef = useRef({ userId: user?.id, sessionId: currentSessionId,
@@ -5160,10 +5247,32 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     studioFormatRequestRef.current = null
     setStudioFormatOpen(false); setStudioFormatTarget(null); setStudioFormatLoading(false); setStudioFormatError(null)
   }, [])
+  // Piece 054: close mutation panels on entry into isBuildMutating.
+  const prevBuildMutatingRef = useRef(false)
+  useEffect(() => {
+    const enteredMutating = isBuildMutating && !prevBuildMutatingRef.current
+    prevBuildMutatingRef.current = isBuildMutating
+    if (!enteredMutating) return
+    generationPanel.closePanel()
+    setAddSlideV2Open(false)
+    setShowFormatPanel(false)
+    closeStudioFormat()
+    setShowTextBoxPanel(false)
+    setSelectedTextBoxId(null)
+    setSelectedTextBoxFormatting(null)
+    setShowElementPanel(false)
+    setSelectedElementId(null)
+    setSelectedElementType(null)
+    setSelectedElementProperties(null)
+    studioFormatTemplateModeRef.current = false
+    setTemplateModeOn(false)
+    setSelectedTemplateElementId(null)
+  }, [isBuildMutating, generationPanel.closePanel, closeStudioFormat])
   // J2 v2: opening the Add Slide panel makes the other Element panels step aside (as activateElementPanel does),
   // and any of them opening closes it, so the drawer shows one panel.
   const handleAddSlideV2PanelOpenChange = useCallback((open: boolean) => {
     if (!open) { setAddSlideV2Open(false); return }
+    if (isBuildMutatingRef.current) return
     generationPanel.closePanel()
     setShowTextBoxPanel(false)
     setShowElementPanel(false)
@@ -5182,6 +5291,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     if (request && (request.scope !== studioFormatScope || !request.selection.isCurrent())) closeStudioFormat()
   }, [studioFormatScope, studioViewerSafety, closeStudioFormat])
   const handleStudioFormatRequested = useCallback(async (selection: StudioFormatSelectionHandle) => {
+    if (isBuildMutatingRef.current) return
     const scope = studioFormatScopeRef.current
     if (!studioShell || studioFormatTemplateModeRef.current || scope.busy || !scope.userId || !scope.sessionId || scope.sessionId === 'new'
       || scope.deckOwnerSessionId !== scope.sessionId || selection.presentationId !== scope.presentationId
@@ -5206,6 +5316,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     }
   }, [studioShell, activateElementPanel])
   const handleStudioFormatCommand = useCallback(async (action: StudioFormatCommand, params: Record<string, unknown>, target: StudioFormatTarget) => {
+    if (isBuildMutatingRef.current) {
+      throw new Error(BUILD_MUTATING_REASON)
+    }
     const request = studioFormatRequestRef.current
     if (!request || !studioFormatMountedRef.current || studioFormatScopeRef.current !== request.scope
       || studioFormatTemplateModeRef.current || request.scope.busy || !request.selection.isCurrent() || target.selectionOwner !== request.selection.owner
@@ -5252,6 +5365,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     }
   }, [toast])
   const handleOpenGenerationPanelInFront = useCallback(async (type: string) => {
+    if (isBuildMutatingRef.current) return
     activateElementPanel()
     await handleOpenGenerationPanel(type)
   }, [activateElementPanel, handleOpenGenerationPanel])
@@ -5260,6 +5374,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     componentType: TextLabsComponentType,
     elementId: string,
   ) => {
+    if (isBuildMutatingRef.current) return
     activateElementPanel()
     generationPanel.openPanelForElement(componentType, elementId)
   }, [activateElementPanel, generationPanel])
@@ -5269,6 +5384,17 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     submitIntent: ElementGenerationSubmitIntent,
     invocation?: { kind: 'chat-add'; slideIndex: number } | import('@/lib/chat-element-refine').ChatRefineInvocation, // chat-refine: NEXT_PUBLIC_CHAT_ELEMENT_REFINE
   ): Promise<TextLabsGenerationResult> => {
+    if (isBuildMutatingRef.current) {
+      if (!invocation) {
+        generationPanel.setError(BUILD_MUTATING_REASON)
+      }
+      return {
+        status: 'failed',
+        presentationId: effectivePresentationId,
+        slideIndex: formData.slideIndex ?? null,
+        error: BUILD_MUTATING_REASON,
+      }
+    }
     if (!layoutServiceApis?.sendElementCommand) {
       generationPanel.setError('The presentation viewer is unavailable. Reload the presentation and try again.')
       toast({
@@ -5293,6 +5419,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }, [generationPanel, handleTextLabsGenerate, layoutServiceApis, toast, effectivePresentationId, saveSessionOnFirstAction])
 
   const handleRefineElementRequested = useCallback((payload: RefineElementRequest) => {
+    if (isBuildMutatingRef.current) return
     if (!features.useTextLabsGeneration) return
 
     const componentType = normalizeTextLabsElementType(payload.componentType ?? payload.elementType)
@@ -5366,6 +5493,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
           return
         }
         const panel = generationPanel.getSnapshot()
+        if (isBuildMutatingRef.current) {
+          report('dismissed', BUILD_MUTATING_REASON)
+          return
+        }
         if (generationPanel.hasActiveGenerations || panel.isOpen) {
           report('dismissed', 'Finish or close the active element draft before adding an element from chat.')
           return
@@ -5433,7 +5564,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     if (!another) chatElementRefineInFlightRef.current = true
     void runElementRefineDirective(message, owner, {
       displayed: () => elementDirectiveGenerationOwnerRef.current,
-      isBusy: () => another || generationPanel.hasActiveGenerations || generationPanel.getSnapshot().isOpen,
+      isBusy: () => another || isBuildMutatingRef.current || generationPanel.hasActiveGenerations || generationPanel.getSnapshot().isOpen,
       slideCount: () => slideStructure?.slides?.length ?? 0,
       currentSlideIndex: () => currentSlideIndexRef.current,
       goToSlide: layoutServiceApis?.goToSlide ?? null,
@@ -5483,7 +5614,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       ? runThemeDirective(message, owner, {
         displayed: () => elementDirectiveGenerationOwnerRef.current,
         locks: () => ({ composerBlocked: themeSyncTargetRef.current.composerThemeBlocked, composerFrozen: themeSyncTargetRef.current.composerThemeFrozen,
-          templateMode: themeSyncTargetRef.current.templateModeOn, generating: isGeneratingFinal || isGeneratingStrawman || templateReuseAwaitingInput }),
+          templateMode: themeSyncTargetRef.current.templateModeOn, generating: isBuildMutatingRef.current || isGeneratingFinal || isGeneratingStrawman || templateReuseAwaitingInput }),
         apply: applyChatThemeSelection,
         themeSync: () => themeSyncRef.current,
         wait: () => new Promise<void>(resolve => setTimeout(resolve, 100)),
@@ -5514,7 +5645,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     void runElementEditDirective(message, owner, { // CHAT-ELEMENT-EDIT
       displayed: () => elementDirectiveGenerationOwnerRef.current, // CHAT-ELEMENT-EDIT
       gate: chatElementEditGateRef.current as ElementEditGate, // CHAT-ELEMENT-EDIT
-      paused: () => oneLiveTabSuperseded, // CHAT-ELEMENT-EDIT
+      paused: () => oneLiveTabSuperseded || isBuildMutatingRef.current, // CHAT-ELEMENT-EDIT
       templateMode: () => templateModeOn, // CHAT-ELEMENT-EDIT
       slideCount: () => slideStructure?.slides?.length ?? 0, // CHAT-ELEMENT-EDIT
       currentSlideIndex: () => currentSlideIndexRef.current, // CHAT-ELEMENT-EDIT
@@ -5582,13 +5713,13 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       ...(STUDIO_CHAT_PARITY_THEMES_ENABLED ? { themes: { // CHAT-PARITY: the theme picker's own apply and sync (as the theme directive's deps above) and the palette's own library writes
         listThemes: chatParityThemeProfiles.listThemes, saveTheme: chatParityThemeProfiles.saveTheme, setStandardTheme: chatParityThemeProfiles.setStandardTheme, clearStandardTheme: chatParityThemeProfiles.clearStandardTheme, renameTheme: chatParityThemeProfiles.renameTheme, // CHAT-PARITY
         currentSelection: () => buildThemeSelectionRef.current, apply: applyChatThemeSelection, setActiveProfile: setActiveBuildThemeProfile, // CHAT-PARITY
-        locks: () => ({ composerBlocked: themeSyncTargetRef.current.composerThemeBlocked, composerFrozen: themeSyncTargetRef.current.composerThemeFrozen, templateMode: themeSyncTargetRef.current.templateModeOn, generating: isGeneratingFinal || isGeneratingStrawman || templateReuseAwaitingInput }), // CHAT-PARITY
+        locks: () => ({ composerBlocked: themeSyncTargetRef.current.composerThemeBlocked, composerFrozen: themeSyncTargetRef.current.composerThemeFrozen, templateMode: themeSyncTargetRef.current.templateModeOn, generating: isBuildMutatingRef.current || isGeneratingFinal || isGeneratingStrawman || templateReuseAwaitingInput }), // CHAT-PARITY
         themeSync: () => themeSyncRef.current, wait: () => new Promise<void>(resolve => setTimeout(resolve, 100)), now: () => Date.now(), timeoutMs: THEME_SYNC_TIMEOUT_MS + 5_000, // CHAT-PARITY
       } } : {}), // CHAT-PARITY
       ...(STUDIO_CHAT_PARITY_IDENTITY_ENABLED ? { identity: { now: () => Date.now(), masterTimeoutMs: 20_000 } } : {}), // CHAT-PARITY: the Master panel's own path (opened by the viewer, written by its Save); a paid logo generation was confirmed by the Director's cost card
       ...(STUDIO_CHAT_PARITY_TEMPLATES_ENABLED ? { templates: { // CHAT-PARITY: the picker's own select, the composer library dialog's own runner, the Templates page's and Save Template dialog's own calls
         listTemplates: chatParityTemplates.listTemplates, saveTemplate: chatParityTemplates.saveTemplate, reoptimizeTemplate: chatParityTemplates.reoptimizeTemplate, renameTemplate: chatParityTemplates.renameTemplate, // CHAT-PARITY
-        select: handleSelectTemplate, selectionLocked: () => templateSelectionLockedRef.current, // CHAT-PARITY
+        select: handleSelectTemplate, selectionLocked: () => templateSelectionLockedRef.current || isBuildMutatingRef.current, // CHAT-PARITY
         composer: composerLibraryEnabled && (studioPopupsV2 || studioTemplateWorkspace) ? { list: loadComposerTemplates, run: runComposerTemplateAction, actions: () => composerTemplateActions({ ditto: process.env.NEXT_PUBLIC_COMPOSER_STAGE1B_DITTO_ENABLED === 'true', newTopic: process.env.NEXT_PUBLIC_COMPOSER_STAGE1B_NEW_TOPIC_ENABLED === 'true' }).map(item => item.action) } : null, // CHAT-PARITY
         saveSource: () => ({ sessionId: currentSessionId || wsSessionId || null, presentationId: templateSavePresentationId ?? null }), // CHAT-PARITY
       } } : {}) }, message).then(result => { if (owner.isCurrent()) chatParityBus.send?.(result) }) // CHAT-PARITY
@@ -7365,14 +7496,6 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     generationPanel.isGenerating, generationPanel.hasActiveGenerations, studioFormatLoading,
     templateBlueprintSaving, slideComposeJobs,
     session.isLoadingSession, session.isCreatingSession])
-  const studioPartialCandidate = studioPartialCandidateRef.current
-  const studioPartialPending = Boolean(studioShell && effectiveBuildNarrationEnabled
-    && studioPartialCandidate?.scope === studioPartialAuthority.scope
-    && studioPartialCandidate.buildId === buildNarration.buildId
-    && studioPartialCandidate.presentationId === buildNarration.buildPresentationId
-    && studioPartialCandidate.presentationId !== effectivePresentationId
-    && !templateModeOn && !templateModeSourcePresentationUrl
-    && !hasStudioPartialStageVersionIntent(studioPartialVersionIntentRef.current, studioPartialAuthority, buildNarration.buildId))
   const handleStudioPartialVersionSwitch = (version: 'blank' | 'strawman' | 'final') => {
     if (!studioPartialAuthority.isCurrent() || studioSlideComposeOwnerRef.current !== studioInitialSelectedTarget.owner
       || studioPartialVersionHandlerRef.current !== handleStudioPartialVersionSwitch) return
@@ -7529,7 +7652,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   chatParityThreadOn.current = chatCleanOn // CHAT-PARITY-WORKSPACE: whether chat clean's thread (and its notes) is on now; read by the note function above when a command's note is made
   chatParityWorkspaceLive.current = !chatParityOn ? null : { // CHAT-PARITY-WORKSPACE
     state: { kg: { access: knowledgeGraphAccess, on: knowledgeGraphEnabled, locked: researchSettingsLocked }, // CHAT-PARITY-WORKSPACE: the switch's access, value and the research lock
-      template: { builder: templateBuilderEnabled, active: activeTemplate ? { id: activeTemplate.id, name: activeTemplate.name } : null, locked: templateSelectionLocked, running: Boolean(activeTemplate && isGeneratingFinal) }, // CHAT-PARITY-WORKSPACE: the chip, the lock, and "Stop template reuse" (isTemplateReuseRunning)
+      template: { builder: templateBuilderEnabled, active: activeTemplate ? { id: activeTemplate.id, name: activeTemplate.name } : null, locked: templateSelectionLocked || isBuildMutating, running: Boolean(activeTemplate && isGeneratingFinal) }, // CHAT-PARITY-WORKSPACE: the chip, the lock, and "Stop template reuse" (isTemplateReuseRunning)
       pane: { dual: workspaceLayout.dualPane, overlay: studioOverlayWorkspace, inspector: Boolean(activeInspector), showing: studioOverlayWorkspace && (studioStageSelected || (!workspaceLayout.chatVisible && !workspaceLayout.inspectorVisible)) ? 'slides' : (studioOverlayWorkspace ? workspaceLayout.inspectorVisible : workspaceLayout.presentedPane === 'inspector') ? 'inspector' : 'chat' }, // CHAT-PARITY-WORKSPACE: the switcher's own "pressed" rules
       introReady: studioShell && studioIntroEligibility({ ...studioIntroInputs, dirtyDraft: uploadedFiles.length > 0 || !!workflowBrief || templateBlueprintDirty || !!generationPanel.currentDraft || studioViewerEditing || !!selectedElementId || !!selectedTextBoxId || isElementDrawerOpen || isSlideDrawerOpen || isTemplateParamsDrawerOpen || !!studioViewerSafety?.dirty }).manual }, // CHAT-PARITY-WORKSPACE: the Replay intro rule with the typed command left out of the draft (studioIntroInputs.dirtyDraft without its first term: the proof compares the two)
     actions: { setKg: setKnowledgeGraphEnabled, selectTemplate: handleSelectTemplate, clearTemplate: handleClearTemplate, stopTemplateReuse: handleCancelTemplateReuse, // CHAT-PARITY-WORKSPACE: the switch's, the picker's, the chip's and the Stop button's own handlers
@@ -7562,7 +7685,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       {STUDIO_PHONE_LANDSCAPE_ENABLED && <StudioPhoneLandscape deckOnStage={Boolean(effectivePresentationUrl) && !studioWelcome && !session.isLoadingSession} stageVisible={studioOverlayWorkspace && !studioCanvasCovered} slideNumber={currentSlideIndex + 1} connectionState={connectionState} reconnectStatus={reconnectStatus} onChat={() => { selectWorkspacePane('chat'); if (!showChat) setShowChat(true) }} />}{/* PHONE-LANDSCAPE: NEXT_PUBLIC_STUDIO_PHONE_LANDSCAPE (default off); the sideways viewing stage (hamburger, plus, Chat); Chat is the Director pane of the switch */}
       {STUDIO_PHONE_HINTS_ENABLED && <StudioPhoneHints deckOnStage={Boolean(effectivePresentationUrl) && !studioWelcome && !session.isLoadingSession} stageVisible={studioOverlayWorkspace && !studioCanvasCovered} editing={studioViewerEditing} slideNumber={currentSlideIndex + 1} slideCount={effectiveSlideCount ?? 0} />}{/* PHONE-HINTS: NEXT_PUBLIC_STUDIO_PHONE_HINTS (default off, needs the landscape flag too); the one-time rotate and swipe hints, Full screen and the swipe's state; drawn in the slide view and the sideways stage only */}
       {studioShell && !effectivePresentationUrl && !session.isLoadingSession && workflowKey !== dismissedWorkflowKey && <>
-        <ThemePanel isOpen={workflowAction === 'theme' && !savedThemeWorkflowId} onClose={() => setDismissedWorkflowKey(workflowKey)} presentationId={null} buildThemeSelection={buildThemeSelection} themeSync={themeSync} selectionLocked={generationSelectionsLocked} onBuildThemeChange={handleBuildThemeChange} />
+        <ThemePanel isOpen={workflowAction === 'theme' && !savedThemeWorkflowId && !isBuildMutating} onClose={() => setDismissedWorkflowKey(workflowKey)} presentationId={null} buildThemeSelection={buildThemeSelection} themeSync={themeSync} selectionLocked={generationSelectionsLocked || isBuildMutating} onBuildThemeChange={handleBuildThemeChange} />
         <Dialog open={workflowAction === 'templates' || workflowAction === 'master'} onOpenChange={open => { if (!open) setDismissedWorkflowKey(workflowKey) }}>
           <DialogContent data-studio-v4-dialog="workflow"><DialogHeader><DialogTitle>{workflowAction === 'master' ? 'Open a deck to edit its footer and logo' : 'Choose a template'}</DialogTitle><DialogDescription>{workflowAction === 'master' ? 'Footer and logo belong to a presentation. Open an existing deck or build one with Director first.' : 'Choose the saved structure you want to reuse. Your message is sent only when you press Send.'}</DialogDescription></DialogHeader>
             <div data-studio-workflow-body="true">{workflowAction === 'templates' && templateBuilderEnabled ? <TemplatePickerContent mode="generation" standalone preferredTemplateId={searchParams.get('studio_item')} onSelect={template => { handleSelectTemplate(template); setDismissedWorkflowKey(workflowKey) }} /> : workflowAction === 'templates' ? <p>{process.env.NEXT_PUBLIC_STUDIO_LAUNCH_WORDING === 'true' ? "Templates aren't available right now." : 'Templates are not enabled in this environment.'}</p> : <div className="flex gap-3"><button type="button" onClick={() => router.push('/dashboard')}>Open Decks</button><button type="button" onClick={() => setDismissedWorkflowKey(workflowKey)}>Continue in chat</button></div>}</div>
@@ -7617,10 +7740,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
               ))}
             </div>
           )}
-          {isTemplateParamsDrawerOpen && (
+          {isTemplateParamsDrawerOpen && !isBuildMutating && (
             <div data-studio-workspace-drawer={studioShell ? 'template' : undefined} data-studio-workspace-visible={studioShell ? String(studioTemplateVisible) : undefined} data-studio-inspector-tabs={studioShell && showStudioInspectorTabs ? 'true' : undefined} aria-hidden={studioShell && !studioTemplateVisible ? true : undefined} {...(studioShell && !studioTemplateVisible ? { inert: true } : {})} style={studioShell ? { width: templateParamsCollapsed ? TEMPLATE_PANEL_COLLAPSED_WIDTH : studioInspectorWidth } : { display: 'contents' }}>
             <TemplateParamsPanel
-              isOpen={isTemplateParamsDrawerOpen}
+              isOpen={isTemplateParamsDrawerOpen && !isBuildMutating}
               width={studioShell ? studioInspectorWidth : drawerWidth}
               collapsed={templateParamsCollapsed}
               snapshot={templateSnapshot}
@@ -7666,16 +7789,16 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
               {...(studioShell && !studioElementVisible ? { inert: true } : {})}
               style={{ width: studioShell ? studioInspectorWidth : drawerWidth }}
             >
-              {studioShell && studioFormatOpen && <>
+              {studioShell && studioFormatOpen && !isBuildMutating && <>
                 {studioFormatLoading && <p role="status" className="px-4 py-3 text-sm">Reading selected element properties…</p>}
                 {studioFormatError && <div role="alert" className="px-4 py-3 text-sm">{studioFormatError}</div>}
-                <StudioFormatInspector isOpen={studioFormatOpen} target={studioFormatTarget} readSnapshot={studioFormatTarget ?? undefined}
+                <StudioFormatInspector isOpen={studioFormatOpen && !isBuildMutating} target={studioFormatTarget} readSnapshot={studioFormatTarget ?? undefined}
                   busy={studioFormatBusy || studioFormatLoading} onClose={closeStudioFormat}
                   onSendCommand={handleStudioFormatCommand}/>
               </>}
               {features.useTextLabsGeneration && (
                 <GenerationPanel
-                  isOpen={generationPanel.isOpen}
+                  isOpen={generationPanel.isOpen && !isBuildMutating}
                   activationId={generationPanel.activationId}
                   draftKey={generationPanel.draftKey}
                   draft={generationPanel.currentDraft}
@@ -7732,7 +7855,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
               )}
 
               <TextBoxFormatPanel
-                isOpen={showTextBoxPanel}
+                isOpen={showTextBoxPanel && !isBuildMutating}
                 onClose={() => {
                   setShowTextBoxPanel(false)
                   setSelectedTextBoxId(null)
@@ -7741,6 +7864,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                 elementId={selectedTextBoxId}
                 formatting={selectedTextBoxFormatting}
                 onSendCommand={async (action, params) => {
+                  if (isBuildMutatingRef.current) {
+                    throw new Error(BUILD_MUTATING_REASON)
+                  }
                   if (!layoutServiceApis?.sendTextBoxCommand) {
                     throw new Error('Layout Service not ready')
                   }
@@ -7750,6 +7876,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                   })
                 }}
                 onDelete={async () => {
+                  if (isBuildMutatingRef.current) return
                   if (!layoutServiceApis?.sendTextBoxCommand || !selectedTextBoxId) return
                   try {
                     await layoutServiceApis.sendTextBoxCommand('deleteTextBox', {
@@ -7769,7 +7896,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
 
               {effectivePresentationId && (
                 <ElementFormatPanel
-                  isOpen={showElementPanel}
+                  isOpen={showElementPanel && !isBuildMutating}
                   onClose={() => {
                     setShowElementPanel(false)
                     setSelectedElementId(null)
@@ -7780,6 +7907,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                   elementType={selectedElementType}
                   properties={selectedElementProperties}
                   onSendCommand={async (action, params) => {
+                    if (isBuildMutatingRef.current) {
+                      throw new Error(BUILD_MUTATING_REASON)
+                    }
                     if (!layoutServiceApis?.sendElementCommand) {
                       throw new Error('Layout Service not ready')
                     }
@@ -7789,6 +7919,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                     })
                   }}
                   onDelete={async () => {
+                    if (isBuildMutatingRef.current) return
                     if (!layoutServiceApis?.sendElementCommand || !selectedElementId) return
                     try {
                       await layoutServiceApis.sendElementCommand('deleteElement', {
@@ -7865,7 +7996,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                 style={{ width: studioShell ? studioInspectorWidth : drawerWidth }}
               >
                 <SlideGenerationPanel
-                  isOpen={showFormatPanel}
+                  isOpen={showFormatPanel && !isBuildMutating}
                   onClose={() => setShowFormatPanel(false)}
                   mode={slideGenerationMode}
                   refineTarget={slideRefineTarget}
@@ -7885,7 +8016,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                   }}
                   buildThemeSelection={buildThemeSelection}
                   activeBuildThemeProfileName={activeBuildThemeProfileForSelection?.name ?? null}
-                  enabled={features.slideComposerEnabled}
+                  enabled={features.slideComposerEnabled && !isBuildMutating}
                   studioOwner={studioShell ? studioSlideComposeOwnerRef.current : undefined}
                   onSelectionRequestStart={studioShell ? handleStudioSyncSelectionRequestStart : undefined}
                   onBuilt={handleSlideComposerBuilt}
@@ -7898,7 +8029,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
               {!studioSlideTabHidden && (
               <button
                 type="button"
+                disabled={isBuildMutating}
                 onClick={() => {
+                  if (isBuildMutatingRef.current) return
                   if (studioShell && isSlideDrawerOpen && !studioSlideVisible) { setPreferredInspector('slide'); selectWorkspacePane('inspector'); return }
                   const next = !showFormatPanel
                   setShowFormatPanel(next)
@@ -7911,7 +8044,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                 className={cn(
                   "absolute top-[45%] -translate-y-1/2",
                   "w-4 py-3 rounded-r-md shadow-sm border border-l-0",
-                  "flex flex-col items-center justify-center gap-0.5 cursor-pointer",
+                  "flex flex-col items-center justify-center gap-0.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50",
                   "transition-colors pointer-events-auto",
                   showFormatPanel
                     ? "bg-blue-200 hover:bg-blue-300 border-blue-400 text-blue-700 dark:bg-blue-900/50 dark:hover:bg-blue-800/60 dark:border-blue-700 dark:text-blue-200"
@@ -7920,7 +8053,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                 style={{ left: drawerWidth }}
                 data-studio-drawer-handle={studioShell ? 'slide' : undefined}
               aria-expanded={studioShell ? studioSlideVisible : undefined}
-              title={studioShell && isSlideDrawerOpen && !studioSlideVisible ? 'Show slide panel' : showFormatPanel ? 'Close slide panel' : 'Open slide panel'}
+              title={isBuildMutating ? BUILD_MUTATING_REASON : studioShell && isSlideDrawerOpen && !studioSlideVisible ? 'Show slide panel' : showFormatPanel ? 'Close slide panel' : 'Open slide panel'}
               >
                 {isSlideDrawerOpen ? (
                   <ChevronLeft className="h-2.5 w-2.5" />
@@ -8433,6 +8566,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
             currentStatus={currentStatus}
             isGeneratingFinal={isGeneratingFinal}
             isGeneratingStrawman={isGeneratingStrawman}
+            isBuildMutating={isBuildMutating}
             buildNarrationEnabled={effectiveBuildNarrationEnabled}
             blankPlaceholderDismissed={blankPlaceholderDismissed}
             onDismissBlankPlaceholder={handleDismissBlankPlaceholder}
@@ -8486,52 +8620,82 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                 useKnowledgeGraph: canUseKnowledgeGraph && knowledgeGraphEnabled,
               },
               themeProfileName: activeBuildThemeProfileForSelection?.name ?? null,
-              panelOpen: addSlideV2Open,
+              panelOpen: addSlideV2Open && !isBuildMutating,
               panelHost: addSlideV2Host,
               onPanelOpenChange: handleAddSlideV2PanelOpenChange,
-              ...createAddSlideV2Hooks({
-                // `submit` needs the composer and its async mode; the Blank target resolver is always there.
-                generationEnabled: features.slideComposerEnabled && features.slideComposerAsyncEnabled,
-                presentationId: effectivePresentationId,
-                fetchImpl: (url, init) => fetch(url, init),
-                newJobId: () => crypto.randomUUID(),
-                captureSessionOwner: captureStudioSlideComposeSessionOwner,
-                // Same predicate handleSlideComposerAccepted applies before it registers a job.
-                isSessionAdmitted: sessionId => !studioShell || sessionId === questionSubmissionScopeRef.current.sessionId,
-                selection: () => ({
-                  visualIndex: currentSlideIndexRef.current,
-                  realSlideCount: effectiveSlideCount ?? 0,
-                  jobs: studioShell
-                    ? Object.fromEntries(Object.entries(slideComposeJobsRef.current).filter(([, item]) => item.target_presentation_id === effectivePresentationId))
-                    : slideComposeJobsRef.current,
-                }),
-                onAccepted: handleSlideComposerAccepted,
-                // DEC-P9: the viewer follows the new slide when the user is still on the slide they started from.
-                follow: addSlideV2FollowRef.current,
-                // PASS2B J2-04 (flag NEXT_PUBLIC_STUDIO_ADD_SLIDE_STATUS): answer with the accepted job's id so the panel can follow it.
-                includeJobId: STUDIO_ADD_SLIDE_STATUS_ENABLED,
-              }),
+              ...(() => {
+                const hooks = createAddSlideV2Hooks({
+                  // `submit` needs the composer and its async mode; the Blank target resolver is always there.
+                  generationEnabled: features.slideComposerEnabled && features.slideComposerAsyncEnabled && !isBuildMutating,
+                  presentationId: effectivePresentationId,
+                  fetchImpl: (url, init) => fetch(url, init),
+                  newJobId: () => crypto.randomUUID(),
+                  captureSessionOwner: captureStudioSlideComposeSessionOwner,
+                  // Same predicate handleSlideComposerAccepted applies before it registers a job.
+                  isSessionAdmitted: sessionId => !studioShell || sessionId === questionSubmissionScopeRef.current.sessionId,
+                  selection: () => ({
+                    visualIndex: currentSlideIndexRef.current,
+                    realSlideCount: effectiveSlideCount ?? 0,
+                    jobs: studioShell
+                      ? Object.fromEntries(Object.entries(slideComposeJobsRef.current).filter(([, item]) => item.target_presentation_id === effectivePresentationId))
+                      : slideComposeJobsRef.current,
+                  }),
+                  onAccepted: handleSlideComposerAccepted,
+                  // DEC-P9: the viewer follows the new slide when the user is still on the slide they started from.
+                  follow: addSlideV2FollowRef.current,
+                  // PASS2B J2-04 (flag NEXT_PUBLIC_STUDIO_ADD_SLIDE_STATUS): answer with the accepted job's id so the panel can follow it.
+                  includeJobId: STUDIO_ADD_SLIDE_STATUS_ENABLED,
+                })
+                return {
+                  submit: hooks.submit
+                    ? async (request: Parameters<NonNullable<typeof hooks.submit>>[0]) => (
+                        isBuildMutatingRef.current
+                          ? { ok: false as const, message: BUILD_MUTATING_REASON }
+                          : hooks.submit!(request)
+                      )
+                    : undefined,
+                  resolveBlankTarget: hooks.resolveBlankTarget
+                    ? (expectedVisualIndex: number) => (
+                        isBuildMutatingRef.current
+                          ? { ok: false as const, message: BUILD_MUTATING_REASON }
+                          : hooks.resolveBlankTarget!(expectedVisualIndex)
+                      )
+                    : undefined,
+                }
+              })(),
               // J2V2-REGENERATE (flag NEXT_PUBLIC_STUDIO_SLIDE_REGENERATE_ENABLED): rebuild the generated slide on screen through
               // the Slide panel's own Refine route. The accepted job is the page's usual refine job: the original gets the refine
               // overlay and stays until slide_ready swaps the new slide in at the same index; a failure keeps it.
-              regenerate: process.env.NEXT_PUBLIC_STUDIO_SLIDE_REGENERATE_ENABLED === 'true' ? createAddSlideV2RegenerateHooks({
-                regenerateEnabled: features.slideRefinerEnabled && features.slideComposerEnabled && features.slideComposerAsyncEnabled,
-                store: addSlideV2Generated,
-                contextByIndex: () => (studioPartialMetadata ? null : slideContextByIndex),
-                jobState: jobId => slideComposeJobsRef.current[jobId],
-                fetchImpl: (url, init) => fetch(url, init),
-                newJobId: () => crypto.randomUUID(),
-                captureSessionOwner: captureStudioSlideComposeSessionOwner,
-                isSessionAdmitted: sessionId => !studioShell || sessionId === questionSubmissionScopeRef.current.sessionId,
-                selection: () => ({
-                  visualIndex: currentSlideIndexRef.current,
-                  realSlideCount: effectiveSlideCount ?? 0,
-                  jobs: studioShell
-                    ? Object.fromEntries(Object.entries(slideComposeJobsRef.current).filter(([, item]) => item.target_presentation_id === effectivePresentationId))
-                    : slideComposeJobsRef.current,
-                }),
-                onAccepted: handleSlideComposerAccepted,
-              }) : undefined,
+              regenerate: process.env.NEXT_PUBLIC_STUDIO_SLIDE_REGENERATE_ENABLED === 'true' ? (() => {
+                const regen = createAddSlideV2RegenerateHooks({
+                  regenerateEnabled: features.slideRefinerEnabled && features.slideComposerEnabled && features.slideComposerAsyncEnabled && !isBuildMutating,
+                  store: addSlideV2Generated,
+                  contextByIndex: () => (studioPartialMetadata ? null : slideContextByIndex),
+                  jobState: jobId => slideComposeJobsRef.current[jobId],
+                  fetchImpl: (url, init) => fetch(url, init),
+                  newJobId: () => crypto.randomUUID(),
+                  captureSessionOwner: captureStudioSlideComposeSessionOwner,
+                  isSessionAdmitted: sessionId => !studioShell || sessionId === questionSubmissionScopeRef.current.sessionId,
+                  selection: () => ({
+                    visualIndex: currentSlideIndexRef.current,
+                    realSlideCount: effectiveSlideCount ?? 0,
+                    jobs: studioShell
+                      ? Object.fromEntries(Object.entries(slideComposeJobsRef.current).filter(([, item]) => item.target_presentation_id === effectivePresentationId))
+                      : slideComposeJobsRef.current,
+                  }),
+                  onAccepted: handleSlideComposerAccepted,
+                })
+                return {
+                  ...regen,
+                  submit: regen.submit
+                    ? async (request: Parameters<NonNullable<typeof regen.submit>>[0]) => (
+                        isBuildMutatingRef.current
+                          ? { ok: false as const, message: BUILD_MUTATING_REASON }
+                          : regen.submit!(request)
+                      )
+                    : undefined,
+                }
+              })() : undefined,
               // PASS2B J2-04 (flag NEXT_PUBLIC_STUDIO_ADD_SLIDE_STATUS): one status line under "Queued", read from the compose-job records the rail
               // already draws (state of this render). "Go to slide" is the go-to a rail thumbnail uses; "Try again" is the rail card's own retry.
               status: STUDIO_ADD_SLIDE_STATUS_ENABLED ? createAddSlideV2StatusSettings({
@@ -8541,6 +8705,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
               }) : undefined,
             } : undefined}
             onTextBoxSelected={(elementId, formatting, selectedComponentType) => {
+              if (isBuildMutatingRef.current) return
               if (CHAT_ELEMENT_EDIT_2_ENABLED && CHAT_ELEMENT_REFINE_ENABLED) chatElementSelectionRef.current = chatElementSelectionFor(elementId, 'TEXT_BOX', currentSlideIndexRef.current, slideStructure?.slides) // CHAT-ELEMENT-EDIT-2: every selection event records the selection (the state-keyed effect above misses a re-click of the element the page already holds)
               if (studioShell) closeStudioFormat()
               if (features.useTextLabsGeneration) {
@@ -8568,6 +8733,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
               }
             }}
             onElementSelected={(elementId, elementType, properties) => {
+              if (isBuildMutatingRef.current) return
               if (CHAT_ELEMENT_EDIT_2_ENABLED && CHAT_ELEMENT_REFINE_ENABLED) chatElementSelectionRef.current = chatElementSelectionFor(elementId, elementType, currentSlideIndexRef.current, slideStructure?.slides) // CHAT-ELEMENT-EDIT-2
               if (studioShell) closeStudioFormat()
               if (features.useTextLabsGeneration && isTextLabsMappable(elementType)) {
@@ -8637,7 +8803,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
             onTemplateOptimizationFailed={handleTemplateOptimizationFailed}
             templateSelectionLocked={templateSelectionLocked}
             templateModeOn={templateModeOn}
-            onTemplateModeChange={(enabled) => { cancelOutlinePreview(); handleTemplateModeChange(enabled) }}
+            onTemplateModeChange={(enabled) => { if (enabled && isBuildMutatingRef.current) return; cancelOutlinePreview(); handleTemplateModeChange(enabled) }}
             templateModeAvailable={Boolean(activeTemplate)}
             {...(studioTemplateWorkspace && composerLibraryEnabled ? { onComposerTemplateAction: runComposerTemplateAction, onOpenComposerLibrary: () => setShowComposerLibrary(true) } : {})}
             templateSnapshot={templateSnapshot}

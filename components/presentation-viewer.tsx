@@ -348,6 +348,8 @@ interface PresentationViewerProps {
   toolbarOffset?: number
   // Generation overlay: keeps viewer mounted but overlays loader
   isGenerating?: boolean
+  // Piece 054: explicit build-write guard independent of the legacy generation overlay
+  isBuildMutating?: boolean
   generatingMode?: 'default' | 'strawman'
   // Build Narration v2: narration-agnostic chrome slots anchored to the slide.
   // ribbon renders above the slide container, footer below it (both plain flex
@@ -708,6 +710,7 @@ export function PresentationViewer({
   connected,
   connecting,
   isGenerating,
+  isBuildMutating = false,
   generatingMode,
   studioIntroReplay,
   stageChrome = null,
@@ -762,6 +765,12 @@ export function PresentationViewer({
   const slideContainerRef = useRef<HTMLDivElement>(null)
   const { toast } = useToast()
   const [isEditMode, setIsEditMode] = useState(false)
+  const BUILD_MUTATING_REASON = 'Available when the build ends.'
+  const buildMutating = Boolean(isBuildMutating || isGenerating)
+  const isBuildMutatingRef = useRef(buildMutating)
+  isBuildMutatingRef.current = buildMutating
+  const isEditModeRef = useRef(isEditMode)
+  isEditModeRef.current = isEditMode
   // Fullscreen slide dimensions (calculated via JS for accuracy)
   const [fullscreenSlideSize, setFullscreenSlideSize] = useState<{ width: number; height: number } | null>(null)
   // Normal-mode slide dimensions (fit-contain via ResizeObserver)
@@ -791,7 +800,7 @@ export function PresentationViewer({
   const presentViewOnlyActiveRef = useRef(false)
   const studioShell = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
   const deckSyncBuildingRef = useRef(false) // DECK-SYNC-TRUTH (NEXT_PUBLIC_STUDIO_DECK_SYNC_TRUTH): a build is in progress; the poll's interval reads it fresh, as the poll effect does not list isGenerating
-  deckSyncBuildingRef.current = !studioShell || Boolean(isGenerating) || Boolean(studioPartialArtifact) // DECK-SYNC-TRUTH: outside the Studio shell, and while a build runs (isGenerating, or the partial artifact that also carries the rail's mid-build plan), the grow-only floor stays
+  deckSyncBuildingRef.current = !studioShell || Boolean(isGenerating) || Boolean(studioPartialArtifact) || buildMutating // DECK-SYNC-TRUTH: outside the Studio shell, and while a build runs (isGenerating, or the partial artifact that also carries the rail's mid-build plan), the grow-only floor stays
   // PASS2 #5 (flag NEXT_PUBLIC_STUDIO_TOOLBAR_CLEANUP, exact "true", default off, Studio shell only): the toolbar loses its
   // dead "Templates — coming soon" control, and Present moves from the slide footer to the end of the authoring strip, as in
   // the mockup. Off: the toolbar and footer are exactly as before.
@@ -932,7 +941,7 @@ export function PresentationViewer({
   // Version history panel state
   const [showVersionHistory, setShowVersionHistory] = useState(false)
   const [showPresentationSettings, setShowPresentationSettings] = useState(false)
-  useEffect(() => { if (process.env.NEXT_PUBLIC_STUDIO_CHAT_PARITY_IDENTITY !== 'true') return; let bus: typeof import('@/lib/studio-chat-parity').chatParityBus | null = null; void import('@/lib/studio-chat-parity').then(mod => { bus = mod.chatParityBus; bus.openMaster = () => setShowPresentationSettings(true) }); return () => { if (bus) bus.openMaster = null } }, []) // CHAT-PARITY (NEXT_PUBLIC_STUDIO_CHAT_PARITY_IDENTITY, read inline): a chat footer / logo request opens the Master panel, the Show menu's own "Master…"; the bus is loaded inside the gated effect so the viewer's proofs see no new import
+  useEffect(() => { if (process.env.NEXT_PUBLIC_STUDIO_CHAT_PARITY_IDENTITY !== 'true') return; let bus: typeof import('@/lib/studio-chat-parity').chatParityBus | null = null; void import('@/lib/studio-chat-parity').then(mod => { bus = mod.chatParityBus; bus.openMaster = () => { if (isBuildMutatingRef.current) return; setShowPresentationSettings(true) } }); return () => { if (bus) bus.openMaster = null } }, []) // CHAT-PARITY (NEXT_PUBLIC_STUDIO_CHAT_PARITY_IDENTITY, read inline): a chat footer / logo request opens the Master panel, the Show menu's own "Master…"; the bus is loaded inside the gated effect so the viewer's proofs see no new import
   // CHAT-PARITY-VIEWER (NEXT_PUBLIC_STUDIO_CHAT_PARITY_COMMANDS, default off, with NEXT_PUBLIC_STUDIO_CHAT_COMMANDS, NEXT_PUBLIC_STUDIO_CHAT_CLEAN and the Studio shell): the composer's "/" commands drive this viewer through ONE small bus (lib/studio-chat-parity-viewer.ts). The refs are plain; nothing below reads or loads anything with the flags off.
   const chatParityViewerLive = useRef<import('@/lib/studio-chat-parity-viewer').ViewerHandle | null>(null) // CHAT-PARITY-VIEWER: this render's { state, actions }: the state is what the buttons read, each action calls the handler the matching button calls
   const chatParityViewerMod = useRef<typeof import('@/lib/studio-chat-parity-viewer') | null>(null) // CHAT-PARITY-VIEWER: the bus module, once the gated effect below has loaded it
@@ -962,7 +971,7 @@ export function PresentationViewer({
     isBlankPresentation,
     templateModeOn,
   })
-  const canSaveTemplate = !studioPartialArtifact && templateSaveGate.canSave
+  const canSaveTemplate = !studioPartialArtifact && !buildMutating && templateSaveGate.canSave
   // PASS2D A3 (NEXT_PUBLIC_STUDIO_THEME_BLANK_NOTE, default off): what the Theme dialog says on the blank canvas. Null with the flag off, and then the dialog gets no new prop.
   const themeBlankCopy = themeBlankNote(STUDIO_THEME_BLANK_NOTE_ENABLED, isBlankPresentation)
   const resolvedTemplateSavePresentationId = studioPartialArtifact ? null : templateSaveGate.sourcePresentationId
@@ -1045,6 +1054,30 @@ export function PresentationViewer({
   }
   const studioFormatBusyRef = useRef(studioFormatBusy)
   studioFormatBusyRef.current = studioFormatBusy
+  // Piece 054: close viewer mutation panels/dialogs and exit edit mode on entry into buildMutating.
+  const prevBuildMutatingRef = useRef(false)
+  useEffect(() => {
+    const entered = buildMutating && !prevBuildMutatingRef.current
+    prevBuildMutatingRef.current = buildMutating
+    if (!entered) return
+    studioDeleteDialogRef.current = null
+    setShowDeleteDialog(false)
+    setSlidesToDelete(null)
+    setShowTemplateSave(false)
+    setShowTemplateIngest(false)
+    setShowPresentationSettings(false)
+    setShowThemePanel(false)
+    setShowVersionHistory(false)
+    setToolbarTemplateMenuOpen(false)
+    setToolbarTemplatePickerOpen(false)
+    studioFormatSelectionRef.current = null
+    setStudioFormatSelection(null)
+    if (isEditModeRef.current) {
+      if (iframeRef.current) postCommand(iframeRef.current, 'exitEditMode')
+      setIsEditMode(false)
+      onEditModeChangeRef.current?.(false)
+    }
+  }, [buildMutating])
   const onThumbnailInvalidatedRef = useRef(onThumbnailInvalidated)
   onThumbnailInvalidatedRef.current = onThumbnailInvalidated
   // F8/S-03 rail identity: the post-ack closures below re-read Layout's slide inventory through this.
@@ -1143,6 +1176,7 @@ export function PresentationViewer({
     }
   }, [studioShell, captureStudioNativeSlideFrame, studioCallCanvas, retireStudioCallFrame]) // STUDIO-COMP3-CALL-TILE: navigation deps
   const beginStudioNativeSlideMutation = useCallback((operation = 'slide change') => {
+    if (isBuildMutatingRef.current) return null
     const frame = captureStudioNativeSlideFrame()
     if (!frame) return null
     if (!studioShell) return {
@@ -1411,7 +1445,7 @@ export function PresentationViewer({
     isEditMode, isSaving, saveStatus, isSlideMutationPending, composeJobs.length,
     nativeSnapshotSafetyRevision, nativeReadySource])
   useEffect(() => {
-    if (!studioShell || !viewerIsReady || !studioWorkflowRequest || handledWorkflowRef.current === studioWorkflowRequest.key) return
+    if (!studioShell || !viewerIsReady || !studioWorkflowRequest || buildMutating || isBuildMutatingRef.current || handledWorkflowRef.current === studioWorkflowRequest.key) return
     handledWorkflowRef.current = studioWorkflowRequest.key
     if (studioWorkflowRequest.action === 'master') setShowPresentationSettings(true)
     if (studioWorkflowRequest.action === 'theme' && !templateModeOn) setShowThemePanel(true)
@@ -1419,7 +1453,7 @@ export function PresentationViewer({
       setToolbarTemplateMenuOpen(true)
       setToolbarTemplatePickerOpen(!templateSelectionLocked)
     }
-  }, [studioShell, viewerIsReady, studioWorkflowRequest, templateBuilderEnabled, templateSelectionLocked, templateModeOn])
+  }, [studioShell, viewerIsReady, studioWorkflowRequest, templateBuilderEnabled, templateSelectionLocked, templateModeOn, buildMutating])
 
   // Theme — read from next-themes (canonical theme source, shared with
   // the profile-menu's "Dark Mode" toggle). Used inside the Mode dropdown.
@@ -1726,13 +1760,20 @@ export function PresentationViewer({
     templateModeOn,
     slideMutationPending: isSlideMutationPending,
     tabPausedHint: studioTabPausedHint,
-    building: Boolean(isGenerating),
+    building: buildMutating,
     disabledReasons: STUDIO_DISABLED_REASONS_ENABLED,
   })
-  const railAddSlide = railAddSlideGate && addSlideV2Settings ? { ...railAddSlideGate, onOpen: () => addSlideV2Settings.onPanelOpenChange(true) } : undefined
+  const railAddSlide = railAddSlideGate && addSlideV2Settings
+    ? {
+        ...railAddSlideGate,
+        reason: buildMutating ? BUILD_MUTATING_REASON : railAddSlideGate.reason,
+        onOpen: () => { if (isBuildMutatingRef.current) return; addSlideV2Settings.onPanelOpenChange(true) },
+      }
+    : undefined
 
   // Toggle grid overlay via postMessage (fire-and-forget to avoid timeout on hide)
   const handleToggleGrid = useCallback(() => {
+    if (isBuildMutatingRef.current) return
     if (!iframeRef.current) return
     const nextActive = !isGridActive
     setIsGridActive(nextActive)
@@ -1742,6 +1783,7 @@ export function PresentationViewer({
 
   // Toggle border highlight via postMessage
   const handleToggleBorders = useCallback(async () => {
+    if (isBuildMutatingRef.current) return
     if (!iframeRef.current) return
     try {
       if (isBordersActive) {
@@ -1758,6 +1800,7 @@ export function PresentationViewer({
 
   // Toggle edit mode via postMessage (button version)
   const handleToggleEditModeButton = useCallback(async (requestedMode?: boolean) => {
+    if (requestedMode !== false && isBuildMutatingRef.current) return
     if (!iframeRef.current) return
     try {
       if (studioShell) {
@@ -1977,6 +2020,7 @@ export function PresentationViewer({
   // Force save handler (for Ctrl+S and retry on error)
   // IMPORTANT: Must be declared BEFORE the keyboard shortcuts useEffect that references it
   const handleForceSave = useCallback(async () => {
+    if (isBuildMutatingRef.current) return
     if (!iframeRef.current) return
     const interaction = studioShell ? beginStudioViewerInteraction() : null
     const request = {}
@@ -2014,7 +2058,7 @@ export function PresentationViewer({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!iframeRef.current) return
-      if (isGenerating) return
+      if (isGenerating || isBuildMutatingRef.current) return
       if (studioShell && !shouldHandleStudioCanvasShortcut(e)) return
 
       // Only handle if not in an input/textarea
@@ -2102,6 +2146,7 @@ export function PresentationViewer({
     expectedIframe?: HTMLIFrameElement,
     isCurrent?: () => boolean,
   ): Promise<boolean> => {
+    if (isBuildMutatingRef.current) return false
     const interaction = studioShell && !isCurrent ? beginStudioViewerInteraction() : null
     const isAccepted = () => (!interaction || interaction.isCurrent()) && (!isCurrent || isCurrent())
     if (!isAccepted()) return false
@@ -2139,6 +2184,7 @@ export function PresentationViewer({
   }, [studioShell, isEditMode, onEditModeChange, beginStudioViewerInteraction])
 
   const handleSaveChanges = useCallback(async () => {
+    if (isBuildMutatingRef.current) return
     if (!iframeRef.current) return
     const interaction = studioShell ? beginStudioViewerInteraction() : null
     const request = {}
@@ -2165,6 +2211,7 @@ export function PresentationViewer({
   }, [onEditModeChange, studioShell, beginStudioViewerInteraction])
 
   const handleCancelEdits = useCallback(async () => {
+    if (isBuildMutatingRef.current) return
     if (!iframeRef.current) return
 
     // Confirm before canceling
@@ -2185,6 +2232,7 @@ export function PresentationViewer({
 
   // Add slide handler
   const handleAddSlide = useCallback(async (layoutId: SlideLayoutType, options?: { position?: number; backgroundColor?: string }) => {
+    if (isBuildMutatingRef.current) return
     const expectedOwner = renderSlideMutationOwner
     const expectedMountGeneration = slideMutationMountRef.current.generation
     const capturedFrame = studioShell ? captureStudioNativeSlideFrame() : null
@@ -2557,6 +2605,7 @@ export function PresentationViewer({
 
   // Open delete dialog for single slide
   const handleOpenDeleteDialog = useCallback((slideIndex: number) => {
+    if (isBuildMutatingRef.current) return
     const indices = [slideIndex]
     if (studioShell) {
       if (slideMutationPendingRef.current) return
@@ -2572,6 +2621,7 @@ export function PresentationViewer({
 
   // Open delete dialog for multiple slides (bulk delete)
   const handleOpenBulkDeleteDialog = useCallback((slideIndices: number[]) => {
+    if (isBuildMutatingRef.current) return
     if (slideIndices.length === 0) return
     // Cannot delete all slides
     if (slideIndices.length >= totalSlides) {
@@ -2610,6 +2660,7 @@ export function PresentationViewer({
 
   // Confirm delete slide(s) - uses bulk deleteSlides endpoint
   const handleConfirmDelete = useCallback(async () => {
+    if (isBuildMutatingRef.current) return
     if (!slidesToDelete || slidesToDelete.length === 0 || !iframeRef.current) return
     const dialog = studioDeleteDialogRef.current
     if (studioShell && (!dialog || !dialog.open || dialog.submitted
@@ -2747,7 +2798,7 @@ export function PresentationViewer({
       })
     } finally { mutation.release() }
   }, [toast, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation])
-  const replacePicture = useStudioReplacePicture({ enabled: STUDIO_REPLACE_SLIDE_PICTURE_ENABLED && studioShell, deckOpen: Boolean(approvedPresentationUrl && presentationId), viewerReady: viewerIsReady, presenting: isFullscreen, presentationId, frameUrl: approvedPresentationUrl, activeVersion, currentSlide, railSlideId: slideThumbnails[currentSlide - 1]?.slideId ?? null, railSlideTitle: slideThumbnails[currentSlide - 1]?.title ?? null, tabPausedHint: studioTabPausedHint, templateMode: templateModeOn, building: Boolean(isGenerating || studioPartialArtifact), studioBusy: Boolean(studioFormatBusy), composeJobs, mutationPending: isSlideMutationPending, send: sendCommand, getIframe: () => iframeRef.current, begin: beginStudioNativeSlideMutation, isTrustedReply: (event, frame) => VIEWER_ORIGIN !== null && !LAYOUT_URL_CONFIG_ERROR && isTrustedLayoutViewerMessage(event, frame, VIEWER_ORIGIN), afterReplace: () => { reportDeckChange('element'); if (presentationId) onThumbnailInvalidatedRef.current?.(presentationId); slideRailRefreshRef.current() }, onReloadDeck: onReplacePictureReloadDeck }) // REPLACE-PICTURE (NEXT_PUBLIC_STUDIO_REPLACE_SLIDE_PICTURE): the Replace picture action for the slide on screen; off, it reads and sends nothing
+  const replacePicture = useStudioReplacePicture({ enabled: STUDIO_REPLACE_SLIDE_PICTURE_ENABLED && studioShell, deckOpen: Boolean(approvedPresentationUrl && presentationId), viewerReady: viewerIsReady, presenting: isFullscreen, presentationId, frameUrl: approvedPresentationUrl, activeVersion, currentSlide, railSlideId: slideThumbnails[currentSlide - 1]?.slideId ?? null, railSlideTitle: slideThumbnails[currentSlide - 1]?.title ?? null, tabPausedHint: studioTabPausedHint, templateMode: templateModeOn, building: Boolean(isGenerating || studioPartialArtifact || buildMutating), studioBusy: Boolean(studioFormatBusy), composeJobs, mutationPending: isSlideMutationPending, send: sendCommand, getIframe: () => iframeRef.current, begin: beginStudioNativeSlideMutation, isTrustedReply: (event, frame) => VIEWER_ORIGIN !== null && !LAYOUT_URL_CONFIG_ERROR && isTrustedLayoutViewerMessage(event, frame, VIEWER_ORIGIN), afterReplace: () => { reportDeckChange('element'); if (presentationId) onThumbnailInvalidatedRef.current?.(presentationId); slideRailRefreshRef.current() }, onReloadDeck: onReplacePictureReloadDeck }) // REPLACE-PICTURE (NEXT_PUBLIC_STUDIO_REPLACE_SLIDE_PICTURE): the Replace picture action for the slide on screen; off, it reads and sends nothing
 
   // Reorder slides handler
   const handleReorderSlides = useCallback(async (fromIndex: number, toIndex: number) => {
@@ -2796,6 +2847,7 @@ export function PresentationViewer({
 
   // Text Formatting handler
   const handleFormatText = useCallback(async (params: FormatTextParams): Promise<boolean> => {
+    if (isBuildMutatingRef.current) return false
     if (!iframeRef.current) {
       toast({
         title: 'Error',
@@ -2825,6 +2877,7 @@ export function PresentationViewer({
 
   // Table insertion handler - opens panel for AI table generation
   const handleInsertTable = useCallback(async (rows: number, cols: number): Promise<void> => {
+    if (isBuildMutatingRef.current) return
     // Auto-enter edit mode if needed
     if (!await ensureEditMode()) {
       toast({
@@ -2885,6 +2938,7 @@ export function PresentationViewer({
 
   // Chart insertion handler - opens panel for AI chart generation
   const handleInsertChart = useCallback(async (params: InsertChartParams): Promise<void> => {
+    if (isBuildMutatingRef.current) return
     // Auto-enter edit mode if needed
     if (!await ensureEditMode()) {
       toast({
@@ -2952,6 +3006,7 @@ export function PresentationViewer({
 
   // Image insertion handler
   const handleInsertImage = useCallback(async (): Promise<void> => {
+    if (isBuildMutatingRef.current) return
     // Auto-enter edit mode if needed
     if (!await ensureEditMode()) {
       toast({
@@ -3010,6 +3065,7 @@ export function PresentationViewer({
 
   // Infographic insertion handler
   const handleInsertInfographic = useCallback(async (): Promise<void> => {
+    if (isBuildMutatingRef.current) return
     // Auto-enter edit mode if needed
     if (!await ensureEditMode()) {
       toast({
@@ -3068,6 +3124,7 @@ export function PresentationViewer({
 
   // Diagram insertion handler
   const handleInsertDiagram = useCallback(async (): Promise<void> => {
+    if (isBuildMutatingRef.current) return
     // Auto-enter edit mode if needed
     if (!await ensureEditMode()) {
       toast({
@@ -3130,6 +3187,7 @@ export function PresentationViewer({
 
   // Insert text box handler
   const handleInsertTextBox = useCallback(async () => {
+    if (isBuildMutatingRef.current) return
     // Auto-enter edit mode if needed
     if (!await ensureEditMode()) {
       toast({
@@ -3173,6 +3231,7 @@ export function PresentationViewer({
 
   // Delete text box handler
   const handleDeleteTextBox = useCallback(async () => {
+    if (isBuildMutatingRef.current) return
     if (!selectedTextBoxId || !iframeRef.current) return
 
     try {
@@ -3225,6 +3284,7 @@ export function PresentationViewer({
     sectionId: string,
     content: string
   ): Promise<boolean> => {
+    if (isBuildMutatingRef.current) return false
     if (!iframeRef.current) {
       toast({
         title: 'Error',
@@ -3260,6 +3320,9 @@ export function PresentationViewer({
 
   // Send text box command to iframe (for TextBoxFormatPanel)
   const handleSendTextBoxCommand = useCallback(async (action: string, params: Record<string, any>) => {
+    if (isBuildMutatingRef.current) {
+      throw new Error(BUILD_MUTATING_REASON)
+    }
     if (!iframeRef.current) {
       throw new Error('Iframe not ready')
     }
@@ -3284,10 +3347,14 @@ export function PresentationViewer({
     }
 
     const commandType = getCommandType(action)
-    if (studioShell && ![
+    const isReadOnlyElementCommand = [
       'getElementGeometry', 'getSlideGenerationContext', 'getTemplateSlotCatalog',
       'getElementThemeVariants', 'getSelectionInfo',
-    ].includes(action)) viewerInteractionIntentRef.current += 1
+    ].includes(action)
+    if (!isReadOnlyElementCommand && isBuildMutatingRef.current) {
+      throw new Error(BUILD_MUTATING_REASON)
+    }
+    if (studioShell && !isReadOnlyElementCommand) viewerInteractionIntentRef.current += 1
 
     if (STUDIO_SLIDE_OPS_VIA_VIEWER_ENABLED && isSlideOpViewerAction(action)) { // SLIDE-OPS-VIA-VIEWER: the slide panel's duplicate / delete / layout change are the viewer's own commands
       const loadRevisionAtSend = studioComposeLoadRevisionRef.current // SLIDE-OPS-VIA-VIEWER: the frame lifetime when the command goes out
@@ -3402,6 +3469,7 @@ export function PresentationViewer({
   }, [presentationId, currentSlide, triggerIframeRefresh, studioShell])
 
   const captureStudioElementGeneration = useCallback((): StudioElementGenerationLease | null => {
+    if (isBuildMutatingRef.current) return null
     const owner = renderSlideMutationOwner
     const mode = studioFormatModeRef.current
     const safety = getStudioIntroductionSafety()
@@ -3413,7 +3481,7 @@ export function PresentationViewer({
     let retired = false
     const isCurrent = () => {
       if (retired) return false
-      const current = frame.isCurrent() && studioFormatModeRef.current === mode
+      const current = !isBuildMutatingRef.current && frame.isCurrent() && studioFormatModeRef.current === mode
         && !mode.enabled && getStudioIntroductionSafety().ready
       if (!current) retired = true
       return current
@@ -3810,6 +3878,7 @@ export function PresentationViewer({
   ])
 
   const handleFullscreen = useCallback(async () => {
+    if (!isFullscreenRef.current && !document.fullscreenElement && isBuildMutatingRef.current) return
     const targetContainer = containerRef.current
     if (!targetContainer) return
     const interaction = studioShell ? beginStudioViewerInteraction() : null
@@ -3880,19 +3949,19 @@ export function PresentationViewer({
   // CHAT-PARITY-VIEWER: the state the buttons read, and the handlers they call, for the "/" commands (flag off: null, and no effect below does anything).
   const chatParityViewerOn = studioShell && process.env.NEXT_PUBLIC_STUDIO_CHAT_COMMANDS === 'true' && process.env.NEXT_PUBLIC_STUDIO_CHAT_CLEAN === 'true' && process.env.NEXT_PUBLIC_STUDIO_CHAT_PARITY_COMMANDS === 'true' // CHAT-PARITY-VIEWER
   chatParityViewerLive.current = !chatParityViewerOn ? null : { // CHAT-PARITY-VIEWER
-    state: { ready: viewerIsReady, slideCount: totalSlides, slide: currentSlide, editing: isEditMode, grid: isGridActive, borders: isBordersActive, rail: railShown, presenting: isFullscreen, building: Boolean(isGenerating), // CHAT-PARITY-VIEWER
-      slideReason: studioToolbarDisabledReason('add-slide', { tabPausedHint: studioTabPausedHint, viewerIsReady, templateModeOn, slideMutationPending: isSlideMutationPending }), save: isSaving ? 'saving' : saveStatus, // CHAT-PARITY-VIEWER
+    state: { ready: viewerIsReady, slideCount: totalSlides, slide: currentSlide, editing: isEditMode, grid: isGridActive, borders: isBordersActive, rail: railShown, presenting: isFullscreen, building: Boolean(isGenerating || isBuildMutatingRef.current), // CHAT-PARITY-VIEWER
+      slideReason: isBuildMutatingRef.current ? BUILD_MUTATING_REASON : studioToolbarDisabledReason('add-slide', { tabPausedHint: studioTabPausedHint, viewerIsReady, templateModeOn, slideMutationPending: isSlideMutationPending }), save: isSaving ? 'saving' : saveStatus, // CHAT-PARITY-VIEWER
       version: { active: activeVersion ?? 'blank', has: ['blank', ...(strawmanPreviewUrl ? ['strawman' as const] : []), ...(finalPresentationUrl ? ['final' as const] : [])] } }, // CHAT-PARITY-VIEWER
-    actions: { goTo: handleGoToSlide, next: handleNextSlide, prev: handlePrevSlide, present: handleFullscreen, toggleGrid: handleToggleGrid, toggleBorders: handleToggleBorders, save: handleSaveChanges, discard: handleCancelEdits, // CHAT-PARITY-VIEWER
-      addBlank: (position: number) => chatParityViewerMod.current?.addBlankSlide(handleAddSlide, position, ADD_SLIDE_V2_ENABLED ? addSlideV2Settings : undefined, currentSlide), // CHAT-PARITY-VIEWER
-      changeLayout: async (index: number, layout: string) => { chatParityLayoutDone.current = false; await handleChangeLayout(index, layout as SlideLayoutType); return chatParityLayoutDone.current }, // CHAT-PARITY-VIEWER
-      setEditing: (editing: boolean) => handleToggleEditModeButton(editing), setVersion: (version: 'blank' | 'strawman' | 'final') => onVersionSwitch?.(version), // CHAT-PARITY-VIEWER
+    actions: { goTo: handleGoToSlide, next: handleNextSlide, prev: handlePrevSlide, present: () => { if (!isFullscreenRef.current && isBuildMutatingRef.current) return; return handleFullscreen() }, toggleGrid: () => { if (isBuildMutatingRef.current) return; handleToggleGrid() }, toggleBorders: () => { if (isBuildMutatingRef.current) return; return handleToggleBorders() }, save: () => { if (isBuildMutatingRef.current) return; return handleSaveChanges() }, discard: () => { if (isBuildMutatingRef.current) return; return handleCancelEdits() }, // CHAT-PARITY-VIEWER
+      addBlank: (position: number) => isBuildMutatingRef.current ? Promise.resolve(false) : chatParityViewerMod.current?.addBlankSlide(handleAddSlide, position, ADD_SLIDE_V2_ENABLED ? addSlideV2Settings : undefined, currentSlide), // CHAT-PARITY-VIEWER
+      changeLayout: async (index: number, layout: string) => { if (isBuildMutatingRef.current) return false; chatParityLayoutDone.current = false; await handleChangeLayout(index, layout as SlideLayoutType); return chatParityLayoutDone.current }, // CHAT-PARITY-VIEWER
+      setEditing: (editing: boolean) => { if (editing && isBuildMutatingRef.current) return Promise.resolve(); return handleToggleEditModeButton(editing) }, setVersion: (version: 'blank' | 'strawman' | 'final') => onVersionSwitch?.(version), // CHAT-PARITY-VIEWER
       setRail: (show: boolean) => { if (show !== railShown) handleToggleOverview() } } } // CHAT-PARITY-VIEWER: the rail button's own handler (it reveals a rail a panel folded away, else flips the user's show / hide choice), only when the rail is not already as asked
   useEffect(() => { if (!chatParityViewerOn) return; let off: (() => void) | null = null; let live = true; void import('@/lib/studio-chat-parity-viewer').then(mod => { if (!live) return; chatParityViewerMod.current = mod; off = mod.registerViewer(() => chatParityViewerLive.current) }); return () => { live = false; off?.() } }, [chatParityViewerOn]) // CHAT-PARITY-VIEWER
   useEffect(() => { if (chatParityViewerOn) chatParityViewerMod.current?.publishViewerState() }) // CHAT-PARITY-VIEWER: after every commit; the bus tells the composer only when the state it shows changed
   chatParityWorkspaceLive.current = !chatParityViewerOn ? null : { // CHAT-PARITY-WORKSPACE (same gate as the viewer commands above): the Template menu's Template Mode item, for /template-mode
-    state: { mode: { builder: Boolean(templateBuilderEnabled), on: templateModeOn, available: templateModeAvailable, blocked: studioToolbarDisabledReason('template', { tabPausedHint: studioTabPausedHint, viewerIsReady, templateModeOn, slideMutationPending: isSlideMutationPending }) } }, // CHAT-PARITY-WORKSPACE: drawn with the templates feature; the Template button's own reason (the viewer loading, a paused tab); available = a template is chosen
-    actions: { setTemplateMode: (on: boolean) => { if (studioShell) viewerInteractionIntentRef.current += 1; onTemplateModeChange?.(on) } } } // CHAT-PARITY-WORKSPACE: the item's own click, asked for the mode wanted (the same intent bump, the same page callback)
+    state: { mode: { builder: Boolean(templateBuilderEnabled), on: templateModeOn, available: templateModeAvailable, blocked: isBuildMutatingRef.current ? BUILD_MUTATING_REASON : studioToolbarDisabledReason('template', { tabPausedHint: studioTabPausedHint, viewerIsReady, templateModeOn, slideMutationPending: isSlideMutationPending }) } }, // CHAT-PARITY-WORKSPACE: drawn with the templates feature; the Template button's own reason (the viewer loading, a paused tab); available = a template is chosen
+    actions: { setTemplateMode: (on: boolean) => { if (on && isBuildMutatingRef.current) return; if (studioShell) viewerInteractionIntentRef.current += 1; onTemplateModeChange?.(on) } } } // CHAT-PARITY-WORKSPACE: the item's own click, asked for the mode wanted (the same intent bump, the same page callback)
   useEffect(() => { if (!chatParityViewerOn) return; let off: (() => void) | null = null; let live = true; void import('@/lib/studio-chat-parity-workspace').then(mod => { if (!live) return; chatParityWorkspaceMod.current = mod; off = mod.registerWorkspacePart('viewer', () => chatParityWorkspaceLive.current) }); return () => { live = false; off?.() } }, [chatParityViewerOn]) // CHAT-PARITY-WORKSPACE
   useEffect(() => { if (chatParityViewerOn) chatParityWorkspaceMod.current?.publishWorkspaceState() }) // CHAT-PARITY-WORKSPACE: after every commit; the bus tells the composer only when the merged state it shows changed
 
@@ -4047,6 +4116,7 @@ export function PresentationViewer({
       if (typeof type !== 'string' || !isLayoutViewerEvent(type)) return
 
       if (isDiagramRendererStateEvent(type)) {
+        if (isBuildMutatingRef.current) return
         const update = parseDiagramRendererStateUpdate(event.data)
         if (!update) return
         if (studioShell) viewerInteractionIntentRef.current += 1
@@ -4101,6 +4171,7 @@ export function PresentationViewer({
         event.data.elementId &&
         (event.data.componentType || event.data.elementType)
       ) {
+        if (isBuildMutatingRef.current) return
         onRefineElementRequested?.({
           elementId: String(event.data.elementId),
           elementType: String(event.data.elementType || event.data.componentType),
@@ -4166,6 +4237,7 @@ export function PresentationViewer({
 
       // Handle text box selection - auto-enter edit mode
       if (event.data.type === 'textBoxSelected') {
+        if (isBuildMutatingRef.current) return
         const elementId = event.data.elementId
         const formatting = event.data.formatting as TextBoxFormatting | null
         const componentType = typeof event.data.componentType === 'string'
@@ -4210,6 +4282,7 @@ export function PresentationViewer({
 
       // Handle element selection - auto-enter edit mode and show format panel
       if (event.data.type === 'elementSelected') {
+        if (isBuildMutatingRef.current) return
         const elementId = event.data.elementId as string
         const elementType = event.data.elementType as ElementType
         const properties = event.data.properties as ElementProperties
@@ -4260,6 +4333,7 @@ export function PresentationViewer({
       if (!VIEWER_ORIGIN || LAYOUT_URL_CONFIG_ERROR || !isTrustedLayoutViewerMessage(event, iframeRef.current, VIEWER_ORIGIN)) return
 
       if (event.data.type === 'elementMoved' || event.data.action === 'elementMoved') {
+        if (isBuildMutatingRef.current) return
         const elementId = event.data.elementId as string
         const position = event.data.position || event.data
         const gridRow = position.gridRow as string
@@ -4282,6 +4356,12 @@ export function PresentationViewer({
       if (!VIEWER_ORIGIN || LAYOUT_URL_CONFIG_ERROR || !isTrustedLayoutViewerMessage(event, iframeRef.current, VIEWER_ORIGIN)) return
       if (event.data?.type !== 'editModeChanged' || typeof event.data.isEditing !== 'boolean') return
       const nextEditing = event.data.isEditing
+      if (nextEditing && isBuildMutatingRef.current) {
+        if (iframeRef.current) postCommand(iframeRef.current, 'exitEditMode')
+        setIsEditMode(false)
+        onEditModeChangeRef.current?.(false)
+        return
+      }
       setIsEditMode(nextEditing)
       onEditModeChangeRef.current?.(nextEditing)
       debugLog(`✏️ Edit mode changed by viewer: ${nextEditing ? 'ON' : 'OFF'}`)
@@ -4317,56 +4397,56 @@ export function PresentationViewer({
           {
             label: 'Table',
             icon: Grid2x2,
-            disabled: !viewerIsReady,
-            action: () => onOpenGenerationPanel ? onOpenGenerationPanel('TABLE') : handleInsertTable(3, 3),
+            disabled: !viewerIsReady || buildMutating,
+            action: () => { if (isBuildMutatingRef.current) return; return onOpenGenerationPanel ? onOpenGenerationPanel('TABLE') : handleInsertTable(3, 3) },
           },
           {
             label: 'Metrics',
             icon: TrendingUp,
-            disabled: !viewerIsReady || !onOpenGenerationPanel,
-            action: () => onOpenGenerationPanel?.('METRICS'),
+            disabled: !viewerIsReady || !onOpenGenerationPanel || buildMutating,
+            action: () => { if (isBuildMutatingRef.current) return; onOpenGenerationPanel?.('METRICS') },
           },
           {
             label: 'Chart',
             icon: BarChart3,
-            disabled: !viewerIsReady,
-            action: () => onOpenGenerationPanel ? onOpenGenerationPanel('CHART') : handleInsertChart({ type: 'bar' }),
+            disabled: !viewerIsReady || buildMutating,
+            action: () => { if (isBuildMutatingRef.current) return; return onOpenGenerationPanel ? onOpenGenerationPanel('CHART') : handleInsertChart({ type: 'bar' }) },
           },
           {
             label: 'Text Box',
             icon: Type,
-            disabled: !viewerIsReady,
-            action: () => onOpenGenerationPanel ? onOpenGenerationPanel('TEXT_BOX') : handleInsertTextBox(),
+            disabled: !viewerIsReady || buildMutating,
+            action: () => { if (isBuildMutatingRef.current) return; return onOpenGenerationPanel ? onOpenGenerationPanel('TEXT_BOX') : handleInsertTextBox() },
           },
           {
             label: 'Image',
             icon: Image,
-            disabled: !viewerIsReady,
-            action: () => onOpenGenerationPanel ? onOpenGenerationPanel('IMAGE') : handleInsertImage(),
+            disabled: !viewerIsReady || buildMutating,
+            action: () => { if (isBuildMutatingRef.current) return; return onOpenGenerationPanel ? onOpenGenerationPanel('IMAGE') : handleInsertImage() },
           },
           {
             label: 'Icon / Label',
             icon: Tag,
-            disabled: !viewerIsReady || !onOpenGenerationPanel,
-            action: () => onOpenGenerationPanel?.('ICON_LABEL'),
+            disabled: !viewerIsReady || !onOpenGenerationPanel || buildMutating,
+            action: () => { if (isBuildMutatingRef.current) return; onOpenGenerationPanel?.('ICON_LABEL') },
           },
           {
             label: 'Shape',
             icon: Pentagon,
-            disabled: !viewerIsReady || !onOpenGenerationPanel,
-            action: () => onOpenGenerationPanel?.('SHAPE'),
+            disabled: !viewerIsReady || !onOpenGenerationPanel || buildMutating,
+            action: () => { if (isBuildMutatingRef.current) return; onOpenGenerationPanel?.('SHAPE') },
           },
           {
             label: 'Infographic',
             icon: LayoutGrid,
-            disabled: !viewerIsReady,
-            action: () => onOpenGenerationPanel ? onOpenGenerationPanel('INFOGRAPHIC') : handleInsertInfographic(),
+            disabled: !viewerIsReady || buildMutating,
+            action: () => { if (isBuildMutatingRef.current) return; return onOpenGenerationPanel ? onOpenGenerationPanel('INFOGRAPHIC') : handleInsertInfographic() },
           },
           {
             label: 'Diagram',
             icon: GitBranch,
-            disabled: !viewerIsReady,
-            action: () => onOpenGenerationPanel ? onOpenGenerationPanel('DIAGRAM') : handleInsertDiagram(),
+            disabled: !viewerIsReady || buildMutating,
+            action: () => { if (isBuildMutatingRef.current) return; return onOpenGenerationPanel ? onOpenGenerationPanel('DIAGRAM') : handleInsertDiagram() },
           },
         ]
         // PASS2 #6 (flag NEXT_PUBLIC_STUDIO_ELEMENT_GALLERY, default off): the Add Element picker as a card gallery in the
@@ -4414,12 +4494,19 @@ export function PresentationViewer({
 
         // PASS2 #5: with the flag on (normal Studio viewer) Present closes the authoring strip instead of sitting in the slide footer.
         const presentInStrip = studioToolbarCleanup && !isFullscreen
-        const presentControl = (
+        const presentBlocked = buildMutating && !isFullscreen
+        const buildGuardWrap = (control: React.ReactNode, label: string, blocked: boolean = buildMutating) =>
+          !blocked
+            ? control
+            : STUDIO_DISABLED_REASONS_ENABLED
+              ? <StudioDisabledReason reason={BUILD_MUTATING_REASON} label={label} tabPaused={false} portalContainer={toolbarDropdownPortalContainer}>{control}</StudioDisabledReason>
+              : <span title={BUILD_MUTATING_REASON} data-studio-build-mutating="true" className="inline-flex [&_button]:pointer-events-none">{control}</span>
+        const presentControl = buildGuardWrap(
               <button
-                onClick={handleFullscreen}
-                disabled={!viewerIsReady}
+                onClick={() => { if (!isFullscreenRef.current && isBuildMutatingRef.current) return; void handleFullscreen() }}
+                disabled={!viewerIsReady || presentBlocked}
                 className={cn(toolbarButtonClass, toolbarBtnBase)}
-                title={isFullscreen ? "Exit fullscreen (ESC)" : "Present fullscreen"}
+                title={presentBlocked ? BUILD_MUTATING_REASON : isFullscreen ? "Exit fullscreen (ESC)" : "Present fullscreen"}
                 {...(presentInStrip ? { 'data-studio-toolbar-present': 'true' } : {})}
               >
                 {isFullscreen ? (
@@ -4428,7 +4515,9 @@ export function PresentationViewer({
                   <Play className="h-5 w-5" />
                 )}
                 <span className={toolbarLabelClass}>{studioShell ? (isFullscreen ? 'Exit' : 'Present') : 'Play'}</span>
-              </button>
+              </button>,
+              studioShell ? 'Present' : 'Play',
+              presentBlocked,
         )
 
         // NEXT_PUBLIC_STUDIO_ONE_LIVE_TAB: this tab is paused (the session is live in another tab). Undefined/false otherwise, so every
@@ -4440,15 +4529,21 @@ export function PresentationViewer({
         // calls below), now a keyboard tab stop with a tooltip on hover and focus and aria (components/studio-disabled-reason.tsx). The optional
         // kind/label are given by the two picker call sites; reasonWrap does the same for the three buttons that never had a box. Off: the
         // kind/label are ignored and this is exactly the wrapper above.
-        const toolbarReason = (kind: StudioToolbarControl) => studioToolbarDisabledReason(kind, { tabPausedHint: studioTabPausedHint, viewerIsReady, templateModeOn, slideMutationPending: isSlideMutationPending })
+        const toolbarReason = (kind: StudioToolbarControl) => buildMutating
+          ? BUILD_MUTATING_REASON
+          : studioToolbarDisabledReason(kind, { tabPausedHint: studioTabPausedHint, viewerIsReady, templateModeOn, slideMutationPending: isSlideMutationPending })
         const reasonWrap = (control: React.ReactNode, kind: StudioToolbarControl, label: string) => STUDIO_DISABLED_REASONS_ENABLED
           ? <StudioDisabledReason reason={toolbarReason(kind)} label={label} tabPaused={tabPaused} portalContainer={toolbarDropdownPortalContainer}>{control}</StudioDisabledReason>
-          : control
+          : buildMutating
+            ? <span title={BUILD_MUTATING_REASON} data-studio-build-mutating="true" className="inline-flex [&_button]:pointer-events-none">{control}</span>
+            : control
         const tabPausedWrap = (control: React.ReactNode, kind?: StudioToolbarControl, label?: string) => STUDIO_DISABLED_REASONS_ENABLED && kind && label
           ? reasonWrap(control, kind, label)
-          : tabPaused
-          ? <span title={studioTabPausedHint} data-studio-tab-paused="true" className="inline-flex [&_button]:pointer-events-none">{control}</span>
-          : control
+          : buildMutating
+            ? <span title={BUILD_MUTATING_REASON} data-studio-build-mutating="true" className="inline-flex [&_button]:pointer-events-none">{control}</span>
+            : tabPaused
+              ? <span title={studioTabPausedHint} data-studio-tab-paused="true" className="inline-flex [&_button]:pointer-events-none">{control}</span>
+              : control
         const authoringControls = (
           <div
               className={cn(
@@ -4462,7 +4557,7 @@ export function PresentationViewer({
                 onAddSlide={handleAddSlide}
                 onGenerateSlide={onGenerateSlide}
                 addSlideV2={ADD_SLIDE_V2_ENABLED && addSlideV2Settings ? { settings: addSlideV2Settings, currentSlide, slideCount: totalSlides, theme: buildThemeSelection, slides: addSlideV2Settings.regenerate ? slideThumbnails.map(slide => ({ slideId: slide.slideId ?? null, title: slide.title ?? '' })) : undefined } : undefined}
-                disabled={!viewerIsReady || templateModeOn || isSlideMutationPending || tabPaused}
+                disabled={!viewerIsReady || templateModeOn || isSlideMutationPending || tabPaused || buildMutating}
                 className="min-w-[80px] justify-center"
               />, 'add-slide', 'Add Slide')}
 
@@ -4470,9 +4565,9 @@ export function PresentationViewer({
               {reasonWrap(<DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
-                    disabled={!viewerIsReady || templateModeOn || isSlideMutationPending || tabPaused}
+                    disabled={!viewerIsReady || templateModeOn || isSlideMutationPending || tabPaused || buildMutating}
                     className={cn(toolbarButtonClass, toolbarBtnBase, "min-w-[96px]")}
-                    title={tabPaused ? studioTabPausedHint : "Add an element"}
+                    title={buildMutating ? BUILD_MUTATING_REASON : tabPaused ? studioTabPausedHint : "Add an element"}
                   >
                     <Plus className="h-5 w-5" />
                     <span className={cn(toolbarLabelClass, "whitespace-nowrap")}>Add Element</span>
@@ -4499,29 +4594,30 @@ export function PresentationViewer({
                 </DropdownMenuPortal>
               </DropdownMenu>, 'add-element', 'Add Element')}
 
-              {studioShell && onStudioFormatRequested && <button type="button"
-                disabled={!viewerIsReady || templateModeOn || isSlideMutationPending || studioFormatBusy || !studioFormatSelection?.isCurrent()}
-                className={cn(toolbarButtonClass, toolbarBtnBase)} title="Format the selected element"
-                onClick={() => { if (studioFormatSelection?.isCurrent()) onStudioFormatRequested(studioFormatSelection) }}>
+              {studioShell && onStudioFormatRequested && buildGuardWrap(<button type="button"
+                disabled={!viewerIsReady || templateModeOn || isSlideMutationPending || studioFormatBusy || buildMutating || !studioFormatSelection?.isCurrent()}
+                className={cn(toolbarButtonClass, toolbarBtnBase)} title={buildMutating ? BUILD_MUTATING_REASON : "Format the selected element"}
+                onClick={() => { if (isBuildMutatingRef.current) return; if (studioFormatSelection?.isCurrent()) onStudioFormatRequested(studioFormatSelection) }}>
                 <Palette className="h-5 w-5" /><span className={toolbarLabelClass}>Format</span>
-              </button>}
+              </button>, 'Format')}
 
               {/* Template — "Save as Template" (Template Builder). Enabled once a
                   deck exists and we know the WS session to snapshot. */}
               {/* PASS2-PK-FOUR item 4 (NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE, default off): Template ▾ moves next to Theme, below. */}
               {studioShell && process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE === 'true' ? null : templateBuilderEnabled ? (
                 reasonWrap(<DropdownMenu
-                  open={toolbarTemplateMenuOpen}
+                  open={toolbarTemplateMenuOpen && !buildMutating}
                   onOpenChange={(open) => {
+                    if (open && isBuildMutatingRef.current) return
                     setToolbarTemplateMenuOpen(open)
                     if (!open) setToolbarTemplatePickerOpen(false)
                   }}
                 >
                   <DropdownMenuTrigger asChild>
                     <button
-                      disabled={!viewerIsReady || tabPaused}
+                      disabled={!viewerIsReady || tabPaused || buildMutating}
                       className={cn(toolbarButtonClass, toolbarBtnBase)}
-                      title={tabPaused ? studioTabPausedHint : "Template options"}
+                      title={buildMutating ? BUILD_MUTATING_REASON : tabPaused ? studioTabPausedHint : "Template options"}
                       aria-label={studioShell ? "Template" : undefined}
                     >
                       <LayoutTemplate className="h-5 w-5" />
@@ -4533,18 +4629,20 @@ export function PresentationViewer({
                       {studioShell && studioWorkflowRequest?.action === 'templates' && studioWorkflowRequest.itemId && templateSelectionLocked && <p className="px-2 py-2 text-xs leading-relaxed text-muted-foreground" role="status">The library selection has not been applied. Template selection is locked for this deck.</p>}
                       <DropdownMenuItem
                         disabled={!canSaveTemplate}
-                        title={studioPartialArtifact ? 'Available when this deck is complete'
+                        title={buildMutating ? BUILD_MUTATING_REASON
+                          : studioPartialArtifact ? 'Available when this deck is complete'
                           : !canSaveTemplate && templateSaveGate.disabledReason ? templateSaveGate.disabledReason.replace(/_/g, ' ') : undefined}
                         className="cursor-pointer gap-2"
-                        onClick={() => setShowTemplateSave(true)}
+                        onClick={() => { if (isBuildMutatingRef.current) return; setShowTemplateSave(true) }}
                       >
                         <Save className="h-4 w-4 text-gray-600" />
                         <span>Save Template</span>
                       </DropdownMenuItem>
                       <DropdownMenuItem
-                        disabled={!templateModeAvailable && !templateModeOn}
+                        disabled={(!templateModeAvailable && !templateModeOn) || (buildMutating && !templateModeOn)}
                         className="cursor-pointer gap-2"
                         onClick={() => {
+                          if (!templateModeOn && isBuildMutatingRef.current) return
                           if (studioShell) viewerInteractionIntentRef.current += 1
                           onTemplateModeChange?.(!templateModeOn)
                           setToolbarTemplateMenuOpen(false)
@@ -4560,14 +4658,14 @@ export function PresentationViewer({
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <DropdownMenuSub
-                        open={toolbarTemplatePickerOpen}
-                        onOpenChange={setToolbarTemplatePickerOpen}
+                        open={toolbarTemplatePickerOpen && !buildMutating}
+                        onOpenChange={(open) => { if (open && isBuildMutatingRef.current) return; setToolbarTemplatePickerOpen(open) }}
                       >
                         <DropdownMenuSubTrigger
-                          disabled={templateSelectionLocked}
+                          disabled={templateSelectionLocked || buildMutating}
                           className={cn(
                             "gap-2",
-                            templateSelectionLocked ? "cursor-not-allowed opacity-60" : "cursor-pointer",
+                            (templateSelectionLocked || buildMutating) ? "cursor-not-allowed opacity-60" : "cursor-pointer",
                           )}
                         >
                           <LayoutTemplate className="h-4 w-4 text-gray-600" />
@@ -4577,9 +4675,10 @@ export function PresentationViewer({
                           <TemplatePickerContent
                             preferredTemplateId={studioWorkflowRequest?.action === 'templates' ? studioWorkflowRequest.itemId : undefined}
                             label="Available templates"
-                            isOpen={toolbarTemplatePickerOpen}
+                            isOpen={toolbarTemplatePickerOpen && !buildMutating}
                             mode="review"
                             onSelect={(template) => {
+                              if (isBuildMutatingRef.current) return
                               onSelectTemplate?.(template)
                               setToolbarTemplatePickerOpen(false)
                               setToolbarTemplateMenuOpen(false)
@@ -4592,8 +4691,10 @@ export function PresentationViewer({
                           <DropdownMenuSeparator />
                           {/* Template Ingest (C-7): convert an uploaded deck into a template */}
                           <DropdownMenuItem
+                            disabled={buildMutating}
                             className="cursor-pointer gap-2"
                             onClick={() => {
+                              if (isBuildMutatingRef.current) return
                               setShowTemplateIngest(true)
                               setToolbarTemplateMenuOpen(false)
                             }}
@@ -4620,10 +4721,10 @@ export function PresentationViewer({
 
               {/* Theme — 4th primary build action; sits with its build siblings */}
               {reasonWrap(<button
-                onClick={() => setShowThemePanel(true)}
-                disabled={!viewerIsReady || templateModeOn || tabPaused}
+                onClick={() => { if (isBuildMutatingRef.current) return; setShowThemePanel(true) }}
+                disabled={!viewerIsReady || templateModeOn || tabPaused || buildMutating}
                 className={cn(toolbarButtonClass, toolbarBtnBase)}
-                title={tabPaused ? studioTabPausedHint : "Presentation theme"}
+                title={buildMutating ? BUILD_MUTATING_REASON : tabPaused ? studioTabPausedHint : "Presentation theme"}
                 aria-label={studioShell ? "Theme" : undefined}
                 data-studio-v4-secondary={studioShell ? "true" : undefined}
               >
@@ -4637,15 +4738,15 @@ export function PresentationViewer({
                   Mode stay in its footer. It shares the divider's slot, so with the flag off every element keeps its place (and its ids). */}
               {studioShell && process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE === 'true' ? <>
                 {tabPausedWrap(<StudioTemplatePicker
-                  disabled={!viewerIsReady || tabPaused}
+                  disabled={!viewerIsReady || tabPaused || buildMutating}
                   triggerClassName={cn(toolbarButtonClass, toolbarBtnBase)}
                   labelClassName={toolbarLabelClass}
                   portalContainer={toolbarDropdownPortalContainer}
-                  onUploadTemplate={templateIngestEnabled ? () => setShowTemplateIngest(true) : undefined}
-                  onSaveTemplate={templateBuilderEnabled ? (canSaveTemplate ? () => setShowTemplateSave(true) : null) : undefined}
-                  templateMode={templateBuilderEnabled ? { on: templateModeOn, available: templateModeAvailable, toggle: () => { viewerInteractionIntentRef.current += 1; onTemplateModeChange?.(!templateModeOn) } } : null}
-                  onComposerTemplateAction={onComposerTemplateAction}
-                  onOpenComposerLibrary={onOpenComposerLibrary}
+                  onUploadTemplate={templateIngestEnabled ? () => { if (isBuildMutatingRef.current) return; setShowTemplateIngest(true) } : undefined}
+                  onSaveTemplate={templateBuilderEnabled ? (canSaveTemplate ? () => { if (isBuildMutatingRef.current) return; setShowTemplateSave(true) } : null) : undefined}
+                  templateMode={templateBuilderEnabled ? { on: templateModeOn, available: templateModeAvailable, toggle: () => { if (!templateModeOn && isBuildMutatingRef.current) return; viewerInteractionIntentRef.current += 1; onTemplateModeChange?.(!templateModeOn) } } : null}
+                  onComposerTemplateAction={onComposerTemplateAction ? (request) => { if (isBuildMutatingRef.current) return; onComposerTemplateAction(request) } : undefined}
+                  onOpenComposerLibrary={onOpenComposerLibrary ? () => { if (isBuildMutatingRef.current) return; onOpenComposerLibrary() } : undefined}
                 />, 'template', 'Template')}
                 <div className="mx-1 h-6 w-px bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
               </> : <div className="mx-1 h-6 w-px bg-slate-200 dark:bg-slate-700" aria-hidden="true" />}
@@ -4673,6 +4774,7 @@ export function PresentationViewer({
                       value={isEditMode ? 'edit' : 'view'}
                       onValueChange={(v) => {
                         const wantsEdit = v === 'edit'
+                        if (wantsEdit && isBuildMutatingRef.current) return
                         if (studioShell) void handleToggleEditModeButton(wantsEdit)
                         else if (wantsEdit !== isEditMode) void handleToggleEditModeButton()
                       }}
@@ -4680,7 +4782,7 @@ export function PresentationViewer({
                       <DropdownMenuRadioItem value="view" className="cursor-pointer whitespace-nowrap">
                         <Eye className="h-4 w-4 mr-2" /> View
                       </DropdownMenuRadioItem>
-                      <DropdownMenuRadioItem value="edit" className="cursor-pointer whitespace-nowrap">
+                      <DropdownMenuRadioItem value="edit" disabled={buildMutating} title={buildMutating ? BUILD_MUTATING_REASON : undefined} className="cursor-pointer whitespace-nowrap">
                         <Pencil className="h-4 w-4 mr-2" /> Edit
                       </DropdownMenuRadioItem>
                     </DropdownMenuRadioGroup>
@@ -4721,21 +4823,27 @@ export function PresentationViewer({
                   <DropdownMenuContent data-studio-authoring-menu={studioShell && !isFullscreen ? "show" : undefined} data-studio-v4-shell={studioShell && isFullscreen ? "true" : undefined} data-studio-presentation-popup={studioShell && isFullscreen ? "true" : undefined} align="center" sideOffset={8} className="w-44">
                     <DropdownMenuCheckboxItem
                       checked={isGridActive}
-                      onCheckedChange={() => handleToggleGrid()}
+                      disabled={buildMutating}
+                      title={buildMutating ? BUILD_MUTATING_REASON : undefined}
+                      onCheckedChange={() => { if (isBuildMutatingRef.current) return; handleToggleGrid() }}
                       className="cursor-pointer whitespace-nowrap"
                     >
                       <Grid2x2 className="h-4 w-4 mr-2" /> Grids
                     </DropdownMenuCheckboxItem>
                     <DropdownMenuCheckboxItem
                       checked={isBordersActive}
-                      onCheckedChange={() => handleToggleBorders()}
+                      disabled={buildMutating}
+                      title={buildMutating ? BUILD_MUTATING_REASON : undefined}
+                      onCheckedChange={() => { if (isBuildMutatingRef.current) return; void handleToggleBorders() }}
                       className="cursor-pointer whitespace-nowrap"
                     >
                       <Square className="h-4 w-4 mr-2" /> Borders
                     </DropdownMenuCheckboxItem>
                     <DropdownMenuSeparator />
                     <DropdownMenuItem
-                      onSelect={() => setShowPresentationSettings(true)}
+                      disabled={buildMutating}
+                      title={buildMutating ? BUILD_MUTATING_REASON : undefined}
+                      onSelect={() => { if (isBuildMutatingRef.current) return; setShowPresentationSettings(true) }}
                       className="cursor-pointer whitespace-nowrap"
                     >
                       <Settings className="h-4 w-4 mr-2" /> Master…
@@ -4751,7 +4859,7 @@ export function PresentationViewer({
                 </DropdownMenuPortal>
               </DropdownMenu>
 
-              {replacePicture.visible && <ReplacePictureControl reason={replacePicture.reason} slideNumber={replacePicture.slideNumber} slideTitle={replacePicture.slideTitle} pictureTarget={replacePicture.target} slideId={replacePicture.slideId} onReplace={replacePicture.replace} onReloadDeck={replacePicture.reloadDeck} buttonClassName={cn(toolbarButtonClass, toolbarBtnBase)} labelClassName={cn(toolbarLabelClass, 'whitespace-nowrap')} tooltipContainer={toolbarDropdownPortalContainer} />}{/* REPLACE-PICTURE: Replace picture, at the end of the authoring strip, after Show and before Present (the flag, the shell, a built deck, not presenting): no earlier sibling's place among the strip's children moves, so the ids React generates for them are the base's */}
+              {replacePicture.visible && <ReplacePictureControl reason={buildMutating ? BUILD_MUTATING_REASON : replacePicture.reason} slideNumber={replacePicture.slideNumber} slideTitle={replacePicture.slideTitle} pictureTarget={replacePicture.target} slideId={replacePicture.slideId} onReplace={replacePicture.replace} onReloadDeck={replacePicture.reloadDeck} buttonClassName={cn(toolbarButtonClass, toolbarBtnBase)} labelClassName={cn(toolbarLabelClass, 'whitespace-nowrap')} tooltipContainer={toolbarDropdownPortalContainer} />}{/* REPLACE-PICTURE: Replace picture, at the end of the authoring strip, after Show and before Present (the flag, the shell, a built deck, not presenting): no earlier sibling's place among the strip's children moves, so the ids React generates for them are the base's */}
               {presentInStrip && (
                 <>
                   <div className="mx-1 h-6 w-px bg-slate-200 dark:bg-slate-700" aria-hidden="true" />
@@ -4947,6 +5055,17 @@ export function PresentationViewer({
                   title="Presentation Viewer"
                   allow="fullscreen"
                 />
+                {buildMutating && !isFullscreen && (
+                  <div
+                    data-studio-build-write-guard="true"
+                    title={BUILD_MUTATING_REASON}
+                    aria-label={BUILD_MUTATING_REASON}
+                    className="absolute inset-0 z-10 cursor-not-allowed bg-transparent"
+                    onClick={(event) => { event.preventDefault(); event.stopPropagation() }}
+                    onDoubleClick={(event) => { event.preventDefault(); event.stopPropagation() }}
+                    onPointerDown={(event) => { event.preventDefault(); event.stopPropagation() }}
+                  />
+                )}
                 {/* Keyed like the editing iframe: when the viewer URL changes mid-Present (a Director deck
                     mutation, a slide-compose refresh) the overlay reloads on it, on the slide the audience is on. */}
                 {presentViewOnlyActive && approvedIframeNavigationUrl && (
@@ -5159,18 +5278,18 @@ export function PresentationViewer({
                 }}
                 orientation="vertical"
                 // Multi-select support
-                selectedSlides={selectedSlideIndices}
-                onSelectionChange={setSelectedSlideIndices}
+                selectedSlides={buildMutating ? [] : selectedSlideIndices}
+                onSelectionChange={buildMutating ? undefined : setSelectedSlideIndices}
                 // CRUD handlers
-                onDuplicateSlide={handleDuplicateSlide}
-                onDeleteSlide={handleOpenDeleteDialog}
-                onDeleteSlides={handleOpenBulkDeleteDialog}
-                onChangeLayout={handleChangeLayout}
-                onReorderSlides={handleReorderSlides}
-                enableDragDrop={true}
+                onDuplicateSlide={buildMutating ? undefined : handleDuplicateSlide}
+                onDeleteSlide={buildMutating ? undefined : handleOpenDeleteDialog}
+                onDeleteSlides={buildMutating ? undefined : handleOpenBulkDeleteDialog}
+                onChangeLayout={buildMutating ? undefined : handleChangeLayout}
+                onReorderSlides={buildMutating ? undefined : handleReorderSlides}
+                enableDragDrop={!buildMutating}
                 totalSlides={totalSlides}
                 composeJobs={composeJobs}
-                onRefineSlide={onRefineSlide}
+                onRefineSlide={buildMutating ? undefined : onRefineSlide}
                 keyBySlideId={railIdentityRows !== null}
                 livePreviewViewerUrl={approvedPresentationUrl}
                 {...(railAddSlide ? { addSlide: railAddSlide } : {})}
@@ -5183,7 +5302,7 @@ export function PresentationViewer({
 
       {/* Delete Slide Confirmation Dialog */}
       <DeleteSlideDialog
-        open={showDeleteDialog}
+        open={showDeleteDialog && !buildMutating}
         onOpenChange={handleDeleteDialogOpenChange}
         slideNumbers={slidesToDelete ? slidesToDelete.map(i => i + 1) : []}
         onConfirm={handleConfirmDelete}
@@ -5192,8 +5311,8 @@ export function PresentationViewer({
 
       {/* Save as Template (Template Builder) */}
       <TemplateSaveDialog
-        open={showTemplateSave}
-        onOpenChange={setShowTemplateSave}
+        open={showTemplateSave && !buildMutating}
+        onOpenChange={(open) => { if (open && isBuildMutatingRef.current) return; setShowTemplateSave(open) }}
         sessionId={sessionId ?? null}
         deckOwnerSessionId={deckOwnerSessionId ?? null}
         sourcePresentationId={templateModeOn ? null : resolvedTemplateSavePresentationId}
@@ -5204,23 +5323,23 @@ export function PresentationViewer({
       {/* Upload presentation → template (Template Ingest, C-7) */}
       {templateIngestEnabled && (
         <TemplateIngestDialog
-          open={showTemplateIngest}
-          onOpenChange={setShowTemplateIngest}
+          open={showTemplateIngest && !buildMutating}
+          onOpenChange={(open) => { if (open && isBuildMutatingRef.current) return; setShowTemplateIngest(open) }}
         />
       )}
 
       {/* Version History Panel */}
       {VIEWER_ORIGIN && !LAYOUT_URL_CONFIG_ERROR && <VersionHistoryPanel
-        isOpen={showVersionHistory}
+        isOpen={showVersionHistory && !buildMutating}
         onClose={() => setShowVersionHistory(false)}
         iframeRef={iframeRef}
         viewerOrigin={VIEWER_ORIGIN}
       />}
-      {STUDIO_VERSION_HISTORY_V2_ENABLED && VIEWER_ORIGIN && !LAYOUT_URL_CONFIG_ERROR && <VersionHistoryPanelV2 isOpen={versionHistoryV2Open} onClose={() => setVersionHistoryV2Open(false)} iframeRef={iframeRef} viewerOrigin={VIEWER_ORIGIN} deckKey={approvedIframeNavigationUrl} building={Boolean(isGenerating)} studio={studioShell} />}{/* VERSION-HISTORY-V2: the profile menu opens it; the old panel above stays unreachable */}
+      {STUDIO_VERSION_HISTORY_V2_ENABLED && VIEWER_ORIGIN && !LAYOUT_URL_CONFIG_ERROR && <VersionHistoryPanelV2 isOpen={versionHistoryV2Open} onClose={() => setVersionHistoryV2Open(false)} iframeRef={iframeRef} viewerOrigin={VIEWER_ORIGIN} deckKey={approvedIframeNavigationUrl} building={buildMutating} buildingReason={BUILD_MUTATING_REASON} canRestore={() => !isBuildMutatingRef.current} studio={studioShell} />}{/* VERSION-HISTORY-V2: the profile menu opens it; the old panel above stays unreachable */}
 
       {/* Presentation Settings Panel (Footer, Logo) */}
       {VIEWER_ORIGIN && !LAYOUT_URL_CONFIG_ERROR && <PresentationSettingsPanel
-        isOpen={showPresentationSettings}
+        isOpen={showPresentationSettings && !buildMutating}
         onClose={() => setShowPresentationSettings(false)}
         iframeRef={iframeRef}
         viewerOrigin={VIEWER_ORIGIN}
@@ -5231,13 +5350,13 @@ export function PresentationViewer({
 
       {/* Theme Panel */}
       <ThemePanel
-        isOpen={showThemePanel}
+        isOpen={showThemePanel && !buildMutating}
         onClose={() => setShowThemePanel(false)}
         presentationId={presentationId}
         buildThemeSelection={buildThemeSelection}
         themeSync={themeSync}
         {...(themeBlankCopy ? { blankNote: themeBlankCopy } : {})}
-        selectionLocked={templateSelectionLocked}
+        selectionLocked={templateSelectionLocked || buildMutating}
         onBuildThemeChange={onBuildThemeChange}
       />
     </div>

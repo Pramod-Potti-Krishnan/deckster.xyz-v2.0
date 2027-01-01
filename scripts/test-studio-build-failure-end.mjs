@@ -64,6 +64,7 @@ registry.LATER_STRIPS.splice(stripAt, 1)
 const { installHostNetworkGuard } = await import('./studio-chat-harness/fake-env.mjs')
 const { runBuildResumeTranscript } = await import('./studio-chat-harness/build-resume-transcript.mjs')
 const { stripStopOnly028, STOP_ONLY_028_FILES } = await import('./studio-028-stop-only-strip.mjs') // Piece 028: exact-once inverse for historical pre-028 baseline hashes only
+const { stripBuildGuard054, BUILD_GUARD_054_FILES } = await import('./studio-054-build-guard-strip.mjs') // Piece 054: exact-once inverse for historical pre-054 baseline hashes only
 
 // ---- 1-3. the transcripts ----------------------------------------------------------------------------------------------------------------------------------------------------------------
 const mine = JSON.parse(fs.readFileSync(path.join(repo, 'scripts/fixtures/build-failure-end/outline-gate-typed-approval-failure.json'), 'utf8'))
@@ -113,7 +114,8 @@ if (!recordBaseline) {
     const text = fsReal.call(fs, file, ...rest)
     if (typeof file !== 'string') return text
     const rel = path.relative(root, file)
-    return STOP_ONLY_028_FILES.includes(rel) ? stripStopOnly028(rel, text) : text
+    const without054 = BUILD_GUARD_054_FILES.includes(rel) ? stripBuildGuard054(rel, text) : text
+    return STOP_ONLY_028_FILES.includes(rel) ? stripStopOnly028(rel, without054) : without054
   }
   try {
     for (const scenario of myScenarios) {

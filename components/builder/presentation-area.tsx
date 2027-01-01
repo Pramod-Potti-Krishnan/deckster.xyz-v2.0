@@ -92,6 +92,7 @@ export interface PresentationAreaProps {
   currentStatus: any
   isGeneratingFinal: boolean
   isGeneratingStrawman: boolean
+  isBuildMutating?: boolean
   // Layout Service API setter
   onApiReady: (apis: any) => void
   onComposeApiReady?: (apis: SlideComposeViewerApi | null) => void
@@ -223,6 +224,7 @@ export function PresentationArea({
   currentStatus,
   isGeneratingFinal,
   isGeneratingStrawman,
+  isBuildMutating = false,
   onApiReady,
   onComposeApiReady,
   onStudioFormatRequested,
@@ -487,11 +489,13 @@ export function PresentationArea({
             onStudioFormatRequested={onStudioFormatRequested}
             studioFormatBusy={studioFormatBusy}
             onTextBoxSelected={(elementId, formatting, componentType) => {
+              if (isBuildMutating) return
               if (handleBlankElementClick(elementId, blankElements, onOpenBlankGenerationPanel)) return
               onTextBoxSelected(elementId, formatting, componentType)
             }}
             onTextBoxDeselected={onTextBoxDeselected}
             onElementSelected={(elementId, elementType, properties) => {
+              if (isBuildMutating) return
               if (handleBlankElementClick(elementId, blankElements, onOpenBlankGenerationPanel)) return
               onElementSelected(elementId, elementType, properties)
             }}
@@ -507,6 +511,7 @@ export function PresentationArea({
             connected={connected}
             connecting={connecting}
             onElementMoved={(elementId, gridRow, gridColumn) => {
+              if (isBuildMutating) return
               if (blankElements.isBlankElement(elementId)) {
                 const rowParts = gridRow.split('/').map(Number)
                 const colParts = gridColumn.split('/').map(Number)
@@ -555,6 +560,7 @@ export function PresentationArea({
             onTemplateBlueprintChange={onTemplateBlueprintChange}
             toolbarOffset={toolbarOffset}
             isGenerating={narrationActive ? false : workingPlaceholder ? false : (isGeneratingFinal || isGeneratingStrawman)}
+            isBuildMutating={isBuildMutating}
             generatingMode={isGeneratingFinal ? 'default' : 'strawman'}
             onStudioIntroductionSafetyChange={onStudioIntroductionSafetyChange}
             studioIntroReplay={studioIntroReplay}
