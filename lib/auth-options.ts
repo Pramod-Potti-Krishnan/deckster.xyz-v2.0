@@ -143,7 +143,7 @@ export const authOptions: NextAuthOptions = {
   },
   pages: {
     signIn: "/", // Direct to landing page for sign in
-    error: "/auth/error",
+    error: "/auth/signin",
   },
   callbacks: {
     async jwt({ token, user, account, trigger, session }) {

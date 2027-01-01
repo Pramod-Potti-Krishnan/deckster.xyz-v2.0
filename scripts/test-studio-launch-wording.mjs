@@ -38,6 +38,129 @@ const read = rel => stripLaterChanges(rel, stripVoiceCore(rel, fs.readFileSync(p
 const baseOf = rel => git('show', `${BASE_COMMIT}:${rel}`)
 const FLAG = 'NEXT_PUBLIC_STUDIO_LAUNCH_WORDING'
 const WORDS_LIB = 'lib/studio-launch-wording.ts'
+const PENDING_PAGE = 'app/auth/pending/page.tsx'
+const SIGNUP_PAGE = 'app/auth/signup/page.tsx'
+const PENDING_RETRY = 'Could not check approval status. Please try again.'
+const PENDING_FORBIDDEN = /Expected Timeline|24\s*[-–]\s*48|within\s+\d+\s*(?:[-–]\s*\d+\s*)?hours?|typically review|email notification|receive an email|send (?:you )?an email|email you|notify you|notified within/i
+
+// Piece 074 (CA2-2438 §C): app/auth/signup/page.tsx drops selectedPlan query/storage handling and the 24-48h notification promise
+// while keeping its two LAUNCH_WORDING branches intact. Reverse only those exact 074 hunks for the historical base check.
+const SIGNUP_074_PAIRS = [
+  [
+    "import { useRouter } from 'next/navigation';\n",
+    "import { useRouter, useSearchParams } from 'next/navigation';\n",
+  ],
+  [
+    "function SignUpContent() {\n  const { data: session, status } = useSession();\n  const router = useRouter();\n  const [isLoading, setIsLoading] = useState(false);\n",
+    "const PLAN_LABELS: Record<string, string> = {\n  starter: 'Starter',\n  pro: 'Pro',\n  premium: 'Max',\n};\n\nfunction sanitizePlan(value: string | null | undefined): string | null {\n  if (!value) return null;\n  const v = value.toLowerCase();\n  return v in PLAN_LABELS ? v : null;\n}\n\nfunction SignUpContent() {\n  const { data: session, status } = useSession();\n  const router = useRouter();\n  const searchParams = useSearchParams();\n  const [isLoading, setIsLoading] = useState(false);\n\n  const selectedPlan = sanitizePlan(searchParams.get('plan'));\n  const planLabel = selectedPlan ? PLAN_LABELS[selectedPlan] : null;\n",
+  ],
+  [
+    "      await signIn('google', { callbackUrl: '/builder' });\n",
+    "      // Persist the picked plan across the OAuth round-trip. The callbackUrl\n      // carries it through NextAuth; localStorage is a belt-and-suspenders\n      // fallback the /redeem page reads if the query is ever dropped.\n      if (selectedPlan) {\n        try {\n          localStorage.setItem('selectedPlan', selectedPlan);\n        } catch {\n          /* ignore */\n        }\n      }\n      const callbackUrl = selectedPlan ? `/redeem?plan=${selectedPlan}` : '/redeem';\n      await signIn('google', { callbackUrl });\n",
+  ],
+  [
+    "            <CardTitle className=\"text-2xl\">\n              Create your account\n            </CardTitle>\n            <CardDescription>\n              Start creating stunning presentations with AI\n            </CardDescription>\n",
+    "            <CardTitle className=\"text-2xl\">\n              {planLabel ? `Create your account \u2014 ${planLabel} plan` : 'Create your account'}\n            </CardTitle>\n            <CardDescription>\n              {planLabel\n                ? `Sign up to activate the ${planLabel} plan and start creating with AI`\n                : 'Start creating stunning presentations with AI'}\n            </CardDescription>\n",
+  ],
+  [
+    "                {features.couponAuthEnabled ? (\n                  <><strong>Note:</strong> Enter an access code after sign-up to unlock your account and add credits, or check your approval status if you don&apos;t have a code.</>\n                ) : (\n                  <><strong>Note:</strong> New accounts require manual approval before first use. You can check your approval status after signing in.</>\n                )}\n",
+    "                {features.couponAuthEnabled ? (\n                  <><strong>Note:</strong> You&apos;ll need an access code after sign-up. Enter it to unlock your account and receive credits.</>\n                ) : (\n                  <><strong>Note:</strong> New accounts require manual approval. You&apos;ll be notified within 24-48 hours.</>\n                )}\n",
+  ],
+]
+
+const pendingJsCache = new Map()
+function compilePending(source) {
+  if (!pendingJsCache.has(source)) {
+    pendingJsCache.set(source, ts.transpileModule(source, {
+      fileName: PENDING_PAGE,
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+    }).outputText)
+  }
+  return pendingJsCache.get(source)
+}
+
+function collectText(node, out = []) {
+  if (node == null || typeof node === 'boolean') return out
+  if (typeof node === 'string' || typeof node === 'number') { out.push(String(node)); return out }
+  if (Array.isArray(node)) { for (const child of node) collectText(child, out); return out }
+  if (typeof node === 'object') {
+    if (typeof node.type === 'function') return collectText(node.type(node.props ?? {}), out)
+    if (node.props && 'children' in node.props) collectText(node.props.children, out)
+  }
+  return out
+}
+
+function renderPending(source, flagValue, outcome) {
+  const jsx = (type, props) => ({ type, props })
+  const Pass = ({ children }) => children ?? null
+  const Icon = () => null
+  const stubs = {
+    'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: Pass },
+    react: {
+      useEffect: () => {},
+      useRef: init => ({ current: init }),
+      useState: init => [init === 'idle' ? outcome : init, () => {}],
+    },
+    'next-auth/react': {
+      useSession: () => ({
+        data: { user: { email: 'alex.rivera@northwind-fixture.invalid', approved: false } },
+        status: 'authenticated',
+        update: () => Promise.resolve(null),
+      }),
+      signOut: () => Promise.resolve(),
+    },
+    'next/navigation': { useRouter: () => ({ push: () => {} }) },
+    '@/components/ui/button': { Button: Pass },
+    '@/components/ui/card': { Card: Pass, CardContent: Pass, CardDescription: Pass, CardHeader: Pass, CardTitle: Pass },
+    'lucide-react': { Sparkles: Icon, Clock: Icon, Mail: Icon, LogOut: Icon, RefreshCw: Icon },
+    'next/link': { __esModule: true, default: Pass },
+  }
+  const module = { exports: {} }
+  const env = flagValue === undefined ? {} : { [FLAG]: flagValue }
+  const req = spec => {
+    if (spec in stubs) return stubs[spec]
+    throw new Error(`${PENDING_PAGE}: unexpected import ${spec}`)
+  }
+  vm.runInNewContext(compilePending(source), { module, exports: module.exports, require: req, process: { env }, console }, { filename: PENDING_PAGE })
+  return flat(collectText(module.exports.default({})).join(' '))
+}
+
+function provePending(source) {
+  const code = source.replace(/^\s*\/\/.*$/gm, '')
+  assert.doesNotMatch(code, /LAUNCH_WORDING|NEXT_PUBLIC_STUDIO_LAUNCH_WORDING/, `${PENDING_PAGE}: 074 removes the launch-wording switch unconditionally`)
+  assert.doesNotMatch(source, PENDING_FORBIDDEN, `${PENDING_PAGE}: former email and review-time promises must be absent unconditionally`)
+  assert.ok(source.includes('Check Approval Status'), `${PENDING_PAGE}: requires "Check Approval Status"`)
+  assert.ok(source.includes('Still waiting for approval'), `${PENDING_PAGE}: requires "Still waiting for approval"`)
+  assert.ok(source.includes(PENDING_RETRY), `${PENDING_PAGE}: requires "${PENDING_RETRY}"`)
+  const rendered = {}
+  for (const flagValue of [undefined, 'false', 'true']) {
+    const tag = flagValue === undefined ? 'unset' : JSON.stringify(flagValue)
+    const idle = renderPending(source, flagValue, 'idle')
+    const pending = renderPending(source, flagValue, 'pending')
+    const errored = renderPending(source, flagValue, 'error')
+    for (const [state, text] of [['idle', idle], ['pending', pending], ['error', errored]]) {
+      assert.ok(text.includes('Check Approval Status'), `${PENDING_PAGE} (${tag}, ${state}): renders "Check Approval Status"`)
+      assert.doesNotMatch(text, PENDING_FORBIDDEN, `${PENDING_PAGE} (${tag}, ${state}): rejects former email and review-time promises`)
+    }
+    assert.ok(pending.includes('Still waiting for approval'), `${PENDING_PAGE} (${tag}, pending): renders "Still waiting for approval"`)
+    assert.ok(errored.includes(PENDING_RETRY), `${PENDING_PAGE} (${tag}, error): renders "${PENDING_RETRY}"`)
+    rendered[tag] = { idle, pending, errored }
+  }
+  assert.deepEqual(rendered['"true"'], rendered.unset, `${PENDING_PAGE}: rendered wording matches with flag on and unset`)
+  assert.deepEqual(rendered['"false"'], rendered.unset, `${PENDING_PAGE}: rendered wording matches with flag "false" and unset`)
+}
+
+function reverseSignup074(text) {
+  assert.doesNotMatch(text, /selectedPlan|PLAN_LABELS|sanitizePlan|24\s*[-–]\s*48/, `${SIGNUP_PAGE}: live signup keeps 074 plan removal and drops the 24-48h promise`)
+  assert.ok(text.includes("LAUNCH_WORDING ? 'Reusable templates from your own decks' : 'Professional templates'"), `${SIGNUP_PAGE}: live signup retains launch-wording templates branch`)
+  assert.ok(text.includes("LAUNCH_WORDING ? 'Your account is approved by our team before first use' : 'Manual approval for early access'"), `${SIGNUP_PAGE}: live signup retains launch-wording approval branch`)
+  let out = text
+  for (const [now, was] of SIGNUP_074_PAIRS) {
+    assert.ok(out.includes(now), `${SIGNUP_PAGE}: expected 074 signup hunk before historical comparison`)
+    out = out.replace(now, () => was)
+  }
+  return out
+}
 
 const results = []
 const record = (label, fn) => { try { fn(); results.push([label, true]) } catch (error) { results.push([label, false, error.message.split('\n')[0]]) } }
@@ -68,6 +191,7 @@ function proveFlag({ heads }) {
   for (const [rel, text] of Object.entries(heads)) {
     if (rel === '.env.example' || rel === 'package.json') continue
     const code = text.replace(/^\s*\/\/.*$/gm, '')
+    if (rel === PENDING_PAGE) assert.doesNotMatch(code, /LAUNCH_WORDING|NEXT_PUBLIC_STUDIO_LAUNCH_WORDING/, `${rel}: 074 removes the launch-wording switch unconditionally`)
     for (const found of code.matchAll(/process\.env\.NEXT_PUBLIC_STUDIO_LAUNCH_WORDING\b([^\n]{0,24})/g)) {
       assert.match(found[1], /^ === (?:'true'|"true")/, `${rel}: the flag must be compared with === "true" and nothing looser: ${found[0]}`)
       hits.push(rel)
@@ -93,16 +217,18 @@ function proveFlag({ heads }) {
 function proveOff({ heads, bases }, strip = stripLaunchWording) {
   heads = Object.fromEntries(Object.entries(heads).map(([rel, text]) => [rel, stripPl61DashboardThumbnail(rel, text)])) // LATER-CHANGES: registry read (PL-61): the Decks page's marked lines come out first
   for (const rel of LAUNCH_FILES) {
+    if (rel === PENDING_PAGE) { provePending(heads[rel]); continue }
     const headBase = stripJobDeadlines(rel, stripPl62TicketReady(rel, rel === 'app/(app)/billing/page.tsx' ? stripLaterChanges(rel, heads[rel]) : heads[rel])) // LATER-CHANGES: registry read (BILLING-F4F6); LATER-CHANGES: registry read (PL-62): the viewer's four ticket-ready lines come out too; the base's P3-4b lines out first (they change a base line in narration-voice-picker.tsx); a text without them is returned as it is
     const head056 = rel === 'components/studio-add-slide-v2.tsx' ? stripSubmitOnce056(rel, headBase) : headBase
-    const head = stripPrivacyCut075(rel, head056) // Pre-release 075 undoes only its exact Privacy & Security hunks before stripLaunchWording
+    const head075 = stripPrivacyCut075(rel, head056) // Pre-release 075 undoes only its exact Privacy & Security hunks before stripLaunchWording
+    const head = rel === SIGNUP_PAGE ? reverseSignup074(head075) : head075
     const stripped = strip(rel, head)
     if (rel === '.env.example') { assert.ok(sameAsBase(rel, stripped, bases[rel], /LAUNCH_WORDING/), `${rel}: with this change's block out the file is the base's (or a later flag block was added after it)`); continue }
     const verdict = sameOrTolerant(rel, head, stripped, bases[rel], LAUNCH_PAIRS[rel])
     assert.ok(verdict.ok, `${rel}: flag off is the base: ${verdict.reason}`)
   }
   for (const rel of LAUNCH_FILES) {
-    if (rel === '.env.example' || rel === 'package.json') continue
+    if (rel === '.env.example' || rel === 'package.json' || rel === PENDING_PAGE) continue
     assert.ok(/LAUNCH_WORDING|STUDIO_LAUNCH_WORDING/.test(heads[rel]), `${rel}: a touched file reads the flag`)
   }
 }
@@ -146,8 +272,14 @@ function proveGreyed({ lib, heads }) {
   const ids = new Set()
   for (const item of lib.LAUNCH_GREYED) {
     assert.ok(!ids.has(item.id), `${item.id}: a duplicate id`); ids.add(item.id)
-    assert.ok(heads[item.file] ?? read(item.file), `${item.file} exists`)
-    assert.ok((heads[item.file] ?? read(item.file)).includes(item.pattern), `${item.id}: ${item.what}: "${item.pattern.slice(0, 70)}" is in ${item.file}`)
+    const text = heads[item.file] ?? read(item.file)
+    assert.ok(text, `${item.file} exists`)
+    if (item.id === 'pending-timeline') {
+      assert.ok(!text.includes(item.pattern), `${item.id}: ${item.file} removes the old timeline box unconditionally instead of gating it on LAUNCH_WORDING`)
+      provePending(text)
+      continue
+    }
+    assert.ok(text.includes(item.pattern), `${item.id}: ${item.what}: "${item.pattern.slice(0, 70)}" is in ${item.file}`)
   }
   assert.ok(lib.LAUNCH_GREYED.length >= 12, 'the plan\'s greyed and removed rows are all listed')
 }
