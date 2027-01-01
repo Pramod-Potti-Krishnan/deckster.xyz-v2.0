@@ -1090,6 +1090,21 @@ export function createMountedNotesV2Harness({
     panelNode: () => findHost((n) => n.props?.['data-studio-slide-notes'] === 'true'),
     hasBeforeUnloadListener: () => (winListeners.get('beforeunload')?.size ?? 0) > 0,
     hasVisibilityListener: () => (docListeners.get('visibilitychange')?.size ?? 0) > 0,
+    hasMessageListener: () => (winListeners.get('message')?.size ?? 0) > 0,
+    postSaveStatus: (status, hasPendingChanges, options = {}) => {
+      const ev = {
+        type: 'message',
+        origin: options.origin ?? effectiveOrigin,
+        source: options.source !== undefined ? options.source : iframeRef.current?.contentWindow,
+        data: {
+          type: 'saveStatusChanged',
+          status,
+          ...(hasPendingChanges !== undefined ? { hasPendingChanges } : {}),
+        },
+      }
+      fakeWindow.dispatchEvent(ev)
+      root.flush()
+    },
     triggerBeforeUnload: () => {
       const ev = { type: 'beforeunload', defaultPrevented: false, returnValue: undefined, preventDefault() { this.defaultPrevented = true } }
       for (const fn of [...(winListeners.get('beforeunload') || [])]) fn(ev)

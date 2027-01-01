@@ -1799,19 +1799,292 @@ await check('dirtyUnload: beforeunload warns for EITHER saver; hidden keepalive 
   hu.unmount()
 })
 
+// Helper: strip all GIT_* env vars so tests pass under CA2-2460 §F polluted git env.
+function cleanGitEnv() {
+  const env = {}
+  for (const [k, v] of Object.entries(process.env)) {
+    if (!k.startsWith('GIT_')) env[k] = v
+  }
+  return env
+}
+
 // ============================================================================
-// 8. CA2-2427 OFF Parity vs e3b918cf, Byte-Identical Panel, Strip & Mutants
+// 8. Verifier Defect Regressions (P4, P6, P7, P8, P9, P10, Defect 6)
 // ============================================================================
-console.log('8. CA2-2427 OFF parity (unset / false / 1), byte-identical panel, strip & mutants')
+console.log('8. Verifier defect regressions (keepalive resume, nav/structural finally, reload settle, beforeunload)')
+
+await check('P4 & P10: hidden keepalive resumes remaining dirty slides & newer edits upon visible without stranding', async () => {
+  // P4: Slide A + Slide B dirty -> hidden sends 1 keepalive PATCH (Slide A) -> visible resumes and saves Slide B
+  const h4 = createMountedNotesV2Harness({ slides: threeSimpleSlides() })
+  h4.render(); await settle()
+  h4.typeIn('Speaker notes', 'Dirty A')
+  await h4.viewerCtx.handleGoToSlide(1); h4.render({ currentSlideIndex: 1 }); await settle()
+  h4.typeIn('Speaker notes', 'Dirty B')
+  h4.triggerHidden(); await settle()
+  assert.equal(h4.patches().length, 1, 'hidden sends at most 1 keepalive PATCH')
+  assert.equal(h4.patches()[0].keepalive, true)
+  assert.equal(slideById(h4.stored, 'slide_a').speaker_notes, 'Dirty A')
+  assert.equal(slideById(h4.stored, 'slide_b').speaker_notes, 'Note B', 'Slide B stays pending while hidden')
+  assert.equal(h4.hasBeforeUnloadListener(), true, 'beforeunload stays armed while Slide B is still dirty')
+  // Returning visible resumes draining Slide B!
+  h4.triggerVisible()
+  await h4.clock.advance(2000)
+  await settle()
+  assert.equal(h4.patches().length, 2, 'Slide B saves after returning visible')
+  assert.equal(slideById(h4.stored, 'slide_b').speaker_notes, 'Dirty B')
+  assert.equal(h4.hasBeforeUnloadListener(), false)
+  h4.unmount()
+
+  // P10: Edit 1 -> hidden (keepalive stays in flight) -> visible -> Edit 2 (800ms fires while keepalive in flight) -> keepalive settles -> Edit 2 saves!
+  let resolveKeepalive = null
+  const h10 = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    customFetch: (c, { stored, nextVersion }) => {
+      if (c.method === 'PATCH' && c.keepalive) {
+        return new Promise((res) => {
+          resolveKeepalive = () => {
+            slideById(stored, 'slide_a').speaker_notes = c.body.speaker_notes
+            const after = nextVersion()
+            stored.updated_at = after
+            res(jsonResponse(200, { ok: true, slide_id: 'slide_a', updated_at: after }))
+          }
+        })
+      }
+    },
+  })
+  h10.render(); await settle()
+  h10.typeIn('Speaker notes', 'Edit 1')
+  h10.triggerHidden(); await settle()
+  assert.equal(h10.patches().length, 1)
+  assert.ok(resolveKeepalive, 'keepalive PATCH is in flight')
+  h10.triggerVisible(); await settle()
+  h10.typeIn('Speaker notes', 'Edit 1 + Edit 2')
+  // Advance 800ms WHILE keepalive is still in flight (debounce fires while isWriting === true!)
+  await h10.clock.advance(900)
+  assert.equal(h10.patches().length, 1, 'no second writer while keepalive is in flight')
+  // Now settle the keepalive PATCH
+  resolveKeepalive()
+  await settle()
+  // Advance debounce -> Edit 2 MUST drain and save (never stranded!)
+  await h10.clock.advance(1000)
+  await settle()
+  assert.equal(h10.patches().length, 2, 'Edit 2 drained after keepalive settled')
+  assert.equal(slideById(h10.stored, 'slide_a').speaker_notes, 'Edit 1 + Edit 2')
+  assert.equal(h10.hasBeforeUnloadListener(), false)
+  h10.unmount()
+
+  // Keepalive 500 error sets lastError + offers Retry + resumes backoff on visible
+  let failKa = true
+  const he = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    customFetch: (c) => {
+      if (c.method === 'PATCH' && c.keepalive && failKa) {
+        failKa = false
+        return jsonResponse(500, { detail: 'Transient outage' })
+      }
+    },
+  })
+  he.render(); await settle()
+  he.typeIn('Speaker notes', 'Keepalive 500 recovery')
+  he.triggerHidden(); await settle()
+  assert.equal(he.patches().length, 1)
+  assert.ok(he.snapshot.lastError, 'keepalive failure sets lastError')
+  assert.ok(he.syncRetryButton(), 'keepalive failure offers Retry button')
+  he.triggerVisible()
+  await he.clock.advance(4000)
+  await settle()
+  assert.equal(slideById(he.stored, 'slide_a').speaker_notes, 'Keepalive 500 recovery')
+  he.unmount()
+})
+
+await check('P6: handleGoToSlide early exits (interrupted interaction / missing iframe / snapshotSelectionRef) never permanently freeze notes panel', async () => {
+  const h = createMountedNotesV2Harness({ slides: threeSimpleSlides() })
+  h.render(); await settle()
+  assert.equal(h.textareaByLabel('Speaker notes').props.disabled, false)
+
+  // Interrupt interaction mid-goToSlide (!interaction.isCurrent())
+  const origBegin = h.viewerCtx.beginStudioViewerInteraction
+  h.viewerCtx.beginStudioViewerInteraction = () => ({ iframe: h.iframeRef.current, isCurrent: () => false })
+  await h.viewerCtx.handleGoToSlide(1)
+  await settle()
+  h.viewerCtx.beginStudioViewerInteraction = origBegin
+  assert.equal(h.snapshot.selectionStatus, 'confirmed', 'interrupted goToSlide releases activeNavigationToken and confirms frame')
+  assert.equal(h.textareaByLabel('Speaker notes').props.disabled, false, 'textarea stays editable after interrupted goToSlide')
+
+  // Snapshot selection early return also releases token
+  h.viewerCtx.snapshotSelectionRef.current = { index: 0 }
+  await h.viewerCtx.handleGoToSlide(2)
+  await settle()
+  h.viewerCtx.snapshotSelectionRef.current = null
+  assert.equal(h.snapshot.selectionStatus, 'confirmed', 'snapshot early return releases activeNavigationToken')
+  assert.equal(h.textareaByLabel('Speaker notes').props.disabled, false)
+  h.unmount()
+})
+
+await check('P7 & P9: handleDuplicateSlide, handleConfirmDelete, and handleReorderSlides early exits in finally never leak structuralInFlightCount', async () => {
+  const h = createMountedNotesV2Harness({ slides: threeSimpleSlides() })
+  h.render(); await settle()
+  assert.equal(h.textareaByLabel('Speaker notes').props.disabled, false)
+
+  // P7: duplicateSlide where mutation.isCurrent() turns false AFTER commit (2nd check at line 2721)
+  const origMut = h.viewerCtx.beginStudioNativeSlideMutation
+  let dupCalls = 0
+  h.viewerCtx.beginStudioNativeSlideMutation = () => ({
+    iframe: h.iframeRef.current,
+    isCurrent: () => { dupCalls += 1; return dupCalls === 1 },
+    isLogicalCurrent: () => true,
+    commit: (s, v) => s(v),
+    commitSelection: (s, v) => s(v),
+    reportUnconfirmed() {},
+    release() {},
+  })
+  await h.viewerCtx.handleDuplicateSlide(0)
+  await settle()
+  assert.equal(h.snapshot.selectionStatus, 'confirmed', 'P7 duplicate early exit releases structuralInFlightCount')
+  assert.equal(h.textareaByLabel('Speaker notes').props.disabled, false)
+
+  // P9: handleConfirmDelete where mutation.isCurrent() turns false at 2nd check (line 2876)
+  let delCalls = 0
+  h.viewerCtx.beginStudioNativeSlideMutation = () => ({
+    iframe: h.iframeRef.current,
+    isCurrent: () => { delCalls += 1; return delCalls === 1 },
+    isLogicalCurrent: () => true,
+    commit: (s, v) => s(v),
+    commitSelection: (s, v) => s(v),
+    reportUnconfirmed() {},
+    release() {},
+  })
+  await h.deleteSlideInViewer(1)
+  await settle()
+  assert.equal(h.snapshot.selectionStatus, 'confirmed', 'P9 delete early exit releases structuralInFlightCount')
+  assert.equal(h.textareaByLabel('Speaker notes').props.disabled, false)
+
+  // Reorder throwing inside commit still settles structuralInFlightCount via finally
+  h.viewerCtx.beginStudioNativeSlideMutation = () => ({
+    iframe: h.iframeRef.current,
+    isCurrent: () => true,
+    isLogicalCurrent: () => true,
+    commit: () => { throw new Error('unexpected commit throw') },
+    commitSelection: () => {},
+    reportUnconfirmed() {},
+    release() {},
+  })
+  await h.viewerCtx.handleReorderSlides(0, 1)
+  await settle()
+  h.viewerCtx.beginStudioNativeSlideMutation = origMut
+  assert.equal(h.snapshot.selectionStatus, 'confirmed', 'reorder throw settles structuralInFlightCount via finally')
+  assert.equal(h.textareaByLabel('Speaker notes').props.disabled, false)
+  h.unmount()
+})
+
+await check('P8: UI Reload deck Confirm awaits in-flight PATCH settlement BEFORE firing onRequestDeckReload & handles stale reload GET', async () => {
+  let writeSettled = false
+  let reloadFiredWhileInFlight = false
+  let reloadCallCount = 0
+  let resolveWrite = null
+
+  const h = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    customFetch: (c, { stored, nextVersion }) => {
+      if (c.method === 'PATCH') {
+        return new Promise((res) => {
+          resolveWrite = () => {
+            writeSettled = true
+            slideById(stored, 'slide_a').speaker_notes = 'Server settled value'
+            const after = nextVersion()
+            stored.updated_at = after
+            res(jsonResponse(200, { ok: true, slide_id: 'slide_a', updated_at: after }))
+          }
+        })
+      }
+    },
+  })
+  h.render({
+    onRequestDeckReload: () => {
+      reloadCallCount += 1
+      if (!writeSettled) reloadFiredWhileInFlight = true
+    },
+  })
+  await settle()
+
+  // Trigger an in-flight PATCH
+  h.typeIn('Speaker notes', 'In-flight draft')
+  await h.clock.advance(800)
+  assert.ok(resolveWrite, 'PATCH is in flight')
+
+  // Click UI Reload deck -> Confirm while PATCH is still in flight
+  const triggerBtn = h.reloadTriggerButton()
+  assert.ok(triggerBtn, 'Reload deck trigger visible while in-flight')
+  triggerBtn.props.onClick()
+  h.root.flush()
+  const confirmBtn = h.reloadConfirmButton()
+  assert.ok(confirmBtn, 'Confirm reload button shown')
+  const confirmPromise = confirmBtn.props.onClick()
+  h.root.flush()
+  await settle()
+
+  assert.equal(reloadCallCount, 0, 'onRequestDeckReload MUST NOT fire before in-flight write settles')
+  assert.equal(reloadFiredWhileInFlight, false)
+
+  // Settle the in-flight write -> confirmReloadDeck finishes GET -> THEN onRequestDeckReload fires!
+  resolveWrite()
+  await confirmPromise
+  await settle()
+  assert.equal(writeSettled, true)
+  assert.equal(reloadCallCount, 1, 'onRequestDeckReload fires once after in-flight write settles & reload GET finishes')
+  assert.equal(reloadFiredWhileInFlight, false)
+  assert.equal(h.textareaByLabel('Speaker notes').props.value, 'Server settled value')
+  assert.notEqual(h.snapshot.saveState, 'syncing')
+  h.unmount()
+})
+
+await check('Defect 6: entering Edit Mode without canvas edits does NOT arm beforeunload, while saveStatusChanged(hasPendingChanges=true) DOES arm it', async () => {
+  const viewerSrc = readRepoFile('components/presentation-viewer.tsx')
+  assert.ok(
+    viewerSrc.includes("const canvasDirtyOrInFlight = isSaving || saveStatus !== 'saved'"),
+    'presentation-viewer.tsx derives canvasDirtyOrInFlight from isSaving || saveStatus !== "saved" (not nativeSnapshotDirtyRef)',
+  )
+  assert.ok(
+    !viewerSrc.includes('canvasDirtyOrInFlight = isSaving || saveStatus !== \'saved\' || nativeSnapshotDirtyRef.current'),
+    'nativeSnapshotDirtyRef must NOT cause false permanent beforeunload warning',
+  )
+
+  const h = createMountedNotesV2Harness({ slides: threeSimpleSlides() })
+  h.render({ canvasDirtyOrInFlight: false })
+  await settle()
+  assert.equal(h.hasBeforeUnloadListener(), false, 'clean canvas + clean notes = no beforeunload')
+
+  // Untrusted origin message ignored
+  h.postSaveStatus('saved', true, { origin: 'https://evil.example' })
+  assert.equal(h.hasBeforeUnloadListener(), false, 'untrusted origin saveStatusChanged ignored')
+
+  // Trusted saveStatusChanged with hasPendingChanges: true arms beforeunload even if status === "saved"
+  h.postSaveStatus('saved', true)
+  assert.equal(h.hasBeforeUnloadListener(), true, 'trusted saveStatusChanged hasPendingChanges=true arms beforeunload')
+  const ev = h.triggerBeforeUnload()
+  assert.equal(ev.defaultPrevented, true)
+
+  // Trusted saveStatusChanged with hasPendingChanges: false disarms beforeunload
+  h.postSaveStatus('saved', false)
+  assert.equal(h.hasBeforeUnloadListener(), false, 'hasPendingChanges=false disarms beforeunload')
+  h.unmount()
+})
+
+// ============================================================================
+// 9. CA2-2427 OFF Parity vs e3b918cf, Byte-Identical Panel, Strip & Mutants
+// ============================================================================
+console.log('9. CA2-2427 OFF parity (unset / false / 1), byte-identical panel, strip & mutants')
 
 await check('components/slide-notes-panel.tsx is 100% byte-identical to e3b918cf (blob e18ce2b90e8f6ddabbc5d5824dda0786240b8801)', () => {
   const blobSha = execFileSync('git', ['hash-object', 'components/slide-notes-panel.tsx'], {
     cwd: REPO_ROOT,
+    env: cleanGitEnv(),
     encoding: 'utf8',
   }).trim()
   assert.equal(blobSha, 'e18ce2b90e8f6ddabbc5d5824dda0786240b8801')
   const basePanel = execFileSync('git', ['show', `${NOTES_SAVE_V2_055_BASE_COMMIT}:components/slide-notes-panel.tsx`], {
     cwd: REPO_ROOT,
+    env: cleanGitEnv(),
     encoding: 'utf8',
   })
   assert.equal(readRepoFile('components/slide-notes-panel.tsx'), basePanel)
@@ -1844,6 +2117,7 @@ await check('CA2-2427 OFF parity at recorded UAT settings (020, 054, 060): unset
     assert.equal(h.composeCalls().length, 0, `flag=${String(flagValue)} sends 0 V2 composeGetState commands`)
     assert.equal(h.hasBeforeUnloadListener(), false, `flag=${String(flagValue)} attaches 0 beforeunload listeners`)
     assert.equal(h.hasVisibilityListener(), false, `flag=${String(flagValue)} attaches 0 visibilitychange listeners`)
+    assert.equal(h.hasMessageListener(), false, `flag=${String(flagValue)} attaches 0 V2 message listeners`)
     assert.equal(h.panelNode()?.props?.['data-studio-notes-v2'], undefined, `flag=${String(flagValue)} mounts V1 SlideNotesPanel only`)
 
     // Edit & save via untouched V1 SlideNotesPanel -> 0 recordDeckVersionStep relays, 0 keepalive
@@ -1870,6 +2144,7 @@ await check('studio-055-notes-save-v2-strip.mjs restores presentation-viewer.tsx
     const cur = readRepoFile(rel)
     const base = execFileSync('git', ['show', `${NOTES_SAVE_V2_055_BASE_COMMIT}:${rel}`], {
       cwd: REPO_ROOT,
+      env: cleanGitEnv(),
       encoding: 'utf8',
       maxBuffer: 1 << 26,
     })

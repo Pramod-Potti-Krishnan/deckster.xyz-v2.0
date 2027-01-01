@@ -1912,6 +1912,7 @@ export function PresentationViewer({
   const handleGoToSlide = useCallback(async (slideIndex: number) => {
     debugLog(`🎯 Navigating to slide ${slideIndex + 1}`)
     const notesV2NavToken = typeof notesV2BridgeRef !== 'undefined' ? notesV2BridgeRef.current?.beginSelectionChange() : undefined
+    try {
     const navigation = beginStudioManualSlideNavigation(slideIndex)
     const interaction = studioShell ? beginStudioViewerInteraction() : null
     const nextSlide = slideIndex + 1
@@ -1933,20 +1934,21 @@ export function PresentationViewer({
       await sendCommand(interaction?.iframe ?? iframeRef.current, 'goToSlide', { index: slideIndex }, { timeoutMs: 1500 })
       if (interaction && !interaction.isCurrent()) { navigation?.cancel(); return }
       void navigation?.capture()
-      if (notesV2NavToken !== undefined && typeof notesV2BridgeRef !== 'undefined') notesV2BridgeRef.current?.confirmSelectionChange(notesV2NavToken)
       debugLog(`✅ Navigated to slide ${slideIndex + 1}`)
     } catch (error) {
       if (interaction && !interaction.isCurrent()) { navigation?.cancel(); return }
       console.warn('goToSlide response timed out; keeping optimistic slide state and sending fallback navigation.', error)
       postCommand(interaction?.iframe ?? iframeRef.current, 'goToSlide', { index: slideIndex })
       void navigation?.capture()
+    }
+    } finally {
       if (notesV2NavToken !== undefined && typeof notesV2BridgeRef !== 'undefined') notesV2BridgeRef.current?.confirmSelectionChange(notesV2NavToken)
     }
   }, [studioShell, beginStudioViewerInteraction, beginStudioManualSlideNavigation])
 
   // Piece 055 V2 (NEXT_PUBLIC_STUDIO_NOTES_SAVE_V2_ENABLED, strictly OFF by default):
   // Controller lives above SlideNotesPanelV2 so closing the panel or entering fullscreen never loses work.
-  const canvasDirtyOrInFlight = isSaving || saveStatus !== 'saved' || nativeSnapshotDirtyRef.current
+  const canvasDirtyOrInFlight = isSaving || saveStatus !== 'saved'
   const notesV2 = useSlideNotesV2({
     enabled: STUDIO_NOTES_SAVE_V2_ENABLED,
     presentationId,
@@ -2695,6 +2697,7 @@ export function PresentationViewer({
     const notesV2DupOp = typeof notesV2BridgeRef !== 'undefined' ? notesV2BridgeRef.current?.beginStructuralChange('duplicate') : null
 
     try {
+      try {
       const result = await sendCommand(mutation.iframe, 'duplicateSlide', {
         index: slideIndex,      // snake_case to match backend
         insert_after: true
@@ -2730,6 +2733,7 @@ export function PresentationViewer({
       } else {
         notesV2DupOp?.failed({ refused: true })
       }
+      } finally { notesV2DupOp?.failed({ refused: false, ambiguous: true }) }
     } catch (error) {
       if (!mutation.isCurrent()) { mutation.reportUnconfirmed('duplicate'); return }
       if (isDeckChangedError(error)) {
@@ -2814,9 +2818,9 @@ export function PresentationViewer({
     if (!mutation) return
     if (studioShell && dialog) dialog.submitted = true
     const invalidateThumbnails = captureThumbnailInvalidation()
-    const notesV2DelOp = typeof notesV2BridgeRef !== 'undefined' ? notesV2BridgeRef.current?.beginStructuralChange('delete') : null
 
     mutation.commit<boolean>(setIsDeleting, true)
+    const notesV2DelOp = typeof notesV2BridgeRef !== 'undefined' ? notesV2BridgeRef.current?.beginStructuralChange('delete') : null
     try {
       debugLog('🗑️ Attempting bulk delete with indices:', slidesToDelete)
       const deleteLoadRevision = studioComposeLoadRevisionRef.current // PASS2D B4: the frame lifetime when the command goes out
@@ -2898,6 +2902,7 @@ export function PresentationViewer({
         variant: 'destructive'
       })
     } finally {
+      notesV2DelOp?.failed({ refused: false, ambiguous: true })
       if (!studioShell) {
         setIsDeleting(false)
         setShowDeleteDialog(false)
@@ -2967,6 +2972,7 @@ export function PresentationViewer({
     const notesV2MoveOp = typeof notesV2BridgeRef !== 'undefined' ? notesV2BridgeRef.current?.beginStructuralChange('move') : null
 
     try {
+      try {
       const result = await sendCommand(mutation.iframe, 'reorderSlides', {
         from_index: fromIndex,   // snake_case to match backend
         to_index: toIndex
@@ -2995,6 +3001,7 @@ export function PresentationViewer({
       } else {
         notesV2MoveOp?.failed({ refused: true })
       }
+      } finally { notesV2MoveOp?.failed({ refused: false, ambiguous: true }) }
     } catch (error) {
       if (!mutation.isCurrent()) { mutation.reportUnconfirmed('reorder'); return }
       if (isDeckChangedError(error)) {
@@ -3531,12 +3538,17 @@ export function PresentationViewer({
       const loadRevisionAtSend = studioComposeLoadRevisionRef.current // SLIDE-OPS-VIA-VIEWER: the frame lifetime when the command goes out
       const notesV2SlideOpKind = action === 'duplicateSlide' ? 'duplicate' : action === 'deleteSlides' ? 'delete' : null
       const notesV2SlideOp = notesV2SlideOpKind && typeof notesV2BridgeRef !== 'undefined' ? notesV2BridgeRef.current?.beginStructuralChange(notesV2SlideOpKind) : null
-      const result = await sendCommand(iframeRef.current, action, params, { timeoutMs: SLIDE_OP_VIEWER_TIMEOUT_MS }).catch((err) => {
-        notesV2SlideOp?.failed({ refused: isDeckChangedError(err), ambiguous: err instanceof Error && /command timeout/i.test(err.message) })
-        throw err
-      }) // SLIDE-OPS-VIA-VIEWER: it saves what is pending first, so it gets the mutating-command budget
-      if (result?.success) notesV2SlideOp?.succeeded()
-      else notesV2SlideOp?.failed({ refused: true })
+      let result: any
+      try {
+        result = await sendCommand(iframeRef.current, action, params, { timeoutMs: SLIDE_OP_VIEWER_TIMEOUT_MS }).catch((err) => {
+          notesV2SlideOp?.failed({ refused: isDeckChangedError(err), ambiguous: err instanceof Error && /command timeout/i.test(err.message) })
+          throw err
+        }) // SLIDE-OPS-VIA-VIEWER: it saves what is pending first, so it gets the mutating-command budget
+        if (result?.success) notesV2SlideOp?.succeeded()
+        else notesV2SlideOp?.failed({ refused: true })
+      } finally {
+        notesV2SlideOp?.failed({ refused: false, ambiguous: true })
+      }
       if (action === 'deleteSlides' && STUDIO_SLIDE_DELETE_CANVAS_REFRESH_ENABLED && studioShell) studioSlideDeleteRefresh.acknowledged({ revisionAtSend: loadRevisionAtSend, revisionNow: studioComposeLoadRevisionRef.current }) // SLIDE-OPS-VIA-VIEWER: the same veil path as the rail's delete
       const newTotal = slideTotalAfterAck(action, result) // SLIDE-OPS-VIA-VIEWER: the rail's own count commits for a delete or a duplicate, so the footer and the rail agree before the reloaded frame reports
       if (newTotal !== null) { // SLIDE-OPS-VIA-VIEWER

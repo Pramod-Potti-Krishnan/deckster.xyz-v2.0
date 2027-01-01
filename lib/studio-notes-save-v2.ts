@@ -498,6 +498,7 @@ export class NotesSaveV2Controller {
   private readonly decks = new Map<string, DeckState>()
   private disposed = false
   private attemptSeq = 0
+  private pageHidden = false
 
   // Active viewport / frame tracking (Rule 1: picture decides the order)
   private activeDeckId: string | null = null
@@ -844,6 +845,8 @@ export class NotesSaveV2Controller {
     this.confirmSeq += 1
     this.confirmedOrder = null
     this.selectionError = null
+    this.structuralInFlightCount = 0
+    this.activeNavigationToken = null
     this.frameReady = isReadyNow
     if (this.activeDeckId) {
       const deck = this.getOrCreateDeck(this.activeDeckId)
@@ -1851,8 +1854,8 @@ export class NotesSaveV2Controller {
   // Rule 3: Explicit Confirmed Reload Deck (ONLY thing that clears drafts/conflicts)
   // ==========================================================================
 
-  public async confirmReloadDeck(deckId: string): Promise<void> {
-    if (this.disposed || !deckId) return
+  public async confirmReloadDeck(deckId: string): Promise<boolean> {
+    if (this.disposed || !deckId) return false
     const deck = this.getOrCreateDeck(deckId)
 
     // 1. Invalidate ALL old callbacks and timers for THIS deck only.
@@ -1898,33 +1901,81 @@ export class NotesSaveV2Controller {
       }
     }
 
-    if (this.disposed || deck.reloadGen !== myReloadGen) return
+    if (this.disposed || deck.reloadGen !== myReloadGen) return false
 
-    // 4. Reload current saved state from server.
-    const outcome = await this.fetchDeck(deckId, {
+    // 4. Reload current saved state from server (retry if superseded/stale so saveState never strands in 'syncing').
+    let outcome = await this.fetchDeck(deckId, {
       reason: 'confirmed-reload',
       forceEvenIfMissing: true,
     })
+    let staleRetries = 0
+    while (
+      outcome === 'stale'
+      && staleRetries < 3
+      && !this.disposed
+      && deck.reloadGen === myReloadGen
+    ) {
+      staleRetries += 1
+      outcome = await this.fetchDeck(deckId, {
+        reason: 'confirmed-reload',
+        forceEvenIfMissing: true,
+      })
+    }
 
-    if (this.disposed || deck.reloadGen !== myReloadGen) return
+    if (this.disposed || deck.reloadGen !== myReloadGen) return false
 
     deck.reloading = false
     if (outcome === 'ok') {
       deck.saveState = 'idle'
+    } else if (outcome === 'error' || outcome === 'not_found') {
+      deck.saveState = 'error'
+    } else {
+      // 'stale' or 'stale_refused_stamp' after bounded retries: never leave saveState stranded in 'syncing'.
+      if (deck.hasCompletedRead) {
+        deck.saveState = 'idle'
+      } else {
+        deck.saveState = 'error'
+        if (!deck.lastError) {
+          deck.lastError = 'Reload was interrupted. Retry to load the latest notes.'
+        }
+      }
     }
     this.emit()
 
     if (this.activeDeckId === deckId && this.frameReady) {
       void this.confirmFrame('confirmed-reload', { alsoReadDeck: false })
     }
+    return true
   }
 
   // ==========================================================================
   // Existing Save Contract: Hidden-Tab Keepalive Flush (at most 1, < 60,000 bytes)
   // ==========================================================================
 
+  public handleVisibilityVisible(): void {
+    if (this.disposed) return
+    this.pageHidden = false
+    for (const [deckId, deck] of this.decks.entries()) {
+      if (deck.isWriting || deck.reloading || deck.deckMissing) continue
+      if (deck.debounceTimer !== null || deck.retryTimer !== null) continue
+      if (deck.needsReadBeforeWrite || deck.refusedStamp !== null) {
+        if (this.hasDeckWritablePending(deck) || deck.needsReadBeforeWrite) {
+          this.scheduleBackoffRetry(
+            deckId,
+            deck.refusedStamp !== null
+              ? NOTES_V2_CONFLICT_BACKOFF_BASE_MS
+              : NOTES_V2_ERROR_BACKOFF_BASE_MS,
+          )
+        }
+      } else if (this.hasDeckWritablePending(deck) && deck.saveState !== 'error') {
+        this.scheduleDebounce(deckId)
+      }
+    }
+  }
+
   public handleVisibilityHidden(): Promise<boolean> {
     if (this.disposed) return Promise.resolve(false)
+    this.pageHidden = true
 
     // Choose at most ONE idle, compared, ready notes PATCH across open decks (prefer active deck).
     const candidateIds: string[] = []
@@ -2030,6 +2081,8 @@ export class NotesSaveV2Controller {
       this.emit()
 
       const runKeepalive = async (): Promise<boolean> => {
+        let shouldScheduleBackoff: number | null = null
+        let succeededAllClean = false
         try {
           const patchResult = await this.deps.updateSlideNarration(
             deckId,
@@ -2076,7 +2129,12 @@ export class NotesSaveV2Controller {
                 frameGen: dispatchFrameGen,
               })
             }
-            deck.saveState = this.hasDeckWritablePending(deck) ? 'idle' : 'saved'
+            if (!this.hasDeckWritablePending(deck) && !deck.needsReadBeforeWrite) {
+              deck.saveState = 'saved'
+              succeededAllClean = true
+            } else {
+              deck.saveState = 'idle'
+            }
             this.emit()
             return true
           }
@@ -2093,8 +2151,16 @@ export class NotesSaveV2Controller {
             }
             if (patchResult.kind === 'conflict') {
               deck.refusedStamp = expectedStamp
+              deck.needsReadBeforeWrite = true
+              deck.lastError = 'Notes changed elsewhere. Retrying…'
+              shouldScheduleBackoff = NOTES_V2_CONFLICT_BACKOFF_BASE_MS
+            } else if (patchResult.kind === 'not_found') {
+              deck.needsReadBeforeWrite = true
+              deck.lastError = patchResult.message || 'Could not confirm slide state.'
+              shouldScheduleBackoff = NOTES_V2_ERROR_BACKOFF_BASE_MS
+            } else {
+              deck.lastError = patchResult.message || 'Your latest edits could not be saved.'
             }
-            deck.needsReadBeforeWrite = true
             deck.saveState = 'error'
             this.emit()
             return false
@@ -2103,11 +2169,42 @@ export class NotesSaveV2Controller {
           // Uncertain / network / unacknowledged / too_large: keep unanswered & pending, NEVER mark saved!
           deck.needsReadBeforeWrite = true
           deck.saveState = 'error'
+          deck.lastError = patchResult.kind === 'uncertain' && patchResult.timedOut
+            ? 'Save timed out. Your text was kept.'
+            : patchResult.message || 'Could not confirm whether your notes saved.'
+          shouldScheduleBackoff = NOTES_V2_ERROR_BACKOFF_BASE_MS
           this.emit()
           return false
         } finally {
           deck.isWriting = false
           deck.inFlightWritePromise = null
+          const stillValid = !this.disposed && deck.reloadGen === expectedReloadGen && !deck.reloading
+          if (stillValid && !deck.deckMissing) {
+            if (succeededAllClean) {
+              if (deck.savedIndicatorTimer !== null) {
+                this.clearTimer(deck.savedIndicatorTimer)
+              }
+              deck.savedIndicatorTimer = this.setTimer(() => {
+                deck.savedIndicatorTimer = null
+                if (!this.disposed && deck.reloadGen === expectedReloadGen && deck.saveState === 'saved') {
+                  deck.saveState = 'idle'
+                  this.emit()
+                }
+              }, this.savedIndicatorMs)
+            } else if (!this.pageHidden) {
+              // Tab returned visible while keepalive was in flight: resume remaining slides, newer edits, or retry backoff.
+              if (shouldScheduleBackoff !== null && (this.hasDeckWritablePending(deck) || deck.needsReadBeforeWrite)) {
+                this.scheduleBackoffRetry(deckId, shouldScheduleBackoff)
+              } else if (
+                (this.hasDeckWritablePending(deck) || deck.needsReadBeforeWrite)
+                && deck.saveState !== 'error'
+                && deck.debounceTimer === null
+                && deck.retryTimer === null
+              ) {
+                this.scheduleDebounce(deckId)
+              }
+            }
+          }
           this.emit()
         }
       }

@@ -142,11 +142,13 @@ export function SlideNotesPanelV2({
     [controller],
   )
 
-  const handleConfirmReload = useCallback(() => {
+  const handleConfirmReload = useCallback(async () => {
     setConfirmingReload(false)
     if (!presentationId) return
-    void controller.confirmReloadDeck(presentationId)
-    onRequestDeckReload?.()
+    const completed = await controller.confirmReloadDeck(presentationId)
+    if (completed) {
+      onRequestDeckReload?.()
+    }
   }, [controller, presentationId, onRequestDeckReload])
 
   const fieldHelpId = useId()
