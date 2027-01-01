@@ -15,6 +15,8 @@ import { getDownloadServiceUrl, getPublicLayoutBaseUrl } from '@/lib/publish/ser
 // Auth (unlock cookie) + per-format flags are evaluated per request — never cache.
 export const dynamic = 'force-dynamic';
 
+const UPSTREAM_TIMEOUT_MS = 280_000;
+
 const FORMAT_META = {
   pdf: {
     path: '/convert/pdf',
@@ -37,6 +39,29 @@ function safeFilenameBase(title: string): string {
   return base || 'presentation';
 }
 
+function normalizeMediaType(value: string | null | undefined): string {
+  if (!value) return '';
+  return value.split(';')[0]?.trim().toLowerCase() ?? '';
+}
+
+function hasZeroContentLength(value: string | null | undefined): boolean {
+  if (!value) return false;
+  return /^0+$/.test(value.trim());
+}
+
+async function cancelUpstreamBody(body: unknown): Promise<void> {
+  if (body && typeof (body as { cancel?: unknown }).cancel === 'function') {
+    await (body as { cancel: () => Promise<unknown> }).cancel().catch(() => {});
+  }
+}
+
+function invalidUpstreamResponse(downloadFormat: DownloadFormat) {
+  return NextResponse.json(
+    { error: `Failed to generate ${downloadFormat.toUpperCase()}. Please try again.` },
+    { status: 502, headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
 /**
  * GET /api/publish/[slug]/download/[format]  (format = pdf | pptx)
  *
@@ -56,6 +81,8 @@ export async function GET(
   req: NextRequest,
   { params }: { params: Promise<{ slug: string; format: string }> }
 ) {
+  let downloadFormat: DownloadFormat | null = null;
+  let timeoutSignal: AbortSignal | undefined;
   try {
     const { slug, format } = await params;
 
@@ -65,7 +92,7 @@ export async function GET(
         { status: 400 }
       );
     }
-    const downloadFormat = format as DownloadFormat;
+    downloadFormat = format as DownloadFormat;
 
     const deck = await prisma.publishedDeck.findUnique({ where: { slug } });
     if (!deck || deck.revokedAt) {
@@ -126,6 +153,22 @@ export async function GET(
       if (minted?.token) downloadsAuthHeaders.Authorization = `Bearer ${minted.token}`; // ROW5-SERVER-AUTH
     } // ROW5-SERVER-AUTH
 
+    if (req?.signal?.aborted) {
+      return NextResponse.json(
+        { error: 'Download cancelled' },
+        { status: 499, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+
+    timeoutSignal =
+      typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+        ? AbortSignal.timeout(UPSTREAM_TIMEOUT_MS)
+        : undefined;
+    const upstreamSignal =
+      req?.signal && timeoutSignal && typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([req.signal, timeoutSignal])
+        : (timeoutSignal ?? req?.signal);
+
     const upstream = await fetch(`${getDownloadServiceUrl()}${meta.path}`, {
       method: 'POST',
       headers: {
@@ -134,20 +177,159 @@ export async function GET(
         ...downloadsAuthHeaders, // ROW5-SERVER-AUTH
       },
       body: JSON.stringify(payload),
+      ...(upstreamSignal ? { signal: upstreamSignal } : {}),
     });
 
-    if (!upstream.ok || !upstream.body) {
-      const detail = await upstream.text().catch(() => '');
+    const upstreamContentType = normalizeMediaType(
+      upstream.headers?.get?.('content-type')
+    );
+    const declaredContentLength = upstream.headers?.get?.('content-length');
+
+    if (
+      upstream.status !== 200 ||
+      !upstream.body ||
+      upstreamContentType !== meta.contentType ||
+      hasZeroContentLength(declaredContentLength)
+    ) {
+      await cancelUpstreamBody(upstream.body);
       console.error(
-        '[Publish] Download proxy failed:',
+        '[Publish] Download proxy rejected upstream response:',
         downloadFormat,
         upstream.status,
-        detail.slice(0, 500)
+        upstreamContentType || '(missing content-type)'
       );
-      return NextResponse.json(
-        { error: `Failed to generate ${downloadFormat.toUpperCase()}. Please try again.` },
-        { status: 502 }
+      return invalidUpstreamResponse(downloadFormat);
+    }
+
+    let responseBody: BodyInit = upstream.body;
+    const rawBody: unknown = upstream.body;
+
+    if (typeof (rawBody as { getReader?: unknown }).getReader === 'function') {
+      const reader = (rawBody as ReadableStream<Uint8Array>).getReader();
+      let released = false;
+      const release = () => {
+        if (!released) {
+          released = true;
+          reader.releaseLock();
+        }
+      };
+      const onAbort = () => {
+        void reader.cancel(upstreamSignal?.reason).catch(() => {});
+      };
+      if (upstreamSignal?.aborted) {
+        await reader.cancel(upstreamSignal.reason).catch(() => {});
+        release();
+        throw upstreamSignal.reason ?? new Error('Download aborted');
+      }
+      upstreamSignal?.addEventListener('abort', onAbort, { once: true });
+
+      let firstChunk: Uint8Array | null = null;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength > 0) {
+            firstChunk = value;
+            break;
+          }
+        }
+      } catch (streamError) {
+        await reader.cancel().catch(() => {});
+        release();
+        if (
+          req?.signal?.aborted ||
+          timeoutSignal?.aborted ||
+          (streamError as { name?: string } | null)?.name === 'TimeoutError'
+        ) {
+          throw streamError;
+        }
+        console.error(
+          '[Publish] Download proxy failed reading upstream stream:',
+          downloadFormat,
+          streamError
+        );
+        return invalidUpstreamResponse(downloadFormat);
+      } finally {
+        upstreamSignal?.removeEventListener('abort', onAbort);
+      }
+
+      if (req?.signal?.aborted || timeoutSignal?.aborted) {
+        await reader.cancel(upstreamSignal?.reason).catch(() => {});
+        release();
+        throw upstreamSignal?.reason ?? new Error('Download aborted');
+      }
+
+      if (!firstChunk) {
+        await reader.cancel().catch(() => {});
+        release();
+        console.error(
+          '[Publish] Download proxy rejected empty upstream body:',
+          downloadFormat,
+          upstream.status
+        );
+        return invalidUpstreamResponse(downloadFormat);
+      }
+
+      const initialChunk = firstChunk;
+      responseBody = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(initialChunk);
+        },
+        async pull(controller) {
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) {
+                release();
+                controller.close();
+                return;
+              }
+              if (value && value.byteLength > 0) {
+                controller.enqueue(value);
+                return;
+              }
+            }
+          } catch (err) {
+            release();
+            controller.error(err);
+          }
+        },
+        async cancel(reason) {
+          await reader.cancel(reason).catch(() => {});
+          release();
+        },
+      });
+    } else if (
+      (ArrayBuffer.isView(rawBody) || rawBody instanceof ArrayBuffer) &&
+      rawBody.byteLength === 0
+    ) {
+      await cancelUpstreamBody(rawBody);
+      console.error(
+        '[Publish] Download proxy rejected empty upstream body:',
+        downloadFormat,
+        upstream.status
       );
+      return invalidUpstreamResponse(downloadFormat);
+    } else if (typeof rawBody === 'string' && rawBody.length === 0) {
+      await cancelUpstreamBody(rawBody);
+      console.error(
+        '[Publish] Download proxy rejected empty upstream body:',
+        downloadFormat,
+        upstream.status
+      );
+      return invalidUpstreamResponse(downloadFormat);
+    } else if (
+      typeof Blob !== 'undefined' &&
+      rawBody instanceof Blob &&
+      rawBody.size === 0
+    ) {
+      await cancelUpstreamBody(rawBody);
+      console.error(
+        '[Publish] Download proxy rejected empty upstream body:',
+        downloadFormat,
+        upstream.status
+      );
+      return invalidUpstreamResponse(downloadFormat);
     }
 
     const filename = `${safeFilenameBase(deck.title)}_${new Date()
@@ -155,7 +337,7 @@ export async function GET(
       .slice(0, 10)}.${downloadFormat}`;
 
     // Stream the binary straight through to the viewer (proxy — no buffering).
-    return new NextResponse(upstream.body, {
+    return new NextResponse(responseBody, {
       status: 200,
       headers: {
         'Content-Type': meta.contentType,
@@ -165,6 +347,19 @@ export async function GET(
     });
   } catch (error) {
     if (error instanceof ServiceUrlConfigError) return NextResponse.json({ error: error.message, code: error.code }, { status: 503 })
+    if (req?.signal?.aborted) {
+      return NextResponse.json(
+        { error: 'Download cancelled' },
+        { status: 499, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+    if (timeoutSignal?.aborted || (error as { name?: string } | null)?.name === 'TimeoutError') {
+      const label = downloadFormat ? downloadFormat.toUpperCase() : 'file';
+      return NextResponse.json(
+        { error: `Timed out generating ${label}. Please try again.` },
+        { status: 504, headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
     console.error('Error proxying published deck download:', error);
     return NextResponse.json(
       { error: 'Internal server error' },
