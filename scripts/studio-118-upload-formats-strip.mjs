@@ -441,6 +441,18 @@ export const PIECE_118_HUNKS = {
       "const now = registry.stripLaterChanges(rel, undo118UploadFormats(rel, read(rel)))",
     ],
   ],
+  'scripts/test-studio-knowledge-wp7b.mjs': [
+    [
+      "import { undo118UploadFormats } from './studio-118-upload-formats-strip.mjs' // PIECE-118-UPLOAD-FORMATS\n",
+      '',
+      "import { undo118UploadFormats } from './studio-118-upload-formats-strip.mjs' // PIECE-118-UPLOAD-FORMATS\n",
+    ],
+    [
+      "const undoKnowledgeTitle = (rel, text) => rel === 'app/(app)/knowledge/page.tsx' ? text.replace('{STUDIO_SHELL && !(process.env.NEXT_PUBLIC_STUDIO_HEADINGS_V2 === \"true\" && process.env.NEXT_PUBLIC_STUDIO_FINISH_V2 === \"true\") ? \"Second Brain\" : \"Knowledge\"}{/* PK-2012-E: the title reads Knowledge with the finish switch on (it counts with the headings switch, as lib/studio-finish-v2.ts says) */}', '{STUDIO_SHELL ? \"Second Brain\" : \"Knowledge\"}') : undo118UploadFormats(rel, text) // PIECE-118-UPLOAD-FORMATS\n",
+      "const undoKnowledgeTitle = (rel, text) => rel === 'app/(app)/knowledge/page.tsx' ? text.replace('{STUDIO_SHELL && !(process.env.NEXT_PUBLIC_STUDIO_HEADINGS_V2 === \"true\" && process.env.NEXT_PUBLIC_STUDIO_FINISH_V2 === \"true\") ? \"Second Brain\" : \"Knowledge\"}{/* PK-2012-E: the title reads Knowledge with the finish switch on (it counts with the headings switch, as lib/studio-finish-v2.ts says) */}', '{STUDIO_SHELL ? \"Second Brain\" : \"Knowledge\"}') : text\n",
+      ": undo118UploadFormats(rel, text) // PIECE-118-UPLOAD-FORMATS",
+    ],
+  ],
   'scripts/test-researcher-ingest-status-auth.mjs': [
     [
       "    '@/lib/file-validation': load('lib/file-validation.ts', { '@/lib/studio-upload-formats': load('lib/studio-upload-formats.ts') }),\n",
@@ -506,3 +518,4 @@ export function undo118UploadFormats(rel, text) {
   }
   return out
 }
+undo118UploadFormats.stripFirst = true

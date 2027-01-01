@@ -67,6 +67,7 @@ import { stripStopOnly028 } from './studio-028-stop-only-strip.mjs'
 import { stripNotesSave055 } from './studio-055-notes-save-strip.mjs'
 import { stripVersionCheck060 } from './studio-060-version-check-strip.mjs'
 import { stripBlockA } from './studio-block-a-strip.mjs'
+import { LATER_CHANGE_FILES, LATER_ENV_BLOCKS, LATER_STRIPS } from './studio-later-changes.mjs'
 
 const require = createRequire(import.meta.url)
 const ts = require('typescript')
@@ -3046,13 +3047,18 @@ await check('every hunk in BUILD_GUARD_054_PAIRS throws ERR_ASSERTION on 0-match
 })
 
 await check('join-registry readiness (#711): BUILD_GUARD_054_SCOPE_FILES, BUILD_GUARD_054_ENV_BLOCK, and base-tolerant stripBuildGuard054Later satisfy studio-later-changes.mjs + stripBlockA contract', () => {
-  // 1. BUILD_GUARD_054_SCOPE_FILES covers every file touched since ecdeff44 + studio-later-changes.mjs
-  const diffFiles = execFileSync('git', ['diff', '--name-only', `${BUILD_GUARD_054_BASE_COMMIT}..HEAD`], { cwd: repo, encoding: 'utf8' })
-    .split('\n').map(s => s.trim()).filter(Boolean)
-  for (const rel of diffFiles) {
-    assert.ok(BUILD_GUARD_054_SCOPE_FILES.has(rel), `BUILD_GUARD_054_SCOPE_FILES must include committed file ${rel}`)
+  // 1. BUILD_GUARD_054_SCOPE_FILES covers every Piece 054 file + studio-later-changes.mjs and is registered in LATER_CHANGE_FILES
+  for (const rel of BUILD_GUARD_054_FILES) {
+    assert.ok(BUILD_GUARD_054_SCOPE_FILES.has(rel), `BUILD_GUARD_054_SCOPE_FILES must include ${rel}`)
   }
   assert.ok(BUILD_GUARD_054_SCOPE_FILES.has('scripts/studio-later-changes.mjs'), 'BUILD_GUARD_054_SCOPE_FILES must include registry file for join')
+  for (const rel of BUILD_GUARD_054_SCOPE_FILES) {
+    assert.ok(LATER_CHANGE_FILES.has(rel), `LATER_CHANGE_FILES must include ${rel}`)
+  }
+  assert.ok(LATER_ENV_BLOCKS.includes(BUILD_GUARD_054_ENV_BLOCK), 'LATER_ENV_BLOCKS must register BUILD_GUARD_054_ENV_BLOCK')
+  const idx054 = LATER_STRIPS.indexOf(stripBuildGuard054Later)
+  const idxBlockA = LATER_STRIPS.indexOf(stripBlockA)
+  assert.ok(idx054 !== -1 && idxBlockA !== -1 && idx054 < idxBlockA, 'stripBuildGuard054Later must be registered in LATER_STRIPS ahead of stripBlockA')
 
   // 2. BUILD_GUARD_054_ENV_BLOCK matches .env.example tail and recovers ecdeff44 byte-for-byte
   const envBase = execFileSync('git', ['show', `${BUILD_GUARD_054_BASE_COMMIT}:${BUILD_GUARD_054_ENV}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
@@ -3070,9 +3076,9 @@ await check('join-registry readiness (#711): BUILD_GUARD_054_SCOPE_FILES, BUILD_
     'duplicate .env.example block must throw ERR_ASSERTION',
   )
 
-  // 3. Base-tolerant stripBuildGuard054Later: recovers ecdeff44 on current, no-op on 0/N (base & 2nd pass), throws on partial 1..N-1 & >1 duplicate
+  // 3. Base-tolerant stripBuildGuard054Later: recovers ecdeff44 on current (after 060+055), no-op on 0/N (base & 2nd pass), throws on partial 1..N-1 & >1 duplicate
   for (const rel of BUILD_GUARD_054_FILES) {
-    const current = readFile(rel)
+    const current = stripNotesSave055(rel, stripVersionCheck060(rel, readFile(rel)))
     const baseText = execFileSync('git', ['show', `${BUILD_GUARD_054_BASE_COMMIT}:${rel}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
     const peeled = stripBuildGuard054Later(rel, current)
     assert.equal(peeled, baseText, `stripBuildGuard054Later(${rel}, current) must recover ecdeff44 byte-for-byte`)
@@ -3088,7 +3094,10 @@ await check('join-registry readiness (#711): BUILD_GUARD_054_SCOPE_FILES, BUILD_
 
   // 4. Composition ahead of stripBlockA on components/presentation-viewer.tsx (both current and pre-054 base)
   const viewerBasePreBlockA = execFileSync('git', ['show', `b2f4f798ab0e168978a02cc2b5c0967971dd86d5:${BUILD_GUARD_054_VIEWER}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
-  const viewerPeeled = stripBlockA(BUILD_GUARD_054_VIEWER, stripBuildGuard054Later(BUILD_GUARD_054_VIEWER, readFile(BUILD_GUARD_054_VIEWER)))
+  const viewerPeeled = stripBlockA(
+    BUILD_GUARD_054_VIEWER,
+    stripBuildGuard054Later(BUILD_GUARD_054_VIEWER, stripNotesSave055(BUILD_GUARD_054_VIEWER, stripVersionCheck060(BUILD_GUARD_054_VIEWER, readFile(BUILD_GUARD_054_VIEWER)))),
+  )
   assert.equal(viewerPeeled, viewerBasePreBlockA, 'stripBlockA(stripBuildGuard054Later(presentation-viewer.tsx)) must recover pre-Block-A cleanly')
   assert.equal(
     stripBlockA(BUILD_GUARD_054_VIEWER, stripBuildGuard054Later(BUILD_GUARD_054_VIEWER, viewerBasePreBlockA)),
@@ -3096,11 +3105,12 @@ await check('join-registry readiness (#711): BUILD_GUARD_054_SCOPE_FILES, BUILD_
     'composition on pre-Block-A base must be a clean no-op',
   )
 
-  // 5. Registry self-strip on scripts/studio-later-changes.mjs (untouched now; cleanly strips 3 LATER-CHANGE lines once registered at pre/join-studio-3)
+  // 5. Registry self-strip on scripts/studio-later-changes.mjs cleanly removes all 3 registered LATER-CHANGE lines and is idempotent
   const regCurrent = readFile('scripts/studio-later-changes.mjs')
-  assert.equal(stripBuildGuard054Later('scripts/studio-later-changes.mjs', regCurrent), regCurrent, 'untouched registry passes through unchanged')
-  const synthetic = `${regCurrent}\n  ...(await import('./studio-054-build-guard-strip.mjs')).BUILD_GUARD_054_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 054 build guard (NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED)\n`
-  assert.equal(stripBuildGuard054Later('scripts/studio-later-changes.mjs', synthetic).trimEnd(), regCurrent.trimEnd(), 'registered LATER-CHANGE line stripped cleanly')
+  const regStripped = stripBuildGuard054Later('scripts/studio-later-changes.mjs', regCurrent)
+  assert.equal(regStripped.includes('studio-054-build-guard-strip.mjs'), false, 'registered LATER-CHANGE lines stripped cleanly')
+  assert.equal(regCurrent.split('\n').length - regStripped.split('\n').length, 3, 'exact 3 Piece 054 registry lines removed')
+  assert.equal(stripBuildGuard054Later('scripts/studio-later-changes.mjs', regStripped), regStripped, 'registry strip is idempotent on 2nd pass')
 })
 
 releaseNetwork()

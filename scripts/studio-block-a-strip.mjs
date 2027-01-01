@@ -802,7 +802,7 @@ export function stripBlockAViewerDiff(relative, source, lines) {
   }
   const restoreInPlace = new Map([
     [
-      '+    building: buildMutating,',
+      '+    building: buildMutating || Boolean(isGenerating),',
       '+    building: Boolean(isGenerating),',
     ],
     [

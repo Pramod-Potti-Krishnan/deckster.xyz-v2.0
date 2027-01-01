@@ -1,7 +1,8 @@
-// BUILD-LEAD (Studio Join 3, CA2-2426 §A.5 + CA2-2432 §B): exact-once, idempotent reverse-dependency
+// BUILD-LEAD (Studio Join 3, CA2-2426 §A.5 + CA2-2432 §B + CA2-2438/2445/2446): exact-once, idempotent reverse-dependency
 // composition of pre/join-studio-3 (and pre/join-studio-2 app/layout.tsx) strip helpers:
 //   060 (version-check) -> 055 (notes-save) -> 054 (build-guard) -> 028 (stop-only),
-//   052 (frozen-link) -> 020 (owner-chain incl. lib/textlabs-client.ts), 075 (layout.tsx)
+//   052 (frozen-link) -> 020 (owner-chain incl. lib/textlabs-client.ts, lib/layout-service-client.ts, withdrawal & narration),
+//   075 (layout.tsx). (Piece 118 is registered separately via undo118UploadFormats in studio-later-changes.mjs.)
 // Plain node, zero disk or git I/O.
 //
 // Rules enforced:
@@ -13,7 +14,7 @@
 
 import { VERSION_CHECK_060_PAIRS, stripVersionCheck060 } from './studio-060-version-check-strip.mjs'
 import { NOTES_SAVE_055_PAIRS, stripNotesSave055 } from './studio-055-notes-save-strip.mjs'
-import { BUILD_GUARD_054_PAIRS, stripBuildGuard054 } from './studio-054-build-guard-strip.mjs'
+import { BUILD_GUARD_054_PAIRS, stripBuildGuard054, stripBuildGuard054Later } from './studio-054-build-guard-strip.mjs'
 import { STOP_ONLY_028_PAIRS, stripStopOnly028 } from './studio-028-stop-only-strip.mjs'
 import { strip052FrozenLink } from './studio-052-frozen-link-strip.mjs'
 import { strip020OwnerChain } from './studio-020-owner-chain-strip.mjs'
@@ -23,17 +24,26 @@ const APP_TEXT_STRIP = 'scripts/studio-app-text-strip.mjs'
 const ROOT_LAYOUT = 'app/layout.tsx'
 
 export const JOIN3_SCOPE_FILES = new Set([
+  '.env.example',
   'app/(app)/settings/privacy/page.tsx',
   'app/(app)/settings/security/page.tsx',
+  'app/(auth)/redeem/page.tsx',
+  'app/admin/coupons/page.tsx',
   'app/api/account/route.ts',
+  'app/api/narration/manifest/route.ts',
+  'app/api/narration/render/route.ts',
+  'app/api/narration/script/route.ts',
   'app/api/publish/[slug]/rotate/route.ts',
   'app/api/publish/[slug]/route.ts',
   'app/api/publish/by-session/[sessionId]/route.ts',
   'app/api/publish/route.ts',
   'app/api/researcher/upload/[step]/route.ts',
+  'app/auth/pending/page.tsx',
+  'app/auth/signup/page.tsx',
   'app/builder/page.tsx',
   'app/layout.tsx',
   'components/build-narration/pause-stop-control.tsx',
+  'components/builder/chat-input.tsx',
   'components/builder/presentation-area.tsx',
   'components/builder/replace-picture/replace-picture-control.tsx',
   'components/generation-panel/forms/chart-form.tsx',
@@ -47,15 +57,22 @@ export const JOIN3_SCOPE_FILES = new Set([
   'components/marketing/v3/ZoomBuild.tsx',
   'components/presentation-viewer.tsx',
   'components/publish-dialog.tsx',
+  'components/published-qa-panel.tsx',
   'components/slide-generation-panel/index.tsx',
   'components/slide-notes-panel.tsx',
   'components/studio-add-slide-v2.tsx',
+  'components/studio-redeem.tsx',
+  'components/studio-sections-v2/knowledge/screen.tsx',
   'components/studio-sections-v2/themes/create.tsx',
   'components/studio-sections-v2/themes/model.ts',
   'components/studio-sections-v2/themes/views.tsx',
   'components/version-history-panel-v2.tsx',
+  'hooks/use-build-narration.ts',
+  'hooks/use-deckster-websocket-v2.ts',
   'hooks/use-textlabs-generation.ts',
   'lib/analytics.ts',
+  'lib/auth-options.ts',
+  'lib/build-narration-heuristics.ts',
   'lib/element-generation-timeout.ts',
   'lib/file-validation.ts',
   'lib/layout-service-client.ts',
@@ -82,6 +99,7 @@ export const JOIN3_SCOPE_FILES = new Set([
   'scripts/studio-later-changes.mjs',
   'scripts/studio-registry-tolerance.mjs',
   'scripts/test-atlas-security-lifecycle.mjs',
+  'scripts/test-copy-status.mjs',
   'scripts/test-edit-exit-009.mjs',
   'scripts/test-order-blank-reload.mjs',
   'scripts/test-order-build-guard-054.mjs',
@@ -101,19 +119,26 @@ export const JOIN3_SCOPE_FILES = new Set([
   'scripts/test-researcher-ingest-status-auth.mjs',
   'scripts/test-studio-add-slide-status.mjs',
   'scripts/test-studio-add-slide-v2.mjs',
+  'scripts/test-studio-api-hardening.mjs',
+  'scripts/test-studio-app-text.mjs',
   'scripts/test-studio-build-failure-end.mjs',
   'scripts/test-studio-build-resume.mjs',
   'scripts/test-studio-card4-firm-logo.mjs',
+  'scripts/test-studio-chat-v2.mjs',
   'scripts/test-studio-element-placeholder-fix.mjs',
   'scripts/test-studio-first-paint-viewer.mjs',
   'scripts/test-studio-image-pending-write.mjs',
+  'scripts/test-studio-knowledge-wp7b.mjs',
   'scripts/test-studio-launch-wording.mjs',
+  'scripts/test-studio-narration-extra.mjs',
+  'scripts/test-studio-narration-router.mjs',
   'scripts/test-studio-p2-account.mjs',
   'scripts/test-studio-p2-publish.mjs',
   'scripts/test-studio-panel-eyebrow.mjs',
   'scripts/test-studio-pass2b-chat.mjs',
   'scripts/test-studio-paused-label.mjs',
   'scripts/test-studio-rail-add-slide.mjs',
+  'scripts/test-studio-redeem-v4.mjs',
   'scripts/test-studio-replace-picture-hero-only.mjs',
   'scripts/test-studio-replace-picture.mjs',
   'scripts/test-studio-row5-server-auth.mjs',
@@ -157,6 +182,10 @@ const SIGS_054 = {
   'components/builder/presentation-area.tsx': ['isBuildMutating'],
   'components/presentation-viewer.tsx': ['data-studio-build-write-guard'],
   'components/version-history-panel-v2.tsx': ['displayBlockedReason'],
+  'hooks/use-deckster-websocket-v2.ts': ["source: 'slide_progress'"],
+  'hooks/use-build-narration.ts': ['buildGuardEnabled'],
+  'lib/build-narration-heuristics.ts': ['guardReleasedByStopTimeout'],
+  '.env.example': ['NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED'],
 }
 
 const SIGS_028 = {
@@ -178,7 +207,13 @@ const SIGS_020 = {
   'app/api/publish/route.ts': ['snapshotPresentation(finalPresentationId, user.id)'],
   'app/api/publish/by-session/[sessionId]/route.ts': ['getPresentationMeta(currentSourceId, user.id)'],
   'app/api/publish/[slug]/rotate/route.ts': ['snapshotPresentation(sourcePresentationId, user.id)'],
+  'app/api/publish/[slug]/route.ts': ['deletePresentationSnapshot(revokedSnapshotId, user.id)'],
   'lib/textlabs-client.ts': ["canvas session creation carries Studio's short-lived identity token"],
+  'lib/layout-service-client.ts': ['cleanLayoutOwnerUserId'],
+  'app/api/narration/script/route.ts': ['getPresentation(presentationId, undefined, user.id)'],
+  'app/api/narration/render/route.ts': ['getPresentation(presentationId, undefined, user.id)'],
+  'app/api/narration/manifest/route.ts': ['privatePreviewOwnerId'],
+  'scripts/test-studio-narration-router.mjs': ['strip020OwnerChain'],
 }
 
 function countOccurrences(haystack, needle) {
@@ -281,18 +316,47 @@ export function stripJoinStudio3(rel, text) {
   if (rel === REGISTRY) {
     return text
       .replace(/^.*import\('\.\/studio-join3-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Studio join-3\b.*\n/gm, '')
-      .replace(/^  const pre = LATER_STRIPS\.find\(s => typeof s === 'function' && s\.stripFirst === true\)\n  if \(pre\) \{ const p = pre\(rel, text\); if \(typeof p === 'string'\) text = p \}\n/gm, '')
-      .replace(/^    if \(strip === pre\) continue\n/gm, '')
+      .replace(/^.*import\('\.\/studio-054-build-guard-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 054\b.*\n/gm, '')
+      .replace(/^.*import\('\.\/studio-118-upload-formats-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 118\b.*\n/gm, '')
+      .replace(/^  const pre = LATER_STRIPS\.filter\(s => typeof s === 'function' && s\.stripFirst === true\)\n  for \(const strip of pre\) \{ const p = strip\(rel, text\); if \(typeof p === 'string'\) text = p \}\n/gm, '')
+      .replace(/^    if \(pre\.includes\(strip\)\) continue\n/gm, '')
   }
   if (rel === APP_TEXT_STRIP) {
     return text
+      .replace(/^import \{ stripJoinStudio3 \} from '\.\/studio-join3-strip\.mjs' \/\/ JOIN3-STRIP\n/gm, '')
       .replace(/^  if \(rel === REGISTRY\) text = text\.replace\(\/\^\.\*import\\\('\\\.\\\/studio-join3-strip\\\.mjs'\\\)\.\*\\n\/gm, ''\) \/\/ JOIN3-STRIP\n/gm, '')
-      .replace(/^  if \(rel === REGISTRY\) text = text\.replace\(\/\^  const pre = LATER_STRIPS\\\.find.*\/\/ JOIN3-STRIP\n/gm, '')
+      .replace(/^  if \(rel === REGISTRY\) text = text\.replace\(\/\^\.\*import\\\('\\\.\\\/studio-054-build-guard-strip\\\.mjs'\\\)\.\*\\n\/gm, ''\) \/\/ JOIN3-STRIP\n/gm, '')
+      .replace(/^  if \(rel === REGISTRY\) text = text\.replace\(\/\^\.\*import\\\('\\\.\\\/studio-118-upload-formats-strip\\\.mjs'\\\)\.\*\\n\/gm, ''\) \/\/ JOIN3-STRIP\n/gm, '')
+      .replace(/^  if \(rel === REGISTRY\) text = text\.replace\(\/\^  const pre = LATER_STRIPS\\\.filter.*\/\/ JOIN3-STRIP\n/gm, '')
+      .replace(/^  if \(rel === PAGE \|\| rel === HOOK \|\| rel === '\.env\.example'\) text = stripJoinStudio3\(rel, text\) \/\/ JOIN3-STRIP\n/gm, '')
   }
   let out = text
   out = applyPairsIdempotent('060', rel, out, VERSION_CHECK_060_PAIRS, stripVersionCheck060, SIGS_060)
   out = applyPairsIdempotent('055', rel, out, NOTES_SAVE_055_PAIRS, stripNotesSave055, SIGS_055)
-  out = applyPairsIdempotent('054', rel, out, BUILD_GUARD_054_PAIRS, stripBuildGuard054, SIGS_054)
+  if (rel === '.env.example') {
+    out = stripBuildGuard054Later(rel, out)
+  } else {
+    let callTileContextRestored = false
+    const CALL_TILE_STRIPPED_LINE = "    }\n  }, [studioShell, captureStudioNativeSlideFrame])\n  const beginStudioNativeSlideMutation = useCallback((operation = 'slide change') => {\n    if (isBuildMutatingRef.current) return null\n"
+    const CALL_TILE_ORIG_LINE = "    }\n  }, [studioShell, captureStudioNativeSlideFrame, studioCallCanvas, retireStudioCallFrame]) // STUDIO-COMP3-CALL-TILE: navigation deps\n  const beginStudioNativeSlideMutation = useCallback((operation = 'slide change') => {\n    if (isBuildMutatingRef.current) return null\n"
+    if (
+      rel === 'components/presentation-viewer.tsx'
+      && !out.includes('// STUDIO-COMP3-CALL-TILE: navigation deps')
+      && countOccurrences(out, CALL_TILE_STRIPPED_LINE) === 1
+    ) {
+      out = out.replace(CALL_TILE_STRIPPED_LINE, () => CALL_TILE_ORIG_LINE)
+      callTileContextRestored = true
+    }
+    out = applyPairsIdempotent('054', rel, out, BUILD_GUARD_054_PAIRS, stripBuildGuard054, SIGS_054)
+    if (callTileContextRestored) {
+      const RESTORED_PREFIX = "    }\n  }, [studioShell, captureStudioNativeSlideFrame, studioCallCanvas, retireStudioCallFrame]) // STUDIO-COMP3-CALL-TILE: navigation deps\n  const beginStudioNativeSlideMutation = useCallback((operation = 'slide change') => {\n"
+      const STRIPPED_PREFIX = "    }\n  }, [studioShell, captureStudioNativeSlideFrame])\n  const beginStudioNativeSlideMutation = useCallback((operation = 'slide change') => {\n"
+      if (countOccurrences(out, RESTORED_PREFIX) !== 1) {
+        throw new Error('stripJoinStudio3/054(components/presentation-viewer.tsx): failed to restore stripped call-tile context')
+      }
+      out = out.replace(RESTORED_PREFIX, () => STRIPPED_PREFIX)
+    }
+  }
   out = applyPairsIdempotent('028', rel, out, STOP_ONLY_028_PAIRS, stripStopOnly028, SIGS_028)
   out = apply052Idempotent(rel, out)
   out = apply020Idempotent(rel, out)

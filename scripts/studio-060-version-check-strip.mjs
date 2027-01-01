@@ -76,13 +76,13 @@ export const VERSION_CHECK_060_PAIRS = {
       'presentation-viewer:hunk-11-handleChangeLayout-deps',
     ],
     [
-      "    } catch (error) {\n      if (!mutation.isCurrent()) { mutation.reportUnconfirmed('reorder'); return }\n      if (isDeckChangedError(error)) {\n        surfaceDeckCommandConflict(true)\n        return\n      }\n      if (studioShell && error instanceof Error && /command timeout/i.test(error.message)) {\n        mutation.reportUnconfirmed('reorder'); return",
-      "    } catch (error) {\n      if (!mutation.isCurrent()) { mutation.reportUnconfirmed('reorder'); return }\n      if (studioShell && error instanceof Error && /command timeout/i.test(error.message)) {\n        mutation.reportUnconfirmed('reorder'); return",
+      "        mutation.reportUnconfirmed('reorder')\n        return\n      }\n      if (isDeckChangedError(error)) {\n        if (isOrderScopeCurrent()) {\n          // Rejected move: keep the original mapping (never dropping unconfirmed/mismatched state to idle).\n          setNotesOrderState(restoreNotesOrderAfterRejectedMove(\n            prevOrderState,\n            prevOrder,\n            deckIdAtStart,\n            frameScopeAtStart,\n            selectedSlideIdBeforeMove,\n            orderRevision,\n          ))\n        }\n        surfaceDeckCommandConflict(true)\n        return\n      }\n      if (error instanceof Error && /command timeout/i.test(error.message)) {",
+      "        mutation.reportUnconfirmed('reorder')\n        return\n      }\n      if (error instanceof Error && /command timeout/i.test(error.message)) {",
       'presentation-viewer:hunk-12-handleReorderSlides-catch',
     ],
     [
-      "    } finally { mutation.release() }\n  }, [currentSlide, toast, ensureEditMode, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, surfaceDeckCommandConflict])",
-      "    } finally { mutation.release() }\n  }, [currentSlide, toast, ensureEditMode, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation])",
+      "    } finally { mutation.release() }\n  }, [currentSlide, toast, ensureEditMode, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, resolveLastVerifiedNotesOrder, restoreNotesOrderAfterRejectedMove, surfaceDeckCommandConflict])",
+      "    } finally { mutation.release() }\n  }, [currentSlide, toast, ensureEditMode, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, resolveLastVerifiedNotesOrder, restoreNotesOrderAfterRejectedMove])",
       'presentation-viewer:hunk-13-handleReorderSlides-deps',
     ],
     [

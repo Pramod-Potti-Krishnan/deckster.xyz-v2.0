@@ -64,6 +64,7 @@ import {
 } from './studio-055-notes-save-strip.mjs'
 import { stripBuildGuard054 } from './studio-054-build-guard-strip.mjs'
 import { stripVersionCheck060 } from './studio-060-version-check-strip.mjs'
+import { strip020OwnerChain } from './studio-020-owner-chain-strip.mjs'
 
 const require = createRequire(import.meta.url)
 const ts = require('typescript')
@@ -550,6 +551,11 @@ function createViewerReorderHarness({
     },
     toast(t) { toasts.push(t) },
     debugLog() {},
+    isDeckChangedError: (error) => Boolean(
+      error && typeof error === 'object'
+      && (error.deckChanged === true || error.code === 'DECK_CHANGED' || (typeof error.message === 'string' && error.message.includes('DECK_CHANGED'))),
+    ),
+    surfaceDeckCommandConflict() {},
     captureThumbnailInvalidation: () => () => { invalidations += 1 },
     beginStudioNativeSlideMutation: () => ({
       iframe,
@@ -1734,16 +1740,19 @@ await check('7 load-bearing mutants caught RED (409 baseline check, attemptedExp
 // ============================================================================
 console.log('6. studio-055-notes-save-strip.mjs exact recovery & drift/duplicate proofs')
 
-await check('stripNotesSave055 recovers 86f7e097 byte-for-byte for all 3 product files and composes with stripBuildGuard054', () => {
+await check('stripNotesSave055 recovers base byte-for-byte for all 3 product files and composes with stripVersionCheck060 / strip020OwnerChain / stripBuildGuard054', () => {
+  const repaired054 = '2315f0985648c11afe7dbbabaa06e1fee29fb884'
   for (const rel of NOTES_SAVE_055_FILES) {
-    const baseText = execFileSync('git', ['show', `${NOTES_SAVE_055_BASE_COMMIT}:${rel}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
+    const baseCommit = rel === NOTES_SAVE_055_VIEWER ? repaired054 : NOTES_SAVE_055_BASE_COMMIT
+    const baseText = execFileSync('git', ['show', `${baseCommit}:${rel}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
     const after055 = stripVersionCheck060(rel, readFile(rel))
-    const peeled = stripNotesSave055(rel, after055)
-    assert.equal(peeled, baseText, `${rel} must recover ${NOTES_SAVE_055_BASE_COMMIT.slice(0, 8)} byte-for-byte`)
+    const peeled055 = stripNotesSave055(rel, after055)
+    const peeled = rel === NOTES_SAVE_055_CLIENT ? strip020OwnerChain(rel, peeled055) : peeled055
+    assert.equal(peeled, baseText, `${rel} must recover ${baseCommit.slice(0, 8)} byte-for-byte`)
     const edited = `${after055}\n// unrelated-edit-sentinel\n`
     assert.notEqual(stripNotesSave055(rel, edited), baseText)
     assert.ok(stripNotesSave055(rel, edited).endsWith('\n// unrelated-edit-sentinel\n'))
-    assert.throws(() => stripNotesSave055(rel, peeled), { code: 'ERR_ASSERTION' })
+    assert.throws(() => stripNotesSave055(rel, peeled055), { code: 'ERR_ASSERTION' })
   }
   assert.equal(stripNotesSave055('lib/unrelated.ts', 'hello'), 'hello')
 

@@ -13,12 +13,10 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { stripApiHardening } from './studio-api-hardening-strip.mjs' // LATER-CHANGE: PROGRAM-1 API hardening (STUDIO_API_HARDENING_V1_ENABLED): its route lines come out before this pin reads them
-import { strip052FrozenLink } from './studio-052-frozen-link-strip.mjs' // PIECE-052: peel Piece 052 publish hunks before Piece 020 when scanning repo files
-import { strip020OwnerChain } from './studio-020-owner-chain-strip.mjs' // PIECE-020: peel Piece 020 createSession signed-fetch hunk before this pin reads lib/textlabs-client.ts
-import { strip052FrozenLink } from './studio-052-frozen-link-strip.mjs' // PIECE-052: peel Piece 052 hunks innermost before Piece 020 / API hardening
+import { stripJoinStudio3 } from './studio-join3-strip.mjs' // JOIN3-STRIP: peel 060->055->054->028 and 052->020 in reverse dependency order before API hardening
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = rel => stripApiHardening(rel, strip020OwnerChain(rel, strip052FrozenLink(rel, fs.readFileSync(path.join(root, rel), 'utf8'))))
+const read = rel => stripApiHardening(rel, stripJoinStudio3(rel, fs.readFileSync(path.join(root, rel), 'utf8')))
 const MINT = 'lib/text-labs-identity-mint.ts'
 const ROUTE = 'app/api/identity/text-labs-token/route.ts'
 const CLIENT = 'lib/text-labs-signed-fetch.ts'

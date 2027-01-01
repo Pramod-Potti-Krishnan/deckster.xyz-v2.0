@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { strip020OwnerChain } from './studio-020-owner-chain-strip.mjs'
 import { strip052FrozenLink } from './studio-052-frozen-link-strip.mjs'
+import { stripNotesSave055 } from './studio-055-notes-save-strip.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -422,7 +423,7 @@ await check('6. studio-020-owner-chain-strip.mjs restores ALL 10 modified Studio
     'app/api/narration/manifest/route.ts',
     'scripts/test-studio-narration-router.mjs',
   ]) {
-    const cur = strip052FrozenLink(rel, read(rel))
+    const cur = strip052FrozenLink(rel, stripNotesSave055(rel, read(rel)))
     const orig = git('show', `${base}:${rel}`)
     const stripped = strip020OwnerChain(rel, cur)
     assert.equal(stripped, orig, `${rel} strip mismatch against ${base}`)
@@ -572,7 +573,7 @@ function loadLayoutClientMod({ env = {}, fetchImpl, extraGlobals = {} }) {
       '@/lib/layout-viewer-url-policy': { createLayoutViewerUrlPolicy: () => ({ isAllowed: () => true }) },
       '@/lib/service-url': loadModule('lib/service-url.ts', { env }),
     },
-    globals: { fetch: fetchImpl, Headers, ...extraGlobals },
+    globals: { fetch: fetchImpl, Headers, TextEncoder, ...extraGlobals },
   })
 }
 
