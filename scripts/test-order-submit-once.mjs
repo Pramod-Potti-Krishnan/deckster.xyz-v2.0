@@ -14,12 +14,16 @@
 //      (b) right after a refusal,
 //      (c) after the panel is closed in the middle of a request and opened again (both isOpen toggle and unmount/remount).
 //   4. Mutation checks: removing the synchronous ref lock or close/unmount cleanup in either panel is caught.
+//   5. Comparison helper (scripts/studio-056-submit-once-strip.mjs): exact byte-for-byte recovery to b2f4f798,
+//      exact 6-space setPending(false) indentation, wording preservation, unrelated-edit detection, and drift/duplicate failures.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { SUBMIT_ONCE_056_FILES, SUBMIT_ONCE_056_PAIRS, stripSubmitOnce056 } from './studio-056-submit-once-strip.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -1404,10 +1408,73 @@ async function runAddSlideV2Suite(panelSource = ADD_SLIDE_V2_SRC) {
 }
 
 // =========================================================================
-// Run both real suites
+// Run both real suites + 056 comparison helper proof
 // =========================================================================
 await runSlidePanelSuite()
 await runAddSlideV2Suite()
+
+function readHistoricalIfAvailable(commit, rel) {
+  try {
+    execFileSync('git', ['cat-file', '-e', `${commit}^{commit}`], { cwd: root, stdio: 'ignore' })
+    return execFileSync('git', ['show', `${commit}:${rel}`], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  } catch {
+    return null
+  }
+}
+
+function runStripHelperSuite() {
+  check(assert.deepEqual, SUBMIT_ONCE_056_FILES, [ADD_SLIDE_V2_PATH, SLIDE_PANEL_PATH], 'helper targets exact two 056 files')
+  check(assert.equal, stripSubmitOnce056('app/builder/page.tsx', 'unchanged'), 'unchanged', 'non-056 file passes through untouched')
+
+  for (const [rel, currentSrc] of [[ADD_SLIDE_V2_PATH, ADD_SLIDE_V2_SRC], [SLIDE_PANEL_PATH, SLIDE_PANEL_SRC]]) {
+    const recovered = stripSubmitOnce056(rel, currentSrc)
+    check(assert.notEqual, recovered, currentSrc, `${rel}: helper reverses 056 hunks`)
+    check(assert.equal, recovered.includes('submitLockRef'), false, `${rel}: no submitLockRef remains after inverse`)
+
+    if (rel === ADD_SLIDE_V2_PATH) {
+      const finallyCount = (recovered.match(/    \} finally \{\n      setPending\(false\)\n    \}\n/g) ?? []).length
+      check(assert.equal, finallyCount, 2, `${rel}: both finally setPending(false) lines restored with exact 6-space indentation`)
+      check(assert.equal, (recovered.match(/launchedNeedsInput\(result\.message\)/g) ?? []).length, 2, `${rel}: launch-wording conditionals preserved`)
+    }
+
+    // Unrelated edit outside our hunks must be preserved verbatim (so historical pins fail RED).
+    const unrelatedMarker = '// unrelated-056-probe-edit'
+    const withUnrelatedTail = `${currentSrc}\n${unrelatedMarker}\n`
+    const strippedTail = stripSubmitOnce056(rel, withUnrelatedTail)
+    check(assert.equal, strippedTail, `${recovered}\n${unrelatedMarker}\n`, `${rel}: unrelated appended edit preserved verbatim`)
+
+    const headerAnchor = 'data-studio-v4-panel-header'
+    const withUnrelatedMid = currentSrc.replace(headerAnchor, `${headerAnchor}-mutated`)
+    check(assert.notEqual, withUnrelatedMid, currentSrc, `${rel}: unrelated mid-file anchor present`)
+    const strippedMid = stripSubmitOnce056(rel, withUnrelatedMid)
+    check(assert.equal, strippedMid.includes(`${headerAnchor}-mutated`), true, `${rel}: unrelated mid-file edit preserved`)
+    check(assert.notEqual, strippedMid, recovered, `${rel}: unrelated mid-file edit still diverges from recovered original`)
+
+    // Byte-for-byte check against b2f4f798 when git history is present.
+    const original = readHistoricalIfAvailable('b2f4f798', rel)
+    if (original !== null) {
+      check(assert.equal, recovered, original, `${rel}: recovers b2f4f798 byte-for-byte`)
+      check(assert.notEqual, strippedTail, original, `${rel}: unrelated tail edit caught against b2f4f798`)
+      check(assert.notEqual, strippedMid, original, `${rel}: unrelated mid-file edit caught against b2f4f798`)
+    }
+
+    // Re-applying on already-reversed source must fail RED (0 matches).
+    check(assert.throws, () => stripSubmitOnce056(rel, recovered), { code: 'ERR_ASSERTION' }, `${rel}: re-applying fails RED on 0 matches`)
+
+    // Every hunk must fail RED on drift (0 matches) and on duplication (2 matches).
+    for (const [after, _before, label] of SUBMIT_ONCE_056_PAIRS[rel]) {
+      const nl = after.indexOf('\n')
+      const driftedHunk = `${after.slice(0, nl)} /*drift*/${after.slice(nl)}`
+      const driftedSrc = currentSrc.replace(after, () => driftedHunk)
+      check(assert.notEqual, driftedSrc, currentSrc, `${rel} [${label}]: drift mutation changes source`)
+      check(assert.throws, () => stripSubmitOnce056(rel, driftedSrc), { code: 'ERR_ASSERTION' }, `${rel} [${label}]: drift fails RED`)
+
+      const duplicatedSrc = `${currentSrc}\n${after}`
+      check(assert.throws, () => stripSubmitOnce056(rel, duplicatedSrc), { code: 'ERR_ASSERTION' }, `${rel} [${label}]: duplicate hunk fails RED`)
+    }
+  }
+}
+runStripHelperSuite()
 
 // =========================================================================
 // Mutation checks: prove these tests catch missing locks or broken cleanup

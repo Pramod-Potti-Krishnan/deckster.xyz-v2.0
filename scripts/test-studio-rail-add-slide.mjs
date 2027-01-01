@@ -28,6 +28,7 @@ import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
 import { stripAddSlideStatus } from './studio-add-slide-status-strip.mjs'
+import { stripSubmitOnce056 } from './studio-056-submit-once-strip.mjs'
 import { stripDarkPersist } from './studio-theme-dark-persist-strip.mjs'
 import { belongsToRailBuildCount } from './studio-rail-build-count-strip.mjs'
 import { PL62_REPLACED_LINES } from './studio-pl62-ticket-ready-strip.mjs' // LATER-CHANGES: registry read (PL-62): the viewer's two rewritten lines and four marked lines are that later change's, not counted here
@@ -413,7 +414,7 @@ function wiringChecks() {
     assert.equal(withoutFirstPaint(changedPastDeckSync(VIEWER)).filter(line => line.startsWith('+')).length, 1 + 13 + 1 + 4, 'the viewer gains an import, the gate and the prop (+ the four PASS2D A3 lines)') // LATER-CHANGES: registry read (DECK-SYNC-TRUTH)
     assert.equal(changed(STRIP).filter(line => line.startsWith('+') && !/(?<![\w-])STUDIO-TEMPLATE-MATCH(?![\w-])/.test(line)).length, 2 + 3 + 1 + 1, 'the strip gains two imports, the prop, its destructuring and the footer') // LATER-CHANGES: registry read (STUDIO-TEMPLATE-MATCH): the template match's three marked strip lines are pinned by scripts/test-studio-template-match.mjs, so they are not counted here
     // + PASS2B J2-04 (NEXT_PUBLIC_STUDIO_ADD_SLIDE_STATUS) adds flag-gated lines to both; scripts/studio-add-slide-status-strip.mjs takes them out first.
-    for (const rel of [PAGE, ENTRY]) assert.equal(stripDarkPersist(rel, stripAddSlideStatus(rel, stripOpenReadOnly(rel, read(rel)))), baseSource(rel), `${rel}: the page and the Add Slide entry are untouched`)
+    for (const rel of [PAGE, ENTRY]) assert.equal(stripDarkPersist(rel, stripAddSlideStatus(rel, stripOpenReadOnly(rel, stripSubmitOnce056(rel, read(rel))))), baseSource(rel), `${rel}: the page and the Add Slide entry are untouched`)
     // the toolbar's own Add Slide block is untouched
     const block = text => text.slice(text.indexOf('{/* Add Slide */}'), text.indexOf("'add-slide', 'Add Slide')}"))
     assert.equal(block(SOURCES[VIEWER]), block(baseViewer), 'the toolbar\'s Add Slide block is the base\'s')
