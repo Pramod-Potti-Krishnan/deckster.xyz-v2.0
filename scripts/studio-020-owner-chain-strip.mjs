@@ -115,6 +115,12 @@ const HUNKS = {
       '    if (willReapOld) {\n      const { ok } = await deletePresentationSnapshot(oldSnapshotId);\n',
     ],
   ],
+  'lib/textlabs-client.ts': [
+    [
+      "  // NEXT_PUBLIC_STUDIO_TL_SIGNED_REQUESTS (default off): canvas session creation carries Studio's short-lived identity token. Loaded only when on.\n  const signed = process.env.NEXT_PUBLIC_STUDIO_TL_SIGNED_REQUESTS === 'true' ? await import('@/lib/text-labs-signed-fetch') : null\n  const response = await (signed ? signed.textLabsSignedFetch : fetch)(`${getTextLabsServiceUrl()}/api/canvas/session`, {\n",
+      '  const response = await fetch(`${getTextLabsServiceUrl()}/api/canvas/session`, {\n',
+    ],
+  ],
 }
 
 function countOccurrences(haystack, needle) {
