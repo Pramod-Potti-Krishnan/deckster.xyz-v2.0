@@ -31,6 +31,7 @@ import { stripChatElementRefine } from './studio-chat-element-refine-strip.mjs'
 import { stripChatAddTargeted } from './studio-chat-add-targeted-strip.mjs' // LATER-CHANGES: registry read (CHAT-ADD-TARGETED): the targeted chat add stacked after this change, so its marked lines in the generation hook come out first
 import { stripChatAddStacking } from './studio-chat-add-stacking-strip.mjs' // LATER-CHANGES: registry read (CHAT-ADD-STACKING): the chat add stacking stacked after this change, so its marked lines in the generation hook come out first
 import { undo070ElementWaitHook } from './studio-070-hook-strip.mjs'
+import { undo111ManualGeometryHook } from './studio-111-geometry-hook-strip.mjs'
 
 for (const name of Object.keys(process.env)) if (/KEY|TOKEN|SECRET|CREDENTIAL|PASSWORD/i.test(name)) delete process.env[name]
 const denied = () => { throw new Error('Offline harness forbids network') }
@@ -432,7 +433,7 @@ await check('flag: exact "true", Studio shell only, documented off in .env.examp
     const freeSpotLines = /const startCol = freeSpotRef\.current\?\.startCol \?\? 2;\s*const startRow = freeSpotRef\.current\?\.startRow \?\? 4;/
     for (const name of ['handleGenerate', 'handleOpenPanel']) {
       const currentHookSource = name === 'handleGenerate'
-        ? undo070ElementWaitHook(read('hooks/use-textlabs-generation.ts'))
+        ? undo070ElementWaitHook(undo111ManualGeometryHook(read('hooks/use-textlabs-generation.ts')))
         : read('hooks/use-textlabs-generation.ts')
       assert.equal(decl(currentHookSource, name).replace(freeSpotLines, 'const startCol = 2;\n    const startRow = 4;'), decl(read('hooks/use-textlabs-generation.ts', BASE), name), `${name} is unchanged`)
     }
