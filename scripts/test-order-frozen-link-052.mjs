@@ -1382,6 +1382,111 @@ await check('10. PublishDialog shows 128-char error without truncating/submittin
   assert.equal(wizAfter.props.progress?.[0]?.status, 'failed')
   assert.equal(wizAfter.props.progress?.[0]?.detail, TOO_LONG_ERR)
   assert.equal(wizFetches.some((f) => f.url === '/api/publish' && f.method === 'POST'), false, 'runWizard must not POST >128 passcode')
+
+  // 10h & 10i (CA2-2438 §A #1): Rotate response with NO frozenCopy: true (absent or false, i.e. switch OFF)
+  // MUST re-baseline staleness via stalenessAfterResnapshot(data.deck) and update currentSlideCount!
+  for (const scenario of [
+    {
+      name: 'frozenCopy absent with sourceUpdatedAt -> current & slideCount updated',
+      rotateBody: {
+        deck: { ...liveDeck, slug: 'slug-off-1', snapshotPresentationId: 'snap-off-1', slideCount: 7, sourceUpdatedAt: '2027-01-02T00:00:00.000Z', version: 2 },
+        snapshotDeleted: true,
+      },
+      expectStale: false,
+      expectUnknown: false,
+    },
+    {
+      name: 'frozenCopy: false with sourceUpdatedAt: null -> unknown & slideCount updated',
+      rotateBody: {
+        deck: { ...liveDeck, slug: 'slug-off-2', snapshotPresentationId: 'snap-off-2', slideCount: 7, sourceUpdatedAt: null, version: 2 },
+        snapshotDeleted: true,
+        frozenCopy: false,
+      },
+      expectStale: false,
+      expectUnknown: true,
+    },
+  ]) {
+    const offFetch = async (url, init = {}) => {
+      if (String(url).includes('?checkStale=1')) {
+        return { ok: true, json: async () => ({ deck: liveDeck, staleness: 'stale', isStale: true, currentSlideCount: 7 }) }
+      }
+      if (String(url).includes('/by-session/')) {
+        return { ok: true, json: async () => ({ deck: liveDeck }) }
+      }
+      if (String(url).endsWith('/rotate') && init.method === 'POST') {
+        return { ok: true, json: async () => scenario.rotateBody }
+      }
+      return { ok: true, json: async () => ({}) }
+    }
+    const offMod = loadModule('components/publish-dialog.tsx', {
+      env: {},
+      globals: { fetch: offFetch },
+      deps: {
+        react: reactStub,
+        'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+        'lucide-react': iconProxy,
+        '@/components/ui/dialog': { Dialog: 'Dialog', DialogContent: 'DialogContent', DialogDescription: 'DialogDescription', DialogFooter: 'DialogFooter', DialogHeader: 'DialogHeader', DialogTitle: 'DialogTitle' },
+        '@/components/ui/select': { Select: 'Select', SelectContent: 'SelectContent', SelectItem: 'SelectItem', SelectTrigger: 'SelectTrigger', SelectValue: 'SelectValue' },
+        '@/components/ui/button': { Button: 'Button' },
+        '@/components/ui/input': { Input: 'Input' },
+        '@/components/ui/label': { Label: 'Label' },
+        '@/components/ui/switch': { Switch: 'Switch' },
+        '@/components/ui/tabs': { Tabs: 'Tabs', TabsContent: 'TabsContent', TabsList: 'TabsList', TabsTrigger: 'TabsTrigger' },
+        '@/components/publish-qa-settings': { PublishQaSettings: 'PublishQaSettings' },
+        '@/components/publish-session-controls': { PublishSessionControls: 'PublishSessionControls' },
+        '@/components/publish-wizard': { PublishWizard: 'PublishWizard' },
+        '@/components/narration-voice-picker': { NarrationVoicePicker: 'NarrationVoicePicker' },
+        '@/components/studio-publish-viewer-summary': { StudioPublishViewerSummary: 'StudioPublishViewerSummary' },
+        '@/components/publish-p2': {
+          PublishManageDock: ({ children }) => children,
+          PublishPasscodeCounter: 'PublishPasscodeCounter',
+          PublishPasscodeInput: 'PublishPasscodeInput',
+          PublishQuestionsBadge: 'PublishQuestionsBadge',
+          publishedLink: (r) => r.publicUrl,
+          useP2ManageFacts: () => ({ questions: null, narration: null }),
+        },
+        '@/components/publish/floating-presenter-tile': { PublishCompanionOptInSwitches: 'PublishCompanionOptInSwitches' },
+        '@/hooks/use-toast': { useToast: () => ({ toast: () => {} }) },
+        '@/hooks/use-copy-to-clipboard': { useCopyToClipboard: () => ({ copied: false, copy: async () => true }) },
+      },
+    })
+    const rtOff = createRuntime()
+    rtOff.render(offMod.PublishDialog, props)
+    await tick()
+    let offTree = rtOff.render(offMod.PublishDialog, props)
+    assert.ok(textOf(offTree).includes('This deck has changed since you published it'), `${scenario.name}: stale before rotate`)
+    assert.ok(textOf(offTree).includes('Published 4 slides · deck now has 7'), `${scenario.name}: slide delta before rotate`)
+
+    const armBtn = flat(offTree).find((n) => n.type === 'Button' && n.props?.title?.includes('Mint a new link'))
+    armBtn.props.onClick()
+    offTree = rtOff.render(offMod.PublishDialog, props)
+    const confirmBtn = flat(offTree).find((n) => n.type === 'Button' && textOf(n).includes('Mint new link'))
+    confirmBtn.props.onClick()
+    await tick()
+    offTree = rtOff.render(offMod.PublishDialog, props)
+
+    assert.equal(
+      textOf(offTree).includes('This deck has changed since you published it'),
+      scenario.expectStale,
+      `${scenario.name}: stale banner must clear after non-frozen rotate`,
+    )
+    assert.equal(
+      textOf(offTree).includes('Published 4 slides · deck now has 7'),
+      false,
+      `${scenario.name}: old slide delta must clear once currentSlideCount updates to rotated deck`,
+    )
+    assert.equal(
+      textOf(offTree).includes('verify whether the published copy is up to date'),
+      scenario.expectUnknown,
+      `${scenario.name}: unknown freshness verdict must match stalenessAfterResnapshot(data.deck)`,
+    )
+    // Open Republish wizard to confirm currentSlideCount was updated to 7 (data.deck.slideCount)
+    const republishBtn = flat(offTree).find((n) => n.type === 'Button' && textOf(n).includes('Republish'))
+    republishBtn.props.onClick()
+    offTree = rtOff.render(offMod.PublishDialog, props)
+    const offWiz = flat(offTree).find((n) => n.type === 'PublishWizard')
+    assert.equal(offWiz.props.slideCount, 7, `${scenario.name}: currentSlideCount updated from rotated deck`)
+  }
 })
 
 // ===========================================================================
@@ -1522,7 +1627,7 @@ await check('11. CAS retry loop refuses revoked-to-live Republish race and concu
 // ===========================================================================
 // 12. Exact-once strip helper restores all 6 modified files byte-for-byte to Piece 020 HEAD
 // ===========================================================================
-await check('12. studio-052-frozen-link-strip.mjs restores ALL 6 modified Studio files byte-for-byte to 41287463 and is idempotent', () => {
+await check('12. studio-052-frozen-link-strip.mjs restores ALL 6 modified Studio files byte-for-byte to repaired 020 (b326b86e) and is idempotent', () => {
   for (const rel of [
     'lib/publish/layout.ts',
     'app/api/publish/route.ts',

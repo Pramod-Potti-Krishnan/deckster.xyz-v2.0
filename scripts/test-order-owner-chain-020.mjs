@@ -615,6 +615,7 @@ function makePublishSlugWithdrawHarness({
       },
       'next-auth': { getServerSession: async () => (sessionUserEmail ? { user: { email: sessionUserEmail } } : null) },
       '@/lib/auth-options': { authOptions: {} },
+      '@/lib/api-hardening-core': loadModule('lib/api-hardening-core.ts'),
       '@/lib/prisma': { prisma },
       '@/lib/publish/passcode': { hashPasscode: () => 'h', MIN_PASSCODE_LENGTH: 6 },
       '@/lib/publish/layout': layoutMod,
