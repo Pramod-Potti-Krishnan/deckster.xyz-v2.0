@@ -130,6 +130,7 @@ function createStudioHarness({ studioShell = true, initialEditing = false } = {}
     LAYOUT_URL_CONFIG_ERROR: null,
     studioShell,
     isGenerating: false,
+    isBuildMutatingRef: { current: false },
     get isEditMode() { return state.isEditMode },
     setIsEditMode(val) {
       state.isEditMode = typeof val === 'function' ? val(state.isEditMode) : val

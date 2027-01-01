@@ -401,6 +401,23 @@ export interface SlideNarrationUpdateResult {
   }
 }
 
+/** Browser keepalive ceiling (strictly under 60 KB / Chromium 64 KiB cap). */
+export const NARRATION_KEEPALIVE_MAX_BYTES = 60_000
+
+export interface SlideNarrationUpdateOptions {
+  baseUrl?: string
+  keepalive?: boolean
+}
+
+export function narrationPayloadByteLength(
+  fields: SlideNarrationFields,
+  expectedUpdatedAt: string,
+): number {
+  return new TextEncoder().encode(
+    JSON.stringify({ ...fields, expected_updated_at: expectedUpdatedAt }),
+  ).length
+}
+
 /**
  * Update a slide's narration (script / speaker_notes / references) by STABLE
  * slide_id, guarded by optimistic concurrency.
@@ -419,8 +436,27 @@ export async function updateSlideNarration(
   slideId: string,
   fields: SlideNarrationFields,
   expectedUpdatedAt: string,
-  baseUrl?: string
+  baseUrlOrOptions?: string | SlideNarrationUpdateOptions
 ): Promise<SlideNarrationUpdateResult> {
+  const baseUrl = typeof baseUrlOrOptions === 'string' ? baseUrlOrOptions : baseUrlOrOptions?.baseUrl
+  const keepalive = typeof baseUrlOrOptions === 'object' && baseUrlOrOptions !== null
+    ? baseUrlOrOptions.keepalive === true
+    : false
+  const body = JSON.stringify({ ...fields, expected_updated_at: expectedUpdatedAt })
+
+  if (keepalive) {
+    const bodyBytes = new TextEncoder().encode(body).length
+    if (bodyBytes >= NARRATION_KEEPALIVE_MAX_BYTES) {
+      return {
+        success: false,
+        error: {
+          code: 'KEEPALIVE_BODY_TOO_LARGE',
+          message: `Narration keepalive body (${bodyBytes} bytes) exceeds ${NARRATION_KEEPALIVE_MAX_BYTES} byte limit`,
+        },
+      }
+    }
+  }
+
   try {
     const response = await fetch(
       `${getLayoutServiceUrl(baseUrl)}/api/presentations/${presentationId}/slides/${encodeURIComponent(
@@ -429,7 +465,8 @@ export async function updateSlideNarration(
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH
-        body: JSON.stringify({ ...fields, expected_updated_at: expectedUpdatedAt }),
+        body,
+        ...(keepalive ? { keepalive: true } : {}),
       }
     )
 
@@ -455,11 +492,34 @@ export async function updateSlideNarration(
       }
     }
 
-    const data = await response.json().catch(() => ({}))
+    let data: Record<string, unknown> | null = null
+    try {
+      const parsed = await response.json()
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        data = parsed as Record<string, unknown>
+      }
+    } catch {
+      data = null
+    }
+    const updatedAt =
+      data && typeof data.updated_at === 'string' && data.updated_at.length > 0
+        ? data.updated_at
+        : undefined
+    const acknowledged = Boolean(data && (data.ok === true || (data.ok !== false && updatedAt)))
+    if (!acknowledged) {
+      return {
+        success: false,
+        status: response.status,
+        error: {
+          code: 'UNACKNOWLEDGED_RESPONSE',
+          message: 'Narration save was not acknowledged by the server',
+        },
+      }
+    }
     return {
       success: true,
       status: 200,
-      updatedAt: typeof data?.updated_at === 'string' ? data.updated_at : undefined,
+      updatedAt,
     }
   } catch (error) {
     console.error('[LayoutService] updateSlideNarration failed:', error)
