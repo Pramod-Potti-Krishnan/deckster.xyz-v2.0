@@ -561,18 +561,29 @@ export function SlideGenerationPanel({
     }
   }, [studioPanel])
 
+  const submitLockRef = useRef<symbol | null>(null)
+
+  useEffect(() => {
+    if (!isOpen) {
+      submitLockRef.current = null
+      setIsGenerating(false)
+    }
+  }, [isOpen])
+
+  useEffect(() => () => {
+    submitLockRef.current = null
+  }, [])
+
   useEffect(() => {
     if (!studioPanel) return
+    submitLockRef.current = null
     studioRequestRef.current = null
     setIsGenerating(false)
   }, [studioPanel, studioContext, studioLifetime])
 
   const handleGenerate = useCallback(async () => {
     if (studioPanel && (!isOpen || !studioLifetime.active || studioLifetime.retired || studioLifetimeRef.current !== studioLifetime || studioDraftRef.current !== studioDraft)) return
-    const request = Symbol('slide-panel-request')
-    if (studioPanel) studioRequestRef.current = request
-    const ownsControls = () => !studioPanel || (studioLifetime.active && !studioLifetime.retired && studioLifetimeRef.current === studioLifetime && studioContextRef.current === studioContext && studioRequestRef.current === request)
-    const ownsDraft = () => ownsControls() && (!studioPanel || studioDraftRef.current === studioDraft)
+    if (submitLockRef.current !== null) return
     const instruction = buildInstruction(prompt, keyMessage, questions, answers)
     const hasSelections = Object.keys(selections).length > 0
     const insertAfterIndex = presentationId ? Math.max(0, currentSlide - 1) : null
@@ -639,77 +650,86 @@ export function SlideGenerationPanel({
       return
     }
 
-    if (features.slideComposerAsyncEnabled) {
-      const jobId = crypto.randomUUID()
-      const asyncRequest = withAsyncSlideComposeFields(requestBody, jobId)
-      scTrace('panel.submit.async', {
-        job_id: jobId,
-        session_id: sessionId,
-        presentation_id: presentationId,
-        mode: isRefineMode ? 'refine' : 'compose',
-        current_slide_prop: currentSlide,
-        insert_after_index: insertAfterIndex,
-        refine_target: isRefineMode ? refineTarget : null,
-        instruction_preview: instruction.slice(0, 160),
-        selections,
-        research: requestBody.research,
-      })
-
-      try {
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(asyncRequest),
-        })
-
-        const data: unknown = await response.json().catch(() => null)
-
-        if (!response.ok) {
-          throw new Error(responseErrorMessage(data))
-        }
-
-        if (!isAcceptedResponse(data)) {
-          throw new Error(responseErrorMessage(data))
-        }
-
-        scTrace('panel.accepted.async', {
-          job_id: data.job_id,
-          target_index: data.target_index,
-          presentation_id: data.presentation_id,
-          session_id: data.session_id,
-          status: data.status,
-        })
-        if (ownsDraft()) {
-          setNeedsInput(null)
-          setAnswers({})
-          setPrompt('')
-          setKeyMessage('')
-          setSuccessMessage(isRefineMode
-            ? `Refining slide ${refineSlideNumber} in the background.`
-            : `Building slide ${data.target_index + 1} in the background.`
-          )
-          setAcceptedJobId(data.job_id)
-        }
-        onAccepted?.({
-          ...data,
-          kind: isRefineMode ? 'refine' : (data.kind ?? 'compose'),
-          target_slide_id: isRefineMode ? (data.target_slide_id ?? refineTarget?.slide_id ?? null) : data.target_slide_id,
-          title: instruction.slice(0, 72) || (isRefineMode ? 'Refining slide' : 'Composing slide'),
-          request: asyncRequest,
-        })
-        return
-      } catch (err) {
-        scTrace('panel.error.async', {
-          job_id: jobId,
-          message: err instanceof Error ? err.message : String(err),
-        })
-        if (ownsDraft()) setError(err instanceof Error ? err.message : 'Slide Composer failed')
-        return
-      }
-    }
+    if (submitLockRef.current !== null) return
+    const request = Symbol('slide-panel-request')
+    submitLockRef.current = request
+    if (studioPanel) studioRequestRef.current = request
+    const ownsControls = () =>
+      submitLockRef.current === request
+      && (!studioPanel || (studioLifetime.active && !studioLifetime.retired && studioLifetimeRef.current === studioLifetime && studioContextRef.current === studioContext && studioRequestRef.current === request))
+    const ownsDraft = () => ownsControls() && (!studioPanel || studioDraftRef.current === studioDraft)
 
     setIsGenerating(true)
     try {
+      if (features.slideComposerAsyncEnabled) {
+        const jobId = crypto.randomUUID()
+        const asyncRequest = withAsyncSlideComposeFields(requestBody, jobId)
+        scTrace('panel.submit.async', {
+          job_id: jobId,
+          session_id: sessionId,
+          presentation_id: presentationId,
+          mode: isRefineMode ? 'refine' : 'compose',
+          current_slide_prop: currentSlide,
+          insert_after_index: insertAfterIndex,
+          refine_target: isRefineMode ? refineTarget : null,
+          instruction_preview: instruction.slice(0, 160),
+          selections,
+          research: requestBody.research,
+        })
+
+        try {
+          const response = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(asyncRequest),
+          })
+
+          const data: unknown = await response.json().catch(() => null)
+
+          if (!response.ok) {
+            throw new Error(responseErrorMessage(data))
+          }
+
+          if (!isAcceptedResponse(data)) {
+            throw new Error(responseErrorMessage(data))
+          }
+
+          scTrace('panel.accepted.async', {
+            job_id: data.job_id,
+            target_index: data.target_index,
+            presentation_id: data.presentation_id,
+            session_id: data.session_id,
+            status: data.status,
+          })
+          if (ownsDraft()) {
+            setNeedsInput(null)
+            setAnswers({})
+            setPrompt('')
+            setKeyMessage('')
+            setSuccessMessage(isRefineMode
+              ? `Refining slide ${refineSlideNumber} in the background.`
+              : `Building slide ${data.target_index + 1} in the background.`
+            )
+            setAcceptedJobId(data.job_id)
+          }
+          onAccepted?.({
+            ...data,
+            kind: isRefineMode ? 'refine' : (data.kind ?? 'compose'),
+            target_slide_id: isRefineMode ? (data.target_slide_id ?? refineTarget?.slide_id ?? null) : data.target_slide_id,
+            title: instruction.slice(0, 72) || (isRefineMode ? 'Refining slide' : 'Composing slide'),
+            request: asyncRequest,
+          })
+          return
+        } catch (err) {
+          scTrace('panel.error.async', {
+            job_id: jobId,
+            message: err instanceof Error ? err.message : String(err),
+          })
+          if (ownsDraft()) setError(err instanceof Error ? err.message : 'Slide Composer failed')
+          return
+        }
+      }
+
       let selectionProof: object | null = null
       if (studioPanel && onSelectionRequestStart) {
         selectionProof = await onSelectionRequestStart(isRefineMode ? 'refine' : 'compose')
@@ -756,7 +776,11 @@ export function SlideGenerationPanel({
     } catch (err) {
       if (ownsDraft()) setError(err instanceof Error ? err.message : 'Slide Composer failed')
     } finally {
-      if (ownsControls()) setIsGenerating(false)
+      if (submitLockRef.current === request) {
+        const shouldClearBusy = ownsControls()
+        submitLockRef.current = null
+        if (shouldClearBusy) setIsGenerating(false)
+      }
     }
   }, [
     studioPanel,
@@ -802,11 +826,11 @@ export function SlideGenerationPanel({
       // Their window shortcuts must not act on the active compact workspace.
       if (panelRootRef.current?.closest('[data-studio-v4-shell="true"] [data-studio-workspace-visible="false"]')) return
       if (process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && shouldYieldStudioSlidePanelShortcut(e)) return
-      if (e.key === 'Escape' && !isGenerating) {
+      if (e.key === 'Escape' && !isGenerating && !submitLockRef.current) {
         e.preventDefault()
         onClose()
       }
-      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && !isGenerating) {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
         e.preventDefault()
         void handleGenerate()
       }
