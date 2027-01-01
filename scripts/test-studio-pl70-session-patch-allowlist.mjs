@@ -23,6 +23,8 @@ import { fileURLToPath } from 'node:url'
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
 const nodeRequire = createRequire(path.join(root, 'package.json'))
 const ts = nodeRequire('typescript')
+const rawReadFileSync = fs.readFileSync.bind(fs)
+const rawRead = (rel) => rawReadFileSync(path.join(root, rel), 'utf8')
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8')
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 })
 const strip = await import('./studio-pl70-session-patch-allowlist-strip.mjs')
@@ -57,10 +59,13 @@ const ID = (n) => `deck-${String(n).padStart(8, '0')}-aaaa-bbbb`
 const OWN = 'session-own-0001', OTHER_OWN = 'session-own-0002', VICTIM_SESSION = 'session-victim-0001'
 const url = (id, extra = '') => `${LAYOUT}/p/${id}${extra}`
 
-function makeWorld(rows = {}, { noFindFirst = false, noTransaction = false, failFileCreate = false, dropRowDuringTx = false } = {}) {
+function makeWorld(rows = {}, { noFindFirst = false, failFindFirst = false, noTransaction = false, failFileCreate = false, dropRowDuringTx = false } = {}) {
   const table = new Map(Object.entries(rows).map(([key, value]) => [key, { ...value }]))
-  const world = { table, calls: [], files: [] }
-  const users = new Map([[CALLER.email, CALLER], [VICTIM.email, VICTIM]])
+  const users = new Map([
+    [CALLER.email, { ...CALLER, approved: true, tier: 'free', walletBalanceCents: 500 }],
+    [VICTIM.email, { ...VICTIM, approved: true, tier: 'pro', walletBalanceCents: 2500 }],
+  ])
+  const world = { table, users, calls: [], files: [] }
   const matches = (row, where) => Object.entries(where).every(([key, want]) => {
     if (key === 'OR') return want.some((clause) => matches(row, clause))
     if (want && typeof want === 'object' && 'not' in want) return row[key] !== want.not
@@ -69,10 +74,44 @@ function makeWorld(rows = {}, { noFindFirst = false, noTransaction = false, fail
   const tick = () => Promise.resolve()
   const client = (undo) => ({
     chatSession: {
-      findUnique: async ({ where }) => { await tick(); const found = table.get(where.id); return found ? { ...found } : null },
-      update: async ({ where, data }) => { await tick(); world.calls.push(['update', { where, data }]); const found = table.get(where.id); const next = { ...found }; for (const [k, v] of Object.entries(data)) if (k !== 'stateCache') next[k] = v; undo.push(() => table.set(where.id, found)); table.set(where.id, next); return next },
+      findUnique: async ({ where, include } = {}) => {
+        await tick()
+        const found = table.get(where.id)
+        if (!found) return null
+        const copy = { ...found }
+        if (include?.messages) copy.messages = Array.isArray(found.messages) ? found.messages.map((m) => ({ ...m })) : []
+        if (include?.stateCache) copy.stateCache = found.stateCache ? { ...found.stateCache } : null
+        return copy
+      },
+      update: async ({ where, data }) => {
+        await tick()
+        world.calls.push(['update', { where, data }])
+        const found = table.get(where.id)
+        const next = { ...found }
+        for (const [k, v] of Object.entries(data)) {
+          if (k === 'stateCache' && v && typeof v === 'object' && v.upsert) {
+            const src = found.stateCache ? v.upsert.update : v.upsert.create
+            const merged = { ...(found.stateCache ?? {}) }
+            for (const [sk, sv] of Object.entries(src ?? {})) if (sv !== undefined) merged[sk] = sv
+            next.stateCache = merged
+          } else if (k !== 'stateCache') {
+            next[k] = v
+          }
+        }
+        undo.push(() => table.set(where.id, found))
+        table.set(where.id, next)
+        return next
+      },
       updateMany: async ({ where, data }) => { await tick(); world.calls.push(['updateMany', { where, data }]); let count = 0; for (const [id, found] of [...table]) if (matches(found, where)) { undo.push(() => table.set(id, found)); table.set(id, { ...found, ...data }); count++ } return { count } },
-      ...(noFindFirst ? {} : { findFirst: async (args) => { await tick(); world.calls.push(['findFirst', args]); for (const found of table.values()) if (matches(found, args.where)) return { id: found.id, userId: found.userId, geminiStoreName: found.geminiStoreName, geminiStoreId: found.geminiStoreId }; return null } }),
+      ...(noFindFirst ? {} : {
+        findFirst: async (args) => {
+          await tick()
+          world.calls.push(['findFirst', args])
+          if (failFindFirst) throw new Error('db lookup failed')
+          for (const found of table.values()) if (matches(found, args.where)) return { id: found.id, userId: found.userId, geminiStoreName: found.geminiStoreName, geminiStoreId: found.geminiStoreId }
+          return null
+        },
+      }),
     },
     uploadedFile: {
       count: async () => 0,
@@ -81,7 +120,7 @@ function makeWorld(rows = {}, { noFindFirst = false, noTransaction = false, fail
     },
   })
   world.prisma = {
-    user: { findUnique: async ({ where }) => users.get(where.email) ?? null },
+    user: { findUnique: async ({ where }) => { const found = users.get(where.email); return found ? { ...found } : null } },
     ...client([]),
     ...(noTransaction ? {} : { $transaction: async (fn) => { const undo = []; world.calls.push(['tx', {}]); try { return await fn(client(undo)) } catch (error) { for (const step of undo.reverse()) step(); throw error } } }),
   }
@@ -112,7 +151,10 @@ function load(overrides = {}) {
     env, logs, allow, guard, route, files, hardening, core, current,
     flags: (state) => { delete env[ENFORCE]; delete env[SHADOW]; if (state.enforce !== undefined) env[ENFORCE] = state.enforce; if (state.shadow !== undefined) env[SHADOW] = state.shadow; logs.length = 0 },
     world: (rows, opts) => { current.world = makeWorld(rows, opts); logs.length = 0; return current.world },
+    async get(id) { return route.GET({}, { params: Promise.resolve({ id }) }) },
     async patch(id, body) { return route.PATCH({ json: async () => body }, { params: Promise.resolve({ id }) }) },
+    async guardDirect(id, body, extra = {}) { return guard.guardSessionPatch({ prisma: current.world.prisma, userId: CALLER.id, sessionId: id, existing: current.world.table.get(id), body, ...extra }) },
+    routeWithGuard(customGuard) { return evaluate(src(ROUTE), ROUTE, { ...common, '@/lib/studio-session-patch-guard': customGuard }, globals) },
     upload: (world, knowledge) => { current.world = world; return uploadRoute(world, knowledge) },
     async postFile(id, body) { return files.POST({ json: async () => body }, { params: Promise.resolve({ id }) }) },
   }
@@ -154,31 +196,94 @@ const REFUSALS = [
 ]
 const FORBIDDEN_WORDS = ['another', 'exist', 'belong', 'recorded', 'userId', 'geminiStore', 'finalPresentation', 'stateCache', 'reason', 'field', 'immutable', 'key_not']
 
-// ---- A. the four flag states ----------------------------------------------------------------------------------------------------------------------------------------------------------------------
+// ---- A. the four flag states (guardSessionPatch default mode for shared flag callers) -------------------------------------------------------------------------------------------------------------
 const ATTACK = { title: 'x', userId: 'attacker', geminiStoreName: 'zz' }
 async function suiteFlags(L) {
-  const writes = async (state) => { L.flags(state); const world = L.world(std()); const res = await L.patch(OWN, ATTACK); return { res, world, updates: world.calls.filter((c) => c[0] === 'update') } }
+  const runGuard = async (state, body = ATTACK) => { L.flags(state); const world = L.world(std()); const res = await L.guardDirect(OWN, body); return { res, world, updates: world.calls.filter((c) => c[0] === 'update') } }
   for (const state of [{}, { enforce: 'TRUE' }, { enforce: '1' }, { enforce: ' true' }, { enforce: 'false' }, { enforce: '' }, { enforce: true }, { shadow: 'True' }, { shadow: 'yes' }, { shadow: 1 }, { enforce: 'true ', shadow: 'TRUE' }]) {
-    const { res, world, updates } = await writes(state)
-    assert.equal(res.status, 200, `flags ${JSON.stringify(state)}: off, today's 200`); assert.equal(updates.length, 1); assert.deepEqual(updates[0][1].data.userId, 'attacker', 'off: the raw body is written exactly as today (the spread)'); assert.equal(updates[0][1].data.geminiStoreName, 'zz')
+    const { res, world, updates } = await runGuard(state)
+    assert.equal(res, null, `flags ${JSON.stringify(state)}: shared guard off returns null`); assert.equal(updates.length, 0)
     assert.equal(world.calls.filter((c) => c[0] === 'findFirst').length, 0, 'off: the guard reads nothing'); assert.deepEqual(L.logs, [], 'off: nothing is logged')
   }
-  { // shadow: the same write, one log line with names and a reason code
-    const { res, updates } = await writes({ shadow: 'true' })
-    assert.equal(res.status, 200); assert.equal(updates.length, 1); assert.equal(updates[0][1].data.userId, 'attacker', 'shadow writes exactly as today (the unlisted key too)')
+  { // shadow: returns null, logs one line with names and a reason code
+    const { res, updates } = await runGuard({ shadow: 'true' })
+    assert.equal(res, null, 'shadow returns null so non-enforced callers continue'); assert.equal(updates.length, 0)
     assert.deepEqual(L.logs.map((l) => l.text), ['[sessions PATCH shadow] refused reason=key_not_allowed keys=userId,geminiStoreName'])
-    const bodyOk = await writes({ shadow: 'true' }); assert.equal(bodyOk.updates.length, 1)
-    L.flags({ shadow: 'true' }); L.world(std()); await L.patch(OWN, { title: 'fine' }); assert.deepEqual(L.logs, [], 'shadow: an allowed body logs nothing')
+    const bodyOk = await runGuard({ shadow: 'true' }, { title: 'fine' }); assert.equal(bodyOk.res, null); assert.deepEqual(L.logs, [], 'shadow: an allowed body logs nothing')
   }
   { // enforce: refused as a whole
-    const { res, updates } = await writes({ enforce: 'true' })
+    const { res, updates } = await runGuard({ enforce: 'true' })
     assert.equal(res.status, 400); assert.equal(updates.length, 0, 'enforce: nothing written'); assert.deepEqual(L.logs.map((l) => l.text), ['[sessions PATCH enforce] refused reason=key_not_allowed keys=userId,geminiStoreName'])
   }
   { // both: enforce wins, one line (enforce), no shadow line
-    const { res, updates } = await writes({ enforce: 'true', shadow: 'true' })
+    const { res, updates } = await runGuard({ enforce: 'true', shadow: 'true' })
     assert.equal(res.status, 400); assert.equal(updates.length, 0); assert.deepEqual(L.logs.map((l) => l.text), ['[sessions PATCH enforce] refused reason=key_not_allowed keys=userId,geminiStoreName'])
-    const ok = await (async () => { L.flags({ enforce: 'true', shadow: 'true' }); L.world(std()); return L.patch(OWN, { title: 'fine' }) })(); assert.equal(ok.status, 200, 'both on: an allowed body is written')
+    const ok = await runGuard({ enforce: 'true', shadow: 'true' }, { title: 'fine' }); assert.equal(ok.res.status, 200, 'both on: an allowed body is written'); assert.equal(ok.updates.length, 1)
   }
+}
+
+// ---- A2. Piece 001: PATCH /api/sessions/[id] always enforces regardless of flag state -------------------------------------------------------------------------------------------------------------
+const ALL_THREE_FLAG_STATES = [['off', {}], ['shadow', { shadow: 'true' }], ['enforce', { enforce: 'true' }], ['both', { enforce: 'true', shadow: 'true' }], ['loose', { enforce: 'false', shadow: 'TRUE' }]]
+async function suitePatchForcedEnforce(L) {
+  const ACCOUNT_ATTACK = { title: 'Tampered', user: { update: { approved: false, tier: 'enterprise', walletBalanceCents: 999999 } } }
+  const uniformRefusal = JSON.stringify([400, '{"error":"Invalid request"}', [['content-type', 'application/json']]])
+  for (const [label, state] of ALL_THREE_FLAG_STATES) {
+    // 1. Valid PATCH: single validated write in all flag states, validated stateCache upsert preserved
+    L.flags(state); let world = L.world(std())
+    let res = await L.patch(OWN, { title: '  Validated Title  ', currentStage: 3, slideCount: 5, isFavorite: true, status: 'archived', stateCache: { currentStatus: { phase: 'draft' }, slideStructure: [{ id: 's1' }], activeVersion: 'strawman' } })
+    assert.equal(res.status, 200, `${label}: valid PATCH succeeds`)
+    const updates = world.calls.filter((c) => c[0] === 'update')
+    assert.equal(updates.length, 1, `${label}: exactly one validated write (never a second write)`)
+    assert.equal(updates[0][1].data.title, 'Validated Title')
+    assert.deepEqual(Object.keys(updates[0][1].data.stateCache), ['upsert'])
+    assert.ok(updates[0][1].data.updatedAt instanceof Date)
+    assert.deepEqual(L.logs, [], `${label}: valid write logs nothing`)
+
+    // 2. Refusals (account relation tamper, unlisted keys, cross-user pointer, invalid status): uniform 400 and ZERO writes
+    for (const [caseName, body] of [['account relation', ACCOUNT_ATTACK], ['unlisted keys', ATTACK], ['child relation', { messages: { deleteMany: {} } }], ['invalid status', { status: 'deleted' }], ['foreign pointer', { finalPresentationId: ID(1) }]]) {
+      L.flags(state); world = L.world(std({ title: 'Untouched' }))
+      const accountBefore = plain(world.users.get(CALLER.email))
+      res = await L.patch(OWN, body)
+      assert.equal(await signature(res), uniformRefusal, `${label}/${caseName}: uniform 400 refusal`)
+      assert.equal(world.calls.filter((c) => c[0] === 'update').length, 0, `${label}/${caseName}: zero writes on refusal`)
+      assert.equal(world.table.get(OWN).title, 'Untouched', `${label}/${caseName}: session row untouched`)
+      assert.deepEqual(plain(world.users.get(CALLER.email)), accountBefore, `${label}/${caseName}: account data untouched`)
+      assert.equal(L.logs.length, 1, `${label}/${caseName}: one enforce refusal log`)
+      assert.match(L.logs[0].text, /^\[sessions PATCH enforce\] refused reason=/, `${label}/${caseName}: logged as enforce`)
+    }
+
+    // 3. Lookup failure: generic 500 server error with ZERO writes (never falls through)
+    for (const [failName, opts] of [['missing findFirst', { noFindFirst: true }], ['throwing findFirst', { failFindFirst: true }]]) {
+      L.flags(state); world = L.world(std(), opts)
+      res = await L.patch(OWN, { finalPresentationId: ID(99) })
+      assert.equal(res.status, 500, `${label}/${failName}: generic 500 on lookup failure`)
+      assert.deepEqual(await res.json(), { error: 'Internal server error' }, `${label}/${failName}: generic server error body`)
+      assert.equal(world.calls.filter((c) => c[0] === 'update').length, 0, `${label}/${failName}: zero writes on lookup failure`)
+    }
+  }
+
+  // 4. Null response from guardSessionPatch is treated as sessionPatchRefusal() with zero writes
+  L.flags({}); let world = L.world(std({ title: 'Safe' }))
+  const nullGuardRoute = L.routeWithGuard({ ...L.guard, guardSessionPatch: async () => null })
+  const nullRes = await nullGuardRoute.PATCH({ json: async () => ({ title: 'Should Not Write' }) }, { params: Promise.resolve({ id: OWN }) })
+  assert.equal(await signature(nullRes), uniformRefusal, 'null from guardSessionPatch returns sessionPatchRefusal()')
+  assert.equal(world.calls.filter((c) => c[0] === 'update').length, 0, 'null from guardSessionPatch performs zero writes')
+  assert.equal(world.table.get(OWN).title, 'Safe')
+
+  // 5. Rename, reload, and see the same title and unchanged account (all flags off)
+  L.flags({}); world = L.world(std({ title: 'Initial Deck Title' }))
+  const accountSnapshot = plain(world.users.get(CALLER.email))
+  const refusedTamper = await L.patch(OWN, ACCOUNT_ATTACK)
+  assert.equal(refusedTamper.status, 400)
+  assert.equal(world.calls.filter((c) => c[0] === 'update').length, 0)
+  const renamed = await L.patch(OWN, { title: 'Board Review Q1' })
+  assert.equal(renamed.status, 200)
+  assert.equal(world.calls.filter((c) => c[0] === 'update').length, 1)
+  const reloaded = await L.get(OWN)
+  assert.equal(reloaded.status, 200)
+  const reloadedBody = await reloaded.json()
+  assert.equal(reloadedBody.session.title, 'Board Review Q1', 'reload returns the renamed title')
+  assert.deepEqual(plain(world.users.get(CALLER.email)), accountSnapshot, 'account stays unchanged after rename and reload')
 }
 
 // ---- B. allowed bodies are written -----------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -226,8 +331,9 @@ async function suiteP3(L) {
   L.flags({ enforce: 'true' }); world = L.world(std()); res = await L.patch(OWN, { finalPresentationId: ID(99) }); assert.equal(res.status, 200, 'an id nobody records is written: the residual STEP0 section 4 names (Step B closes it), pinned here so nobody reads it as closed')
   // a URL change alone makes no existence query
   L.flags({ enforce: 'true' }); world = L.world(std({ finalPresentationId: ID(5) })); res = await L.patch(OWN, { finalPresentationUrl: url(ID(5)) }); assert.equal(res.status, 200); assert.equal(world.calls.filter((c) => c[0] === 'findFirst').length, 0)
-  // shadow: the refusal is only logged, the write follows
-  L.flags({ shadow: 'true' }); world = L.world(std()); res = await L.patch(OWN, { finalPresentationId: ID(1) }); assert.equal(res.status, 200); assert.equal(world.calls.filter((c) => c[0] === 'update').length, 1, 'shadow still writes'); assert.deepEqual(L.logs.map((l) => l.text), ['[sessions PATCH shadow] refused reason=pointer_recorded_elsewhere keys=finalPresentationId'])
+  // PATCH always enforces even with shadow flag; shared guardSessionPatch still supports shadow mode directly
+  L.flags({ shadow: 'true' }); world = L.world(std()); res = await L.patch(OWN, { finalPresentationId: ID(1) }); assert.equal(res.status, 400); assert.equal(world.calls.filter((c) => c[0] === 'update').length, 0, 'PATCH refuses even when shadow flag is set'); assert.deepEqual(L.logs.map((l) => l.text), ['[sessions PATCH enforce] refused reason=pointer_recorded_elsewhere keys=finalPresentationId'])
+  L.flags({ shadow: 'true' }); world = L.world(std()); res = await L.guardDirect(OWN, { finalPresentationId: ID(1) }); assert.equal(res, null); assert.deepEqual(L.logs.map((l) => l.text), ['[sessions PATCH shadow] refused reason=pointer_recorded_elsewhere keys=finalPresentationId'])
 }
 
 // ---- E. the files route -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------
@@ -391,8 +497,9 @@ async function suiteClass2(L) {
   L.flags({ enforce: 'true' }); world = L.world(std(), { noFindFirst: true }); res = await L.postFile(OWN, { ...FILE, geminiStoreName: 'researcher-session-09' }); assert.equal(res.status, 500); assert.equal(world.files.length, 0, 'the files route fails closed too')
   // a body with nothing to look up needs no findFirst: an enforce write of a title still works on such a client
   L.flags({ enforce: 'true' }); world = L.world(std(), { noFindFirst: true }); res = await L.patch(OWN, { title: 'x' }); assert.equal(res.status, 200)
-  // shadow: a client without findFirst never breaks the write
-  L.flags({ shadow: 'true' }); world = L.world(std(), { noFindFirst: true }); res = await L.patch(OWN, { finalPresentationId: ID(99) }); assert.equal(res.status, 200); assert.equal(world.calls.filter((c) => c[0] === 'update').length, 1, 'shadow: the write follows'); assert.ok(L.logs.some((l) => l.text === '[sessions PATCH shadow] guard error'))
+  // PATCH fails closed even with shadow flag; shared guardSessionPatch shadow mode and files route shadow still swallow errors
+  L.flags({ shadow: 'true' }); world = L.world(std(), { noFindFirst: true }); res = await L.patch(OWN, { finalPresentationId: ID(99) }); assert.equal(res.status, 500); assert.equal(world.calls.filter((c) => c[0] === 'update').length, 0, 'PATCH fails closed even with shadow flag')
+  L.flags({ shadow: 'true' }); world = L.world(std(), { noFindFirst: true }); res = await L.guardDirect(OWN, { finalPresentationId: ID(99) }); assert.equal(res, null); assert.ok(L.logs.some((l) => l.text === '[sessions PATCH shadow] guard error'))
   L.flags({ shadow: 'true' }); world = L.world(std(), { noFindFirst: true }); res = await L.postFile(OWN, { ...FILE, geminiStoreName: 'researcher-session-09' }); assert.equal(res.status, 200); assert.equal(world.files.length, 1)
   // the pure decision with partial contexts: no policy approves no URL; no row is an empty row
   const d = (body, ctx) => L.allow.decideSessionPatch(body, ctx)
@@ -405,32 +512,357 @@ async function suiteClass2(L) {
   assert.equal(d({ lastMessageAt: new Date(Date.now() + 3600_000).toISOString() }, { row: {}, urlPolicy: POLICY_OBJ }).ok, true, 'a client clock an hour ahead is a legitimate save'); assert.equal(d({ lastMessageAt: new Date(Date.now() + 3 * 86400_000).toISOString() }, { row: {}, urlPolicy: POLICY_OBJ }).ok, false)
 }
 
+// ---- A3. Piece 001 §3: real Studio hooks (use-chat-sessions, use-session-persistence, use-builder-session) against unstripped current UAT route + guard ----
+function createHookRuntime() {
+  const cells = []
+  let cursor = 0
+  let pendingEffects = []
+  const changed = (old, deps) => !old || !deps || deps.some((v, i) => !Object.is(v, old.deps?.[i]))
+  const react = {
+    useState(init) {
+      const i = cursor++
+      if (cells[i] === undefined) cells[i] = { value: typeof init === 'function' ? init() : init }
+      const cell = cells[i]
+      return [cell.value, (next) => { cell.value = typeof next === 'function' ? next(cell.value) : next }]
+    },
+    useRef(init) {
+      const i = cursor++
+      if (cells[i] === undefined) cells[i] = { current: init }
+      return cells[i]
+    },
+    useCallback(fn, deps) {
+      const i = cursor++
+      if (changed(cells[i], deps)) cells[i] = { deps, value: fn }
+      return cells[i].value
+    },
+    useEffect(fn, deps) {
+      const i = cursor++
+      if (changed(cells[i], deps)) {
+        const prevCleanup = cells[i]?.cleanup
+        cells[i] = { deps, cleanup: prevCleanup }
+        pendingEffects.push(() => { prevCleanup?.(); cells[i].cleanup = fn() })
+      }
+    },
+  }
+  return {
+    react,
+    run(fn) {
+      cursor = 0
+      const out = fn()
+      const toRun = pendingEffects
+      pendingEffects = []
+      for (const effect of toRun) effect()
+      return out
+    },
+    unmount() { for (const cell of cells) cell?.cleanup?.() },
+  }
+}
+
+async function suiteStudioHooksLegitimateSaves() {
+  const env = { NEXT_PUBLIC_LAYOUT_SERVICE_URL: LAYOUT } // all allowlist and deck-binding flags OFF
+  const logs = []
+  const sink = (level) => (...parts) => { logs.push({ level, text: parts.map(String).join(' ') }) }
+  const console_ = { log: sink('log'), warn: sink('warn'), error: sink('error'), info: sink('info'), debug: sink('debug') }
+  const globals = { process: { env }, console: console_, URLSearchParams, encodeURIComponent, decodeURIComponent, setTimeout, clearTimeout, crypto: globalThis.crypto }
+
+  const rawPolicy = evaluate(rawRead(POLICY), POLICY, {}, globals)
+  const rawPolicyObj = rawPolicy.createLayoutViewerUrlPolicy(LAYOUT)
+  const rawBindings = evaluate(rawRead('lib/studio-deck-bindings.ts'), 'lib/studio-deck-bindings.ts', { '@/lib/layout-viewer-url-policy': rawPolicy }, globals)
+  const rawAllow = evaluate(rawRead(ALLOW), ALLOW, { '@/lib/layout-viewer-url-policy': rawPolicy }, globals)
+  const rawGuard = evaluate(rawRead(GUARD), GUARD, {
+    'next/server': { NextResponse: FakeResponse },
+    '@/lib/layout-service-client': { LAYOUT_VIEWER_URL_POLICY: rawPolicyObj },
+    '@/lib/studio-session-patch-allowlist': rawAllow,
+    '@/lib/studio-deck-bindings': rawBindings,
+  }, globals)
+
+  const world = makeWorld({
+    [OWN]: row(OWN, CALLER, {
+      title: 'Untitled Session',
+      currentStage: 1,
+      slideCount: 0,
+      isFavorite: false,
+      status: 'active',
+      blankPresentationUrl: null,
+      strawmanPreviewUrl: null,
+      finalPresentationUrl: null,
+      messages: [
+        { id: 'msg-user-1', sessionId: OWN, messageType: 'chat_message', timestamp: NOW, payload: { text: 'Create a board update deck' }, userText: 'Create a board update deck' },
+        { id: 'msg-bot-1', sessionId: OWN, messageType: 'chat_message', timestamp: NOW, payload: { text: 'Your deck is ready.' }, userText: null },
+      ],
+    }),
+    [VICTIM_SESSION]: row(VICTIM_SESSION, VICTIM, { finalPresentationId: ID(1), geminiStoreName: 'victim-store-0001' }),
+  })
+  const accountBefore = plain(world.users.get(CALLER.email))
+  const prismaProxy = new Proxy({}, { get: (_t, key) => world.prisma[key] })
+  const rawRoute = evaluate(rawRead(ROUTE), ROUTE, {
+    'next/server': { NextRequest: class {}, NextResponse: FakeResponse },
+    'next-auth': { getServerSession: async () => ({ user: { email: CALLER.email } }) },
+    '@/lib/auth-options': { authOptions: {} },
+    '@/lib/prisma': { prisma: prismaProxy },
+    '@/lib/studio-session-patch-guard': rawGuard,
+    '@/lib/studio-deck-bindings': rawBindings,
+  }, globals)
+
+  const httpTrace = []
+  const toClientResponse = (res) => ({
+    ok: res.status >= 200 && res.status < 300,
+    status: res.status,
+    statusText: res.status >= 200 && res.status < 300 ? 'OK' : 'Error',
+    headers: res.headers,
+    text: () => res.text(),
+    json: () => res.json(),
+  })
+  const fetchImpl = async (input, init = {}) => {
+    const target = String(input)
+    const method = (init.method ?? 'GET').toUpperCase()
+    const match = /^\/api\/sessions\/([^/?#]+)$/.exec(target)
+    if (match) {
+      const sessionId = decodeURIComponent(match[1])
+      const parsedBody = init.body ? JSON.parse(init.body) : undefined
+      const res = method === 'PATCH'
+        ? await rawRoute.PATCH({ json: async () => parsedBody }, { params: Promise.resolve({ id: sessionId }) })
+        : await rawRoute.GET({}, { params: Promise.resolve({ id: sessionId }) })
+      httpTrace.push({ method, target, status: res.status, body: parsedBody })
+      return toClientResponse(res)
+    }
+    throw new Error(`unexpected fetch ${method} ${target}`)
+  }
+
+  const hookGlobals = { ...globals, fetch: fetchImpl, window: { location: { search: `?session_id=${OWN}` }, addEventListener() {}, removeEventListener() {}, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} } }, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} }, Blob: class {}, navigator: { sendBeacon() {} } }
+  const chatRt = createHookRuntime()
+  const chatSessionsMod = evaluate(rawRead('hooks/use-chat-sessions.ts'), 'hooks/use-chat-sessions.ts', {
+    react: chatRt.react,
+    '@/lib/studio-session-hygiene': { sessionLoadKindForStatus: () => 'error' },
+    '@/lib/studio-blank-start-new-session': { STUDIO_BLANK_START_NEW_SESSION_ENABLED: false, browserBlankStartStorage: () => null, forgetBlankStartEverywhere() {} },
+  }, hookGlobals)
+
+  const persistRt = createHookRuntime()
+  const chatForPersist = evaluate(rawRead('hooks/use-chat-sessions.ts'), 'hooks/use-chat-sessions.ts', {
+    react: persistRt.react,
+    '@/lib/studio-session-hygiene': { sessionLoadKindForStatus: () => 'error' },
+    '@/lib/studio-blank-start-new-session': { STUDIO_BLANK_START_NEW_SESSION_ENABLED: false, browserBlankStartStorage: () => null, forgetBlankStartEverywhere() {} },
+  }, hookGlobals)
+  const persistenceMod = evaluate(rawRead('hooks/use-session-persistence.ts'), 'hooks/use-session-persistence.ts', {
+    react: persistRt.react,
+    './use-chat-sessions': chatForPersist,
+    './use-session-cache': { useSessionCache: () => ({ appendMessage() {} }) },
+    '@/lib/debug-log': { debugLog() {} },
+    '@/lib/director-chat-history': { DirectorChatSaveQueue: class { size() { return 0 } snapshots() { return [] } enqueue() {} acknowledge() { return true } } },
+    '@/lib/studio-session-hygiene': { STUDIO_SESSION_HYGIENE_ENABLED: false, deferMetadata: () => null, takeDeferredMetadata: () => null },
+    '@/lib/studio-open-read-only': { STUDIO_SESSION_OPEN_READ_ONLY_ENABLED: false, beginOpenQuiet: () => null, isOpenQuiet: () => false, openQuietHoldMessage: () => false, openQuietMetadata: (_q, u) => u, releaseOpenQuiet: () => [] },
+  }, hookGlobals)
+
+  const blankDeckReloadMod = evaluate(rawRead('lib/studio-blank-deck-reload.ts'), 'lib/studio-blank-deck-reload.ts', {
+    '@/lib/builder-presentation-ownership': { presentationIdFromViewerUrl: () => null },
+  }, globals)
+
+  const BLANK_ID = ID(101), STRAW_ID = ID(102), FINAL_ID = ID(103)
+  const SLIDE_STRUCTURE = { metadata: { main_title: 'Acme Board Update' }, slides: [{ id: 's1', title: 'Summary' }, { id: 's2', title: 'Metrics' }] }
+
+  // 1. hooks/use-chat-sessions.ts: title, favourite, status, stage, slideCount
+  const chatApi = chatRt.run(() => chatSessionsMod.useChatSessions())
+  assert.equal((await chatApi.updateSession(OWN, { title: 'Acme Draft' }))?.title, 'Acme Draft', 'useChatSessions saves title')
+  assert.equal((await chatApi.updateSession(OWN, { isFavorite: true }))?.isFavorite, true, 'useChatSessions saves favourite=true')
+  assert.equal((await chatApi.updateSession(OWN, { isFavorite: false }))?.isFavorite, false, 'useChatSessions saves favourite=false')
+  assert.equal((await chatApi.updateSession(OWN, { isFavorite: true }))?.isFavorite, true, 'useChatSessions restores favourite=true')
+  assert.equal((await chatApi.updateSession(OWN, { status: 'archived' }))?.status, 'archived', 'useChatSessions saves status=archived')
+  assert.equal((await chatApi.updateSession(OWN, { status: 'active' }))?.status, 'active', 'useChatSessions saves status=active')
+  assert.equal((await chatApi.updateSession(OWN, { currentStage: 2, slideCount: 3 }))?.currentStage, 2, 'useChatSessions saves stage and slideCount')
+
+  // 2. hooks/use-session-persistence.ts: blank, strawman, final deck pointers + Date lastMessageAt + stateCache + deckSlotUpdates
+  const persistApi = persistRt.run(() => persistenceMod.useSessionPersistence({ sessionId: OWN, userId: CALLER.id, enabled: true }))
+  await persistApi.updateMetadata({
+    currentStage: 0,
+    slideCount: 1,
+    lastMessageAt: new Date(),
+    blankPresentationId: BLANK_ID,
+    blankPresentationUrl: url(BLANK_ID),
+    stateCache: { activeVersion: 'blank', slideStructure: undefined },
+  })
+  await persistApi.updateMetadata({
+    currentStage: 4,
+    slideCount: 6,
+    lastMessageAt: new Date(),
+    strawmanPresentationId: STRAW_ID,
+    strawmanPreviewUrl: url(STRAW_ID),
+    stateCache: { activeVersion: 'strawman', slideStructure: { slides: [{ id: 'p1', title: 'Outline' }] } },
+  })
+  await persistApi.updateMetadata({
+    currentStage: 6,
+    slideCount: 10,
+    lastMessageAt: new Date(),
+    finalPresentationId: FINAL_ID,
+    finalPresentationUrl: url(FINAL_ID),
+    stateCache: { currentStatus: { phase: 'complete' }, activeVersion: 'final', slideStructure: SLIDE_STRUCTURE },
+  })
+  await persistApi.updateMetadata({
+    slideCount: 11,
+    lastMessageAt: new Date(),
+    ...blankDeckReloadMod.deckSlotUpdates(false, 'final', url(FINAL_ID), FINAL_ID),
+  })
+
+  // 3. hooks/use-builder-session.ts: slide_update title save, reload of finished deck, and recovered Layout URL PATCH
+  const runBuilderMount = async ({ existingSessionId, incomingMessages = [], layoutExists = true }) => {
+    const builderRt = createHookRuntime()
+    const restoredCalls = []
+    const layoutChecks = []
+    let persistedSessionId = existingSessionId
+    const builderMod = evaluate(rawRead('hooks/use-builder-session.ts'), 'hooks/use-builder-session.ts', {
+      react: builderRt.react,
+      'next/navigation': { useRouter: () => ({ push() {}, replace() {} }) },
+      '@/lib/config': { features: { immediateConnection: false } },
+      '@/lib/studio-workflow': { getInitializedBuilderHref: (_sp, id) => `/builder?session_id=${id}` },
+      '@/lib/studio-initial-stage-owner': { createStudioInitialFreshCanonicalEntry: () => ({ isCurrentAssignment: () => true }) },
+      '@/lib/debug-log': { debugLog() {} },
+      '@/lib/director-chat-history': { directorHistoryTimestamp: () => Date.now(), missingDirectorUserTurns: () => [], missingDirectorUserTurnsPaired: () => [], pairedHistoryReplayIds: () => new Set(), isHistoryReplayId: () => false },
+      '@/lib/studio-chat-v2': { studioChatV2On: () => false },
+      '@/lib/studio-chat-v2-trail': { chatV2TrailFromRows: () => ({}), chatV2TrailHasDeck: () => true, studioChatV2Trail: { restored() {} } },
+      '@/lib/layout-service-client': { getLayoutServiceUrl: () => LAYOUT, LAYOUT_URL_CONFIG_ERROR: null, LAYOUT_VIEWER_URL_POLICY: rawPolicyObj },
+      '@/lib/studio-layout-api-ticket': { fetchLayoutWithTicket: async (targetUrl, _init, pid) => { layoutChecks.push({ targetUrl, pid }); return { ok: layoutExists, status: layoutExists ? 200 : 404 } } },
+      '@/lib/layout-viewer-url-policy': rawPolicy,
+      '@/lib/director-reconnect-policy': { shouldRequestBuilderSessionConnection: () => false },
+      '@/hooks/use-session-cache': { SESSION_CACHE_VERSION: 1, sessionCacheKey: (u, s) => `cache_${u}_${s}` },
+      '@/lib/last-builder-session': { unsavedBuilderSessionKey: (u, s) => `unsaved_${u}_${s}` },
+      '@/hooks/use-chat-sessions': chatSessionsMod,
+      '@/lib/studio-session-hygiene': { STUDIO_SESSION_HYGIENE_ENABLED: false, decideMissingSession: () => 'adopt', readSessionOrigin: () => null },
+      '@/lib/studio-voice-interactive': { STUDIO_VOICE_INTERACTIVE_ENABLED: false },
+      '@/lib/studio-legacy-blank-deck-row': { STUDIO_BLANK_DECK_LEGACY_ROWS_ENABLED: false, isLegacyBlankDeckRow: () => false },
+      '@/lib/studio-open-read-only': { STUDIO_SESSION_OPEN_READ_ONLY_ENABLED: false },
+      '@/lib/user-message-attachments': { attachmentsFromPayload: () => [] },
+    }, hookGlobals)
+
+    const searchParams = new URLSearchParams(`session_id=${existingSessionId}`)
+    builderRt.run(() => builderMod.useBuilderSession({
+      user: { id: CALLER.id, email: CALLER.email },
+      isAuthLoading: false,
+      searchParams,
+      loadSession: chatApi.loadSession,
+      createSession: chatApi.createSession,
+      persistence: persistApi,
+      connected: false,
+      connecting: false,
+      reconnectStatus: 'idle',
+      ensureConnected: () => true,
+      disconnect() {},
+      clearMessages() {},
+      restoreMessages: (botMsgs, sessionState) => { restoredCalls.push({ botMsgs, sessionState }) },
+      updateCacheUserMessages() {},
+      messages: incomingMessages,
+      toast() {},
+      isUnsavedSession: false,
+      setIsUnsavedSession() {},
+      currentSessionId: persistedSessionId,
+      setCurrentSessionId: (nextId) => { persistedSessionId = nextId },
+      setSessionStoreName() {},
+    }))
+    await new Promise((resolve) => setTimeout(resolve, 25))
+    builderRt.unmount()
+    return { restoredCalls, layoutChecks }
+  }
+
+  // Trigger useBuilderSession's real slide_update title persistence (hooks/use-builder-session.ts:1005)
+  await runBuilderMount({
+    existingSessionId: OWN,
+    incomingMessages: [{ message_id: 'slide-upd-1', session_id: OWN, timestamp: NOW, type: 'slide_update', payload: { is_blank: false, metadata: { main_title: 'Acme Board Update' } } }],
+  })
+
+  // Reload finished deck from scratch via useBuilderSession -> useChatSessions.loadSession -> GET /api/sessions/[id]
+  const reload1 = await runBuilderMount({ existingSessionId: OWN })
+  assert.equal(reload1.restoredCalls.length, 1, 'finished deck reloads and restores presentation state')
+  const restored = reload1.restoredCalls[0].sessionState
+  assert.equal(restored.presentationUrl, url(FINAL_ID), 'reload opens finished deck URL')
+  assert.equal(restored.presentationId, FINAL_ID, 'reload opens finished deck ID')
+  assert.equal(restored.blankPresentationUrl, url(BLANK_ID))
+  assert.equal(restored.blankPresentationId, BLANK_ID)
+  assert.equal(restored.strawmanPreviewUrl, url(STRAW_ID))
+  assert.equal(restored.strawmanPresentationId, STRAW_ID)
+  assert.equal(restored.finalPresentationUrl, url(FINAL_ID))
+  assert.equal(restored.finalPresentationId, FINAL_ID)
+  assert.equal(restored.slideCount, 11)
+  assert.equal(restored.currentStage, 6)
+  assert.equal(restored.activeVersion, 'final')
+  assert.deepEqual(restored.slideStructure, SLIDE_STRUCTURE)
+
+  // Verify GET /api/sessions/[id] reflects every persisted field and unchanged account
+  const loadedRow = await chatApi.loadSession(OWN)
+  assert.equal(loadedRow.title, 'Acme Board Update')
+  assert.equal(loadedRow.currentStage, 6)
+  assert.equal(loadedRow.slideCount, 11)
+  assert.equal(loadedRow.isFavorite, true)
+  assert.equal(loadedRow.status, 'active')
+  assert.equal(loadedRow.blankPresentationId, BLANK_ID)
+  assert.equal(loadedRow.strawmanPresentationId, STRAW_ID)
+  assert.equal(loadedRow.finalPresentationId, FINAL_ID)
+  assert.deepEqual(loadedRow.stateCache.currentStatus, { phase: 'complete' })
+  assert.equal(loadedRow.stateCache.activeVersion, 'final')
+  assert.deepEqual(loadedRow.stateCache.slideStructure, SLIDE_STRUCTURE)
+  assert.deepEqual(plain(world.users.get(CALLER.email)), accountBefore, 'account unchanged throughout all legitimate saves and reload')
+
+  // Verify useBuilderSession's direct recovered-URL PATCH (hooks/use-builder-session.ts:533)
+  world.table.get(OWN).finalPresentationUrl = `https://legacy-layout.example/p/${FINAL_ID}`
+  const traceBeforeRecover = httpTrace.length
+  const reloadRecover = await runBuilderMount({ existingSessionId: OWN })
+  assert.equal(reloadRecover.layoutChecks.length, 1, 'recovery checked Layout for the stored finalPresentationId')
+  assert.equal(reloadRecover.restoredCalls.length, 1)
+  assert.equal(reloadRecover.restoredCalls[0].sessionState.finalPresentationUrl, url(FINAL_ID))
+  const recoverPatches = httpTrace.slice(traceBeforeRecover).filter((e) => e.method === 'PATCH')
+  assert.equal(recoverPatches.length, 1, 'useBuilderSession sent its recovered-URL PATCH')
+  assert.deepEqual(recoverPatches[0].body, { finalPresentationUrl: url(FINAL_ID) })
+  assert.equal(recoverPatches[0].status, 200, 'recovered-URL PATCH accepted by forced-enforce route')
+  assert.equal(world.table.get(OWN).finalPresentationUrl, url(FINAL_ID))
+
+  // Every PATCH made by the real Studio hooks succeeded (200) and produced exactly one write each
+  const allPatches = httpTrace.filter((e) => e.method === 'PATCH')
+  assert.ok(allPatches.length >= 12, `exercised all Studio hook saves (${allPatches.length} PATCH calls)`)
+  for (const call of allPatches) assert.equal(call.status, 200, `legitimate Studio PATCH ${JSON.stringify(Object.keys(call.body))} succeeded`)
+  assert.equal(world.calls.filter((c) => c[0] === 'update').length, allPatches.length, 'exactly one validated write per legitimate PATCH')
+  assert.deepEqual(logs, [], 'zero refusal warnings on legitimate Studio saves')
+
+  // Pointer migration (PL-70 B3a) remains untouched when deck bindings enforce is active
+  env.STUDIO_DECK_BINDINGS_WRITE_V1_ENABLED = 'true'
+  env.STUDIO_DECK_BINDINGS_V1_ENABLED = 'true'
+  const blockedPtr = await rawRoute.PATCH({ json: async () => ({ finalPresentationId: ID(104) }) }, { params: Promise.resolve({ id: OWN }) })
+  assert.equal(blockedPtr.status, 400, 'deck-bindings pointer refusal stays intact')
+  const allowedScalar = await rawRoute.PATCH({ json: async () => ({ title: 'Pointer Migration Still Works' }) }, { params: Promise.resolve({ id: OWN }) })
+  assert.equal(allowedScalar.status, 200, 'scalar PATCH still succeeds under deck-bindings enforce')
+
+  persistRt.unmount()
+  chatRt.unmount()
+}
+
 // ---- the stack runs -----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
-const SUITES = { flags: suiteFlags, allowed: suiteAllowed, uniform: suiteUniform, p3: suiteP3, store: suiteStore, atomic: suiteAtomic, parity: suiteParity, upload: suiteUpload, hardening: suiteHardening, canary: suiteCanary, class2: suiteClass2 }
+const SUITES = { flags: suiteFlags, patch_forced_enforce: suitePatchForcedEnforce, allowed: suiteAllowed, uniform: suiteUniform, p3: suiteP3, store: suiteStore, atomic: suiteAtomic, parity: suiteParity, upload: suiteUpload, hardening: suiteHardening, canary: suiteCanary, class2: suiteClass2 }
 const real = load()
-await check('A the four flag states: off and every loose spelling is today; shadow writes as today and logs names and a reason only; enforce refuses; both = enforce', () => suiteFlags(real))
+await check('A the four flag states (shared guardSessionPatch): off and every loose spelling returns null; shadow logs names and a reason only; enforce refuses; both = enforce', () => suiteFlags(real))
+await check('patch_forced_enforce: PATCH always enforces in all flag states (single validated write, zero writes on refusal, 500 without write on lookup failure, null guard refuses, rename+reload keeps account unchanged)', () => suitePatchForcedEnforce(real))
+await check('patch_forced_enforce (Studio hooks §3): real use-chat-sessions, use-session-persistence, and use-builder-session save title, stage, slideCount, favourite, status, all three deck pointers, and stateCache, and reopen a finished deck after reload', () => suiteStudioHooksLegitimateSaves())
 await check('B what the legitimate writers send (W1 W3 W4 W5 W6 and each key alone) is written, with the three-field stateCache upsert and a server updatedAt', () => suiteAllowed(real))
 await check('C every refusal answers the same status, body bytes and headers; no 409; no field name or "another user"; nothing written; one log line with the reason and the key names', () => suiteUniform(real))
-await check('D rule P3: a deck id another user records is refused (an existence query), the caller\'s own and an unrecorded id are not; shadow only logs', () => suiteP3(real))
+await check('D rule P3: a deck id another user records is refused (an existence query), the caller\'s own and an unrecorded id are not; PATCH refuses in shadow while shared guard logs only', () => suiteP3(real))
 await check('E the files route: the store name is write-once, shape-checked and cross-user-checked; off, shadow and enforce', () => suiteStore(real))
 await check('E2 atomic store binding and file registration: overlapping registrations (one winner, the session and the accepted file agree), idempotent append keeps a distinct store id, a failing file insert rolls the binding back, no $transaction fails closed', () => suiteAtomic(real))
 await check('E4 shadow and enforce apply the same checks in the same order with the same reason on all six (held, elsewhere) states; shadow stays read-only and the legacy write follows', () => suiteParity(real))
 await check('E3 the upload route binds a new store only if the chat has none (a conditional first bind), adopts a binding that won first and never overwrites it, fails closed when it cannot confirm; off and shadow are the legacy update', () => suiteUpload(real))
 await check('F lib/api-hardening.ts: the owner lookup is an existence query; 25 rows of the caller\'s own do not hide the other owner; a client without findFirst fails closed', () => suiteHardening(real))
 await check('G canary values never reach a log line; key names are sanitised, one line, at most ten', () => suiteCanary(real))
-await check('H Class 2: missing findFirst fails closed in enforce and never breaks a shadow write; missing env, boolean true, missing policy, missing row, foreign prototype, __proto__', () => suiteClass2(real))
+await check('H Class 2: missing findFirst fails closed in enforce (and on PATCH in shadow); shared guard shadow and files shadow still log/continue; missing env, boolean true, missing policy, missing row, foreign prototype, __proto__', () => suiteClass2(real))
 
 const hasPattern = (text, pattern) => (text.match(pattern) ?? []).length
-await check('I Class 1: the routes keep the spread (flag off), carry exactly three marked lines each, call the guard before the write; the strip gives the base byte for byte; env block; registry', () => {
+await check('I Class 1: PATCH forces mode enforce with no raw spread or second write; files/upload keep their three marked lines and strip to base; env block; registry', () => {
   const route = read(ROUTE), files = read(FILES), upload = read(UPLOAD)
-  assert.ok(route.includes('...sessionUpdates'), "the PATCH still writes the fields it was sent when the flags are off (test-studio-deck-sync-truth reads this)")
-  for (const [rel, text] of [[ROUTE, route], [FILES, files], [UPLOAD, upload]]) { assert.equal(hasPattern(text, /PL-70 STEP A/g), 3, `${rel}: exactly three marked lines (the import and two calls)`); assert.equal(strip.stripPl70SessionPatchAllowlist(rel, text), git('show', `${strip.PL70_BASE_COMMIT}:${rel}`), `${rel}: without the marked lines it is the base, byte for byte`); assert.equal(strip.stripPl70SessionPatchAllowlist(rel, strip.stripPl70SessionPatchAllowlist(rel, text)), git('show', `${strip.PL70_BASE_COMMIT}:${rel}`), `${rel}: twice over changes nothing more`) }
+  const patchSlice = route.slice(route.indexOf('export async function PATCH'), route.indexOf('export async function DELETE'))
+  assert.ok(!route.includes('...sessionUpdates'), 'PATCH no longer spreads raw sessionUpdates')
+  assert.ok(!patchSlice.includes('prisma.chatSession.update('), 'PATCH has no second prisma.chatSession.update write')
+  assert.ok(patchSlice.includes("guardSessionPatch({ mode: 'enforce',"), 'PATCH explicitly passes mode "enforce" to guardSessionPatch')
+  assert.ok(patchSlice.includes('return guarded ?? sessionPatchRefusal();'), 'PATCH returns guarded directly, treating null as sessionPatchRefusal()')
+  assert.ok(patchSlice.indexOf("guardSessionPatch({ mode: 'enforce',") > patchSlice.indexOf('existing.userId !== user.id'), 'after the ownership check: 401/404/403 are unchanged')
+  for (const [rel, text] of [[FILES, files], [UPLOAD, upload]]) { assert.equal(hasPattern(text, /PL-70 STEP A/g), 3, `${rel}: exactly three marked lines (the import and two calls)`); assert.equal(strip.stripPl70SessionPatchAllowlist(rel, text), git('show', `${strip.PL70_BASE_COMMIT}:${rel}`), `${rel}: without the marked lines it is the base, byte for byte`); assert.equal(strip.stripPl70SessionPatchAllowlist(rel, strip.stripPl70SessionPatchAllowlist(rel, text)), git('show', `${strip.PL70_BASE_COMMIT}:${rel}`), `${rel}: twice over changes nothing more`) }
   for (const rel of strip.PL70_TAUGHT_TEST_FILES) { const text = read(rel); assert.equal(hasPattern(text, /PL-70 STEP A/g), 1, `${rel}: the taught older proof carries exactly one marked line`); assert.equal(strip.stripPl70SessionPatchAllowlist(rel, text), git('show', `${strip.PL70_BASE_COMMIT}:${rel}`), `${rel}: without that line it is the base, byte for byte`) }
   assert.equal(strip.PL70_TAUGHT_TEST_FILES.size, 3); for (const rel of strip.PL70_TAUGHT_TEST_FILES) assert.ok(strip.PL70_SCOPE_FILES.has(rel), `${rel}: in the scope`)
-  assert.ok(route.indexOf('guardSessionPatch({') < route.indexOf('prisma.chatSession.update('), 'the guard runs before the route\'s own write'); assert.ok(files.indexOf('guardSessionStoreWrite({') < files.indexOf('prisma.uploadedFile.create('), 'the store guard runs before anything is created')
+  assert.ok(files.indexOf('guardSessionStoreWrite({') < files.indexOf('prisma.uploadedFile.create('), 'the store guard runs before anything is created')
   assert.ok(upload.indexOf('guardUploadStoreBind({') < upload.indexOf('await prisma.chatSession.update({'), "the upload route binds (conditionally) before its own session update, which then restates the adopted binding"); assert.ok(upload.indexOf('guardUploadStoreBind({') > upload.indexOf('storeName = ksSession.store_name'), 'after the new store exists')
   assert.ok(files.indexOf('guardSessionStoreWrite({') > files.indexOf('Missing file metadata'), 'the store guard runs after the missing-metadata check')
-  assert.ok(route.indexOf('guardSessionPatch({') > route.indexOf('existing.userId !== user.id'), 'after the ownership check: 401/404/403 are unchanged')
   assert.equal(strip.stripPl70SessionPatchAllowlist(HARDENING, read(HARDENING)), git('show', `${strip.PL70_BASE_COMMIT}:${HARDENING}`), 'api-hardening strips back to the base'); assert.ok(!/take: 20/.test(read(HARDENING)) && read(HARDENING).includes('findFirst'), 'no unordered list of 20 left')
   const reg = read('scripts/studio-later-changes.mjs'); assert.equal(strip.stripPl70SessionPatchAllowlist('scripts/studio-later-changes.mjs', reg), git('show', `${strip.PL70_BASE_COMMIT}:scripts/studio-later-changes.mjs`), 'the registry loses its three lines and is the base'); assert.equal(strip.PL70_REGISTRY_LINES.length, 3); for (const line of strip.PL70_REGISTRY_LINES) assert.equal(reg.split(line.trimEnd()).length - 1, 1, 'each registry line is there once')
   const env = read('.env.example'); assert.equal(hasPattern(env, new RegExp(`^${SHADOW}="false"$`, 'm')), 1); assert.equal(hasPattern(env, new RegExp(`^${ENFORCE}="false"$`, 'm')), 1); assert.ok(env.endsWith(`\n${strip.PL70_ENV_BLOCK}`) || env.includes(strip.PL70_ENV_BLOCK), 'the block is in .env.example')
@@ -490,6 +922,8 @@ const MUTANTS = [
   ['the enforced write spreads the raw body', rep(GUARD, "data: { ...verdict.data, updatedAt: new Date() } })", "data: { ...(args.body as object), updatedAt: new Date() } })"), 'allowed'],
   ['api-hardening is back to the unordered list of 20', rep(HARDENING, 'const foreignOwner = pid\n      ? await prisma.chatSession.findFirst({', 'const foreignOwner = pid\n      ? await prisma.chatSession.findFirst({ take: 20,'), 'hardening'],
   ['api-hardening counts the caller\'s own rows', rep(HARDENING, '            userId: { not: userId },\n', ''), 'hardening'],
+  ['PATCH drops explicit mode enforce', rep(ROUTE, "guardSessionPatch({ mode: 'enforce', ", 'guardSessionPatch({ '), 'patch_forced_enforce'],
+  ['PATCH does not fail closed on null guard return', rep(ROUTE, 'return guarded ?? sessionPatchRefusal();', 'return guarded ?? NextResponse.json({ session: existing });'), 'patch_forced_enforce'],
 ]
 let mutantCount = 0
 for (const [name, overrides, suite] of MUTANTS) {

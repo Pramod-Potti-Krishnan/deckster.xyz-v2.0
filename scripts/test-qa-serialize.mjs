@@ -34,7 +34,12 @@ function load(relPath, aliases = {}) {
 
 const citations = load('../lib/publish/qa-citations.ts');
 const { citationsForViewer, redactCitationsForStorage } = citations;
-const { serializeQuestionForOwner, serializeThreadForAsker, serializeFaqForViewer } = load(
+const {
+  allowMachineAnswerInThread,
+  serializeQuestionForOwner,
+  serializeThreadForAsker,
+  serializeFaqForViewer,
+} = load(
   '../lib/publish/qa-serialize.ts',
   { '@/lib/publish/qa-citations': citations }
 );
@@ -277,6 +282,35 @@ test('turning off web citations later hides them from an ALREADY promoted entry'
   const served = serializeFaqForViewer(promoted(), { ...OPTS, citeWebSources: false });
   assert.equal(served.citations.length, 1);
   assert.equal(served.citations[0].kind, 'slide');
+});
+
+test('allowMachineAnswerInThread requires enabled + autoAnswer + consent_ready + deckVersion >= qaCorpusVersion', () => {
+  const readyDeck = { qaEnabled: true, qaAutoAnswer: true, qaCorpusStatus: 'consent_ready', qaCorpusVersion: 5 };
+  assert.equal(allowMachineAnswerInThread({ deckVersion: 5 }, readyDeck), true);
+  assert.equal(allowMachineAnswerInThread({ deckVersion: 6 }, readyDeck), true); // ordinary settings increment version
+  assert.equal(allowMachineAnswerInThread({ deckVersion: 4 }, readyDeck), false); // predates consent_ready build
+  assert.equal(allowMachineAnswerInThread({ deckVersion: 5 }, { ...readyDeck, qaAutoAnswer: false }), false);
+  assert.equal(allowMachineAnswerInThread({ deckVersion: 5 }, { ...readyDeck, qaEnabled: false }), false);
+  assert.equal(allowMachineAnswerInThread({ deckVersion: 5 }, { ...readyDeck, qaCorpusStatus: 'needs_rebuild', qaCorpusVersion: null }), false);
+  assert.equal(allowMachineAnswerInThread({ deckVersion: 5 }, { ...readyDeck, qaCorpusStatus: 'slides_ready' }), false);
+  assert.equal(allowMachineAnswerInThread({ deckVersion: 5 }, { ...readyDeck, qaCorpusStatus: 'ready' }), false);
+});
+
+test('serializeThreadForAsker suppresses machine answer & citations when allowMachineAnswer is false, while keeping owner replies', () => {
+  const suppressed = serializeThreadForAsker(ROW, { ...OPTS, allowMachineAnswer: false });
+  assert.equal(suppressed.answer, null);
+  assert.equal(suppressed.citations.length, 0);
+  assert.equal(suppressed.provenanceLine, null);
+  assert.equal(suppressed.status, 'deferred');
+  assert.equal(suppressed.awaitingOwner, true);
+
+  const ownerReplied = serializeThreadForAsker(
+    { ...ROW, ownerAnswer: 'Owner reply stays visible.', ownerAnsweredAt: new Date('2026-08-09T12:00:00.000Z') },
+    { ...OPTS, allowMachineAnswer: false }
+  );
+  assert.equal(ownerReplied.answer, 'Owner reply stays visible.');
+  assert.equal(ownerReplied.answeredBy, 'Priya');
+  assert.equal(ownerReplied.citations.length, 0);
 });
 
 // ---------------------------------------------------------------------------

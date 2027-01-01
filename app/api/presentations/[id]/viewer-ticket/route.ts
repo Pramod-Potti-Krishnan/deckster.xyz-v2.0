@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 
+import { requireApprovedUser } from '@/lib/api-hardening'
 import { getLayoutServiceBaseUrl } from '@/lib/publish/service-urls'
 import { dbVerifiedSessionUserId } from '@/lib/studio-director-rest-sign'
 import { isStudioLayoutTicketEnabled } from '@/lib/studio-layout-viewer-ticket'
@@ -39,6 +40,8 @@ function requestedScope(req: { url?: string } | undefined): 'edit' | 'view' | nu
  */
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   if (!isStudioLayoutTicketEnabled()) return refuse('not_enabled', 404)
+  const notApproved = await requireApprovedUser()
+  if (notApproved) return notApproved
   const { id } = await params
   if (!ID_PATTERN.test(id)) return refuse('invalid_presentation_id', 400)
   const scope = requestedScope(req)

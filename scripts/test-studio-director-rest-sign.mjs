@@ -46,9 +46,10 @@ const GOLDEN = {
 
 // ---- module loader (CommonJS transpile into a vm, with an explicit stub map)
 const env = {}
-const state = { session: null, dbRows: new Map(), dbThrows: false, dbReads: 0, dbWheres: [], fetches: [], warns: [] }
-const vmConsole = { ...console, warn: (...a) => state.warns.push(a.join(' ')) }
-class NextResponse { constructor(body, init) { this.body = body; this.status = init?.status ?? 200 } static json(body, init) { return new NextResponse(body, init) } }
+const state = { session: null, dbRows: new Map(), dbApproved: new Map(), dbThrows: false, dbReads: 0, dbWheres: [], fetches: [], warns: [] }
+const vmConsole = { ...console, error: () => {}, warn: (...a) => state.warns.push(a.join(' ')) }
+class NextResponse { constructor(body, init) { this.body = body; this.status = init?.status ?? 200; this.headers = init?.headers ?? {} } static json(body, init) { return new NextResponse(body, init) } }
+let useRealApiHardening = false
 const stubs = {
   'next/server': { NextResponse, NextRequest: class {} },
   'next-auth': { getServerSession: async () => state.session },
@@ -58,7 +59,10 @@ const stubs = {
     state.dbWheres.push(where)
     if (state.dbThrows) throw new Error('db down')
     const key = where.id ? `id:${where.id}` : `email:${where.email}`
-    return state.dbRows.has(key) ? { id: state.dbRows.get(key) } : null
+    if (!state.dbRows.has(key)) return null
+    const id = state.dbRows.get(key)
+    const approved = state.dbApproved.has(key) ? state.dbApproved.get(key) : true
+    return { id, approved }
   } } } },
   '@/lib/kg-proxy': { requireKgEntitled: async () => ({ error: null, userId: 'kg' }), kgHeaders: h => h },
   '@/lib/studio-compose-entitlement': { composeEntitlementHeaders: () => ({}) },
@@ -70,6 +74,9 @@ function load(rel) {
   cache.set(rel, module.exports)
   const out = ts.transpileModule(read(rel), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const req = spec => {
+    if (spec === '@/lib/api-hardening' && !useRealApiHardening) {
+      return { ...load('lib/api-hardening-core.ts'), requireApprovedUser: async () => null, requireSessionOwner: async () => null }
+    }
     if (stubs[spec]) return stubs[spec]
     if (spec.startsWith('@/')) return load(spec.slice(2) + '.ts')
     if (spec === 'crypto' || spec.startsWith('node:')) return createRequire(import.meta.url)(spec)
@@ -272,7 +279,83 @@ for (const dir of ['components', 'hooks']) {
   for (const f of walk(path.join(root, dir))) ok(!fs.readFileSync(f, 'utf8').includes('studio-director-rest-sign'), `client import ${f}`)
 }
 
+// ---- 7b. Piece 002 (CA2-2387 §A): real lib/api-hardening.ts approval gate on the 7 routes
+const APPROVAL_ROUTES = ROUTES.filter(([rel, method]) =>
+  (rel === 'app/api/templates/route.ts' && method === 'POST') ||
+  (rel === 'app/api/templates/[id]/blueprint/route.ts' && method === 'PATCH') ||
+  (rel === 'app/api/templates/[id]/enrich/route.ts' && method === 'POST') ||
+  (rel === 'app/api/themes/route.ts' && method === 'POST') ||
+  (rel === 'app/api/slides/compose/route.ts' && method === 'POST') ||
+  (rel === 'app/api/slides/refine/route.ts' && method === 'POST') ||
+  (rel === 'app/api/director/sessions/[sourceSessionId]/handoff/route.ts' && method === 'POST')
+)
+eq(APPROVAL_ROUTES.length, 7, '002 approval matrix covers exact 7 Director proxy routes')
+
+async function proveRealApproval() {
+  useRealApiHardening = true
+  const prevHardeningFlag = env.STUDIO_API_HARDENING_V1_ENABLED
+  delete env.STUDIO_API_HARDENING_V1_ENABLED // requireApprovedUser is unconditional even with wider hardening flag off
+  env[FLAG] = 'true'
+  env.DIRECTOR_WS_AUTH_SECRET = SECRET
+  try {
+    for (const [rel, method, call] of APPROVAL_ROUTES) {
+      // 1. Approved user -> passes through to Director (1 call)
+      fresh()
+      state.session = { user: { id: UID, email: 'a@example.test' } }
+      state.dbRows = new Map([[`id:${UID}`, UID]])
+      state.dbApproved = new Map([[`id:${UID}`, true]])
+      state.dbThrows = false
+      state.fetches = []
+      const okRes = await call(load(rel))
+      eq(state.fetches.length, 1, `002 approved (${rel} ${method}): reaches Director (status ${okRes?.status})`)
+
+      // 2. Not approved -> 403 account_pending_approval, 0 Director calls
+      fresh()
+      state.session = { user: { id: UID, email: 'a@example.test' } }
+      state.dbRows = new Map([[`id:${UID}`, UID]])
+      state.dbApproved = new Map([[`id:${UID}`, false]])
+      state.dbThrows = false
+      state.fetches = []
+      const pendingRes = await call(load(rel))
+      eq(pendingRes.status, 403, `002 unapproved (${rel} ${method}): 403`)
+      eq(pendingRes.body?.error, 'account_pending_approval', `002 unapproved (${rel} ${method}): error code`)
+      eq(state.fetches.length, 0, `002 unapproved (${rel} ${method}): 0 Director calls`)
+
+      // 3. No such user in DB -> 403 account_pending_approval, 0 Director calls
+      fresh()
+      state.session = { user: { id: UID, email: 'a@example.test' } }
+      state.dbRows = new Map()
+      state.dbApproved = new Map()
+      state.dbThrows = false
+      state.fetches = []
+      const missingRes = await call(load(rel))
+      eq(missingRes.status, 403, `002 missing user (${rel} ${method}): 403`)
+      eq(missingRes.body?.error, 'account_pending_approval', `002 missing user (${rel} ${method}): error code`)
+      eq(state.fetches.length, 0, `002 missing user (${rel} ${method}): 0 Director calls`)
+
+      // 4. Failing DB -> 503 Could not verify account approval (exact approvalVerdict status), 0 Director calls
+      fresh()
+      state.session = { user: { id: UID, email: 'a@example.test' } }
+      state.dbRows = new Map([[`id:${UID}`, UID]])
+      state.dbApproved = new Map([[`id:${UID}`, true]])
+      state.dbThrows = true
+      state.fetches = []
+      const dbErrRes = await call(load(rel))
+      eq(dbErrRes.status, 503, `002 DB error (${rel} ${method}): 503`)
+      eq(dbErrRes.body?.error, 'Could not verify account approval', `002 DB error (${rel} ${method}): error message`)
+      eq(state.fetches.length, 0, `002 DB error (${rel} ${method}): 0 Director calls`)
+    }
+  } finally {
+    useRealApiHardening = false
+    state.dbThrows = false
+    state.dbApproved = new Map()
+    if (prevHardeningFlag === undefined) delete env.STUDIO_API_HARDENING_V1_ENABLED
+    else env.STUDIO_API_HARDENING_V1_ENABLED = prevHardeningFlag
+  }
+}
+
 await suite()
+await proveRealApproval()
 housePattern(strip.stripDirectorRestSign)
 const realChecks = checks
 

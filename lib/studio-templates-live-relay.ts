@@ -6,6 +6,7 @@ import { requireServiceUrl, ServiceUrlConfigError } from '@/lib/service-url'
 import { NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth-options'
+import { requireApprovedUser } from '@/lib/api-hardening'
 import { prisma } from '@/lib/prisma'
 import { requireComposerServiceUrl } from '@/lib/composer-library'
 import { studioTemplatesLiveOn } from '@/lib/studio-templates-live'
@@ -18,6 +19,8 @@ const NOT_FOUND = () => NextResponse.json({ error: 'Not found' }, { status: 404 
 /** The relay's whole job: one call to Director's stage front door. `path` is what follows /api/template-ingest/stage/ (already validated by the route). */
 export async function relayTemplatesLive(args: { method: 'GET' | 'POST' | 'PUT'; path: string; body?: unknown }): Promise<NextResponse> {
   if (!studioTemplatesLiveOn() || process.env.NEXT_PUBLIC_COMPOSER_LIBRARY_ENABLED !== 'true') return NOT_FOUND()
+  const notApproved = await requireApprovedUser()
+  if (notApproved) return notApproved
   const session = await getServerSession(authOptions)
   if (!session?.user?.email) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   let userId: string

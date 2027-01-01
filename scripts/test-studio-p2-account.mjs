@@ -217,7 +217,7 @@ const EVIDENCE = {
   edit: [['viewer', /case 'e':\s*case 'E':\s*e\.preventDefault\(\)\s*handleToggleEditModeButton\(\)/]],
   grid: [['viewer', /case 'g':\s*case 'G':\s*e\.preventDefault\(\)\s*handleToggleGrid\(\)/]],
   borders: [['viewer', /case 'b':\s*case 'B':\s*e\.preventDefault\(\)\s*handleToggleBorders\(\)/]],
-  strip: [['viewer', /case 'Escape':\s*e\.preventDefault\(\)\s*handleToggleOverview\(\)/]],
+  'edit-leave': [['viewer', /case 'Escape':\s*\{(?:(?!\n        case )[\s\S])*?if \(!isEditMode\) break(?:(?!\n        case )[\s\S])*?handleToggleEditModeButton\(false\)(?:(?!\n        case )[\s\S])*?break\s*\}/]],
   save: [['viewer', /\(e\.ctrlKey \|\| e\.metaKey\) && e\.key === 's'\) \{\s*e\.preventDefault\(\)\s*if \(isEditMode\) \{\s*handleForceSave\(\)/]],
   'strip-delete': [['strip', /\(e\.key === 'Delete' \|\| e\.key === 'Backspace'\)/]],
   'strip-all': [['strip', /\(e\.ctrlKey \|\| e\.metaKey\) && e\.key === 'a'\) \{\s*e\.preventDefault\(\)\s*const allSlides/]],
@@ -229,7 +229,7 @@ const EVIDENCE = {
 }
 const EXPECTED_GROUPS = [
   ['chat', 'Chat', [['send', 'Send a message', 'Enter'], ['newline', 'New line in the message box', 'Shift + Enter'], ['stop', 'Stop waiting for a reply or cancel an action', 'Esc']]],
-  ['presentation', 'Presentation', [['next', 'Next slide', '→ / ↓'], ['previous', 'Previous slide', '← / ↑'], ['edit', 'Edit mode', 'E'], ['grid', 'Alignment grid', 'G'], ['borders', 'Element borders', 'B'], ['strip', 'Show or hide the slide strip', 'Esc'], ['save', 'Save now (in edit mode)', '⌘ / Ctrl + S']]],
+  ['presentation', 'Presentation', [['next', 'Next slide', '→ / ↓'], ['previous', 'Previous slide', '← / ↑'], ['edit', 'Edit mode', 'E'], ['grid', 'Alignment grid', 'G'], ['borders', 'Element borders', 'B'], ['edit-leave', 'Leave edit mode', 'Esc'], ['save', 'Save now (in edit mode)', '⌘ / Ctrl + S']]],
   ['strip', 'Slide strip', [['strip-delete', 'Delete the selected slides', 'Delete / Backspace'], ['strip-all', 'Select all slides', '⌘ / Ctrl + A'], ['strip-clear', 'Clear the selection', 'Esc']]],
   ['panels', 'Panels', [['panel-generate', 'Generate', '⌘ / Ctrl + Enter'], ['panel-close', 'Close the panel', 'Esc'], ['divider-resize', 'Resize a side panel (divider selected)', '← / →'], ['divider-reset', "Reset a side panel's width", 'Home / Double-click divider']]],
 ]
@@ -669,7 +669,7 @@ mutant(SHORTCUTS_LIB, 'previous key', "keys: '← / ↑'", "keys: '← / ↑ / P
 mutant(SHORTCUTS_LIB, 'edit key', "{ id: 'edit', label: 'Edit mode', keys: 'E' }", "{ id: 'edit', label: 'Edit mode', keys: 'M' }")
 mutant(SHORTCUTS_LIB, 'borders is the mockup M', "{ id: 'borders', label: 'Element borders', keys: 'B' }", "{ id: 'borders', label: 'Element borders', keys: 'M' }")
 mutant(SHORTCUTS_LIB, 'grid key', "keys: 'G' }", "keys: 'Ctrl + G' }")
-mutant(SHORTCUTS_LIB, 'strip key', "label: 'Show or hide the slide strip', keys: 'Esc'", "label: 'Show or hide the slide strip', keys: 'Cmd + \\\\'")
+mutant(SHORTCUTS_LIB, 'edit-leave key', "label: 'Leave edit mode', keys: 'Esc'", "label: 'Leave edit mode', keys: 'Cmd + \\\\'")
 mutant(SHORTCUTS_LIB, 'save key', "keys: '⌘ / Ctrl + S'", "keys: 'Ctrl + S'")
 mutant(SHORTCUTS_LIB, 'save label', "label: 'Save now (in edit mode)'", "label: 'Save presentation'")
 mutant(SHORTCUTS_LIB, 'delete key', "keys: 'Delete / Backspace'", "keys: 'Delete'")
@@ -694,7 +694,9 @@ const HANDLER_MUTANTS = [
   ['viewer', "case 'e':\n        case 'E':", "case 'x':\n        case 'X':", 'viewer E handler removed'],
   ['viewer', "case 'g':\n        case 'G':", "case 'x':\n        case 'X':", 'viewer G handler removed'],
   ['viewer', "case 'b':\n        case 'B':", "case 'm':\n        case 'M':", 'viewer B handler moved to M'],
-  ['viewer', "case 'Escape':\n          e.preventDefault()\n          handleToggleOverview()", "case 'Tab':\n          e.preventDefault()\n          handleToggleOverview()", 'viewer Esc handler removed'],
+  ['viewer', "case 'Escape': {", "case 'Tab': {", 'viewer Esc handler removed'],
+  ['viewer', "if (!isEditMode) break", "if (false) break", 'viewer Esc edit-mode guard removed'],
+  ['viewer', "void handleToggleEditModeButton(false)", "handleToggleOverview()", 'viewer Esc exit-edit call removed'],
   ['viewer', "(e.ctrlKey || e.metaKey) && e.key === 's') {", "(e.ctrlKey || e.metaKey) && e.key === 'p') {", 'viewer save handler removed'],
   ['strip', "(e.key === 'Delete' || e.key === 'Backspace')", "(e.key === 'Del')", 'strip delete handler removed'],
   ['strip', "(e.ctrlKey || e.metaKey) && e.key === 'a'", "(e.ctrlKey || e.metaKey) && e.key === 'q'", 'strip select-all handler removed'],

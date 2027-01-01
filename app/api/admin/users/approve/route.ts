@@ -3,6 +3,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth-options';
 import { prisma } from '@/lib/prisma';
 import { isAdminEmail } from '@/lib/api-hardening-core';
+import { requireApprovedUser } from '@/lib/api-hardening';
 
 export async function POST(request: NextRequest) {
   try {
@@ -26,6 +27,9 @@ export async function POST(request: NextRequest) {
         { status: 403 }
       );
     }
+
+    const notApproved = await requireApprovedUser();
+    if (notApproved) return notApproved;
 
     // Get request body
     const body = await request.json();

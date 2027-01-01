@@ -22,7 +22,7 @@ const check = (name, fn) => { checks++; const r = fn(); return r && typeof r.the
 
 // ---------------------------------------------------------------------------------------------------------- the world: stubs, loader, fake clock and hook runner
 const env = {}
-const state = { userId: 'user-1', fetches: [], reply: { status: 200, body: '{}' }, replies: [], toasts: [], warns: [], posted: [], frameSrc: null }
+const state = { userId: 'user-1', userApproved: true, fetches: [], reply: { status: 200, body: '{}' }, replies: [], toasts: [], warns: [], posted: [], frameSrc: null }
 class FakeRes { constructor({ status, body }) { this.status = status; this.ok = status >= 200 && status < 300; this._body = body; this.headers = { get: n => (n.toLowerCase() === 'content-type' ? 'application/json' : null) } } async text() { return this._body } async json() { return JSON.parse(this._body) } }
 const fakeFetch = async (url, init) => { state.fetches.push({ url: String(url), init }); const r = state.replies.length ? state.replies.shift() : state.reply; if (r instanceof Error) throw r; return new FakeRes(r) }
 let curRunner = null
@@ -30,6 +30,13 @@ const STUBS = {
   'next/server': { NextResponse: class { static json(body, init) { return { body, status: init?.status ?? 200 } } } },
   '@/lib/publish/service-urls': { getLayoutServiceBaseUrl: () => 'https://layout.test' },
   '@/lib/studio-director-rest-sign': { dbVerifiedSessionUserId: async () => state.userId },
+  '@/lib/api-hardening': {
+    requireApprovedUser: async () => {
+      if (!state.userId) return { body: { error: 'Unauthorized' }, status: 401 }
+      if (!state.userApproved) return { body: { error: 'account_pending_approval' }, status: 403 }
+      return null
+    },
+  },
   '@/hooks/use-toast': { toast: t => state.toasts.push(t) },
   react: { useState: init => curRunner.useState(init), useEffect: (fn, deps) => curRunner.useEffect(fn, deps) },
 }
@@ -67,7 +74,7 @@ function createRunner(callFn) {
   return { render, get: () => { if (dirty) render(); return value }, unmount: () => { for (const s of slots) if (s && typeof s.cleanup === 'function') s.cleanup() } }
 }
 const clone = x => JSON.parse(JSON.stringify(x))
-const resetState = () => { state.fetches = []; state.reply = { status: 200, body: '{}' }; state.replies = []; state.toasts = []; state.warns = []; state.posted = []; state.frameSrc = null; state.userId = 'user-1' }
+const resetState = () => { state.fetches = []; state.reply = { status: 200, body: '{}' }; state.replies = []; state.toasts = []; state.warns = []; state.posted = []; state.frameSrc = null; state.userId = 'user-1'; state.userApproved = true }
 const ticketReply = (ticket, expires_in = 600) => ({ status: 200, body: JSON.stringify({ ticket, expires_in, url: `/p/deck-1?t=${ticket}` }) })
 const BASE = 'https://layout.test/p/deck-1'
 
@@ -89,6 +96,7 @@ const scopeOf = url => new URL(url, 'https://studio.test').searchParams.getAll('
 // ---------------------------------------------------------------------------------------------------------- the checks, as functions of in-memory overrides (so the mutants reuse them)
 const SUITE = {
   async routeFlagOff(m) { env.NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED = undefined; const r = await post(m.route, '?scope=edit'); assert.equal(r.status, 404); assert.equal(r.body.error, 'not_enabled'); assert.equal(state.fetches.length, 0) },
+  async routeUnapprovedRefused(m) { env.NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED = 'true'; state.userApproved = false; const r = await post(m.route, '?scope=edit'); assert.equal(r.status, 403); assert.equal(r.body.error, 'account_pending_approval'); assert.equal(state.fetches.length, 0); state.userApproved = true },
   async routeAbsent(m) {
     env.NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED = 'true'; state.reply = ticketReply('tk')
     const r = await post(m.route, ''); assert.equal(r.status, 200)
@@ -209,6 +217,7 @@ function callerFailures(overrides = {}) {
 
 // ---------------------------------------------------------------------------------------------------------- the real code
 await check('ROUTE flag off: 404 not_enabled and nothing is sent (scope or not)', () => withFakes({}, SUITE.routeFlagOff))
+await check('ROUTE unapproved user: 403 account_pending_approval before calling Layout (Piece 002)', () => withFakes({}, SUITE.routeUnapprovedRefused))
 await check('ROUTE no scope asked: nothing is forwarded, the request of before (headers unchanged; the old call shape with no url still works)', () => withFakes({}, SUITE.routeAbsent))
 await check('ROUTE scope=edit and scope=view are forwarded as Layout\'s own `scope` query parameter', () => withFakes({}, SUITE.routeForwards))
 await check('ROUTE anything else (admin, empty, other case, repeated, padded, list) is refused with 400 invalid_scope and Layout is not called', () => withFakes({}, SUITE.routeRefusesOthers))

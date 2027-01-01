@@ -129,8 +129,11 @@ const authLibSource = ownView('lib/researcher-ingest-status-auth.ts')
 const OWNER = { id: 'user_a-1111', email: 'alice@example.test' }
 const OTHER = { id: 'user_b-2222', email: 'bob@example.test' }
 const CHAT = 'chat-11111111-1111-4111-8111-111111111111'
-const state = { session: null, rows: new Map(), lookups: [], failLookup: false, sessionReads: 0 }
+const state = { session: null, approved: true, rows: new Map(), lookups: [], failLookup: false, sessionReads: 0 }
 const prisma = {
+  user: {
+    findUnique: async () => (state.session?.user?.id ? { id: state.session.user.id, approved: state.approved } : null),
+  },
   chatSession: {
     findUnique: async args => {
       state.lookups.push(args)
@@ -144,12 +147,24 @@ const route = load(ownView(ROUTE), {
   'next-auth': { getServerSession: async () => { state.sessionReads += 1; return state.session } },
   '@/lib/auth-options': { authOptions: {} },
   '@/lib/prisma': { prisma },
+  '@/lib/api-hardening': {
+    requireApprovedUser: async () => {
+      if (!state.session?.user?.id || typeof state.session.user.id !== 'string') {
+        return Response.json({ error: 'Unauthorized' }, { status: 401, headers: { 'Cache-Control': 'no-store' } })
+      }
+      if (!state.approved) {
+        return Response.json({ error: 'account_pending_approval' }, { status: 403, headers: { 'Cache-Control': 'no-store' } })
+      }
+      return null
+    },
+  },
   '@/lib/researcher-session-token': tokenLib,
 })
 eq([route.runtime, route.dynamic], ['nodejs', 'force-dynamic'], 'the route runs on Node and is never prerendered')
 function resetRoute() {
   setEnv({ [FLAG]: 'true', [SECRET_ENV]: ROUTE_SECRET })
   state.session = { user: { ...OWNER } }
+  state.approved = true
   state.rows = new Map([[CHAT, { userId: OWNER.id, status: 'active' }]])
   state.lookups = []
   state.failLookup = false
@@ -195,15 +210,23 @@ for (const secret of [undefined, '', 'short', 'x'.repeat(31), `  ${'x'.repeat(31
   eq((await mintCall()).body, { error: 'Not found' }, 'the flag is read on every request')
 }
 
-// 1b. signed in, or 401 (with the flag on; off, the 404 above comes first)
+// 1b. signed in, or 401 (with the flag on; off, the 404 above comes first; Piece 002 requireApprovedUser returns Unauthorized)
 for (const [name, session] of [['no session', null], ['no user', {}], ['e-mail only', { user: { email: OWNER.email } }], ['empty id', { user: { id: '', email: OWNER.email } }], ['id not a string', { user: { id: 7 } }]]) {
   resetRoute(); state.session = session
   const r = await mintCall()
-  eq([r.status, r.body], [401, { error: 'unauthenticated' }], `${name}: 401`)
+  eq([r.status, r.body], [401, { error: 'Unauthorized' }], `${name}: 401`)
   noToken(r)
   eq(state.lookups.length, 0, `${name}: nothing looked up`)
   resetRoute(); state.session = session; env[SECRET_ENV] = ''
   eq((await mintCall()).status, 401, `${name}: 401 before the secret is looked at (a signed-out caller learns nothing)`)
+}
+// Piece 002 (CA2-2359 §B.2): unapproved user gets 403 account_pending_approval with zero chatSession lookups
+{
+  resetRoute(); state.approved = false
+  const r = await mintCall()
+  eq([r.status, r.body], [403, { error: 'account_pending_approval' }], 'unapproved user: 403')
+  noToken(r)
+  eq(state.lookups.length, 0, 'unapproved user: nothing looked up')
 }
 
 // 1c. the request: a canonical chat session id, an owner kind; a client can never name an identity
@@ -283,7 +306,8 @@ for (const [name, session] of [['no session', null], ['no user', {}], ['e-mail o
   state.session = { user: { ...OWNER } }; state.rows.set(CHAT, { userId: OTHER.id, status: 'active' }); await mintCall()
   await mintCall('?session_id=a|b&owner=email'); await mintCall(`?session_id=${CHAT}&owner=x`)
   const text = logs.map(l => l.text).join('\n')
-  ok(logs.length >= 5 && logs.every(l => /^\[researcher-session-token\] refused: [a-z_]+$/.test(l.text)), 'every log line is a fixed reason code')
+  // Piece 002 (CA2-2359 §B.2): missing-id session is refused earlier by requireApprovedUser(), leaving 4 route-level refusal logs
+  ok(logs.length >= 4 && logs.every(l => /^\[researcher-session-token\] refused: [a-z_]+$/.test(l.text)), 'every log line is a fixed reason code')
   for (const value of [ROUTE_SECRET, issued, CHAT, OWNER.id, OWNER.email, OTHER.id, Buffer.from(CHAT).toString('base64url'), 'connection refused', 'v1.']) ok(!text.includes(value), `no ${value.slice(0, 8)}... in the logs`)
 }
 

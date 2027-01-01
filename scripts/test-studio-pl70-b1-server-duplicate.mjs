@@ -1016,6 +1016,7 @@ function makeInMemoryRouteHarness(routeSourceOverride = null, hooks = {}) {
     STUDIO_SERVER_DUPLICATE_DECK_V1_ENABLED: 'true',
     LAYOUT_SERVICE_TOKEN: LAYOUT_TOKEN,
   }
+  const approvalState = { approved: true }
   const routeMod = loadTs(
     ROUTE_FILE,
     routeEnv,
@@ -1028,6 +1029,12 @@ function makeInMemoryRouteHarness(routeSourceOverride = null, hooks = {}) {
       '@/lib/prisma': { prisma },
       '@/lib/publish/service-urls': { getLayoutServiceBaseUrl: () => LAYOUT_URL },
       '@/lib/studio-director-rest-sign': { dbVerifiedSessionUserId: async () => USER_A },
+      '@/lib/api-hardening': {
+        requireApprovedUser: async () =>
+          approvalState.approved
+            ? null
+            : { status: 403, headers: { 'Cache-Control': 'no-store' }, body: { error: 'account_pending_approval' } },
+      },
     },
     routeSourceOverride,
     {
@@ -1054,10 +1061,19 @@ function makeInMemoryRouteHarness(routeSourceOverride = null, hooks = {}) {
       { params: Promise.resolve({ id: SRC_PRES }) },
     )
 
-  return { post, rows, caches, stats }
+  return { post, rows, caches, stats, approvalState }
 }
 
 await check('18. compiled route.ts + in-memory Prisma double: delayed finalize NEVER resurrects owner-deleted completed deck (409, 0 writes) & handles competing active completion (200) + tombstone recovery + creator-error overlap', async () => {
+  // Piece 002 (CA2-2359 §B.2): unapproved user is refused 403 before any Prisma or Layout work
+  {
+    const h = makeInMemoryRouteHarness()
+    h.approvalState.approved = false
+    const denied = await h.post({ sourceSessionId: SRC_SESSION, operationId: OP_ID })
+    assert.equal(denied.status, 403)
+    assert.equal(denied.body.error, 'account_pending_approval')
+    assert.equal(h.stats.chatSessionWrites, 0)
+  }
   // (i) Exact REVIEW-CX P2 probe: two requests poised at incomplete row -> req 1 finalizes (200)
   // -> owner deletes completed row (status='deleted') -> delayed req 2 -> 0 writes, stays deleted, 409!
   {

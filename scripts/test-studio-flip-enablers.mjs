@@ -27,7 +27,7 @@ const ts = loadTs()
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
 
 const env = {}
-const state = { session: null, users: new Map(), chats: new Map(), fetches: [], reply: { status: 200, body: '{}' } }
+const state = { session: null, users: new Map(), approved: true, chats: new Map(), fetches: [], reply: { status: 200, body: '{}' } }
 class NextResponse { constructor(body, init) { this.body = body; this.status = init?.status ?? 200 } static json(body, init) { return new NextResponse(body, init) } }
 class Response { constructor(body, init) { this.body = body; this.status = init?.status ?? 200 } }
 class ServiceUrlConfigError extends Error {}
@@ -36,7 +36,7 @@ const stubs = {
   'next-auth': { getServerSession: async () => state.session },
   '@/lib/auth-options': { authOptions: {} },
   '@/lib/prisma': { prisma: {
-    user: { findUnique: async ({ where }) => { const k = where.id ? `id:${where.id}` : `email:${where.email}`; return state.users.has(k) ? { id: state.users.get(k) } : null } },
+    user: { findUnique: async ({ where }) => { const k = where.id ? `id:${where.id}` : `email:${where.email}`; return state.users.has(k) ? { id: state.users.get(k), approved: state.approved } : null } },
     chatSession: { findUnique: async ({ where }) => state.chats.get(where.id) ?? null },
   } },
   '@/lib/service-url': { requireServiceUrl: (_n, vals) => vals[0].value, ServiceUrlConfigError },
@@ -130,6 +130,13 @@ env.DIRECTOR_WS_AUTH_SECRET = 'director-secret-made-up-at-test-time'
   reset(); assert.equal((await route.POST(req('session_id=chat-1&owner=email', { session_id: 'other-sess' }), ctx({ step: 'create-session' }))).status, 400, 'create must name the chat session')
   reset(); let r = await route.POST(req('session_id=chat-1&owner=email', { session_id: CHAT, user_id: 'victim@example.test' }), ctx({ step: 'create-session' }))
   assert.equal(r.status, 200)
+  // Piece 002 (CA2-2359 §B.2): unapproved user gets 403 with zero upstream calls
+  state.approved = false; reset()
+  assert.equal((await route.POST(req('session_id=chat-1&owner=email', { session_id: CHAT }), ctx({ step: 'create-session' }))).status, 403)
+  assert.equal(state.fetches.length, 0)
+  state.approved = true; reset()
+  r = await route.POST(req('session_id=chat-1&owner=email', { session_id: CHAT, user_id: 'victim@example.test' }), ctx({ step: 'create-session' }))
+  assert.equal(r.status, 200)
   const f = state.fetches[0]
   assert.equal(f.url, 'https://researcher.test/api/v1/sessions/create')
   assert.equal(f.init.headers['X-API-Key'], 'k-made-up')
@@ -159,7 +166,7 @@ env.DIRECTOR_WS_AUTH_SECRET = 'director-secret-made-up-at-test-time'
 {
   const route = load('app/api/presentations/[id]/viewer-ticket/route.ts')
   const t = load('lib/studio-layout-viewer-ticket.ts')
-  state.session = { user: { email: EMAIL } }
+  state.session = { user: { id: UID, email: EMAIL } }
   reset(); assert.equal((await route.POST({}, ctx({ id: 'deck-1' }))).status, 404)
   env.NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED = 'true'
   reset(); assert.equal((await route.POST({}, ctx({ id: 'deck-1' }))).status, 503, 'no service token')
@@ -170,6 +177,11 @@ env.DIRECTOR_WS_AUTH_SECRET = 'director-secret-made-up-at-test-time'
   assert.equal(state.fetches[0].url, 'https://layout.test/api/presentations/deck-1/viewer-ticket')
   assert.deepEqual({ ...state.fetches[0].init.headers }, { 'X-Layout-Service-Token': 'lst-made-up', 'X-Deckster-User-Id': UID })
   state.session = null; reset(); assert.equal((await route.POST({}, ctx({ id: 'deck-1' }))).status, 401)
+  // Piece 002 (CA2-2359 §B.2): unapproved user gets 403 with zero Layout fetches
+  state.session = { user: { id: UID, email: EMAIL } }; state.approved = false; reset()
+  assert.equal((await route.POST({}, ctx({ id: 'deck-1' }))).status, 403)
+  assert.equal(state.fetches.length, 0)
+  state.approved = true
   assert.equal(t.withViewerTicket('https://layout.test/p/deck-1?rev=3', 'tk'), 'https://layout.test/p/deck-1?rev=3&t=tk')
   assert.equal(t.renewDelayMs(600), 450000); assert.equal(t.renewDelayMs(10), 15000)
   const posted = []
@@ -192,6 +204,10 @@ env.DIRECTOR_WS_AUTH_SECRET = 'director-secret-made-up-at-test-time'
   assert.equal((await route.GET()).status, 503, 'no secret')
   env.SUPABASE_JWT_SECRET = 'supabase-jwt-secret-made-up'
   const res = await route.GET(); assert.equal(res.status, 200)
+  // Piece 002 (CA2-2359 §B.2): unapproved user gets 403 on downloads access-token
+  state.approved = false
+  assert.equal((await route.GET()).status, 403)
+  state.approved = true
   const [hh, pp, ss] = res.body.access_token.split('.')
   assert.equal(ss, crypto.createHmac('sha256', env.SUPABASE_JWT_SECRET).update(`${hh}.${pp}`).digest('base64url'))
   assert.equal(JSON.parse(Buffer.from(hh, 'base64url')).alg, 'HS256')

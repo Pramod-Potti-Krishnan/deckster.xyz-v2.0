@@ -29,7 +29,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2, MessageCircleQuestion, Pause, Play, X } from 'lucide-react'
-import { PresenterQuestion, type AskedQuestion } from '@/components/presenter-question'
+import { PresenterQuestion } from '@/components/presenter-question'
 
 interface SlideAudio {
   slideId: string
@@ -74,17 +74,8 @@ interface Props {
   onExit: () => void
 }
 
-/**
- * A question asked of the presenter is answered at the END of the slide, never
- * inside it.
- *
- * The audience is listening to a thought; interrupting it to answer something
- * else costs them the thought and does not make the answer any better. So the
- * question is SENT immediately — the whole rest of the slide is spent working on
- * it — and the answer is spoken in the gap that was always going to exist
- * between one slide and the next.
- */
-const ANSWER_AT_SLIDE_END = true
+const EMPTY_SPOKEN_ANSWER_IDS: string[] = []
+const NOOP_QUEUE_FOR_PRESENTER = () => {}
 
 export function PublishedPresenter({ slug, manifest, onSlide, onExit }: Props) {
   const [index, setIndex] = useState(0)
@@ -95,34 +86,14 @@ export function PublishedPresenter({ slug, manifest, onSlide, onExit }: Props) {
   const [announced, setAnnounced] = useState(false)
   const [elapsedMs, setElapsedMs] = useState(0)
   const [askOpen, setAskOpen] = useState(false)
-  // Answers waiting to be spoken at the next slide boundary, and the record of
-  // which have been said — the panel reveals a spoken answer's detail only
-  // after the presenter has actually said it.
-  const [queued, setQueued] = useState<AskedQuestion[]>([])
-  const [speakingAnswerId, setSpeakingAnswerId] = useState<string | null>(null)
-  const [spokenAnswerIds, setSpokenAnswerIds] = useState<string[]>([])
-  // Q&A time is spent from the SAME clock as the narration, because it is the
-  // same room and the same hour. Tracked separately only so the audience can be
-  // told where their time went.
-  const [qaMs, setQaMs] = useState(0)
-  const qaStartedAt = useRef<number | null>(null)
   // The closing plays after the last slide, or the moment the clock beats us.
   const [closing, setClosing] = useState(false)
   // The deck has finished but the session has not. The reserve minutes were set
   // aside for exactly this, and the closing invites questions — so ending the
   // deck and then refusing to take one makes the deck a liar.
   const [inQuestionTime, setInQuestionTime] = useState(false)
-  // True while a reply is being spoken. Narration must not resume over it —
-  // two voices at once was the failure that made this whole change necessary.
-  const [answerSpeaking, setAnswerSpeaking] = useState(false)
 
   const audioRef = useRef<HTMLAudioElement | null>(null)
-  // Read inside audio callbacks, which close over the state they were created
-  // with — a ref is the only thing that sees the hand going up mid-slide.
-  // Read inside audio callbacks, which close over the state they were created
-  // with — a ref is the only thing that sees a question arrive mid-slide.
-  const queuedRef = useRef<AskedQuestion[]>([])
-  queuedRef.current = queued
   // Guards against the closing re-triggering itself when it finishes.
   const closingRef = useRef(false)
   const silentTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -217,28 +188,7 @@ export function PublishedPresenter({ slug, manifest, onSlide, onExit }: Props) {
     if (!shouldCompress || compressed) return
     setCompressed(true)
     setAnnounced(true)
-    // Said out loud, not just shown. The audience is listening, not reading —
-    // and a presenter who is running late says so rather than putting a caption
-    // on the wall. Best-effort: a failed announcement must never stop the run,
-    // and the on-screen notice remains either way.
-    void (async () => {
-      try {
-        const response = await fetch('/api/narration/speak', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ slug, kind: 'announcement' }),
-        })
-        if (!response.ok) return
-        const blob = await response.blob()
-        const element = new Audio(URL.createObjectURL(blob))
-        // Layered over the narration deliberately: interrupting the slide to
-        // announce that we are short of time would cost more time.
-        void element.play().catch(() => {})
-      } catch {
-        /* the on-screen notice is the fallback */
-      }
-    })()
-  }, [shouldCompress, compressed, slug])
+  }, [shouldCompress, compressed])
 
   /** Play the current slide, or hold it silently if it has no usable audio. */
   const playCurrent = useCallback(() => {
@@ -248,20 +198,9 @@ export function PublishedPresenter({ slug, manifest, onSlide, onExit }: Props) {
 
     const segmentId = compressed ? current.compressed ?? current.full : current.full
     const advance = () => {
-      // The boundary is where a question gets answered — never inside a slide.
-      if (ANSWER_AT_SLIDE_END && queuedRef.current.length > 0) {
-        setAnswerSpeaking(true)
-        return
-      }
       setIndex((i) => (i + 1 < slides.length ? i + 1 : i))
     }
     const finish = () => {
-      // A question asked on the last slide is still answered before the deck
-      // closes — otherwise the one most likely to be asked is the one dropped.
-      if (queuedRef.current.length > 0) {
-        setAnswerSpeaking(true)
-        return
-      }
       // Always end on the closing. A deck that simply stops after its last
       // slide ends on whatever that slide happened to say; a deck that closes
       // ends on purpose.
@@ -322,68 +261,6 @@ export function PublishedPresenter({ slug, manifest, onSlide, onExit }: Props) {
     })()
   }, [clearTimers, compressed, index, slides, segmentUrl, prefetch])
 
-  /**
-   * Answer the queued question out loud, then let the deck continue.
-   *
-   * Nothing about the answer is revealed until this finishes: the panel keeps it
-   * hidden while `speakingAnswerId` is set, because reading the answer while the
-   * presenter says it means doing neither properly.
-   */
-  // In question time there is no slide to wait for, so a queued answer is
-  // spoken the moment it arrives. Making someone wait for a boundary that no
-  // longer exists would be a rule outliving its reason.
-  useEffect(() => {
-    if (inQuestionTime && queued.length > 0 && !answerSpeaking) setAnswerSpeaking(true)
-  }, [inQuestionTime, queued.length, answerSpeaking])
-
-  useEffect(() => {
-    if (!answerSpeaking) return
-    const next = queuedRef.current[0]
-    if (!next) {
-      setAnswerSpeaking(false)
-      return
-    }
-    clearTimers()
-    setSpeakingAnswerId(next.questionId)
-
-    const done = () => {
-      if (next.questionId) setSpokenAnswerIds((prev) => [...prev, next.questionId as string])
-      setSpeakingAnswerId(null)
-      setQueued((prev) => prev.slice(1))
-      setAnswerSpeaking(false)
-      // Straight on to the next slide. The pause existed for the answer, not
-      // for a button — making someone click "carry on" after every question
-      // turns a presentation into a form. In question time there is no next
-      // slide; the deck simply waits for whatever comes.
-      if (!inQuestionTime) setIndex((i) => (i + 1 < slides.length ? i + 1 : i))
-    }
-
-    if (!next.questionId || !manifest.speaksAnswers) {
-      done()
-      return
-    }
-
-    void (async () => {
-      try {
-        const response = await fetch('/api/narration/speak', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ slug, kind: 'answer', questionId: next.questionId }),
-        })
-        if (!response.ok) return done()
-        const element = new Audio(URL.createObjectURL(await response.blob()))
-        audioRef.current = element
-        element.addEventListener('ended', done)
-        element.addEventListener('error', done)
-        void element.play().catch(done)
-      } catch {
-        // The written answer is still there — a failed reading must not strand
-        // the presentation.
-        done()
-      }
-    })()
-  }, [answerSpeaking, manifest.speaksAnswers, slides.length, slug, clearTimers, inQuestionTime])
-
   // The closing segment, played whenever the run reaches an ending — the last
   // slide, or the clock.
   useEffect(() => {
@@ -412,14 +289,11 @@ export function PublishedPresenter({ slug, manifest, onSlide, onExit }: Props) {
   }, [closing, manifest.closing, clearTimers, segmentUrl])
 
   useEffect(() => {
-    // `answerSpeaking` gates this as well as the resume control does. The button
-    // is the intended path; this is the guarantee — narration cannot start over
-    // a reply no matter which path got here.
-    if (running && !closing && !answerSpeaking) playCurrent()
+    if (running && !closing) playCurrent()
     else if (!closing) clearTimers()
     // playCurrent changes identity when the slide does, which is exactly when a
     // new segment should start.
-  }, [running, index, compressed, answerSpeaking]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [running, index, compressed]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The clock. Wall time, not audio time: a pause the audience took is time the
   // session actually spent, and the budget is about the room, not the file.
@@ -431,24 +305,6 @@ export function PublishedPresenter({ slug, manifest, onSlide, onExit }: Props) {
     }, 1000)
     return () => clearInterval(tick)
   }, [running]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Time spent answering out loud. It comes out of the same hour, so it is
-  // counted — but only the SPOKEN kind: a written answer costs the session
-  // nothing, because the deck never stopped.
-  useEffect(() => {
-    if (answerSpeaking) {
-      if (qaStartedAt.current === null) qaStartedAt.current = Date.now()
-    } else if (qaStartedAt.current !== null) {
-      // Read the ref BEFORE the updater, not inside it. A setState updater runs
-      // during a later render, by which point the line below has nulled the
-      // ref — so `Date.now() - null` became `Date.now()`, and the clock read
-      // "29773230:59 on questions". The `as number` cast is what stopped the
-      // compiler from catching it.
-      const startedAt = qaStartedAt.current
-      qaStartedAt.current = null
-      setQaMs((ms) => ms + (Date.now() - startedAt))
-    }
-  }, [answerSpeaking])
 
   const start = () => {
     setStarted(true)
@@ -478,11 +334,11 @@ export function PublishedPresenter({ slug, manifest, onSlide, onExit }: Props) {
           slug={slug}
           open={askOpen}
           onClose={() => setAskOpen(false)}
-          onQueueForPresenter={(asked) => setQueued((prev) => [...prev, asked])}
+          onQueueForPresenter={NOOP_QUEUE_FOR_PRESENTER}
           onCiteSlide={onSlide}
-          canSpeak={Boolean(manifest.speaksAnswers)}
-          speakingAnswerId={speakingAnswerId}
-          spokenAnswerIds={spokenAnswerIds}
+          canSpeak={false}
+          speakingAnswerId={null}
+          spokenAnswerIds={EMPTY_SPOKEN_ANSWER_IDS}
           questionTime={inQuestionTime}
         />
       )}
@@ -542,7 +398,6 @@ export function PublishedPresenter({ slug, manifest, onSlide, onExit }: Props) {
                 {inQuestionTime
                   ? ' · ask anything, or close when you\u2019re done'
                   : remainingMs !== null && ` · ${mmss(remainingMs)} left`}
-                {qaMs > 5000 && ` · ${mmss(qaMs)} on questions`}
                 {slide?.stale && ' · this slide has no recording'}
               </p>
             </div>
@@ -555,9 +410,6 @@ export function PublishedPresenter({ slug, manifest, onSlide, onExit }: Props) {
               >
                 <MessageCircleQuestion className="h-4 w-4" />
                 <span className="hidden sm:inline">Ask</span>
-                {queued.length > 0 && (
-                  <span className="rounded-full bg-white/25 px-1.5 text-[10px]">{queued.length}</span>
-                )}
               </button>
             )}
 

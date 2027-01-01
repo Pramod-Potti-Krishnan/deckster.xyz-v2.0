@@ -10,6 +10,7 @@ import ts from 'typescript'
 import { stripVoiceSpeechProvider, ENV_BLOCK, REGISTRY_LINES } from './studio-voice-provider-adapter-strip.mjs'
 import { stripLaterChanges } from './studio-later-changes.mjs'
 import { stripMaiVoice21 } from './studio-mai-voice-21-strip.mjs' // MAI-VOICE-21: a later change on two of these files; its lines come out before this pin reads them
+import { stripBlockA } from './studio-block-a-strip.mjs' // BLOCK-A-JOIN (CA2-2378 §B): exact Block A reverse-hunk strip innermost before older byte pins
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -233,9 +234,12 @@ for (const [rel, from, to, name] of MUTANTS) {
   caught++
 }
 
+{
+  const read = rel => stripBlockA(rel, fs.readFileSync(path.join(root, rel), 'utf8'))
 for (const rel of ['lib/server/studio-voice-router.ts', 'app/api/studio/voice/speak/route.ts', 'app/api/studio/voice/transcribe/route.ts']) {
   const base = execSync(`git show ${PIN}:${rel}`, { cwd: root, encoding: 'utf8' })
   eq(stripVoiceSpeechProvider(rel, stripMaiVoice21(rel, read(rel))), base, `strip restores ${rel}`) // MAI-VOICE-21
+}
 }
 for (const rel of ['.env.example', 'scripts/studio-later-changes.mjs']) {
   const base = execSync(`git show ${PIN}:${rel}`, { cwd: root, encoding: 'utf8' })
@@ -252,17 +256,28 @@ for (const line of REGISTRY_LINES) {
 }
 for (const rel of ['app/api/studio/voice/speak/route.ts', 'app/api/studio/voice/transcribe/route.ts']) {
   const text = read(rel)
-  ok(text.includes("approveUser: async () => (await import('@/lib/api-hardening')).requireApprovedUser()") && text.includes("from '@/lib/server/studio-voice-router'"), `${rel} loads requireApprovedUser only inside the thunk`)
+  // Piece 002 (CA2-2359 §B.2): approval runs unconditionally after voiceSpeechOn 404 gate (lazy dynamic import).
+  ok(
+    text.includes('if (!voiceSpeechOn(process.env))') &&
+      text.includes("await (await import('@/lib/api-hardening')).requireApprovedUser()") &&
+      text.indexOf('if (!voiceSpeechOn(process.env))') < text.indexOf("import('@/lib/api-hardening')") &&
+      text.includes("from '@/lib/server/studio-voice-router'"),
+    `${rel} checks voiceSpeechOn before lazily loading requireApprovedUser`
+  )
   const saved = { ...process.env }
   process.env.NEXT_PUBLIC_STUDIO_VOICE_CALL = 'false'
   process.env.STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED = 'true'
   globalThis.__voiceHardeningLoads = 0
+  globalThis.__voiceApproved = false
   const dir = path.join(tmp, `route-${rel.replace(/\W/g, '-')}`)
   fs.mkdirSync(dir, { recursive: true })
   const js = source => ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText
-  fs.writeFileSync(path.join(dir, 'na.mjs'), 'export async function getServerSession() { return null }')
+  fs.writeFileSync(path.join(dir, 'na.mjs'), 'export async function getServerSession() { return { user: { id: "u1", email: "a@b.c" } } }')
   fs.writeFileSync(path.join(dir, 'ao.mjs'), 'export const authOptions = {}')
-  fs.writeFileSync(path.join(dir, 'hard.mjs'), 'globalThis.__voiceHardeningLoads = (globalThis.__voiceHardeningLoads || 0) + 1\nexport async function requireApprovedUser() { return null }\n')
+  fs.writeFileSync(
+    path.join(dir, 'hard.mjs'),
+    'globalThis.__voiceHardeningLoads = (globalThis.__voiceHardeningLoads || 0) + 1\nexport async function requireApprovedUser() { return globalThis.__voiceApproved ? null : new Response(JSON.stringify({ error: "account_pending_approval" }), { status: 403, headers: { "Cache-Control": "no-store" } }) }\n'
+  )
   const routerJs = js(read('lib/server/studio-voice-router.ts')).replaceAll("'./studio-voice-provider-adapter'", "'./studio-voice-provider-adapter.mjs'")
   fs.writeFileSync(path.join(dir, 'studio-voice-provider-adapter.mjs'), js(read('lib/server/studio-voice-provider-adapter.ts')))
   fs.writeFileSync(path.join(dir, 'studio-voice-router.mjs'), routerJs)
@@ -276,6 +291,11 @@ for (const rel of ['app/api/studio/voice/speak/route.ts', 'app/api/studio/voice/
   const res = await route.POST(rel.includes('speak') ? ttsRequest({ text: 'Hi.' }) : sttRequest())
   eq(res.status, 404, `${rel} dark voice call is 404`)
   eq(globalThis.__voiceHardeningLoads, 0, `${rel} dark voice call does not load api-hardening`)
+  // When voice call is ON, unapproved user is refused 403 via requireApprovedUser
+  process.env.NEXT_PUBLIC_STUDIO_VOICE_CALL = 'true'
+  const denied = await route.POST(rel.includes('speak') ? ttsRequest({ text: 'Hi.' }) : sttRequest())
+  eq(denied.status, 403, `${rel} unapproved user gets 403`)
+  eq(globalThis.__voiceHardeningLoads, 1, `${rel} loads api-hardening once when voice call is ON`)
   for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]
   Object.assign(process.env, saved)
 }

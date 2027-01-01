@@ -2,23 +2,18 @@ import { ServiceUrlConfigError } from '@/lib/service-url'
 /**
  * GET/POST /api/publish/[slug]/qa-corpus — corpus status, and rebuild on demand.
  *
- * Publishing and enabling Q&A both build the corpus automatically, so this
- * exists for the cases they do not cover:
- *
- *   - the owner changed the source allowlist and needs the denied content
- *     actually removed (denial is enforced by not copying, which only takes
- *     effect on the next freeze);
- *   - a build failed and they want to try again without a pointless republish.
- *
- * POST is idempotent in effect — a rebuild always supersedes whatever version
- * was there — so a double-click costs embedding, not correctness.
+ * POST claims a fresh build version synchronously BEFORE scheduling `after()`,
+ * so concurrent edits and superseded builds never race. On legacy decks
+ * (`ready`, `partial`, `slides_ready`), `qaAutoAnswer` omission is treated as
+ * `false`; on ordinary rebuilds, the deck's explicit `qaAutoAnswer` setting is
+ * preserved.
  */
 
 import { NextRequest, NextResponse } from 'next/server'
 import { after } from 'next/server'
-import { prisma } from '@/lib/prisma'
+import { requireApprovedUser } from '@/lib/api-hardening'
 import { requireDeckOwner } from '@/lib/publish/qa-owner'
-import { refreshQaCorpus } from '@/lib/publish/qa-corpus'
+import { claimQaCorpusBuild, refreshQaCorpus } from '@/lib/publish/qa-corpus'
 import { isQaBackendConfigured } from '@/lib/publish/qa'
 
 export const dynamic = 'force-dynamic'
@@ -27,20 +22,18 @@ export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
 ) {
+  const notApproved = await requireApprovedUser()
+  if (notApproved) return notApproved
   try {
     const { slug } = await params
     const owned = await requireDeckOwner(slug)
     if (owned.error) return owned.error
 
-    // No `stale` flag. The obvious computation — qaCorpusVersion !== version —
-    // is wrong: `version` is a lifecycle CAS counter that bumps on EVERY
-    // settings write, so toggling PDF download would report the corpus as
-    // stale. Real staleness is "frozen from an older snapshot", which needs the
-    // snapshot id the freeze used, and that is not recorded. A knowingly-wrong
-    // signal is worse than none, so this ships without one.
     return NextResponse.json({
       status: owned.deck.qaCorpusStatus,
       version: owned.deck.qaCorpusVersion,
+      deckVersion: owned.deck.version,
+      qaAutoAnswer: owned.deck.qaAutoAnswer,
       configured: isQaBackendConfigured(),
     })
   } catch (error) {
@@ -51,9 +44,11 @@ export async function GET(
 }
 
 export async function POST(
-  _request: NextRequest,
+  request: NextRequest,
   { params }: { params: Promise<{ slug: string }> }
 ) {
+  const notApproved = await requireApprovedUser()
+  if (notApproved) return notApproved
   try {
     const { slug } = await params
     const owned = await requireDeckOwner(slug)
@@ -78,16 +73,34 @@ export async function POST(
       )
     }
 
-    // Report 'building' immediately so the UI reflects the click, then do the
-    // work after the response — a freeze can take tens of seconds and the owner
-    // should not be watching a spinner for it.
-    await prisma.publishedDeck.update({
-      where: { id: owned.deck.id },
-      data: { qaCorpusStatus: 'building' },
-    })
-    after(() => refreshQaCorpus(owned.deck.id))
+    const rawBody = await request.json().catch(() => null)
+    const body = rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)
+      ? (rawBody as Record<string, unknown>)
+      : {}
 
-    return NextResponse.json({ status: 'building' })
+    // Claim at request time BEFORE scheduling background work.
+    // On legacy decks, omitted qaAutoAnswer defaults to false; on ordinary
+    // rebuilds, the deck's explicit qaAutoAnswer setting is preserved.
+    const claim = await claimQaCorpusBuild(owned.deck.id, {
+      legacyAutoAnswer: body.qaAutoAnswer,
+      explicitAutoAnswer:
+        typeof body.qaAutoAnswer === 'boolean' ? body.qaAutoAnswer : undefined,
+    })
+    if (!claim) {
+      return NextResponse.json(
+        { error: 'Publish state changed, please retry' },
+        { status: 409 }
+      )
+    }
+
+    after(() => refreshQaCorpus(owned.deck.id, claim))
+
+    return NextResponse.json({
+      status: 'building',
+      corpusVersion: claim.corpusVersion,
+      deckVersion: claim.corpusVersion,
+      qaAutoAnswer: claim.qaAutoAnswer,
+    })
   } catch (error) {
     if (error instanceof ServiceUrlConfigError) return NextResponse.json({ error: error.message, code: error.code }, { status: 503 })
     console.error('[Publish QA] corpus rebuild failed:', error)

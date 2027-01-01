@@ -247,13 +247,13 @@ await acheck('3. the picture links are stamped with the time of the READ (an old
 // ---- 4. the five relays ----------------------------------------------------------------------------------------------------------------------------------------------------------
 {
   const routeFiles = { typical: 'app/api/templates/typical-time/route.ts', draw: 'app/api/templates/previews/draw-missing/route.ts', previews: 'app/api/templates/[id]/previews/route.ts', places: 'app/api/templates/[id]/places/route.ts', choices: 'app/api/templates/[id]/place-choices/route.ts' }
-  const env = {}, upstream = [], sessions = { calls: 0, user: { email: 'owner@example.test' } }
+  const env = {}, upstream = [], sessions = { calls: 0, user: { id: 'trusted-user', email: 'owner@example.test' }, approved: true }
   let answer = () => ({ status: 200, body: {} })
   const serviceUrl = head(env)('lib/service-url.ts'), composer = head(env)('lib/composer-library.ts')
   const stubs = () => ({
     '@/lib/service-url': serviceUrl, '@/lib/composer-library': composer, 'next/server': { NextResponse: Response, NextRequest: class {} },
     'next-auth': { getServerSession: async () => { sessions.calls++; return sessions.user ? { user: sessions.user } : null } }, '@/lib/auth-options': { authOptions: {} },
-    '@/lib/prisma': { prisma: { user: { findUnique: async () => ({ id: 'trusted-user' }) } } },
+    '@/lib/prisma': { prisma: { user: { findUnique: async () => ({ id: 'trusted-user', approved: sessions.approved }) } } },
     fetch: async (url, init) => { upstream.push({ url, method: init.method, headers: init.headers, body: init.body ?? null, redirect: init.redirect }); const r = answer(url, init); return r instanceof Error ? Promise.reject(r) : new Response(typeof r.body === 'string' ? r.body : JSON.stringify(r.body), { status: r.status ?? 200 }) },
   })
   const setEnv = values => { for (const k of Object.keys(env)) delete env[k]; Object.assign(env, values) }
@@ -264,7 +264,7 @@ await acheck('3. the picture links are stamped with the time of the READ (an old
   }
   const req = (body, extra = {}) => ({ text: async () => (typeof body === 'string' ? body : JSON.stringify(body)), nextUrl: new URL(`http://x.test/${extra.query ?? ''}`), ...extra })
   const ctx = id => ({ params: Promise.resolve({ id }) })
-  const reset = () => { upstream.length = 0; sessions.calls = 0; sessions.user = { email: 'owner@example.test' }; answer = () => ({ status: 200, body: {} }) }
+  const reset = () => { upstream.length = 0; sessions.calls = 0; sessions.user = { id: 'trusted-user', email: 'owner@example.test' }; sessions.approved = true; answer = () => ({ status: 200, body: {} }) }
 
   await acheck('4. switch off (or the library proxy off): every route is a 404 before the session or Director is touched', async () => {
     for (const off of [{ ...ON, NEXT_PUBLIC_STUDIO_TEMPLATES_LIVE: undefined }, { ...ON, NEXT_PUBLIC_STUDIO_V4_SHELL: undefined }, { ...ON, NEXT_PUBLIC_COMPOSER_LIBRARY_ENABLED: undefined }]) {
@@ -287,7 +287,10 @@ await acheck('3. the picture links are stamped with the time of the READ (an old
   await acheck('4. a signed-out request is 401 and Director is not called; a bad id or slide count is 400', async () => {
     setEnv(ON); reset(); const r = mods(); sessions.user = null
     assert.equal((await r.previews.GET(req(''), ctx('t1'))).status, 401); assert.equal((await r.draw.POST()).status, 401); assert.equal(upstream.length, 0)
-    sessions.user = { email: 'owner@example.test' }
+    // Piece 002 (CA2-2359 §B.2): unapproved user gets 403 across the relay with zero Director calls
+    sessions.user = { id: 'trusted-user', email: 'owner@example.test' }; sessions.approved = false
+    assert.equal((await r.previews.GET(req(''), ctx('t1'))).status, 403); assert.equal((await r.draw.POST()).status, 403); assert.equal(upstream.length, 0)
+    sessions.approved = true
     for (const id of ['a/b', '..', 'x y', '', 'a'.repeat(201), 'a?b']) { assert.equal((await r.previews.GET(req(''), ctx(id))).status, 400, id); assert.equal((await r.places.GET(req(''), ctx(id))).status, 400); assert.equal((await r.choices.PUT(req({ choices: {} }), ctx(id))).status, 400) }
     for (const q of ['', '?slides=', '?slides=0', '?slides=-1', '?slides=abc', '?slides=1.5', '?slides=1001', '?slides=99999', '?slides=1;2']) assert.equal((await r.typical.GET(req('', { query: q }))).status, 400, q)
     assert.equal(upstream.length, 0)

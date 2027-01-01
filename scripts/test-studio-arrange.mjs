@@ -31,8 +31,10 @@ import { stripChatParityWorkspace, CHAT_PARITY_WORKSPACE_FILES } from './studio-
 import { stripReplacePicture, REPLACE_PICTURE_FILES } from './studio-replace-picture-strip.mjs' // LATER-CHANGES: registry read (REPLACE-PICTURE): the Replace picture action (stacked after this change) marks lines in the viewer, the slide area and the Builder page; this proof reads them as the change before left them
 const { stripFlipEnablers } = await import('./studio-flip-enablers-strip.mjs') // LATER-CHANGES: registry read (FLIP-ENABLERS): program1/studio-flip-enablers' viewer lines come out first
 import { stripPl62TicketReady } from './studio-pl62-ticket-ready-strip.mjs' // LATER-CHANGES: registry read (PL-62): the viewer's four ticket-ready lines come out in read(), before every older strip below
+import { stripBlockA } from './studio-block-a-strip.mjs' // LATER-CHANGES: registry read (BLOCK-A-JOIN): exact Block A viewer hunks come out innermost before older byte pins
 
 const root = path.resolve(new URL('..', import.meta.url).pathname)
+{ const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(root, file) : ''; return typeof out === 'string' && rel === 'components/presentation-viewer.tsx' ? stripBlockA(rel, out) : out } } // LATER-CHANGES: registry read (BLOCK-A-JOIN): innermost on presentation-viewer.tsx only (leaves 010's inspector untouched)
 { const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(root, file) : ''; return typeof out === 'string' && CHAT_PARITY_VIEWER_FILES.includes(rel) ? stripChatParityViewer(rel, out) : out } } // LATER-CHANGES: registry read (CHAT-PARITY-VIEWER): every read of a file the viewer's change touched is the file without its marked lines (the viewer's own strip, never the registry: this proof's own lines stay visible to its pins)
 { const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(root, file) : ''; return typeof out === 'string' && CHAT_PARITY_WORKSPACE_FILES.includes(rel) ? stripChatParityWorkspace(rel, out) : out } } // LATER-CHANGES: registry read (CHAT-PARITY-WORKSPACE): every read of a file the workspace's change touched is the file without its marked lines (the workspace's own strip, never the registry; each of the two hooks only drops its own marked lines, so the order they are installed in does not matter)
 const nodeRequire = createRequire(path.join(root, 'package.json'))
@@ -325,14 +327,176 @@ function mountInspector(env, props, source = SRC[INSPECTOR]) {
 }
 
 // ============================================================ A. strip and byte identity
+// Piece 010 (E03-1): exact reviewed delta removing mock AI text rewrite UI/command admission from v4 Format inspector.
+// Checked separately against untouched BASE_SRC[INSPECTOR] (6fba3b7f) so the historical snapshot is never overwritten and
+// any unreviewed drift in components/builder/studio-format-inspector.tsx still fails byte-for-byte.
+const REVIEWED_010_INSPECTOR_DELTAS = [
+  ["import { X, Sparkles, Loader2 } from 'lucide-react'\n", "import { X } from 'lucide-react'\n"],
+  ["import { PanelSection, ButtonGroup, Divider } from '@/components/ui/panel'\nimport { cn } from '@/lib/utils'\n", ""],
+  ["interface StudioAIContentDraft { prompt: string; tone: string | null; style: string | null; revision: number; unconfirmed?: boolean }\ninterface StudioAIContentDraftEntry { elementId: string; presentationId: string; slideIndex: number; sessionId?: string | null; draft: StudioAIContentDraft }\n", ""],
+  [
+    "  // Drafts stay local to the exact opaque selection owner; no storage or cross-scope copy.\n" +
+    "  const contentDrafts = useRef(new WeakMap<object, StudioAIContentDraftEntry>())\n" +
+    "  let contentDraft: StudioAIContentDraft | null = null\n" +
+    "  if (target?.kind === 'editable-text') {\n" +
+    "    let entry = contentDrafts.current.get(target.selectionOwner)\n" +
+    "    if (!entry || entry.elementId !== target.elementId || entry.presentationId !== target.presentationId\n" +
+    "      || entry.slideIndex !== target.slideIndex || entry.sessionId !== target.sessionId) {\n" +
+    "      entry = { elementId: target.elementId, presentationId: target.presentationId, slideIndex: target.slideIndex,\n" +
+    "        sessionId: target.sessionId, draft: { prompt: '', tone: null, style: null, revision: 0 } }\n" +
+    "      contentDrafts.current.set(target.selectionOwner, entry)\n" +
+    "    }\n" +
+    "    contentDraft = entry.draft\n" +
+    "  }\n",
+    "",
+  ],
+  [
+    "      ? [...STUDIO_FORMAT_COMMANDS.appearance, ...STUDIO_FORMAT_COMMANDS.content, ...STUDIO_FORMAT_COMMANDS.arrange]\n",
+    "      ? [...STUDIO_FORMAT_COMMANDS.appearance, ...STUDIO_FORMAT_COMMANDS.arrange]\n",
+  ],
+  [
+    "      if (action === 'generateTextBoxContent' && result?.success === true && (result.contentEffectConfirmed !== true || typeof result.contentChanged !== 'boolean')) {\n" +
+    "        const error = 'The text box change was not confirmed. Your prompt has been kept.'\n" +
+    "        setFailure({ scope, message: error }); latest.current.onError?.(error, target)\n" +
+    "        return { success: false, error }\n" +
+    "      }\n",
+    "",
+  ],
+  [
+    "    {target ? <InspectorControls key={scope.revision} target={target} send={send} disabled={props.busy || pending === scope} readRevision={readSnapshotRef.current.revision} contentDraft={contentDraft} externalBusy={props.busy}/>\n",
+    "    {target ? <InspectorControls key={scope.revision} target={target} send={send} disabled={props.busy || pending === scope} readRevision={readSnapshotRef.current.revision}/>\n",
+  ],
+  [
+    "function InspectorControls({ target, send, disabled, readRevision, contentDraft, externalBusy }: { readRevision: number; target: StudioFormatTarget; send: (action: string, params: Record<string, any>) => Promise<any>; disabled: boolean; contentDraft: StudioAIContentDraft | null; externalBusy: boolean }) {\n",
+    "function InspectorControls({ target, send, disabled, readRevision }: { readRevision: number; target: StudioFormatTarget; send: (action: string, params: Record<string, any>) => Promise<any>; disabled: boolean }) {\n",
+  ],
+  [
+    "  const content = target.kind === 'editable-text' && supported(STUDIO_FORMAT_COMMANDS.content)\n",
+    "",
+  ],
+  [
+    "          <p className=\"px-4 pt-3 text-xs\">Edit text directly on the slide, or use the existing AI text actions below.</p>\n" +
+    "          {!content && <p className=\"px-4 pt-2 text-xs\" role=\"status\">AI text actions are unavailable for this selection.</p>}\n" +
+    "          <fieldset disabled={!content} className=\"min-w-0 border-0 p-0\">{contentDraft && <StudioAIContent target={target} draft={contentDraft} onSendCommand={send} enabled={content} isApplying={disabled || !content} externalBusy={externalBusy}/>}</fieldset>\n",
+    "          <p className=\"px-4 pt-3 text-xs\">Edit text directly on the slide.</p>\n",
+  ],
+  [
+    "// Studio owns prompt lifetime here; the shared AITab and Classic behavior remain unchanged.\n" +
+    "const STUDIO_AI_QUICK_ACTIONS = [\n" +
+    "  { label: 'Shorten', action: 'shorten' }, { label: 'Expand', action: 'expand' },\n" +
+    "  { label: 'Fix Grammar', action: 'grammar' }, { label: 'Add Bullets', action: 'bulletize' },\n" +
+    "  { label: 'Simplify', action: 'simplify' }, { label: 'Professional', action: 'professional' },\n" +
+    "]\n" +
+    "const STUDIO_AI_TONES = [\n" +
+    "  { value: 'professional', label: 'Prof' }, { value: 'casual', label: 'Casual' },\n" +
+    "  { value: 'persuasive', label: 'Pers' }, { value: 'technical', label: 'Tech' },\n" +
+    "]\n" +
+    "const STUDIO_AI_STYLES = [\n" +
+    "  { value: 'expand', label: 'Expand' }, { value: 'summarize', label: 'Summary' }, { value: 'rewrite', label: 'Rewrite' },\n" +
+    "]\n" +
+    "function StudioAIContent({ target, draft, onSendCommand, enabled, isApplying, externalBusy }: {\n" +
+    "  target: Extract<StudioFormatTarget, { kind: 'editable-text' }>; draft: StudioAIContentDraft;\n" +
+    "  onSendCommand: (action: string, params: Record<string, any>) => Promise<any>;\n" +
+    "  enabled: boolean; isApplying: boolean; externalBusy: boolean;\n" +
+    "}) {\n" +
+    "  const [view, setView] = useState(() => ({ ...draft }))\n" +
+    "  const [generating, setGenerating] = useState(false)\n" +
+    "  const [message, setMessage] = useState<{ error: boolean; text: string } | null>(() => draft.unconfirmed ? { error: true, text: 'The previous text box change was not confirmed. Your prompt has been kept.' } : null)\n" +
+    "  const mounted = useRef(false), requestRef = useRef<object | null>(null)\n" +
+    "  const latest = useRef({ target, draft, enabled, externalBusy })\n" +
+    "  latest.current = { target, draft, enabled, externalBusy }\n" +
+    "  useEffect(() => { mounted.current = true; return () => { mounted.current = false; requestRef.current = null } }, [])\n" +
+    "  const update = (field: 'prompt' | 'tone' | 'style', value: string | null) => {\n" +
+    "    if (!mounted.current) return\n" +
+    "    if (field === 'prompt') draft.prompt = value ?? ''\n" +
+    "    else draft[field] = value\n" +
+    "    draft.revision += 1\n" +
+    "    setView({ ...draft })\n" +
+    "  }\n" +
+    "  const run = async (action?: string) => {\n" +
+    "    if (!mounted.current || !enabled || isApplying || requestRef.current) return\n" +
+    "    const captured = { ...draft }\n" +
+    "    if (!action && !captured.prompt.trim()) { setMessage({ error: true, text: 'Please enter a prompt' }); return }\n" +
+    "    const request = {}, owner = target.selectionOwner\n" +
+    "    requestRef.current = request; setGenerating(true); setMessage(null)\n" +
+    "    const current = () => mounted.current && requestRef.current === request\n" +
+    "      && latest.current.target.selectionOwner === owner && latest.current.draft === draft\n" +
+    "      && latest.current.enabled && !latest.current.externalBusy\n" +
+    "    try {\n" +
+    "      const result = await onSendCommand('generateTextBoxContent', action\n" +
+    "        ? { action, elementId: target.elementId, presentationId: target.presentationId, slideIndex: target.slideIndex }\n" +
+    "        : { prompt: captured.prompt.trim(), tone: captured.tone || undefined, style: captured.style || undefined,\n" +
+    "            elementId: target.elementId, presentationId: target.presentationId, slideIndex: target.slideIndex })\n" +
+    "      if (!current()) { draft.unconfirmed = true; return }\n" +
+    "      if (result?.success !== true || result.contentEffectConfirmed !== true || typeof result.contentChanged !== 'boolean') {\n" +
+    "        draft.unconfirmed = true\n" +
+    "        setMessage({ error: true, text: describeFailure(result?.error ?? 'The text box change was not confirmed. Your prompt has been kept.') })\n" +
+    "        return\n" +
+    "      }\n" +
+    "      draft.unconfirmed = false\n" +
+    "      if (result.contentChanged !== true) {\n" +
+    "        setMessage({ error: false, text: 'The text box already matches. Your prompt has been kept.' })\n" +
+    "        return\n" +
+    "      }\n" +
+    "      // A successful older request cannot clear a newer prompt/tone/style draft.\n" +
+    "      if (!action && draft.revision === captured.revision && draft.prompt === captured.prompt\n" +
+    "        && draft.tone === captured.tone && draft.style === captured.style) {\n" +
+    "        draft.prompt = ''; draft.revision += 1; setView({ ...draft })\n" +
+    "      }\n" +
+    "      setMessage({ error: false, text: 'Text box updated.' })\n" +
+    "    } catch (error) {\n" +
+    "      draft.unconfirmed = true\n" +
+    "      if (current()) setMessage({ error: true, text: describeFailure(error) })\n" +
+    "    } finally {\n" +
+    "      if (mounted.current && requestRef.current === request) {\n" +
+    "        requestRef.current = null; setGenerating(false)\n" +
+    "      }\n" +
+    "    }\n" +
+    "  }\n" +
+    "  return <div className=\"p-4 space-y-5\">\n" +
+    "    <div className=\"flex items-center gap-2\"><Sparkles className=\"h-4 w-4 text-indigo-400\"/><span className=\"text-[11px] font-medium text-gray-300\" style={{ color: 'var(--sp-ink)' }}>AI Content Assistant</span></div>\n" +
+    "    <PanelSection title=\"Quick Actions\"><div className=\"flex flex-wrap gap-1.5\">{STUDIO_AI_QUICK_ACTIONS.map(({ label, action }) => <button key={action} type=\"button\" onClick={() => run(action)} disabled={generating || isApplying}\n" +
+    "      className={cn('px-3 py-1.5 rounded-full', 'bg-gray-800/60 border border-gray-700/50', 'text-[10px] text-gray-300', 'hover:bg-gray-700/50 hover:border-gray-600 hover:text-white', 'transition-all duration-150', 'disabled:opacity-50 disabled:cursor-not-allowed')}>{label}</button>)}</div></PanelSection>\n" +
+    "    <Divider label=\"or generate new\"/>\n" +
+    "    <div className=\"space-y-3\"><textarea aria-label=\"AI content prompt\" value={view.prompt} onChange={event => update('prompt', event.target.value)} placeholder=\"Describe what you want to write...\" disabled={!enabled}\n" +
+    "      className={cn('w-full h-20 px-3 py-2.5 rounded-lg', 'bg-gray-800/60 border border-gray-700/50', 'text-[11px] text-white placeholder:text-gray-500', 'resize-none', 'focus:outline-none focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/20', 'transition-all duration-150')}/></div>\n" +
+    "    <PanelSection title=\"Tone\"><ButtonGroup options={STUDIO_AI_TONES} value={view.tone} onChange={value => update('tone', view.tone === value ? null : value)} disabled={!enabled} accentColor=\"indigo\"/></PanelSection>\n" +
+    "    <PanelSection title=\"Style\"><ButtonGroup options={STUDIO_AI_STYLES} value={view.style} onChange={value => update('style', view.style === value ? null : value)} disabled={!enabled} accentColor=\"purple\"/></PanelSection>\n" +
+    "    {message && <div role={message.error ? 'alert' : 'status'} style={{ color: 'var(--sp-ink)' }} className={cn('px-3 py-2 rounded-lg text-[10px]', message.error ? 'bg-red-500/10 border border-red-500/20 text-red-400' : 'text-gray-300')}>{message.text}</div>}\n" +
+    "    <button type=\"button\" onClick={() => run()} disabled={generating || isApplying || !view.prompt.trim()} className={cn('w-full flex items-center justify-center gap-2', 'h-10 rounded-lg', 'text-[11px] font-medium', 'transition-all duration-150', generating || isApplying || !view.prompt.trim() ? 'bg-gray-800 text-gray-500 cursor-not-allowed' : 'bg-gradient-to-r from-indigo-600 to-purple-600 text-white shadow-lg shadow-indigo-900/20 hover:shadow-xl hover:shadow-indigo-900/30')}>\n" +
+    "      {generating ? <><Loader2 className=\"h-3.5 w-3.5 animate-spin\"/>Generating...</> : <><Sparkles className=\"h-3.5 w-3.5\"/>Generate Content</>}\n" +
+    "    </button>\n" +
+    "    <p className=\"text-[9px] text-gray-600 text-center\">AI generates styled HTML content</p>\n" +
+    "  </div>\n" +
+    "}\n\n",
+    "",
+  ],
+]
+function applyReviewed010InspectorDelta(source) {
+  let out = source
+  for (const [index, [before, after]] of REVIEWED_010_INSPECTOR_DELTAS.entries()) {
+    const first = out.indexOf(before)
+    assert.ok(first >= 0, `reviewed 010 inspector delta hunk #${index + 1} missing from historical base`)
+    assert.equal(out.indexOf(before, first + 1), -1, `reviewed 010 inspector delta hunk #${index + 1} must be unique`)
+    out = out.slice(0, first) + after + out.slice(first + before.length)
+  }
+  return out
+}
+const BASE_INSPECTOR_WITH_010 = applyReviewed010InspectorDelta(BASE_SRC[INSPECTOR])
 {
   for (const rel of strip.STUDIO_ARRANGE_FILES) {
     const now = stripDeckSaveRefused(rel, stripFlipEnablers(rel, read(rel))) // LATER-CHANGES: registry read (DECK-SAVE-REFUSED-NOTICE): the lines of the change stacked after this one come out first
-    check(assert.equal, strip.stripStudioArrange(rel, stripDeckSyncTruth(rel, now)), baseText(rel), `${rel}: without its STUDIO-ARRANGE lines it is the base's, byte for byte`) // LATER-CHANGES: registry read (DECK-SYNC-TRUTH): the lines of the change stacked after this one come out first
-    check(assert.equal, registry.stripLaterChanges(rel, now), registry.stripLaterChanges(rel, baseText(rel)), `${rel}: through the registry it is the base's`)
+    const expectedBase = rel === INSPECTOR ? BASE_INSPECTOR_WITH_010 : baseText(rel)
+    const expectedRegistryBase = rel === INSPECTOR ? applyReviewed010InspectorDelta(registry.stripLaterChanges(rel, baseText(rel))) : registry.stripLaterChanges(rel, baseText(rel))
+    check(assert.equal, strip.stripStudioArrange(rel, stripDeckSyncTruth(rel, now)), expectedBase, `${rel}: without its STUDIO-ARRANGE lines it is the base's${rel === INSPECTOR ? ' plus exact reviewed 010 delta' : ''}, byte for byte`) // LATER-CHANGES: registry read (DECK-SYNC-TRUTH): the lines of the change stacked after this one come out first
+    check(assert.equal, registry.stripLaterChanges(rel, now), expectedRegistryBase, `${rel}: through the registry it is the base's${rel === INSPECTOR ? ' plus exact reviewed 010 delta' : ''}`)
     const marked = now.split('\n').filter(line => strip.STUDIO_ARRANGE_MARKER_RE.test(line)).length
     check(assert.ok, marked > 0, `${rel}: has marked lines`)
   }
+  // Explicitly verify the reviewed 010 inspector delta retired AI content rewrite while keeping Arrange intact.
+  check(assert.ok, !SRC[INSPECTOR].includes('StudioAIContent'), `${INSPECTOR}: reviewed 010 delta removes StudioAIContent`)
+  check(assert.ok, !SRC[INSPECTOR].includes('or use the existing AI text actions below.'), `${INSPECTOR}: reviewed 010 delta removes retired AI copy`)
+  check(assert.ok, SRC[INSPECTOR].includes('Edit text directly on the slide.'), `${INSPECTOR}: reviewed 010 delta keeps direct-edit copy`)
   check(assert.equal, registry.stripLaterEnvBlocks('.env.example', read('.env.example')), registry.stripLaterEnvBlocks('.env.example', baseText('.env.example')), '.env.example: without the block it is the base\'s')
   check(assert.ok, read('.env.example').lastIndexOf('\n' + strip.STUDIO_ARRANGE_ENV_BLOCK) >= 0 && registry.stripLaterEnvBlocks('.env.example', read('.env.example').slice(read('.env.example').lastIndexOf('\n' + strip.STUDIO_ARRANGE_ENV_BLOCK) + strip.STUDIO_ARRANGE_ENV_BLOCK.length + 1)).trim() === '', 'the block is the file\'s last, or followed only by the blocks of changes registered after it') // LATER-CHANGES: registry read (MODEL-CHOICE)
   check(assert.ok, strip.STUDIO_ARRANGE_ENV_BLOCK.trimEnd().endsWith(`${FLAG}="false"`), 'the example value is "false"')
@@ -371,12 +535,27 @@ const TARGETS = {
   legacyArrange: () => ({ selectionOwner: {}, elementId: 'img1', presentationId: 'pres-e2e', slideIndex: 0, sessionId: 's', properties: validProps('img1'), kind: 'element', elementType: 'image',
     supportedCommands: ['bringToFront', 'sendToBack', 'bringForward', 'sendBackward', 'alignElement', 'resizeElement', 'positionElement', 'rotateElement', 'flipElement', 'lockElement', 'setElementClasses'] }),
 }
+const REVIEWED_010_CONTENT_PANEL_HTML = '<div role="tabpanel" aria-label="Content"><p class="px-4 pt-3 text-xs">Edit text directly on the slide.</p></div>'
+const CONTENT_PANEL_RE = /<div role="tabpanel" aria-label="Content">[\s\S]*?<\/div>(?=<div role="tabpanel" aria-label="Appearance")/
 async function flagOffInspectorIdentity(src = SRC) {
   const base = loadInspector({}, BASE_SRC[INSPECTOR])
+  const base010 = loadInspector({}, BASE_INSPECTOR_WITH_010)
   for (const value of OFF_VALUES) {
     const mod = loadInspector(env(value), src[INSPECTOR])
     assert.equal(mod.STUDIO_ARRANGE, false, `flag ${JSON.stringify(value)} is off`)
-    for (const [name, make] of Object.entries(TARGETS)) assert.equal(sha(ssr(mod, make())), sha(ssr(base, make())), `inspector markup (${name}) with the flag ${JSON.stringify(value)} is the base's`)
+    for (const [name, make] of Object.entries(TARGETS)) {
+      const actualHtml = ssr(mod, make())
+      if (name === 'text') {
+        // Reviewed 010 inspector delta: only the Content tabpanel changes (retired AI assistant removed);
+        // Header, Tabs, Appearance, and Arrange markup remain byte-identical to untouched BASE_SRC[INSPECTOR].
+        const baseHtml = ssr(base, make())
+        assert.match(baseHtml, CONTENT_PANEL_RE, 'historical base text markup has Content tabpanel')
+        assert.equal(sha(actualHtml), sha(ssr(base010, make())), `inspector markup (${name}) with the flag ${JSON.stringify(value)} equals base + reviewed 010 delta`)
+        assert.equal(sha(actualHtml), sha(baseHtml.replace(CONTENT_PANEL_RE, REVIEWED_010_CONTENT_PANEL_HTML)), `inspector markup (${name}) outside Content tabpanel is byte-identical to untouched base`)
+      } else {
+        assert.equal(sha(actualHtml), sha(ssr(base, make())), `inspector markup (${name}) with the flag ${JSON.stringify(value)} is the base's`)
+      }
+    }
   }
 }
 async function handleTranscript(world, modules, run) {

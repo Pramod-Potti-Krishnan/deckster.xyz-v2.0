@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth-options';
 import { prisma } from '@/lib/prisma';
-import { guardSessionPatch } from '@/lib/studio-session-patch-guard'; // PL-70 STEP A: the named allowlist (shadow and enforce flags, both default off); off, the route is exactly what it was
+import { guardSessionPatch, sessionPatchRefusal } from '@/lib/studio-session-patch-guard';
 import { deriveViewerUrlsFromBindings, isStudioDeckBindingsWriteEnabled, resolveDeckBindings } from '@/lib/studio-deck-bindings'; // PL-70 STEP B2
 
 /**
@@ -166,39 +166,8 @@ export async function PATCH(
 
     // Parse request body
     const body = await req.json();
-    const guarded = await guardSessionPatch({ prisma, userId: user.id, sessionId: id, existing, body }); // PL-70 STEP A: flags off, returns null before it reads anything; shadow logs refused key names only; enforce refuses a body with any other key
-    if (guarded) return guarded; // PL-70 STEP A: the one uniform 400, or the enforced write's answer
-    const { stateCache, ...sessionUpdates } = body;
-    const stateCacheUpdate = stateCache && typeof stateCache === 'object'
-      ? {
-          stateCache: {
-            upsert: {
-              create: {
-                currentStatus: stateCache.currentStatus,
-                slideStructure: stateCache.slideStructure,
-                activeVersion: stateCache.activeVersion,
-              },
-              update: {
-                currentStatus: stateCache.currentStatus,
-                slideStructure: stateCache.slideStructure,
-                activeVersion: stateCache.activeVersion,
-              },
-            },
-          },
-        }
-      : {};
-
-    // Update session
-    const updated = await prisma.chatSession.update({
-      where: { id },
-      data: {
-        ...sessionUpdates,
-        ...stateCacheUpdate,
-        updatedAt: new Date()
-      }
-    });
-
-    return NextResponse.json({ session: updated });
+    const guarded = await guardSessionPatch({ mode: 'enforce', prisma, userId: user.id, sessionId: id, existing, body });
+    return guarded ?? sessionPatchRefusal();
 
   } catch (error) {
     console.error('Error updating session:', error);
