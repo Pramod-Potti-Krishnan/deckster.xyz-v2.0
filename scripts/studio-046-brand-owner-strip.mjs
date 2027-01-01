@@ -124,6 +124,7 @@ export const PIECE_046_HUNKS = {
       "    }\n" +
       "  }, [buildThemeSelection])\n" +
       "  const captureRestoredThemeProfile = useCallback((message: DirectorMessage) => {\n" +
+      "    if (String(process.env.NEXT_PUBLIC_STUDIO_THEME_RESTORE) !== 'true') return\n" +
       "    if (themeSelectionChangedLocallyRef.current) return\n" +
       "    const step = advanceThemeRestoreGate(themeRestoreGateRef.current, themeRestoreSessionRef.current, message)\n" +
       "    const restore = step.restore\n" +
@@ -296,7 +297,7 @@ export const PIECE_046_HUNKS = {
     ],
     [
       "    onMessage: (message) => {\n" +
-      "      if (message.type === 'theme_sync' && message.payload.status === 'restored') captureRestoredThemeProfile(message)\n" +
+      "      if (String(process.env.NEXT_PUBLIC_STUDIO_THEME_RESTORE) === 'true' && message.type === 'theme_sync' && message.payload.status === 'restored') captureRestoredThemeProfile(message)\n" +
       "      // THEME-RESET-ON-RECONNECT-P1: the flag is read inline so every harness that runs this handler needs nothing new\n",
       "    onMessage: (message) => {\n" +
       "      // THEME-RESET-ON-RECONNECT-P1: the flag is read inline so every harness that runs this handler needs nothing new\n",

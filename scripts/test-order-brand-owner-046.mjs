@@ -448,7 +448,7 @@ async function withArchivedDirector(fn) {
 // Real AST-extracted app/builder/page.tsx harness (NO re-implemented copies)
 // =============================================================================
 
-function extractPageHarness(overrides = {}) {
+function extractPageHarness(overrides = {}, harnessEnv = { NEXT_PUBLIC_STUDIO_THEME_RESTORE: 'true' }) {
   const pageSrc = Object.prototype.hasOwnProperty.call(overrides, BUILDER_PAGE)
     ? overrides[BUILDER_PAGE]
     : readRaw(BUILDER_PAGE)
@@ -499,6 +499,21 @@ function extractPageHarness(overrides = {}) {
 
   const captureRestoredCb = findVarInit('captureRestoredThemeProfile')
   assert.ok(ts.isCallExpression(captureRestoredCb) && captureRestoredCb.expression.getText(sf) === 'useCallback')
+
+  const onMessageProp = findNode(
+    n => ts.isPropertyAssignment(n) && ts.isIdentifier(n.name) && n.name.text === 'onMessage'
+      && ts.isArrowFunction(n.initializer) && ts.isBlock(n.initializer.body)
+      && n.initializer.getText(sf).includes('captureRestoredThemeProfile'),
+    'onMessage handler',
+  )
+  const onMessageCaptureStmt = onMessageProp.initializer.body.statements.find(
+    stmt => stmt.getText(sf).includes('captureRestoredThemeProfile'),
+  )
+  assert.ok(onMessageCaptureStmt, 'onMessage captureRestoredThemeProfile statement')
+  const onMessageObserveStmt = onMessageProp.initializer.body.statements.find(
+    stmt => stmt.getText(sf).includes('observeThemeRestoreFrame'),
+  )
+  assert.ok(onMessageObserveStmt, 'onMessage observeThemeRestoreFrame statement')
 
   const normalizePresetOverridesFn = findVarInit('normalizePresetColorOverrides')
   const restoredSelectionsMatchFn = findVarInit('restoredThemeSelectionsMatch')
@@ -765,8 +780,15 @@ export function createPageSession(deps: any) {
     applyThemeDirectiveSelection: (next: any) => { const r = applyThemeDirectiveSelection(next); recomputeDerived(); return r; },
     setActiveBuildThemeProfileRaw: (prof: any) => { setActiveBuildThemeProfile(prof); recomputeDerived(); },
     deliverRestoredFrame: async (frame: any) => {
-      if (frame.type === 'theme_sync' && frame.payload.status === 'restored') captureRestoredThemeProfile(frame);
-      const consumed = observeThemeRestoreFrame(frame);
+      const message = frame;
+      ${getText(onMessageCaptureStmt)}
+      let consumed = false;
+      const runObserve = () => {
+        if (process.env.NEXT_PUBLIC_STUDIO_THEME_RESTORE === 'true') {
+          consumed = observeThemeRestoreFrame(message);
+        }
+      };
+      runObserve();
       recomputeDerived();
       const cleanup = runRestoredProfileEffect();
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -774,9 +796,38 @@ export function createPageSession(deps: any) {
       recomputeDerived();
       return { consumed, cleanup };
     },
+    deliverOnMessageRestoredSpy: (frame: any) => {
+      let captureCalled = 0;
+      let observeCalled = 0;
+      const message = frame;
+      const origCapture = captureRestoredThemeProfile;
+      const origObserve = observeThemeRestoreFrame;
+      (() => {
+        const captureRestoredThemeProfile = (m: any) => { captureCalled += 1; return origCapture(m); };
+        const observeThemeRestoreFrame = (m: any) => { observeCalled += 1; return origObserve(m); };
+        ${getText(onMessageCaptureStmt)}
+        ${getText(onMessageObserveStmt)}
+      })();
+      recomputeDerived();
+      return {
+        captureCalled,
+        observeCalled,
+        standardReloadGuardSeq: standardReloadGuardSeqRef.current,
+        pendingRestoredThemeProfile: pendingRestoredThemeProfileRef.current,
+      };
+    },
+    captureRestoredThemeProfileDirect: (frame: any) => {
+      captureRestoredThemeProfile(frame);
+      recomputeDerived();
+      return {
+        standardReloadGuardSeq: standardReloadGuardSeqRef.current,
+        pendingRestoredThemeProfile: pendingRestoredThemeProfileRef.current,
+      };
+    },
     startRestoredFrame: (frame: any) => {
-      if (frame.type === 'theme_sync' && frame.payload.status === 'restored') captureRestoredThemeProfile(frame);
-      const consumed = observeThemeRestoreFrame(frame);
+      const message = frame;
+      ${getText(onMessageCaptureStmt)}
+      const consumed = process.env.NEXT_PUBLIC_STUDIO_THEME_RESTORE === 'true' ? observeThemeRestoreFrame(message) : false;
       recomputeDerived();
       const cleanup = runRestoredProfileEffect();
       return { consumed, cleanup };
@@ -811,7 +862,7 @@ export function createPageSession(deps: any) {
 `
 
   const { load } = createTsLoader({
-    env: { NEXT_PUBLIC_STUDIO_THEME_RESTORE: 'true' },
+    env: { ...harnessEnv },
     overrides,
   })
   const tb = load(THEME_BUILDER)
@@ -825,7 +876,7 @@ export function createPageSession(deps: any) {
   const code = compile(bundleTs, 'builder-page-extracted-046.ts')
   vm.runInThisContext(`(function (module, exports, process, setTimeout, clearTimeout) {${code}\n})`, {
     filename: 'builder-page-extracted-046.ts',
-  })(mod, mod.exports, { env: { NEXT_PUBLIC_STUDIO_THEME_RESTORE: 'true' } }, setTimeout, clearTimeout)
+  })(mod, mod.exports, { env: { ...harnessEnv } }, setTimeout, clearTimeout)
 
   return {
     tb,
@@ -1626,6 +1677,48 @@ async function checkCrossSideEndToEnd(runDirectorBatch, overrides = {}) {
     await new Promise(r => setTimeout(r, 0))
     assert.equal(c3SlowStdOff.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_A.id, 'Case 3b(7): Director-OFF profile-less same-look restore still lets reload restore Standard A')
     c3SlowStdOff.session.clearTimers()
+
+    // 3b(8) (vr046-final #1040 Probes 5 & 6): NEXT_PUBLIC_STUDIO_THEME_RESTORE OFF parity!
+    // When NEXT_PUBLIC_STUDIO_THEME_RESTORE is OFF (unset, 'false', '1', 'TRUE'), Director's `restored` frames
+    // (`:none` OR explicit `profile_id`) MUST be a complete no-op: onMessage must NOT invoke captureRestoredThemeProfile,
+    // captureRestoredThemeProfile itself must return without bumping standardReloadGuardSeqRef or setting pending,
+    // and slow same-tab reload getStandardTheme() MUST still restore Standard Theme A exactly as on e3b918cf!
+    for (const offEnv of [{}, { NEXT_PUBLIC_STUDIO_THEME_RESTORE: 'false' }, { NEXT_PUBLIC_STUDIO_THEME_RESTORE: '1' }, { NEXT_PUBLIC_STUDIO_THEME_RESTORE: 'TRUE' }]) {
+      const pageRestoreOff = extractPageHarness(overrides, offEnv)
+      for (const [probeLabel, frame] of [
+        [
+          'Probe 5 (:none)',
+          { type: 'theme_sync', session_id: 'sess-c3b-std', payload: { request_id: 'restore:sess-c3b-std:none', status: 'restored', presentation_id: 'pres-off-5', theme: PROFILE_A.theme_payload, applied: true, desired_status: 'applied' } },
+        ],
+        [
+          'Probe 6 (explicit profile_id)',
+          { type: 'theme_sync', session_id: 'sess-c3b-std', payload: { request_id: 'restore:sess-c3b-std:req-1', status: 'restored', presentation_id: 'pres-off-6', theme: { ...PROFILE_A.theme_payload, profile_id: PROFILE_A.id }, applied: true, desired_status: 'applied' } },
+        ],
+      ]) {
+        let resolveSlowStd
+        const sOff = pageRestoreOff.createSession({
+          sessionId: 'sess-c3b-std',
+          presentationId: frame.payload.presentation_id,
+          storageMap: stdMatchStore,
+          getStandardTheme: () => new Promise(r => { resolveSlowStd = r }),
+        })
+        sOff.session.startSessionOptionsRestoreEffect()
+        const spy = sOff.session.deliverOnMessageRestoredSpy(frame)
+        assert.equal(spy.captureCalled, 0, `Case 3b(8) ${probeLabel} env=${JSON.stringify(offEnv)}: onMessage skips captureRestoredThemeProfile when RESTORE flag OFF`)
+        assert.equal(spy.observeCalled, 0, `Case 3b(8) ${probeLabel}: onMessage skips observeThemeRestoreFrame when RESTORE flag OFF`)
+        assert.equal(spy.standardReloadGuardSeq, 0, `Case 3b(8) ${probeLabel}: standardReloadGuardSeq untouched`)
+        assert.equal(spy.pendingRestoredThemeProfile, null, `Case 3b(8) ${probeLabel}: pendingRestoredThemeProfile untouched`)
+        // Also invoke captureRestoredThemeProfile directly (proves internal guard works independently of onMessage!)
+        const direct = sOff.session.captureRestoredThemeProfileDirect(frame)
+        assert.equal(direct.standardReloadGuardSeq, 0, `Case 3b(8) ${probeLabel}: direct captureRestoredThemeProfile does not bump standardReloadGuardSeq when RESTORE flag OFF`)
+        assert.equal(direct.pendingRestoredThemeProfile, null, `Case 3b(8) ${probeLabel}: direct captureRestoredThemeProfile leaves pending null when RESTORE flag OFF`)
+        resolveSlowStd(PROFILE_A)
+        await new Promise(r => setTimeout(r, 0))
+        assert.equal(sOff.session.getState().activeBuildThemeProfile?.id, PROFILE_A.id, `Case 3b(8) ${probeLabel}: same-tab reload restores Standard A when RESTORE flag OFF`)
+        assert.equal(sOff.session.getState().activeBuildThemeProfileForSelection?.id, PROFILE_A.id)
+        sOff.session.clearTimers()
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -2715,7 +2808,7 @@ async function run() {
       checkBrandSigned(),
     )
 
-    await check('4. negative-control mutants (22/22 caught RED)', async () => {
+    await check('4. negative-control mutants (24/24 caught RED)', async () => {
       const swap = (text, from, to) => {
         assert.equal(text.split(from).length, 2, `unique swap target: ${from.slice(0, 70)}`)
         return text.replace(from, () => to)
@@ -2790,6 +2883,16 @@ async function run() {
           'Standard reload block ignores preset color_overrides (REPAIR-GEMINI-C L9)',
           ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
           { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), '            restoredThemeSelectionsMatch(profile.theme_payload, stored.buildThemeSelection)', '            buildThemeSelectionsEqual(profile.theme_payload, stored.buildThemeSelection)') },
+        ],
+        [
+          'captureRestoredThemeProfile omits NEXT_PUBLIC_STUDIO_THEME_RESTORE OFF guard (vr046-final #1040)',
+          ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
+          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), "    if (String(process.env.NEXT_PUBLIC_STUDIO_THEME_RESTORE) !== 'true') return\n", '') },
+        ],
+        [
+          'onMessage invokes captureRestoredThemeProfile when NEXT_PUBLIC_STUDIO_THEME_RESTORE is OFF (vr046-final #1040)',
+          ov => checkCrossSideEndToEnd(runDirectorBatch, ov),
+          { [BUILDER_PAGE]: swap(readRaw(BUILDER_PAGE), "      if (String(process.env.NEXT_PUBLIC_STUDIO_THEME_RESTORE) === 'true' && message.type === 'theme_sync' && message.payload.status === 'restored') captureRestoredThemeProfile(message)", "      if (message.type === 'theme_sync' && message.payload.status === 'restored') captureRestoredThemeProfile(message)") },
         ],
         [
           'handleActiveBuildThemeProfileChange does not invalidate in-flight restored lookup',

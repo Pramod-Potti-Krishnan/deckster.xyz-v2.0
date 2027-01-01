@@ -1053,6 +1053,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     }
   }, [buildThemeSelection])
   const captureRestoredThemeProfile = useCallback((message: DirectorMessage) => {
+    if (String(process.env.NEXT_PUBLIC_STUDIO_THEME_RESTORE) !== 'true') return
     if (themeSelectionChangedLocallyRef.current) return
     const step = advanceThemeRestoreGate(themeRestoreGateRef.current, themeRestoreSessionRef.current, message)
     const restore = step.restore
@@ -2833,7 +2834,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       }
     },
     onMessage: (message) => {
-      if (message.type === 'theme_sync' && message.payload.status === 'restored') captureRestoredThemeProfile(message)
+      if (String(process.env.NEXT_PUBLIC_STUDIO_THEME_RESTORE) === 'true' && message.type === 'theme_sync' && message.payload.status === 'restored') captureRestoredThemeProfile(message)
       // THEME-RESET-ON-RECONNECT-P1: the flag is read inline so every harness that runs this handler needs nothing new
       // while it is off. On: the restore gate sees every frame first and takes Director's `restored` theme_sync.
       if (process.env.NEXT_PUBLIC_STUDIO_THEME_RESTORE === 'true' && observeThemeRestoreFrame(message)) return
