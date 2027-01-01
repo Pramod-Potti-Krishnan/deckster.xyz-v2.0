@@ -97,7 +97,7 @@ function suiteSsr(source) {
     check(assert.equal, offText.inPanel('Appearance', field), 1, `${field} lives in Appearance (off)`)
   }
   check(assert.ok, !offText.inputs('Box padding')[0].includes('disabled'), 'Box padding is enabled for an editable text box')
-  check(assert.ok, offText.panelHtml.Content.includes('Edit text directly on the slide, or use the existing AI text actions below.'), 'Content panel text (off)')
+  check(assert.ok, offText.panelHtml.Content.includes('Edit text directly on the slide.') && !offText.panelHtml.Content.includes('or use the existing AI text actions below.'), 'Content panel text (off)')
 
   // Flag on: a Box tab for the editable text box, header says it is the box.
   const onText = facts(ssr(on, target.editable()))
@@ -342,7 +342,7 @@ const mutants = [
   ['command: blur sends without a change', 'if(draft[field]?.trim() && draft[field] !== target.box?.[field])', 'if(draft[field]?.trim())'],
   ['command: blur never sends', 'if(draft[field]?.trim() && draft[field] !== target.box?.[field])void send', 'if(false)void send'],
   ['command: wrong element id', 'void send(command,{elementId:target.elementId,[field]:draft[field]})', "void send(command,{elementId:'other',[field]:draft[field]})"],
-  ['unrelated: Content panel changed', 'Edit text directly on the slide, or use the existing AI text actions below.', 'Edit text directly on the slide.'],
+  ['unrelated: Content panel changed (retired AI copy reintroduced)', 'Edit text directly on the slide.', 'Edit text directly on the slide, or use the existing AI text actions below.'],
   ['unrelated: graphic box note changed', 'Box properties affect the surrounding container.', 'Box properties affect the container.'],
   ['unrelated: element header changed', ": target ? 'Selected element' :", ": target ? 'Selected item' :"],
 ]
