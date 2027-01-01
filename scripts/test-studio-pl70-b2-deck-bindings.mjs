@@ -24,6 +24,8 @@ const stubs = {
   '@/lib/studio-director-rest-sign': {
     directorRestSignHeaders: async () => ({}), resolveDirectorUserId: async id => id,
     dbVerifiedSessionUserId: async () => world.verifiedUserId,
+    requireDirectorRestSignHeaders: async () => ({ ok: true, headers: {} }),
+    directorRestSignRefusalBody: result => ({ error: result?.status === 401 ? 'Unauthorized' : 'Director signing unavailable' }),
   },
   '@/lib/studio-session-patch-guard': {},
 }

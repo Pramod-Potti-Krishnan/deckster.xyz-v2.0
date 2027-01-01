@@ -1,5 +1,5 @@
 import { requireServiceUrl, ServiceUrlConfigError } from '@/lib/service-url'
-import { directorRestSignHeaders } from '@/lib/studio-director-rest-sign' // DIRECTOR-REST-SIGN
+import { directorRestSignRefusalBody, requireDirectorRestSignHeaders } from '@/lib/studio-director-rest-sign' // DIRECTOR-REST-SIGN
 import { resolveDirectorUserId } from '@/lib/studio-director-rest-sign'
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
@@ -25,9 +25,11 @@ export async function POST(_req: NextRequest, { params }: { params: Promise<{ id
   const { id } = await params;
 
   try {
+    const signed = await requireDirectorRestSignHeaders(userId, 'POST', { path: `/api/users/${encodeURIComponent(userId)}/templates/${encodeURIComponent(id)}/enrich` })
+    if (!signed.ok) return NextResponse.json(directorRestSignRefusalBody(signed), { status: signed.status })
     const r = await fetch(
       `${directorBaseUrl()}/api/users/${encodeURIComponent(userId)}/templates/${encodeURIComponent(id)}/enrich`,
-      { method: 'POST', headers: await directorRestSignHeaders(userId, 'POST', { path: `/api/users/${encodeURIComponent(userId)}/templates/${encodeURIComponent(id)}/enrich` }) }, // DIRECTOR-REST-SIGN
+      { method: 'POST', headers: signed.headers }, // DIRECTOR-REST-SIGN
     );
     const body = await r.json();
     return NextResponse.json(body, { status: r.status });

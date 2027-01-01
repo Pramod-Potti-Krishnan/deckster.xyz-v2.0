@@ -206,9 +206,17 @@ async function suite() {
   }
   eq(state.warns, [], 'flag on, an id session: nothing logged')
 
-  // ---- 4. flag on, no header
-  async function expectNone(label) { fresh(); for (const c of await runAll()) eq(header(c.f), null, `${label}: ${c.rel} ${c.method}`) }
-  state.dbRows.clear(); await expectNone('no DB row')
+  // ---- 4. flag on, local refusal (Piece 047: signed-mode proxies stop locally on identity/signing failure — 0 Director fetches)
+  async function expectRefused(label, expectedStatus) {
+    fresh()
+    for (const [rel, method, call] of ROUTES) {
+      state.fetches = []
+      const res = await call(load(rel))
+      eq(state.fetches.length, 0, `${label}: ${rel} ${method} stops locally (0 fetches)`)
+      eq(res?.status, expectedStatus, `${label}: ${rel} ${method} returns ${expectedStatus}`)
+    }
+  }
+  state.dbRows.clear(); await expectRefused('no DB row', 401)
   state.session = { user: { email: 'b@example.test' } }; state.dbRows.set('email:b@example.test', 'cm-other'); state.warns = []
   fresh() // LATER-CHANGES: flip enablers: an e-mail-only session resolves to its DB id at the proxy, so the routes send AND sign it; the e-mail fallback is reached at the signer
   for (const c of await runAll()) { const h = header(c.f); ok(h, `${c.rel} ${c.method} e-mail session signed`); eq(verify(h, SECRET, c.method).sub, 'cm-other', `${c.rel}: sub is the DB id`); eq(sentUserId(c.f), 'cm-other', `${c.rel}: e-mail session sends the DB id`) } // LATER-CHANGES: flip enablers
@@ -217,12 +225,12 @@ async function suite() {
   eq(state.warns.length, 1, 'e-mail fallback: one log line')
   ok(/e-mail fallback/.test(state.warns[0]) && /DIRECTOR_REST_AUTH_ALL_ENABLED/.test(state.warns[0]), 'the line names the fallback and the Director flag')
   ok(!state.warns[0].includes('b@example.test') && !state.warns[0].includes(SECRET), 'the line holds neither the e-mail nor the secret')
-  state.dbRows.delete('email:b@example.test'); await expectNone('e-mail session, no DB row') // LATER-CHANGES: flip enablers
+  state.dbRows.delete('email:b@example.test'); await expectRefused('e-mail session, no DB row', 401) // LATER-CHANGES: flip enablers
   env.STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED = 'false'; fresh(); for (const c of await runAll()) { eq(header(c.f), null, `${c.rel}: flag off, no header`); eq(sentUserId(c.f), 'b@example.test', `${c.rel}: flag off sends the e-mail as before`) } env.STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED = 'true' // LATER-CHANGES: flip enablers
-  state.session = { user: { id: UID } }; state.dbRows.set(`id:${UID}`, 'someone-else'); state.warns = []; await expectNone('DB id mismatch')
+  state.session = { user: { id: UID } }; state.dbRows.set(`id:${UID}`, 'someone-else'); state.warns = []; await expectRefused('DB id mismatch', 401)
   eq(state.warns, [], 'an id mismatch is not the e-mail fallback: no line')
-  state.dbRows.set(`id:${UID}`, UID); state.dbThrows = true; await expectNone('DB error')
-  state.dbThrows = false; delete env.DIRECTOR_WS_AUTH_SECRET; await expectNone('secret unset')
+  state.dbRows.set(`id:${UID}`, UID); state.dbThrows = true; await expectRefused('DB error', 503)
+  state.dbThrows = false; delete env.DIRECTOR_WS_AUTH_SECRET; await expectRefused('secret unset', 503)
   env.DIRECTOR_WS_AUTH_SECRET = SECRET
 
   // ---- 5. the 30 s cache (direct calls, a fixed clock)

@@ -23,6 +23,7 @@ import {
 } from "./studio-card4-firm-logo-strip.mjs"
 import { LATER_CHANGE_FILES, LATER_ENV_BLOCKS, LATER_STRIPS, stripLaterChanges } from "./studio-later-changes.mjs"
 import { stripPrivacyCut075AccountRoute } from "./studio-075-privacy-cut-strip.mjs"
+import { undo047DirectorLocks } from "./studio-047-director-locks-strip.mjs"
 
 const root = path.resolve(fileURLToPath(new URL("../", import.meta.url)))
 const nodeRequire = createRequire(path.join(root, "package.json"))
@@ -1179,7 +1180,7 @@ await check("12. Strip-to-base byte-identity, idempotency, registry registration
     .filter((rel) => Boolean(rel) && STUDIO_CARD4_FIRM_LOGO_SCOPE_FILES.has(rel))
   assert.equal(modified.length, 19, "exact 19 modified files in Card 4 scope")
   for (const rel of modified) {
-    const raw = stripPrivacyCut075AccountRoute(rel, read(rel))
+    const raw = undo047DirectorLocks(rel, stripPrivacyCut075AccountRoute(rel, read(rel)))
     const cur = peelLaterPeers(rel, raw)
     const base = git("show", `${STUDIO_CARD4_FIRM_LOGO_BASE_COMMIT}:${rel}`)
     const stripped = stripStudioCard4FirmLogo(rel, cur)

@@ -437,7 +437,7 @@ check(`d. ${DIRECTOR_WS_ROUTE}: the mint requires the existing, owned, nondelete
   assert.ok(ts.isVariableDeclaration(idDeclaration) && (ts.getCombinedNodeFlags(idDeclaration) & ts.NodeFlags.Const),
     'the checked session id cannot change between lookup and signing')
   const signedUser = objectProp(mint.arguments[0], 'userId')
-  equal(compact(signedUser), 'session.user.id', 'the mint signs the authenticated user')
+  assert.ok(signedUser && ts.isIdentifier(signedUser) && signedUser.text === 'userId', 'the mint signs the authenticated userId')
   const row = lookup.parent?.parent
   assert.ok(row && ts.isAwaitExpression(lookup.parent) && ts.isVariableDeclaration(row) && ts.isIdentifier(row.name), 'the awaited lookup is bound to the checked row')
 
@@ -449,16 +449,78 @@ check(`d. ${DIRECTOR_WS_ROUTE}: the mint requires the existing, owned, nondelete
   equal(references.length, 2, 'eligibility has only its assignment and its guard use')
   const assignment = references.find(n => ts.isBinaryExpression(n.parent) && n.parent.left === n && n.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken)?.parent
   assert.ok(assignment && startOf(eligibility) < startOf(lookup) && startOf(lookup) < startOf(assignment), 'the row result sets eligibility after lookup')
-  equal(compact(assignment.right), "Boolean(existingSession&&existingSession.userId===session.user.id&&existingSession.status!=='deleted')",
+  equal(compact(assignment.right), "Boolean(existingSession&&existingSession.userId===userId&&existingSession.status!=='deleted')",
     'eligibility requires an existing row owned by the authenticated user and rejects deleted rows')
   const rowUses = nodesOf(assignment.right, n => ts.isIdentifier(n) && n.text === row.name.text && !isPropertyNameOnly(n))
   assert.ok(rowUses.length === 3 && rowUses.every(n => bindingOf(n) === row.name), 'eligibility checks the looked-up row')
-  const checkedUser = nodesOf(assignment.right, n => ts.isIdentifier(n) && n.text === 'session' && !isPropertyNameOnly(n))[0]
-  const mintUser = nodesOf(signedUser, n => ts.isIdentifier(n) && n.text === 'session' && !isPropertyNameOnly(n))[0]
-  assert.ok(checkedUser && mintUser && bindingOf(checkedUser) && bindingOf(checkedUser) === bindingOf(mintUser), 'the eligibility and mint use the same authenticated session')
-  const authenticatedSession = bindingOf(checkedUser).parent
+  const checkedUser = nodesOf(assignment.right, n => ts.isIdentifier(n) && n.text === 'userId' && !isPropertyNameOnly(n))[0]
+  assert.ok(checkedUser && bindingOf(checkedUser) && bindingOf(checkedUser) === bindingOf(signedUser), 'the eligibility and mint use the same authenticated userId')
+  const userIdDecl = bindingOf(checkedUser).parent
+  assert.ok(ts.isVariableDeclaration(userIdDecl) && (ts.getCombinedNodeFlags(userIdDecl) & ts.NodeFlags.Const) && startOf(userIdDecl) < startOf(lookup),
+    'userId is a const declared before lookup')
+  equal(compact(userIdDecl.initializer), 'verifiedUserId??session!.user.id',
+    'userId comes from verifiedUserId when signing is on and session!.user.id when signing is off')
+  // Prove the OFF branch source: `session` comes from `const session = await getServerSession(authOptions)`.
+  const sessionRef = nodesOf(userIdDecl.initializer, n => ts.isIdentifier(n) && n.text === 'session' && !isPropertyNameOnly(n))[0]
+  assert.ok(sessionRef && bindingOf(sessionRef), 'userId fallback references the handler session')
+  const authenticatedSession = bindingOf(sessionRef).parent
   assert.ok(ts.isVariableDeclaration(authenticatedSession) && (ts.getCombinedNodeFlags(authenticatedSession) & ts.NodeFlags.Const) &&
     compact(authenticatedSession.initializer) === 'awaitgetServerSession(authOptions)', 'eligibility uses the server-authenticated session')
+  // Prove the ON branch source: `verifiedUserId` starts null and is assigned ONLY inside `if (signedMode)` from `requireDbVerifiedSessionUserId` for that exact `session` after an `!verified.ok` return.
+  const restSignImports = nodesOf(sf, n => ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && n.moduleSpecifier.text === '@/lib/studio-director-rest-sign')
+  const restSignTaken = restSignImports.flatMap(d => {
+    const bound = d.importClause?.namedBindings
+    return bound && ts.isNamedImports(bound) ? bound.elements.map(el => (el.propertyName ? `${el.propertyName.text} as ${el.name.text}` : el.name.text)) : []
+  })
+  assert.ok(restSignTaken.includes('isStudioDirectorRestSignAllEnabled') && restSignTaken.includes('requireDbVerifiedSessionUserId'),
+    'ws-token imports unaliased signing flag and DB verifier from @/lib/studio-director-rest-sign')
+  const verifiedUserRef = nodesOf(userIdDecl.initializer, n => ts.isIdentifier(n) && n.text === 'verifiedUserId' && !isPropertyNameOnly(n))[0]
+  assert.ok(verifiedUserRef && bindingOf(verifiedUserRef), 'userId references verifiedUserId')
+  const verifiedUserDecl = bindingOf(verifiedUserRef).parent
+  assert.ok(ts.isVariableDeclaration(verifiedUserDecl) && verifiedUserDecl.initializer?.kind === ts.SyntaxKind.NullKeyword &&
+    startOf(verifiedUserDecl) < startOf(userIdDecl), 'verifiedUserId starts null before userId')
+  const verifiedMutations = nodesOf(home.body, n => ts.isIdentifier(n) && n !== verifiedUserDecl.name && n.text === verifiedUserDecl.name.text &&
+    bindingOf(n) === verifiedUserDecl.name && (
+      (ts.isBinaryExpression(n.parent) && n.parent.left === n && n.parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment) ||
+      ts.isPrefixUnaryExpression(n.parent) || ts.isPostfixUnaryExpression(n.parent)
+    ))
+  equal(verifiedMutations.length, 1, 'verifiedUserId has exactly one mutation in GET')
+  const verifiedAssign = verifiedMutations[0].parent
+  assert.ok(ts.isBinaryExpression(verifiedAssign) && verifiedAssign.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    startOf(verifiedAssign) < startOf(userIdDecl), 'verifiedUserId is assigned via = before userId')
+  const signedBranches = nodesOf(home.body, n => ts.isIfStatement(n) && n.parent === home.body && startOf(n) < startOf(userIdDecl) &&
+    nodesOf(n.thenStatement, x => x === verifiedAssign).length === 1)
+  equal(signedBranches.length, 1, 'verifiedUserId is assigned only inside a single top-level signedMode branch')
+  const signedBranch = signedBranches[0]
+  assert.ok(ts.isIdentifier(signedBranch.expression) && bindingOf(signedBranch.expression), 'signed branch tests a local signedMode flag')
+  const signedModeDecl = bindingOf(signedBranch.expression).parent
+  assert.ok(ts.isVariableDeclaration(signedModeDecl) && (ts.getCombinedNodeFlags(signedModeDecl) & ts.NodeFlags.Const) &&
+    compact(signedModeDecl.initializer) === 'isStudioDirectorRestSignAllEnabled()', 'signedMode comes from isStudioDirectorRestSignAllEnabled()')
+  const offBranch = signedBranch.elseStatement
+  assert.ok(offBranch && ts.isIfStatement(offBranch) && compact(offBranch.expression) === '!session?.user?.id' &&
+    nodesOf(offBranch.thenStatement, x => ts.isReturnStatement(x) && nearestFunction(x) === home).length > 0,
+    'when signing is off, missing session.user.id returns before userId is used')
+  const offSessionRef = nodesOf(offBranch.expression, n => ts.isIdentifier(n) && n.text === 'session' && !isPropertyNameOnly(n))[0]
+  assert.ok(offSessionRef && bindingOf(offSessionRef) === authenticatedSession.name, 'off-branch guard checks the same server-authenticated session')
+  assert.ok(ts.isPropertyAccessExpression(verifiedAssign.right) && verifiedAssign.right.name.text === 'userId' &&
+    ts.isIdentifier(verifiedAssign.right.expression) && bindingOf(verifiedAssign.right.expression),
+    'verifiedUserId is assigned from verified.userId')
+  const verifiedDecl = bindingOf(verifiedAssign.right.expression).parent
+  assert.ok(ts.isVariableDeclaration(verifiedDecl) && (ts.getCombinedNodeFlags(verifiedDecl) & ts.NodeFlags.Const) &&
+    ts.isAwaitExpression(verifiedDecl.initializer) && isCallTo(verifiedDecl.initializer.expression, 'requireDbVerifiedSessionUserId') &&
+    startOf(verifiedDecl) >= startOf(signedBranch.thenStatement) && startOf(verifiedDecl) < startOf(verifiedAssign),
+    'verified comes from await requireDbVerifiedSessionUserId(...) inside the signedMode branch')
+  const lookupSessionArg = objectProp(verifiedDecl.initializer.expression.arguments[0], 'sessionUser')
+  const lookupSessionRefs = lookupSessionArg ? nodesOf(lookupSessionArg, n => ts.isIdentifier(n) && n.text === 'session' && !isPropertyNameOnly(n)) : []
+  assert.ok(lookupSessionRefs.length === 1 && bindingOf(lookupSessionRefs[0]) === authenticatedSession.name &&
+    compact(lookupSessionArg)?.includes('session?.user'),
+    'requireDbVerifiedSessionUserId verifies the same server-authenticated session.user')
+  const verifiedRefusals = nodesOf(signedBranch.thenStatement, n => ts.isIfStatement(n) &&
+    startOf(n) > startOf(verifiedDecl) && n.getEnd() <= startOf(verifiedAssign) &&
+    compact(n.expression) === `!${verifiedDecl.name.text}.ok` &&
+    nodesOf(n.expression, x => ts.isIdentifier(x) && x.text === verifiedDecl.name.text && bindingOf(x) === verifiedDecl.name).length === 1 &&
+    nodesOf(n.thenStatement, x => ts.isReturnStatement(x) && nearestFunction(x) === home).length > 0)
+  equal(verifiedRefusals.length, 1, 'failed DB identity verification returns before verifiedUserId is assigned')
   const guards = nodesOf(home.body, n => ts.isIfStatement(n) &&
     compact(n.expression) === "process.env.STUDIO_RESEARCHER_OWNER_PROOF_ENABLED==='true'&&canMintResearcherProof" &&
     nodesOf(n.thenStatement, item => item === mint).length === 1)

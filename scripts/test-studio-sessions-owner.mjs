@@ -828,6 +828,7 @@ function loadMint(source, { rows, userId = CALLER.id, lookupError = null, signed
     '@/lib/researcher-session-token': { researcherSessionTokenSecret: () => assert.fail('Researcher proof is off'), mintResearcherSessionToken: () => assert.fail('Researcher proof is off') },
     '@/lib/stripe/stripe-utils': { getUserSubscription: async () => null },
     '@/lib/api-hardening': { requireApprovedUser: async () => null },
+    '@/lib/studio-director-rest-sign': { isStudioDirectorRestSignAllEnabled: () => false, requireDbVerifiedSessionUserId: async () => assert.fail('signed mode is off') },
   }, { Buffer, console: { log: quiet, warn: quiet, error: quiet, info: quiet, debug: quiet }, process: { env: { DIRECTOR_WS_AUTH_SECRET: signingKey } } })
   const get = async sessionId => {
     const res = await exports.GET({ nextUrl: { searchParams: new URLSearchParams(sessionId === undefined ? '' : { session_id: sessionId }) } })
@@ -963,9 +964,9 @@ const mutants = {
   'follow-up 2: a failed create on a local id this tab minted is held too (the bare /builder start loses its socket and gets the word)': swap('builderSource', 'if (freshStageAssignmentRef.current?.sessionId === sessionParam) confirmSessionOwner(sessionParam)', 'if (false) confirmSessionOwner(sessionParam)'),
   'follow-up 2: a failed create on a URL id counts as confirmed (the socket opens on it)': swap('builderSource', 'if (freshStageAssignmentRef.current?.sessionId === sessionParam) confirmSessionOwner(sessionParam)', 'if (true) confirmSessionOwner(sessionParam)'),
   // follow-up 2 (c): the mint (unchanged route) and the socket hook's side of it
-  'mint: the owner check is removed': swap('mintSource', 'existingSession.userId !== session.user.id', 'false'),
-  'mint: the owner check is inverted': swap('mintSource', 'existingSession.userId !== session.user.id', 'existingSession.userId === session.user.id'),
-  'mint: the owner check compares the e-mail': swap('mintSource', 'existingSession.userId !== session.user.id', 'existingSession.userId !== session.user.email'),
+  'mint: the owner check is removed': swap('mintSource', 'existingSession.userId !== userId', 'false'),
+  'mint: the owner check is inverted': swap('mintSource', 'existingSession.userId !== userId', 'existingSession.userId === userId'),
+  'mint: the owner check compares the e-mail': swap('mintSource', 'existingSession.userId !== userId', 'existingSession.userId !== session.user.email'),
   'mint: the refusal names the owner': swap('mintSource', "return NextResponse.json({ error: 'Forbidden' }, { status: 403 })", "return NextResponse.json({ error: 'Forbidden', owner: existingSession.userId }, { status: 403 })"),
   'mint: a failed lookup falls through to a signature': swap('mintSource', "    return NextResponse.json(\n      { error: 'Could not verify session ownership' },\n      { status: 503 },\n    )\n", ''),
   'mint: the lookup reads more than the owner and the status': swap('mintSource', 'select: { userId: true, status: true },', 'select: { userId: true, status: true, title: true },'),

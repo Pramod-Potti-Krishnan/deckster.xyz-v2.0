@@ -1,5 +1,5 @@
 import { requireServiceUrl, ServiceUrlConfigError } from '@/lib/service-url'
-import { directorRestSignHeaders } from '@/lib/studio-director-rest-sign' // DIRECTOR-REST-SIGN
+import { directorRestSignRefusalBody, requireDirectorRestSignHeaders } from '@/lib/studio-director-rest-sign' // DIRECTOR-REST-SIGN
 import { resolveDirectorUserId } from '@/lib/studio-director-rest-sign'
 import { directorEmailFallbackRead, missOnEmpty } from '@/lib/studio-director-email-fallback' // DUAL-LOOKUP
 import { NextRequest, NextResponse } from 'next/server';
@@ -34,9 +34,11 @@ export async function GET() {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
   try {
+    const signed = await requireDirectorRestSignHeaders(userId, 'GET', { path: `/api/users/${encodeURIComponent(userId)}/templates` })
+    if (!signed.ok) return NextResponse.json(directorRestSignRefusalBody(signed), { status: signed.status })
     const r = await fetch(
       `${directorBaseUrl()}/api/users/${encodeURIComponent(userId)}/templates`,
-      { cache: 'no-store', headers: await directorRestSignHeaders(userId, 'GET', { path: `/api/users/${encodeURIComponent(userId)}/templates` }) }, // DIRECTOR-REST-SIGN
+      { cache: 'no-store', headers: signed.headers }, // DIRECTOR-REST-SIGN
     );
     const legacy = await directorEmailFallbackRead(r, userId, (id, headers) => fetch(`${directorBaseUrl()}/api/users/${encodeURIComponent(id)}/templates`, { cache: 'no-store', headers }), missOnEmpty('templates')) // DUAL-LOOKUP
     if (legacy) return NextResponse.json(await legacy.json(), { status: legacy.status }) // DUAL-LOOKUP
@@ -67,11 +69,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: 'invalid json' }, { status: 400 });
   }
   try {
+    const signed = await requireDirectorRestSignHeaders(userId, 'POST', { path: `/api/users/${encodeURIComponent(userId)}/templates` })
+    if (!signed.ok) return NextResponse.json(directorRestSignRefusalBody(signed), { status: signed.status })
     const r = await fetch(
       `${directorBaseUrl()}/api/users/${encodeURIComponent(userId)}/templates`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(await directorRestSignHeaders(userId, 'POST', { path: `/api/users/${encodeURIComponent(userId)}/templates` })) }, // DIRECTOR-REST-SIGN
+        headers: { 'Content-Type': 'application/json', ...signed.headers }, // DIRECTOR-REST-SIGN
         body: JSON.stringify(payload),
       },
     );

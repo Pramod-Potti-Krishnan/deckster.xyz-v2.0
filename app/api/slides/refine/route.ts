@@ -1,5 +1,5 @@
 import { requireServiceUrl, ServiceUrlConfigError } from '@/lib/service-url'
-import { directorRestSignHeaders } from '@/lib/studio-director-rest-sign' // DIRECTOR-REST-SIGN
+import { directorRestSignRefusalBody, requireDirectorRestSignHeaders } from '@/lib/studio-director-rest-sign' // DIRECTOR-REST-SIGN
 import { resolveDirectorUserId } from '@/lib/studio-director-rest-sign'
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
@@ -56,12 +56,15 @@ export async function POST(req: NextRequest) {
     user_id: userId,
   }
 
+  const signed = await requireDirectorRestSignHeaders(userId, 'POST', { path: `/api/v1/slides/refine-one` })
+  if (!signed.ok) return NextResponse.json(directorRestSignRefusalBody(signed, { status: 'error', stage: 'proxy' }), { status: signed.status })
+
   try {
     const response = await fetch(`${directorBaseUrl()}/api/v1/slides/refine-one`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(await directorRestSignHeaders(userId, 'POST', { path: `/api/v1/slides/refine-one` })), // DIRECTOR-REST-SIGN
+        ...signed.headers, // DIRECTOR-REST-SIGN
       },
       body: JSON.stringify(payload),
       cache: 'no-store',

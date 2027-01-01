@@ -26,8 +26,10 @@ const chatClean = await import('./studio-chat-clean-strip.mjs') // LATER-CHANGES
 import { LIBRARY_MANAGE_ADDITIONS, THEME_HOOK, THEMES_WORKSPACE, TEMPLATES_WORKSPACE, ENV_FILE, LIBRARY_MANAGE_NEW_FILES, stripLibraryManage } from './studio-library-manage-strip.mjs'
 import { BASE_COMMIT, STACKED_P2_FILES, STACKED_PASS3_FILES, baseSource, createRuntime, deferred, flat, isBaseFile, jsxRuntime, loadSource, makeReader, plain, refuse, root, sha, text, tick } from './studio-library-manage-harness.mjs'
 import { stripChatParityMore, CHAT_PARITY_MORE_FILES } from './studio-chat-parity-more-strip.mjs' // LATER-CHANGES: registry read (CHAT-PARITY-MORE): the remaining slash commands (stacked after the workspace's) mark lines in the Knowledge, Themes and Templates files; this proof reads them as the workspace commands left them
+import { undo047DirectorLocks } from './studio-047-director-locks-strip.mjs'
 
 const here = fileURLToPath(import.meta.url)
+{ const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(root, file) : ''; return typeof out === 'string' ? undo047DirectorLocks(rel, out) : out } }
 { const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(root, file) : ''; return typeof out === 'string' && CHAT_PARITY_MORE_FILES.includes(rel) ? stripChatParityMore(rel, out) : out } } // LATER-CHANGES: registry read (CHAT-PARITY-MORE): every read of a file the remaining commands touched is the file without their marked lines (that change's own strip, never the registry, before launch wording and the registry strip it)
 const FLAG = 'NEXT_PUBLIC_STUDIO_THEME_LIBRARY_MANAGE'
 const LIB = 'lib/studio-library-manage.ts'

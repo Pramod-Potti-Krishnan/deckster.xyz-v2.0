@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth-options'
 import { catalogueCallFailure, mapDirectorCatalogueResponse, parseCatalogueQuery } from '@/lib/studio-model-catalog'
+import { directorRestSignRefusalBody, isStudioDirectorRestSignAllEnabled, requireDbVerifiedSessionUserId, signDirectorEntitlementForVerifiedUser } from '@/lib/studio-director-rest-sign'
 
 export const dynamic = 'force-dynamic'
 
@@ -31,12 +32,33 @@ export async function GET(req: NextRequest) {
   const query = parseCatalogueQuery([...new URL(req.url).searchParams.entries()])
   if (!query.ok) return NextResponse.json({ error: query.error, code: query.code }, { status: 400 })
 
+  let authHeaders: Record<string, string> = {}
+  if (isStudioDirectorRestSignAllEnabled()) {
+    const verified = await requireDbVerifiedSessionUserId({
+      sessionUser: async () => session?.user as { id?: string | null; email?: string | null } | undefined,
+    })
+    if (!verified.ok) {
+      return NextResponse.json(
+        directorRestSignRefusalBody(verified, verified.status === 503 ? { service_unavailable: true } : {}),
+        { status: verified.status },
+      )
+    }
+    const signed = signDirectorEntitlementForVerifiedUser(verified.userId, 'GET', '/api/v1/models/catalogue')
+    if (!signed.ok) {
+      return NextResponse.json(
+        directorRestSignRefusalBody(signed, signed.status === 503 ? { service_unavailable: true } : {}),
+        { status: signed.status },
+      )
+    }
+    authHeaders = signed.headers
+  }
+
   try {
     const response = await fetch(`${directorBaseUrl()}/api/v1/models/catalogue${query.search}`, {
       method: 'GET',
       // TODO(entitlement): Director's REST reads need a signed `X-Deckster-Entitlement` header (minted for GET) once DIRECTOR_REST_ENTITLEMENT_READ_REQUIRED_ENABLED goes on. No Studio proxy sends
       // one yet, and Director does not check it today, so none is sent. When Studio gains the minting helper, add the header here (and nowhere else: nothing identifying the person goes with this request).
-      headers: { Accept: 'application/json' },
+      headers: { Accept: 'application/json', ...authHeaders },
       cache: 'no-store',
       signal: AbortSignal.timeout(DIRECTOR_TIMEOUT_MS),
     })

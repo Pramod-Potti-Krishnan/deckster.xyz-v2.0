@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { requireServiceUrl, ServiceUrlConfigError } from '@/lib/service-url'
 import { requireComposerServiceUrl } from '@/lib/composer-library'
 import { restEntitlementHeaders } from '@/lib/director-rest-entitlement'
+import { isStudioDirectorRestSignAllEnabled, signDirectorEntitlementForVerifiedUser } from '@/lib/studio-director-rest-sign'
 import { DECK_IMPORT_WORDS, deckImportJobIdValid, projectDeckImportJob } from '@/lib/studio-deck-import'
 
 export const dynamic = 'force-dynamic'
@@ -28,6 +29,10 @@ export async function GET(_req: NextRequest, context: RouteContext) {
   try {
     const user = await prisma.user.findUnique({ where: { email: session.user.email }, select: { id: true } })
     if (!user) return NextResponse.json({ error: 'Sign in to import a deck.' }, { status: 401 })
+    const sessionUserId = (session.user as { id?: string | null }).id
+    if (isStudioDirectorRestSignAllEnabled() && typeof sessionUserId === 'string' && sessionUserId && sessionUserId !== user.id) {
+      return NextResponse.json({ error: 'Sign in to import a deck.' }, { status: 401 })
+    }
     userId = user.id
   } catch {
     return NextResponse.json({ error: 'Deck import could not check your account. Try again.' }, { status: 503 })
@@ -50,9 +55,14 @@ export async function GET(_req: NextRequest, context: RouteContext) {
   }
 
   try {
-    const entitlement = process.env.NEXT_PUBLIC_STUDIO_DECK_IMPORT === 'true' && process.env.DECKSTER_REST_ENTITLEMENT_HEADER_ENABLED === 'true'
-      ? restEntitlementHeaders(userId, 'GET')
-      : {}
+    let entitlement: Record<string, string> = {}
+    if (isStudioDirectorRestSignAllEnabled()) {
+      const signed = signDirectorEntitlementForVerifiedUser(userId, 'GET', `/api/template-ingest/stage/jobs/${encodeURIComponent(jobId)}`)
+      if (!signed.ok) return NextResponse.json({ error: DECK_IMPORT_WORDS.IMPORT_UNAVAILABLE }, { status: signed.status })
+      entitlement = signed.headers
+    } else if (process.env.NEXT_PUBLIC_STUDIO_DECK_IMPORT === 'true' && process.env.DECKSTER_REST_ENTITLEMENT_HEADER_ENABLED === 'true') {
+      entitlement = restEntitlementHeaders(userId, 'GET')
+    }
     const response = await fetch(`${base}/api/template-ingest/stage/jobs/${encodeURIComponent(jobId)}`, {
       method: 'GET',
       headers: {
