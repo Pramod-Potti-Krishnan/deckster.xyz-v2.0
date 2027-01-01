@@ -16,6 +16,7 @@ import vm from 'node:vm'
 import ts from 'typescript'
 import { NARRATION_EXTRA_BASE_COMMIT, NARRATION_EXTRA_ENV_BLOCK, NARRATION_EXTRA_FLAGS, NARRATION_EXTRA_REWRITES, stripNarrationExtra } from './studio-narration-extra-strip.mjs'
 import { stripLaterChanges } from './studio-later-changes.mjs'
+import { strip020OwnerChain } from './studio-020-owner-chain-strip.mjs' // PIECE-020: peel Piece 020 narration owner hunks before historical base comparison
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), nodeRequire = createRequire(import.meta.url)
 const now = rel => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -132,7 +133,8 @@ async function behaviour(read) {
 await behaviour(now)
 // E
 for (const rel of [...Object.keys(NARRATION_EXTRA_REWRITES), '.env.example', 'package.json', 'scripts/studio-later-changes.mjs']) {
-  ok(stripNarrationExtra(rel, now(rel)) === base(rel) || stripNarrationExtra(rel, stripLaterChanges(rel, now(rel))) === stripLaterChanges(rel, base(rel)), `${rel}: without this change's lines it is the base's file`)
+  const peeled = strip020OwnerChain(rel, now(rel))
+  ok(stripNarrationExtra(rel, peeled) === base(rel) || stripNarrationExtra(rel, stripLaterChanges(rel, peeled)) === stripLaterChanges(rel, base(rel)), `${rel}: without this change's lines it is the base's file`)
 }
 ok(now('.env.example').includes(NARRATION_EXTRA_ENV_BLOCK) && NARRATION_EXTRA_FLAGS.every(flag => NARRATION_EXTRA_ENV_BLOCK.includes(`${flag}="false"\n`)), 'both switches are in .env.example, off')
 eq(count(now(DRAFT), LINE), 1, "PK's line stands word for word, once")

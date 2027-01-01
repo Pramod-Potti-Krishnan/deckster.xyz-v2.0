@@ -350,7 +350,7 @@ export async function DELETE(
     let revokedCount = 0;
     for (let attempt = 0; attempt < 2 && revokedCount === 0; attempt++) {
       // Self-heal: retry earlier failed deletes (safe anytime — unreferenced).
-      const carriedStale = await retryDeleteStaleSnapshots(current.staleSnapshotIds, existing.id);
+      const carriedStale = await retryDeleteStaleSnapshots(current.staleSnapshotIds, existing.id, user.id);
       // Pre-park the snapshot being revoked IN THE SAME version-CAS that flips
       // revokedAt, BEFORE the external Layout delete. Once the revoke lands, the
       // id is already durably recorded in staleSnapshotIds, so no later failure —
@@ -405,7 +405,7 @@ export async function DELETE(
     const revokedSnapshotId = current.snapshotPresentationId;
     let snapshotDeleted = true;
     if (revokedSnapshotId) {
-      const { ok } = await deletePresentationSnapshot(revokedSnapshotId);
+      const { ok } = await deletePresentationSnapshot(revokedSnapshotId, user.id);
       snapshotDeleted = ok;
       if (ok) {
         const fresh = await prisma.publishedDeck.findUnique({ where: { id: existing.id } });

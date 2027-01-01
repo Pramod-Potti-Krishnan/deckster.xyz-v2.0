@@ -116,7 +116,7 @@ export async function POST(request: NextRequest) {
     const voice = getVoice(voiceId);
 
     getLayoutServiceUrl();
-    const presentation = await getPresentation(presentationId);
+    const presentation = await getPresentation(presentationId, undefined, user.id);
     const slides: Record<string, any>[] = presentation?.slides ?? [];
 
     // Only slides that have something to say. A slide with no script is not a
