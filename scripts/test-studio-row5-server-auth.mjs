@@ -18,6 +18,7 @@ import {
   stripStudioRow5ServerAuth,
 } from './studio-row5-server-auth-strip.mjs'
 import { LATER_CHANGE_FILES, LATER_STRIPS, stripLaterChanges, stripLaterEnvBlocks } from './studio-later-changes.mjs'
+import { stripBlockA } from './studio-block-a-strip.mjs' // BLOCK-A-JOIN (CA2-2378 §B): peel Block A innermost before forward stripLaterChanges on shared layout.ts lines
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -91,6 +92,8 @@ function loadModule(rel, { env = {}, deps = {}, globals = {}, sourceOverrides = 
     AbortSignal,
     Response,
     Headers,
+    ReadableStream,
+    Uint8Array,
     setTimeout,
     clearTimeout,
     ...globals,
@@ -299,8 +302,21 @@ async function runBehaviorChecks(sourceOverrides = {}) {
 
   // 4. app/api/publish/[slug]/download/[format]/route.ts
   {
-    const runDownload = async (env, format = 'pdf', deckOverrides = {}) => {
+    const makeStream = (bytes) => {
+      let sent = false
+      return new ReadableStream({
+        pull(controller) {
+          if (!sent) { sent = true; controller.enqueue(bytes) }
+          else controller.close()
+        },
+      })
+    }
+    const runDownload = async (env, format = 'pdf', deckOverrides = {}, upstreamFactory = null) => {
       const calls = []
+      const expectedContentType =
+        format === 'pdf'
+          ? 'application/pdf'
+          : 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
       const deck = {
         id: 'pub-1',
         slug: 'my-deck',
@@ -348,7 +364,14 @@ async function runBehaviorChecks(sourceOverrides = {}) {
         globals: {
           fetch: async (url, init) => {
             calls.push({ url: String(url), init })
-            return { ok: true, status: 200, body: new Uint8Array([1, 2, 3]), text: async () => '' }
+            if (upstreamFactory) return upstreamFactory(url, init)
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers({ 'Content-Type': expectedContentType }),
+              body: makeStream(new Uint8Array([1, 2, 3])),
+              text: async () => '',
+            }
           },
         },
         sourceOverrides,
@@ -403,11 +426,32 @@ async function runBehaviorChecks(sourceOverrides = {}) {
       assert.equal(res.status, 200)
       assert.equal('Authorization' in calls[0].init.headers, false)
     }
+
+    // Piece 013 (CA2-2359 §B.5): upstream non-200 or wrong Content-Type is rejected with 502
+    {
+      const badMime = await runDownload({}, 'pdf', {}, () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'Content-Type': 'text/html' }),
+        body: makeStream(new Uint8Array([60, 104, 116, 109, 108, 62])),
+        text: async () => '<html>',
+      }))
+      assert.equal(badMime.res.status, 502)
+
+      const partial = await runDownload({}, 'pdf', {}, () => ({
+        ok: true,
+        status: 206,
+        headers: new Headers({ 'Content-Type': 'application/pdf' }),
+        body: makeStream(new Uint8Array([1, 2, 3])),
+        text: async () => '',
+      }))
+      assert.equal(partial.res.status, 502)
+    }
   }
 
   // 5. app/api/presentations/[id]/duplicate/route.ts (G-S6 DeckBinding write)
   {
-    const runDuplicate = async ({ bindingsWriteFlag, sourceSlot, extraDeps = {} }) => {
+    const runDuplicate = async ({ bindingsWriteFlag, sourceSlot, extraDeps = {}, approved = true }) => {
       const SOURCE_PRES = '11111111-1111-4111-8111-111111111111'
       const COPY_PRES = '22222222-2222-4222-8222-222222222222'
       const USER_ID = 'cm1234567890abcdefghijklm'
@@ -487,6 +531,10 @@ async function runBehaviorChecks(sourceOverrides = {}) {
           '@/lib/prisma': { prisma },
           '@/lib/publish/service-urls': { getLayoutServiceBaseUrl: () => LAYOUT_ORIGIN },
           '@/lib/studio-director-rest-sign': { dbVerifiedSessionUserId: async () => USER_ID },
+          '@/lib/api-hardening': {
+            requireApprovedUser: async () =>
+              approved ? null : { status: 403, headers: { 'Cache-Control': 'no-store' }, body: { error: 'account_pending_approval' } },
+          },
           ...extraDeps,
         },
         globals: {
@@ -523,6 +571,14 @@ async function runBehaviorChecks(sourceOverrides = {}) {
       }
       const res = await route.POST(req, { params: Promise.resolve({ id: SOURCE_PRES }) })
       return { res, deckBindingUpserts, createdSession, COPY_PRES, USER_ID }
+    }
+
+    // Piece 002 (CA2-2359 §B.2): unapproved user gets 403 before creating session or DeckBinding
+    {
+      const { res, deckBindingUpserts, createdSession } = await runDuplicate({ bindingsWriteFlag: 'true', sourceSlot: 'final', approved: false })
+      assert.equal(res.status, 403)
+      assert.equal(deckBindingUpserts.length, 0)
+      assert.equal(createdSession, null)
     }
 
     // Bindings write flag OFF -> zero DeckBinding writes AND outer guard skips upsertDeckBinding call
@@ -620,7 +676,7 @@ await check('3. stripLaterChanges / stripLaterEnvBlocks parity with base; .env.e
     'app/api/presentations/[id]/duplicate/route.ts',
   ]) {
     assert.equal(
-      stripLaterChanges(rel, read(rel)),
+      stripLaterChanges(rel, stripBlockA(rel, read(rel))),
       stripLaterChanges(rel, git('show', `${base}:${rel}`)),
       `stripLaterChanges parity mismatch on ${rel}`
     )
@@ -686,8 +742,8 @@ const MUTANTS = [
   {
     name: 'M6: getPresentationJson omits auth headers',
     file: PUBLISH_LAYOUT,
-    from: '{ signal: AbortSignal.timeout(PRESENTATION_JSON_TIMEOUT_MS), ...(Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {}) }',
-    to: '{ signal: AbortSignal.timeout(PRESENTATION_JSON_TIMEOUT_MS) }',
+    from: '{ signal: AbortSignal.timeout(timeoutMs), ...(Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {}) }',
+    to: '{ signal: AbortSignal.timeout(timeoutMs) }',
   },
   {
     name: 'M7: updateSlideNarration omits auth headers',

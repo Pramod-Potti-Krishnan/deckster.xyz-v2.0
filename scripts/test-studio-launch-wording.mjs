@@ -29,6 +29,8 @@ import { stripPl61DashboardThumbnail } from './studio-pl61-dashboard-thumbnail-s
 import { stripPl62TicketReady } from './studio-pl62-ticket-ready-strip.mjs' // LATER-CHANGES: registry read (PL-62)
 import { stripJobDeadlines } from './studio-job-deadlines-strip.mjs' // P3-4b (NEXT_PUBLIC_STUDIO_JOB_DEADLINES) is in the base and edits components/narration-voice-picker.tsx too: its lines come out first
 import { stripLaterChanges } from './studio-later-changes.mjs' // taught (FRONTEND-1, pre-promo UX-01): a later change's lines come out first, through the later-changes registry
+import { stripSubmitOnce056 } from './studio-056-submit-once-strip.mjs'
+import { stripPrivacyCut075 } from './studio-075-privacy-cut-strip.mjs' // Pre-release 075: exact-once in-memory inverse for Privacy & Security before stripLaunchWording
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
@@ -91,7 +93,9 @@ function proveFlag({ heads }) {
 function proveOff({ heads, bases }, strip = stripLaunchWording) {
   heads = Object.fromEntries(Object.entries(heads).map(([rel, text]) => [rel, stripPl61DashboardThumbnail(rel, text)])) // LATER-CHANGES: registry read (PL-61): the Decks page's marked lines come out first
   for (const rel of LAUNCH_FILES) {
-    const head = stripJobDeadlines(rel, stripPl62TicketReady(rel, rel === 'app/(app)/billing/page.tsx' ? stripLaterChanges(rel, heads[rel]) : heads[rel])) // LATER-CHANGES: registry read (BILLING-F4F6); LATER-CHANGES: registry read (PL-62): the viewer's four ticket-ready lines come out too; the base's P3-4b lines out first (they change a base line in narration-voice-picker.tsx); a text without them is returned as it is
+    const headBase = stripJobDeadlines(rel, stripPl62TicketReady(rel, rel === 'app/(app)/billing/page.tsx' ? stripLaterChanges(rel, heads[rel]) : heads[rel])) // LATER-CHANGES: registry read (BILLING-F4F6); LATER-CHANGES: registry read (PL-62): the viewer's four ticket-ready lines come out too; the base's P3-4b lines out first (they change a base line in narration-voice-picker.tsx); a text without them is returned as it is
+    const head056 = rel === 'components/studio-add-slide-v2.tsx' ? stripSubmitOnce056(rel, headBase) : headBase
+    const head = stripPrivacyCut075(rel, head056) // Pre-release 075 undoes only its exact Privacy & Security hunks before stripLaunchWording
     const stripped = strip(rel, head)
     if (rel === '.env.example') { assert.ok(sameAsBase(rel, stripped, bases[rel], /LAUNCH_WORDING/), `${rel}: with this change's block out the file is the base's (or a later flag block was added after it)`); continue }
     const verdict = sameOrTolerant(rel, head, stripped, bases[rel], LAUNCH_PAIRS[rel])

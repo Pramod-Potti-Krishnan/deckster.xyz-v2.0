@@ -161,10 +161,11 @@ for (const kind of ['transcribe', 'speak']) {
   const rel = `app/api/studio/voice/${kind}/route.ts`
   const text = read(rel)
   ok(text.includes("getServerSession(authOptions)") && text.includes("from '@/lib/server/studio-voice-router'"), `C ${kind}: session check and the module`)
-  for (const [session, want] of [[{ user: { id: 'user_9', email: 'a@b.c' } }, 'routed'], [null, 401], [{ user: { email: 'a@b.c' } }, 401]]) {
+  for (const [session, approved, want] of [[{ user: { id: 'user_9', email: 'a@b.c' } }, true, 'routed'], [{ user: { id: 'user_9', email: 'a@b.c' } }, false, 403], [null, true, 401], [{ user: { email: 'a@b.c' } }, true, 401]]) {
     const route = await load(text, {
       'next-auth': stub(`na${n}.mjs`, `export async function getServerSession() { return ${JSON.stringify(session)} }`),
       '@/lib/auth-options': stub(`ao${n}.mjs`, 'export const authOptions = {}'),
+      '@/lib/api-hardening': stub(`ah${n}.mjs`, `export async function requireApprovedUser() { const s = ${JSON.stringify(session)}; if (!s?.user?.id) return Response.json({ error: 'Unauthorized' }, { status: 401, headers: { 'Cache-Control': 'no-store' } }); if (!${JSON.stringify(approved)}) return Response.json({ error: 'account_pending_approval' }, { status: 403, headers: { 'Cache-Control': 'no-store' } }); return null }`),
       '@/lib/server/studio-voice-router': moduleUrl,
     })
     const saved = { ...process.env }
@@ -173,7 +174,7 @@ for (const kind of ['transcribe', 'speak']) {
     globalThis.fetch = async (url, init) => { seen.push(init); return kind === 'speak' ? routerAudio() : routerJson({ choices: [{ message: { content: 'hi' } }] }) }
     const res = await route.POST(kind === 'speak' ? ttsRequest({ text: 'Hi.' }) : sttRequest())
     if (want === 'routed') ok(res.status === 200 && seen[0].headers['X-MR-User-ID'] === 'user_9' && /^trc_[0-9a-f]{12}$/.test(seen[0].headers['X-MR-Trace-ID']), `C ${kind}: signed in -> 200, the user's id reaches the router`)
-    else ok(res.status === 401 && seen.length === 0, `C ${kind}: ${JSON.stringify(session)} -> 401, no router call`)
+    else ok(res.status === want && seen.length === 0, `C ${kind}: ${JSON.stringify(session)} approved=${approved} -> ${want}, no router call`)
     process.env.NEXT_PUBLIC_STUDIO_VOICE_CALL = 'false'
     eq((await route.POST(kind === 'speak' ? ttsRequest({ text: 'Hi.' }) : sttRequest())).status, 404, `C ${kind}: flag off -> 404`)
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]

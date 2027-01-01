@@ -3,14 +3,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import {
+  AlertCircle,
   ArrowRight,
+  CheckCircle2,
   Download,
   FileText,
+  Loader2,
   Maximize2,
   MessageCircleQuestion,
   Minimize2,
   Presentation,
   PlayCircle,
+  RefreshCw,
+  X,
 } from 'lucide-react'
 import {
   PublishedPresenter,
@@ -35,6 +40,94 @@ import { STUDIO_COMP4_HELPER_QA_ENABLED, shouldUseCompanionQaHelper } from '@/li
 import { CompanionQaHelper } from '@/components/publish/companion-qa-helper'
 
 const STUDIO_PUBLISHED = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+
+type PublishedDownloadFormat = 'pdf' | 'pptx'
+
+const DOWNLOAD_MIME: Record<PublishedDownloadFormat, string> = {
+  pdf: 'application/pdf',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+}
+
+type PublishedDownloadState =
+  | { status: 'idle' }
+  | { status: 'preparing'; format: PublishedDownloadFormat }
+  | { status: 'ready'; format: PublishedDownloadFormat; objectUrl: string; filename: string }
+  | { status: 'error'; format: PublishedDownloadFormat; message: string }
+
+const IDLE_DOWNLOAD_STATE: PublishedDownloadState = { status: 'idle' }
+
+function normalizeMimeType(value: string | null | undefined): string {
+  if (!value) return ''
+  return value.split(';')[0]?.trim().toLowerCase() ?? ''
+}
+
+function fallbackDownloadFilename(title: string, format: PublishedDownloadFormat): string {
+  const base = title
+    .replace(/[^a-z0-9]+/gi, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 80)
+  return `${base || 'presentation'}.${format}`
+}
+
+function parseDownloadFilename(
+  disposition: string | null | undefined,
+  title: string,
+  format: PublishedDownloadFormat
+): string {
+  if (disposition) {
+    const utf8Match = /filename\*\s*=\s*UTF-8''([^;\r\n]+)/i.exec(disposition)
+    if (utf8Match?.[1]) {
+      try {
+        const decoded = decodeURIComponent(utf8Match[1].trim()).replace(/[/\\]/g, '_')
+        if (decoded) return decoded
+      } catch {
+        /* ignore malformed RFC 5987 encoding */
+      }
+    }
+    const quotedMatch = /filename\s*=\s*"([^"\r\n]+)"/i.exec(disposition)
+    if (quotedMatch?.[1]) {
+      const cleaned = quotedMatch[1].trim().replace(/[/\\]/g, '_')
+      if (cleaned) return cleaned
+    }
+    const bareMatch = /filename\s*=\s*([^;\r\n]+)/i.exec(disposition)
+    if (bareMatch?.[1]) {
+      const cleaned = bareMatch[1].trim().replace(/^"+|"+$/g, '').replace(/[/\\]/g, '_')
+      if (cleaned) return cleaned
+    }
+  }
+  return fallbackDownloadFilename(title, format)
+}
+
+async function readDownloadErrorMessage(
+  response: Response,
+  format: PublishedDownloadFormat
+): Promise<string> {
+  const label = format.toUpperCase()
+  const contentType = normalizeMimeType(response.headers?.get?.('content-type'))
+  if (contentType === 'application/json') {
+    try {
+      const body = (await response.json()) as { error?: unknown } | null
+      if (typeof body?.error === 'string' && body.error.trim().length > 0 && body.error.trim().length <= 200) {
+        return body.error.trim()
+      }
+    } catch {
+      /* ignore malformed JSON error body */
+    }
+  }
+  if (response.status === 401) {
+    return 'Access expired. Unlock this deck again to download.'
+  }
+  if (response.status === 403) {
+    return `${label} download is disabled for this deck.`
+  }
+  if (response.status === 404) {
+    return 'This published deck is no longer available.'
+  }
+  if (response.status === 504) {
+    return `Preparing the ${label} took too long. Please try again.`
+  }
+  return `Could not prepare the ${label}. Please try again.`
+}
 
 interface PublishedViewerProps {
   title: string
@@ -101,6 +194,36 @@ export function PublishedViewer({
   } | null>(null)
   const slideHash = slideNavigation?.owner === narrationOwner ? slideNavigation.hash : ''
 
+  const [downloadMenuOpen, setDownloadMenuOpen] = useState(false)
+  const [downloadReceipt, setDownloadReceipt] = useState<{
+    owner: typeof narrationOwner; state: PublishedDownloadState
+  } | null>(null)
+  const downloadState = downloadReceipt?.owner === narrationOwner ? downloadReceipt.state : IDLE_DOWNLOAD_STATE
+  const isPreparingDownload = downloadState.status === 'preparing'
+  const downloadInFlightRef = useRef(false)
+  const downloadAbortRef = useRef<AbortController | null>(null)
+  const downloadBlobUrlRef = useRef<string | null>(null)
+  const mountedRef = useRef(true)
+
+  const revokeActiveBlobUrl = useCallback(() => {
+    const activeUrl = downloadBlobUrlRef.current
+    if (activeUrl) {
+      downloadBlobUrlRef.current = null
+      URL.revokeObjectURL(activeUrl)
+    }
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      downloadAbortRef.current?.abort()
+      downloadAbortRef.current = null
+      downloadInFlightRef.current = false
+      revokeActiveBlobUrl()
+    }
+  }, [narrationOwner, revokeActiveBlobUrl])
+
   // The Q&A affordance appears when the owner accepts questions OR has already
   // published answers — a deck with an FAQ and questions since switched off is
   // still worth opening.
@@ -123,6 +246,116 @@ export function PublishedViewer({
   const downloadHref = (format: 'pdf' | 'pptx') => `/api/publish/${slug}/download/${format}`
 
   const canDownload = allowPdf || allowPptx
+
+  const startDownload = useCallback(async (format: PublishedDownloadFormat) => {
+    if (downloadInFlightRef.current) return
+    if (format === 'pdf' && !allowPdf) return
+    if (format === 'pptx' && !allowPptx) return
+
+    const owner = narrationOwner
+    const isCurrent = () => mountedRef.current && narrationOwnerRef.current === owner
+    const expectedMime = DOWNLOAD_MIME[format]
+
+    downloadInFlightRef.current = true
+    revokeActiveBlobUrl()
+
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null
+    downloadAbortRef.current = controller
+    setDownloadReceipt({ owner, state: { status: 'preparing', format } })
+
+    try {
+      const response = await fetch(`/api/publish/${slug}/download/${format}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: expectedMime },
+        ...(controller ? { signal: controller.signal } : {}),
+      })
+      if (!isCurrent()) return
+
+      if (!response.ok || response.status !== 200) {
+        const message = await readDownloadErrorMessage(response, format)
+        if (!isCurrent()) return
+        setDownloadReceipt({ owner, state: { status: 'error', format, message } })
+        return
+      }
+
+      const mime = normalizeMimeType(response.headers?.get?.('content-type'))
+      if (mime !== expectedMime) {
+        setDownloadReceipt({
+          owner,
+          state: {
+            status: 'error',
+            format,
+            message: `Download did not return a valid ${format.toUpperCase()} file. Please try again.`,
+          },
+        })
+        return
+      }
+
+      const blob = await response.blob()
+      if (!isCurrent()) return
+
+      const blobMime = normalizeMimeType(blob?.type)
+      if (!blob || typeof blob.size !== 'number' || blob.size <= 0 || (blobMime && blobMime !== expectedMime)) {
+        setDownloadReceipt({
+          owner,
+          state: {
+            status: 'error',
+            format,
+            message: `Download did not return a valid ${format.toUpperCase()} file. Please try again.`,
+          },
+        })
+        return
+      }
+
+      const filename = parseDownloadFilename(
+        response.headers?.get?.('content-disposition'),
+        title,
+        format
+      )
+      revokeActiveBlobUrl()
+      const objectUrl = URL.createObjectURL(blob)
+      if (!isCurrent()) {
+        URL.revokeObjectURL(objectUrl)
+        return
+      }
+      downloadBlobUrlRef.current = objectUrl
+      setDownloadReceipt({
+        owner,
+        state: { status: 'ready', format, objectUrl, filename },
+      })
+    } catch {
+      if (!isCurrent() || controller?.signal.aborted) return
+      setDownloadReceipt({
+        owner,
+        state: {
+          status: 'error',
+          format,
+          message: `Could not reach the download service for ${format.toUpperCase()}. Please try again.`,
+        },
+      })
+    } finally {
+      if (downloadAbortRef.current === controller) {
+        downloadAbortRef.current = null
+        downloadInFlightRef.current = false
+      }
+    }
+  }, [allowPdf, allowPptx, narrationOwner, revokeActiveBlobUrl, slug, title])
+
+  const handleDownloadLinkClick = useCallback(
+    (event: React.MouseEvent<HTMLAnchorElement>, format: PublishedDownloadFormat) => {
+      event.preventDefault()
+      setDownloadMenuOpen(false)
+      if (downloadInFlightRef.current) return
+      void startDownload(format)
+    },
+    [startDownload]
+  )
+
+  const handleDismissDownload = useCallback(() => {
+    revokeActiveBlobUrl()
+    setDownloadReceipt(null)
+  }, [revokeActiveBlobUrl])
 
   // Ask once whether this deck can narrate. A 404 is the ordinary answer for a
   // deck with narration off, so it is not treated as an error.
@@ -189,31 +422,45 @@ export function PublishedViewer({
             </button>
           )}
           {canDownload && (
-            <DropdownMenu>
+            <DropdownMenu
+              open={downloadMenuOpen && !isPreparingDownload}
+              onOpenChange={(open) => setDownloadMenuOpen(isPreparingDownload ? false : open)}
+            >
               <DropdownMenuTrigger asChild>
                 <button
+                  type="button"
+                  disabled={isPreparingDownload}
                   className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white"
-                  title="Download this presentation"
-                  aria-label={STUDIO_PUBLISHED ? 'Download this presentation' : undefined}
+                  title={isPreparingDownload ? 'Preparing download…' : 'Download this presentation'}
+                  aria-label={STUDIO_PUBLISHED ? (isPreparingDownload ? 'Preparing download…' : 'Download this presentation') : undefined}
+                  aria-busy={isPreparingDownload || undefined}
                 >
-                  <Download className="h-4 w-4" />
-                  <span>Download</span>
+                  {isPreparingDownload ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                  <span>{isPreparingDownload ? 'Preparing download…' : 'Download'}</span>
                 </button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-48" data-studio-v4-shell={STUDIO_PUBLISHED} data-studio-published-menu={STUDIO_PUBLISHED}>
                 {allowPdf && (
-                  <DropdownMenuItem asChild className="cursor-pointer">
-                    {/* Plain anchor: hits the server gate, which streams the file
-                        back with Content-Disposition (no client-side conversion) */}
-                    <a href={downloadHref('pdf')}>
+                  <DropdownMenuItem asChild disabled={isPreparingDownload} className="cursor-pointer">
+                    {/* Intercepted same-origin fetch so slow downloads show progress
+                        and errors stay inline without navigating off the slide */}
+                    <a
+                      href={downloadHref('pdf')}
+                      aria-disabled={isPreparingDownload || undefined}
+                      onClick={(event) => handleDownloadLinkClick(event, 'pdf')}
+                    >
                       <FileText className="mr-2 h-4 w-4" />
                       <span>Download as PDF</span>
                     </a>
                   </DropdownMenuItem>
                 )}
                 {allowPptx && (
-                  <DropdownMenuItem asChild className="cursor-pointer">
-                    <a href={downloadHref('pptx')}>
+                  <DropdownMenuItem asChild disabled={isPreparingDownload} className="cursor-pointer">
+                    <a
+                      href={downloadHref('pptx')}
+                      aria-disabled={isPreparingDownload || undefined}
+                      onClick={(event) => handleDownloadLinkClick(event, 'pptx')}
+                    >
                       <Presentation className="mr-2 h-4 w-4" />
                       <span>Download as PPTX</span>
                     </a>
@@ -256,6 +503,89 @@ export function PublishedViewer({
           )}
         </div>
       </header>
+
+      {downloadState.status === 'preparing' && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-published-download-state="preparing"
+          className="flex-shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200"
+        >
+          <div className="flex items-center gap-2">
+            <Loader2 className="h-3.5 w-3.5 flex-shrink-0 animate-spin text-indigo-600 dark:text-indigo-400" />
+            <span>
+              Preparing download… ({downloadState.format.toUpperCase()})
+            </span>
+          </div>
+        </div>
+      )}
+
+      {downloadState.status === 'ready' && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-published-download-state="ready"
+          className="flex-shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-emerald-200 bg-emerald-50 px-4 py-2 text-xs text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-100"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <CheckCircle2 className="h-3.5 w-3.5 flex-shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span className="truncate">
+              {downloadState.format.toUpperCase()} ready: {downloadState.filename}
+            </span>
+          </div>
+          <div className="flex flex-shrink-0 items-center gap-2">
+            <a
+              href={downloadState.objectUrl}
+              download={downloadState.filename}
+              data-published-download-save={downloadState.format}
+              className="inline-flex items-center gap-1.5 rounded-md bg-emerald-700 px-2.5 py-1 text-xs font-medium text-white transition-colors hover:bg-emerald-800 dark:bg-emerald-600 dark:hover:bg-emerald-500"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Save {downloadState.format.toUpperCase()}</span>
+            </a>
+            <button
+              type="button"
+              onClick={handleDismissDownload}
+              className="rounded-md p-1 text-emerald-800 transition-colors hover:bg-emerald-100 dark:text-emerald-200 dark:hover:bg-emerald-900"
+              aria-label="Dismiss download notice"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {downloadState.status === 'error' && (
+        <div
+          role="alert"
+          data-published-download-state="error"
+          className="flex-shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-red-200 bg-red-50 px-4 py-2 text-xs text-red-900 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-100"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <AlertCircle className="h-3.5 w-3.5 flex-shrink-0 text-red-600 dark:text-red-400" />
+            <span className="min-w-0 break-words">{downloadState.message}</span>
+          </div>
+          <div className="flex flex-shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void startDownload(downloadState.format)}
+              data-published-download-retry={downloadState.format}
+              className="inline-flex items-center gap-1.5 rounded-md border border-red-300 bg-white px-2.5 py-1 text-xs font-medium text-red-800 transition-colors hover:bg-red-100 dark:border-red-800 dark:bg-red-950 dark:text-red-100 dark:hover:bg-red-900"
+            >
+              <RefreshCw className="h-3.5 w-3.5" />
+              <span>Retry {downloadState.format.toUpperCase()}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDismissDownload}
+              className="rounded-md p-1 text-red-800 transition-colors hover:bg-red-100 dark:text-red-200 dark:hover:bg-red-900"
+              aria-label="Dismiss download error"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Stage + Q&A. The panel NARROWS the stage rather than covering it, so a
           cited slide stays visible when the reader clicks its citation. */}

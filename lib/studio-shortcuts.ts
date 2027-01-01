@@ -42,7 +42,7 @@ export const STUDIO_SHORTCUT_GROUPS: readonly StudioShortcutGroup[] = [
       { id: 'edit', label: 'Edit mode', keys: 'E' },
       { id: 'grid', label: 'Alignment grid', keys: 'G' },
       { id: 'borders', label: 'Element borders', keys: 'B' },
-      { id: 'strip', label: 'Show or hide the slide strip', keys: 'Esc' },
+      { id: 'edit-leave', label: 'Leave edit mode', keys: 'Esc' },
       { id: 'save', label: 'Save now (in edit mode)', keys: '⌘ / Ctrl + S' },
     ],
   },

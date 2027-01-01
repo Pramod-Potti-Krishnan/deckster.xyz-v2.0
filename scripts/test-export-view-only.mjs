@@ -49,6 +49,10 @@ function load(text, shims) {
     process: sandboxProcess,
     console,
     URL,
+    Headers,
+    ReadableStream,
+    Uint8Array,
+    AbortSignal,
     require(id) {
       if (id in shims) return shims[id]
       throw new Error(`Unexpected dependency ${id}`)
@@ -63,11 +67,28 @@ const lib = load(libSource, {})
 
 // ---- stubs shared by both export paths -----------------------------------------
 const captured = []
+let upstreamOverride = null
+function makeStream(bytes) {
+  let sent = false
+  return new ReadableStream({
+    pull(controller) {
+      if (!sent) { sent = true; controller.enqueue(bytes); }
+      else controller.close()
+    },
+  })
+}
 const fetchStub = (url, init) => {
   captured.push({ url, init })
+  if (upstreamOverride) return Promise.resolve(upstreamOverride(url, init))
+  const isPdf = String(url).endsWith('/pdf')
+  const contentType = isPdf
+    ? 'application/pdf'
+    : 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
   return Promise.resolve({
     ok: true,
-    body: {},
+    status: 200,
+    headers: new Headers({ 'Content-Type': contentType }),
+    body: makeStream(new Uint8Array([0x25, 0x50, 0x44, 0x46])),
     blob: () => Promise.resolve({}),
     text: () => Promise.resolve(''),
   })
@@ -247,6 +268,30 @@ await run('publish route: slide_count fallback (0 -> 1) and gating are untouched
   const res = await noPdf.GET({}, { params: Promise.resolve({ slug: 's', format: 'pdf' }) })
   assert.equal(res.status, 403)
   assert.equal(captured.length, 0)
+  // Piece 013 (CA2-2359 §B.5): invalid upstream status or wrong Content-Type is rejected with 502
+  try {
+    upstreamOverride = () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'Content-Type': 'text/html; charset=utf-8' }),
+      body: makeStream(new Uint8Array([60, 104, 116, 109, 108, 62])),
+      text: () => Promise.resolve('<html>error</html>'),
+    })
+    const wrongMime = await mod.GET({}, { params: Promise.resolve({ slug: 's', format: 'pdf' }) })
+    assert.equal(wrongMime.status, 502)
+
+    upstreamOverride = () => ({
+      ok: true,
+      status: 206,
+      headers: new Headers({ 'Content-Type': 'application/pdf' }),
+      body: makeStream(new Uint8Array([1, 2, 3])),
+      text: () => Promise.resolve(''),
+    })
+    const partial = await mod.GET({}, { params: Promise.resolve({ slug: 's', format: 'pdf' }) })
+    assert.equal(partial.status, 502)
+  } finally {
+    upstreamOverride = null
+  }
   setFlag(undefined)
 })
 

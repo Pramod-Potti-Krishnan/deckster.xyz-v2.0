@@ -83,6 +83,7 @@ const contracts = load('../lib/composer-library.ts')
 const env = {}
 let upstream = []
 let ownedSession = true
+let userApproved = true
 const route = load('../app/api/composer-library/[...path]/route.ts', {
   process: { env },
   fetch: async (url, options) => {
@@ -92,12 +93,18 @@ const route = load('../app/api/composer-library/[...path]/route.ts', {
 }, {
   '@/lib/service-url': serviceUrl,
   'next/server': { NextResponse: Response },
-  'next-auth': { getServerSession: async () => ({ user: { email: 'owner@example.test' } }) },
+  'next-auth': { getServerSession: async () => ({ user: { id: 'trusted-user', email: 'owner@example.test' } }) },
   '@/lib/auth-options': { authOptions: {} },
   '@/lib/prisma': { prisma: {
-    user: { findUnique: async () => ({ id: 'trusted-user' }) },
+    user: { findUnique: async () => ({ id: 'trusted-user', approved: userApproved }) },
     chatSession: { findFirst: async query => ownedSession ? { id: query.where.id } : null },
   } },
+  '@/lib/api-hardening': {
+    requireApprovedUser: async () =>
+      userApproved
+        ? null
+        : Response.json({ error: 'account_pending_approval' }, { status: 403, headers: { 'Cache-Control': 'no-store' } }),
+  },
   '@/lib/composer-long-brief': brief,
   '@/lib/composer-library': contracts,
   ...siblings,
@@ -168,6 +175,15 @@ for (const value of [undefined, 'false', '', '1', 'TRUE', 'True', ' true', 'true
 }
 console.log(`flag-off proxy digest: ${proxyDigest} (${corpus.length * 2} requests)`)
 check(assert.equal, proxyDigest, BASE_PROXY_DIGEST, 'flag-off proxy answers must equal the base')
+
+// Piece 002 (CA2-2378 §A): unapproved user is refused 403 with zero upstream calls
+userApproved = false
+setEnv({ [FLAG]: 'true', NEXT_PUBLIC_COMPOSER_STAGE1B_NEW_TOPIC_ENABLED: 'true' })
+const unapprovedRes = await send('POST', USE, withBrief(text))
+check(assert.equal, unapprovedRes.status, 403)
+check(assert.equal, unapprovedRes.json.error, 'account_pending_approval')
+check(assert.equal, unapprovedRes.upstream.length, 0)
+userApproved = true
 
 // Flag off: today's limits, stated outright.
 setEnv({ NEXT_PUBLIC_COMPOSER_STAGE1B_NEW_TOPIC_ENABLED: 'true' })

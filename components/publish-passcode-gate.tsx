@@ -10,6 +10,32 @@ import './studio-published-viewer.css'
 
 const STUDIO_PUBLISHED = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
 
+function parseRetryAfterMinutes(headerValue: string | null | undefined): number | null {
+  if (typeof headerValue !== 'string') return null
+  const trimmed = headerValue.replace(/^[ \t]+|[ \t]+$/g, '')
+  if (!/^[0-9]+$/.test(trimmed)) return null
+  const seconds = Number(trimmed)
+  if (!Number.isSafeInteger(seconds) || seconds <= 0) return null
+  return Math.ceil(seconds / 60)
+}
+
+function formatUnlockError(response: Pick<Response, 'status' | 'headers'>): string {
+  if (response.status === 401) {
+    return 'Incorrect passcode. Please try again.'
+  }
+  if (response.status === 429) {
+    const minutes = parseRetryAfterMinutes(response.headers?.get?.('Retry-After'))
+    if (minutes === null) {
+      return 'Too many attempts. Try again later.'
+    }
+    return `Too many attempts. Try again in ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}.`
+  }
+  if (response.status === 503) {
+    return 'Passcode checks are temporarily unavailable. Try again later.'
+  }
+  return 'Something went wrong. Please try again.'
+}
+
 interface PublishPasscodeGateProps {
   slug: string
   title: string
@@ -41,7 +67,7 @@ export function PublishPasscodeGate({ slug, title }: PublishPasscodeGateProps) {
         router.refresh()
         return
       }
-      setError(response.status === 401 ? 'Incorrect passcode. Please try again.' : 'Something went wrong. Please try again.')
+      setError(formatUnlockError(response))
     } catch {
       setError('Something went wrong. Please try again.')
     } finally {

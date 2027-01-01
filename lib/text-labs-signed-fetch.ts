@@ -100,6 +100,32 @@ function sleepFor(ms: number, signal?: AbortSignal | null): Promise<void> {
   })
 }
 
+async function awaitHeader(
+  cache: TextLabsTokenCache,
+  signal?: AbortSignal | null,
+): Promise<Record<string, string>> {
+  const pending = cache.header()
+  if (!signal) return pending
+  // Avoid unhandled rejections if this caller aborts before a custom cache rejects.
+  pending.catch(() => {})
+  let onAbort: (() => void) | null = null
+  try {
+    return await Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        if (signal.aborted) {
+          reject(abortError())
+          return
+        }
+        onAbort = () => reject(abortError())
+        signal.addEventListener?.('abort', onAbort, { once: true })
+      }),
+    ])
+  } finally {
+    if (onAbort) signal.removeEventListener?.('abort', onAbort)
+  }
+}
+
 /**
  * fetch for Text Labs' two paid routes: adds the token header; on a 401 with a re-mint code, mints again and resends ONCE (same
  * request, so the same X-Generation-Attempt-ID); on a 429 RATE_LIMITED, waits detail.retry_after_seconds (at most 30 s) and resends
@@ -112,10 +138,15 @@ export function createTextLabsSignedFetch(deps: {
 }): (url: string, init?: RequestInit) => Promise<Response> {
   const sleep = deps.sleep ?? sleepFor
   return async (url, init = {}) => {
-    const send = async () => deps.fetchImpl(url, {
-      ...init,
-      headers: { ...(init.headers as Record<string, string> | undefined), ...(await deps.cache.header()) },
-    })
+    const send = async () => {
+      if (init.signal?.aborted) throw abortError()
+      const authHeaders = await awaitHeader(deps.cache, init.signal)
+      if (init.signal?.aborted) throw abortError()
+      return deps.fetchImpl(url, {
+        ...init,
+        headers: { ...(init.headers as Record<string, string> | undefined), ...authHeaders },
+      })
+    }
     const response = await send()
     if (response.status === 401) {
       const { code } = await readTextLabsGateError(response)

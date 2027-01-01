@@ -1,12 +1,6 @@
-import { track } from "@vercel/analytics"
-
 /**
- * Central registry of CTA locations so event names stay consistent in the
- * Vercel dashboard. Add to the union when instrumenting a new button —
- * don't pass ad-hoc strings at call sites.
- *
- * Note: custom events require a Vercel Pro plan; on Hobby these calls no-op
- * harmlessly while pageviews still record.
+ * Central registry of CTA locations kept for call-site type compatibility.
+ * Activity tracking is turned off (piece 075); helpers below are inert no-ops.
  */
 export type CtaLocation =
   | "header_build_deck"
@@ -40,10 +34,10 @@ export type CtaLocation =
   | "v3_menu"
   | "v3_realdeck_open"
 
-export function trackCta(location: CtaLocation, props?: Record<string, string>) {
-  track("cta_click", { location, ...props })
+export function trackCta(_location: CtaLocation, _props?: Record<string, string>): void {
+  // Activity tracking is disabled; keep call sites inert.
 }
 
-export function trackSlideView(slide: string, index: number) {
-  track("slide_view", { slide, index })
+export function trackSlideView(_slide: string, _index: number): void {
+  // Activity tracking is disabled; keep call sites inert.
 }

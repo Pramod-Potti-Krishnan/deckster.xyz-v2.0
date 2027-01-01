@@ -5,6 +5,7 @@
 // base's file byte for byte (scripts/test-studio-narration-extra.mjs proves it). Plain node, no imports, nothing read from disk or git here.
 
 export const NARRATION_EXTRA_FLAGS = ['NARRATION_EXTRA_FACTS_ENABLED', 'NARRATION_NOTES_ONCE_ENABLED']
+import { stripBlockA } from './studio-block-a-strip.mjs' // BLOCK-A-JOIN: peel Block A on app/api/narration/speak/route.ts for narration-router pin without touching test-studio-narration-router.mjs
 /** uat when this change was made (origin/uat f1117be7). */
 export const NARRATION_EXTRA_BASE_COMMIT = 'f1117be77673ae882514a4d47887488d090bbcf7'
 const MARKER_RE = /(?<![\w-])NARRATION-EXTRA(?![\w-])/
@@ -55,6 +56,7 @@ export function stripNarrationExtra(rel, text) {
     const before = text.slice(0, at), after = text.slice(at + NARRATION_EXTRA_ENV_BLOCK.length)
     return (before.endsWith('\n\n') ? before.slice(0, -1) : before) + after
   }
+  if (rel === 'app/api/narration/speak/route.ts') return stripBlockA(rel, text) // BLOCK-A-JOIN
   if (!Object.hasOwn(NARRATION_EXTRA_REWRITES, rel)) return text
   let out = text
   for (const [has, was] of NARRATION_EXTRA_REWRITES[rel]) out = out.replace(has, () => was)

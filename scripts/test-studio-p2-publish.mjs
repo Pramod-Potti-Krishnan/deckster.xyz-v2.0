@@ -36,6 +36,7 @@ import { BASE_COMMIT, P2_FILES, P2_NEW_FILES, P2_PAIRS, stripP2Publish } from '.
 import { stripP2Polish } from './studio-p2-polish-strip.mjs'
 import { stripStudioLocalFonts } from './studio-local-fonts-strip.mjs' // PL-1-LOCAL-FONTS
 import { stripAuditConsole } from './studio-audit-console-strip.mjs' // LATER-CHANGES: registry read (AUDIT-CONSOLE)
+import { stripBlockA } from './studio-block-a-strip.mjs' // LATER-CHANGES: registry read (BLOCK-A-JOIN): exact Block A hunks come out innermost before older byte pins
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BASE = process.env.P2_PUBLISH_BASE || BASE_COMMIT
@@ -58,7 +59,7 @@ const CSS = 'components/studio-publish.css'
 const ROUTES_WITH_RECORD = ['app/api/publish/route.ts', 'app/api/publish/by-session/[sessionId]/route.ts', 'app/api/publish/[slug]/route.ts', 'app/api/publish/[slug]/rotate/route.ts']
 
 // the Pass 2 polish change (scripts/test-studio-p2-polish.mjs) is put back out first: this test holds the files as this page's change left them
-const read = rel => stripP2Polish(rel, stripVoiceCore(rel, stripPl70StepBB3a(rel, stripStudioComp3Tile(rel, fs.readFileSync(path.join(root, rel), 'utf8'))))) // LATER-CHANGES: registry read (PL-70-STEPB-B3A): innermost, so the older strips see the file as it was before this change
+const read = rel => stripP2Polish(rel, stripVoiceCore(rel, stripPl70StepBB3a(rel, stripStudioComp3Tile(rel, stripBlockA(rel, fs.readFileSync(path.join(root, rel), 'utf8')))))) // LATER-CHANGES: registry read (BLOCK-A-JOIN + PL-70-STEPB-B3A): innermost, so the older strips see the file as it was before Block A
 const baseOf = rel => execFileSync('git', ['show', `${BASE}:${rel}`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
 const sha = text => crypto.createHash('sha256').update(text).digest('hex')
 const ser = value => JSON.stringify(value, (key, item) => typeof item === 'function' ? '[fn]' : item === undefined ? '__undefined__' : item)

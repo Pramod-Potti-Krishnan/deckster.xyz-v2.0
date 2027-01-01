@@ -9,14 +9,13 @@
  * - Missing fe_stripe_webhook_events (P2021): fail closed, 500, so Stripe retries once the migration is applied.
  * - B6: the tier comes from the price (lib/stripe/subscription-plan.ts, the STRIPE_*_PRICE_ID map). An active
  *   subscription whose price is unknown is never granted a tier: logged, nothing written, 500 (Stripe retries).
- * - B8: a top-up is credited only when payment_status is paid (and on async_payment_succeeded). With
- *   STUDIO_BILLING_COUPON_TIER_HARDENING on, each refund (by refund id) and dispute (by dispute id) of a top-up
- *   claws back its share, capped in total at the credited amount (user row locked); the balance may go negative.
+ * - B8: a top-up is credited only when payment_status is paid (and on async_payment_succeeded). Each refund (by
+ *   refund id) and dispute (by dispute id) of a top-up claws back its share unconditionally inside the same
+ *   transaction, capped in total at the credited amount (user row locked); the balance may go negative.
  */
 import type Stripe from 'stripe'
 import { tryResolveStripeSubscriptionPlan } from '@/lib/stripe/subscription-plan'
 import {
-  isCouponTierHardeningOn,
   isMissingTable,
   isStaleSubscriptionEvent,
   isTopupPaid,
@@ -104,9 +103,7 @@ async function dispatch(event: Stripe.Event, tx: Tx, deps: StripeWebhookDeps) {
       return handleInvoice(event.data.object as Stripe.Invoice, 'failed', tx)
     case 'charge.refunded':
     case 'charge.dispute.created':
-      if (isCouponTierHardeningOn(deps.env)) return handleClawback(event, tx, deps)
-      console.log(`Unhandled event type: ${event.type}`)
-      return
+      return handleClawback(event, tx, deps)
     default:
       console.log(`Unhandled event type: ${event.type}`)
   }

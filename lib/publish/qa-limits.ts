@@ -11,6 +11,7 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { isIP } from 'node:net'
 
 /**
  * Per-visitor limits. Deliberately tighter than the per-deck caps: one visitor
@@ -96,17 +97,23 @@ export function hashAskerIp(ip: string): string {
 }
 
 /**
- * Best-effort client IP. Behind Vercel, `x-forwarded-for` is set by the proxy;
- * the FIRST entry is the client. Falls back to a constant, which fails SAFE:
- * unknown callers share one bucket and collectively hit the limit sooner.
+ * Client IP from the trusted, overwriting deployment proxy header.
+ *
+ * On Vercel, `x-vercel-forwarded-for` is overwritten by the edge proxy with the
+ * single connecting client address. Caller-supplied headers such as
+ * `x-forwarded-for` and `x-real-ip` are never used. Accepts only one validated
+ * IP literal (IPv4 or IPv6, with no lists, ports, or zone identifiers);
+ * anything missing or invalid falls back to the shared `'unknown'` bucket so
+ * untrusted traffic fails safe and hits limits sooner.
  */
 export function clientIpFrom(headers: Headers): string {
-  const forwarded = headers.get('x-forwarded-for')
-  if (forwarded) {
-    const first = forwarded.split(',')[0]?.trim()
-    if (first) return first
+  const raw = headers.get('x-vercel-forwarded-for')
+  if (!raw) return 'unknown'
+  const candidate = raw.trim()
+  if (!candidate || candidate.includes('%') || isIP(candidate) === 0) {
+    return 'unknown'
   }
-  return headers.get('x-real-ip')?.trim() || 'unknown'
+  return candidate.toLowerCase()
 }
 
 /** 43 unguessable chars. The raw token never touches the database. */

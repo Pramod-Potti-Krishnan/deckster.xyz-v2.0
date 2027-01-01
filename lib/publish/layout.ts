@@ -292,13 +292,14 @@ export async function getSnapshotSlideCountWithRetry(
 const PRESENTATION_JSON_TIMEOUT_MS = 30000
 
 export async function getPresentationJson(
-  presentationId: string
+  presentationId: string,
+  timeoutMs: number = PRESENTATION_JSON_TIMEOUT_MS
 ): Promise<Record<string, unknown> | null> {
   try {
     const authHeaders = layoutServerAuthHeaders() // ROW5-SERVER-AUTH
     const response = await fetch(
       `${getLayoutServiceBaseUrl()}/api/presentations/${presentationId}`,
-      { signal: AbortSignal.timeout(PRESENTATION_JSON_TIMEOUT_MS), ...(Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {}) } // ROW5-SERVER-AUTH
+      { signal: AbortSignal.timeout(timeoutMs), ...(Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {}) } // ROW5-SERVER-AUTH
     )
     if (!response.ok) return null
     const data = await response.json()

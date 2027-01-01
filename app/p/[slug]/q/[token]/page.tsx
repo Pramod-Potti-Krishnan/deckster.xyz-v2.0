@@ -4,7 +4,7 @@ import { notFound } from 'next/navigation'
 import { prisma } from '@/lib/prisma'
 import { unlockCookieName, verifyUnlockCookie } from '@/lib/publish/passcode'
 import { hashFollowUpToken } from '@/lib/publish/qa-limits'
-import { serializeThreadForAsker } from '@/lib/publish/qa-serialize'
+import { allowMachineAnswerInThread, serializeThreadForAsker } from '@/lib/publish/qa-serialize'
 import { PublishPasscodeGate } from '@/components/publish-passcode-gate'
 import { PublishedQuestionView } from '@/components/published-question-view'
 
@@ -51,10 +51,12 @@ export default async function ThreadPage({ params }: ThreadPageProps) {
   if (!question || question.publishedDeckId !== deck.id) notFound()
 
   const ownerName = deck.user?.name?.trim() || 'the deck owner'
+  const allowMachineAnswer = allowMachineAnswerInThread(question, deck)
   const thread = serializeThreadForAsker(question, {
     slug,
     citeWebSources: deck.qaCiteWebSources,
     ownerName,
+    allowMachineAnswer,
   })
 
   // Read receipt for the owner. Never worth failing the page for.

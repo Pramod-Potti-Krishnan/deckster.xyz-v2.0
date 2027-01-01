@@ -890,28 +890,65 @@ const spokenSource = fs.readFileSync(
 const speakRouteSource = fs.readFileSync(
   new URL('../app/api/narration/speak/route.ts', import.meta.url), 'utf8');
 
-test('the speak endpoint NEVER synthesises caller-supplied text', () => {
-  // A public endpoint that speaks arbitrary text is a free TTS service on
-  // somebody else's wallet. The words are always ours: a constant in the
-  // codebase, or an answer this deck already produced and stored.
+function runClosedSpeakRoute() {
+  const mod = { exports: {} };
+  const js = ts.transpileModule(speakRouteSource, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  let moduleReads = 0;
+  let bodyReads = 0;
+  vm.runInNewContext(js, {
+    module: mod,
+    exports: mod.exports,
+    require(id) {
+      if (id === 'next/server') {
+        return {
+          NextResponse: class {
+            static json(body, init = {}) {
+              return { status: init.status ?? 200, body, headers: new Headers(init.headers) };
+            }
+          },
+        };
+      }
+      moduleReads += 1;
+      throw new Error(`Unexpected import ${id} in closed POST /api/narration/speak`);
+    },
+    process: { env: {} },
+    console,
+    Headers,
+  });
+  const trapReq = {
+    headers: { get() { bodyReads += 1; throw new Error('speak must not read headers'); } },
+    json() { bodyReads += 1; throw new Error('speak must not read body'); },
+    text() { bodyReads += 1; throw new Error('speak must not read text'); },
+  };
+  return Promise.resolve(mod.exports.POST(trapReq)).then((res) => ({ res, moduleReads, bodyReads }));
+}
+
+test('the speak endpoint NEVER synthesises caller-supplied text (Piece 005: closed 404, zero reads)', async () => {
+  // Piece 005 (CA2-2359 §B.3): public speech synthesis is closed and returns 404
+  // before parsing request input or touching DB, storage, or vendor TTS.
   assert.ok(
-    !/body\.text|body\.answer\b/.test(speakRouteSource),
-    'the caller can supply the words to be spoken'
+    !/body\.text|body\.answer\b|prisma|getMedia|putMedia|speakAnswer|speakFixedLine/.test(speakRouteSource),
+    'closed speak route must not parse caller text or touch DB/storage/TTS'
   );
-  assert.ok(speakRouteSource.includes('body.questionId'), 'answers are not looked up by id');
-  assert.ok(
-    /findFirst\([\s\S]{0,200}publishedDeckId: deck\.id/.test(speakRouteSource),
-    'a question id from another deck could be spoken here'
-  );
+  const { res, moduleReads, bodyReads } = await runClosedSpeakRoute();
+  assert.equal(res.status, 404, 'POST /api/narration/speak must return 404');
+  assert.equal(res.body?.error, 'Not found', 'POST /api/narration/speak must answer Not found');
+  assert.equal(moduleReads, 0, 'closed speak route must not load DB/presentation/service modules');
+  assert.equal(bodyReads, 0, 'closed speak route must not read request body/headers');
 });
 
-test('only voices measured fast enough may speak answers', () => {
+test('only voices measured fast enough may speak answers (Piece 005: route closed 404 with zero reads)', async () => {
   assert.ok(spokenSource.includes('canSpeakLiveAnswers'));
   assert.ok(
     /if \(!canSpeakAnswers\(voiceId\)\) return null/.test(spokenSource),
     'a slow voice can still be asked to answer live'
   );
-  assert.ok(speakRouteSource.includes('canSpeakAnswers'), 'the route does not enforce it');
+  const { res, moduleReads, bodyReads } = await runClosedSpeakRoute();
+  assert.equal(res.status, 404, 'POST /api/narration/speak must stay closed with 404');
+  assert.equal(moduleReads, 0);
+  assert.equal(bodyReads, 0);
 });
 
 test('spoken answers are NOT cached, fixed lines are', () => {
@@ -927,10 +964,11 @@ test('spoken answers are NOT cached, fixed lines are', () => {
   assert.ok(fixedFn.includes('getMedia') && fixedFn.includes('putMedia'));
 });
 
-test('a failed announcement never stops the presentation', () => {
+test('a failed announcement never stops the presentation (Piece 005: visual notice, zero /api/narration/speak)', () => {
   const fixedFn = spokenSource.slice(spokenSource.indexOf('export async function speakFixedLine'));
   assert.ok(/catch \(error\)[\s\S]{0,200}return null/.test(fixedFn));
-  assert.ok(/on-screen notice/.test(presenterSource), 'no written fallback for the announcement');
+  assert.ok(!presenterSource.includes('/api/narration/speak'), 'PublishedPresenter must not fetch /api/narration/speak');
+  assert.ok(/setAnnounced\(true\)/.test(presenterSource), 'visual running-long notice must remain wired');
 });
 
 test('the run always ends on the closing, not on the last slide', () => {
@@ -956,17 +994,16 @@ test('the closing rides in the same content-addressed ledger', () => {
   assert.ok(renderRouteSource.includes("variant: 'closing'"));
 });
 
-test('a defer is never read aloud as if it were an answer', () => {
-  // Only an answered question is queued for speaking; a defer is shown in
-  // words, which is what a defer is.
-  assert.ok(/\(questionTime \|\| asking === 'presenter'\) && next\.answer/.test(questionSource));
+test('a defer is never read aloud as if it were an answer (Piece 005: text-only, zero speech queuing)', () => {
+  // Piece 005 (CA2-2359 §B.3): neither answers nor defers are queued for speech.
+  assert.ok(!/onQueueForPresenter\(/.test(questionSource), 'PresenterQuestion must not queue replies for speech');
+  assert.ok(/asked\.deferred/.test(questionSource), 'deferred message must render in text');
 });
 
-test('the same answer is never spoken twice', () => {
-  // Each queued answer is removed from the queue as it finishes, and recorded
-  // as spoken so the panel reveals it rather than replaying it.
-  assert.ok(/setQueued\(\(prev\) => prev\.slice\(1\)\)/.test(presenterSource));
-  assert.ok(/setSpokenAnswerIds/.test(presenterSource));
+test('the same answer is never spoken twice (Piece 005: presenter never speaks or queues answers)', () => {
+  // Piece 005 (CA2-2359 §B.3): PublishedPresenter passes canSpeak={false} and never fetches /api/narration/speak.
+  assert.ok(/canSpeak=\{false\}/.test(presenterSource), 'PublishedPresenter must pass canSpeak={false}');
+  assert.ok(!presenterSource.includes('/api/narration/speak'), 'PublishedPresenter must make zero /api/narration/speak calls');
 });
 
 // ---------------------------------------------------------------------------
@@ -1125,38 +1162,30 @@ test('the panel is on the RIGHT, not centred', () => {
   assert.ok(!/<aside[^>]*justify-center/.test(questionSource));
 });
 
-test('a WRITTEN answer never pauses the presentation', () => {
-  // The whole point of the two modes: one interrupts, one does not.
+test('a WRITTEN answer never pauses the presentation (Piece 005: all replies stay written text mode)', () => {
+  // Piece 005 (CA2-2359 §B.3): PresenterQuestion stays in text mode and never queues speech.
   assert.ok(/'written' \| 'presenter'/.test(questionSource));
-  // Queued only when the presenter is meant to say it — mid-deck that means the
-  // "presenter" mode, and after the deck it means question time.
-  assert.ok(
-    /if \(\(questionTime \|\| asking === 'presenter'\) && next\.answer\) onQueueForPresenter/.test(
-      questionSource
-    ),
-    'written answers are queued for speaking'
-  );
+  assert.ok(/mode:\s*'written'/.test(questionSource), 'replies must stay in written mode');
+  assert.ok(!/onQueueForPresenter\(/.test(questionSource), 'replies must never be queued for speaking');
 });
 
-test('a spoken answer waits for the END of the slide', () => {
-  // Interrupting a thought to answer something else costs the thought and does
-  // not make the answer better.
-  assert.ok(/ANSWER_AT_SLIDE_END/.test(presenterSource));
-  const advance = presenterSource.slice(presenterSource.indexOf('const advance = () =>'));
-  assert.ok(/queuedRef\.current\.length > 0/.test(advance.slice(0, 400)));
+test('a spoken answer waits for the END of the slide (Piece 005: no spoken-answer queue at slide end)', () => {
+  // Piece 005 (CA2-2359 §B.3): answers display immediately in text; slide advance never pauses for spoken answers.
+  assert.ok(/canSpeak=\{false\}/.test(presenterSource));
+  assert.ok(!presenterSource.includes('/api/narration/speak'), 'no /api/narration/speak fetch on slide end');
 });
 
-test('the question is SENT immediately, not at the boundary', () => {
-  // The rest of the slide is spent working on the answer rather than making the
-  // asker wait for it afterwards.
+test('the question is SENT immediately, not at the boundary (Piece 005: immediate /ask to text reply)', () => {
+  // Piece 005 (CA2-2359 §B.3): submit posts straight to /ask and renders immediately via setAsked(next).
   const submit = questionSource.slice(questionSource.indexOf('const submit'));
-  assert.ok(submit.indexOf('/ask') < submit.indexOf('onQueueForPresenter'));
+  assert.ok(submit.indexOf('/ask') !== -1 && submit.indexOf('setAsked(next)') > submit.indexOf('/ask'));
+  assert.ok(!submit.includes('onQueueForPresenter('), 'submit must not queue for presenter speech');
 });
 
-test('nothing about a spoken answer is shown until it has been said', () => {
-  // Reading the answer while the presenter says it means doing neither.
-  assert.ok(/const hidden = asked\.mode === 'presenter' && !alreadySpoken/.test(questionSource));
-  assert.ok(/asked\.answer && !hidden/.test(questionSource));
+test('nothing about a spoken answer is shown until it has been said (Piece 005: text reply shown immediately)', () => {
+  // Piece 005 (CA2-2359 §B.3): no spoken-answer hiding gate remains; AnswerBody renders as soon as asked.answer arrives.
+  assert.ok(!/const hidden = asked\.mode === 'presenter'/.test(questionSource), 'spoken-answer hiding gate must be gone');
+  assert.ok(/\{asked\.answer && \(/.test(questionSource), 'written answer must render immediately');
 });
 
 test('answers render as MARKDOWN, not as raw text', () => {
@@ -1166,9 +1195,9 @@ test('answers render as MARKDOWN, not as raw text', () => {
   assert.ok(!/whitespace-pre-wrap/.test(questionSource));
 });
 
-test('a question on the last slide is still answered before the deck closes', () => {
+test('a question on the last slide is still answered before the deck closes (Piece 005: finish opens text question time)', () => {
   const finish = presenterSource.slice(presenterSource.indexOf('const finish = () =>'));
-  assert.ok(/queuedRef\.current\.length > 0/.test(finish.slice(0, 300)));
+  assert.ok(/setInQuestionTime\(true\)/.test(finish) && /setAskOpen\(true\)/.test(finish));
 });
 
 // ---------------------------------------------------------------------------
@@ -1248,33 +1277,23 @@ test('the deck ending does NOT end the session', () => {
   assert.ok(/setInQuestionTime\(true\)/.test(finish), 'a deck with no closing ends silently');
 });
 
-test('in question time an answer is spoken immediately', () => {
-  // There is no slide left to finish, so waiting for a boundary would be a rule
-  // outliving its reason.
-  assert.ok(
-    /if \(inQuestionTime && queued\.length > 0 && !answerSpeaking\) setAnswerSpeaking\(true\)/.test(
-      presenterSource
-    )
-  );
-  assert.ok(/if \(!inQuestionTime\) setIndex/.test(presenterSource), 'it still tries to advance a slide');
+test('in question time an answer is shown immediately in text (Piece 005: no speech queue)', () => {
+  // Piece 005 (CA2-2359 §B.3): questionTime renders replies immediately in text without spoken queuing.
+  assert.ok(/questionTime=\{inQuestionTime\}/.test(presenterSource));
+  assert.ok(/canSpeak=\{false\}/.test(presenterSource));
+  assert.ok(!presenterSource.includes('/api/narration/speak'));
 });
 
-test('question time offers no written-only option', () => {
-  // Offering to stay silent during the one part of the session that exists for
-  // talking is not a choice worth having.
-  assert.ok(/canSpeak && !questionTime/.test(questionSource));
-  assert.ok(/\(questionTime \|\| asking === 'presenter'\)/.test(questionSource));
+test('question time offers no spoken-mode toggle (Piece 005: strictly text mode)', () => {
+  // Piece 005 (CA2-2359 §B.3): spoken-mode toggle removed; questionTime answers immediately in text.
+  assert.ok(!/Ask the presenter/.test(questionSource), 'spoken presenter toggle must not exist');
+  assert.ok(/The deck is finished — ask anything and it answers straight away\./.test(questionSource));
 });
 
-test('the Q&A clock reads the ref BEFORE the updater runs', () => {
-  // Live: "29773230:59 on questions". A setState updater runs in a later render,
-  // by which point the ref had been nulled — so `Date.now() - null` became
-  // `Date.now()`. The `as number` cast is what stopped the compiler catching it.
-  assert.ok(/const startedAt = qaStartedAt\.current/.test(presenterSource));
-  assert.ok(
-    !/Date\.now\(\) - \(qaStartedAt\.current as number\)/.test(presenterSource),
-    'the ref is still read inside the updater'
-  );
+test('the presentation clock keeps wall-time ref clean without spoken-answer Q&A timer (Piece 005)', () => {
+  // Piece 005 (CA2-2359 §B.3): spoken-answer Q&A timer removed; wall-clock ref stays clean.
+  assert.ok(/startedAt\.current/.test(presenterSource));
+  assert.ok(!/qaStartedAt/.test(presenterSource), 'retired spoken Q&A timer must not remain');
 });
 
 // ---------------------------------------------------------------------------
@@ -1282,7 +1301,7 @@ test('the Q&A clock reads the ref BEFORE the updater runs', () => {
 let passed = 0;
 for (const [name, fn] of tests) {
   try {
-    fn();
+    await fn();
     console.log(`  ✓ ${name}`);
     passed += 1;
   } catch (error) {

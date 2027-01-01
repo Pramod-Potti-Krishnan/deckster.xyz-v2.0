@@ -57,6 +57,7 @@ const longBriefImports = fs.existsSync(new URL('../lib/composer-long-brief.ts', 
   ? { '@/lib/composer-long-brief': load('../lib/composer-long-brief.ts') } : {}
 let ownedSession = true
 let ownerQuery = null
+let userApproved = true
 const route = load('../app/api/composer-library/[...path]/route.ts', {
   process: { env },
   fetch: async (url, options) => {
@@ -66,12 +67,18 @@ const route = load('../app/api/composer-library/[...path]/route.ts', {
 }, {
   '@/lib/service-url': serviceUrl,
   'next/server': { NextResponse: Response },
-  'next-auth': { getServerSession: async () => ({ user: { email: 'owner@example.test' } }) },
+  'next-auth': { getServerSession: async () => ({ user: { id: 'trusted-user', email: 'owner@example.test' } }) },
   '@/lib/auth-options': { authOptions: {} },
   '@/lib/prisma': { prisma: {
-    user: { findUnique: async () => ({ id: 'trusted-user' }) },
+    user: { findUnique: async () => ({ id: 'trusted-user', approved: userApproved }) },
     chatSession: { findFirst: async query => { ownerQuery = query; return ownedSession ? { id: query.where.id } : null } },
   } },
+  '@/lib/api-hardening': {
+    requireApprovedUser: async () =>
+      userApproved
+        ? null
+        : Response.json({ error: 'account_pending_approval' }, { status: 403, headers: { 'Cache-Control': 'no-store' } }),
+  },
   '@/lib/composer-library': contracts,
   '@/lib/composer-ditto': ditto,
   ...longBriefImports,
@@ -142,6 +149,15 @@ for (const value of [undefined, 'false', '', '1', 'TRUE', 'True', ' true', 'true
 }
 console.log(`flag-off proxy digest: ${proxyDigest} (${corpus.length * 2} requests)`)
 check(assert.equal, proxyDigest, BASE_PROXY_DIGEST, 'flag-off proxy answers must equal the base')
+
+// Piece 002 (CA2-2378 §A): unapproved user is refused 403 with zero upstream calls
+userApproved = false
+setEnv({ [FLAG]: 'true' })
+const unapprovedRes = await send('POST', USE, { session_id: 'session-1', mode: 'ditto' })
+check(assert.equal, unapprovedRes.status, 403)
+check(assert.equal, unapprovedRes.json.error, 'account_pending_approval')
+check(assert.equal, unapprovedRes.upstream.length, 0)
+userApproved = true
 
 // Flag off: `mode` never reaches Director.
 setEnv({})

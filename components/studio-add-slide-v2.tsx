@@ -128,6 +128,7 @@ export function AddSlideV2Panel<TTheme = unknown>({
   if (tracked && addStatus !== tracked.status) setTracked({ jobId: tracked.jobId, status: addStatus })
   const ids = useId()
   const textRef = useRef<HTMLTextAreaElement>(null)
+  const submitLockRef = useRef<symbol | null>(null)
   const textId = `${ids}-text`
   const hintId = `${ids}-hint`
   const types = availableAddSlideV2Types(options)
@@ -170,6 +171,7 @@ export function AddSlideV2Panel<TTheme = unknown>({
   // Generation is the default path, so land in the one text box when the panel opens (and when Regenerate is picked).
   useEffect(() => { textRef.current?.focus() }, [])
   useEffect(() => { if (regenerating) textRef.current?.focus() }, [regenerating])
+  useEffect(() => () => { submitLockRef.current = null }, [])
 
   // Keep the draft across closing the panel; it clears only after a successful Generate or an explicit Discard.
   useEffect(() => { saveAddSlideV2Draft(storage, draftKey, draft, options) }, [storage, draftKey, draft, options])
@@ -214,12 +216,16 @@ export function AddSlideV2Panel<TTheme = unknown>({
     if (busy || blocker) return
     const request = buildAddSlideV2Request(draft, context, options)
     if (!submit || !request) return
+    if (submitLockRef.current !== null) return
+    const lock = Symbol('add-slide-v2-submit')
+    submitLockRef.current = lock
     setPending(true)
     setError(null)
     setQueued(null)
     setTracked(null)
     try {
       const result = await submit(request)
+      if (submitLockRef.current !== lock) return
       if (result.ok) {
         dispatch({ type: 'reset' })
         clearAddSlideV2Draft(storage, draftKey)
@@ -230,9 +236,13 @@ export function AddSlideV2Panel<TTheme = unknown>({
         setError(launchedNeedsInput(result.message))
       }
     } catch (err) {
+      if (submitLockRef.current !== lock) return
       setError(err instanceof Error ? err.message : 'Slide generation failed.')
     } finally {
-      setPending(false)
+      if (submitLockRef.current === lock) {
+        submitLockRef.current = null
+        setPending(false)
+      }
     }
   }
 
@@ -246,10 +256,14 @@ export function AddSlideV2Panel<TTheme = unknown>({
     if (busy || regenBuilding || regenBlocker || !target || !regenDraft || !regen?.submit) return
     const request = buildAddSlideV2RegenerateRequest(regenDraft, target, context, options)
     if (!request) return
+    if (submitLockRef.current !== null) return
+    const lock = Symbol('add-slide-v2-submit')
+    submitLockRef.current = lock
     setPending(true)
     setError(null)
     try {
       const result = await regen.submit(request)
+      if (submitLockRef.current !== lock) return
       if (result.ok) {
         setRunSlideNumber(target.slideNumber)
         dispatchRegenRun({ type: 'start', jobId: result.jobId, oldSlideId: target.slideId })
@@ -257,7 +271,10 @@ export function AddSlideV2Panel<TTheme = unknown>({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Slide regeneration failed.')
     } finally {
-      setPending(false)
+      if (submitLockRef.current === lock) {
+        submitLockRef.current = null
+        setPending(false)
+      }
     }
   }
 

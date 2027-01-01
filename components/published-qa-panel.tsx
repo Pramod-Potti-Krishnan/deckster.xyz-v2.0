@@ -67,6 +67,18 @@ interface PublishedQaPanelProps {
 
 const MAX_QUESTION_LENGTH = 500
 
+function newAskRequestId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  const bytes = new Uint8Array(16)
+  crypto.getRandomValues(bytes)
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
 /** Which answered threads this browser has already looked at. Kept separate
  *  from the server's `askerSeenAt`, which is set by the act of reading and so
  *  cannot itself drive an unread badge. */
@@ -163,6 +175,7 @@ export function PublishedQaPanel({
   const [openFaqId, setOpenFaqId] = useState<string | null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const entriesRef = useRef<ThreadEntry[]>([])
+  const pendingRequestRef = useRef<{ text: string; requestId: string } | null>(null)
 
   const faq = initialFaq
 
@@ -208,13 +221,19 @@ export function PublishedQaPanel({
   const handleAsk = useCallback(async () => {
     const text = question.trim()
     if (text.length < 3) return
+    const requestId =
+      pendingRequestRef.current && pendingRequestRef.current.text === text
+        ? pendingRequestRef.current.requestId
+        : newAskRequestId()
+    pendingRequestRef.current = { text, requestId }
+
     setAsking(true)
     setError(null)
     try {
       const response = await fetch(`/api/publish/${slug}/ask`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: text }),
+        body: JSON.stringify({ question: text, requestId }),
       })
       const data = await response.json().catch(() => ({}))
 
@@ -222,6 +241,8 @@ export function PublishedQaPanel({
         setError(data?.error || 'That question could not be sent. Try again shortly.')
         return
       }
+
+      pendingRequestRef.current = null
 
       // Record the follow-up token BEFORE anything else can fail: for an
       // anonymous asker it is the only route back to the answer.
@@ -448,7 +469,13 @@ export function PublishedQaPanel({
           <textarea
             ref={inputRef}
             value={question}
-            onChange={(e) => setQuestion(e.target.value.slice(0, MAX_QUESTION_LENGTH))}
+            onChange={(e) => {
+              const next = e.target.value.slice(0, MAX_QUESTION_LENGTH)
+              if (pendingRequestRef.current && pendingRequestRef.current.text !== next.trim()) {
+                pendingRequestRef.current = null
+              }
+              setQuestion(next)
+            }}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault()

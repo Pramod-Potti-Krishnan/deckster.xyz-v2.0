@@ -43,6 +43,7 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { ADMISSION_ADDITIONS, stripAdmissionReport } from './studio-template-admission-report-strip.mjs'
+import { stripBlockA } from './studio-block-a-strip.mjs' // BLOCK-A-JOIN (CA2-2378 §B): exact Block A reverse-hunk strip innermost before older byte pins
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BASE = process.env.ADMISSION_REPORT_BASE || '7a4d89472681c0046ce7446ea4392ebe4df5e2b0'
@@ -60,7 +61,7 @@ const FIXTURE_BIG = 'scripts/fixtures/template-admission-report/director-admissi
 const FIXTURE_DETAIL = 'scripts/fixtures/template-admission-report/director-admission-report-detail.json'
 const ROUTE = 'app/api/composer-library/[...path]/route.ts'
 const DETAIL = 'components/builder/composer-admission-detail.ts'
-const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
+const read = rel => stripBlockA(rel, fs.readFileSync(path.join(root, rel), 'utf8'))
 const sha = text => crypto.createHash('sha256').update(text).digest('hex')
 const ser = value => JSON.stringify(value, (key, item) => typeof item === 'function' ? '[fn]' : item === undefined ? '__undefined__' : item)
 const plain = value => JSON.parse(JSON.stringify(value))

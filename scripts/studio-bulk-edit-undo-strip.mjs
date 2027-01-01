@@ -5,6 +5,8 @@
 // Every line this change adds to a shared file carries the marker BULK-EDIT-UNDO. Each entry is [text this change has, text the base has]. New files (no base text to put back): BULK_EDIT_UNDO_NEW_FILES below.
 
 import { stripLaterChanges } from './studio-later-changes.mjs' // the registry of later changes: every strip a later change registers runs FIRST, innermost, so every pin and root that strips this change also takes those lines out
+import { stripBlockASessionPatch001 } from './studio-block-a-strip.mjs' // BLOCK-A-JOIN: Piece 001 on app/api/sessions/[id]/route.ts (for pre-001 pins without disturbing Piece 001's untouched test)
+import { stripPl70SessionPatchAllowlist } from './studio-pl70-session-patch-allowlist-strip.mjs' // BLOCK-A-JOIN: peel PL-70 Step A after reversing Piece 001 on app/api/sessions/[id]/route.ts
 
 export const BASE_COMMIT = 'caf6577253ad0b30757dbc9f75d07608dbdbf9d3' // frontend2/thumbnail-last-good (#498), on #497 (8089eee2), on studio f9218b4f; the base's .env.example already holds the thumbnail last good block
 
@@ -109,6 +111,7 @@ export const BULK_EDIT_UNDO_CHANGES = CHANGES
 /** The file without this change's lines. Any other file (or a file that no longer carries them) is returned as it is. */
 export function stripBulkEditUndo(rel, text) {
   const inner = stripLaterChanges(rel, text) // the lines of later changes (scripts/studio-later-changes.mjs) come out first, innermost; an empty registry changes nothing
+  if (rel === 'app/api/sessions/[id]/route.ts') return stripPl70SessionPatchAllowlist(rel, stripBlockASessionPatch001(rel, inner))
   const table = CHANGES[rel]
   if (!table) return inner
   return table.reduce((out, [added, original]) => out.replace(added, () => original), inner)

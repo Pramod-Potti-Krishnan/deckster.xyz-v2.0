@@ -22,6 +22,7 @@ import {
   stripStudioCard4FirmLogo,
 } from "./studio-card4-firm-logo-strip.mjs"
 import { LATER_CHANGE_FILES, LATER_ENV_BLOCKS, LATER_STRIPS, stripLaterChanges } from "./studio-later-changes.mjs"
+import { stripPrivacyCut075AccountRoute } from "./studio-075-privacy-cut-strip.mjs"
 
 const root = path.resolve(fileURLToPath(new URL("../", import.meta.url)))
 const nodeRequire = createRequire(path.join(root, "package.json"))
@@ -558,11 +559,15 @@ await check("4. /api/profile/firm-logo auth, approval, path traversal, rate limi
 // ============================================================================
 // 3. Account DELETE & Export (`app/api/account/route.ts`, `export/route.ts`)
 // ============================================================================
-await check("5. DELETE /api/account & GET /api/account/export: flag OFF unchanged; flag ON deletes all firm-logos (counts/booleans logged only) & exports firmLogoUrl", async () => {
+await check("5. DELETE /api/account & GET /api/account/export: signed-in DELETE returns 409 (no account/logo deletion or cleanup log in either logo mode); export retains flag-off/on & redaction checks", async () => {
   for (const enabled of [false, true]) {
     const logs = []
     const removedPaths = []
     let rawSqlRead = 0
+    let userDeleted = 0
+    let paymentsDeleted = 0
+    let stripeCanceled = 0
+    let storageListed = 0
     const world = createWorld({
       env: {
         STUDIO_FIRM_LOGO_UPLOAD_ENABLED: enabled ? "true" : "false",
@@ -572,7 +577,15 @@ await check("5. DELETE /api/account & GET /api/account/export: flag OFF unchange
       stubs: {
         "next-auth": { getServerSession: async () => ({ user: { id: USER_ID } }) },
         "@/lib/auth-options": { authOptions: {} },
-        "@/lib/stripe/stripe": { getStripe: () => ({ subscriptions: { cancel: async () => {} } }) },
+        "@/lib/stripe/stripe": {
+          getStripe: () => ({
+            subscriptions: {
+              cancel: async () => {
+                stripeCanceled++
+              },
+            },
+          }),
+        },
         "@/lib/prisma": {
           prisma: {
             user: {
@@ -586,9 +599,18 @@ await check("5. DELETE /api/account & GET /api/account/export: flag OFF unchange
                 createdAt: new Date("2026-01-01T00:00:00Z"),
                 updatedAt: new Date("2026-01-01T00:00:00Z"),
               }),
-              delete: async () => ({}),
+              delete: async () => {
+                userDeleted++
+                return {}
+              },
             },
-            payment: { deleteMany: async () => ({ count: 0 }), findMany: async () => [] },
+            payment: {
+              deleteMany: async () => {
+                paymentsDeleted++
+                return { count: 0 }
+              },
+              findMany: async () => [],
+            },
             chatSession: { findMany: async () => [] },
             uploadedFile: { findMany: async () => [] },
             subscription: { findMany: async () => [] },
@@ -603,10 +625,13 @@ await check("5. DELETE /api/account & GET /api/account/export: flag OFF unchange
           createClient: () => ({
             storage: {
               from: () => ({
-                list: async () => ({
-                  data: [{ name: `${UUID1}.png` }, { name: `${UUID2}.jpg` }],
-                  error: null,
-                }),
+                list: async () => {
+                  storageListed++
+                  return {
+                    data: [{ name: `${UUID1}.png` }, { name: `${UUID2}.jpg` }],
+                    error: null,
+                  }
+                },
                 remove: async (paths) => {
                   removedPaths.push(...paths)
                   return { data: paths, error: null }
@@ -627,27 +652,42 @@ await check("5. DELETE /api/account & GET /api/account/export: flag OFF unchange
 
     const acct = world.load("app/api/account/route.ts")
     const delRes = await acct.DELETE()
-    assert.equal(delRes.status, 200)
+    assert.equal(delRes.status, 409, `flag=${enabled}: signed-in DELETE must return 409`)
+    const delBody = await delRes.json()
+    const delBodyText = JSON.stringify(delBody)
+    assert.equal(delBody.action, "Request account deletion")
+    assert.equal(delBody.supportEmail, "support@deckster.xyz")
+    assert.equal(delBody.helpHref, "/help")
+    assert.equal(userDeleted, 0, `flag=${enabled}: no account deletion on 409`)
+    assert.equal(paymentsDeleted, 0, `flag=${enabled}: no payment deletion on 409`)
+    assert.equal(stripeCanceled, 0, `flag=${enabled}: no Stripe cancellation on 409`)
+    assert.equal(storageListed, 0, `flag=${enabled}: no firm-logo listing on 409`)
+    assert.equal(removedPaths.length, 0, `flag=${enabled}: no firm-logo deletion on 409`)
 
     const exp = world.load("app/api/account/export/route.ts")
     const expRes = await exp.GET()
     assert.equal(expRes.status, 200)
     const bundle = await expRes.json()
 
+    // No cleanup log in either logo mode; logs and 409 response MUST NOT leak userId, paths, or URLs
+    const joinedLogs = logs.join("\n")
+    assert.equal(logs.length, 0, `flag=${enabled}: no cleanup log emitted`)
+    assert.equal(joinedLogs.includes("firm logo cleanup"), false, `flag=${enabled}: no cleanup log`)
+    assert.equal(joinedLogs.includes(USER_ID), false, "logs must never contain userId")
+    assert.equal(joinedLogs.includes(UUID1), false, "logs must never contain object path")
+    assert.equal(joinedLogs.includes(ORIGIN), false, "logs must never contain URL/origin")
+    assert.equal(delBodyText.includes(USER_ID), false, "409 response must never contain userId")
+    assert.equal(delBodyText.includes(UUID1), false, "409 response must never contain object path")
+    assert.equal(delBodyText.includes(ORIGIN), false, "409 response must never contain URL/origin")
+
     if (!enabled) {
       assert.equal(removedPaths.length, 0, "flag OFF: zero storage deletes")
       assert.equal(rawSqlRead, 0, "flag OFF: zero raw SQL reads")
       assert.equal("firmLogoUrl" in bundle.profile, false, "flag OFF: export unchanged")
     } else {
-      assert.deepEqual(removedPaths, [`${USER_ID}/${UUID1}.png`, `${USER_ID}/${UUID2}.jpg`])
+      assert.equal(removedPaths.length, 0, "flag ON: zero storage deletes while DELETE is held at 409")
       assert.equal(rawSqlRead, 1)
       assert.equal(bundle.profile.firmLogoUrl, VALID_LOGO_A)
-      // Logs MUST NOT leak userId, paths, or URLs
-      const joinedLogs = logs.join("\n")
-      assert.equal(joinedLogs.includes(USER_ID), false, "logs must never contain userId")
-      assert.equal(joinedLogs.includes(UUID1), false, "logs must never contain object path")
-      assert.equal(joinedLogs.includes(ORIGIN), false, "logs must never contain URL/origin")
-      assert.ok(joinedLogs.includes('"deletedCount":2') && joinedLogs.includes('"ok":true'))
     }
   }
 })
@@ -1139,7 +1179,8 @@ await check("12. Strip-to-base byte-identity, idempotency, registry registration
     .filter((rel) => Boolean(rel) && STUDIO_CARD4_FIRM_LOGO_SCOPE_FILES.has(rel))
   assert.equal(modified.length, 19, "exact 19 modified files in Card 4 scope")
   for (const rel of modified) {
-    const cur = peelLaterPeers(rel, read(rel))
+    const raw = stripPrivacyCut075AccountRoute(rel, read(rel))
+    const cur = peelLaterPeers(rel, raw)
     const base = git("show", `${STUDIO_CARD4_FIRM_LOGO_BASE_COMMIT}:${rel}`)
     const stripped = stripStudioCard4FirmLogo(rel, cur)
     assert.equal(stripped, base, `${rel}: strip restores base byte-for-byte`)
@@ -1147,7 +1188,7 @@ await check("12. Strip-to-base byte-identity, idempotency, registry registration
     if (TAUGHT_PROOFS.has(rel)) {
       assert.equal(stripLaterChanges(rel, stripped), stripLaterChanges(rel, base), `${rel}: taught proof stripped first then registry matches base`)
     } else {
-      assert.equal(stripLaterChanges(rel, read(rel)), stripLaterChanges(rel, base), `${rel}: stripLaterChanges matches base`)
+      assert.equal(stripLaterChanges(rel, raw), stripLaterChanges(rel, base), `${rel}: stripLaterChanges matches base`)
     }
   }
 
