@@ -388,7 +388,7 @@ await check('C8: legacy deck note only inside content.speaker_notes -> clearing 
   h.unmount()
 })
 
-await check('C9: typing before delayed first read returns -> server holds other text -> locks cleanly without overwriting', async () => {
+await check('C9: before delayed first read returns -> UI is readOnly showing "Loading notes…" (no accidental conflict); controller unknown-baseline guard still locks filled server field', async () => {
   let hold = null
   let first = true
   const h = createMountedNotesV2Harness({
@@ -406,10 +406,14 @@ await check('C9: typing before delayed first read returns -> server holds other 
   h.render()
   await settle()
   assert.equal(h.snapshot.activeSlideId, 'slide_a', 'frame confirmed before GET returned')
-  assert.equal(T(h), '')
+  assert.equal(T(h), 'Loading notes…', 'before first good read box shows Loading notes…')
+  assert.equal(h.textareaByLabel('Speaker notes').props.readOnly, true, 'before first good read box is readOnly')
+  assert.equal(h.textareaByLabel('Speaker notes').props.disabled, false, 'readOnly (not disabled) keeps cursor')
+  assert.equal(h.typeIn('Speaker notes', 'Typed early'), false, 'UI rejects typing before first good read')
   assert.ok(hold)
 
-  h.typeIn('Speaker notes', 'Typed early')
+  // Controller-level defense in depth: an unknown-baseline edit still locks without overwriting filled server text!
+  assert.equal(h.controller.editField('deck-055', 'slide_a', 'speaker_notes', 'Typed early'), true)
   hold()
   await settle()
   await h.clock.advance(800)
@@ -791,7 +795,7 @@ await check('CA2-2434 Row 2 (R2): 7 consecutive canvas writes during save -> 1 i
   assert.equal(h.patches().length, 2, '409 retries ONCE immediately, then backs off')
   assert.equal(h.fieldConflictNode('notes'), null)
 
-  await sec(h, 16)
+  await sec(h, 45)
   assert.equal(slideById(h.stored, 'slide_a').speaker_notes, 'Mine')
   assert.equal(h.patches().length, 8, '7 refused + 1 succeeding PATCH')
   assert.equal(h.fieldConflictNode('notes'), null)
@@ -799,7 +803,7 @@ await check('CA2-2434 Row 2 (R2): 7 consecutive canvas writes during save -> 1 i
   h.unmount()
 })
 
-await check('CA2-2434 Row 3 (R3): unknown start value (first GET fails 500) -> empty server saves; filled server locks without overwriting', async () => {
+await check('CA2-2434 Row 3 (R3): unknown start value (first GET fails 500) -> UI readOnly until good read; unknown-baseline empty server saves, filled server locks without overwriting', async () => {
   for (const filled of [false, true]) {
     let getCount = 0
     let patchCount = 0
@@ -815,7 +819,12 @@ await check('CA2-2434 Row 3 (R3): unknown start value (first GET fails 500) -> e
     h.render()
     await settle()
     assert.equal(h.snapshot.activeSlideId, 'slide_a')
-    h.typeIn('Speaker notes', 'Mine')
+    // CA2-2482 §C.7: UI stays readOnly + "Loading notes…" until first good read
+    assert.equal(h.textareaByLabel('Speaker notes').props.readOnly, true)
+    assert.equal(T(h), 'Loading notes…')
+    assert.equal(h.typeIn('Speaker notes', 'Blocked in UI'), false)
+    // Controller-level Row 3/Row 4 defense in depth when baseline is unknown
+    assert.equal(h.controller.editField('deck-055', 'slide_a', 'speaker_notes', 'Mine'), true)
     await sec(h, 6)
 
     if (!filled) {
@@ -1019,38 +1028,242 @@ await check('CA2-2434 Row 7 (R7): fullscreen unmounts SlideNotesPanelV2 & panel 
   h.unmount()
 })
 
-await check('CA2-2434 Row 8 (R8): slide 404 alone proves nothing (failed GET keeps draft); fresh complete deck read confirming deletion removes dirty & shows selectable notice', async () => {
+await check('CA2-2434 Row 8 (R8) + ORDER-LEAD incomplete-read protection: all 9 incomplete/206 replies preserve draft, leave warning, conflicts & re-read-before-retry; valid A saves once; separate complete deletion shows selectable notice', async () => {
+  const baseB = { slide_id: 'slide_b', script: '', speaker_notes: 'Note B', references: [] }
+  const baseC = { slide_id: 'slide_c', script: '', speaker_notes: 'Note C', references: [] }
+  const incompleteCases = [
+    {
+      name: '200 with row missing slide_id',
+      makeReply: () => jsonResponse(200, {
+        id: 'deck-055',
+        updated_at: '2027-01-01T12:43:00.000Z',
+        slides: [plain(baseB), plain(baseC), { script: '', speaker_notes: 'No ID row', references: [] }],
+      }),
+    },
+    {
+      name: '200 with duplicate slide_id',
+      makeReply: () => jsonResponse(200, {
+        id: 'deck-055',
+        updated_at: '2027-01-01T12:43:00.000Z',
+        slides: [plain(baseB), plain(baseC), plain(baseB)],
+      }),
+    },
+    {
+      name: '200 with another deck id',
+      makeReply: () => jsonResponse(200, {
+        id: 'deck-other',
+        updated_at: '2027-01-01T12:43:00.000Z',
+        slides: [plain(baseB), plain(baseC)],
+      }),
+    },
+    {
+      name: '200 with missing updated_at stamp',
+      makeReply: () => jsonResponse(200, {
+        id: 'deck-055',
+        slides: [plain(baseB), plain(baseC)],
+      }),
+    },
+    {
+      name: '200 with inconsistent slide_count',
+      makeReply: () => jsonResponse(200, {
+        id: 'deck-055',
+        updated_at: '2027-01-01T12:43:00.000Z',
+        slide_count: 3,
+        slides: [plain(baseB), plain(baseC)],
+      }),
+    },
+    {
+      name: '200 with non-integer slide_count',
+      makeReply: () => jsonResponse(200, {
+        id: 'deck-055',
+        updated_at: '2027-01-01T12:43:00.000Z',
+        slide_count: 2.5,
+        slides: [plain(baseB), plain(baseC)],
+      }),
+    },
+    {
+      name: '200 with null slide row',
+      makeReply: () => jsonResponse(200, {
+        id: 'deck-055',
+        updated_at: '2027-01-01T12:43:00.000Z',
+        slides: [plain(baseB), null, plain(baseC)],
+      }),
+    },
+    {
+      name: '200 with blank slide_id',
+      makeReply: () => jsonResponse(200, {
+        id: 'deck-055',
+        updated_at: '2027-01-01T12:43:00.000Z',
+        slides: [plain(baseB), { slide_id: '   ', script: '', speaker_notes: 'Blank ID', references: [] }, plain(baseC)],
+      }),
+    },
+    {
+      name: '200 with blank updated_at stamp',
+      makeReply: () => jsonResponse(200, {
+        id: 'deck-055',
+        updated_at: '   ',
+        slides: [plain(baseB), plain(baseC)],
+      }),
+    },
+    {
+      name: '206 partial response',
+      makeReply: () => jsonResponse(206, {
+        id: 'deck-055',
+        updated_at: '2027-01-01T12:43:00.000Z',
+        slide_count: 2,
+        slides: [plain(baseB), plain(baseC)],
+      }),
+    },
+  ]
+
+  for (const tc of incompleteCases) {
+    let return404Once = true
+    let returnIncomplete = true
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      customFetch: (call) => {
+        if (call.method === 'PATCH' && return404Once) {
+          return404Once = false
+          return jsonResponse(404, { detail: 'Slide not found' })
+        }
+        if (call.method === 'GET' && returnIncomplete && h.gets().length >= 2) {
+          return tc.makeReply()
+        }
+      },
+    })
+    h.render()
+    await settle()
+
+    // Edit slide A -> PATCH returns 404 -> recovery GET returns incomplete payload!
+    h.typeIn('Speaker notes', `Draft kept (${tc.name})`)
+    await h.clock.advance(800)
+
+    assert.equal(h.snapshot.lastError, 'Incomplete presentation payload', `${tc.name}: exact Incomplete presentation payload error`)
+    assert.ok(h.statusText().includes('Not saved'), `${tc.name}: shows Not saved`)
+    assert.ok(h.syncRetryButton(), `${tc.name}: offers Retry`)
+    assert.equal(T(h), `Draft kept (${tc.name})`, `${tc.name}: draft stays in A's field`)
+    assert.equal(h.snapshot.activeSlideId, 'slide_a', `${tc.name}: active selection preserved`)
+    assert.equal(h.hasBeforeUnloadListener(), true, `${tc.name}: leave warning stays`)
+    assert.equal(h.removedNoticeNode('slide_a'), null, `${tc.name}: ZERO false removal notice`)
+    assert.equal(h.versionSteps().length, 0, `${tc.name}: ZERO version step relayed`)
+    assert.equal(h.patches().length, 1, `${tc.name}: only the initial 404 PATCH`)
+
+    // Even across backoff ticks AND manual Retry while incomplete replies continue: ZERO extra PATCHes!
+    await sec(h, 4)
+    h.syncRetryButton().props.onClick()
+    await settle()
+    assert.equal(h.patches().length, 1, `${tc.name}: ZERO extra PATCH until valid read`)
+    assert.equal(T(h), `Draft kept (${tc.name})`, `${tc.name}: draft still in A's field`)
+    assert.equal(h.removedNoticeNode('slide_a'), null, `${tc.name}: still no removal notice`)
+    assert.equal(h.hasBeforeUnloadListener(), true, `${tc.name}: leave warning still armed`)
+
+    // Now return valid 200 with A (unchanged baseline 'Note A') and matching slide_count -> saves draft ONCE!
+    returnIncomplete = false
+    h.stored.slide_count = h.stored.slides.length
+    h.syncRetryButton().props.onClick()
+    await settle()
+    await sec(h, 2)
+
+    assert.equal(h.patches().length, 2, `${tc.name}: valid recovery read saves draft ONCE`)
+    assert.equal(slideById(h.stored, 'slide_a').speaker_notes, `Draft kept (${tc.name})`)
+    assert.equal(h.removedNoticeNode('slide_a'), null)
+    assert.equal(h.hasBeforeUnloadListener(), false)
+    h.unmount()
+  }
+
+  // Separate run 1: 500 recovery GET keeps draft, then complete 200 deletion ([B, C] with matching slide_count)
+  // shows selectable notice, no neighbour write, and clears pending count!
   let failGetAfter404 = true
-  const h = createMountedNotesV2Harness({
+  const hd = createMountedNotesV2Harness({
     slides: threeSimpleSlides(),
     customFetch: (call) => {
-      if (call.method === 'GET' && failGetAfter404 && h.gets().length >= 2) {
+      if (call.method === 'GET' && failGetAfter404 && hd.gets().length >= 2) {
         return jsonResponse(500, { detail: 'temporary read outage' })
       }
     },
   })
-  h.render()
+  hd.render()
   await settle()
 
-  h.typeIn('Speaker notes', 'Waiting on deleted slide')
-  h.stored.slides.shift()
-  h.stored.updated_at = '2027-01-01T12:43:00.000Z'
+  hd.typeIn('Speaker notes', 'Waiting on deleted slide')
+  hd.stored.slides.shift()
+  hd.stored.slide_count = hd.stored.slides.length
+  hd.stored.updated_at = '2027-01-01T12:43:00.000Z'
 
-  // First attempt: PATCH gets 404, follow-up GET fails 500 -> MUST NOT drop draft!
-  await h.clock.advance(800)
-  assert.equal(h.removedNoticeNode('slide_a'), null, 'failed GET after 404 must NEVER prove deletion')
-  assert.equal(T(h), 'Waiting on deleted slide', 'draft kept until complete deck read confirms deletion')
-  assert.equal(h.hasBeforeUnloadListener(), true)
+  await hd.clock.advance(800)
+  assert.equal(hd.removedNoticeNode('slide_a'), null, 'failed GET after 404 must NEVER prove deletion')
+  assert.equal(T(hd), 'Waiting on deleted slide', 'draft kept until complete deck read confirms deletion')
+  assert.equal(hd.hasBeforeUnloadListener(), true)
 
-  // Now GET succeeds and confirms slide_a is gone -> stops writes, removes dirty/beforeunload, shows notice!
   failGetAfter404 = false
-  await sec(h, 4)
-  assert.equal(h.hasBeforeUnloadListener(), false, 'confirmed deletion clears dirty warning')
-  assert.ok(h.removedNoticeNode('slide_a'))
-  assert.ok(h.removedNoticeText('slide_a').includes('Slide removed. Your text was not saved.'))
-  assert.ok(h.removedNoticeText('slide_a').includes('Waiting on deleted slide'))
-  assert.equal(slideById(h.stored, 'slide_b').speaker_notes, 'Note B', 'never attached to neighbour B')
-  h.unmount()
+  await sec(hd, 4)
+  assert.equal(hd.hasBeforeUnloadListener(), false, 'confirmed deletion clears dirty warning')
+  assert.ok(hd.removedNoticeNode('slide_a'))
+  assert.ok(hd.removedNoticeText('slide_a').includes('Slide removed. Your text was not saved.'))
+  assert.ok(hd.removedNoticeText('slide_a').includes('Waiting on deleted slide'))
+  assert.equal(slideById(hd.stored, 'slide_b').speaker_notes, 'Note B', 'never attached to neighbour B')
+  assert.equal(slideById(hd.stored, 'slide_c').speaker_notes, 'Note C', 'never attached to neighbour C')
+  assert.equal(hd.patches().length, 1, '0 neighbour writes')
+  hd.unmount()
+
+  // Separate run 3: verify conflicts on slide B AND unanswered attempts on slide A are BOTH preserved across incomplete read!
+  let fail500Once = true
+  let returnBadGet = false
+  const hp = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    customFetch: (call, { stored }) => {
+      if (call.method === 'PATCH' && call.url.includes('slide_a') && fail500Once) {
+        fail500Once = false
+        returnBadGet = true
+        return jsonResponse(500, { detail: 'uncertain' })
+      }
+      if (call.method === 'GET' && returnBadGet) {
+        return jsonResponse(200, {
+          id: 'deck-055',
+          updated_at: stored.updated_at,
+          slides: [plain(baseB), { script: '', speaker_notes: 'Missing ID row', references: [] }],
+        })
+      }
+    },
+  })
+  hp.render(); await settle()
+  // Create a conflict on slide B first
+  await hp.viewerCtx.handleGoToSlide(1); hp.render({ currentSlideIndex: 1 }); await settle()
+  hp.stored.slides[1].speaker_notes = 'Other B'
+  hp.stored.updated_at = '2027-01-01T12:41:00.000Z'
+  hp.typeIn('Speaker notes', 'My conflict B')
+  await hp.clock.advance(800)
+  assert.ok(hp.fieldConflictNode('notes'), 'conflict created on B')
+  // Now edit slide A -> PATCH A returns 500 (leaves unanswered attempt) -> recovery GET returns incomplete payload!
+  await hp.viewerCtx.handleGoToSlide(0); hp.render({ currentSlideIndex: 0 }); await settle()
+  hp.typeIn('Speaker notes', 'Unanswered draft A')
+  await hp.clock.advance(800) // PATCH A -> 500 (unanswered attempt recorded)
+  const deckStateBefore = hp.controller.getDeckStateForTest('deck-055')
+  assert.equal(deckStateBefore.slides.get('slide_a').speaker_notes.unanswered.length, 1, 'unanswered attempt recorded')
+  await hp.clock.advance(1200) // Backoff GET -> incomplete payload!
+  assert.equal(hp.snapshot.lastError, 'Incomplete presentation payload')
+  assert.equal(hp.snapshot.allConflicts.length, 1, 'existing conflict on slide B preserved across incomplete read')
+  assert.equal(hp.snapshot.allConflicts[0].slideId, 'slide_b')
+  assert.equal(deckStateBefore.slides.get('slide_a').speaker_notes.unanswered.length, 1, 'unanswered attempt preserved across incomplete read')
+  assert.equal(T(hp), 'Unanswered draft A', 'draft on A preserved')
+  assert.equal(hp.snapshot.activeSlideId, 'slide_a', 'active selection preserved')
+  assert.equal(hp.removedNoticeNode('slide_a'), null)
+  assert.equal(hp.hasBeforeUnloadListener(), true)
+  hp.unmount()
+
+  // Separate run 2: valid empty slides array (slides: [], slide_count: 0) is accepted as complete deletion
+  const he = createMountedNotesV2Harness({ slides: threeSimpleSlides() })
+  he.render()
+  await settle()
+  he.typeIn('Speaker notes', 'Draft on emptied deck')
+  he.stored.slides = []
+  he.stored.slide_count = 0
+  he.stored.updated_at = '2027-01-01T12:44:00.000Z'
+  await he.clock.advance(800)
+  assert.equal(he.hasBeforeUnloadListener(), false, 'valid empty array clears pending count')
+  assert.ok(he.removedNoticeNode('slide_a'), 'valid empty array accepted as complete deletion')
+  assert.ok(he.removedNoticeText('slide_a').includes('Draft on emptied deck'))
+  he.unmount()
 })
 
 await check('X1 + X2 + X3: 10 s 500 outage recovers; stalled PATCH times out at 15 s & recovers; 40 keys 300 ms apart produce EXACTLY 1 PATCH', async () => {
@@ -1230,8 +1443,13 @@ await check('First GET before & after debounce, empty & filled, WITHOUT extra ve
           h.render()
           await settle()
           assert.ok(releaseGet, `held first GET (${spec.key}/${timing}/${filled}/${extraBump})`)
+          // CA2-2482 §C.7: UI stays readOnly + "Loading notes…" until first good read!
+          assert.equal(h.textareaByLabel(spec.label).props.readOnly, true)
+          assert.equal(T(h, spec.label), 'Loading notes…')
+          assert.equal(h.typeIn(spec.label, spec.draftVal), false)
 
-          h.typeIn(spec.label, spec.draftVal)
+          // Controller-level Row 3/Row 4 defense in depth for unknown baseline
+          assert.equal(h.controller.editField('deck-055', 'slide_a', spec.key, spec.draftVal), true)
           if (extraBump) {
             h.stored.updated_at = '2027-01-01T12:55:00.000Z'
           }
@@ -2071,11 +2289,496 @@ await check('Defect 6: entering Edit Mode without canvas edits does NOT arm befo
 })
 
 // ============================================================================
+// 8b. CA2-2482 §C.1–§C.8 & §D Repair Proof Suite (All 7 Cases + Extra §D Proofs)
+// ============================================================================
+console.log('8b. CA2-2482 §C.1–§C.8 & §D repair proofs (all 7 cases, per-field, strictMode, 30s backoff)')
+
+const ALL_THREE_FIELDS = [
+  { key: 'script', tab: 'script', label: 'Slide script', toStored: (s) => s, initVal: (x) => `Script ${x}` },
+  { key: 'speaker_notes', tab: 'notes', label: 'Speaker notes', toStored: (s) => s, initVal: (x) => `Note ${x}` },
+  { key: 'references', tab: 'references', label: 'Slide references', toStored: (s) => [s], initVal: (x) => [`Ref ${x}1`] },
+]
+
+await check('CA2-2482 §C.1 (Case 1 + §D): 422 on slide A rests A and saves B -> new edit on A wakes A & saves; 500 on A reads then saves B FIRST and tries A LAST (across script, speaker_notes, references)', async () => {
+  for (const field of ALL_THREE_FIELDS) {
+    // 1a. 422 refusal on A -> B saves -> new edit on A sends A again (and succeeds once refusal lifts)
+    let refuseA = true
+    const h422 = createMountedNotesV2Harness({
+      slides: threeSlides(),
+      customFetch: (c) => (c.method === 'PATCH' && c.url.includes('slide_a') && refuseA ? jsonResponse(422, { detail: 'invalid field' }) : undefined),
+    })
+    h422.render(); await settle()
+    assert.equal(h422.typeIn(field.label, `A422 ${field.key}`), true)
+    await h422.clock.advance(1000)
+    assert.equal(h422.patches().filter((p) => p.url.includes('slide_a')).length, 1, `${field.key}: A tried once and rests`)
+
+    await h422.viewerCtx.handleGoToSlide(1); h422.render({ currentSlideIndex: 1 }); await settle()
+    assert.equal(h422.typeIn(field.label, `B_ok ${field.key}`), true)
+    await h422.clock.advance(5000)
+    assert.deepEqual(slideById(h422.stored, 'slide_b')[field.key], field.toStored(`B_ok ${field.key}`), `${field.key}: B saved despite 422 on A`)
+    assert.equal(h422.patches().filter((p) => p.url.includes('slide_a')).length, 1, `${field.key}: A stayed resting while B saved`)
+    assert.equal(h422.patches().filter((p) => p.url.includes('slide_b')).length, 1)
+    assert.ok(h422.statusText().includes('Not saved'), `${field.key}: status stays Not saved while A is unsaved`)
+    assert.equal(h422.hasBeforeUnloadListener(), true)
+
+    // New edit on A wakes A and sends again!
+    refuseA = false
+    await h422.viewerCtx.handleGoToSlide(0); h422.render({ currentSlideIndex: 0 }); await settle()
+    assert.equal(h422.typeIn(field.label, `A_fixed ${field.key}`), true)
+    await h422.clock.advance(1000)
+    assert.equal(h422.patches().filter((p) => p.url.includes('slide_a')).length, 2, `${field.key}: new edit on A wakes A and sends again`)
+    assert.deepEqual(slideById(h422.stored, 'slide_a')[field.key], field.toStored(`A_fixed ${field.key}`))
+    assert.equal(h422.hasBeforeUnloadListener(), false)
+    h422.unmount()
+
+    // 1b. 500 uncertain on A -> read first, then OTHER slides (B) FIRST, failing slide (A) LAST!
+    const patchOrderAfter500 = []
+    let sawFirst500 = false
+    const h500 = createMountedNotesV2Harness({
+      slides: threeSlides(),
+      customFetch: (c) => {
+        if (c.method === 'PATCH') {
+          if (sawFirst500) patchOrderAfter500.push(c.url.includes('slide_b') ? 'slide_b' : 'slide_a')
+          if (c.url.includes('slide_a')) {
+            sawFirst500 = true
+            return jsonResponse(500, { detail: 'server error on A' })
+          }
+        }
+      },
+    })
+    h500.render(); await settle()
+    assert.equal(h500.typeIn(field.label, `A500 ${field.key}`), true)
+    await h500.clock.advance(1000) // A hits 500 at 800ms
+    await h500.viewerCtx.handleGoToSlide(1); h500.render({ currentSlideIndex: 1 }); await settle()
+    assert.equal(h500.typeIn(field.label, `B_first ${field.key}`), true)
+    await h500.clock.advance(5000)
+    assert.deepEqual(slideById(h500.stored, 'slide_b')[field.key], field.toStored(`B_first ${field.key}`), `${field.key}: B saved while A always 500s`)
+    assert.equal(patchOrderAfter500[0], 'slide_b', `${field.key}: after 500 on A, B is tried FIRST`)
+    assert.equal(patchOrderAfter500[1], 'slide_a', `${field.key}: after B saves, deferred A is tried LAST`)
+    assert.equal(h500.patches().filter((p) => p.url.includes('slide_b')).length, 1)
+    h500.unmount()
+  }
+})
+
+await check('CA2-2482 §C.2 (Case 2 + §D): leaving (unmount) 300 ms after typing saves single slide (per field), saves TWO dirty slides (incl. while PATCH 1 in flight), with ZERO picture/relay/message/retry timers after unmount', async () => {
+  // 2a. Leave 300 ms after last key on each field
+  for (const field of ALL_THREE_FIELDS) {
+    const h = createMountedNotesV2Harness({ slides: threeSlides() })
+    h.render(); await settle()
+    assert.equal(h.typeIn(field.label, `Leave ${field.key}`), true)
+    await h.clock.advance(300)
+    const composeBefore = h.composeCalls().length
+    const stepsBefore = h.versionSteps().length
+    const toastsBefore = h.toasts.length
+
+    h.unmount()
+    await settle(60)
+    await h.clock.advance(5000)
+
+    assert.deepEqual(slideById(h.decks.get('deck-055'), 'slide_a')[field.key], field.toStored(`Leave ${field.key}`), `${field.key}: saved on leave within 800 ms`)
+    assert.equal(h.composeCalls().length, composeBefore, `${field.key}: zero composeGetState after unmount`)
+    assert.equal(h.versionSteps().length, stepsBefore, `${field.key}: zero recordDeckVersionStep relay after unmount`)
+    assert.equal(h.toasts.length, toastsBefore, `${field.key}: zero toast messages after unmount`)
+    assert.equal(h.clock.count(), 0, `${field.key}: zero retry/debounce timers after unmount`)
+  }
+
+  // 2b. Leave with TWO dirty slides (A and B) saves BOTH
+  const h2 = createMountedNotesV2Harness({ slides: threeSimpleSlides() })
+  h2.render(); await settle()
+  h2.typeIn('Speaker notes', 'A leave mine')
+  await h2.clock.advance(300)
+  await h2.viewerCtx.handleGoToSlide(1); h2.render({ currentSlideIndex: 1 }); await settle()
+  h2.typeIn('Speaker notes', 'B leave mine')
+  const compose2Before = h2.composeCalls().length
+
+  h2.unmount()
+  await settle(120)
+  await h2.clock.advance(5000)
+
+  assert.equal(slideById(h2.decks.get('deck-055'), 'slide_a').speaker_notes, 'A leave mine', 'slide A saved on leave')
+  assert.equal(slideById(h2.decks.get('deck-055'), 'slide_b').speaker_notes, 'B leave mine', 'slide B saved on leave')
+  assert.equal(h2.composeCalls().length, compose2Before, 'zero composeGetState after unmount')
+  assert.equal(h2.versionSteps().length, 0, 'zero version step relays after unmount')
+  assert.equal(h2.clock.count(), 0, 'zero timers left after unmount')
+
+  // 2c. Leave while first PATCH A is IN FLIGHT with newer typing on A AND dirty B -> BOTH newer A and B save!
+  let releaseFirstPatch = null
+  const h3 = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    customFetch: (c, { stored, nextVersion }) => {
+      if (c.method === 'PATCH' && !releaseFirstPatch && c.url.includes('slide_a')) {
+        return new Promise((res) => {
+          releaseFirstPatch = () => {
+            slideById(stored, 'slide_a').speaker_notes = c.body.speaker_notes
+            const after = nextVersion()
+            stored.updated_at = after
+            res(jsonResponse(200, { ok: true, slide_id: 'slide_a', updated_at: after }))
+          }
+        })
+      }
+    },
+  })
+  h3.render(); await settle()
+  h3.typeIn('Speaker notes', 'A v1')
+  await h3.clock.advance(800) // PATCH A v1 is now in flight
+  assert.ok(releaseFirstPatch)
+  h3.typeIn('Speaker notes', 'A v2 newer')
+  await h3.viewerCtx.handleGoToSlide(1); h3.render({ currentSlideIndex: 1 }); await settle()
+  h3.typeIn('Speaker notes', 'B while A in flight')
+
+  h3.unmount()
+  releaseFirstPatch()
+  await settle(120)
+  await h3.clock.advance(5000)
+
+  assert.equal(slideById(h3.decks.get('deck-055'), 'slide_a').speaker_notes, 'A v2 newer', 'newer A edit saved after in-flight PATCH settled on leave')
+  assert.equal(slideById(h3.decks.get('deck-055'), 'slide_b').speaker_notes, 'B while A in flight', 'slide B saved on leave')
+  assert.equal(h3.versionSteps().length, 0, 'zero version step relays after unmount')
+  assert.equal(h3.clock.count(), 0, 'zero timers left after unmount')
+})
+
+await check('CA2-2482 §C.2: reactStrictMode double-mount resets remembered deck so 2nd mount with fresh controller receives its deck, loads notes & saves cleanly', async () => {
+  const h = createMountedNotesV2Harness({ slides: threeSimpleSlides() })
+  h.render(); await settle()
+  const ctrl1 = h.controller
+  assert.ok(ctrl1)
+  assert.equal(h.snapshot.activeSlideId, 'slide_a')
+  assert.equal(T(h), 'Note A')
+
+  // Simulate React 18/19 StrictMode unmount cleanup + second mount with preserved refs!
+  h.simulateStrictModeDoubleMount()
+  await settle(40)
+
+  const ctrl2 = h.controller
+  assert.ok(ctrl2, 'second mount has a live controller')
+  assert.notEqual(ctrl2, ctrl1, 'second mount created a fresh controller')
+  assert.equal(h.snapshot.presentationId, 'deck-055', 'second mount controller received its deck (not dead!)')
+  assert.equal(h.snapshot.selectionStatus, 'confirmed')
+  assert.equal(h.snapshot.activeSlideId, 'slide_a')
+  assert.equal(h.textareaByLabel('Speaker notes').props.disabled, false)
+  assert.equal(h.textareaByLabel('Speaker notes').props.readOnly, false)
+  assert.equal(T(h), 'Note A')
+
+  assert.equal(h.typeIn('Speaker notes', 'Saved after StrictMode double-mount'), true)
+  await h.clock.advance(800)
+  assert.equal(slideById(h.stored, 'slide_a').speaker_notes, 'Saved after StrictMode double-mount')
+  h.unmount()
+})
+
+await check('CA2-2482 §C.3 (Case 3 + §D): placeholder under construction leaves finished slides open (per field); placeholder itself locks in calm grey WITHOUT Retry; when placeholder becomes real slide text stays on its own slide', async () => {
+  for (const field of ALL_THREE_FIELDS) {
+    let phase = 'building' // 'building' (placeholder at visual_index 2, shifting slide_c to visual_index 3) -> 'reconciled'
+    const h = createMountedNotesV2Harness({
+      slides: threeSlides(),
+      onSendCommand: async (a, p, { frame }) => {
+        if (a !== 'composeGetState') return undefined
+        if (phase === 'building') {
+          return {
+            success: true,
+            action: 'composeGetState',
+            real_slide_count: 3,
+            visual_section_count: 4,
+            total_visual_sections: 4,
+            placeholders: [{ job_id: 'job-p1', visual_index: 2 }],
+            current_placeholder_job_id: frame.idx === 2 ? 'job-p1' : null,
+            current_visual_index: frame.idx,
+            slides: [
+              { slide_id: 'slide_a', visual_index: 0, layout_index: 0 },
+              { slide_id: 'slide_b', visual_index: 1, layout_index: 1 },
+              { slide_id: 'slide_c', visual_index: 3, layout_index: 2 },
+            ],
+          }
+        }
+        return makeComposeReceipt(['slide_a', 'slide_b', 'slide_d', 'slide_c'], frame.idx)
+      },
+    })
+    h.render(); await settle()
+
+    // Finished slide A is OPEN while placeholder is building at index 2!
+    assert.equal(h.snapshot.selectionStatus, 'confirmed')
+    assert.equal(h.snapshot.activeSlideId, 'slide_a')
+    assert.equal(h.textareaByLabel(field.label).props.disabled, false)
+    assert.equal(h.textareaByLabel(field.label).props.readOnly, false)
+    assert.equal(h.typeIn(field.label, `Typed on A during build (${field.key})`), true)
+    await h.clock.advance(1000)
+    assert.deepEqual(slideById(h.stored, 'slide_a')[field.key], field.toStored(`Typed on A during build (${field.key})`))
+
+    // Finished slide C (shifted to visual_index 3 after placeholder at index 2) is ALSO OPEN!
+    h.frame.idx = 3; h.render({ currentSlideIndex: 3 }); await settle()
+    assert.equal(h.snapshot.activeSlideId, 'slide_c', `${field.key}: shifted slide_c resolves at visual_index 3`)
+    assert.equal(h.typeIn(field.label, `Typed on C during build (${field.key})`), true)
+    await h.clock.advance(1000)
+    assert.deepEqual(slideById(h.stored, 'slide_c')[field.key], field.toStored(`Typed on C during build (${field.key})`))
+
+    // Navigate onto the placeholder itself (visual_index 2): calm grey locked, NO Retry!
+    h.frame.idx = 2; h.render({ currentSlideIndex: 2 }); await settle()
+    assert.equal(h.snapshot.selectionStatus, 'placeholder')
+    assert.equal(h.snapshot.isPlaceholderSlide, true)
+    assert.equal(h.textareaByLabel(field.label).props.disabled, true, `${field.key}: placeholder slide locked`)
+    assert.ok(h.placeholderStatusNode(), `${field.key}: calm grey Building slide… status`)
+    assert.equal(h.orderRetryButton(), null, `${field.key}: NO order Retry button on placeholder`)
+    assert.equal(h.syncRetryButton(), null, `${field.key}: NO sync Retry button on placeholder`)
+    assert.equal(h.typeIn(field.label, 'blocked on placeholder'), false)
+
+    // Placeholder reconciles into real slide_d at visual_index 2!
+    phase = 'reconciled'
+    h.stored.slides.splice(2, 0, { slide_id: 'slide_d', script: '', speaker_notes: '', references: [] })
+    h.stored.updated_at = h.nextVersion()
+    h.frame.ids = ['slide_a', 'slide_b', 'slide_d', 'slide_c']
+    h.render({ slideStructure: { slides: h.stored.slides.map((s) => ({ slide_id: s.slide_id })), reconciled: true } })
+    await settle()
+
+    assert.equal(h.snapshot.selectionStatus, 'confirmed')
+    assert.equal(h.snapshot.activeSlideId, 'slide_d', `${field.key}: placeholder became real slide_d`)
+    assert.equal(h.textareaByLabel(field.label).props.disabled, false)
+    assert.equal(h.typeIn(field.label, `New slide D (${field.key})`), true)
+    await h.clock.advance(1000)
+    assert.deepEqual(slideById(h.stored, 'slide_d')[field.key], field.toStored(`New slide D (${field.key})`))
+    assert.deepEqual(slideById(h.stored, 'slide_a')[field.key], field.toStored(`Typed on A during build (${field.key})`), `${field.key}: slide A text stayed on slide A`)
+    assert.deepEqual(slideById(h.stored, 'slide_c')[field.key], field.toStored(`Typed on C during build (${field.key})`), `${field.key}: slide C text stayed on slide C`)
+    h.unmount()
+  }
+})
+
+await check('CA2-2482 §C.4 (Case 4 + §D): ten build messages with 300 ms picture delay keep box open (0 locked, 0 lost, per field); short waits use readOnly (not disabled); chat deleting active slide shows removal notice with words', async () => {
+  // 4a. Ten build messages while typing across all 3 fields -> 0 locked, 0 lost
+  for (const field of ALL_THREE_FIELDS) {
+    let slow = false
+    let h
+    h = createMountedNotesV2Harness({
+      slides: threeSlides(),
+      onSendCommand: async (a) => {
+        if (a === 'composeGetState' && slow) {
+          await new Promise((r) => h.clock.setTimeout(r, 300))
+        }
+        return undefined
+      },
+    })
+    h.render(); await settle()
+    slow = true
+    let locked = 0
+    let lost = 0
+    let text = `Start_${field.key}`
+    for (let k = 0; k < 10; k += 1) {
+      h.render({ slideStructure: { slides: h.stored.slides.map((s) => ({ slide_id: s.slide_id })), k } })
+      await settle(10); h.root.flush()
+      const ta = h.textareaByLabel(field.label)
+      if (ta.props.disabled || ta.props.readOnly) locked += 1
+      text += 'x'
+      if (!h.typeIn(field.label, text)) lost += 1
+      await h.clock.advance(400)
+    }
+    await h.clock.advance(2000)
+    assert.equal(locked, 0, `${field.key}: 0 of 10 build messages locked box`)
+    assert.equal(lost, 0, `${field.key}: 0 keystrokes lost`)
+    assert.deepEqual(slideById(h.stored, 'slide_a')[field.key], field.toStored(text))
+    h.unmount()
+  }
+
+  // 4b. Short waits (slide change, own move, new picture) use readOnly (NOT disabled) so cursor stays!
+  let releaseCompose = null
+  let holdCompose = false
+  const hw = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    onSendCommand: (a, p, { frame }) => {
+      if (a === 'composeGetState' && holdCompose) {
+        const snapIds = [...frame.ids]
+        const snapIdx = frame.idx
+        return new Promise((r) => {
+          releaseCompose = () => r(makeComposeReceipt(snapIds, snapIdx))
+        })
+      }
+    },
+  })
+  hw.render(); await settle()
+  assert.equal(hw.textareaByLabel('Speaker notes').props.readOnly, false)
+  assert.equal(hw.textareaByLabel('Speaker notes').props.disabled, false)
+
+  // Slide change short wait -> readOnly=true, disabled=false
+  holdCompose = true
+  const navPromise = hw.viewerCtx.handleGoToSlide(1)
+  await settle(10); hw.root.flush()
+  assert.equal(hw.snapshot.selectionStatus, 'confirming')
+  assert.equal(hw.textareaByLabel('Speaker notes').props.readOnly, true, 'slide change uses readOnly')
+  assert.equal(hw.textareaByLabel('Speaker notes').props.disabled, false, 'slide change does NOT use disabled')
+  assert.equal(hw.typeIn('Speaker notes', 'blocked during nav'), false)
+  holdCompose = false
+  releaseCompose(); releaseCompose = null
+  await navPromise; hw.render({ currentSlideIndex: 1 }); await settle()
+  assert.equal(hw.textareaByLabel('Speaker notes').props.readOnly, false)
+
+  // Own move short wait -> readOnly=true, disabled=false
+  holdCompose = true
+  const movePromise = hw.viewerCtx.handleReorderSlides(1, 0)
+  await settle(10); hw.root.flush()
+  assert.equal(hw.snapshot.selectionStatus, 'confirming')
+  assert.equal(hw.textareaByLabel('Speaker notes').props.readOnly, true, 'own move uses readOnly')
+  assert.equal(hw.textareaByLabel('Speaker notes').props.disabled, false, 'own move does NOT use disabled')
+  holdCompose = false
+  releaseCompose(); releaseCompose = null
+  await movePromise; hw.render({ currentSlideIndex: hw.frame.idx }); await settle()
+  assert.equal(hw.textareaByLabel('Speaker notes').props.readOnly, false)
+
+  // Automatic frame URL change short wait -> readOnly=true, disabled=false
+  holdCompose = true
+  hw.render({ approvedIframeNavigationUrl: 'https://layout.example/p/deck-055?v=new' })
+  await settle(10); hw.root.flush()
+  assert.equal(hw.snapshot.selectionStatus, 'confirming')
+  assert.equal(hw.textareaByLabel('Speaker notes').props.readOnly, true, 'new picture uses readOnly')
+  assert.equal(hw.textareaByLabel('Speaker notes').props.disabled, false, 'new picture does NOT use disabled')
+  holdCompose = false
+  releaseCompose(); releaseCompose = null
+  await settle()
+  assert.equal(hw.textareaByLabel('Speaker notes').props.readOnly, false)
+  hw.unmount()
+
+  // 4c. Chat message deleting the slide on screen shows the removal notice WITH the words (per field)!
+  for (const field of ALL_THREE_FIELDS) {
+    const hc = createMountedNotesV2Harness({ slides: threeSlides(), initialSlideIndex: 1 })
+    hc.render(); await settle()
+    assert.equal(hc.snapshot.activeSlideId, 'slide_b')
+    assert.equal(hc.typeIn(field.label, `Unsaved words on deleted B (${field.key})`), true)
+    await hc.clock.advance(200) // still debouncing (unsaved)
+
+    // Chat deletes slide B on server and updates frame + slideStructure
+    hc.stored.slides = hc.stored.slides.filter((s) => s.slide_id !== 'slide_b')
+    hc.stored.updated_at = hc.nextVersion()
+    hc.frame.ids = ['slide_a', 'slide_c']
+    hc.frame.idx = 1
+    hc.render({ slideStructure: { slides: hc.stored.slides.map((s) => ({ slide_id: s.slide_id })), chatDeletedB: true } })
+    await settle()
+
+    assert.equal(hc.snapshot.activeSlideId, 'slide_c', `${field.key}: frame moved to slide_c`)
+    assert.ok(hc.removedNoticeNode('slide_b'), `${field.key}: removal notice shown`)
+    assert.ok(hc.removedNoticeText('slide_b').includes('Slide removed. Your text was not saved.'))
+    assert.ok(hc.removedNoticeText('slide_b').includes(`Unsaved words on deleted B (${field.key})`), `${field.key}: notice contains typed words`)
+    assert.equal(hc.hasBeforeUnloadListener(), false, `${field.key}: dirty count cleared`)
+    assert.deepEqual(slideById(hc.stored, 'slide_c')[field.key], field.initVal('C'), `${field.key}: neighbour C untouched`)
+    hc.unmount()
+  }
+})
+
+await check('CA2-2482 §C.5 (Case 5): 404 is not final -> NO timer loop, and BOTH a build message OR a new picture read once more and recover', async () => {
+  // 5a. Recovery on build message (no new picture needed)
+  let missing1 = true
+  const h1 = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    customFetch: (c) => (c.method === 'GET' && missing1 ? jsonResponse(404, { detail: 'Presentation not found' }) : undefined),
+  })
+  h1.render(); await settle()
+  assert.equal(h1.snapshot.deckMissing, true)
+  const getsAfter404 = h1.gets().length
+  await sec(h1, 20)
+  assert.equal(h1.gets().length, getsAfter404, '404 starts ZERO automatic timer retries')
+
+  missing1 = false
+  h1.render({ slideStructure: { slides: h1.stored.slides.map((s) => ({ slide_id: s.slide_id })), v: 2 } })
+  await settle()
+  assert.equal(h1.snapshot.deckMissing, false, 'build message reads once more and clears 404')
+  assert.equal(h1.typeIn('Speaker notes', 'Saved after build message'), true)
+  await h1.clock.advance(800)
+  assert.equal(slideById(h1.stored, 'slide_a').speaker_notes, 'Saved after build message')
+  h1.unmount()
+
+  // 5b. Recovery on new picture (no build message needed)
+  let missing2 = true
+  const h2 = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    customFetch: (c) => (c.method === 'GET' && missing2 ? jsonResponse(404, { detail: 'Presentation not found' }) : undefined),
+  })
+  h2.render(); await settle()
+  assert.equal(h2.snapshot.deckMissing, true)
+  missing2 = false
+  h2.replaceIframeInstance('https://layout.example/p/deck-055?v=2')
+  h2.viewerCtx.notesV2BridgeRef.current?.onFrameLoaded()
+  await settle()
+  assert.equal(h2.snapshot.deckMissing, false, 'new picture reads once more and clears 404')
+  assert.equal(h2.typeIn('Speaker notes', 'Saved after new picture'), true)
+  await h2.clock.advance(800)
+  assert.equal(slideById(h2.stored, 'slide_a').speaker_notes, 'Saved after new picture')
+  h2.unmount()
+})
+
+await check('CA2-2482 §C.6 (Case 6): old decks whose stored slides lack slide_id NEVER trigger false removal notice; words stay in box (per field)', async () => {
+  for (const field of ALL_THREE_FIELDS) {
+    const h = createMountedNotesV2Harness({ slides: threeSlides() })
+    h.render(); await settle()
+    for (const s of h.stored.slides) delete s.slide_id
+    h.render({ slideStructure: { slides: [{}, {}, {}] } })
+    await settle()
+
+    assert.equal(h.typeIn(field.label, `Old deck words (${field.key})`), true)
+    await h.clock.advance(6000)
+
+    assert.equal(h.snapshot.removedNotices.length, 0, `${field.key}: ZERO false removal notices`)
+    assert.equal(T(h, field.label), `Old deck words (${field.key})`, `${field.key}: words stay in box`)
+    assert.equal(h.hasBeforeUnloadListener(), true)
+    h.unmount()
+  }
+})
+
+await check('CA2-2482 §C.7 (Case 7): before first good read, box is readOnly (not disabled) showing "Loading notes…" (per field) -> unlocks cleanly with server text & zero false conflict', async () => {
+  for (const field of ALL_THREE_FIELDS) {
+    let h
+    h = createMountedNotesV2Harness({
+      slides: threeSlides(),
+      customFetch: async (c) => {
+        if (c.method === 'GET') await new Promise((r) => h.clock.setTimeout(r, 1500))
+        return undefined
+      },
+    })
+    h.render(); await settle(20)
+    const taBefore = h.textareaByLabel(field.label)
+    assert.equal(taBefore.props.value, 'Loading notes…', `${field.key}: displays "Loading notes…" before first read`)
+    assert.equal(taBefore.props.readOnly, true, `${field.key}: box is readOnly before first read`)
+    assert.equal(taBefore.props.disabled, false, `${field.key}: box is NOT disabled before first read`)
+    assert.equal(h.typeIn(field.label, 'early blocked'), false, `${field.key}: cannot type before first good read`)
+
+    await h.clock.advance(2000)
+    const taAfter = h.textareaByLabel(field.label)
+    assert.equal(taAfter.props.readOnly, false, `${field.key}: unlocks after first good read`)
+    assert.equal(h.fieldConflictNode(field.tab), null, `${field.key}: zero false conflict`)
+    assert.equal(h.patches().length, 0)
+
+    assert.equal(h.typeIn(field.label, `After load ${field.key}`), true)
+    await h.clock.advance(1000)
+    assert.deepEqual(slideById(h.stored, 'slide_a')[field.key], field.toStored(`After load ${field.key}`))
+    h.unmount()
+  }
+})
+
+await check('CA2-2482 §C.8: exponential backoff reaches 30 s ceiling (10 fake minutes of 503 produces far fewer than 301 calls, and late retry gaps are 30,000 ms)', async () => {
+  let down = false
+  const getTimes = []
+  let h
+  h = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    customFetch: (c) => {
+      if (!down) return undefined
+      if (c.method === 'GET') getTimes.push(h.clock.now())
+      return jsonResponse(503, { detail: 'away' })
+    },
+  })
+  h.render(); await settle()
+  down = true
+  const before = h.fetchCalls.length
+  h.typeIn('Speaker notes', 'outage text')
+  for (let i = 0; i < 60; i += 1) await h.clock.advance(10_000)
+
+  const totalCalls = h.fetchCalls.length - before
+  assert.ok(totalCalls <= 30, `10 min outage must stay <= 30 calls (got ${totalCalls}, far below 301)`)
+  assert.ok(getTimes.length >= 10, 'multiple backoff GETs observed')
+  const lastGap = getTimes[getTimes.length - 1] - getTimes[getTimes.length - 2]
+  assert.equal(lastGap, 30_000, `steady-state backoff ceiling must be 30,000 ms (got ${lastGap})`)
+  h.unmount()
+})
+
+// ============================================================================
 // 9. CA2-2427 OFF Parity vs e3b918cf, Byte-Identical Panel, Strip & Mutants
 // ============================================================================
-console.log('9. CA2-2427 OFF parity (unset / false / 1), byte-identical panel, strip & mutants')
+console.log('9. CA2-2427 OFF parity (unset / false / 1), byte-identical panel & native-slide-order, strip & mutants')
 
-await check('components/slide-notes-panel.tsx is 100% byte-identical to e3b918cf (blob e18ce2b90e8f6ddabbc5d5824dda0786240b8801)', () => {
+await check('components/slide-notes-panel.tsx (e18ce2b9) AND lib/studio-native-slide-order.ts are 100% byte-identical to e3b918cf', () => {
   const blobSha = execFileSync('git', ['hash-object', 'components/slide-notes-panel.tsx'], {
     cwd: REPO_ROOT,
     env: cleanGitEnv(),
@@ -2088,6 +2791,12 @@ await check('components/slide-notes-panel.tsx is 100% byte-identical to e3b918cf
     encoding: 'utf8',
   })
   assert.equal(readRepoFile('components/slide-notes-panel.tsx'), basePanel)
+  const baseNativeOrder = execFileSync('git', ['show', `${NOTES_SAVE_V2_055_BASE_COMMIT}:lib/studio-native-slide-order.ts`], {
+    cwd: REPO_ROOT,
+    env: cleanGitEnv(),
+    encoding: 'utf8',
+  })
+  assert.equal(readRepoFile('lib/studio-native-slide-order.ts'), baseNativeOrder)
 })
 
 await check('CA2-2427 OFF parity at recorded UAT settings (020, 054, 060): unset, "false", and "1" all mount V1 SlideNotesPanel with ZERO V2 reads/relays/timers/listeners/commands', async () => {
@@ -2161,9 +2870,10 @@ await check('studio-055-notes-save-v2-strip.mjs restores presentation-viewer.tsx
   }
 })
 
-await check('6 load-bearing behavioral negative-control mutants caught RED (legacy empty note, stale GET saveSeq, Row 2 unanswered, refused-stamp 409, 60 KB keepalive, strict PATCH ack)', async () => {
+await check('8 load-bearing behavioral negative-control mutants caught RED (legacy empty note, stale GET saveSeq, Row 2 unanswered, refused-stamp 409, 60 KB keepalive, strict PATCH ack, incomplete-read missing slide_id, StrictMode remembered deck)', async () => {
   const coreSrc = readRepoFile('lib/studio-notes-save-v2.ts')
   const clientSrc = readRepoFile('lib/layout-service-client.ts')
+  const hookSrc = readRepoFile('hooks/use-slide-notes-v2.ts')
 
   // Mutant 1: legacy empty speaker_notes bug (truthy check resurrects content.speaker_notes)
   const m1 = coreSrc.replace(
@@ -2221,8 +2931,8 @@ await check('6 load-bearing behavioral negative-control mutants caught RED (lega
   assert.ok(h3.fieldConflictNode('notes') !== null, 'mutant 3 falsely locks own lost reply and is caught')
   h3.unmount()
 
-  // Mutant 4: disable refusedStamp check on drainDeck pre-read -> stale GET replays refused stamp immediately
-  const m4 = coreSrc.replace('|| deck.refusedStamp !== null', '')
+  // Mutant 4: disable refusedStamp check in fetchDeck -> stale GET returning refused stamp replays PATCH immediately
+  const m4 = coreSrc.replace('if (deck.refusedStamp !== null && serverStamp === deck.refusedStamp)', 'if (false)')
   assert.notEqual(m4, coreSrc)
   const stamp4 = '2027-01-01T12:00:00.000Z'
   let sg4 = 0
@@ -2272,6 +2982,54 @@ await check('6 load-bearing behavioral negative-control mutants caught RED (lega
   await h6.clock.advance(800)
   assert.equal(h6.versionSteps().length, 1, 'mutant 6 falsely relays unacknowledged mismatched slide_id and is caught')
   h6.unmount()
+
+  // Mutant 7: bypass missing slide_id check in validatePresentationPayloadForNotesV2 + fetchDeck -> falsely declares deletion!
+  const m7Client = clientSrc.replace(
+    "if (typeof slideId !== 'string' || slideId.trim().length === 0) return null",
+    "if (typeof slideId !== 'string' || slideId.trim().length === 0) continue",
+  )
+  const m7Core = coreSrc.replace(
+    "if (!extracted || serverSlidesById.has(extracted.slideId)) {",
+    "if (!extracted) continue; if (serverSlidesById.has(extracted.slideId)) {",
+  )
+  assert.notEqual(m7Client, clientSrc)
+  assert.notEqual(m7Core, coreSrc)
+  let r7 = true
+  const h7 = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    sourceOverrides: { 'lib/layout-service-client.ts': m7Client, 'lib/studio-notes-save-v2.ts': m7Core },
+    customFetch: (c) => {
+      if (c.method === 'PATCH' && r7) { r7 = false; return jsonResponse(404, { detail: 'missing' }) }
+      if (c.method === 'GET' && h7.gets().length >= 2) {
+        return jsonResponse(200, {
+          id: 'deck-055',
+          updated_at: '2027-01-01T12:43:00.000Z',
+          slides: [
+            { slide_id: 'slide_b', script: '', speaker_notes: 'Note B', references: [] },
+            { script: '', speaker_notes: 'Row missing ID', references: [] },
+          ],
+        })
+      }
+    },
+  })
+  h7.render(); await settle()
+  h7.typeIn('Speaker notes', 'Mutant 7 draft')
+  await h7.clock.advance(800)
+  assert.ok(h7.removedNoticeNode('slide_a') !== null, 'mutant 7 falsely triggers removal notice on missing slide_id and is caught')
+  h7.unmount()
+
+  // Mutant 8: omit prevDeckIdRef reset in useSlideNotesV2 unmount cleanup -> StrictMode 2nd mount stays dead!
+  const m8Hook = hookSrc.replace('prevDeckIdRef.current = undefined', '/* mutant: forgot reset */')
+  assert.notEqual(m8Hook, hookSrc)
+  const h8 = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    sourceOverrides: { 'hooks/use-slide-notes-v2.ts': m8Hook },
+  })
+  h8.render(); await settle()
+  h8.simulateStrictModeDoubleMount()
+  await settle(40)
+  assert.equal(h8.snapshot.presentationId, null, 'mutant 8 leaves StrictMode 2nd mount dead and is caught')
+  h8.unmount()
 })
 
 releaseNetwork()

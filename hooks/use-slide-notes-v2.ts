@@ -87,6 +87,7 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
     presentationId,
     approvedIframeNavigationUrl,
     viewerIsReady,
+    currentSlideIndex,
     viewerOrigin,
     layoutUrlConfigError,
     sendCommand,
@@ -99,6 +100,7 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
     presentationId,
     approvedIframeNavigationUrl,
     viewerIsReady,
+    currentSlideIndex,
     viewerOrigin,
     layoutUrlConfigError,
     sendCommand,
@@ -116,14 +118,18 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
   })
 
   const controllerRef = useRef<NotesSaveV2Controller | null>(null)
-  const [snapshot, setSnapshot] = useState<NotesV2Snapshot | null>(null)
+  const [snapshotState, setSnapshotState] = useState<{
+    ctrl: NotesSaveV2Controller
+    snap: NotesV2Snapshot
+  } | null>(null)
   const [notesDirtyAny, setNotesDirtyAny] = useState(false)
   const [canvasPendingChanges, setCanvasPendingChanges] = useState(false)
   const effectiveCanvasDirty = canvasDirtyOrInFlight || canvasPendingChanges
   latestRef.current.canvasDirtyOrInFlight = effectiveCanvasDirty
 
-  if (enabled && !controllerRef.current) {
-    const controller = createNotesSaveV2Controller({
+  const createController = (): NotesSaveV2Controller => {
+    let created: NotesSaveV2Controller
+    created = createNotesSaveV2Controller({
       getPresentation: (deckId) => getPresentationForNotesV2(deckId),
       updateSlideNarration: (deckId, slideId, fields, expectedUpdatedAt, opts) =>
         updateSlideNarrationV2(deckId, slideId, fields, expectedUpdatedAt, opts),
@@ -157,29 +163,67 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
         void latestRef.current.onGoToSlide(visualIndex)
       },
       onStateChange: (next) => {
-        setSnapshot(next)
+        if (controllerRef.current === created) {
+          setSnapshotState({ ctrl: created, snap: next })
+        }
       },
       onDirtyChange: (dirtyAny) => {
-        setNotesDirtyAny(dirtyAny)
+        if (controllerRef.current === created) {
+          setNotesDirtyAny(dirtyAny)
+        }
       },
       onToast: (t) => {
-        latestRef.current.toast(t)
+        if (controllerRef.current === created) {
+          latestRef.current.toast(t)
+        }
       },
     })
-    controllerRef.current = controller
+    return created
   }
 
-  // Dispose timers on viewer unmount (only when enabled).
+  if (enabled && !controllerRef.current) {
+    controllerRef.current = createController()
+  }
+
+  // Remembered prop refs (reset on cleanup so React StrictMode's second mount with a fresh
+  // controller always receives its active deck and signals properly).
+  const prevDeckIdRef = useRef<string | null | undefined>(undefined)
+  const prevUrlRef = useRef<{ deckId: string | null; url: string | null }>({
+    deckId: null,
+    url: null,
+  })
+  const prevReadyRef = useRef<boolean>(viewerIsReady)
+  const prevSlideIdxRef = useRef<{ deckId: string | null; index: number }>({
+    deckId: null,
+    index: currentSlideIndex,
+  })
+  const prevStructureRef = useRef<{ deckId: string | null; structure: unknown }>({
+    deckId: null,
+    structure: undefined,
+  })
+
+  // Flush writable decks once and dispose timers on viewer unmount (only when enabled).
+  // Under reactStrictMode (cleanup -> remount without re-rendering first), recreate the
+  // controller in setup and reset remembered refs in cleanup so the second mount stays alive.
   useEffect(() => {
     if (!enabled) return
+    if (!controllerRef.current) {
+      const fresh = createController()
+      controllerRef.current = fresh
+      setSnapshotState({ ctrl: fresh, snap: fresh.getSnapshot() })
+    }
     return () => {
       controllerRef.current?.dispose()
       controllerRef.current = null
+      prevDeckIdRef.current = undefined
+      prevUrlRef.current = { deckId: null, url: null }
+      prevReadyRef.current = latestRef.current.viewerIsReady
+      prevSlideIdxRef.current = { deckId: null, index: latestRef.current.currentSlideIndex }
+      prevStructureRef.current = { deckId: null, structure: undefined }
     }
   }, [enabled])
 
   // Sync active presentationId (deck switches keep prior deck isolated and draining).
-  const prevDeckIdRef = useRef<string | null | undefined>(undefined)
   useEffect(() => {
     if (!enabled || !controllerRef.current) return
     if (prevDeckIdRef.current === presentationId) return
@@ -189,10 +233,6 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
   }, [enabled, presentationId, iframeRef])
 
   // Track automatic frame address changes on the SAME deck (NEVER clears drafts or conflicts).
-  const prevUrlRef = useRef<{ deckId: string | null; url: string | null }>({
-    deckId: null,
-    url: null,
-  })
   useEffect(() => {
     if (!enabled || !controllerRef.current) return
     const prev = prevUrlRef.current
@@ -205,7 +245,6 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
   }, [enabled, presentationId, approvedIframeNavigationUrl, iframeRef])
 
   // Confirm frame when viewer becomes ready (initialize with initial viewerIsReady so mount doesn't double-fire).
-  const prevReadyRef = useRef<boolean>(viewerIsReady)
   useEffect(() => {
     if (!enabled || !controllerRef.current) return
     const wasReady = prevReadyRef.current
@@ -217,10 +256,6 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
   }, [enabled, viewerIsReady, presentationId, iframeRef])
 
   // Confirm frame on selection changes (from polls, arrows, or external slide updates).
-  const prevSlideIdxRef = useRef<{ deckId: string | null; index: number }>({
-    deckId: null,
-    index: currentSlideIndex,
-  })
   useEffect(() => {
     if (!enabled || !controllerRef.current) return
     const prev = prevSlideIdxRef.current
@@ -233,10 +268,6 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
 
   // Build or chat change (slideStructure updated) -> confirm actual frame & refresh clean fields.
   // NEVER assigns a field to a different slide ID from slideStructure or slide count!
-  const prevStructureRef = useRef<{ deckId: string | null; structure: unknown }>({
-    deckId: null,
-    structure: undefined,
-  })
   useEffect(() => {
     if (!enabled || !controllerRef.current) return
     const prev = prevStructureRef.current
@@ -361,7 +392,10 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
     return null
   }
 
-  const currentSnapshot = snapshot ?? controllerRef.current.getSnapshot()
+  const currentSnapshot =
+    snapshotState && snapshotState.ctrl === controllerRef.current
+      ? snapshotState.snap
+      : controllerRef.current.getSnapshot()
   return {
     controller: controllerRef.current,
     snapshot: currentSnapshot,
