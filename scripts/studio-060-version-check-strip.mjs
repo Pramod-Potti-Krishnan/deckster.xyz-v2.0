@@ -1,23 +1,23 @@
 // Piece 060 (E03-4, Reject a stale reorder, theme or Master edit) test-only comparison helper:
 // reverses ONLY the exact Piece 060 hunks back to base
-// cffc58bccd5393b6f07c52a8ba980f34cf0e0afa (pre/b-055-notes-save) in memory, for historical
+// 2315f0985648c11afe7dbbabaa06e1fee29fb884 (pre/b-054-build-guard) in memory, for historical
 // base-commit / saved-baseline comparisons without modifying saved fixtures.
 //
 // Rules:
 //   - Pairs are stored directly here so CI needs no new Git refs.
 //   - Each hunk must match EXACTLY once; any drift (0 or >1 matches) throws AssertionError.
-//   - Every other edit (including Piece 055, 054, 028, 009, and unrelated lines) is preserved verbatim.
+//   - Every other edit (including Piece 054, 028, 009, and unrelated lines) is preserved verbatim.
 //   - Non-060 files pass through untouched.
 //   - Kept standalone on pre/b-060-version-check; register in studio-later-changes.mjs at pre/join-studio-3.
 import assert from 'node:assert/strict'
 
-export const VERSION_CHECK_060_BASE_COMMIT = 'cffc58bccd5393b6f07c52a8ba980f34cf0e0afa'
+export const VERSION_CHECK_060_BASE_COMMIT = '2315f0985648c11afe7dbbabaa06e1fee29fb884'
 export const VERSION_CHECK_060_VIEWER = 'components/presentation-viewer.tsx'
 export const VERSION_CHECK_060_FILES = [
   VERSION_CHECK_060_VIEWER,
 ]
 
-/** [after (Piece 060), before (pre/b-055-notes-save cffc58bc), label] per file. */
+/** [after (Piece 060), before (pre/b-054-build-guard 2315f098), label] per file. */
 export const VERSION_CHECK_060_PAIRS = {
   'components/presentation-viewer.tsx': [
     [
@@ -76,13 +76,13 @@ export const VERSION_CHECK_060_PAIRS = {
       'presentation-viewer:hunk-11-handleChangeLayout-deps',
     ],
     [
-      "        mutation.reportUnconfirmed('reorder')\n        return\n      }\n      if (isDeckChangedError(error)) {\n        if (isOrderScopeCurrent()) {\n          // Rejected move: keep the original mapping (never dropping unconfirmed/mismatched state to idle).\n          setNotesOrderState(restoreNotesOrderAfterRejectedMove(\n            prevOrderState,\n            prevOrder,\n            deckIdAtStart,\n            frameScopeAtStart,\n            selectedSlideIdBeforeMove,\n            orderRevision,\n          ))\n        }\n        surfaceDeckCommandConflict(true)\n        return\n      }\n      if (error instanceof Error && /command timeout/i.test(error.message)) {",
-      "        mutation.reportUnconfirmed('reorder')\n        return\n      }\n      if (error instanceof Error && /command timeout/i.test(error.message)) {",
+      "    } catch (error) {\n      if (!mutation.isCurrent()) { mutation.reportUnconfirmed('reorder'); return }\n      if (isDeckChangedError(error)) {\n        surfaceDeckCommandConflict(true)\n        return\n      }\n      if (studioShell && error instanceof Error && /command timeout/i.test(error.message)) {",
+      "    } catch (error) {\n      if (!mutation.isCurrent()) { mutation.reportUnconfirmed('reorder'); return }\n      if (studioShell && error instanceof Error && /command timeout/i.test(error.message)) {",
       'presentation-viewer:hunk-12-handleReorderSlides-catch',
     ],
     [
-      "    } finally { mutation.release() }\n  }, [currentSlide, toast, ensureEditMode, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, resolveLastVerifiedNotesOrder, restoreNotesOrderAfterRejectedMove, surfaceDeckCommandConflict])",
-      "    } finally { mutation.release() }\n  }, [currentSlide, toast, ensureEditMode, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, resolveLastVerifiedNotesOrder, restoreNotesOrderAfterRejectedMove])",
+      "    } finally { mutation.release() }\n  }, [currentSlide, toast, ensureEditMode, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, surfaceDeckCommandConflict])",
+      "    } finally { mutation.release() }\n  }, [currentSlide, toast, ensureEditMode, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation])",
       'presentation-viewer:hunk-13-handleReorderSlides-deps',
     ],
     [
@@ -101,8 +101,8 @@ export const VERSION_CHECK_060_PAIRS = {
       'presentation-viewer:hunk-16-handleSendElementCommand-catch',
     ],
     [
-      "      }\n    }\n  }, [])\n\n  // Piece 060: surface stale deck conflicts from failed structural commands (including\n  // Master / Theme / Restore / Slide CRUD replies) without reloading or retrying.\n  useEffect(() => {\n    const handleStructuralCommandConflict = (event: MessageEvent) => {\n      if (!VIEWER_ORIGIN || LAYOUT_URL_CONFIG_ERROR || !isTrustedLayoutViewerMessage(event, iframeRef.current, VIEWER_ORIGIN)) return\n      if (!isDeckChangedCommandReply(event.data)) return\n      surfaceDeckCommandConflict(false)\n    }\n    window.addEventListener('message', handleStructuralCommandConflict)\n    return () => window.removeEventListener('message', handleStructuralCommandConflict)\n  }, [surfaceDeckCommandConflict])\n\n  // Listen for text box selection events from iframe",
-      "      }\n    }\n  }, [])\n\n  // Listen for text box selection events from iframe",
+      "    return () => window.removeEventListener('message', handleSaveAck) // CHAT-STALE-VIEWER-GUARD CHAT-PARITY\n  }, []) // CHAT-STALE-VIEWER-GUARD CHAT-PARITY\n\n  // Piece 060: surface stale deck conflicts from failed structural commands (including\n  // Master / Theme / Restore / Slide CRUD replies) without reloading or retrying.\n  useEffect(() => {\n    const handleStructuralCommandConflict = (event: MessageEvent) => {\n      if (!VIEWER_ORIGIN || LAYOUT_URL_CONFIG_ERROR || !isTrustedLayoutViewerMessage(event, iframeRef.current, VIEWER_ORIGIN)) return\n      if (!isDeckChangedCommandReply(event.data)) return\n      surfaceDeckCommandConflict(false)\n    }\n    window.addEventListener('message', handleStructuralCommandConflict)\n    return () => window.removeEventListener('message', handleStructuralCommandConflict)\n  }, [surfaceDeckCommandConflict])\n\n  // Listen for text box selection events from iframe",
+      "    return () => window.removeEventListener('message', handleSaveAck) // CHAT-STALE-VIEWER-GUARD CHAT-PARITY\n  }, []) // CHAT-STALE-VIEWER-GUARD CHAT-PARITY\n\n  // Listen for text box selection events from iframe",
       'presentation-viewer:hunk-17-useEffect-conflict',
     ],
   ],

@@ -1,6 +1,6 @@
-// BUILD-LEAD (Studio Join 3, CA2-2426 §A.5 + CA2-2432 §B + CA2-2438/2445/2446): exact-once, idempotent reverse-dependency
+// BUILD-LEAD (Studio Join 3, CA2-2426 §A.5 + CA2-2432 §B + CA2-2438/2445/2446/2456): exact-once, idempotent reverse-dependency
 // composition of pre/join-studio-3 (and pre/join-studio-2 app/layout.tsx) strip helpers:
-//   060 (version-check) -> 055 (notes-save) -> 054 (build-guard) -> 028 (stop-only),
+//   060 (version-check) -> 054 (build-guard) -> 028 (stop-only),
 //   052 (frozen-link) -> 020 (owner-chain incl. lib/textlabs-client.ts, lib/layout-service-client.ts, withdrawal & narration),
 //   075 (layout.tsx). (Piece 118 is registered separately via undo118UploadFormats in studio-later-changes.mjs.)
 // Plain node, zero disk or git I/O.
@@ -13,7 +13,6 @@
 //   4. Unrelated edits in any pinned product file survive every strip and turn byte-pin tests RED.
 
 import { VERSION_CHECK_060_PAIRS, stripVersionCheck060 } from './studio-060-version-check-strip.mjs'
-import { NOTES_SAVE_055_PAIRS, stripNotesSave055 } from './studio-055-notes-save-strip.mjs'
 import { BUILD_GUARD_054_PAIRS, stripBuildGuard054, stripBuildGuard054Later } from './studio-054-build-guard-strip.mjs'
 import { STOP_ONLY_028_PAIRS, stripStopOnly028 } from './studio-028-stop-only-strip.mjs'
 import { strip052FrozenLink } from './studio-052-frozen-link-strip.mjs'
@@ -59,7 +58,6 @@ export const JOIN3_SCOPE_FILES = new Set([
   'components/publish-dialog.tsx',
   'components/published-qa-panel.tsx',
   'components/slide-generation-panel/index.tsx',
-  'components/slide-notes-panel.tsx',
   'components/studio-add-slide-v2.tsx',
   'components/studio-redeem.tsx',
   'components/studio-sections-v2/knowledge/screen.tsx',
@@ -85,7 +83,6 @@ export const JOIN3_SCOPE_FILES = new Set([
   'scripts/studio-028-stop-only-strip.mjs',
   'scripts/studio-052-frozen-link-strip.mjs',
   'scripts/studio-054-build-guard-strip.mjs',
-  'scripts/studio-055-notes-save-strip.mjs',
   'scripts/studio-056-submit-once-strip.mjs',
   'scripts/studio-060-version-check-strip.mjs',
   'scripts/studio-070-hook-strip.mjs',
@@ -109,7 +106,6 @@ export const JOIN3_SCOPE_FILES = new Set([
   'scripts/test-order-frozen-link-052.mjs',
   'scripts/test-order-manual-elements-116.mjs',
   'scripts/test-order-manual-geometry.mjs',
-  'scripts/test-order-notes-save-055.mjs',
   'scripts/test-order-owner-chain-020.mjs',
   'scripts/test-order-privacy-cut.mjs',
   'scripts/test-order-stop-only-028.mjs',
@@ -169,12 +165,6 @@ export const PRIVACY_CUT_075_LAYOUT_PAIRS = [
 
 const SIGS_060 = {
   'components/presentation-viewer.tsx': ['STRUCTURAL_DECK_CONFLICT_ACTIONS'],
-}
-
-const SIGS_055 = {
-  'lib/layout-service-client.ts': ['NARRATION_KEEPALIVE_MAX_BYTES'],
-  'components/slide-notes-panel.tsx': ['SlideNotesDeckVersionStep'],
-  'components/presentation-viewer.tsx': ['handleNotesDeckVersionStep'],
 }
 
 const SIGS_054 = {
@@ -308,7 +298,7 @@ function apply020Idempotent(rel, text) {
 
 /**
  * Strip ONLY exact pre/join-studio-3 (and 075 app/layout.tsx) hunks in reverse dependency order:
- *   060 -> 055 -> 054 -> 028, 052 -> 020, 075 (app/layout.tsx).
+ *   060 -> 054 -> 028, 052 -> 020, 075 (app/layout.tsx).
  * Idempotent on already-peeled and pre-piece baseline files; throws on partial, drifted, or duplicated hunks.
  */
 export function stripJoinStudio3(rel, text) {
@@ -332,7 +322,6 @@ export function stripJoinStudio3(rel, text) {
   }
   let out = text
   out = applyPairsIdempotent('060', rel, out, VERSION_CHECK_060_PAIRS, stripVersionCheck060, SIGS_060)
-  out = applyPairsIdempotent('055', rel, out, NOTES_SAVE_055_PAIRS, stripNotesSave055, SIGS_055)
   if (rel === '.env.example') {
     out = stripBuildGuard054Later(rel, out)
   } else {

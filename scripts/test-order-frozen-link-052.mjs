@@ -103,6 +103,7 @@ function makePublishHarness({
   deleteOkFn = async () => ({ ok: true }),
   copyFn = null,
   snapshotFn = null,
+  snapshotSlideCount = 4,
   hashSpy = null,
   raceOnUpdateMany = false,
   onCasRace = null,
@@ -259,7 +260,7 @@ function makePublishHarness({
     },
     getSnapshotSlideCountWithRetry: async (snapId, _a, _d, owner) => {
       state.layoutCalls.push(['getSnapshotSlideCountWithRetry', snapId, owner])
-      return 4
+      return snapshotSlideCount
     },
     getPresentationMeta: async (presId, owner) => {
       state.layoutCalls.push(['getPresentationMeta', presId, owner])
@@ -794,65 +795,367 @@ await check('7. Concurrent republish race reaps losing frozen copy (and parks it
 })
 
 // ===========================================================================
-// 8. stale_copy_retry: failed cleanup parks ID, shows exact error, retryCleanup clears ONLY when confirmed (even with flag OFF!)
+// 8. stale_copy_retry: BOTH rotation OFF and ON across all 4 deletion outcomes
+//    (fail older only, fail current only, fail both, fail neither) with real routes + real PublishDialog
 // ===========================================================================
-await check('8. stale_copy_retry: failed delete parks old ID, surfaces exact warning, retryCleanup clears only on confirmed delete (works even with flag OFF)', async () => {
-  const failingIds = new Set(['snap-orig-1', 'snap-older-0'])
-  const prior = makeExistingDeck({
-    snapshotPresentationId: 'snap-orig-1',
-    staleSnapshotIds: ['snap-older-0'],
-  })
-  const h = makePublishHarness({
+await check('8. stale_copy_retry: rotation OFF & ON across all 4 outcomes (older-only, current-only, both, neither) match stored list, dialog warning, Retry removal until zero, and zero extra rotate/copy', async () => {
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key })
+  let activeRuntime = null
+  function createDialogRuntime() {
+    const cells = []
+    const effects = []
+    let cursor = 0
+    let dirty = false
+    const changed = (old, deps) => !old || !deps || deps.some((v, i) => !Object.is(v, old.deps?.[i]))
+    const api = {
+      useState(init) {
+        const i = cursor++
+        cells[i] ??= { value: typeof init === 'function' ? init() : init }
+        const cell = cells[i]
+        return [
+          cell.value,
+          (v) => {
+            const next = typeof v === 'function' ? v(cell.value) : v
+            if (!Object.is(next, cell.value)) {
+              cell.value = next
+              dirty = true
+            }
+          },
+        ]
+      },
+      useRef(init) {
+        const i = cursor++
+        return (cells[i] ??= { current: init })
+      },
+      useCallback(fn, deps) {
+        const i = cursor++
+        const old = cells[i]
+        if (changed(old, deps)) cells[i] = { deps, value: fn }
+        return cells[i].value
+      },
+      useMemo(fn, deps) {
+        const i = cursor++
+        const old = cells[i]
+        if (changed(old, deps)) cells[i] = { deps, value: fn() }
+        return cells[i].value
+      },
+      useEffect(fn, deps) {
+        const i = cursor++
+        const old = cells[i]
+        if (changed(old, deps)) {
+          cells[i] = { deps, cleanup: old?.cleanup }
+          effects.push(() => {
+            cells[i].cleanup?.()
+            cells[i].cleanup = fn()
+          })
+        }
+      },
+    }
+    return {
+      api,
+      render(Component, props) {
+        const outer = activeRuntime
+        activeRuntime = this
+        try {
+          for (let i = 0; i < 20; i++) {
+            cursor = 0
+            dirty = false
+            const tree = Component(props)
+            while (effects.length) effects.shift()()
+            if (!dirty) return tree
+          }
+          throw new Error('render did not settle')
+        } finally {
+          activeRuntime = outer
+        }
+      },
+    }
+  }
+  const reactStub = Object.fromEntries(
+    ['useState', 'useRef', 'useCallback', 'useMemo', 'useEffect', 'useLayoutEffect'].map((name) => [
+      name,
+      (...a) => (name === 'useLayoutEffect' ? activeRuntime.api.useEffect(...a) : activeRuntime.api[name](...a)),
+    ])
+  )
+  reactStub.default = reactStub
+  const flat = (node) =>
+    Array.isArray(node) ? node.flatMap(flat) : !node || typeof node !== 'object' ? [] : [node, ...flat(node.props?.children)]
+  const textOf = (node) =>
+    Array.isArray(node)
+      ? node.map(textOf).join('')
+      : node == null || typeof node === 'boolean'
+        ? ''
+        : typeof node === 'object'
+          ? textOf(node.props?.children)
+          : String(node)
+  const iconProxy = new Proxy({}, { get: (_, n) => (n === '__esModule' ? false : `Icon:${String(n)}`) })
+  const tick = async () => {
+    for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0))
+  }
+
+  const outcomes = [
+    { name: 'fail-only-older', initialFail: ['snap-older-0'] },
+    { name: 'fail-only-current', initialFail: ['snap-orig-1'] },
+    { name: 'fail-both', initialFail: ['snap-older-0', 'snap-orig-1'] },
+    { name: 'fail-neither', initialFail: [] },
+  ]
+
+  for (const frozenOn of [false, true]) {
+    const modeLabel = frozenOn ? 'ON' : 'OFF'
+    for (const outcome of outcomes) {
+      const label = `rotate=${modeLabel}/${outcome.name}`
+      const failingIds = new Set(outcome.initialFail)
+      const prior = makeExistingDeck({
+        snapshotPresentationId: 'snap-orig-1',
+        staleSnapshotIds: ['snap-older-0'],
+        slideCount: 4,
+        sourceUpdatedAt: '2027-01-01T00:00:00Z',
+      })
+      const h = makePublishHarness({
+        env: { STUDIO_FROZEN_ROTATION_ENABLED: frozenOn ? 'true' : 'false' },
+        initialDeck: prior,
+        snapshotSlideCount: 9,
+        deleteOkFn: async (id) => ({ ok: !failingIds.has(id) }),
+      })
+
+      const httpLog = []
+      const toasts = []
+      let lastRotateRes = null
+      let lastRetryRes = null
+      const routeFetch = async (url, init = {}) => {
+        const u = String(url)
+        const method = init.method ?? 'GET'
+        const body = init.body ? JSON.parse(init.body) : null
+        httpLog.push({ url: u, method, body })
+        if (u.startsWith('/api/publish/by-session/')) {
+          const qsIdx = u.indexOf('?')
+          const qs = qsIdx >= 0 ? u.slice(qsIdx) : ''
+          const sessionId = u.slice('/api/publish/by-session/'.length, qsIdx >= 0 ? qsIdx : undefined)
+          const res = await h.getBySession(sessionId, qs)
+          return { ok: res.status >= 200 && res.status < 300, status: res.status, json: async () => res.body }
+        }
+        if (u.endsWith('/rotate') && method === 'POST') {
+          const slug = u.slice('/api/publish/'.length, -'/rotate'.length)
+          const res = await h.postRotate(slug)
+          lastRotateRes = res
+          return { ok: res.status >= 200 && res.status < 300, status: res.status, json: async () => res.body }
+        }
+        if (u.startsWith('/api/publish/') && method === 'PATCH') {
+          const slug = u.slice('/api/publish/'.length)
+          const res = await h.patchSlug(slug, body)
+          if (body?.retryCleanup) lastRetryRes = res
+          return { ok: res.status >= 200 && res.status < 300, status: res.status, json: async () => res.body }
+        }
+        throw new Error(`${label}: unexpected dialog fetch ${method} ${u}`)
+      }
+
+      const dialogMod = loadModule('components/publish-dialog.tsx', {
+        env: {},
+        globals: { fetch: routeFetch },
+        deps: {
+          react: reactStub,
+          'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+          'lucide-react': iconProxy,
+          '@/components/ui/dialog': { Dialog: 'Dialog', DialogContent: 'DialogContent', DialogDescription: 'DialogDescription', DialogFooter: 'DialogFooter', DialogHeader: 'DialogHeader', DialogTitle: 'DialogTitle' },
+          '@/components/ui/select': { Select: 'Select', SelectContent: 'SelectContent', SelectItem: 'SelectItem', SelectTrigger: 'SelectTrigger', SelectValue: 'SelectValue' },
+          '@/components/ui/button': { Button: 'Button' },
+          '@/components/ui/input': { Input: 'Input' },
+          '@/components/ui/label': { Label: 'Label' },
+          '@/components/ui/switch': { Switch: 'Switch' },
+          '@/components/ui/tabs': { Tabs: 'Tabs', TabsContent: 'TabsContent', TabsList: 'TabsList', TabsTrigger: 'TabsTrigger' },
+          '@/components/publish-qa-settings': { PublishQaSettings: 'PublishQaSettings' },
+          '@/components/publish-session-controls': { PublishSessionControls: 'PublishSessionControls' },
+          '@/components/publish-wizard': { PublishWizard: 'PublishWizard' },
+          '@/components/narration-voice-picker': { NarrationVoicePicker: 'NarrationVoicePicker' },
+          '@/components/studio-publish-viewer-summary': { StudioPublishViewerSummary: 'StudioPublishViewerSummary' },
+          '@/components/publish-p2': {
+            PublishManageDock: ({ children }) => children,
+            PublishPasscodeCounter: 'PublishPasscodeCounter',
+            PublishPasscodeInput: 'PublishPasscodeInput',
+            PublishQuestionsBadge: 'PublishQuestionsBadge',
+            publishedLink: (r) => r.publicUrl,
+            useP2ManageFacts: () => ({ questions: null, narration: null }),
+          },
+          '@/components/publish/floating-presenter-tile': { PublishCompanionOptInSwitches: 'PublishCompanionOptInSwitches' },
+          '@/hooks/use-toast': { useToast: () => ({ toast: (t) => toasts.push(t) }) },
+          '@/hooks/use-copy-to-clipboard': { useCopyToClipboard: () => ({ copied: false, copy: async () => true }) },
+        },
+      })
+
+      const rt = createDialogRuntime()
+      const props = { open: true, onOpenChange: () => {}, sessionId: 'sess-052', deckTitle: 'Original Published Title', slideCount: 4 }
+      rt.render(dialogMod.PublishDialog, props)
+      await tick()
+      let tree = rt.render(dialogMod.PublishDialog, props)
+
+      // Before rotate: stale banner + slide delta (4 vs 5) + initial parked-cleanup warning visible
+      assert.ok(textOf(tree).includes('This deck has changed since you published it'), `${label}: stale banner before rotate`)
+      assert.ok(textOf(tree).includes('Published 4 slides · deck now has 5'), `${label}: slide delta before rotate`)
+      assert.ok(textOf(tree).includes(CLEANUP_ERR), `${label}: initial pending cleanup notice visible`)
+
+      // Arm & confirm Rotate through the real dialog -> real rotate route
+      const armBtn = flat(tree).find((n) => n.type === 'Button' && n.props?.title?.includes('Mint a new link'))
+      assert.ok(armBtn, `${label}: rotate arm button present`)
+      armBtn.props.onClick()
+      tree = rt.render(dialogMod.PublishDialog, props)
+      const confirmBtn = flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Mint new link'))
+      assert.ok(confirmBtn, `${label}: rotate confirm button present`)
+      toasts.length = 0
+      confirmBtn.props.onClick()
+      await tick()
+      tree = rt.render(dialogMod.PublishDialog, props)
+
+      // Verify exact rotate route response vs stored list
+      assert.ok(lastRotateRes, `${label}: rotate route called`)
+      assert.equal(lastRotateRes.status, 200, `${label}: rotate HTTP 200`)
+      const newSlug = h.state.deck.slug
+      const newSnap = h.state.deck.snapshotPresentationId
+      assert.notEqual(newSlug, prior.slug, `${label}: new link minted and kept`)
+      assert.equal(lastRotateRes.body.deck.slug, newSlug)
+      assert.deepEqual(
+        new Set(h.state.deck.staleSnapshotIds),
+        new Set(outcome.initialFail),
+        `${label}: stored staleSnapshotIds must match exact unacknowledged set`,
+      )
+      assert.equal(
+        lastRotateRes.body.pendingCleanupCount,
+        h.state.deck.staleSnapshotIds.length,
+        `${label}: returned pendingCleanupCount must equal stored list length`,
+      )
+      assert.equal(
+        lastRotateRes.body.snapshotDeleted,
+        outcome.initialFail.length === 0,
+        `${label}: snapshotDeleted must be false whenever any stale ID remains`,
+      )
+      if (outcome.initialFail.length > 0) {
+        assert.equal(lastRotateRes.body.cleanupError, CLEANUP_ERR, `${label}: exact cleanupError returned`)
+      } else {
+        assert.equal('cleanupError' in lastRotateRes.body, false, `${label}: no cleanupError when all deleted`)
+      }
+
+      // OFF vs ON contract: frozenCopy flag, legacy slideCount & staleness baseline
+      if (frozenOn) {
+        assert.equal(lastRotateRes.body.frozenCopy, true, `${label}: ON returns frozenCopy: true`)
+        assert.equal(h.state.deck.slideCount, 4, `${label}: ON preserves frozen slideCount`)
+        assert.equal(h.state.deck.sourceUpdatedAt, '2027-01-01T00:00:00Z', `${label}: ON preserves staleness baseline`)
+        assert.ok(textOf(tree).includes('This deck has changed since you published it'), `${label}: ON keeps stale banner`)
+        assert.ok(textOf(tree).includes('Published 4 slides · deck now has 5'), `${label}: ON keeps slide delta`)
+      } else {
+        assert.equal('frozenCopy' in lastRotateRes.body, false, `${label}: OFF must NOT add frozenCopy: true`)
+        assert.equal(h.state.deck.slideCount, 9, `${label}: OFF preserves legacy slideCount update (4 -> 9)`)
+        assert.equal(h.state.deck.sourceUpdatedAt, '2027-01-01T01:00:00Z', `${label}: OFF preserves legacy staleness re-baseline`)
+        assert.equal(textOf(tree).includes('This deck has changed since you published it'), false, `${label}: OFF clears stale banner`)
+        assert.equal(textOf(tree).includes('deck now has'), false, `${label}: OFF clears stale slide delta`)
+      }
+
+      // Dialog warning, toast, and by-session parity immediately after rotate
+      const rBySessAfterRot = await h.getBySession('sess-052')
+      if (outcome.initialFail.length > 0) {
+        assert.equal(rBySessAfterRot.body.pendingCleanupCount, outcome.initialFail.length, `${label}: by-session count matches stored list`)
+        assert.ok(textOf(tree).includes(CLEANUP_ERR), `${label}: dialog warning shown`)
+        assert.ok(flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Retry removal')), `${label}: Retry removal visible`)
+        assert.equal(toasts.some((t) => t.title === CLEANUP_ERR && t.variant === 'destructive'), true, `${label}: destructive cleanup toast shown`)
+        assert.equal(toasts.some((t) => t.title === 'Link rotated'), false, `${label}: must NOT announce premature Link rotated`)
+      } else {
+        assert.equal('pendingCleanupCount' in rBySessAfterRot.body, false, `${label}: by-session omits count at zero`)
+        assert.equal(textOf(tree).includes(CLEANUP_ERR), false, `${label}: dialog clears warning when neither fails`)
+        assert.equal(flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Retry removal')), undefined, `${label}: Retry removal cleared`)
+        assert.equal(toasts.some((t) => t.title === 'Link rotated'), true, `${label}: Link rotated toast shown when all removed`)
+        assert.equal(toasts.some((t) => t.title === CLEANUP_ERR), false)
+      }
+
+      // Retry removal sequence until zero (confirming ZERO extra rotate/copy/snapshot and ONLY acknowledged IDs cleared)
+      if (outcome.initialFail.length > 0) {
+        const rotateCallsBefore = httpLog.filter((r) => r.url.endsWith('/rotate')).length
+        const copyCallsBefore = h.state.layoutCalls.filter((c) => c[0] === 'copyPublishedSnapshot').length
+        const snapCallsBefore = h.state.layoutCalls.filter((c) => c[0] === 'snapshotPresentation').length
+
+        // R1: Retry while ALL failing IDs still fail -> clears nothing, warning stays
+        toasts.length = 0
+        const retryBtnFail = flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Retry removal'))
+        retryBtnFail.props.onClick()
+        await tick()
+        tree = rt.render(dialogMod.PublishDialog, props)
+        assert.equal(lastRetryRes.status, 200)
+        assert.equal(lastRetryRes.body.snapshotDeleted, false)
+        assert.equal(lastRetryRes.body.pendingCleanupCount, outcome.initialFail.length)
+        assert.equal(lastRetryRes.body.pendingCleanupCount, h.state.deck.staleSnapshotIds.length)
+        assert.equal(lastRetryRes.body.cleanupError, CLEANUP_ERR)
+        assert.deepEqual(new Set(h.state.deck.staleSnapshotIds), new Set(outcome.initialFail), `${label}: unacknowledged deletions stay parked`)
+        assert.ok(textOf(tree).includes(CLEANUP_ERR), `${label}: warning persists after failed retry`)
+        assert.ok(flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Retry removal')))
+
+        // R2 (fail-both only): Partial recovery — acknowledge ONLY snap-older-0, keep snap-orig-1 failing -> drops ONLY snap-older-0
+        if (outcome.initialFail.length === 2) {
+          failingIds.delete('snap-older-0')
+          const retryBtnPartial = flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Retry removal'))
+          retryBtnPartial.props.onClick()
+          await tick()
+          tree = rt.render(dialogMod.PublishDialog, props)
+          assert.equal(lastRetryRes.status, 200)
+          assert.equal(lastRetryRes.body.snapshotDeleted, false)
+          assert.equal(lastRetryRes.body.pendingCleanupCount, 1)
+          assert.equal(lastRetryRes.body.pendingCleanupCount, h.state.deck.staleSnapshotIds.length)
+          assert.equal(lastRetryRes.body.cleanupError, CLEANUP_ERR)
+          assert.deepEqual(h.state.deck.staleSnapshotIds, ['snap-orig-1'], `${label}: partial retry clears ONLY acknowledged snap-older-0`)
+          assert.ok(textOf(tree).includes(CLEANUP_ERR), `${label}: warning persists while 1 ID remains`)
+          assert.ok(flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Retry removal')))
+        }
+
+        // R3: Final recovery — acknowledge remaining failing IDs -> clears to zero, warning & button disappear
+        failingIds.clear()
+        toasts.length = 0
+        const retryBtnClear = flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Retry removal'))
+        retryBtnClear.props.onClick()
+        await tick()
+        tree = rt.render(dialogMod.PublishDialog, props)
+        assert.equal(lastRetryRes.status, 200)
+        assert.equal(lastRetryRes.body.snapshotDeleted, true)
+        assert.equal(lastRetryRes.body.pendingCleanupCount, 0)
+        assert.equal('cleanupError' in lastRetryRes.body, false)
+        assert.deepEqual(h.state.deck.staleSnapshotIds, [], `${label}: final retry clears all acknowledged IDs`)
+        assert.equal(textOf(tree).includes(CLEANUP_ERR), false, `${label}: warning clears at zero`)
+        assert.equal(flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Retry removal')), undefined, `${label}: Retry removal removed at zero`)
+        assert.equal(toasts.some((t) => t.title === 'Previous copy removed'), true, `${label}: removal success toast shown`)
+
+        // by-session omits pendingCleanupCount once zero; link & snapshot untouched; ZERO extra rotate/copy/snapshot
+        const rBySessZero = await h.getBySession('sess-052')
+        assert.equal('pendingCleanupCount' in rBySessZero.body, false, `${label}: by-session omits count after reaching zero`)
+        assert.equal(h.state.deck.slug, newSlug, `${label}: retry keeps rotated slug`)
+        assert.equal(h.state.deck.snapshotPresentationId, newSnap, `${label}: retry keeps rotated snapshot`)
+        assert.equal(httpLog.filter((r) => r.url.endsWith('/rotate')).length, rotateCallsBefore, `${label}: zero extra rotate on retry`)
+        assert.equal(h.state.layoutCalls.filter((c) => c[0] === 'copyPublishedSnapshot').length, copyCallsBefore, `${label}: zero extra copy on retry`)
+        assert.equal(h.state.layoutCalls.filter((c) => c[0] === 'snapshotPresentation').length, snapCallsBefore, `${label}: zero extra snapshot on retry`)
+      }
+
+      // Confirm dialog's currentSlideCount reflects legacy update (9) when OFF vs preserved (5) when ON
+      const repubBtn = flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Republish'))
+      repubBtn.props.onClick()
+      tree = rt.render(dialogMod.PublishDialog, props)
+      const wiz = flat(tree).find((n) => n.type === 'PublishWizard')
+      assert.equal(wiz.props.slideCount, frozenOn ? 5 : 9, `${label}: dialog currentSlideCount matches ${frozenOn ? 'preserved 5' : 'legacy resnapshot 9'}`)
+    }
+  }
+
+  // 8e. Rollback check (way back): pending cleanup parked under ON still clears after turning STUDIO_FROZEN_ROTATION_ENABLED OFF!
+  const hRollbackOn = makePublishHarness({
     env: { STUDIO_FROZEN_ROTATION_ENABLED: 'true' },
-    initialDeck: prior,
-    deleteOkFn: async (id) => ({ ok: !failingIds.has(id) }),
+    initialDeck: makeExistingDeck({ snapshotPresentationId: 'snap-orig-1', staleSnapshotIds: ['snap-older-0'] }),
+    deleteOkFn: async () => ({ ok: false }),
   })
-
-  // 8a. Rotate while delete fails -> both stale IDs stay parked, snapshotDeleted=false, exact cleanupError
-  const rRot = await h.postRotate(prior.slug)
-  assert.equal(rRot.status, 200)
-  assert.equal(rRot.body.snapshotDeleted, false)
-  assert.equal(rRot.body.pendingCleanupCount, 2)
-  assert.equal(rRot.body.cleanupError, CLEANUP_ERR)
-  assert.deepEqual(new Set(h.state.deck.staleSnapshotIds), new Set(['snap-older-0', 'snap-orig-1']))
-
-  // 8b. by-session reports pendingCleanupCount when non-empty
-  const rBySess = await h.getBySession('sess-052')
-  assert.equal(rBySess.status, 200)
-  assert.equal(rBySess.body.pendingCleanupCount, 2)
-
-  // 8c. Retry cleanup while STILL failing -> keeps BOTH parked, still reports exact error
-  const rRetryFail = await h.patchSlug(h.state.deck.slug, { retryCleanup: true })
-  assert.equal(rRetryFail.status, 200)
-  assert.equal(rRetryFail.body.snapshotDeleted, false)
-  assert.equal(rRetryFail.body.pendingCleanupCount, 2)
-  assert.equal(rRetryFail.body.cleanupError, CLEANUP_ERR)
-  assert.deepEqual(new Set(h.state.deck.staleSnapshotIds), new Set(['snap-older-0', 'snap-orig-1']))
-
-  // 8d. Partial recovery (snap-older-0 deletes, snap-orig-1 still fails) -> drops ONLY snap-older-0
-  failingIds.delete('snap-older-0')
-  const rPartial = await h.patchSlug(h.state.deck.slug, { retryCleanup: true })
-  assert.equal(rPartial.status, 200)
-  assert.equal(rPartial.body.snapshotDeleted, false)
-  assert.equal(rPartial.body.pendingCleanupCount, 1)
-  assert.equal(rPartial.body.cleanupError, CLEANUP_ERR)
-  assert.deepEqual(h.state.deck.staleSnapshotIds, ['snap-orig-1'])
-
-  // 8e. Rollback check (way back): turn STUDIO_FROZEN_ROTATION_ENABLED OFF -> retryCleanup STILL completes!
-  const hOff = makePublishHarness({
+  const rRotParked = await hRollbackOn.postRotate('slug-orig-1')
+  assert.equal(rRotParked.body.pendingCleanupCount, 2)
+  const hRollbackOff = makePublishHarness({
     env: { STUDIO_FROZEN_ROTATION_ENABLED: 'false' },
-    initialDeck: { ...h.state.deck },
+    initialDeck: { ...hRollbackOn.state.deck },
     deleteOkFn: async () => ({ ok: true }),
   })
-  const rClear = await hOff.patchSlug(hOff.state.deck.slug, { retryCleanup: true })
-  assert.equal(rClear.status, 200)
-  assert.equal(rClear.body.snapshotDeleted, true)
-  assert.equal(rClear.body.pendingCleanupCount, 0)
-  assert.deepEqual(hOff.state.deck.staleSnapshotIds, [])
-
-  // by-session omits pendingCleanupCount once empty (byte-identical baseline)
-  const rBySessClean = await hOff.getBySession('sess-052')
-  assert.equal('pendingCleanupCount' in rBySessClean.body, false)
+  const rClearOff = await hRollbackOff.patchSlug(hRollbackOff.state.deck.slug, { retryCleanup: true })
+  assert.equal(rClearOff.status, 200)
+  assert.equal(rClearOff.body.snapshotDeleted, true)
+  assert.equal(rClearOff.body.pendingCleanupCount, 0)
+  assert.deepEqual(hRollbackOff.state.deck.staleSnapshotIds, [])
+  assert.equal('pendingCleanupCount' in (await hRollbackOff.getBySession('sess-052')).body, false)
 })
 
 // ===========================================================================

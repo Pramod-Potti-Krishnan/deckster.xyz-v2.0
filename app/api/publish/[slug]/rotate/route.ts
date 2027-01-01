@@ -360,8 +360,17 @@ export async function POST(
     if (!updated) {
       return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
     }
+    const remainingStale = Array.isArray(updated.staleSnapshotIds)
+      ? updated.staleSnapshotIds.length
+      : 0;
+    if (remainingStale > 0) snapshotDeleted = false;
 
-    return NextResponse.json({ deck: serializePublishedDeck(updated, linkOriginOf(req)), snapshotDeleted });
+    return NextResponse.json({
+      deck: serializePublishedDeck(updated, linkOriginOf(req)),
+      snapshotDeleted,
+      pendingCleanupCount: remainingStale,
+      ...(!snapshotDeleted ? { cleanupError: 'Old access may still work. Retry removal.' } : {}),
+    });
 
   } catch (error) {
     if (error instanceof ServiceUrlConfigError) return NextResponse.json({ error: error.message, code: error.code }, { status: 503 })

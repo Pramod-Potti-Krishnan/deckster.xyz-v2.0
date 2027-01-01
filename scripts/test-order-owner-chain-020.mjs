@@ -13,7 +13,6 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { strip020OwnerChain } from './studio-020-owner-chain-strip.mjs'
 import { strip052FrozenLink } from './studio-052-frozen-link-strip.mjs'
-import { stripNotesSave055 } from './studio-055-notes-save-strip.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -423,7 +422,7 @@ await check('6. studio-020-owner-chain-strip.mjs restores ALL 10 modified Studio
     'app/api/narration/manifest/route.ts',
     'scripts/test-studio-narration-router.mjs',
   ]) {
-    const cur = strip052FrozenLink(rel, stripNotesSave055(rel, read(rel)))
+    const cur = strip052FrozenLink(rel, read(rel))
     const orig = git('show', `${base}:${rel}`)
     const stripped = strip020OwnerChain(rel, cur)
     assert.equal(stripped, orig, `${rel} strip mismatch against ${base}`)
@@ -792,8 +791,8 @@ await check('8. DELETE /api/publish/[slug] forwards verified user.id to stale & 
   }
 })
 
-await check('9. lib/layout-service-client.ts getPresentation (arg 3) & updateSlideNarration (arg 5 baseUrlOrOptions+keepalive, arg 6 ownerUserId) obey server-only, configured-origin, owner-validation, and auth-OFF rules', async () => {
-  // (a) Auth OFF: zero service token & zero owner header; keepalive still preserved in arg 5
+await check('9. lib/layout-service-client.ts getPresentation (arg 3) & updateSlideNarration (arg 5 baseUrl, arg 6 ownerUserId) obey server-only, configured-origin, owner-validation, and auth-OFF rules', async () => {
+  // (a) Auth OFF: zero service token & zero owner header
   for (const flagVal of [undefined, '', 'false', '1', 'TRUE']) {
     const calls = []
     const env = { LAYOUT_SERVICE_TOKEN: SVC_TOKEN }
@@ -807,16 +806,12 @@ await check('9. lib/layout-service-client.ts getPresentation (arg 3) & updateSli
     })
     await client.getPresentation('d1', undefined, OWNER_A)
     await client.updateSlideNarration('d1', 's1', { script: 'hello' }, 't0', undefined, OWNER_A)
-    await client.updateSlideNarration('d1', 's1', { script: 'bye' }, 't1', { keepalive: true }, OWNER_A)
-    assert.equal(calls.length, 3)
+    assert.equal(calls.length, 2)
     assert.equal('headers' in calls[0].init, false, `getPresentation OFF must omit headers for flag=${JSON.stringify(flagVal)}`)
     assert.deepEqual(plain(calls[1].init.headers), { 'Content-Type': 'application/json' })
-    assert.equal('keepalive' in calls[1].init, false)
-    assert.deepEqual(plain(calls[2].init.headers), { 'Content-Type': 'application/json' })
-    assert.equal(calls[2].init.keepalive, true)
   }
 
-  // (b) Auth ON (server, configured origin): attaches validated owner + token, preserves arg 5 baseUrl/options/keepalive, version tokens, 409 handling
+  // (b) Auth ON (server, configured origin): attaches validated owner + token, preserves arg 5 baseUrl, version tokens, 409 handling
   {
     const calls = []
     let patchCount = 0
@@ -859,27 +854,25 @@ await check('9. lib/layout-service-client.ts getPresentation (arg 3) & updateSli
     })
     assert.equal(calls[2].init.body, JSON.stringify({ script: 'v1', expected_updated_at: 't-server-1' }))
 
-    // Arg 5 as SlideNarrationUpdateOptions with keepalive + configured baseUrl
+    // Arg 5 as configured baseUrl with trailing slash
     const okWrite = await client.updateSlideNarration(
       'd1',
       's/1',
       { script: 'v1' },
       't-server-2',
-      { baseUrl: `${LAYOUT_ORIGIN}/`, keepalive: true },
+      `${LAYOUT_ORIGIN}/`,
       OWNER_A,
     )
     assert.equal(okWrite.success, true)
     assert.equal(okWrite.updatedAt, 't-server-3')
-    assert.equal(calls[3].init.keepalive, true)
     assert.deepEqual(plain(calls[3].init.headers), {
       'Content-Type': 'application/json',
       'X-Layout-Service-Token': SVC_TOKEN,
       'X-Deckster-User-Id': OWNER_A,
     })
 
-    // Arg 5 as legacy string baseUrl matching configured origin
+    // Arg 5 as string baseUrl matching configured origin
     await client.updateSlideNarration('d1', 's1', { speaker_notes: 'n' }, 't-server-3', LAYOUT_ORIGIN, OWNER_A)
-    assert.equal('keepalive' in calls[4].init, false)
     assert.deepEqual(plain(calls[4].init.headers), {
       'Content-Type': 'application/json',
       'X-Layout-Service-Token': SVC_TOKEN,
@@ -902,9 +895,8 @@ await check('9. lib/layout-service-client.ts getPresentation (arg 3) & updateSli
     for (const foreignUrl of ['https://evil.example.test', 'http://layout.example.test', 'https://layout.example.test:8443']) {
       await client.getPresentation('d1', foreignUrl, OWNER_A)
       await client.updateSlideNarration('d1', 's1', { script: 'x' }, 't3', foreignUrl, OWNER_A)
-      await client.updateSlideNarration('d1', 's1', { script: 'x' }, 't3', { baseUrl: foreignUrl, keepalive: true }, OWNER_A)
     }
-    assert.equal(calls.length, 9)
+    assert.equal(calls.length, 6)
     for (const c of calls) {
       assert.equal('X-Layout-Service-Token' in (c.init.headers ?? {}), false)
       assert.equal('X-Deckster-User-Id' in (c.init.headers ?? {}), false)
@@ -923,11 +915,10 @@ await check('9. lib/layout-service-client.ts getPresentation (arg 3) & updateSli
       extraGlobals: { window: {} },
     })
     await browserClient.getPresentation('d1', undefined, OWNER_A)
-    await browserClient.updateSlideNarration('d1', 's1', { script: 'browser' }, 't1', { keepalive: true }, OWNER_A)
+    await browserClient.updateSlideNarration('d1', 's1', { script: 'browser' }, 't1', undefined, OWNER_A)
     assert.equal(calls.length, 2)
     assert.equal('headers' in calls[0].init, false)
     assert.deepEqual(plain(calls[1].init.headers), { 'Content-Type': 'application/json' })
-    assert.equal(calls[1].init.keepalive, true)
   }
 })
 

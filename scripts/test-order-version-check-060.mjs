@@ -22,7 +22,6 @@ import {
   VERSION_CHECK_060_VIEWER,
   stripVersionCheck060,
 } from './studio-060-version-check-strip.mjs'
-import { stripNotesSave055 } from './studio-055-notes-save-strip.mjs'
 import { stripBuildGuard054 } from './studio-054-build-guard-strip.mjs'
 
 const require = createRequire(import.meta.url)
@@ -207,8 +206,6 @@ function createViewer060Harness({ viewerSource = readFile(VERSION_CHECK_060_VIEW
   const isErrFn = findFnDecl(ast, 'isDeckChangedError').getText(ast)
   const toastConst = `const ${findVarDecl(ast, 'DECK_CONFLICT_TOAST').getText(ast)}`
   const surfaceDecl = `const surfaceDeckCommandConflict = ${findVarDecl(ast, 'surfaceDeckCommandConflict').initializer.arguments[0].getText(ast)}`
-  const resolveOrderDecl = `const resolveLastVerifiedNotesOrder = ${findVarDecl(ast, 'resolveLastVerifiedNotesOrder').initializer.arguments[0].getText(ast)}`
-  const restoreOrderDecl = `const restoreNotesOrderAfterRejectedMove = ${findVarDecl(ast, 'restoreNotesOrderAfterRejectedMove').initializer.arguments[0].getText(ast)}`
   const reorderDecl = `const handleReorderSlides = ${findVarDecl(ast, 'handleReorderSlides').initializer.arguments[0].getText(ast)}`
   const addDecl = `const handleAddSlide = ${findVarDecl(ast, 'handleAddSlide').initializer.arguments[0].getText(ast)}`
   const dupDecl = `const handleDuplicateSlide = ${findVarDecl(ast, 'handleDuplicateSlide').initializer.arguments[0].getText(ast)}`
@@ -371,16 +368,6 @@ function createViewer060Harness({ viewerSource = readFile(VERSION_CHECK_060_VIEW
     ELEMENTOR_ACTIONS: new Set(),
     isReadOnlyElementCommandAction: () => false,
     parseStudioNativeSlideOrder: nativeSlideOrder.parseStudioNativeSlideOrder,
-    notesVersionPresentationIdRef: { current: 'deck-060' },
-    notesOrderRevisionRef: { current: 0 },
-    notesFrameScopeRef: { current: `${VIEWER_ORIGIN}/p/deck-060#0` },
-    notesLastVerifiedOrderRef: { current: null },
-    notesConfirmedOrderRevisionRef: { current: null },
-    notesHasUnresolvedIndexRef: { current: false },
-    notesOrderStateRef: { current: null },
-    setNotesOrderState(next) {
-      sandbox.notesOrderStateRef.current = typeof next === 'function' ? next(sandbox.notesOrderStateRef.current) : next
-    },
   }
 
   const code = `
@@ -391,8 +378,6 @@ function createViewer060Harness({ viewerSource = readFile(VERSION_CHECK_060_VIEW
     ${isErrFn}
     ${toastConst}
     ${surfaceDecl}
-    ${resolveOrderDecl}
-    ${restoreOrderDecl}
     ${reorderDecl}
     ${addDecl}
     ${dupDecl}
@@ -747,7 +732,7 @@ await check('trusted listener surfaces conflict for clearDerivativeElements, set
 // ============================================================================
 // 3. CA2-2427 UAT-parity (all existing UAT Studio switches ON, Layout 060 switch OFF)
 // ============================================================================
-console.log('3. CA2-2427 UAT-parity & 054/055 coexistence')
+console.log('3. CA2-2427 UAT-parity & 054 coexistence')
 
 await check('CA2-2427 OFF parity: with UAT Studio switches ON and no DECK_CHANGED replies from Layout, normal structural failures/successes are UAT-identical', async () => {
   const h = createViewer060Harness({ env: UAT_ON_ENV })
@@ -770,11 +755,9 @@ await check('CA2-2427 OFF parity: with UAT Studio switches ON and no DECK_CHANGE
   assert.equal(h.toasts.length, 1)
   assert.equal(h.toasts[0].title, 'Error')
 
-  // Piece 054 & 055 invariants stay present in components/presentation-viewer.tsx
+  // Piece 054 invariants stay present in components/presentation-viewer.tsx (055 removed per CA2-2456)
   const viewerSrc = readFile(VERSION_CHECK_060_VIEWER)
   assert.ok(viewerSrc.includes('isBuildMutatingRef.current'), 'Piece 054 isBuildMutatingRef preserved')
-  assert.ok(viewerSrc.includes('handleNotesDeckVersionStep'), 'Piece 055 notes version relay preserved')
-  assert.ok(viewerSrc.includes('syncBeforeUnloadBinding'), 'Piece 055 beforeunload preserved')
   const refusedMarkerCount = viewerSrc.split('\n').filter((line) => line.includes('DECK-SAVE-REFUSED-NOTICE')).length
   assert.equal(refusedMarkerCount, 2, 'DECK-SAVE-REFUSED-NOTICE exact marker line count (2) preserved')
   h.cleanup()
@@ -790,8 +773,8 @@ await check('4 load-bearing mutants caught RED (reorder catch, conflict listener
 
   // Mutant 1: disable isDeckChangedError branch in handleReorderSlides
   const m1Src = src.replace(
-    "      if (isDeckChangedError(error)) {\n        if (isOrderScopeCurrent()) {\n          // Rejected move: keep the original mapping (never dropping unconfirmed/mismatched state to idle).\n          setNotesOrderState(restoreNotesOrderAfterRejectedMove(\n            prevOrderState,\n            prevOrder,\n            deckIdAtStart,\n            frameScopeAtStart,\n            selectedSlideIdBeforeMove,\n            orderRevision,\n          ))\n        }\n        surfaceDeckCommandConflict(true)\n        return\n      }\n",
-    '',
+    "      if (!mutation.isCurrent()) { mutation.reportUnconfirmed('reorder'); return }\n      if (isDeckChangedError(error)) {\n        surfaceDeckCommandConflict(true)\n        return\n      }\n",
+    "      if (!mutation.isCurrent()) { mutation.reportUnconfirmed('reorder'); return }\n",
   )
   assert.notEqual(m1Src, src)
   const h1 = createViewer060Harness({ viewerSource: m1Src })
@@ -866,16 +849,16 @@ await check('4 load-bearing mutants caught RED (reorder catch, conflict listener
 // ============================================================================
 console.log('5. studio-060-version-check-strip.mjs exact recovery & drift/duplicate proofs')
 
-await check('stripVersionCheck060 peels 060 cleanly and composes with 055 + 054 to recover ecdeff44 byte-for-byte', () => {
-  const repaired054 = '2315f0985648c11afe7dbbabaa06e1fee29fb884'
+await check('stripVersionCheck060 peels 060 cleanly to 2315f098 and composes with 054 to recover ecdeff44 byte-for-byte', () => {
+  const repaired054 = VERSION_CHECK_060_BASE_COMMIT
   for (const rel of VERSION_CHECK_060_FILES) {
-    const baseAfter055 = execFileSync('git', ['show', `${repaired054}:${rel}`], {
+    const base054 = execFileSync('git', ['show', `${repaired054}:${rel}`], {
       cwd: repo,
       encoding: 'utf8',
       maxBuffer: 1 << 26,
     })
     const peeled = stripVersionCheck060(rel, readFile(rel))
-    assert.equal(stripNotesSave055(rel, peeled), baseAfter055, `${rel} peeled of 060+055 must recover ${repaired054.slice(0, 8)} byte-for-byte`)
+    assert.equal(peeled, base054, `${rel} peeled of 060 must recover ${repaired054.slice(0, 8)} byte-for-byte`)
     const edited = `${readFile(rel)}\n// unrelated-edit-sentinel\n`
     assert.notEqual(stripVersionCheck060(rel, edited), peeled)
     assert.ok(stripVersionCheck060(rel, edited).endsWith('\n// unrelated-edit-sentinel\n'))
@@ -891,12 +874,9 @@ await check('stripVersionCheck060 peels 060 cleanly and composes with 055 + 054 
   })
   const composed = stripBuildGuard054(
     VERSION_CHECK_060_VIEWER,
-    stripNotesSave055(
-      VERSION_CHECK_060_VIEWER,
-      stripVersionCheck060(VERSION_CHECK_060_VIEWER, readFile(VERSION_CHECK_060_VIEWER)),
-    ),
+    stripVersionCheck060(VERSION_CHECK_060_VIEWER, readFile(VERSION_CHECK_060_VIEWER)),
   )
-  assert.equal(composed, baseViewer, 'stripBuildGuard054(stripNotesSave055(stripVersionCheck060(viewer))) must recover ecdeff44')
+  assert.equal(composed, baseViewer, 'stripBuildGuard054(stripVersionCheck060(viewer)) must recover ecdeff44')
 })
 
 await check('every hunk in VERSION_CHECK_060_PAIRS throws ERR_ASSERTION on 0-match drift and on 2-match duplication', () => {

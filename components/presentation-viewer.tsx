@@ -105,7 +105,7 @@ import { useTheme } from 'next-themes'
 import Link from 'next/link'
 import { SlideThumbnailStrip, SlideThumbnail, type SlideComposeThumbnailJob } from './slide-thumbnail-strip'
 import type { SlideRefineTarget } from '@/lib/slide-refinement'
-import { SlideNotesPanel, type SlideNotesDeckVersionStep, type SlideNotesOrderState } from './slide-notes-panel'
+import { SlideNotesPanel } from './slide-notes-panel'
 import { CHAT_ELEMENT_EDIT_ENABLED } from '@/lib/chat-element-edit-wire' // CHAT-ELEMENT-EDIT (NEXT_PUBLIC_STUDIO_CHAT_ELEMENT_EDIT, default off): the viewer's save acks and edit mode, for an element edit from chat
 import { publishViewerSaveEvent, registerChatEditViewer } from '@/lib/chat-element-edit-save' // CHAT-ELEMENT-EDIT
 import { CHAT_STALE_VIEWER_GUARD_ENABLED } from '@/lib/chat-stale-viewer-guard' // CHAT-STALE-VIEWER-GUARD CHAT-PARITY (NEXT_PUBLIC_STUDIO_CHAT_STALE_VIEWER_GUARD, default off): a chat add or edit after a chat deck change; Reload deck ends a remembered save error
@@ -2901,313 +2901,27 @@ export function PresentationViewer({
   }, [toast, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, surfaceDeckCommandConflict])
   const replacePicture = useStudioReplacePicture({ enabled: STUDIO_REPLACE_SLIDE_PICTURE_ENABLED && studioShell, deckOpen: Boolean(approvedPresentationUrl && presentationId), viewerReady: viewerIsReady, presenting: isFullscreen, presentationId, frameUrl: approvedPresentationUrl, activeVersion, currentSlide, railSlideId: slideThumbnails[currentSlide - 1]?.slideId ?? null, railSlideTitle: slideThumbnails[currentSlide - 1]?.title ?? null, tabPausedHint: studioTabPausedHint, templateMode: templateModeOn, building: Boolean(isGenerating || studioPartialArtifact || buildMutating), studioBusy: Boolean(studioFormatBusy), composeJobs, mutationPending: isSlideMutationPending, send: sendCommand, getIframe: () => iframeRef.current, begin: beginStudioNativeSlideMutation, isTrustedReply: (event, frame) => VIEWER_ORIGIN !== null && !LAYOUT_URL_CONFIG_ERROR && isTrustedLayoutViewerMessage(event, frame, VIEWER_ORIGIN), afterReplace: () => { reportDeckChange('element'); if (presentationId) onThumbnailInvalidatedRef.current?.(presentationId); slideRailRefreshRef.current() }, onReloadDeck: onReplacePictureReloadDeck }) // REPLACE-PICTURE (NEXT_PUBLIC_STUDIO_REPLACE_SLIDE_PICTURE): the Replace picture action for the slide on screen; off, it reads and sends nothing
 
-  // Piece 055: notes slide-order revision scoped to the current deck and frame.
-  const notesVersionPresentationIdRef = useRef(presentationId)
-  notesVersionPresentationIdRef.current = presentationId
-  const notesOrderRevisionRef = useRef(0)
-  const notesFrameScopeRef = useRef('')
-  const notesLastVerifiedOrderRef = useRef<{
-    presentationId: string | null
-    frameScope: string
-    slideIds: string[]
-  } | null>(null)
-  const notesConfirmedOrderRevisionRef = useRef<{
-    presentationId: string | null
-    frameScope: string
-    revision: number
-  } | null>(null)
-  const notesHasUnresolvedIndexRef = useRef(false)
-  const [notesOrderState, setNotesOrderState] = useState<SlideNotesOrderState | null>(null)
-  const notesOrderStateRef = useRef<SlideNotesOrderState | null>(null)
-  notesOrderStateRef.current = notesOrderState
-
-  const resolveLastVerifiedNotesOrder = useCallback((): string[] | null => {
-    const scope = notesFrameScopeRef.current
-    const saved = notesLastVerifiedOrderRef.current
-    if (saved && saved.presentationId === presentationId && saved.frameScope === scope && saved.slideIds.length > 0) {
-      return [...saved.slideIds]
-    }
-    if (!slidesModifiedByCrud && Array.isArray(slideStructure?.slides)) {
-      const ids = slideStructure.slides.map((slide: any) =>
-        typeof slide?.slide_id === 'string' && slide.slide_id ? slide.slide_id : null
-      )
-      if (ids.length > 0 && ids.every((id: string | null): id is string => id !== null)) {
-        return ids
-      }
-    }
-    return null
-  }, [presentationId, slidesModifiedByCrud, slideStructure])
-
-  const handleNotesUnresolvedDraftsChange = useCallback((hasUnresolved: boolean) => {
-    notesHasUnresolvedIndexRef.current = hasUnresolved
-  }, [])
-
-  const handleNotesAuthoritativeOrder = useCallback((deckId: string, ids: string[]) => {
-    if (!deckId || deckId !== notesVersionPresentationIdRef.current || ids.length === 0) return
-    notesLastVerifiedOrderRef.current = {
-      presentationId: deckId,
-      frameScope: notesFrameScopeRef.current,
-      slideIds: [...ids],
-    }
-  }, [])
-
-  const handleNotesOrderConfirmed = useCallback((deckId: string, frameScope: string, revision: number, ids: string[]) => {
-    if (!deckId || deckId !== notesVersionPresentationIdRef.current || frameScope !== notesFrameScopeRef.current) return
-    notesConfirmedOrderRevisionRef.current = {
-      presentationId: deckId,
-      frameScope,
-      revision,
-    }
-    if (ids.length > 0) {
-      notesLastVerifiedOrderRef.current = {
-        presentationId: deckId,
-        frameScope,
-        slideIds: [...ids],
-      }
-    }
-  }, [])
-
-  const restoreNotesOrderAfterRejectedMove = useCallback(
-    (
-      prevOrderState: SlideNotesOrderState | null,
-      prevOrder: string[] | null,
-      deckId: string | null,
-      frameScope: string,
-      selectedSlideId: string | null,
-      orderRevision: number,
-    ): SlideNotesOrderState => {
-      if (prevOrderState && prevOrderState.presentationId === deckId && prevOrderState.frameScope === frameScope) {
-        if (prevOrderState.status === 'unconfirmed' || prevOrderState.status === 'reordering') {
-          return {
-            revision: orderRevision,
-            presentationId: deckId,
-            frameScope,
-            status: 'unconfirmed',
-            verifiedOrder: null,
-            selectedSlideId: prevOrderState.selectedSlideId ?? selectedSlideId,
-          }
-        }
-        if (prevOrderState.status === 'verifying') {
-          const confirmed = notesConfirmedOrderRevisionRef.current
-          const wasConfirmed = Boolean(
-            confirmed
-            && confirmed.presentationId === deckId
-            && confirmed.frameScope === frameScope
-            && confirmed.revision === prevOrderState.revision
-          )
-          if (!wasConfirmed) {
-            return {
-              revision: orderRevision,
-              presentationId: deckId,
-              frameScope,
-              status: prevOrderState.verifiedOrder?.length ? 'verifying' : 'unconfirmed',
-              verifiedOrder: prevOrderState.verifiedOrder?.length ? [...prevOrderState.verifiedOrder] : null,
-              selectedSlideId: prevOrderState.selectedSlideId ?? selectedSlideId,
-            }
-          }
-        }
-      }
-      return {
-        revision: orderRevision,
-        presentationId: deckId,
-        frameScope,
-        status: 'idle',
-        verifiedOrder: prevOrder,
-        selectedSlideId,
-      }
-    },
-    [],
-  )
-
-  const handleRequestNotesOrderRefresh = useCallback(async () => {
-    const iframe = iframeRef.current
-    const deckId = notesVersionPresentationIdRef.current
-    if (!iframe || !deckId) return
-    const frameScope = notesFrameScopeRef.current
-    const orderRevision = ++notesOrderRevisionRef.current
-    const prevSelectedId = notesOrderStateRef.current?.selectedSlideId ?? null
-    setNotesOrderState({
-      revision: orderRevision,
-      presentationId: deckId,
-      frameScope,
-      status: 'reordering',
-      verifiedOrder: notesLastVerifiedOrderRef.current?.slideIds ?? null,
-      selectedSlideId: prevSelectedId,
-    })
-    let parsedOrder: ReturnType<typeof parseStudioNativeSlideOrder> = null
-    try {
-      const receipt = await sendCommand(iframe, 'composeGetState', {}, {
-        timeoutMs: READ_LAYOUT_COMMAND_TIMEOUT_MS,
-      })
-      parsedOrder = parseStudioNativeSlideOrder(receipt)
-    } catch {
-      parsedOrder = null
-    }
-    if (
-      notesOrderRevisionRef.current !== orderRevision
-      || notesVersionPresentationIdRef.current !== deckId
-      || notesFrameScopeRef.current !== frameScope
-      || iframeRef.current !== iframe
-    ) {
-      return
-    }
-    if (!parsedOrder) {
-      setNotesOrderState({
-        revision: orderRevision,
-        presentationId: deckId,
-        frameScope,
-        status: 'unconfirmed',
-        verifiedOrder: null,
-        selectedSlideId: prevSelectedId,
-      })
-      return
-    }
-    const nextVisualIndex = parsedOrder.currentVisualIndex
-    const nextSelectedId = parsedOrder.slideIds[nextVisualIndex] ?? prevSelectedId
-    notesLastVerifiedOrderRef.current = {
-      presentationId: deckId,
-      frameScope,
-      slideIds: [...parsedOrder.slideIds],
-    }
-    setCurrentSlide(nextVisualIndex + 1)
-    setNotesOrderState({
-      revision: orderRevision,
-      presentationId: deckId,
-      frameScope,
-      status: 'verifying',
-      verifiedOrder: [...parsedOrder.slideIds],
-      selectedSlideId: nextSelectedId,
-    })
-  }, [])
-
   // Reorder slides handler
   const handleReorderSlides = useCallback(async (fromIndex: number, toIndex: number) => {
     const mutation = beginStudioNativeSlideMutation('reorder')
     if (!mutation) return
-    if (notesHasUnresolvedIndexRef.current) {
-      mutation.release()
-      toast({
-        title: 'Still loading slide order',
-        description: 'Wait a moment for your note to resolve before moving slides.',
-        variant: 'destructive',
-      })
-      return
-    }
     const invalidateThumbnails = captureThumbnailInvalidation()
-    const deckIdAtStart = notesVersionPresentationIdRef.current
-    const frameScopeAtStart = notesFrameScopeRef.current
-    const prevOrderState = notesOrderStateRef.current
-    const prevOrder = resolveLastVerifiedNotesOrder()
-    const selectedSlideIdBeforeMove =
-      (prevOrder && prevOrder[currentSlide - 1])
-      ?? prevOrderState?.selectedSlideId
-      ?? null
-    const orderRevision = ++notesOrderRevisionRef.current
-    const isOrderScopeCurrent = () => (
-      notesOrderRevisionRef.current === orderRevision
-      && notesVersionPresentationIdRef.current === deckIdAtStart
-      && notesFrameScopeRef.current === frameScopeAtStart
-    )
-    setNotesOrderState({
-      revision: orderRevision,
-      presentationId: deckIdAtStart,
-      frameScope: frameScopeAtStart,
-      status: 'reordering',
-      verifiedOrder: prevOrder,
-      selectedSlideId: selectedSlideIdBeforeMove,
-    })
 
     try {
       const result = await sendCommand(mutation.iframe, 'reorderSlides', {
         from_index: fromIndex,   // snake_case to match backend
         to_index: toIndex
       }, studioShell ? { requireRequestId: true } : 5000)
-      if (!mutation.isCurrent()) {
-        if (isOrderScopeCurrent()) {
-          setNotesOrderState({
-            revision: orderRevision,
-            presentationId: deckIdAtStart,
-            frameScope: frameScopeAtStart,
-            status: 'unconfirmed',
-            verifiedOrder: null,
-            selectedSlideId: selectedSlideIdBeforeMove,
-          })
-        }
-        mutation.reportUnconfirmed('reorder')
-        return
-      }
+      if (!mutation.isCurrent()) { mutation.reportUnconfirmed('reorder'); return }
 
       if (result.success) {
-        let parsedOrder: ReturnType<typeof parseStudioNativeSlideOrder> = null
-        try {
-          const stateReceipt = await sendCommand(mutation.iframe, 'composeGetState', {}, {
-            timeoutMs: READ_LAYOUT_COMMAND_TIMEOUT_MS,
-          })
-          parsedOrder = parseStudioNativeSlideOrder(stateReceipt)
-        } catch {
-          parsedOrder = null
+        // Update current slide if it was moved
+        if (currentSlide === fromIndex + 1) {
+          mutation.commitSelection(setCurrentSlide, toIndex + 1)
         }
-        if (!mutation.isCurrent() || !isOrderScopeCurrent()) {
-          if (isOrderScopeCurrent()) {
-            setNotesOrderState({
-              revision: orderRevision,
-              presentationId: deckIdAtStart,
-              frameScope: frameScopeAtStart,
-              status: 'unconfirmed',
-              verifiedOrder: null,
-              selectedSlideId: selectedSlideIdBeforeMove,
-            })
-          }
-          if (!mutation.isCurrent()) mutation.reportUnconfirmed('reorder')
-          return
-        }
-
         mutation.commit<boolean>(setSlidesModifiedByCrud, true) // Invalidate stale slideStructure
         invalidateThumbnails()
-        if (!mutation.isCurrent()) {
-          if (isOrderScopeCurrent()) {
-            setNotesOrderState({
-              revision: orderRevision,
-              presentationId: deckIdAtStart,
-              frameScope: frameScopeAtStart,
-              status: 'unconfirmed',
-              verifiedOrder: null,
-              selectedSlideId: selectedSlideIdBeforeMove,
-            })
-          }
-          mutation.reportUnconfirmed('reorder')
-          return
-        }
-
-        if (!parsedOrder) {
-          setNotesOrderState({
-            revision: orderRevision,
-            presentationId: deckIdAtStart,
-            frameScope: frameScopeAtStart,
-            status: 'unconfirmed',
-            verifiedOrder: null,
-            selectedSlideId: selectedSlideIdBeforeMove,
-          })
-          mutation.reportUnconfirmed('reorder')
-          return
-        }
-
-        const nextVisualIndex = parsedOrder.currentVisualIndex
-        const nextSelectedId = parsedOrder.slideIds[nextVisualIndex] ?? selectedSlideIdBeforeMove
-        notesLastVerifiedOrderRef.current = {
-          presentationId: deckIdAtStart,
-          frameScope: frameScopeAtStart,
-          slideIds: [...parsedOrder.slideIds],
-        }
-        mutation.commitSelection(setCurrentSlide, nextVisualIndex + 1)
-        setNotesOrderState({
-          revision: orderRevision,
-          presentationId: deckIdAtStart,
-          frameScope: frameScopeAtStart,
-          status: 'verifying',
-          verifiedOrder: [...parsedOrder.slideIds],
-          selectedSlideId: nextSelectedId,
-        })
+        if (!mutation.isCurrent()) { mutation.reportUnconfirmed('reorder'); return }
 
         toast({
           title: 'Slide Moved',
@@ -3215,71 +2929,15 @@ export function PresentationViewer({
         })
 
         debugLog(`↕️ Moved slide ${fromIndex + 1} → ${toIndex + 1}`)
-      } else if (isOrderScopeCurrent()) {
-        setNotesOrderState(restoreNotesOrderAfterRejectedMove(
-          prevOrderState,
-          prevOrder,
-          deckIdAtStart,
-          frameScopeAtStart,
-          selectedSlideIdBeforeMove,
-          orderRevision,
-        ))
       }
     } catch (error) {
-      if (!mutation.isCurrent()) {
-        if (isOrderScopeCurrent()) {
-          setNotesOrderState({
-            revision: orderRevision,
-            presentationId: deckIdAtStart,
-            frameScope: frameScopeAtStart,
-            status: 'unconfirmed',
-            verifiedOrder: null,
-            selectedSlideId: selectedSlideIdBeforeMove,
-          })
-        }
-        mutation.reportUnconfirmed('reorder')
-        return
-      }
+      if (!mutation.isCurrent()) { mutation.reportUnconfirmed('reorder'); return }
       if (isDeckChangedError(error)) {
-        if (isOrderScopeCurrent()) {
-          // Rejected move: keep the original mapping (never dropping unconfirmed/mismatched state to idle).
-          setNotesOrderState(restoreNotesOrderAfterRejectedMove(
-            prevOrderState,
-            prevOrder,
-            deckIdAtStart,
-            frameScopeAtStart,
-            selectedSlideIdBeforeMove,
-            orderRevision,
-          ))
-        }
         surfaceDeckCommandConflict(true)
         return
       }
-      if (error instanceof Error && /command timeout/i.test(error.message)) {
-        if (isOrderScopeCurrent()) {
-          setNotesOrderState({
-            revision: orderRevision,
-            presentationId: deckIdAtStart,
-            frameScope: frameScopeAtStart,
-            status: 'unconfirmed',
-            verifiedOrder: null,
-            selectedSlideId: selectedSlideIdBeforeMove,
-          })
-        }
-        if (studioShell) {
-          mutation.reportUnconfirmed('reorder')
-          return
-        }
-      } else if (isOrderScopeCurrent()) {
-        // Rejected move: keep the original mapping (never dropping unconfirmed/mismatched state to idle).
-        setNotesOrderState(restoreNotesOrderAfterRejectedMove(
-          prevOrderState,
-          prevOrder,
-          deckIdAtStart,
-          frameScopeAtStart,
-          selectedSlideIdBeforeMove,
-          orderRevision,
-        ))
+      if (studioShell && error instanceof Error && /command timeout/i.test(error.message)) {
+        mutation.reportUnconfirmed('reorder'); return
       }
       console.error('Error reordering slides:', error)
       toast({
@@ -3288,7 +2946,7 @@ export function PresentationViewer({
         variant: 'destructive'
       })
     } finally { mutation.release() }
-  }, [currentSlide, toast, ensureEditMode, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, resolveLastVerifiedNotesOrder, restoreNotesOrderAfterRejectedMove, surfaceDeckCommandConflict])
+  }, [currentSlide, toast, ensureEditMode, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, surfaceDeckCommandConflict])
 
   // === Layout Service v7.5.3 API Handlers ===
 
@@ -4682,101 +4340,6 @@ export function PresentationViewer({
     return () => window.removeEventListener('message', handleSaveAck) // CHAT-STALE-VIEWER-GUARD CHAT-PARITY
   }, []) // CHAT-STALE-VIEWER-GUARD CHAT-PARITY
 
-  // Piece 055: relay acknowledged notes PATCH version pairs to the current edit frame
-  // and bind beforeunload while either saver (notes or canvas) is dirty or in flight.
-  const notesDirtyOrInFlightRef = useRef(false)
-  const canvasDirtyStatusRef = useRef<SaveStatus>('saved')
-  const canvasHasPendingRef = useRef(false)
-  const canvasSavingRef = useRef(false)
-  const beforeUnloadBoundRef = useRef(false)
-  const handleBeforeUnloadRef = useRef((event: BeforeUnloadEvent) => {
-    event.preventDefault()
-    event.returnValue = ''
-    return ''
-  })
-
-  const syncBeforeUnloadBinding = useCallback(() => {
-    if (typeof window === 'undefined') return
-    const dirtyOrInFlight = (
-      notesDirtyOrInFlightRef.current
-      || canvasSavingRef.current
-      || canvasDirtyStatusRef.current !== 'saved'
-      || canvasHasPendingRef.current
-      || pendingDiagramStatesRef.current.size > 0
-      || diagramStateTimersRef.current.size > 0
-    )
-    if (dirtyOrInFlight && !beforeUnloadBoundRef.current) {
-      window.addEventListener('beforeunload', handleBeforeUnloadRef.current)
-      beforeUnloadBoundRef.current = true
-    } else if (!dirtyOrInFlight && beforeUnloadBoundRef.current) {
-      window.removeEventListener('beforeunload', handleBeforeUnloadRef.current)
-      beforeUnloadBoundRef.current = false
-    }
-  }, [])
-
-  const handleNotesDirtyStateChange = useCallback((dirtyOrInFlight: boolean) => {
-    notesDirtyOrInFlightRef.current = dirtyOrInFlight
-    syncBeforeUnloadBinding()
-  }, [syncBeforeUnloadBinding])
-
-  const handleNotesDeckVersionStep = useCallback((step: SlideNotesDeckVersionStep) => {
-    const iframe = iframeRef.current
-    if (!iframe) return
-    if (!step.deckId || !step.before || !step.after || step.before === step.after) return
-    if (!notesVersionPresentationIdRef.current || step.deckId !== notesVersionPresentationIdRef.current) return
-    postCommand(iframe, 'recordDeckVersionStep', {
-      deckId: step.deckId,
-      before: step.before,
-      after: step.after,
-    })
-  }, [])
-
-  useEffect(() => {
-    canvasSavingRef.current = isSaving
-    canvasDirtyStatusRef.current = saveStatus
-    syncBeforeUnloadBinding()
-  }, [isSaving, saveStatus, syncBeforeUnloadBinding])
-
-  useEffect(() => {
-    canvasHasPendingRef.current = false
-    canvasDirtyStatusRef.current = 'saved'
-    canvasSavingRef.current = false
-    notesOrderRevisionRef.current += 1
-    notesFrameScopeRef.current = `${approvedIframeNavigationUrl ?? ''}#${notesOrderRevisionRef.current}`
-    notesLastVerifiedOrderRef.current = null
-    notesConfirmedOrderRevisionRef.current = null
-    setNotesOrderState(null)
-    syncBeforeUnloadBinding()
-  }, [approvedIframeNavigationUrl, presentationId, syncBeforeUnloadBinding])
-
-  useEffect(() => {
-    const handleCanvasSaveUnloadSignal = (event: MessageEvent) => {
-      if (!VIEWER_ORIGIN || LAYOUT_URL_CONFIG_ERROR || !isTrustedLayoutViewerMessage(event, iframeRef.current, VIEWER_ORIGIN)) return
-      const type = event.data?.type
-      if (type !== 'save_status' && type !== 'saveStatusChanged') return
-      const status = event.data.status as SaveStatus
-      if (!['saved', 'unsaved', 'saving', 'error'].includes(status)) return
-      canvasDirtyStatusRef.current = status
-      if (typeof event.data.hasPendingChanges === 'boolean') {
-        canvasHasPendingRef.current = event.data.hasPendingChanges
-      } else {
-        canvasHasPendingRef.current = status !== 'saved'
-      }
-      syncBeforeUnloadBinding()
-    }
-    window.addEventListener('message', handleCanvasSaveUnloadSignal)
-    return () => window.removeEventListener('message', handleCanvasSaveUnloadSignal)
-  }, [syncBeforeUnloadBinding])
-
-  useEffect(() => {
-    return () => {
-      if (beforeUnloadBoundRef.current && typeof window !== 'undefined') {
-        window.removeEventListener('beforeunload', handleBeforeUnloadRef.current)
-        beforeUnloadBoundRef.current = false
-      }
-    }
-  }, [])
-
   // Piece 060: surface stale deck conflicts from failed structural commands (including
   // Master / Theme / Restore / Slide CRUD replies) without reloading or retrying.
   useEffect(() => {
@@ -5718,23 +5281,15 @@ export function PresentationViewer({
           ) : null}
           {/* Script | Notes | References — collapsible panel below the slide.
               The slide container's ResizeObserver fit-contain absorbs the
-              height change; kept mounted and visually hidden in fullscreen Present
-              mode so kept drafts, pending queues, and conflict choices survive. */}
-          <SlideNotesPanel
-            presentationId={presentationId}
-            currentSlideIndex={Math.max(0, currentSlide - 1)}
-            slideStructure={slideStructure}
-            sessionId={sessionId ?? null}
-            hidden={isFullscreen}
-            deckReloadKey={approvedIframeNavigationUrl}
-            slideOrderState={notesOrderState}
-            onRequestOrderRefresh={handleRequestNotesOrderRefresh}
-            onUnresolvedDraftsChange={handleNotesUnresolvedDraftsChange}
-            onAuthoritativeOrder={handleNotesAuthoritativeOrder}
-            onOrderConfirmed={handleNotesOrderConfirmed}
-            onDeckVersionStep={handleNotesDeckVersionStep}
-            onDirtyStateChange={handleNotesDirtyStateChange}
-          />
+              height change; hidden while presenting fullscreen. */}
+          {!isFullscreen && (
+            <SlideNotesPanel
+              presentationId={presentationId}
+              currentSlideIndex={Math.max(0, currentSlide - 1)}
+              slideStructure={slideStructure}
+              sessionId={sessionId ?? null}
+            />
+          )}
 
           {/* powered by deckster — inside slide column so it tracks the slide's right edge */}
           {!isFullscreen && (
