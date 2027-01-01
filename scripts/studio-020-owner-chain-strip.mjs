@@ -1,6 +1,7 @@
-// Exact reverse-hunk strip for Piece 020 (owner-chain) Studio publish owner forwarding.
-// Pure zero-I/O helper: peels Piece 020 hunks from lib/publish/layout.ts and the three publish routes
-// so historical Row-5 / Block-A byte-pin checks compare against their exact pre-020 baselines.
+// Exact reverse-hunk strip for Piece 020 (owner-chain) Studio owner forwarding.
+// Pure zero-I/O helper: peels Piece 020 hunks from all modified Studio files (publish helpers/routes,
+// Text Labs createSession, Layout service client, narration routes, and pinned narration-router read)
+// so historical Row-5 / Block-A / narration byte-pin checks compare against their exact pre-020 baselines.
 
 const HUNKS = {
   'lib/publish/layout.ts': [
@@ -113,6 +114,80 @@ const HUNKS = {
     [
       '    if (willReapOld) {\n      const { ok } = await deletePresentationSnapshot(oldSnapshotId, user.id);\n',
       '    if (willReapOld) {\n      const { ok } = await deletePresentationSnapshot(oldSnapshotId);\n',
+    ],
+  ],
+  'lib/textlabs-client.ts': [
+    [
+      "  // NEXT_PUBLIC_STUDIO_TL_SIGNED_REQUESTS (default off): canvas session creation carries Studio's short-lived identity token. Loaded only when on.\n  const signed = process.env.NEXT_PUBLIC_STUDIO_TL_SIGNED_REQUESTS === 'true' ? await import('@/lib/text-labs-signed-fetch') : null\n  const response = await (signed ? signed.textLabsSignedFetch : fetch)(`${getTextLabsServiceUrl()}/api/canvas/session`, {\n",
+      '  const response = await fetch(`${getTextLabsServiceUrl()}/api/canvas/session`, {\n',
+    ],
+  ],
+  'app/api/publish/[slug]/route.ts': [
+    [
+      '      // Self-heal: retry earlier failed deletes (safe anytime — unreferenced).\n      const carriedStale = await retryDeleteStaleSnapshots(current.staleSnapshotIds, existing.id, user.id);\n',
+      '      // Self-heal: retry earlier failed deletes (safe anytime — unreferenced).\n      const carriedStale = await retryDeleteStaleSnapshots(current.staleSnapshotIds, existing.id);\n',
+    ],
+    [
+      '    if (revokedSnapshotId) {\n      const { ok } = await deletePresentationSnapshot(revokedSnapshotId, user.id);\n',
+      '    if (revokedSnapshotId) {\n      const { ok } = await deletePresentationSnapshot(revokedSnapshotId);\n',
+    ],
+  ],
+  'lib/layout-service-client.ts': [
+    [
+      "\nfunction cleanLayoutOwnerUserId(ownerUserId?: string | null): string | null {\n  if (typeof ownerUserId !== 'string') return null\n  const owner = ownerUserId.trim()\n  if (!owner || owner.length > 320 || owner.includes(',') || !/^[\\x21-\\x7e]+$/.test(owner)) {\n    return null\n  }\n  return owner\n}\n\nfunction isConfiguredLayoutOrigin(targetUrl: string): boolean {\n  const configured = inspectServiceUrl('Layout service', layoutCandidates()).url\n  if (!configured) return false\n  try {\n    return new URL(targetUrl).origin === new URL(configured).origin\n  } catch {\n    return false\n  }\n}\n\nfunction withVerifiedLayoutClientOwner(\n  authHeaders: Record<string, string>,\n  targetUrl: string,\n  ownerUserId?: string | null,\n): Record<string, string> {\n  if (typeof window !== 'undefined' || !isConfiguredLayoutOrigin(targetUrl)) {\n    return {}\n  }\n  const owner = cleanLayoutOwnerUserId(ownerUserId)\n  if (Object.keys(authHeaders).length > 0 && owner) {\n    return { ...authHeaders, 'X-Deckster-User-Id': owner }\n  }\n  return authHeaders\n}\n",
+      '',
+    ],
+    [
+      'export interface SlideNarrationUpdateOptions {\n  baseUrl?: string\n  keepalive?: boolean\n}\n\n',
+      '',
+    ],
+    [
+      "export async function updateSlideNarration(\n  presentationId: string,\n  slideId: string,\n  fields: SlideNarrationFields,\n  expectedUpdatedAt: string,\n  baseUrlOrOptions?: string | SlideNarrationUpdateOptions,\n  ownerUserId?: string\n): Promise<SlideNarrationUpdateResult> {\n  try {\n    const baseUrl = typeof baseUrlOrOptions === 'string' ? baseUrlOrOptions : baseUrlOrOptions?.baseUrl\n    const keepalive = typeof baseUrlOrOptions === 'object' && baseUrlOrOptions !== null\n      ? baseUrlOrOptions.keepalive === true\n      : false\n    const targetUrl = getLayoutServiceUrl(baseUrl)\n    const requestInit: RequestInit & { headers: Record<string, string> } = {\n      method: 'PATCH',\n      headers: { 'Content-Type': 'application/json', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH\n      body: JSON.stringify({ ...fields, expected_updated_at: expectedUpdatedAt }),\n      ...(keepalive ? { keepalive: true } : {}),\n    }\n    if (typeof window === 'undefined' && isConfiguredLayoutOrigin(targetUrl)) {\n      const owner = cleanLayoutOwnerUserId(ownerUserId)\n      if (owner && 'X-Layout-Service-Token' in requestInit.headers) {\n        requestInit.headers['X-Deckster-User-Id'] = owner\n      }\n    } else {\n      delete requestInit.headers['X-Layout-Service-Token']\n    }\n    const response = await fetch(\n      `${targetUrl}/api/presentations/${presentationId}/slides/${encodeURIComponent(\n        slideId\n      )}/narration`,\n      requestInit\n    )\n",
+      "export async function updateSlideNarration(\n  presentationId: string,\n  slideId: string,\n  fields: SlideNarrationFields,\n  expectedUpdatedAt: string,\n  baseUrl?: string\n): Promise<SlideNarrationUpdateResult> {\n  try {\n    const response = await fetch(\n      `${getLayoutServiceUrl(baseUrl)}/api/presentations/${presentationId}/slides/${encodeURIComponent(\n        slideId\n      )}/narration`,\n      {\n        method: 'PATCH',\n        headers: { 'Content-Type': 'application/json', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH\n        body: JSON.stringify({ ...fields, expected_updated_at: expectedUpdatedAt }),\n      }\n    )\n",
+    ],
+    [
+      'export async function getPresentation(\n  presentationId: string,\n  baseUrl?: string,\n  ownerUserId?: string\n): Promise<Record<string, any> | null> {\n  try {\n    const targetUrl = getLayoutServiceUrl(baseUrl)\n    const authHeaders = withVerifiedLayoutClientOwner(layoutServerAuthHeaders(), targetUrl, ownerUserId) // ROW5-SERVER-AUTH\n    const response = await fetch(\n      `${targetUrl}/api/presentations/${presentationId}`,\n',
+      'export async function getPresentation(\n  presentationId: string,\n  baseUrl?: string\n): Promise<Record<string, any> | null> {\n  try {\n    const authHeaders = layoutServerAuthHeaders() // ROW5-SERVER-AUTH\n    const response = await fetch(\n      `${getLayoutServiceUrl(baseUrl)}/api/presentations/${presentationId}`,\n',
+    ],
+  ],
+  'app/api/narration/script/route.ts': [
+    [
+      '    getLayoutServiceUrl();\n    const presentation = await getPresentation(presentationId, undefined, user.id);\n',
+      '    getLayoutServiceUrl();\n    const presentation = await getPresentation(presentationId);\n',
+    ],
+    [
+      '      let write = await updateSlideNarration(presentationId, item.slideId, fields, token, undefined, user.id);\n\n      if (!write?.success && write?.status === 409 && write.currentUpdatedAt) {\n        token = write.currentUpdatedAt;\n        write = await updateSlideNarration(presentationId, item.slideId, fields, token, undefined, user.id);\n      }\n',
+      '      let write = await updateSlideNarration(presentationId, item.slideId, fields, token);\n\n      if (!write?.success && write?.status === 409 && write.currentUpdatedAt) {\n        token = write.currentUpdatedAt;\n        write = await updateSlideNarration(presentationId, item.slideId, fields, token);\n      }\n',
+    ],
+  ],
+  'app/api/narration/render/route.ts': [
+    [
+      '    getLayoutServiceUrl();\n    const presentation = await getPresentation(presentationId, undefined, user.id);\n',
+      '    getLayoutServiceUrl();\n    const presentation = await getPresentation(presentationId);\n',
+    ],
+  ],
+  'app/api/narration/manifest/route.ts': [
+    [
+      '    let ownerId: string | null = null;\n    let privatePreviewOwnerId: string | undefined;\n    let allowed = false;\n',
+      '    let ownerId: string | null = null;\n    let allowed = false;\n',
+    ],
+    [
+      '              ownerId = user.id;\n              privatePreviewOwnerId = user.id;\n              allowed = true;\n',
+      '              ownerId = user.id;\n              allowed = true;\n',
+    ],
+    [
+      '    getLayoutServiceUrl();\n    const presentation = await getPresentation(presentationId, undefined, privatePreviewOwnerId);\n',
+      '    getLayoutServiceUrl();\n    const presentation = await getPresentation(presentationId);\n',
+    ],
+  ],
+  'scripts/test-studio-narration-router.mjs': [
+    [
+      "import { stripNarrationExtra } from './studio-narration-extra-strip.mjs' // NARRATION-EXTRA: a later change on files this proof reads; its lines come out first\nimport { strip020OwnerChain } from './studio-020-owner-chain-strip.mjs' // PIECE-020: peel Piece 020 narration owner hunks before historical base comparison\n",
+      "import { stripNarrationExtra } from './studio-narration-extra-strip.mjs' // NARRATION-EXTRA: a later change on files this proof reads; its lines come out first\n",
+    ],
+    [
+      "const tryRead = rel => { try { return stripApiHardening(rel, stripVoiceCore(rel, stripPl70StepBB3a(rel, stripNarrationExtra(rel, strip020OwnerChain(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))))) } catch { return null } } // LATER-CHANGE: PROGRAM-1 API hardening reads through its strip // LATER-CHANGES: registry read (PL-70-STEPB-B3A): innermost, so the older strips see the file as it was before this change // NARRATION-EXTRA\n",
+      "const tryRead = rel => { try { return stripApiHardening(rel, stripVoiceCore(rel, stripPl70StepBB3a(rel, stripNarrationExtra(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))))) } catch { return null } } // LATER-CHANGE: PROGRAM-1 API hardening reads through its strip // LATER-CHANGES: registry read (PL-70-STEPB-B3A): innermost, so the older strips see the file as it was before this change // NARRATION-EXTRA\n",
     ],
   ],
 }

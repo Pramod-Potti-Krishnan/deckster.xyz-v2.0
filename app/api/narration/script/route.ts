@@ -137,7 +137,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: 'This deck has no slides yet' }, { status: 400 });
     }
     getLayoutServiceUrl();
-    const presentation = await getPresentation(presentationId);
+    const presentation = await getPresentation(presentationId, undefined, user.id);
     const slides: Record<string, any>[] = presentation?.slides ?? [];
     if (slides.length === 0) {
       return NextResponse.json({ error: 'This deck has no slides yet' }, { status: 400 });
@@ -221,11 +221,11 @@ export async function POST(request: NextRequest) {
 
     for (const item of drafted) {
       const fields = { script: item.full, script_compressed: item.compressed };
-      let write = await updateSlideNarration(presentationId, item.slideId, fields, token);
+      let write = await updateSlideNarration(presentationId, item.slideId, fields, token, undefined, user.id);
 
       if (!write?.success && write?.status === 409 && write.currentUpdatedAt) {
         token = write.currentUpdatedAt;
-        write = await updateSlideNarration(presentationId, item.slideId, fields, token);
+        write = await updateSlideNarration(presentationId, item.slideId, fields, token, undefined, user.id);
       }
 
       if (write?.success) {
