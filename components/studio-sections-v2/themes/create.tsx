@@ -3,7 +3,7 @@
 import { Ic } from './icons'
 import { Modes, Stage } from './views'
 import { Sv2Slide } from './slide'
-import { CONFS, STEPS, customTheme, isHex, weakMain, allThemes, type Draft, type SlideForm, type SlideKind } from './model'
+import { CONFS, OFFERED_SHIP, STEPS, customTheme, isHex, weakMain, allThemes, type Draft, type SlideForm, type SlideKind } from './model'
 import { SHIP, type Sv2Theme } from './ship-themes'
 import { Sv2ComingSoon } from '../frame/primitives'
 import { THEME_FONT_FAMILIES } from '@/lib/theme-fonts'
@@ -32,7 +32,7 @@ export function Create(p: {
   const nameOk = Boolean(d.name.trim()) && p.err !== 'name'
   const body = [
     () => <><p className="mu" style={{ marginBottom: 14 }}>Pick the one closest to what you want. You change it in the next steps.</p>
-      <div className="starts">{[...SHIP, ...p.mine].map(x => <button type="button" key={x.id} aria-pressed={d.from === x.id} onClick={() => p.onFrom(x.id)}><Sv2Slide k="title" t={x} form={x.dk ? 'dark' : 'light'} /><span>{x.name}</span></button>)}</div></>,
+      <div className="starts">{[...OFFERED_SHIP, ...p.mine].map(x => <button type="button" key={x.id} aria-pressed={d.from === x.id} onClick={() => p.onFrom(x.id)}><Sv2Slide k="title" t={x} form={x.dk ? 'dark' : 'light'} /><span>{x.name}</span></button>)}</div></>,
     () => <>
       {features.brandKit ? <button type="button" className="b" onClick={p.onTake}><Ic n="img" z={17} />Take them from a logo</button> : <Sv2ComingSoon what="Taking your colours from a logo" />}
       <div style={{ height: 14 }} />
