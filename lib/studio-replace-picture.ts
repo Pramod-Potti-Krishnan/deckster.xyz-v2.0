@@ -53,6 +53,7 @@ export function replacePictureFlagOn(value: string | undefined): boolean {
 
 /** The flag (a literal process.env read, so Next inlines it at build time). */
 export const STUDIO_REPLACE_SLIDE_PICTURE_ENABLED = replacePictureFlagOn(process.env.NEXT_PUBLIC_STUDIO_REPLACE_SLIDE_PICTURE)
+export const STUDIO_SIMPLE_ELEMENT_FORMS_ENABLED = replacePictureFlagOn(process.env.NEXT_PUBLIC_STUDIO_SIMPLE_ELEMENT_FORMS_ENABLED)
 
 // ---------------------------------------------------------------- the codes
 
@@ -71,7 +72,7 @@ export type StudioPictureCode = typeof STUDIO_PICTURE_CODES[number]
 export type ReplacePictureCode = LayoutPictureCode | StudioPictureCode
 
 /** Plain Studio words for every code. Nobody reads a raw message, a status or a stage. */
-export const REPLACE_PICTURE_WORDS: Record<ReplacePictureCode, string> = {
+const REPLACE_PICTURE_WORDS_BASE: Record<ReplacePictureCode, string> = {
   INVALID_SLIDE_INDEX: 'Studio could not tell which slide to change. Click the slide in the list and try again.',
   INVALID_URL: 'That link cannot be used. Use a full https:// link to a picture, with no spaces.',
   INVALID_ALT: 'The description is too long. Keep it to 500 characters or fewer.',
@@ -100,6 +101,24 @@ export const REPLACE_PICTURE_WORDS: Record<ReplacePictureCode, string> = {
   UNKNOWN: 'The picture could not be replaced. Try again in a moment, and reload the deck if it keeps happening.',
 }
 
+export const REPLACE_PICTURE_WORDS: Record<ReplacePictureCode, string> = STUDIO_SIMPLE_ELEMENT_FORMS_ENABLED
+  ? {
+      ...REPLACE_PICTURE_WORDS_BASE,
+      VIEW_ONLY_PAGE: 'This deck is open to view only, so its slide picture cannot be changed here.',
+      NETWORK_ERROR: 'The connection dropped before the slide picture was saved. Nothing changed. Check your connection and try again.',
+      READ_ONLY_SNAPSHOT: 'This is a published copy, which cannot be changed. Open the editable deck to replace its slide picture.',
+      ROUTE_UNAVAILABLE: 'Replace slide picture is not available on this server right now. Nothing changed.',
+      WRITE_FAILED: 'The slide picture could not be saved. Nothing changed. Try again in a moment.',
+      REPAINT_FAILED: 'The new slide picture is saved, but the slide could not redraw it. Reload the deck to see it.',
+      NO_BACKGROUND_PICTURE: 'This slide comes from a saved template, which has no slide picture to replace. Nothing changed.',
+      PICTURE_DECLINED: 'This slide was designed without a slide picture, so a new one would not show. Choose another design for it to use a slide picture.',
+      TIMED_OUT: 'The slide view did not answer in 20 seconds. The slide picture may or may not have been saved. Reload the deck to check, then try again if it is not there.',
+      LAYOUT_SWITCH_OFF: 'Replace slide picture is not turned on for this server yet. Nothing changed.',
+      NOT_AVAILABLE: 'Replace slide picture is not available for this slide right now. Nothing changed.',
+      UNKNOWN: 'The slide picture could not be replaced. Try again in a moment, and reload the deck if it keeps happening.',
+    }
+  : REPLACE_PICTURE_WORDS_BASE
+
 /** Codes after which "Reload deck" is the useful next step: the deck or the viewer is not in the state this change expected, or the picture is stored and only the redraw failed. */
 const RELOAD_CODES: ReadonlySet<ReplacePictureCode> = new Set<ReplacePictureCode>([
   'REPAINT_FAILED', 'TIMED_OUT', 'VIEWER_UNAVAILABLE', 'PRESENTATION_NOT_FOUND', 'SLIDE_NOT_FOUND', 'SLIDE_INDEX_OUT_OF_RANGE', 'SLIDE_CHANGED', 'INVALID_BODY',
@@ -126,7 +145,7 @@ export type PictureUrlProblem = 'empty' | 'not-https' | 'too-long' | 'characters
 
 /** What the person is told about a link Layout would refuse: one plain sentence per way a link can be wrong. */
 export const PICTURE_URL_PROBLEM_WORDS: Record<PictureUrlProblem, string> = {
-  empty: 'Paste the link to a picture.',
+  empty: STUDIO_SIMPLE_ELEMENT_FORMS_ENABLED ? 'Paste the link to a slide picture.' : 'Paste the link to a picture.',
   'not-https': 'The link must start with https://',
   'too-long': 'The link is too long (2048 characters at most).',
   characters: 'The link has a space or a character that is not allowed (quotes, brackets, a backslash). Use the picture\'s plain web address.',
@@ -192,7 +211,7 @@ export type ReplacePictureOutcome =
   | { ok: true; hiddenCount: number; words: string; note: string | null }
   | { ok: false; code: ReplacePictureCode; words: string; stored: boolean; reload: boolean; retry: boolean }
 
-export const REPLACE_PICTURE_DONE_WORDS = 'Picture replaced.'
+export const REPLACE_PICTURE_DONE_WORDS = STUDIO_SIMPLE_ELEMENT_FORMS_ENABLED ? 'Slide picture replaced.' : 'Picture replaced.'
 
 export function hiddenPictureNote(count: number): string | null {
   if (!Number.isInteger(count) || count < 1) return null
@@ -294,11 +313,41 @@ export function upfrontWords(code: ReplacePictureCode): string {
 }
 
 /** What the dialog says about where the picture goes, by target (the hide sentence belongs to a title / section / closing slide only; a slide whose target is not known gets the plain one). */
-export const REPLACE_PICTURE_TARGET_WORDS: Record<PictureTarget | 'unknown', string> = {
+const REPLACE_PICTURE_TARGET_WORDS_BASE: Record<PictureTarget | 'unknown', string> = {
   hero_slot: 'The new picture goes into the slide\'s own picture area. A picture that covers the whole slide is hidden, never deleted.',
   slide_background: 'The new picture becomes this slide\'s background. Pictures already on the slide stay as they are.',
   unknown: 'The new picture goes into the slide\'s own picture area.',
 }
+
+export const REPLACE_PICTURE_TARGET_WORDS: Record<PictureTarget | 'unknown', string> = STUDIO_SIMPLE_ELEMENT_FORMS_ENABLED
+  ? {
+      hero_slot: 'This replaces the slide picture in the slide\'s own picture area. A picture that covers the whole slide is hidden, never deleted. To change an inserted image, select it and use Refine.',
+      slide_background: 'This replaces the slide picture used as this slide\'s background. Pictures already on the slide stay as they are. To change an inserted image, select it and use Refine.',
+      unknown: 'This replaces the slide picture in the slide\'s own picture area. To change an inserted image, select it and use Refine.',
+    }
+  : REPLACE_PICTURE_TARGET_WORDS_BASE
+
+export const REPLACE_PICTURE_CONTROL_WORDS = STUDIO_SIMPLE_ELEMENT_FORMS_ENABLED
+  ? {
+      actionLabel: 'Replace slide picture',
+      triggerTitle: 'Replace the slide picture on this slide (inserted images use Refine)',
+      dialogTitle: 'Replace slide picture',
+      urlLabel: 'Slide picture link',
+      urlHelp: 'A public https:// link to a slide picture, such as a .jpg, .png or .webp.',
+      altPlaceholder: 'What the slide picture shows',
+      runningFallback: 'Replacing the slide picture.',
+      submitLabel: 'Replace slide picture',
+    } as const
+  : {
+      actionLabel: 'Replace picture',
+      triggerTitle: 'Replace the picture on this slide',
+      dialogTitle: 'Replace picture',
+      urlLabel: 'Picture link',
+      urlHelp: 'A public https:// link to a picture, such as a .jpg, .png or .webp.',
+      altPlaceholder: 'What the picture shows',
+      runningFallback: 'Replacing the picture.',
+      submitLabel: 'Replace picture',
+    } as const
 
 /** The slide-catalog reply's report for the slide at `slideIndex`. Only the top-level `backgroundPicture` key counts (the contract's place for it). */
 export function readSlideEligibility(reply: unknown, slideIndex: number): SlideEligibility {
@@ -323,7 +372,7 @@ export type ReplacePictureStage = typeof REPLACE_PICTURE_STAGES[number]
 /** What the dialog says while each stage runs. The stage name itself is never shown. */
 export const REPLACE_PICTURE_STAGE_WORDS: Record<ReplacePictureStage, string> = {
   saving: 'Saving your edits\u2026',
-  writing: 'Saving the picture\u2026',
+  writing: STUDIO_SIMPLE_ELEMENT_FORMS_ENABLED ? 'Saving the slide picture\u2026' : 'Saving the picture\u2026',
   repainting: 'Redrawing the slide\u2026',
 }
 
@@ -407,7 +456,7 @@ export function readCurrentSlide(receipt: unknown): CurrentSlide {
   return onPlaceholder ? { state: 'placeholder', visualIndex: current as number } : ORDER_UNKNOWN
 }
 
-export const REPLACE_PICTURE_REASONS = {
+const REPLACE_PICTURE_REASONS_BASE = {
   viewOnly: 'This deck is open to view only, so its picture cannot be replaced.',
   preview: 'This is the outline preview. Replace picture works on the built deck.',
   paused: 'This tab is paused because the deck is open in another tab.',
@@ -423,6 +472,21 @@ export const REPLACE_PICTURE_REASONS = {
   // Layout reports nothing about which slides can take a picture (its flag is off, or it is an older Layout): the table's LAYOUT_SWITCH_OFF sentence, as said before any click
   notOnYet: upfrontWords('LAYOUT_SWITCH_OFF'),
 } as const
+
+export const REPLACE_PICTURE_REASONS = STUDIO_SIMPLE_ELEMENT_FORMS_ENABLED
+  ? {
+      ...REPLACE_PICTURE_REASONS_BASE,
+      viewOnly: 'This deck is open to view only, so its slide picture cannot be replaced.',
+      preview: 'This is the outline preview. Replace slide picture works on the built deck.',
+      template: 'Turn off Template Mode to replace a slide picture.',
+      building: 'A build is running. Replace slide picture is available when it finishes.',
+      regenerating: 'This slide is being regenerated. Replace slide picture is available when it finishes.',
+      busy: 'Studio is busy with another change. Replace slide picture is available when it finishes.',
+      mutating: 'Another slide change is in progress. Replace slide picture is available when it finishes.',
+      placeholder: 'This slide has not been built yet. Replace slide picture works on a finished slide.',
+      notEligible: 'Replace slide picture is not available for this slide.',
+    } as const
+  : REPLACE_PICTURE_REASONS_BASE
 
 export interface ReplacePictureAvailability {
   /** The deck on screen is a built deck with a viewer frame. */

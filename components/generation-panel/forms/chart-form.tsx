@@ -35,6 +35,7 @@ import './studio-chart-diagram.css'
 
 const DEFAULTS = TEXT_LABS_ELEMENT_DEFAULTS.CHART
 const STUDIO_SPECIALIST_FORMS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+const isSimpleElementFormsEnabled = () => process.env.NEXT_PUBLIC_STUDIO_SIMPLE_ELEMENT_FORMS_ENABLED === 'true'
 
 export const CHART_TYPE_GROUPS: { group: string; types: { value: TextLabsChartType; label: string }[] }[] = [
   { group: 'Recommended', types: [{ value: 'auto', label: 'Auto' }] },
@@ -113,6 +114,7 @@ export function ChartForm({
   onDraftChange,
   panelMode,
 }: ChartFormProps) {
+  const simpleElementForms = isSimpleElementFormsEnabled()
   const initialFormData = initialDraft?.formData?.componentType === 'CHART'
     ? initialDraft.formData
     : null
@@ -134,7 +136,8 @@ export function ChartForm({
   const [axisError, setAxisError] = useState<string | null>(null)
   const [xAxisLabel, setXAxisLabel] = useState(initialState.xAxisLabel)
   const [yAxisLabel, setYAxisLabel] = useState(initialState.yAxisLabel)
-  const [includeInsights, setIncludeInsights] = useState(initialState.includeInsights)
+  const [includeInsights, setIncludeInsights] = useState(simpleElementForms ? false : initialState.includeInsights)
+  const effectiveIncludeInsights = simpleElementForms ? false : includeInsights
   const [seriesNamesInput, setSeriesNamesInput] = useState(initialState.seriesNamesInput)
   const [advancedModified, setAdvancedModified] = useState(initialState.advancedModified)
   const [zIndex, setZIndex] = useState(initialState.zIndex ?? DEFAULTS.zIndex)
@@ -346,7 +349,7 @@ export function ChartForm({
         requested_axis_label_mode: effectiveAxisLabelMode,
         legend_mode: legendMode,
         data_update_mode: dataUpdateMode,
-        include_insights: includeInsights,
+        include_insights: effectiveIncludeInsights,
         series_names: seriesNames,
         placeholder_mode: false,
         data,
@@ -373,7 +376,7 @@ export function ChartForm({
     chartTitle,
     customDataInput,
     dataSource,
-    includeInsights,
+    effectiveIncludeInsights,
     initialPrompt,
     initialState.chartType,
     initialState.dataSource,
@@ -762,16 +765,18 @@ export function ChartForm({
             </p>
 
             <ThemeSourceSelector presentationId={presentationId} value={themeSource} onChange={updateThemeSource} />
-            <ToggleRow
-              label="Include Insights"
-              field="include_insights"
-              value={includeInsights ? 'true' : 'false'}
-              options={[{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }]}
-              onChange={(_, value) => {
-                setIncludeInsights(value === 'true')
-                setAdvancedModified(true)
-              }}
-            />
+            {!simpleElementForms && (
+              <ToggleRow
+                label="Include Insights"
+                field="include_insights"
+                value={includeInsights ? 'true' : 'false'}
+                options={[{ value: 'true', label: 'Yes' }, { value: 'false', label: 'No' }]}
+                onChange={(_, value) => {
+                  setIncludeInsights(value === 'true')
+                  setAdvancedModified(true)
+                }}
+              />
+            )}
             {MULTI_SERIES_TYPES.includes(chartType) && (
               <div className="space-y-1">
                 <label htmlFor="chart-series-names" className="text-[11px] font-medium text-slate-600 dark:text-slate-300">

@@ -14,6 +14,7 @@ import './studio-shape-icon.css'
 
 const STUDIO_VISUAL_FORMS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
 const isManualGeometryEnabled = () => process.env.NEXT_PUBLIC_STUDIO_MANUAL_GEOMETRY_ENABLED === 'true'
+const isSimpleElementFormsEnabled = () => process.env.NEXT_PUBLIC_STUDIO_SIMPLE_ELEMENT_FORMS_ENABLED === 'true'
 const DEFAULTS = TEXT_LABS_ELEMENT_DEFAULTS.ICON_LABEL
 type IconOverrideField = 'size' | 'style' | 'font' | 'color' | 'stroke' | 'background' | 'exclusions' | 'position' | 'padding'
 
@@ -79,6 +80,7 @@ interface IconLabelFormProps {
 }
 
 export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presentationId, elementContext, prompt, showAdvanced, registerMandatoryConfig, initialDraft, panelMode, onDraftChange, targetElementId }: IconLabelFormProps) {
+  const simpleElementForms = isSimpleElementFormsEnabled()
   const controlsDraft = STUDIO_VISUAL_FORMS ? initialDraft?.iconLabelControls : null
   const initialFormData = initialDraft?.formData?.componentType === 'ICON_LABEL'
     ? initialDraft.formData
@@ -93,7 +95,8 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
     ...('target_background' in initialConfig ? ['background' as const] : []),
     ...('exclude_icons' in initialConfig ? ['exclusions' as const] : []),
   ])
-  const [count, setCount] = useState(controlsDraft?.count ?? initialFormData?.count ?? 1)
+  const [count, setCount] = useState(simpleElementForms ? 1 : (controlsDraft?.count ?? initialFormData?.count ?? 1))
+  const effectiveCount = simpleElementForms ? 1 : count
   const [mode, setMode] = useState<'icon' | 'label'>(controlsDraft?.mode ?? (initialConfig.mode || 'icon'))
   const [size, setSize] = useState<IconLabelConfig['size']>(controlsDraft?.size ?? (initialConfig.size || 'medium'))
   const [style, setStyle] = useState<IconLabelConfig['style']>(controlsDraft?.style ?? (initialConfig.style || 'circle'))
@@ -262,13 +265,13 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
     onDraftChange({
       prompt, showAdvanced,
       iconLabelControls: {
-        count, mode, size, style, font, color, strokeWidth, operation, targetBackground,
+        count: effectiveCount, mode, size, style, font, color, strokeWidth, operation, targetBackground,
         excludeIconsInput, advancedModified, explicitFields: [...explicitFields], zIndex,
         showPosition, showPadding, positionConfig, paddingConfig, themeSource,
         geometryEdited, geometryContext: geometryContextRef.current,
       },
     })
-  }, [onDraftChange, prompt, showAdvanced, count, mode, size, style, font, color, strokeWidth,
+  }, [onDraftChange, prompt, showAdvanced, effectiveCount, mode, size, style, font, color, strokeWidth,
     operation, targetBackground, excludeIconsInput, advancedModified, explicitFields, zIndex,
     showPosition, showPadding, positionConfig, paddingConfig, themeSource, geometryEdited, elementContext])
 
@@ -278,7 +281,7 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
     const formData: IconLabelFormData = {
       componentType: 'ICON_LABEL',
       prompt: prompt || defaultPrompt,
-      count,
+      count: effectiveCount,
       layout: 'horizontal',
       advancedModified,
       z_index: zIndex,
@@ -305,7 +308,7 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
       paddingConfig,
     }
     onSubmit(formData)
-  }, [prompt, count, operation, mode, size, style, font, color, strokeWidth, targetBackground, excludeIconsInput, explicitFields, advancedModified, zIndex, presentationId, useDeckTheme, themeOverrides, positionConfig, paddingConfig, onSubmit, geometryEdited])
+  }, [prompt, effectiveCount, operation, mode, size, style, font, color, strokeWidth, targetBackground, excludeIconsInput, explicitFields, advancedModified, zIndex, presentationId, useDeckTheme, themeOverrides, positionConfig, paddingConfig, onSubmit, geometryEdited])
 
   useEffect(() => {
     registerSubmit(handleSubmit)
@@ -334,19 +337,21 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
       />
 
       {/* Count */}
-      <div className="space-y-1">
-        <label className="text-[11px] font-medium text-gray-600 dark:text-slate-300">Count</label>
-        <select
-          aria-label={STUDIO_VISUAL_FORMS ? 'Count' : undefined}
-          value={count}
-          onChange={(e) => { setCount(Number(e.target.value)); setAdvancedModified(true) }}
-          className="w-full px-2 py-1 rounded-md bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-primary"
-        >
-          {[1, 2, 3, 4, 5, 6].map(n => (
-            <option key={n} value={n}>{n}</option>
-          ))}
-        </select>
-      </div>
+      {!simpleElementForms && (
+        <div className="space-y-1">
+          <label className="text-[11px] font-medium text-gray-600 dark:text-slate-300">Count</label>
+          <select
+            aria-label={STUDIO_VISUAL_FORMS ? 'Count' : undefined}
+            value={count}
+            onChange={(e) => { setCount(Number(e.target.value)); setAdvancedModified(true) }}
+            className="w-full px-2 py-1 rounded-md bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-primary"
+          >
+            {[1, 2, 3, 4, 5, 6].map(n => (
+              <option key={n} value={n}>{n}</option>
+            ))}
+          </select>
+        </div>
+      )}
 
       {mode === 'icon' && (
         <div className="space-y-1">
