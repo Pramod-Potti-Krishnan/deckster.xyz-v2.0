@@ -555,6 +555,278 @@ export async function getPresentation(
   }
 }
 
+// Piece 055 V2 (NEXT_PUBLIC_STUDIO_NOTES_SAVE_V2_ENABLED, default off):
+// dedicated narration read/write helpers with 15 s timeout, strict response
+// verification (ok === true, matching slide_id, real updated_at), and < 60,000
+// UTF-8 byte keepalive ceiling. Existing getPresentation / updateSlideNarration
+// and all 020 server callers remain completely untouched.
+
+/** Browser keepalive ceiling: strictly under 60,000 UTF-8 bytes (59,999 ok, 60,000 stays pending). */
+export const NARRATION_KEEPALIVE_MAX_BYTES = 60_000
+
+/** Hard read/write timeout for Piece 055 V2 narration requests (15 seconds). */
+export const NOTES_V2_REQUEST_TIMEOUT_MS = 15_000
+
+export function narrationPayloadByteLength(
+  fields: SlideNarrationFields,
+  expectedUpdatedAt: string,
+): number {
+  return new TextEncoder().encode(
+    JSON.stringify({ ...fields, expected_updated_at: expectedUpdatedAt }),
+  ).length
+}
+
+export type PresentationNotesReadV2Result =
+  | { kind: 'ok'; status: number; presentation: Record<string, any> }
+  | { kind: 'not_found'; status: 404 }
+  | { kind: 'error'; status?: number; timedOut?: boolean; message: string }
+
+export type SlideNarrationUpdateV2Result =
+  | { kind: 'ok'; status: number; slideId: string; updatedAt: string }
+  | { kind: 'conflict'; status: 409; currentUpdatedAt?: string }
+  | { kind: 'not_found'; status: 404; message: string }
+  | { kind: 'refused'; status: number; message: string }
+  | { kind: 'too_large'; bodyBytes: number; message: string }
+  | { kind: 'uncertain'; status?: number; timedOut?: boolean; code: string; message: string }
+
+async function raceWithTimeout<T>(
+  work: (signal?: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+): Promise<{ timedOut: true } | { timedOut: false; value: T }> {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const timeoutPromise = new Promise<{ timedOut: true }>((resolve) => {
+    timer = setTimeout(() => {
+      try {
+        controller?.abort()
+      } catch {
+        /* ignore abort errors */
+      }
+      resolve({ timedOut: true })
+    }, timeoutMs)
+  })
+  const workPromise = Promise.resolve().then(() => work(controller?.signal)).then(
+    (value) => ({ timedOut: false as const, value }),
+  )
+  // Prevent unhandled rejection if work rejects after timeout already won.
+  workPromise.catch(() => {})
+  try {
+    return await Promise.race([workPromise, timeoutPromise])
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+  }
+}
+
+export async function getPresentationForNotesV2(
+  presentationId: string,
+  options?: { baseUrl?: string; timeoutMs?: number },
+): Promise<PresentationNotesReadV2Result> {
+  const timeoutMs = options?.timeoutMs ?? NOTES_V2_REQUEST_TIMEOUT_MS
+  let targetUrl: string
+  try {
+    targetUrl = getLayoutServiceUrl(options?.baseUrl)
+  } catch (error) {
+    return {
+      kind: 'error',
+      message: error instanceof Error ? error.message : 'Layout service URL unavailable',
+    }
+  }
+
+  try {
+    const raced = await raceWithTimeout(async (signal) => {
+      const response = await fetch(
+        `${targetUrl}/api/presentations/${encodeURIComponent(presentationId)}`,
+        {
+          method: 'GET',
+          ...(signal ? { signal } : {}),
+        },
+      )
+      if (response.status === 404) {
+        return { kind: 'not_found' as const, status: 404 as const }
+      }
+      if (!response.ok) {
+        return {
+          kind: 'error' as const,
+          status: response.status,
+          message: `Request failed with status ${response.status}`,
+        }
+      }
+      let data: unknown = null
+      try {
+        data = await response.json()
+      } catch {
+        return {
+          kind: 'error' as const,
+          status: response.status,
+          message: 'Incomplete presentation payload',
+        }
+      }
+      if (
+        !data
+        || typeof data !== 'object'
+        || Array.isArray(data)
+        || !Array.isArray((data as Record<string, unknown>).slides)
+      ) {
+        return {
+          kind: 'error' as const,
+          status: response.status,
+          message: 'Incomplete presentation payload',
+        }
+      }
+      return {
+        kind: 'ok' as const,
+        status: response.status,
+        presentation: data as Record<string, any>,
+      }
+    }, timeoutMs)
+
+    if (raced.timedOut) {
+      return { kind: 'error', timedOut: true, message: 'Timed out loading presentation notes' }
+    }
+    return raced.value
+  } catch (error) {
+    return {
+      kind: 'error',
+      message: error instanceof Error ? error.message : 'Network request failed',
+    }
+  }
+}
+
+export async function updateSlideNarrationV2(
+  presentationId: string,
+  slideId: string,
+  fields: SlideNarrationFields,
+  expectedUpdatedAt: string,
+  options?: { baseUrl?: string; keepalive?: boolean; timeoutMs?: number },
+): Promise<SlideNarrationUpdateV2Result> {
+  const keepalive = options?.keepalive === true
+  const timeoutMs = options?.timeoutMs ?? NOTES_V2_REQUEST_TIMEOUT_MS
+  const body = JSON.stringify({ ...fields, expected_updated_at: expectedUpdatedAt })
+
+  if (keepalive) {
+    const bodyBytes = new TextEncoder().encode(body).length
+    if (bodyBytes >= NARRATION_KEEPALIVE_MAX_BYTES) {
+      return {
+        kind: 'too_large',
+        bodyBytes,
+        message: `Narration keepalive body (${bodyBytes} bytes) reaches ${NARRATION_KEEPALIVE_MAX_BYTES} byte limit`,
+      }
+    }
+  }
+
+  let targetUrl: string
+  try {
+    targetUrl = getLayoutServiceUrl(options?.baseUrl)
+  } catch (error) {
+    return {
+      kind: 'uncertain',
+      code: error instanceof ServiceUrlConfigError ? error.code : 'CONFIG_ERROR',
+      message: error instanceof Error ? error.message : 'Layout service URL unavailable',
+    }
+  }
+
+  try {
+    const raced = await raceWithTimeout(async (signal) => {
+      const requestInit: RequestInit = {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+        ...(keepalive ? { keepalive: true } : {}),
+        ...(signal ? { signal } : {}),
+      }
+      const response = await fetch(
+        `${targetUrl}/api/presentations/${encodeURIComponent(presentationId)}/slides/${encodeURIComponent(
+          slideId,
+        )}/narration`,
+        requestInit,
+      )
+
+      if (response.status === 409) {
+        const data = await response.json().catch(() => ({}))
+        const currentUpdatedAt =
+          data && typeof data === 'object' && typeof (data as Record<string, unknown>).current_updated_at === 'string'
+            && ((data as Record<string, unknown>).current_updated_at as string).trim().length > 0
+            ? ((data as Record<string, unknown>).current_updated_at as string)
+            : undefined
+        return { kind: 'conflict' as const, status: 409 as const, currentUpdatedAt }
+      }
+
+      if (response.status === 404) {
+        const errorData = await response.json().catch(() => ({}))
+        const detail = errorData && typeof errorData === 'object' && typeof (errorData as Record<string, unknown>).detail === 'string'
+          ? ((errorData as Record<string, unknown>).detail as string)
+          : 'Slide not found'
+        return { kind: 'not_found' as const, status: 404 as const, message: detail }
+      }
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}))
+        const detail = errorData && typeof errorData === 'object' && typeof (errorData as Record<string, unknown>).detail === 'string'
+          ? ((errorData as Record<string, unknown>).detail as string)
+          : `Request failed with status ${response.status}`
+        if (response.status === 400 || response.status === 401 || response.status === 403 || response.status === 405 || response.status === 422) {
+          return { kind: 'refused' as const, status: response.status, message: detail }
+        }
+        return {
+          kind: 'uncertain' as const,
+          status: response.status,
+          code: `HTTP_${response.status}`,
+          message: detail,
+        }
+      }
+
+      let data: Record<string, unknown> | null = null
+      try {
+        const parsed = await response.json()
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          data = parsed as Record<string, unknown>
+        }
+      } catch {
+        data = null
+      }
+
+      const returnedOk = data?.ok === true
+      const returnedSlideId = typeof data?.slide_id === 'string' ? data.slide_id : null
+      const returnedUpdatedAt =
+        typeof data?.updated_at === 'string' && data.updated_at.trim().length > 0
+          ? data.updated_at
+          : null
+
+      if (!returnedOk || returnedSlideId !== slideId || !returnedUpdatedAt) {
+        return {
+          kind: 'uncertain' as const,
+          status: response.status,
+          code: 'UNACKNOWLEDGED_RESPONSE',
+          message: 'Narration save was not acknowledged by the server',
+        }
+      }
+
+      return {
+        kind: 'ok' as const,
+        status: response.status,
+        slideId: returnedSlideId,
+        updatedAt: returnedUpdatedAt,
+      }
+    }, timeoutMs)
+
+    if (raced.timedOut) {
+      return {
+        kind: 'uncertain',
+        timedOut: true,
+        code: 'TIMEOUT',
+        message: 'Timed out saving presentation notes',
+      }
+    }
+    return raced.value
+  } catch (error) {
+    return {
+      kind: 'uncertain',
+      code: error instanceof ServiceUrlConfigError ? error.code : 'NETWORK_ERROR',
+      message: error instanceof Error ? error.message : 'Network request failed',
+    }
+  }
+}
+
 /**
  * Get the presentation viewer URL
  *

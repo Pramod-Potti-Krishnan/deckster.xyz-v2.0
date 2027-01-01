@@ -106,6 +106,8 @@ import Link from 'next/link'
 import { SlideThumbnailStrip, SlideThumbnail, type SlideComposeThumbnailJob } from './slide-thumbnail-strip'
 import type { SlideRefineTarget } from '@/lib/slide-refinement'
 import { SlideNotesPanel } from './slide-notes-panel'
+import { SlideNotesPanelV2 } from './slide-notes-panel-v2'
+import { useSlideNotesV2, type NotesV2ViewerBridge } from '@/hooks/use-slide-notes-v2'
 import { CHAT_ELEMENT_EDIT_ENABLED } from '@/lib/chat-element-edit-wire' // CHAT-ELEMENT-EDIT (NEXT_PUBLIC_STUDIO_CHAT_ELEMENT_EDIT, default off): the viewer's save acks and edit mode, for an element edit from chat
 import { publishViewerSaveEvent, registerChatEditViewer } from '@/lib/chat-element-edit-save' // CHAT-ELEMENT-EDIT
 import { CHAT_STALE_VIEWER_GUARD_ENABLED } from '@/lib/chat-stale-viewer-guard' // CHAT-STALE-VIEWER-GUARD CHAT-PARITY (NEXT_PUBLIC_STUDIO_CHAT_STALE_VIEWER_GUARD, default off): a chat add or edit after a chat deck change; Reload deck ends a remembered save error
@@ -807,6 +809,8 @@ export function PresentationViewer({
 }: PresentationViewerProps) {
   warmStudioFirstPaintConnections(VIEWER_ORIGIN) // STUDIO-FIRST-PAINT (NEXT_PUBLIC_STUDIO_FIRST_PAINT_ENABLED, default off): React hoists the preconnects for Layout and its CDNs into <head>; nothing with the flag off
   const iframeRef = useRef<HTMLIFrameElement>(null)
+  const STUDIO_NOTES_SAVE_V2_ENABLED = process.env.NEXT_PUBLIC_STUDIO_NOTES_SAVE_V2_ENABLED === 'true'
+  const notesV2BridgeRef = useRef<NotesV2ViewerBridge | null>(null)
   // STUDIO-COMP3-CALL-TILE: state begins
   const studioCallCanvas = useStudioCallCanvas()
   const studioCallRevisionRef = useRef(0)
@@ -1642,6 +1646,7 @@ export function PresentationViewer({
     setIframeReady(true)
     setPollingFailureCount(0) // Reset failure count on load
     lastSlideInfoRef.current = null
+    if (typeof notesV2BridgeRef !== 'undefined') notesV2BridgeRef.current?.onFrameLoaded()
   }, [approvedIframeNavigationUrl, studioShell, studioCallCanvas, retireStudioCallFrame]) // STUDIO-COMP3-CALL-TILE: load deps
 
   // F8/S-03 (flag NEXT_PUBLIC_STUDIO_RAIL_SLIDE_IDENTITY_ENABLED, default off): when Layout serves
@@ -1906,6 +1911,7 @@ export function PresentationViewer({
   // existing effect-synced onSlideChangeRef instead; identity stays stable.
   const handleGoToSlide = useCallback(async (slideIndex: number) => {
     debugLog(`🎯 Navigating to slide ${slideIndex + 1}`)
+    const notesV2NavToken = typeof notesV2BridgeRef !== 'undefined' ? notesV2BridgeRef.current?.beginSelectionChange() : undefined
     const navigation = beginStudioManualSlideNavigation(slideIndex)
     const interaction = studioShell ? beginStudioViewerInteraction() : null
     const nextSlide = slideIndex + 1
@@ -1927,14 +1933,45 @@ export function PresentationViewer({
       await sendCommand(interaction?.iframe ?? iframeRef.current, 'goToSlide', { index: slideIndex }, { timeoutMs: 1500 })
       if (interaction && !interaction.isCurrent()) { navigation?.cancel(); return }
       void navigation?.capture()
+      if (notesV2NavToken !== undefined && typeof notesV2BridgeRef !== 'undefined') notesV2BridgeRef.current?.confirmSelectionChange(notesV2NavToken)
       debugLog(`✅ Navigated to slide ${slideIndex + 1}`)
     } catch (error) {
       if (interaction && !interaction.isCurrent()) { navigation?.cancel(); return }
       console.warn('goToSlide response timed out; keeping optimistic slide state and sending fallback navigation.', error)
       postCommand(interaction?.iframe ?? iframeRef.current, 'goToSlide', { index: slideIndex })
       void navigation?.capture()
+      if (notesV2NavToken !== undefined && typeof notesV2BridgeRef !== 'undefined') notesV2BridgeRef.current?.confirmSelectionChange(notesV2NavToken)
     }
   }, [studioShell, beginStudioViewerInteraction, beginStudioManualSlideNavigation])
+
+  // Piece 055 V2 (NEXT_PUBLIC_STUDIO_NOTES_SAVE_V2_ENABLED, strictly OFF by default):
+  // Controller lives above SlideNotesPanelV2 so closing the panel or entering fullscreen never loses work.
+  const canvasDirtyOrInFlight = isSaving || saveStatus !== 'saved' || nativeSnapshotDirtyRef.current
+  const notesV2 = useSlideNotesV2({
+    enabled: STUDIO_NOTES_SAVE_V2_ENABLED,
+    presentationId,
+    approvedIframeNavigationUrl,
+    iframeRef,
+    viewerIsReady,
+    currentSlideIndex: Math.max(0, currentSlide - 1),
+    slideStructure,
+    canvasDirtyOrInFlight,
+    viewerOrigin: VIEWER_ORIGIN,
+    layoutUrlConfigError: LAYOUT_URL_CONFIG_ERROR,
+    sendCommand,
+    postCommand,
+    onGoToSlide: handleGoToSlide,
+    toast,
+  })
+  notesV2BridgeRef.current = notesV2?.bridge ?? null
+  useEffect(() => {
+    if (!STUDIO_NOTES_SAVE_V2_ENABLED || !STUDIO_DECK_CHANGED_NOTICE_ENABLED || !notesV2) return
+    reportViewerDeckState({
+      presentationId: presentationId ?? null,
+      slideCount: iframeReady && totalSlides > 0 ? totalSlides : null,
+      unsaved: saveStatus !== 'saved' || notesV2.unsavedForCurrentDeck,
+    })
+  }, [STUDIO_NOTES_SAVE_V2_ENABLED, presentationId, iframeReady, totalSlides, saveStatus, notesV2?.unsavedForCurrentDeck])
 
   // Poll for slide info updates via postMessage (with exponential backoff)
   useEffect(() => {
@@ -2388,6 +2425,7 @@ export function PresentationViewer({
     slideMutationPendingRef.current = true
     if (studioShell) nativeSnapshotStructureEditedRef.current = true
     commit<boolean>(setIsSlideMutationPending, true)
+    const notesV2AddOp = typeof notesV2BridgeRef !== 'undefined' ? notesV2BridgeRef.current?.beginStructuralChange('add') : null
     const capturedNativeRevision = thumbnailNativeRevisionRef.current
     const capturedMetadataRevision = thumbnailMetadataRef.current.revision
     const invalidateThumbnails = studioShell ? captureThumbnailInvalidation(false) : () => {}
@@ -2492,8 +2530,11 @@ export function PresentationViewer({
         },
         mutationId,
         { attempts: 12, delayMs: 250 },
-      )
-      if (!isCurrentSlideMutation()) { reportRetiredAdd(); return }
+      ).catch((err) => {
+        notesV2AddOp?.failed({ refused: isDeckChangedError(err), ambiguous: layoutMutationStateIsAmbiguous(err) })
+        throw err
+      })
+      if (!isCurrentSlideMutation()) { notesV2AddOp?.failed({ refused: false, ambiguous: true }); reportRetiredAdd(); return }
 
       if (result.success) {
         // Backend sends slide_index and slide_count directly (not nested in data)
@@ -2608,7 +2649,10 @@ export function PresentationViewer({
             : `Slide ${newSlideNumber} was added. Select your slide again; do not add it again.`,
         })
 
+        notesV2AddOp?.succeeded()
         debugLog(`➕ Added ${layoutId} slide at position ${newSlideIndex + 1}`)
+      } else {
+        notesV2AddOp?.failed({ refused: true })
       }
     } catch (error) {
       if (!isCurrentSlideMutation()) { reportRetiredAdd(); return }
@@ -2631,6 +2675,7 @@ export function PresentationViewer({
         variant: 'destructive'
       })
     } finally {
+      notesV2AddOp?.failed({ refused: false, ambiguous: true })
       if (!studioShell || slideMutationRequestRef.current === request) {
         if (studioShell) slideMutationRequestRef.current = null
         slideMutationPendingRef.current = false
@@ -2647,13 +2692,17 @@ export function PresentationViewer({
     const mutation = beginStudioNativeSlideMutation('duplicate')
     if (!mutation) return
     const invalidateThumbnails = captureThumbnailInvalidation()
+    const notesV2DupOp = typeof notesV2BridgeRef !== 'undefined' ? notesV2BridgeRef.current?.beginStructuralChange('duplicate') : null
 
     try {
       const result = await sendCommand(mutation.iframe, 'duplicateSlide', {
         index: slideIndex,      // snake_case to match backend
         insert_after: true
-      }, studioShell ? { requireRequestId: true } : 5000)
-      if (!mutation.isCurrent()) { mutation.reportUnconfirmed('duplicate'); return }
+      }, studioShell ? { requireRequestId: true } : 5000).catch((err) => {
+        notesV2DupOp?.failed({ refused: isDeckChangedError(err), ambiguous: err instanceof Error && /command timeout/i.test(err.message) })
+        throw err
+      })
+      if (!mutation.isCurrent()) { notesV2DupOp?.failed({ refused: false, ambiguous: true }); mutation.reportUnconfirmed('duplicate'); return }
 
       if (result.success) {
         // Backend sends new_slide_index directly (not nested in data)
@@ -2676,7 +2725,10 @@ export function PresentationViewer({
           description: `Slide copied to position ${newSlideIndex + 1}`
         })
 
+        notesV2DupOp?.succeeded()
         debugLog(`📋 Duplicated slide ${slideIndex + 1} → ${newSlideIndex + 1}`)
+      } else {
+        notesV2DupOp?.failed({ refused: true })
       }
     } catch (error) {
       if (!mutation.isCurrent()) { mutation.reportUnconfirmed('duplicate'); return }
@@ -2762,6 +2814,7 @@ export function PresentationViewer({
     if (!mutation) return
     if (studioShell && dialog) dialog.submitted = true
     const invalidateThumbnails = captureThumbnailInvalidation()
+    const notesV2DelOp = typeof notesV2BridgeRef !== 'undefined' ? notesV2BridgeRef.current?.beginStructuralChange('delete') : null
 
     mutation.commit<boolean>(setIsDeleting, true)
     try {
@@ -2771,12 +2824,16 @@ export function PresentationViewer({
       // Use bulk delete endpoint - pass all indices at once
       const result = await sendCommand(mutation.iframe, 'deleteSlides', {
         indices: slidesToDelete  // 0-based indices
-      }, studioShell ? { requireRequestId: true } : 5000)
-      if (!mutation.isCurrent()) { mutation.reportUnconfirmed('delete'); return }
+      }, studioShell ? { requireRequestId: true } : 5000).catch((err) => {
+        notesV2DelOp?.failed({ refused: isDeckChangedError(err), ambiguous: err instanceof Error && /command timeout/i.test(err.message) })
+        throw err
+      })
+      if (!mutation.isCurrent()) { notesV2DelOp?.failed({ refused: false, ambiguous: true }); mutation.reportUnconfirmed('delete'); return }
 
       debugLog('🗑️ Bulk delete response:', result)
 
       if (!result.success) {
+        notesV2DelOp?.failed({ refused: true })
         // Extract error message from various possible response formats
         const errorMsg = result.message
           || result.error
@@ -2823,6 +2880,7 @@ export function PresentationViewer({
         description: message
       })
 
+      notesV2DelOp?.succeeded()
       debugLog(`🗑️ Bulk deleted ${deletedCount} slide(s), ${remainingCount} remaining`)
     } catch (error) {
       if (!mutation.isCurrent()) { mutation.reportUnconfirmed('delete'); return }
@@ -2906,13 +2964,17 @@ export function PresentationViewer({
     const mutation = beginStudioNativeSlideMutation('reorder')
     if (!mutation) return
     const invalidateThumbnails = captureThumbnailInvalidation()
+    const notesV2MoveOp = typeof notesV2BridgeRef !== 'undefined' ? notesV2BridgeRef.current?.beginStructuralChange('move') : null
 
     try {
       const result = await sendCommand(mutation.iframe, 'reorderSlides', {
         from_index: fromIndex,   // snake_case to match backend
         to_index: toIndex
-      }, studioShell ? { requireRequestId: true } : 5000)
-      if (!mutation.isCurrent()) { mutation.reportUnconfirmed('reorder'); return }
+      }, studioShell ? { requireRequestId: true } : 5000).catch((err) => {
+        notesV2MoveOp?.failed({ refused: isDeckChangedError(err), ambiguous: err instanceof Error && /command timeout/i.test(err.message) })
+        throw err
+      })
+      if (!mutation.isCurrent()) { notesV2MoveOp?.failed({ refused: false, ambiguous: true }); mutation.reportUnconfirmed('reorder'); return }
 
       if (result.success) {
         // Update current slide if it was moved
@@ -2921,14 +2983,17 @@ export function PresentationViewer({
         }
         mutation.commit<boolean>(setSlidesModifiedByCrud, true) // Invalidate stale slideStructure
         invalidateThumbnails()
-        if (!mutation.isCurrent()) { mutation.reportUnconfirmed('reorder'); return }
+        if (!mutation.isCurrent()) { notesV2MoveOp?.failed({ refused: false, ambiguous: true }); mutation.reportUnconfirmed('reorder'); return }
 
         toast({
           title: 'Slide Moved',
           description: `Slide moved from position ${fromIndex + 1} to ${toIndex + 1}`
         })
 
+        notesV2MoveOp?.succeeded()
         debugLog(`↕️ Moved slide ${fromIndex + 1} → ${toIndex + 1}`)
+      } else {
+        notesV2MoveOp?.failed({ refused: true })
       }
     } catch (error) {
       if (!mutation.isCurrent()) { mutation.reportUnconfirmed('reorder'); return }
@@ -3464,7 +3529,14 @@ export function PresentationViewer({
     try {
     if (STUDIO_SLIDE_OPS_VIA_VIEWER_ENABLED && isSlideOpViewerAction(action)) { // SLIDE-OPS-VIA-VIEWER: the slide panel's duplicate / delete / layout change are the viewer's own commands
       const loadRevisionAtSend = studioComposeLoadRevisionRef.current // SLIDE-OPS-VIA-VIEWER: the frame lifetime when the command goes out
-      const result = await sendCommand(iframeRef.current, action, params, { timeoutMs: SLIDE_OP_VIEWER_TIMEOUT_MS }) // SLIDE-OPS-VIA-VIEWER: it saves what is pending first, so it gets the mutating-command budget
+      const notesV2SlideOpKind = action === 'duplicateSlide' ? 'duplicate' : action === 'deleteSlides' ? 'delete' : null
+      const notesV2SlideOp = notesV2SlideOpKind && typeof notesV2BridgeRef !== 'undefined' ? notesV2BridgeRef.current?.beginStructuralChange(notesV2SlideOpKind) : null
+      const result = await sendCommand(iframeRef.current, action, params, { timeoutMs: SLIDE_OP_VIEWER_TIMEOUT_MS }).catch((err) => {
+        notesV2SlideOp?.failed({ refused: isDeckChangedError(err), ambiguous: err instanceof Error && /command timeout/i.test(err.message) })
+        throw err
+      }) // SLIDE-OPS-VIA-VIEWER: it saves what is pending first, so it gets the mutating-command budget
+      if (result?.success) notesV2SlideOp?.succeeded()
+      else notesV2SlideOp?.failed({ refused: true })
       if (action === 'deleteSlides' && STUDIO_SLIDE_DELETE_CANVAS_REFRESH_ENABLED && studioShell) studioSlideDeleteRefresh.acknowledged({ revisionAtSend: loadRevisionAtSend, revisionNow: studioComposeLoadRevisionRef.current }) // SLIDE-OPS-VIA-VIEWER: the same veil path as the rail's delete
       const newTotal = slideTotalAfterAck(action, result) // SLIDE-OPS-VIA-VIEWER: the rail's own count commits for a delete or a duplicate, so the footer and the rail agree before the reloaded frame reports
       if (newTotal !== null) { // SLIDE-OPS-VIA-VIEWER
@@ -3644,7 +3716,10 @@ export function PresentationViewer({
         ...(targetPresentationId ? { presentation_id: targetPresentationId } : {}),
       },
       { timeoutMs: 8000, expectedJobId: jobId },
-    )
+    ).then((res) => {
+      if (res?.success && typeof notesV2BridgeRef !== 'undefined') notesV2BridgeRef.current?.onBuildOrChatChange()
+      return res
+    })
   }, [])
 
   const handleComposePlaceholderFail = useCallback((jobId: string) => {
@@ -3707,7 +3782,10 @@ export function PresentationViewer({
         ...(targetPresentationId ? { presentation_id: targetPresentationId } : {}),
       },
       { timeoutMs: 8000, expectedJobId: jobId },
-    )
+    ).then((res) => {
+      if (res?.success && typeof notesV2BridgeRef !== 'undefined') notesV2BridgeRef.current?.onBuildOrChatChange()
+      return res
+    })
   }, [])
 
   const handleRefineOverlayClear = useCallback((jobId: string) => {
@@ -5283,12 +5361,22 @@ export function PresentationViewer({
               The slide container's ResizeObserver fit-contain absorbs the
               height change; hidden while presenting fullscreen. */}
           {!isFullscreen && (
-            <SlideNotesPanel
-              presentationId={presentationId}
-              currentSlideIndex={Math.max(0, currentSlide - 1)}
-              slideStructure={slideStructure}
-              sessionId={sessionId ?? null}
-            />
+            STUDIO_NOTES_SAVE_V2_ENABLED && notesV2 ? (
+              <SlideNotesPanelV2
+                controller={notesV2.controller}
+                snapshot={notesV2.snapshot}
+                presentationId={presentationId}
+                sessionId={sessionId ?? null}
+                onRequestDeckReload={onReplacePictureReloadDeck}
+              />
+            ) : (
+              <SlideNotesPanel
+                presentationId={presentationId}
+                currentSlideIndex={Math.max(0, currentSlide - 1)}
+                slideStructure={slideStructure}
+                sessionId={sessionId ?? null}
+              />
+            )
           )}
 
           {/* powered by deckster — inside slide column so it tracks the slide's right edge */}
