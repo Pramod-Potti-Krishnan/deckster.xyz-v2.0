@@ -58,6 +58,41 @@ const PDF_MIME = 'application/pdf'
 const PPTX_MIME =
   'application/vnd.openxmlformats-officedocument.presentationml.presentation'
 
+function makeTrackedStream(chunks, { onPull } = {}) {
+  const queue = chunks.map((chunk) =>
+    chunk instanceof Uint8Array
+      ? chunk
+      : typeof chunk === 'string'
+        ? new TextEncoder().encode(chunk)
+        : new Uint8Array(chunk)
+  )
+  const tracker = {
+    cancelled: false,
+    cancelCount: 0,
+    cancelReason: undefined,
+    chunksRead: 0,
+    fullyConsumed: false,
+  }
+  const stream = new ReadableStream({
+    async pull(controller) {
+      if (onPull) await onPull(tracker.chunksRead)
+      if (queue.length === 0) {
+        tracker.fullyConsumed = true
+        controller.close()
+        return
+      }
+      tracker.chunksRead += 1
+      controller.enqueue(queue.shift())
+    },
+    cancel(reason) {
+      tracker.cancelled = true
+      tracker.cancelCount += 1
+      tracker.cancelReason = reason
+    },
+  }, { highWaterMark: 0 })
+  return { stream, tracker }
+}
+
 function compileTs(source, filename, isTsx = false) {
   const out = ts.transpileModule(source, {
     fileName: filename,
@@ -84,6 +119,7 @@ function loadDownloadRoute({
   cookie,
   fetcher,
   abortSignalApi = AbortSignal,
+  realResponse = false,
 } = {}) {
   const routeFile = 'app/api/publish/[slug]/download/[format]/route.ts'
   const baseDeck = {
@@ -120,6 +156,18 @@ function loadDownloadRoute({
       })
     }
   }
+  class RealNextResponse extends Response {
+    static json(data, init = {}) {
+      const headers = new Headers(init.headers ?? {})
+      if (!headers.has('content-type')) {
+        headers.set('content-type', 'application/json')
+      }
+      return new RealNextResponse(JSON.stringify(data), {
+        ...init,
+        headers,
+      })
+    }
+  }
 
   const passcodeMod = { exports: {} }
   vm.runInNewContext(
@@ -139,7 +187,10 @@ function loadDownloadRoute({
 
   const deps = {
     '@/lib/service-url': { ServiceUrlConfigError },
-    'next/server': { NextRequest: class {}, NextResponse: FakeNextResponse },
+    'next/server': {
+      NextRequest: class {},
+      NextResponse: realResponse ? RealNextResponse : FakeNextResponse,
+    },
     'next/headers': {
       cookies: async () => ({
         get: (name) =>
@@ -179,6 +230,11 @@ function loadDownloadRoute({
     },
     URL,
     Headers,
+    Response,
+    Blob,
+    ReadableStream,
+    Uint8Array,
+    ArrayBuffer,
     AbortController,
     AbortSignal: abortSignalApi,
     Date,
@@ -526,7 +582,8 @@ await test('published_slow_download (server): 44s simulated PPTX completes clean
   upstreamDeferred.resolve({
     ok: true,
     status: 200,
-    body: new Uint8Array([0x50, 0x4b, 0x03, 0x04]),
+    headers: new Headers({ 'content-type': PPTX_MIME }),
+    body: makeTrackedStream([[0x50, 0x4b, 0x03, 0x04]]).stream,
     text: async () => '',
   })
 
@@ -612,9 +669,16 @@ await test('published_slow_download (server): client request cancellation aborts
 
 await test('published_slow_download (server): pre-aborted request and existing passcode/format/snapshot gates stay enforced', async () => {
   let fetchCount = 0
-  const spyFetch = async () => {
+  const spyFetch = async (_url, init) => {
     fetchCount += 1
-    return { ok: true, status: 200, body: new Uint8Array([1, 2, 3]), text: async () => '' }
+    const accept = init?.headers?.Accept ?? PDF_MIME
+    return {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': accept }),
+      body: makeTrackedStream([[1, 2, 3]]).stream,
+      text: async () => '',
+    }
   }
 
   // Pre-aborted request performs zero upstream calls.
@@ -675,13 +739,23 @@ await test('published_slow_download (server): pre-aborted request and existing p
     assert.equal(fetchCount, 1)
   }
 
-  // Upstream non-OK -> 502
+  // Upstream non-OK -> 502 with Cache-Control: no-store and cancelled body
   {
+    const failedBody = makeTrackedStream(['boom'])
     const { GET } = loadDownloadRoute({
-      fetcher: async () => ({ ok: false, status: 500, body: null, text: async () => 'boom' }),
+      fetcher: async () => ({
+        ok: false,
+        status: 500,
+        headers: new Headers({ 'content-type': 'text/plain' }),
+        body: failedBody.stream,
+        text: async () => 'boom',
+      }),
     })
     const res = await GET({}, { params: Promise.resolve({ slug: 'northstar-q4', format: 'pdf' }) })
     assert.equal(res.status, 502)
+    assert.equal(res.headers.get('cache-control'), 'no-store')
+    assert.equal(res.headers.get('content-disposition'), null)
+    assert.equal(failedBody.tracker.cancelled, true, 'rejected upstream body must be cancelled')
     assert.match(res.body.error, /Failed to generate PDF/i)
   }
 })
@@ -1092,6 +1166,572 @@ await test('published_slow_download (viewer): non-JSON 401 expiry and 403 disabl
   await viewer.settle()
   assert.match(textOf(viewer.find((n) => n.props?.role === 'alert')), /PDF download is disabled/i)
   viewer.unmount()
+})
+
+// ===========================================================================
+// REAL PROXY -> PUBLISHEDVIEWER INTEGRATION TESTS (Repair 013)
+// Wires the actual app/api/publish/[slug]/download/[format]/route.ts handler
+// directly into the actual components/published-viewer.tsx component using
+// real Web Response + ReadableStream instances.
+// ===========================================================================
+
+function mountProxyToViewer({
+  upstreamFetcher,
+  deck,
+  cookie,
+  abortSignalApi = AbortSignal,
+  viewerProps = {},
+} = {}) {
+  const upstreamCalls = []
+  const proxyResponses = []
+  const route = loadDownloadRoute({
+    deck,
+    cookie,
+    abortSignalApi,
+    realResponse: true,
+    fetcher: async (url, init) => {
+      upstreamCalls.push({ url, init })
+      return upstreamFetcher(url, init)
+    },
+  })
+
+  const viewer = mountPublishedViewer({
+    props: viewerProps,
+    fetcher: async (url, options = {}) => {
+      if (url.startsWith('/api/narration/manifest')) {
+        return new Response('{}', {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      const match = /^\/api\/publish\/([^/]+)\/download\/([^/?#]+)$/.exec(url)
+      assert.ok(match, `unexpected viewer fetch URL: ${url}`)
+      const [, slug, format] = match
+      const res = await route.GET(
+        { signal: options.signal },
+        { params: Promise.resolve({ slug, format }) }
+      )
+      proxyResponses.push({ slug, format, response: res })
+      return res
+    },
+  })
+
+  return {
+    viewer,
+    route,
+    upstreamCalls,
+    proxyResponses,
+  }
+}
+
+function assertRejectedProxyResponse(res, format) {
+  assert.equal(res.status, 502, `expected 502 for rejected ${format} upstream`)
+  assert.equal(
+    res.headers.get('cache-control'),
+    'no-store',
+    '502 rejection must set Cache-Control: no-store'
+  )
+  assert.equal(
+    res.headers.get('content-disposition'),
+    null,
+    '502 rejection must omit Content-Disposition binary header'
+  )
+  assert.equal(
+    res.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase(),
+    'application/json',
+    '502 rejection must return application/json, never a binary MIME type'
+  )
+}
+
+function assertViewerInlineRetryNoSave(viewer, { expectedSlideUrl, format, expectedBlobCount = 0 }) {
+  assert.equal(viewer.iframeSrc(), expectedSlideUrl, 'must stay on exact same slide')
+  assert.equal(viewer.createdBlobUrls.length, expectedBlobCount, 'must not create a Save blob URL')
+  assert.equal(
+    viewer.find((n) => n.type === 'a' && n.props?.['data-published-download-save']),
+    undefined,
+    'must not offer a Save link on rejected output'
+  )
+  const alertNode = viewer.find(
+    (n) => n.props?.role === 'alert' && n.props?.['data-published-download-state'] === 'error'
+  )
+  assert.ok(alertNode, 'inline error alert must be shown')
+  const alertText = textOf(alertNode)
+  assert.match(alertText, new RegExp(`Failed to generate ${format.toUpperCase()}`, 'i'))
+  assert.equal(alertText.includes('<html>'), false, 'must never render upstream HTML')
+  const retryBtn = viewer.find(
+    (n) => n.type === 'button' && n.props?.['data-published-download-retry'] === format
+  )
+  assert.ok(retryBtn, `inline Retry ${format.toUpperCase()} button must be shown`)
+  return retryBtn
+}
+
+await test('proxy -> PublishedViewer [1/7]: upstream HTML 200 cancels body, returns 502 no-store, no Save, same slide, working Retry', async () => {
+  const htmlBody = makeTrackedStream(['<html><body>Sign in required</body></html>'])
+  const smuggledHtmlBody = makeTrackedStream(['<html><body>Smuggled param</body></html>'])
+  const recoveryPptxBody = makeTrackedStream([[0x50, 0x4b, 0x03, 0x04, 0x01]])
+  const queue = [
+    {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+      body: htmlBody.stream,
+    },
+    {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': `text/html; ${PPTX_MIME}` }),
+      body: smuggledHtmlBody.stream,
+    },
+    {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': PPTX_MIME }),
+      body: recoveryPptxBody.stream,
+    },
+  ]
+  const { viewer, upstreamCalls, proxyResponses } = mountProxyToViewer({
+    upstreamFetcher: async () => queue.shift(),
+  })
+  await viewer.settle()
+
+  viewer.find((n) => n.type === 'PublishedQaPanel').props.onCiteSlide(4)
+  viewer.render()
+  const slideUrl = 'https://layout.synthetic.invalid/p/snap-northstar-13?viewOnly=true#/3'
+  assert.equal(viewer.iframeSrc(), slideUrl)
+
+  viewer.clickDownload('pptx')
+  await viewer.settle()
+
+  assert.equal(upstreamCalls.length, 1)
+  assert.equal(htmlBody.tracker.cancelled, true, 'HTML 200 upstream body must be cancelled')
+  assert.equal(htmlBody.tracker.chunksRead, 0, 'rejected HTML body must not be buffered')
+  assert.equal(proxyResponses.length, 1)
+  assertRejectedProxyResponse(proxyResponses[0].response, 'pptx')
+  let retryBtn = assertViewerInlineRetryNoSave(viewer, { expectedSlideUrl: slideUrl, format: 'pptx' })
+
+  // Retry against smuggled parameter after semicolon -> still 502, cancelled, no Save
+  retryBtn.props.onClick()
+  await viewer.settle()
+  assert.equal(smuggledHtmlBody.tracker.cancelled, true, 'smuggled Content-Type body must be cancelled')
+  assert.equal(smuggledHtmlBody.tracker.chunksRead, 0)
+  assertRejectedProxyResponse(proxyResponses[1].response, 'pptx')
+  retryBtn = assertViewerInlineRetryNoSave(viewer, { expectedSlideUrl: slideUrl, format: 'pptx' })
+
+  // Retry recovers cleanly on valid PPTX while staying on the exact same slide
+  retryBtn.props.onClick()
+  await viewer.settle()
+  assert.equal(upstreamCalls.length, 3)
+  assert.equal(proxyResponses[2].response.status, 200)
+  assert.equal(viewer.iframeSrc(), slideUrl)
+  assert.equal(viewer.createdBlobUrls.length, 1)
+  assert.ok(viewer.find((n) => n.type === 'a' && n.props?.['data-published-download-save'] === 'pptx'))
+  viewer.unmount()
+  assert.deepEqual(viewer.revokedBlobUrls, ['blob:synthetic-1'])
+})
+
+await test('proxy -> PublishedViewer [2/7]: upstream 200 with missing Content-Type cancels body, returns 502 no-store, no Save, same slide, Retry', async () => {
+  const body = makeTrackedStream([[0x50, 0x4b, 0x03, 0x04]])
+  const { viewer, proxyResponses } = mountProxyToViewer({
+    upstreamFetcher: async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers(),
+      body: body.stream,
+    }),
+  })
+  await viewer.settle()
+
+  viewer.find((n) => n.type === 'PublishedQaPanel').props.onCiteSlide(2)
+  viewer.render()
+  const slideUrl = 'https://layout.synthetic.invalid/p/snap-northstar-13?viewOnly=true#/1'
+
+  viewer.clickDownload('pptx')
+  await viewer.settle()
+
+  assert.equal(body.tracker.cancelled, true, 'missing Content-Type upstream body must be cancelled')
+  assert.equal(body.tracker.chunksRead, 0)
+  assertRejectedProxyResponse(proxyResponses[0].response, 'pptx')
+  assertViewerInlineRetryNoSave(viewer, { expectedSlideUrl: slideUrl, format: 'pptx' })
+  viewer.unmount()
+})
+
+await test('proxy -> PublishedViewer [3/7]: upstream 200 with wrong format (PDF for PPTX and PPTX for PDF) cancels body, returns 502 no-store, no Save, same slide, Retry', async () => {
+  const pdfForPptx = makeTrackedStream(['%PDF-1.7 wrong format'])
+  const pptxForPdf = makeTrackedStream([[0x50, 0x4b, 0x03, 0x04]])
+  const queue = [
+    {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': PDF_MIME }),
+      body: pdfForPptx.stream,
+    },
+    {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': PPTX_MIME }),
+      body: pptxForPdf.stream,
+    },
+  ]
+  const { viewer, proxyResponses } = mountProxyToViewer({
+    upstreamFetcher: async () => queue.shift(),
+  })
+  await viewer.settle()
+
+  viewer.find((n) => n.type === 'PublishedQaPanel').props.onCiteSlide(6)
+  viewer.render()
+  const slideUrl = 'https://layout.synthetic.invalid/p/snap-northstar-13?viewOnly=true#/5'
+
+  // PPTX request gets application/pdf -> rejected
+  viewer.clickDownload('pptx')
+  await viewer.settle()
+  assert.equal(pdfForPptx.tracker.cancelled, true, 'wrong-format PDF body for PPTX must be cancelled')
+  assert.equal(pdfForPptx.tracker.chunksRead, 0)
+  assertRejectedProxyResponse(proxyResponses[0].response, 'pptx')
+  assertViewerInlineRetryNoSave(viewer, { expectedSlideUrl: slideUrl, format: 'pptx' })
+
+  // PDF request gets PPTX MIME -> rejected
+  viewer.clickDownload('pdf')
+  await viewer.settle()
+  assert.equal(pptxForPdf.tracker.cancelled, true, 'wrong-format PPTX body for PDF must be cancelled')
+  assert.equal(pptxForPdf.tracker.chunksRead, 0)
+  assertRejectedProxyResponse(proxyResponses[1].response, 'pdf')
+  assertViewerInlineRetryNoSave(viewer, { expectedSlideUrl: slideUrl, format: 'pdf' })
+  viewer.unmount()
+})
+
+await test('proxy -> PublishedViewer [4/7]: upstream 206 Partial Content (plus 202/204) cancels body, returns 502 no-store, no Save, same slide, Retry', async () => {
+  const partialBody = makeTrackedStream([[0x50, 0x4b, 0x03, 0x04]])
+  const acceptedBody = makeTrackedStream([[0x50, 0x4b, 0x03, 0x04]])
+  const queue = [
+    {
+      ok: true,
+      status: 206,
+      headers: new Headers({
+        'content-type': PPTX_MIME,
+        'content-range': 'bytes 0-3/100',
+      }),
+      body: partialBody.stream,
+    },
+    {
+      ok: true,
+      status: 202,
+      headers: new Headers({ 'content-type': PPTX_MIME }),
+      body: acceptedBody.stream,
+    },
+    {
+      ok: true,
+      status: 204,
+      headers: new Headers({ 'content-type': PPTX_MIME }),
+      body: null,
+    },
+  ]
+  const { viewer, proxyResponses } = mountProxyToViewer({
+    upstreamFetcher: async () => queue.shift(),
+  })
+  await viewer.settle()
+
+  viewer.find((n) => n.type === 'PublishedQaPanel').props.onCiteSlide(3)
+  viewer.render()
+  const slideUrl = 'https://layout.synthetic.invalid/p/snap-northstar-13?viewOnly=true#/2'
+
+  // 206 Partial Content
+  viewer.clickDownload('pptx')
+  await viewer.settle()
+  assert.equal(partialBody.tracker.cancelled, true, '206 partial body must be cancelled')
+  assert.equal(partialBody.tracker.chunksRead, 0)
+  assertRejectedProxyResponse(proxyResponses[0].response, 'pptx')
+  let retryBtn = assertViewerInlineRetryNoSave(viewer, { expectedSlideUrl: slideUrl, format: 'pptx' })
+
+  // 202 Accepted via Retry
+  retryBtn.props.onClick()
+  await viewer.settle()
+  assert.equal(acceptedBody.tracker.cancelled, true, '202 body must be cancelled')
+  assert.equal(acceptedBody.tracker.chunksRead, 0)
+  assertRejectedProxyResponse(proxyResponses[1].response, 'pptx')
+  retryBtn = assertViewerInlineRetryNoSave(viewer, { expectedSlideUrl: slideUrl, format: 'pptx' })
+
+  // 204 No Content via Retry
+  retryBtn.props.onClick()
+  await viewer.settle()
+  assertRejectedProxyResponse(proxyResponses[2].response, 'pptx')
+  assertViewerInlineRetryNoSave(viewer, { expectedSlideUrl: slideUrl, format: 'pptx' })
+  viewer.unmount()
+})
+
+await test('proxy -> PublishedViewer [5/7]: upstream 200 with empty output (0-byte stream, empty-chunk stream, Content-Length: 0, null body) returns 502 no-store, no Save, same slide, Retry', async () => {
+  const emptyChunked = makeTrackedStream([])
+  const zeroLengthChunkOnly = makeTrackedStream([new Uint8Array(0)])
+  const zeroDeclaredLength = makeTrackedStream([[0x50, 0x4b]])
+  const queue = [
+    // 1. Chunked 0-byte stream (no Content-Length)
+    {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': PPTX_MIME }),
+      body: emptyChunked.stream,
+    },
+    // 2. Stream emitting only an empty 0-byte chunk before closing
+    {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': PPTX_MIME }),
+      body: zeroLengthChunkOnly.stream,
+    },
+    // 3. Explicit Content-Length: 0 -> cancelled immediately without buffering
+    {
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'content-type': PPTX_MIME,
+        'content-length': '0',
+      }),
+      body: zeroDeclaredLength.stream,
+    },
+    // 4. Null upstream body
+    {
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': PPTX_MIME }),
+      body: null,
+    },
+  ]
+  const { viewer, proxyResponses } = mountProxyToViewer({
+    upstreamFetcher: async () => queue.shift(),
+  })
+  await viewer.settle()
+
+  viewer.find((n) => n.type === 'PublishedQaPanel').props.onCiteSlide(7)
+  viewer.render()
+  const slideUrl = 'https://layout.synthetic.invalid/p/snap-northstar-13?viewOnly=true#/6'
+
+  viewer.clickDownload('pptx')
+  await viewer.settle()
+
+  for (let i = 0; i < 4; i += 1) {
+    assertRejectedProxyResponse(proxyResponses[i].response, 'pptx')
+    const retryBtn = assertViewerInlineRetryNoSave(viewer, {
+      expectedSlideUrl: slideUrl,
+      format: 'pptx',
+    })
+    if (i < 3) {
+      retryBtn.props.onClick()
+      await viewer.settle()
+    }
+  }
+  assert.equal(
+    zeroDeclaredLength.tracker.cancelled,
+    true,
+    'Content-Length: 0 upstream body must be cancelled immediately'
+  )
+  assert.equal(zeroDeclaredLength.tracker.chunksRead, 0)
+  viewer.unmount()
+})
+
+await test('proxy -> PublishedViewer [6/7]: valid PDF (200, application/pdf, non-empty multi-chunk bytes) saves ONCE with exact streamed bytes', async () => {
+  const part1 = new TextEncoder().encode('%PDF-1.7\n%synthetic-chunk-1\n')
+  const part2 = new TextEncoder().encode('%%EOF\n')
+  const pdfStream = makeTrackedStream([part1, part2])
+  const { viewer, upstreamCalls, proxyResponses } = mountProxyToViewer({
+    upstreamFetcher: async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': PDF_MIME }),
+      body: pdfStream.stream,
+    }),
+  })
+  await viewer.settle()
+
+  viewer.find((n) => n.type === 'PublishedQaPanel').props.onCiteSlide(5)
+  viewer.render()
+  const slideUrl = 'https://layout.synthetic.invalid/p/snap-northstar-13?viewOnly=true#/4'
+
+  viewer.clickDownload('pdf')
+  await viewer.settle()
+
+  assert.equal(upstreamCalls.length, 1, 'upstream PDF endpoint called exactly once')
+  assert.equal(proxyResponses.length, 1)
+  const proxyRes = proxyResponses[0].response
+  assert.equal(proxyRes.status, 200)
+  assert.equal(proxyRes.headers.get('content-type'), PDF_MIME)
+  assert.equal(proxyRes.headers.get('cache-control'), 'no-store')
+  assert.match(
+    proxyRes.headers.get('content-disposition'),
+    /^attachment; filename="Northstar_Solar_Q4_Operations_\d{4}-\d{2}-\d{2}\.pdf"$/
+  )
+  assert.equal(pdfStream.tracker.cancelled, false)
+  assert.equal(pdfStream.tracker.fullyConsumed, true)
+
+  assert.equal(viewer.iframeSrc(), slideUrl)
+  assert.equal(viewer.createdBlobUrls.length, 1, 'valid PDF must save once (1 blob URL)')
+  const saveLink = viewer.find(
+    (n) => n.type === 'a' && n.props?.['data-published-download-save'] === 'pdf'
+  )
+  assert.ok(saveLink, 'visible Save PDF link offered')
+  assert.equal(saveLink.props.href, 'blob:synthetic-1')
+  assert.ok(textOf(saveLink).includes('Save PDF'))
+
+  const savedText = await viewer.createdBlobUrls[0].blob.text()
+  assert.equal(savedText, '%PDF-1.7\n%synthetic-chunk-1\n%%EOF\n')
+
+  viewer.unmount()
+  assert.deepEqual(viewer.revokedBlobUrls, ['blob:synthetic-1'])
+})
+
+await test('proxy -> PublishedViewer [7/7]: delayed PPTX (44s simulated, exact and parameterized Content-Type, multi-chunk) saves ONCE and preserves abort handling', async () => {
+  const clock = createVirtualClock()
+  const fakeAbortSignal = {
+    timeout(ms) {
+      const controller = new AbortController()
+      clock.schedule(ms, () =>
+        controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))
+      )
+      return controller.signal
+    },
+    any: (signals) => AbortSignal.any(signals),
+  }
+
+  const chunk1 = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00])
+  const chunk2 = new Uint8Array([0x64, 0x65, 0x63, 0x6b, 0x73, 0x74, 0x65, 0x72])
+  const delayedDeferred = defer()
+  const pptxStream1 = makeTrackedStream([new Uint8Array(0), chunk1, chunk2])
+  const pptxStream2 = makeTrackedStream([chunk1, chunk2])
+  let callIndex = 0
+
+  const { viewer, upstreamCalls, proxyResponses } = mountProxyToViewer({
+    abortSignalApi: fakeAbortSignal,
+    upstreamFetcher: async () => {
+      callIndex += 1
+      if (callIndex === 1) return delayedDeferred.promise
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-type': PPTX_MIME }),
+        body: pptxStream2.stream,
+      }
+    },
+  })
+  await viewer.settle()
+
+  viewer.find((n) => n.type === 'PublishedQaPanel').props.onCiteSlide(3)
+  viewer.render()
+  const slideUrl = 'https://layout.synthetic.invalid/p/snap-northstar-13?viewOnly=true#/2'
+
+  viewer.clickDownload('pptx')
+  await viewer.settle()
+  assert.ok(textOf(viewer.tree).includes('Preparing download…'))
+
+  // Repeat click while preparing produces zero extra upstream requests.
+  clock.advanceBy(15_000)
+  viewer.clickDownload('pptx')
+  await viewer.settle()
+  assert.equal(upstreamCalls.length, 1)
+
+  // Resolve after 44s with parameterized, mixed-case, whitespace-padded Content-Type.
+  clock.schedule(29_000, () => {
+    delayedDeferred.resolve({
+      ok: true,
+      status: 200,
+      headers: new Headers({
+        'content-type': `  ${PPTX_MIME.toUpperCase()} ; charset=binary  `,
+      }),
+      body: pptxStream1.stream,
+    })
+  })
+  clock.advanceBy(29_000)
+  assert.equal(clock.now, 44_000)
+  await viewer.settle()
+
+  assert.equal(upstreamCalls.length, 1, 'delayed PPTX fetched exactly once')
+  assert.equal(proxyResponses.length, 1)
+  assert.equal(proxyResponses[0].response.status, 200)
+  assert.equal(proxyResponses[0].response.headers.get('content-type'), PPTX_MIME)
+  assert.equal(proxyResponses[0].response.headers.get('cache-control'), 'no-store')
+  assert.equal(viewer.iframeSrc(), slideUrl)
+  assert.equal(viewer.createdBlobUrls.length, 1, 'delayed PPTX saves once')
+  const saveLink = viewer.find(
+    (n) => n.type === 'a' && n.props?.['data-published-download-save'] === 'pptx'
+  )
+  assert.ok(saveLink, 'visible Save PPTX link offered')
+  assert.equal(saveLink.props.href, 'blob:synthetic-1')
+
+  const savedBytes = new Uint8Array(await viewer.createdBlobUrls[0].blob.arrayBuffer())
+  assert.deepEqual(Array.from(savedBytes), [...chunk1, ...chunk2])
+
+  // Exact canonical Content-Type (no params) also succeeds and revokes previous blob URL.
+  viewer.clickDownload('pptx')
+  await viewer.settle()
+  assert.equal(upstreamCalls.length, 2)
+  assert.equal(proxyResponses[1].response.status, 200)
+  assert.equal(viewer.createdBlobUrls.length, 2)
+  assert.deepEqual(viewer.revokedBlobUrls, ['blob:synthetic-1'])
+
+  viewer.unmount()
+  assert.deepEqual(viewer.revokedBlobUrls, ['blob:synthetic-1', 'blob:synthetic-2'])
+
+  // Client cancel while awaiting the first byte after 200 headers -> 499 no-store + cancels stream.
+  const firstByteGate = defer()
+  const stalledStream = makeTrackedStream([[0x50, 0x4b]], {
+    onPull: () => firstByteGate.promise,
+  })
+  const { GET } = loadDownloadRoute({
+    realResponse: true,
+    fetcher: async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': PPTX_MIME }),
+      body: stalledStream.stream,
+    }),
+  })
+  const abortController = new AbortController()
+  const pendingRes = GET(
+    { signal: abortController.signal },
+    { params: Promise.resolve({ slug: 'northstar-q4', format: 'pptx' }) }
+  )
+  await new Promise((r) => setImmediate(r))
+  abortController.abort(new DOMException('Client disconnected', 'AbortError'))
+  const abortedRes = await pendingRes
+  assert.equal(abortedRes.status, 499)
+  assert.equal(abortedRes.headers.get('cache-control'), 'no-store')
+  assert.equal(stalledStream.tracker.cancelled, true, 'abort during first-byte wait must cancel upstream stream')
+
+  // 280s timeout expiring while awaiting the first byte after 200 headers -> 504 no-store + cancels stream.
+  const timeoutClock = createVirtualClock()
+  const timeoutSignalApi = {
+    timeout(ms) {
+      const controller = new AbortController()
+      timeoutClock.schedule(ms, () =>
+        controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))
+      )
+      return controller.signal
+    },
+    any: (signals) => AbortSignal.any(signals),
+  }
+  const timeoutFirstByteGate = defer()
+  const timeoutStalledStream = makeTrackedStream([[0x50, 0x4b]], {
+    onPull: () => timeoutFirstByteGate.promise,
+  })
+  const { GET: getWithTimeout } = loadDownloadRoute({
+    realResponse: true,
+    abortSignalApi: timeoutSignalApi,
+    fetcher: async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': PPTX_MIME }),
+      body: timeoutStalledStream.stream,
+    }),
+  })
+  const reqCtrl = new AbortController()
+  const pendingTimeoutRes = getWithTimeout(
+    { signal: reqCtrl.signal },
+    { params: Promise.resolve({ slug: 'northstar-q4', format: 'pptx' }) }
+  )
+  await new Promise((r) => setImmediate(r))
+  timeoutClock.advanceBy(280_000)
+  const timedOutRes = await pendingTimeoutRes
+  assert.equal(timedOutRes.status, 504)
+  assert.equal(timedOutRes.headers.get('cache-control'), 'no-store')
+  assert.equal(timedOutRes.headers.get('content-disposition'), null)
+  assert.equal(timeoutStalledStream.tracker.cancelled, true, 'timeout during first-byte wait must cancel upstream stream')
 })
 
 console.log(`published_slow_download: ${passed} tests passed`)
