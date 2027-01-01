@@ -1,4 +1,4 @@
-// Piece 046 · Use only the chosen theme's brand (E07-5 / E07-15).
+// Piece 046 · Use only the chosen theme's brand (E07-5 / E07-15, CA2-2481 §C).
 // Exact-once reverse-hunk strip helper for Studio historical pin comparisons.
 // Plain node, zero imports, zero disk I/O, zero Git.
 
@@ -7,205 +7,241 @@ export const PIECE_046_BASE_COMMIT = 'e3b918cf5fc26acd66b5efd8baeff7a604bec53a'
 export const PIECE_046_HUNKS = {
   'lib/theme-builder.ts': [
     [
-      "  /** Piece 046: chosen saved ThemeProfile ID carried as lookup metadata (never model input). */\n" +
-      "  profile_id?: string\n",
+      "\n/** Piece 046: outgoing build theme payload carrying optional saved ThemeProfile ID lookup metadata (never stored in BuildThemeSelection or model input). */\n" +
+      "export interface BuildThemeSelectionWithProfileId extends BuildThemeSelection {\n" +
+      "  profile_id?: string\n" +
+      "}\n",
       '',
-      "  /** Piece 046: chosen saved ThemeProfile ID carried as lookup metadata (never model input). */\n",
+      'export interface BuildThemeSelectionWithProfileId extends BuildThemeSelection {',
     ],
     [
-      "export function normalizeThemeProfileId(id: string | null | undefined): string | undefined {\n" +
+      "export function normalizeThemeProfileId(id: unknown): string | undefined {\n" +
       "  if (typeof id !== 'string') return undefined\n" +
       "  const trimmed = id.trim()\n" +
       "  if (!trimmed || trimmed.length > 128) return undefined\n" +
       "  if (/[\\u0000-\\u001f\\u007f\\s/\\\\]/.test(trimmed) || trimmed.includes('..')) return undefined\n" +
       "  return trimmed\n" +
       "}\n\n" +
-      "export function clearThemeProfileId(selection: BuildThemeSelection): BuildThemeSelection {\n" +
-      "  if (!('profile_id' in selection)) return selection\n" +
-      "  const { profile_id: _dropped, ...rest } = selection\n" +
-      "  return rest\n" +
-      "}\n\n" +
-      "export function withThemeProfileId(\n" +
+      "export function attachThemeProfileId(\n" +
       "  selection: BuildThemeSelection,\n" +
       "  profileId: string | null | undefined,\n" +
-      "): BuildThemeSelection {\n" +
-      "  if (selection.mode === 'auto') return clearThemeProfileId(selection)\n" +
-      "  const normalized = normalizeThemeProfileId(profileId)\n" +
-      "  if (!normalized) return clearThemeProfileId(selection)\n" +
-      "  return {\n" +
-      "    ...selection,\n" +
-      "    profile_id: normalized,\n" +
-      "  }\n" +
+      "): BuildThemeSelectionWithProfileId {\n" +
+      "  const { profile_id: _droppedSnake, profileId: _droppedCamel, ...copy } =\n" +
+      "    selection as BuildThemeSelectionWithProfileId & { profileId?: unknown }\n" +
+      "  const normalized = selection.mode === 'auto' ? undefined : normalizeThemeProfileId(profileId)\n" +
+      "  return normalized ? { ...copy, profile_id: normalized } : copy\n" +
       "}\n\n",
       '',
-      'export function normalizeThemeProfileId(',
-    ],
-    [
-      "  const profileId = selection.mode === 'auto'\n" +
-      "    ? undefined\n" +
-      "    : normalizeThemeProfileId(selection.profile_id)\n" +
-      "  const base = 'profile_id' in selection ? clearThemeProfileId(selection) : selection\n" +
-      "  const profileField = profileId !== undefined ? { profile_id: profileId } : {}\n\n" +
-      "  if (selection.mode !== 'preset') {\n" +
-      "    return {\n" +
-      "      ...base,\n" +
-      "      ...profileField,\n" +
-      "      color_overrides: colorOverrides,\n" +
-      "    }\n" +
-      "  }\n\n" +
-      "  const normalizedPreset = normalizeThemePresetId(selection.preset_id)\n" +
-      "  return {\n" +
-      "    ...base,\n" +
-      "    ...profileField,\n",
-      "\n  if (selection.mode !== 'preset') {\n" +
-      "    return {\n" +
-      "      ...selection,\n" +
-      "      color_overrides: colorOverrides,\n" +
-      "    }\n" +
-      "  }\n\n" +
-      "  const normalizedPreset = normalizeThemePresetId(selection.preset_id)\n" +
-      "  return {\n" +
-      "    ...selection,\n",
-      "  const profileId = selection.mode === 'auto'",
+      'export function attachThemeProfileId(',
     ],
   ],
-  'components/builder/chat-input.tsx': [
+  'app/builder/page.tsx': [
     [
       "import {\n" +
-      "  clearThemeProfileId,\n" +
-      "  FALLBACK_THEME_PRESETS,\n" +
-      "  isValidThemeHex,\n" +
-      "  normalizeThemePresetId,\n" +
-      "  withThemeProfileId,\n" +
+      "  attachThemeProfileId,\n" +
+      "  normalizeThemeProfileId,\n" +
+      "  themeSelectionFingerprint,\n" +
       "  type BuildThemeSelection,\n" +
-      "  type ThemePresetSummary,\n" +
       "} from '@/lib/theme-builder'\n",
       "import {\n" +
-      "  FALLBACK_THEME_PRESETS,\n" +
-      "  isValidThemeHex,\n" +
-      "  normalizeThemePresetId,\n" +
+      "  themeSelectionFingerprint,\n" +
       "  type BuildThemeSelection,\n" +
-      "  type ThemePresetSummary,\n" +
       "} from '@/lib/theme-builder'\n",
-      'clearThemeProfileId,',
+      '  attachThemeProfileId,\n  normalizeThemeProfileId,',
     ],
     [
-      "    const nextSelection: BuildThemeSelection = isValidThemeHex(normalized)\n" +
-      "      ? { mode: 'custom', primary_hex: normalized.toLowerCase() }\n" +
-      "      : clearThemeProfileId(buildTheme)\n" +
-      "    recordStudioThemeSelection(null, nextSelection, false)\n" +
-      "    if (isValidThemeHex(normalized) || nextSelection !== buildTheme) {\n" +
-      "      onBuildThemeChange(nextSelection)\n" +
-      "    }\n",
-      "    recordStudioThemeSelection(null, isValidThemeHex(normalized) ? { mode: 'custom', primary_hex: normalized.toLowerCase() } : buildTheme, false)\n" +
-      "    if (isValidThemeHex(normalized)) {\n" +
-      "      onBuildThemeChange({ mode: 'custom', primary_hex: normalized.toLowerCase() })\n" +
-      "    }\n",
-      'const nextSelection: BuildThemeSelection = isValidThemeHex(normalized)',
+      "  const { getStandardTheme, listThemes } = useThemeProfiles()\n",
+      "  const { getStandardTheme } = useThemeProfiles()\n",
+      'const { getStandardTheme, listThemes } = useThemeProfiles()',
     ],
     [
-      "      const cleared = clearThemeProfileId(buildTheme)\n" +
-      "      recordStudioThemeSelection(null, cleared, false)\n" +
-      "      setSelectedSavedThemeId(null)\n" +
-      "      onActiveBuildThemeProfileChange?.(null)\n" +
-      "      if (cleared !== buildTheme) onBuildThemeChange(cleared)\n" +
+      "  const buildSendOptions = useMemo(\n" +
+      "    () => ({\n" +
+      "      ...templateSendOptions,\n" +
+      "      theme: attachThemeProfileId(buildThemeSelection, activeBuildThemeProfileForSelection?.id),\n" +
+      "      ...(deckIdentity ? { deckIdentity } : {}),\n" +
+      "    }),\n" +
+      "    [templateSendOptions, buildThemeSelection, activeBuildThemeProfileForSelection?.id, deckIdentity],\n" +
+      "  )\n",
+      "  const buildSendOptions = useMemo(\n" +
+      "    () => ({\n" +
+      "      ...templateSendOptions,\n" +
+      "      theme: buildThemeSelection,\n" +
+      "      ...(deckIdentity ? { deckIdentity } : {}),\n" +
+      "    }),\n" +
+      "    [templateSendOptions, buildThemeSelection, deckIdentity],\n" +
+      "  )\n",
+      '[templateSendOptions, buildThemeSelection, activeBuildThemeProfileForSelection?.id, deckIdentity]',
+    ],
+    [
+      "\n  // Piece 046 (CA2-2481 §C.3 / REPAIR-GEMINI-C): when Director's `restored` theme carries profile_id (e.g. another browser),\n" +
+      "  // match it against the user's saved themes and set that saved theme as the active profile ONLY if its payload matches\n" +
+      "  // the adopted selection (never infer from colours alone; ignore late lookup after local choice, session change, or newer restore).\n" +
+      "  const restoredThemeProfileSeqRef = useRef(0)\n" +
+      "  const pendingRestoredThemeProfileRef = useRef<{\n" +
+      "    seq: number\n" +
+      "    profileId: string\n" +
+      "    selection: BuildThemeSelection\n" +
+      "    sessionId: string | null\n" +
+      "  } | null>(null)\n" +
+      "  const captureRestoredThemeProfile = useCallback((message: DirectorMessage) => {\n" +
+      "    if (themeSelectionChangedLocallyRef.current) return\n" +
+      "    const step = advanceThemeRestoreGate(themeRestoreGateRef.current, themeRestoreSessionRef.current, message)\n" +
+      "    const restore = step.restore\n" +
+      "    if (!restore) return\n" +
+      "    const seq = ++restoredThemeProfileSeqRef.current\n" +
+      "    const selection = restoredAdoptedSelection(restore)\n" +
+      "    if (!selection || selection.mode === 'auto') {\n" +
+      "      pendingRestoredThemeProfileRef.current = null\n" +
       "      return\n" +
       "    }\n" +
-      "    const profile = visibleSavedThemes.find((theme) => theme.id === themeId)\n" +
-      "    if (!profile?.theme_payload) return\n" +
-      "    const selection = withThemeProfileId(profile.theme_payload, profile.id)\n" +
-      "    recordStudioThemeSelection(profile.id, selection, false)\n" +
-      "    setRequestedSavedThemeId(null)\n" +
-      "    if (studioSavedThemeRequest?.id === profile.id) setDismissedSavedThemeRequestKey(studioSavedThemeRequest.key)\n" +
-      "    setSelectedSavedThemeId(profile.id)\n" +
-      "    onActiveBuildThemeProfileChange?.({\n" +
-      "      id: profile.id,\n" +
-      "      name: profile.name,\n" +
-      "      theme_payload: profile.theme_payload,\n" +
-      "    })\n" +
-      "    onBuildThemeChange(selection)\n",
-      "      recordStudioThemeSelection(null, buildTheme, false)\n" +
-      "      setSelectedSavedThemeId(null)\n" +
-      "      onActiveBuildThemeProfileChange?.(null)\n" +
+      "    const rawTheme = restore.theme && typeof restore.theme === 'object'\n" +
+      "      ? (restore.theme as { profile_id?: unknown })\n" +
+      "      : null\n" +
+      "    const profileId = normalizeThemeProfileId(rawTheme?.profile_id)\n" +
+      "    pendingRestoredThemeProfileRef.current = profileId\n" +
+      "      ? { seq, profileId, selection, sessionId: themeRestoreSessionRef.current }\n" +
+      "      : null\n" +
+      "  }, [])\n" +
+      "  useEffect(() => {\n" +
+      "    const pending = pendingRestoredThemeProfileRef.current\n" +
+      "    if (!pending || themeRestoreGate.phase !== 'restored' || !user || isAuthLoading) return\n" +
+      "    if (\n" +
+      "      restoredThemeProfileSeqRef.current !== pending.seq ||\n" +
+      "      themeSelectionChangedLocallyRef.current ||\n" +
+      "      themeRestoreSessionRef.current !== pending.sessionId ||\n" +
+      "      !buildThemeSelectionsEqual(buildThemeSelectionRef.current, pending.selection)\n" +
+      "    ) {\n" +
+      "      if (pendingRestoredThemeProfileRef.current === pending) {\n" +
+      "        pendingRestoredThemeProfileRef.current = null\n" +
+      "      }\n" +
       "      return\n" +
       "    }\n" +
-      "    const profile = visibleSavedThemes.find((theme) => theme.id === themeId)\n" +
-      "    if (!profile?.theme_payload) return\n" +
-      "    recordStudioThemeSelection(profile.id, profile.theme_payload, false)\n" +
-      "    setRequestedSavedThemeId(null)\n" +
-      "    if (studioSavedThemeRequest?.id === profile.id) setDismissedSavedThemeRequestKey(studioSavedThemeRequest.key)\n" +
-      "    setSelectedSavedThemeId(profile.id)\n" +
-      "    onActiveBuildThemeProfileChange?.({\n" +
-      "      id: profile.id,\n" +
-      "      name: profile.name,\n" +
-      "      theme_payload: profile.theme_payload,\n" +
-      "    })\n" +
-      "    onBuildThemeChange(profile.theme_payload)\n",
-      'const selection = withThemeProfileId(profile.theme_payload, profile.id)',
+      "    setActiveBuildThemeProfile(current => (\n" +
+      "      current?.id === pending.profileId && buildThemeProfileMatchesSelection(current, pending.selection)\n" +
+      "        ? current\n" +
+      "        : null\n" +
+      "    ))\n" +
+      "    let cancelled = false\n" +
+      "    void (async () => {\n" +
+      "      try {\n" +
+      "        const result = await listThemes()\n" +
+      "        if (cancelled) return\n" +
+      "        if (pendingRestoredThemeProfileRef.current === pending) {\n" +
+      "          pendingRestoredThemeProfileRef.current = null\n" +
+      "        }\n" +
+      "        if (\n" +
+      "          restoredThemeProfileSeqRef.current !== pending.seq ||\n" +
+      "          themeSelectionChangedLocallyRef.current ||\n" +
+      "          themeRestoreSessionRef.current !== pending.sessionId ||\n" +
+      "          !buildThemeSelectionsEqual(buildThemeSelectionRef.current, pending.selection)\n" +
+      "        ) {\n" +
+      "          return\n" +
+      "        }\n" +
+      "        const matched = result?.themes.find((theme) => theme.id === pending.profileId)\n" +
+      "        if (\n" +
+      "          matched?.theme_payload &&\n" +
+      "          matched.theme_payload.mode !== 'auto' &&\n" +
+      "          buildThemeSelectionsEqual(matched.theme_payload, pending.selection)\n" +
+      "        ) {\n" +
+      "          setActiveBuildThemeProfile({\n" +
+      "            id: matched.id,\n" +
+      "            name: matched.name,\n" +
+      "            theme_payload: matched.theme_payload,\n" +
+      "          })\n" +
+      "        } else {\n" +
+      "          setActiveBuildThemeProfile(null)\n" +
+      "        }\n" +
+      "      } catch {\n" +
+      "        if (cancelled) return\n" +
+      "        if (pendingRestoredThemeProfileRef.current === pending) {\n" +
+      "          pendingRestoredThemeProfileRef.current = null\n" +
+      "        }\n" +
+      "        if (\n" +
+      "          restoredThemeProfileSeqRef.current !== pending.seq ||\n" +
+      "          themeSelectionChangedLocallyRef.current ||\n" +
+      "          themeRestoreSessionRef.current !== pending.sessionId ||\n" +
+      "          !buildThemeSelectionsEqual(buildThemeSelectionRef.current, pending.selection)\n" +
+      "        ) {\n" +
+      "          return\n" +
+      "        }\n" +
+      "        setActiveBuildThemeProfile(null)\n" +
+      "      }\n" +
+      "    })()\n" +
+      "    return () => {\n" +
+      "      cancelled = true\n" +
+      "    }\n" +
+      "  }, [themeRestoreGate, buildThemeSelection, user, isAuthLoading, listThemes])\n",
+      '',
+      'pendingRestoredThemeProfileRef',
     ],
     [
-      "    const saved = await saveTheme({\n" +
-      "      name,\n" +
-      "      theme: clearThemeProfileId(buildTheme),\n" +
-      "      setStandard: saveAsStandard,\n" +
-      "    })\n" +
-      "    if (saved) {\n" +
-      "      setSaveThemeName('')\n" +
-      "      setSaveAsStandard(false)\n" +
-      "      onBuildThemeChange(withThemeProfileId(saved.theme_payload, saved.id))\n",
-      "    const saved = await saveTheme({\n" +
-      "      name,\n" +
-      "      theme: buildTheme,\n" +
-      "      setStandard: saveAsStandard,\n" +
-      "    })\n" +
-      "    if (saved) {\n" +
-      "      setSaveThemeName('')\n" +
-      "      setSaveAsStandard(false)\n" +
-      "      onBuildThemeChange(saved.theme_payload)\n",
-      'theme: clearThemeProfileId(buildTheme),',
+      "    onMessage: (message) => {\n" +
+      "      if (message.type === 'theme_sync' && message.payload.status === 'restored') captureRestoredThemeProfile(message)\n" +
+      "      // THEME-RESET-ON-RECONNECT-P1: the flag is read inline so every harness that runs this handler needs nothing new\n",
+      "    onMessage: (message) => {\n" +
+      "      // THEME-RESET-ON-RECONNECT-P1: the flag is read inline so every harness that runs this handler needs nothing new\n",
+      'captureRestoredThemeProfile(message)',
     ],
     [
-      "      setSelectedSavedThemeId(null)\n" +
-      "      onActiveBuildThemeProfileChange?.(null)\n" +
-      "      const cleared = clearThemeProfileId(buildTheme)\n" +
-      "      if (cleared !== buildTheme) onBuildThemeChange(cleared)\n" +
-      "      await refreshSavedThemes()\n",
-      "      setSelectedSavedThemeId(null)\n" +
-      "      onActiveBuildThemeProfileChange?.(null)\n" +
-      "      await refreshSavedThemes()\n",
-      'if (cleared !== buildTheme) onBuildThemeChange(cleared)\n      await refreshSavedThemes()',
+      "  const themeSyncTargetRef = useRef({\n" +
+      "    isReady,\n" +
+      "    presentationId: effectivePresentationId,\n" +
+      "    templateModeOn,\n" +
+      "    composerThemeBlocked,\n" +
+      "    composerThemeFrozen,\n" +
+      "    selection: buildThemeSelection,\n" +
+      "    profileId: activeBuildThemeProfileForSelection?.id,\n" +
+      "  })\n" +
+      "  themeSyncTargetRef.current = {\n" +
+      "    isReady,\n" +
+      "    presentationId: effectivePresentationId,\n" +
+      "    templateModeOn,\n" +
+      "    composerThemeBlocked,\n" +
+      "    composerThemeFrozen,\n" +
+      "    selection: buildThemeSelection,\n" +
+      "    profileId: activeBuildThemeProfileForSelection?.id,\n" +
+      "  }\n",
+      "  const themeSyncTargetRef = useRef({\n" +
+      "    isReady,\n" +
+      "    presentationId: effectivePresentationId,\n" +
+      "    templateModeOn,\n" +
+      "    composerThemeBlocked,\n" +
+      "    composerThemeFrozen,\n" +
+      "    selection: buildThemeSelection,\n" +
+      "  })\n" +
+      "  themeSyncTargetRef.current = {\n" +
+      "    isReady,\n" +
+      "    presentationId: effectivePresentationId,\n" +
+      "    templateModeOn,\n" +
+      "    composerThemeBlocked,\n" +
+      "    composerThemeFrozen,\n" +
+      "    selection: buildThemeSelection,\n" +
+      "  }\n",
+      'profileId: activeBuildThemeProfileForSelection?.id,',
     ],
     [
-      "      ? await saveTheme({ name, theme: clearThemeProfileId(selection), setStandard: draft.asStandard })\n",
-      "      ? await saveTheme({ name, theme: selection, setStandard: draft.asStandard })\n",
-      'theme: clearThemeProfileId(selection),',
+      "    if (!sendThemeSelection(attachThemeProfileId(target.selection, target.profileId), requestId, targetPresentationId)) {\n",
+      "    if (!sendThemeSelection(target.selection, requestId, targetPresentationId)) {\n",
+      'sendThemeSelection(attachThemeProfileId(target.selection, target.profileId)',
     ],
     [
-      "      if (choiceUnchanged && stillReady) {\n" +
-      "        const savedSelection = withThemeProfileId(saved.theme_payload, saved.id)\n" +
-      "        recordStudioThemeSelection(saved.id, savedSelection)\n" +
-      "        setSelectedSavedThemeId(saved.id)\n" +
-      "        onBuildThemeChange(savedSelection)\n",
-      "      if (choiceUnchanged && stillReady) {\n" +
-      "        recordStudioThemeSelection(saved.id, saved.theme_payload)\n" +
-      "        setSelectedSavedThemeId(saved.id)\n" +
-      "        onBuildThemeChange(saved.theme_payload)\n",
-      'const savedSelection = withThemeProfileId(saved.theme_payload, saved.id)',
+      "        pendingRequest: pending.messageText,\n" +
+      "        theme: attachThemeProfileId(buildThemeSelection, activeBuildThemeProfileForSelection?.id),\n" +
+      "        templateMode: Boolean(activeTemplate),\n",
+      "        pendingRequest: pending.messageText,\n" +
+      "        theme: buildThemeSelection,\n" +
+      "        templateMode: Boolean(activeTemplate),\n",
+      "        pendingRequest: pending.messageText,\n        theme: attachThemeProfileId(",
     ],
     [
-      "      if (choiceUnchanged && stillReady && profile!.id === profileId) {\n" +
-      "        const cleared = clearThemeProfileId(selection)\n" +
-      "        recordStudioThemeSelection(null, cleared)\n" +
-      "        setSelectedSavedThemeId(null)\n" +
-      "        onActiveBuildThemeProfileChange?.(null)\n" +
-      "        if (cleared !== selection) onBuildThemeChange(cleared)\n" +
-      "      }\n",
-      "      if (choiceUnchanged && stillReady && profile!.id === profileId) {\n" +
-      "        recordStudioThemeSelection(null)\n" +
-      "        setSelectedSavedThemeId(null)\n" +
-      "        onActiveBuildThemeProfileChange?.(null)\n" +
-      "      }\n",
-      'if (cleared !== selection) onBuildThemeChange(cleared)',
+      "        use_knowledge_graph: showKnowledgeGraphToggle && knowledgeGraphEnabled,\n" +
+      "        theme: attachThemeProfileId(buildThemeSelection, activeBuildThemeProfileForSelection?.id),\n" +
+      "        template_mode: Boolean(activeTemplate),\n",
+      "        use_knowledge_graph: showKnowledgeGraphToggle && knowledgeGraphEnabled,\n" +
+      "        theme: buildThemeSelection,\n" +
+      "        template_mode: Boolean(activeTemplate),\n",
+      "        use_knowledge_graph: showKnowledgeGraphToggle && knowledgeGraphEnabled,\n        theme: attachThemeProfileId(",
     ],
   ],
   'app/api/themes/[id]/brand/route.ts': [
@@ -282,29 +318,56 @@ export const PIECE_046_HUNKS = {
       "await directorBrandAuthHeaders(userId, 'PUT', path)",
     ],
   ],
-  'scripts/test-order-upload-formats-118.mjs': [
+  'scripts/test-order-stop-only-028.mjs': [
     [
-      "    const stripMod = await import('./studio-118-upload-formats-strip.mjs')\n" +
-      "    const { undo046BrandOwner } = await import('./studio-046-brand-owner-strip.mjs')\n" +
-      "    const { stripChatV2 } = await import('./studio-chat-v2-strip.mjs')\n" +
-      "    const { PIECE_118_BASE_COMMIT, PIECE_118_STRIP_FILES, undo118UploadFormats } = stripMod\n" +
-      "    assert.equal(PIECE_118_BASE_COMMIT, 'e4938f6b7091a06ad99a1bacec2de95a9f21d956')\n" +
-      "    assert.ok(PIECE_118_STRIP_FILES.includes(CHAT), 'strip helper covers components/builder/chat-input.tsx')\n" +
-      "    for (const rel of PIECE_118_STRIP_FILES) {\n" +
-      "      const current = undo046BrandOwner(rel, readRaw(rel))\n",
-      "    const stripMod = await import('./studio-118-upload-formats-strip.mjs')\n" +
-      "    const { stripChatV2 } = await import('./studio-chat-v2-strip.mjs')\n" +
-      "    const { PIECE_118_BASE_COMMIT, PIECE_118_STRIP_FILES, undo118UploadFormats } = stripMod\n" +
-      "    assert.equal(PIECE_118_BASE_COMMIT, 'e4938f6b7091a06ad99a1bacec2de95a9f21d956')\n" +
-      "    assert.ok(PIECE_118_STRIP_FILES.includes(CHAT), 'strip helper covers components/builder/chat-input.tsx')\n" +
-      "    for (const rel of PIECE_118_STRIP_FILES) {\n" +
-      "      const current = readRaw(rel)\n",
-      "import('./studio-046-brand-owner-strip.mjs')",
+      "import { stripBuildGuard054 } from './studio-054-build-guard-strip.mjs'\n" +
+      "import { undo046BrandOwner } from './studio-046-brand-owner-strip.mjs'\n",
+      "import { stripBuildGuard054 } from './studio-054-build-guard-strip.mjs'\n",
+      "import { undo046BrandOwner } from './studio-046-brand-owner-strip.mjs'",
     ],
     [
-      "    const rawChat = undo046BrandOwner(CHAT, readRaw(CHAT))\n",
-      "    const rawChat = readRaw(CHAT)\n",
-      'undo046BrandOwner(CHAT, readRaw(CHAT))',
+      "    const after028 = stripBuildGuard054(rel, undo046BrandOwner(rel, readFile(rel)))\n",
+      "    const after028 = stripBuildGuard054(rel, readFile(rel))\n",
+      'stripBuildGuard054(rel, undo046BrandOwner(rel, readFile(rel)))',
+    ],
+    [
+      "    const current = stripBuildGuard054(rel, undo046BrandOwner(rel, readFile(rel)))\n",
+      "    const current = stripBuildGuard054(rel, readFile(rel))\n",
+      'const current = stripBuildGuard054(rel, undo046BrandOwner(rel, readFile(rel)))',
+    ],
+  ],
+  'scripts/test-order-build-guard-054.mjs': [
+    [
+      "import { stripVersionCheck060 } from './studio-060-version-check-strip.mjs'\n" +
+      "import { undo046BrandOwner } from './studio-046-brand-owner-strip.mjs'\n",
+      "import { stripVersionCheck060 } from './studio-060-version-check-strip.mjs'\n",
+      "import { undo046BrandOwner } from './studio-046-brand-owner-strip.mjs'",
+    ],
+    [
+      "    const after054 = stripVersionCheck060(rel, undo046BrandOwner(rel, readFile(rel)))\n",
+      "    const after054 = stripVersionCheck060(rel, readFile(rel))\n",
+      'const after054 = stripVersionCheck060(rel, undo046BrandOwner(rel, readFile(rel)))',
+    ],
+    [
+      "  const composedPeeled = stripStopOnly028(BUILD_GUARD_054_PAGE, stripBuildGuard054(BUILD_GUARD_054_PAGE, undo046BrandOwner(BUILD_GUARD_054_PAGE, readFile(BUILD_GUARD_054_PAGE))))\n",
+      "  const composedPeeled = stripStopOnly028(BUILD_GUARD_054_PAGE, stripBuildGuard054(BUILD_GUARD_054_PAGE, readFile(BUILD_GUARD_054_PAGE)))\n",
+      'undo046BrandOwner(BUILD_GUARD_054_PAGE, readFile(BUILD_GUARD_054_PAGE))',
+    ],
+    [
+      "await check('every hunk in BUILD_GUARD_054_PAIRS throws ERR_ASSERTION on 0-match drift and on 2-match duplication', () => {\n" +
+      "  for (const [rel, pairs] of Object.entries(BUILD_GUARD_054_PAIRS)) {\n" +
+      "    const current = stripVersionCheck060(rel, undo046BrandOwner(rel, readFile(rel)))\n",
+      "await check('every hunk in BUILD_GUARD_054_PAIRS throws ERR_ASSERTION on 0-match drift and on 2-match duplication', () => {\n" +
+      "  for (const [rel, pairs] of Object.entries(BUILD_GUARD_054_PAIRS)) {\n" +
+      "    const current = stripVersionCheck060(rel, readFile(rel))\n",
+      "  for (const [rel, pairs] of Object.entries(BUILD_GUARD_054_PAIRS)) {\n    const current = stripVersionCheck060(rel, undo046BrandOwner(rel, readFile(rel)))",
+    ],
+    [
+      "  for (const rel of BUILD_GUARD_054_FILES) {\n" +
+      "    const current = stripVersionCheck060(rel, undo046BrandOwner(rel, readFile(rel)))\n",
+      "  for (const rel of BUILD_GUARD_054_FILES) {\n" +
+      "    const current = stripVersionCheck060(rel, readFile(rel))\n",
+      "  for (const rel of BUILD_GUARD_054_FILES) {\n    const current = stripVersionCheck060(rel, undo046BrandOwner(rel, readFile(rel)))",
     ],
   ],
 }

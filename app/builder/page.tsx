@@ -243,6 +243,8 @@ import {
   type TemplateSnapshot,
 } from '@/hooks/use-templates'
 import {
+  attachThemeProfileId,
+  normalizeThemeProfileId,
   themeSelectionFingerprint,
   type BuildThemeSelection,
 } from '@/lib/theme-builder'
@@ -859,7 +861,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }, [clearThemeSyncTimeout, commitThemeRestoreGate, commitThemeSync])
   const standardThemeLoadedRef = useRef(false)
   const buildThemeSelectionRef = useRef(buildThemeSelection)
-  const { getStandardTheme } = useThemeProfiles()
+  const { getStandardTheme, listThemes } = useThemeProfiles()
   const { getTemplate, updateTemplateBlueprint } = useTemplates()
   const hasTemplateOverrides = useMemo(
     () => hasTemplateOverrideEntries(templateOverrides),
@@ -898,10 +900,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const buildSendOptions = useMemo(
     () => ({
       ...templateSendOptions,
-      theme: buildThemeSelection,
+      theme: attachThemeProfileId(buildThemeSelection, activeBuildThemeProfileForSelection?.id),
       ...(deckIdentity ? { deckIdentity } : {}),
     }),
-    [templateSendOptions, buildThemeSelection, deckIdentity],
+    [templateSendOptions, buildThemeSelection, activeBuildThemeProfileForSelection?.id, deckIdentity],
   )
   const templateModeSourcePresentationId = templateModeOn
     ? templateSnapshot?.source_presentation_id ?? null
@@ -1000,6 +1002,105 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       }
     })()
   }, [user, isAuthLoading, themeSearchOverride, buildThemeSelection.mode, getStandardTheme])
+
+  // Piece 046 (CA2-2481 §C.3 / REPAIR-GEMINI-C): when Director's `restored` theme carries profile_id (e.g. another browser),
+  // match it against the user's saved themes and set that saved theme as the active profile ONLY if its payload matches
+  // the adopted selection (never infer from colours alone; ignore late lookup after local choice, session change, or newer restore).
+  const restoredThemeProfileSeqRef = useRef(0)
+  const pendingRestoredThemeProfileRef = useRef<{
+    seq: number
+    profileId: string
+    selection: BuildThemeSelection
+    sessionId: string | null
+  } | null>(null)
+  const captureRestoredThemeProfile = useCallback((message: DirectorMessage) => {
+    if (themeSelectionChangedLocallyRef.current) return
+    const step = advanceThemeRestoreGate(themeRestoreGateRef.current, themeRestoreSessionRef.current, message)
+    const restore = step.restore
+    if (!restore) return
+    const seq = ++restoredThemeProfileSeqRef.current
+    const selection = restoredAdoptedSelection(restore)
+    if (!selection || selection.mode === 'auto') {
+      pendingRestoredThemeProfileRef.current = null
+      return
+    }
+    const rawTheme = restore.theme && typeof restore.theme === 'object'
+      ? (restore.theme as { profile_id?: unknown })
+      : null
+    const profileId = normalizeThemeProfileId(rawTheme?.profile_id)
+    pendingRestoredThemeProfileRef.current = profileId
+      ? { seq, profileId, selection, sessionId: themeRestoreSessionRef.current }
+      : null
+  }, [])
+  useEffect(() => {
+    const pending = pendingRestoredThemeProfileRef.current
+    if (!pending || themeRestoreGate.phase !== 'restored' || !user || isAuthLoading) return
+    if (
+      restoredThemeProfileSeqRef.current !== pending.seq ||
+      themeSelectionChangedLocallyRef.current ||
+      themeRestoreSessionRef.current !== pending.sessionId ||
+      !buildThemeSelectionsEqual(buildThemeSelectionRef.current, pending.selection)
+    ) {
+      if (pendingRestoredThemeProfileRef.current === pending) {
+        pendingRestoredThemeProfileRef.current = null
+      }
+      return
+    }
+    setActiveBuildThemeProfile(current => (
+      current?.id === pending.profileId && buildThemeProfileMatchesSelection(current, pending.selection)
+        ? current
+        : null
+    ))
+    let cancelled = false
+    void (async () => {
+      try {
+        const result = await listThemes()
+        if (cancelled) return
+        if (pendingRestoredThemeProfileRef.current === pending) {
+          pendingRestoredThemeProfileRef.current = null
+        }
+        if (
+          restoredThemeProfileSeqRef.current !== pending.seq ||
+          themeSelectionChangedLocallyRef.current ||
+          themeRestoreSessionRef.current !== pending.sessionId ||
+          !buildThemeSelectionsEqual(buildThemeSelectionRef.current, pending.selection)
+        ) {
+          return
+        }
+        const matched = result?.themes.find((theme) => theme.id === pending.profileId)
+        if (
+          matched?.theme_payload &&
+          matched.theme_payload.mode !== 'auto' &&
+          buildThemeSelectionsEqual(matched.theme_payload, pending.selection)
+        ) {
+          setActiveBuildThemeProfile({
+            id: matched.id,
+            name: matched.name,
+            theme_payload: matched.theme_payload,
+          })
+        } else {
+          setActiveBuildThemeProfile(null)
+        }
+      } catch {
+        if (cancelled) return
+        if (pendingRestoredThemeProfileRef.current === pending) {
+          pendingRestoredThemeProfileRef.current = null
+        }
+        if (
+          restoredThemeProfileSeqRef.current !== pending.seq ||
+          themeSelectionChangedLocallyRef.current ||
+          themeRestoreSessionRef.current !== pending.sessionId ||
+          !buildThemeSelectionsEqual(buildThemeSelectionRef.current, pending.selection)
+        ) {
+          return
+        }
+        setActiveBuildThemeProfile(null)
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [themeRestoreGate, buildThemeSelection, user, isAuthLoading, listThemes])
 
   const [sessionStoreName, setSessionStoreName] = useState<string | null>(null)
   const elementResearchCapabilities = useMemo<ElementResearchCapabilities>(() => {
@@ -2655,6 +2756,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       }
     },
     onMessage: (message) => {
+      if (message.type === 'theme_sync' && message.payload.status === 'restored') captureRestoredThemeProfile(message)
       // THEME-RESET-ON-RECONNECT-P1: the flag is read inline so every harness that runs this handler needs nothing new
       // while it is off. On: the restore gate sees every frame first and takes Director's `restored` theme_sync.
       if (process.env.NEXT_PUBLIC_STUDIO_THEME_RESTORE === 'true' && observeThemeRestoreFrame(message)) return
@@ -3754,6 +3856,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     composerThemeBlocked,
     composerThemeFrozen,
     selection: buildThemeSelection,
+    profileId: activeBuildThemeProfileForSelection?.id,
   })
   themeSyncTargetRef.current = {
     isReady,
@@ -3762,6 +3865,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     composerThemeBlocked,
     composerThemeFrozen,
     selection: buildThemeSelection,
+    profileId: activeBuildThemeProfileForSelection?.id,
   }
 
   const requestThemeSyncForPresentation = useCallback((
@@ -3826,7 +3930,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     latestThemeSyncKeyRef.current = requestKey
     commitThemeSync(syncingTheme(requestId, targetPresentationId, themeFingerprint))
 
-    if (!sendThemeSelection(target.selection, requestId, targetPresentationId)) {
+    if (!sendThemeSelection(attachThemeProfileId(target.selection, target.profileId), requestId, targetPresentationId)) {
       const error = 'Director disconnected before it could apply the deck theme. Reconnect, then generate this element again.'
       commitThemeSync({
         status: 'failed',
@@ -6930,7 +7034,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         userId,
         idempotencyKey,
         pendingRequest: pending.messageText,
-        theme: buildThemeSelection,
+        theme: attachThemeProfileId(buildThemeSelection, activeBuildThemeProfileForSelection?.id),
         templateMode: Boolean(activeTemplate),
         templateId: activeTemplate?.id,
         deepResearch: researchEnabled,
@@ -6977,7 +7081,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         web_search: webSearchEnabled,
         extended_generation: extendedGenerationEnabled,
         use_knowledge_graph: showKnowledgeGraphToggle && knowledgeGraphEnabled,
-        theme: buildThemeSelection,
+        theme: attachThemeProfileId(buildThemeSelection, activeBuildThemeProfileForSelection?.id),
         template_mode: Boolean(activeTemplate),
         template_id: activeTemplate?.id ?? null,
         ...(hasTemplateOverrides ? { element_overrides: templateOverrides } : {}),

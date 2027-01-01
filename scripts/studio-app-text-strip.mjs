@@ -147,8 +147,8 @@ export function stripAppText(rel, text) {
   if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-118-upload-formats-strip\.mjs'\).*\n/gm, '') // JOIN3-STRIP
   if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-046-brand-owner-strip\.mjs'\).*\n/gm, '') // PIECE-046-BRAND-OWNER
   if (rel === REGISTRY) text = text.replace(/^  const pre = LATER_STRIPS\.filter\(s => typeof s === 'function' && s\.stripFirst === true\)\n  for \(const strip of pre\) \{ const p = strip\(rel, text\); if \(typeof p === 'string'\) text = p \}\n/gm, '').replace(/^    if \(pre\.includes\(strip\)\) continue\n/gm, '') // JOIN3-STRIP
+  if (rel === PAGE) text = undo046BrandOwner(rel, text) // PIECE-046-BRAND-OWNER
   if (rel === PAGE || rel === HOOK || rel === '.env.example') text = stripJoinStudio3(rel, text) // JOIN3-STRIP
-  if (rel === 'components/builder/chat-input.tsx') text = undo046BrandOwner(rel, text) // PIECE-046-BRAND-OWNER
   if (rel === 'package.json') text = text.replace(/^ {4}"test:studio-narration-extra": .*\n/gm, '') // NARRATION-EXTRA
   if (rel === '.env.example') text = text.replace(/\n# NARRATION: FACTS THAT ARE NOT ON THE SLIDE, AND NOTES ONCE \(OWNER-ROUTER[\s\S]*?\nNARRATION_NOTES_ONCE_ENABLED="false"\n/, '') // NARRATION-EXTRA
   if (rel === REGISTRY) return text.replace(/^.*import\('\.\/studio-app-text-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, Studio app text mark\b.*\n/gm, '')

@@ -35,11 +35,9 @@ import {
 import { getThemeBuilderUrl, features } from '@/lib/config'
 import { ServiceUrlConfigError } from '@/lib/service-url'
 import {
-  clearThemeProfileId,
   FALLBACK_THEME_PRESETS,
   isValidThemeHex,
   normalizeThemePresetId,
-  withThemeProfileId,
   type BuildThemeSelection,
   type ThemePresetSummary,
 } from '@/lib/theme-builder'
@@ -609,29 +607,23 @@ export function ChatInput({
     onActiveBuildThemeProfileChange?.(null)
     const normalized = value.startsWith('#') ? value : `#${value}`
     setBrandHexDraft(normalized)
-    const nextSelection: BuildThemeSelection = isValidThemeHex(normalized)
-      ? { mode: 'custom', primary_hex: normalized.toLowerCase() }
-      : clearThemeProfileId(buildTheme)
-    recordStudioThemeSelection(null, nextSelection, false)
-    if (isValidThemeHex(normalized) || nextSelection !== buildTheme) {
-      onBuildThemeChange(nextSelection)
+    recordStudioThemeSelection(null, isValidThemeHex(normalized) ? { mode: 'custom', primary_hex: normalized.toLowerCase() } : buildTheme, false)
+    if (isValidThemeHex(normalized)) {
+      onBuildThemeChange({ mode: 'custom', primary_hex: normalized.toLowerCase() })
     }
   }
 
   const handleSavedThemeChange = (themeId: string) => {
     if (studio) studioThemeSelection.current.epoch += 1
     if (!themeId) {
-      const cleared = clearThemeProfileId(buildTheme)
-      recordStudioThemeSelection(null, cleared, false)
+      recordStudioThemeSelection(null, buildTheme, false)
       setSelectedSavedThemeId(null)
       onActiveBuildThemeProfileChange?.(null)
-      if (cleared !== buildTheme) onBuildThemeChange(cleared)
       return
     }
     const profile = visibleSavedThemes.find((theme) => theme.id === themeId)
     if (!profile?.theme_payload) return
-    const selection = withThemeProfileId(profile.theme_payload, profile.id)
-    recordStudioThemeSelection(profile.id, selection, false)
+    recordStudioThemeSelection(profile.id, profile.theme_payload, false)
     setRequestedSavedThemeId(null)
     if (studioSavedThemeRequest?.id === profile.id) setDismissedSavedThemeRequestKey(studioSavedThemeRequest.key)
     setSelectedSavedThemeId(profile.id)
@@ -640,7 +632,7 @@ export function ChatInput({
       name: profile.name,
       theme_payload: profile.theme_payload,
     })
-    onBuildThemeChange(selection)
+    onBuildThemeChange(profile.theme_payload)
   }
 
   const handleSaveCurrentTheme = async () => {
@@ -649,13 +641,13 @@ export function ChatInput({
     if (!name || buildTheme.mode === 'auto') return
     const saved = await saveTheme({
       name,
-      theme: clearThemeProfileId(buildTheme),
+      theme: buildTheme,
       setStandard: saveAsStandard,
     })
     if (saved) {
       setSaveThemeName('')
       setSaveAsStandard(false)
-      onBuildThemeChange(withThemeProfileId(saved.theme_payload, saved.id))
+      onBuildThemeChange(saved.theme_payload)
       onActiveBuildThemeProfileChange?.({
         id: saved.id,
         name: saved.name,
@@ -686,8 +678,6 @@ export function ChatInput({
     if (deleted) {
       setSelectedSavedThemeId(null)
       onActiveBuildThemeProfileChange?.(null)
-      const cleared = clearThemeProfileId(buildTheme)
-      if (cleared !== buildTheme) onBuildThemeChange(cleared)
       await refreshSavedThemes()
     }
   }
@@ -735,7 +725,7 @@ export function ChatInput({
     const progress = { save: 'Saving theme…', 'set-standard': 'Setting standard theme…', 'clear-standard': 'Clearing standard theme…', delete: 'Deleting saved theme…' }
     setStudioThemeMutation({ owner, kind, phase: 'loading', message: progress[kind] })
     const result = kind === 'save'
-      ? await saveTheme({ name, theme: clearThemeProfileId(selection), setStandard: draft.asStandard })
+      ? await saveTheme({ name, theme: selection, setStandard: draft.asStandard })
       : kind === 'set-standard' ? await setStandardTheme(profile!.id)
       : kind === 'clear-standard' ? await clearStandardTheme()
       : await deleteTheme(profile!.id)
@@ -794,10 +784,9 @@ export function ChatInput({
       publish([...ownedThemes.filter((theme) => theme.id !== saved.id)
         .map((theme) => saved.is_standard === true ? { ...theme, is_standard: false } : theme), saved])
       if (choiceUnchanged && stillReady) {
-        const savedSelection = withThemeProfileId(saved.theme_payload, saved.id)
-        recordStudioThemeSelection(saved.id, savedSelection)
+        recordStudioThemeSelection(saved.id, saved.theme_payload)
         setSelectedSavedThemeId(saved.id)
-        onBuildThemeChange(savedSelection)
+        onBuildThemeChange(saved.theme_payload)
         onActiveBuildThemeProfileChange?.({ id: saved.id, name: saved.name, theme_payload: saved.theme_payload })
         if (studioThemeDraft.current.epoch === draft.epoch) {
           setSaveThemeName('')
@@ -822,11 +811,9 @@ export function ChatInput({
     } else if (kind === 'delete') {
       publish(ownedThemes.filter((theme) => theme.id !== profile!.id))
       if (choiceUnchanged && stillReady && profile!.id === profileId) {
-        const cleared = clearThemeProfileId(selection)
-        recordStudioThemeSelection(null, cleared)
+        recordStudioThemeSelection(null)
         setSelectedSavedThemeId(null)
         onActiveBuildThemeProfileChange?.(null)
-        if (cleared !== selection) onBuildThemeChange(cleared)
       }
       message = choiceUnchanged ? 'Saved theme deleted.' : 'Saved theme deleted. Your newer theme choice is kept.'
     }

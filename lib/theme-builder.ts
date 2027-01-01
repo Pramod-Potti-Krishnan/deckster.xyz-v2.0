@@ -3,8 +3,6 @@ export type BuildThemeMode = 'auto' | 'preset' | 'custom'
 export interface BuildThemeSelection {
   mode: BuildThemeMode
   preset_id?: string
-  /** Piece 046: chosen saved ThemeProfile ID carried as lookup metadata (never model input). */
-  profile_id?: string
   primary_hex?: string
   secondary_hex?: string
   tertiary_hex?: string
@@ -16,6 +14,11 @@ export interface BuildThemeSelection {
   font_family?: string
   /** J4-FONTS: heading font. Same rules as `font_family`. */
   font_family_heading?: string
+}
+
+/** Piece 046: outgoing build theme payload carrying optional saved ThemeProfile ID lookup metadata (never stored in BuildThemeSelection or model input). */
+export interface BuildThemeSelectionWithProfileId extends BuildThemeSelection {
+  profile_id?: string
 }
 
 export interface ThemePresetSummary {
@@ -158,7 +161,7 @@ export function isCanonicalThemePresetId(
   return CANONICAL_THEME_PRESET_IDS.includes(id as CanonicalThemePresetId)
 }
 
-export function normalizeThemeProfileId(id: string | null | undefined): string | undefined {
+export function normalizeThemeProfileId(id: unknown): string | undefined {
   if (typeof id !== 'string') return undefined
   const trimmed = id.trim()
   if (!trimmed || trimmed.length > 128) return undefined
@@ -166,23 +169,14 @@ export function normalizeThemeProfileId(id: string | null | undefined): string |
   return trimmed
 }
 
-export function clearThemeProfileId(selection: BuildThemeSelection): BuildThemeSelection {
-  if (!('profile_id' in selection)) return selection
-  const { profile_id: _dropped, ...rest } = selection
-  return rest
-}
-
-export function withThemeProfileId(
+export function attachThemeProfileId(
   selection: BuildThemeSelection,
   profileId: string | null | undefined,
-): BuildThemeSelection {
-  if (selection.mode === 'auto') return clearThemeProfileId(selection)
-  const normalized = normalizeThemeProfileId(profileId)
-  if (!normalized) return clearThemeProfileId(selection)
-  return {
-    ...selection,
-    profile_id: normalized,
-  }
+): BuildThemeSelectionWithProfileId {
+  const { profile_id: _droppedSnake, profileId: _droppedCamel, ...copy } =
+    selection as BuildThemeSelectionWithProfileId & { profileId?: unknown }
+  const normalized = selection.mode === 'auto' ? undefined : normalizeThemeProfileId(profileId)
+  return normalized ? { ...copy, profile_id: normalized } : copy
 }
 
 /**
@@ -195,24 +189,17 @@ export function normalizeThemePanelSelection(
   const colorOverrides = selection.color_overrides
     ? { ...selection.color_overrides }
     : undefined
-  const profileId = selection.mode === 'auto'
-    ? undefined
-    : normalizeThemeProfileId(selection.profile_id)
-  const base = 'profile_id' in selection ? clearThemeProfileId(selection) : selection
-  const profileField = profileId !== undefined ? { profile_id: profileId } : {}
 
   if (selection.mode !== 'preset') {
     return {
-      ...base,
-      ...profileField,
+      ...selection,
       color_overrides: colorOverrides,
     }
   }
 
   const normalizedPreset = normalizeThemePresetId(selection.preset_id)
   return {
-    ...base,
-    ...profileField,
+    ...selection,
     preset_id: isCanonicalThemePresetId(normalizedPreset)
       ? normalizedPreset
       : 'corporate_light',
