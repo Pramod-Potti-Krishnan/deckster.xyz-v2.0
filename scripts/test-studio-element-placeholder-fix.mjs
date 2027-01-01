@@ -30,6 +30,7 @@ import ts from 'typescript'
 import { stripChatElementRefine } from './studio-chat-element-refine-strip.mjs'
 import { stripChatAddTargeted } from './studio-chat-add-targeted-strip.mjs' // LATER-CHANGES: registry read (CHAT-ADD-TARGETED): the targeted chat add stacked after this change, so its marked lines in the generation hook come out first
 import { stripChatAddStacking } from './studio-chat-add-stacking-strip.mjs' // LATER-CHANGES: registry read (CHAT-ADD-STACKING): the chat add stacking stacked after this change, so its marked lines in the generation hook come out first
+import { undo070ElementWaitHook } from './studio-070-hook-strip.mjs'
 
 for (const name of Object.keys(process.env)) if (/KEY|TOKEN|SECRET|CREDENTIAL|PASSWORD/i.test(name)) delete process.env[name]
 const denied = () => { throw new Error('Offline harness forbids network') }
@@ -430,7 +431,10 @@ await check('flag: exact "true", Studio shell only, documented off in .env.examp
     // (scripts/test-studio-element-free-spot.mjs proves that edit and the flag-off identity).
     const freeSpotLines = /const startCol = freeSpotRef\.current\?\.startCol \?\? 2;\s*const startRow = freeSpotRef\.current\?\.startRow \?\? 4;/
     for (const name of ['handleGenerate', 'handleOpenPanel']) {
-      assert.equal(decl(read('hooks/use-textlabs-generation.ts'), name).replace(freeSpotLines, 'const startCol = 2;\n    const startRow = 4;'), decl(read('hooks/use-textlabs-generation.ts', BASE), name), `${name} is unchanged`)
+      const currentHookSource = name === 'handleGenerate'
+        ? undo070ElementWaitHook(read('hooks/use-textlabs-generation.ts'))
+        : read('hooks/use-textlabs-generation.ts')
+      assert.equal(decl(currentHookSource, name).replace(freeSpotLines, 'const startCol = 2;\n    const startRow = 4;'), decl(read('hooks/use-textlabs-generation.ts', BASE), name), `${name} is unchanged`)
     }
     const fn = source => { const m = source.match(/function buildPlaceholderHtml[\s\S]*?\n\}\n/); assert.ok(m); return m[0] }
     assert.equal(fn(read('hooks/use-textlabs-generation.ts')), fn(read('hooks/use-textlabs-generation.ts', BASE)), 'the placeholder markup is unchanged')

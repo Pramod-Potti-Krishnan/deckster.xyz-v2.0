@@ -57,19 +57,19 @@ function createHarness({
   wait90Flag,
   textboxFlag,
   immediateFeedbackFlag,
+  signedFlag,
   type = 'IMAGE',
   researchMode = 'off',
   delay = 5_000,
   sessionDelay = 0,
   stalled = false,
   studio = true,
+  mintQueue = null,
+  tlQueue = null,
 } = {}) {
   let now = 0
   let timerSeq = 0
   let uuid = 0
-  let refCursor = 0
-  let effectCursor = 0
-  let leaseCurrent = true
   let responseDelay = delay
   let isStalled = stalled
 
@@ -95,26 +95,39 @@ function createHarness({
   class TrackedController extends AbortController {
     constructor() {
       super()
+      const activeAbortListeners = new Set()
+      const origAdd = this.signal.addEventListener.bind(this.signal)
+      const origRemove = this.signal.removeEventListener.bind(this.signal)
+      this.signal.addEventListener = (eventType, listener, options) => {
+        if (eventType === 'abort') activeAbortListeners.add(listener)
+        return origAdd(eventType, listener, options)
+      }
+      this.signal.removeEventListener = (eventType, listener, options) => {
+        if (eventType === 'abort') activeAbortListeners.delete(listener)
+        return origRemove(eventType, listener, options)
+      }
+      Object.defineProperty(this, 'activeAbortListeners', {
+        get: () => activeAbortListeners.size,
+      })
       controllers.push(this)
     }
   }
 
-  const refs = []
-  const effectStates = []
-  const pendingEffects = []
+  let activeHookState = null
   const HookReact = {
     useRef(initial) {
-      const i = refCursor++
-      return (refs[i] ??= { current: initial })
+      const i = activeHookState.refCursor++
+      return (activeHookState.refs[i] ??= { current: initial })
     },
     useCallback: fn => fn,
     useEffect(fn, deps) {
-      const i = effectCursor++
-      const previous = effectStates[i]
+      const state = activeHookState
+      const i = state.effectCursor++
+      const previous = state.effectStates[i]
       if (!previous || !deps || deps.some((v, j) => !Object.is(v, previous.deps[j]))) {
-        pendingEffects.push(() => {
+        state.pendingEffects.push(() => {
           previous?.cleanup?.()
-          effectStates[i] = { deps, cleanup: fn() }
+          state.effectStates[i] = { deps, cleanup: fn() }
         })
       }
     },
@@ -130,42 +143,25 @@ function createHarness({
   if (immediateFeedbackFlag !== undefined) {
     environment.NEXT_PUBLIC_ELEMENT_FAILURE_IMMEDIATE_FEEDBACK_ENABLED = immediateFeedbackFlag
   }
+  if (signedFlag !== undefined) {
+    environment.NEXT_PUBLIC_STUDIO_TL_SIGNED_REQUESTS = signedFlag
+  }
 
+  const mintCalls = []
   const requests = []
-  const commands = []
-  const toasts = []
-  const sessionSignals = []
-  const panel = {
-    blankElementId: 'blank-1',
-    editElementId: null,
-    isOpen: true,
-    elementType: type,
-    isGenerating: false,
-    error: null,
-    retryStrategy: null,
-    mode: 'generate',
-    refineContext: null,
-    researchMode,
-    researchWeb: researchMode === 'on',
-    researchUploadedDocs: false,
-    researchKnowledgeGraph: false,
-  }
-  const blank = {
-    elementId: 'blank-1',
-    componentType: type,
-    slideIndex: 0,
-    startCol: 2,
-    startRow: 4,
-    width: 10,
-    height: 6,
-    status: 'blank',
-  }
-  let theme = {
-    status: 'applied',
-    requestId: 'theme-1',
-    presentationId: 'deck-1',
-    themeFingerprint: 'theme-a',
-    error: null,
+  const pendingMintQueue = Array.isArray(mintQueue) ? [...mintQueue] : null
+  const pendingTlQueue = Array.isArray(tlQueue) ? [...tlQueue] : null
+
+  const makeJsonResponse = (status, payload) => {
+    const serialized = JSON.stringify(payload)
+    const build = () => ({
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get: () => null },
+      json: async () => JSON.parse(serialized),
+      clone: () => build(),
+    })
+    return build()
   }
 
   const moduleCache = new Map()
@@ -191,12 +187,38 @@ function createHarness({
         URL,
         Error,
         TypeError,
+        Number,
+        Math,
         crypto: { randomUUID: () => `synthetic-${++uuid}` },
         console: { log() {}, warn() {}, error() {}, info() {} },
         fetch: async (url, init = {}) => {
-          assert.ok(String(url).startsWith('https://textlabs.example.test/'), 'offline fake URL only')
+          const target = String(url)
+          if (target === '/api/identity/text-labs-token') {
+            mintCalls.push({ at: now, url: target, init, signal: init.signal })
+            assert.equal(init.signal, undefined, 'shared mint fetch must not bind to a caller signal')
+            if (pendingMintQueue && pendingMintQueue.length > 0) {
+              const next = pendingMintQueue.shift()
+              const value = typeof next === 'function' ? await next({ at: now, url: target, init }) : await next
+              return value && typeof value.json === 'function'
+                ? value
+                : makeJsonResponse(200, value)
+            }
+            return makeJsonResponse(200, {
+              token: `synthetic-token-${mintCalls.length}`,
+              expires_at: Math.floor(now / 1000) + 540,
+            })
+          }
+          assert.ok(target.startsWith('https://textlabs.example.test/'), `offline fake URL only: ${target}`)
           const body = JSON.parse(init.body)
-          requests.push({ at: now, url: String(url), body, signal: init.signal })
+          const headers = { ...(init.headers ?? {}) }
+          requests.push({ at: now, url: target, headers, body, signal: init.signal })
+          if (pendingTlQueue && pendingTlQueue.length > 0) {
+            const next = pendingTlQueue.shift()
+            if (next !== null) {
+              const value = typeof next === 'function' ? await next({ at: now, url: target, headers, body, init }) : await next
+              return value
+            }
+          }
           return await new Promise((resolve, reject) => {
             let networkTimer = null
             const onAbort = () => {
@@ -222,12 +244,7 @@ function createHarness({
                       html: `<div>Synthetic ${body.component_type}</div>`,
                       grid_position: { start_col: 2, start_row: 4, position_width: 10, position_height: 6 },
                     }
-                resolve({
-                  ok: true,
-                  status: 200,
-                  headers: { get: () => null },
-                  json: async () => ({ success: true, elements: [returnedElement] }),
-                })
+                resolve(makeJsonResponse(200, { success: true, elements: [returnedElement] }))
               }, responseDelay, { mock: true })
             }
           })
@@ -249,104 +266,184 @@ function createHarness({
     return mod.exports
   }
 
-  const methods = {
-    setIsGenerating: v => { panel.isGenerating = v },
-    setError: v => { panel.error = v; panel.retryStrategy = null },
-    setRetryStrategy: v => { panel.retryStrategy = v },
-    getSnapshot: () => ({ ...panel }),
-    closePanel: () => { panel.isOpen = false },
-    rememberDraftForElement: () => {},
-    openPanelForElement: () => {},
-    resumePanelForElement: () => {},
-    openPanelForRefine: () => {},
-    completeBlankReplacement: () => { panel.mode = 'refine' },
-    changeElementType: () => {},
-  }
+  const { useTextLabsGeneration } = load('hooks/use-textlabs-generation.ts')
 
-  const params = {
-    presentationId: 'deck-1',
-    currentSlideIndex: 0,
-    researchCapabilities: {
-      web: { available: true },
-      uploaded_documents: { available: false },
-      knowledge_graph: { available: false },
-    },
-    generationPanel: null,
-    blankElements: {
-      getElement: id => (id === blank.elementId ? blank : undefined),
-      updatePosition: () => {},
-      updateGenerationMetadata: () => {},
-      setStatus: (_id, status) => { blank.status = status },
-      removeElement: () => { blank.status = 'removed' },
-      addElement: () => {},
-      trackElement: () => {},
-    },
-    textLabsSession: {
-      ensureSession: async signal => {
-        sessionSignals.push(signal)
-        if (sessionDelay > 0) {
-          await new Promise((resolve, reject) => {
-            let sid = null
-            const onAbort = () => {
-              if (sid !== null) clearTimer(sid)
-              reject(new DOMException('Aborted', 'AbortError'))
-            }
-            if (signal?.aborted) {
-              onAbort()
-              return
-            }
-            signal?.addEventListener('abort', onAbort, { once: true })
-            sid = setTimer(() => {
-              signal?.removeEventListener('abort', onAbort)
-              resolve()
-            }, sessionDelay, { mock: true })
-          })
-        }
-        return 'synthetic-session'
+  function addWaiter({
+    waiterType = type,
+    waiterResearchMode = researchMode,
+    blankId = 'blank-1',
+    presentationId = 'deck-1',
+  } = {}) {
+    let leaseCurrent = true
+    const hookState = {
+      refCursor: 0,
+      effectCursor: 0,
+      refs: [],
+      effectStates: [],
+      pendingEffects: [],
+    }
+    const commands = []
+    const toasts = []
+    const sessionSignals = []
+    const panel = {
+      blankElementId: blankId,
+      editElementId: null,
+      isOpen: true,
+      elementType: waiterType,
+      isGenerating: false,
+      error: null,
+      retryStrategy: null,
+      mode: 'generate',
+      refineContext: null,
+      researchMode: waiterResearchMode,
+      researchWeb: waiterResearchMode === 'on',
+      researchUploadedDocs: false,
+      researchKnowledgeGraph: false,
+    }
+    const blank = {
+      elementId: blankId,
+      componentType: waiterType,
+      slideIndex: 0,
+      startCol: 2,
+      startRow: 4,
+      width: 10,
+      height: 6,
+      status: 'blank',
+    }
+    let theme = {
+      status: 'applied',
+      requestId: 'theme-1',
+      presentationId,
+      themeFingerprint: 'theme-a',
+      error: null,
+    }
+    const methods = {
+      setIsGenerating: v => { panel.isGenerating = v },
+      setError: v => { panel.error = v; panel.retryStrategy = null },
+      setRetryStrategy: v => { panel.retryStrategy = v },
+      getSnapshot: () => ({ ...panel }),
+      closePanel: () => { panel.isOpen = false },
+      rememberDraftForElement: () => {},
+      openPanelForElement: () => {},
+      resumePanelForElement: () => {},
+      openPanelForRefine: () => {},
+      completeBlankReplacement: () => { panel.mode = 'refine' },
+      changeElementType: () => {},
+    }
+    const params = {
+      presentationId,
+      currentSlideIndex: 0,
+      researchCapabilities: {
+        web: { available: true },
+        uploaded_documents: { available: false },
+        knowledge_graph: { available: false },
       },
-    },
-    layoutServiceApis: {
-      sendElementCommand: async (action, args) => {
-        commands.push({ at: now, action, args: JSON.parse(JSON.stringify(args)) })
-        if (action === 'getElementGeometry') {
+      generationPanel: null,
+      blankElements: {
+        getElement: id => (id === blank.elementId ? blank : undefined),
+        updatePosition: () => {},
+        updateGenerationMetadata: () => {},
+        setStatus: (_id, status) => { blank.status = status },
+        removeElement: () => { blank.status = 'removed' },
+        addElement: () => {},
+        trackElement: () => {},
+      },
+      textLabsSession: {
+        ensureSession: async signal => {
+          sessionSignals.push(signal)
+          if (sessionDelay > 0) {
+            await new Promise((resolve, reject) => {
+              let sid = null
+              const onAbort = () => {
+                if (sid !== null) clearTimer(sid)
+                reject(new DOMException('Aborted', 'AbortError'))
+              }
+              if (signal?.aborted) {
+                onAbort()
+                return
+              }
+              signal?.addEventListener('abort', onAbort, { once: true })
+              sid = setTimer(() => {
+                signal?.removeEventListener('abort', onAbort)
+                resolve()
+              }, sessionDelay, { mock: true })
+            })
+          }
+          return 'synthetic-session'
+        },
+      },
+      layoutServiceApis: {
+        sendElementCommand: async (action, args) => {
+          commands.push({ at: now, action, args: JSON.parse(JSON.stringify(args)) })
+          if (action === 'getElementGeometry') {
+            return {
+              success: true,
+              action,
+              elementId: args.elementId,
+              position: { gridRow: '4/10', gridColumn: '2/12' },
+            }
+          }
+          if (action === 'refreshElementThemeMetadata') {
+            return { themeVariantId: 'variant', themeBindings: { text: '--theme-text' } }
+          }
           return {
             success: true,
-            action,
-            elementId: args.elementId,
-            position: { gridRow: '4/10', gridColumn: '2/12' },
+            elementId: action.startsWith('insert') || action.startsWith('upsert')
+              ? `generated-${blankId}-${commands.length}`
+              : args.elementId,
           }
-        }
-        if (action === 'refreshElementThemeMetadata') {
-          return { themeVariantId: 'variant', themeBindings: { text: '--theme-text' } }
-        }
-        return {
-          success: true,
-          elementId: action.startsWith('insert') || action.startsWith('upsert')
-            ? `generated-${commands.length}`
-            : args.elementId,
-        }
+        },
       },
-    },
-    getThemeSyncSnapshot: () => theme,
-    ensureThemeReady: async () => ({ ready: true, source: 'director', sync: theme }),
-    toast: opts => { toasts.push({ at: now, ...opts }) },
-  }
-  params.layoutServiceApis.captureStudioElementGeneration = () => ({
-    sendElementCommand: params.layoutServiceApis.sendElementCommand,
-    isCurrent: () => leaseCurrent && params.presentationId === 'deck-1',
-  })
+      getThemeSyncSnapshot: () => theme,
+      ensureThemeReady: async () => ({ ready: true, source: 'director', sync: theme }),
+      toast: opts => { toasts.push({ at: now, ...opts }) },
+    }
+    const initialPresentationId = presentationId
+    params.layoutServiceApis.captureStudioElementGeneration = () => ({
+      sendElementCommand: params.layoutServiceApis.sendElementCommand,
+      isCurrent: () => leaseCurrent && params.presentationId === initialPresentationId,
+    })
 
-  const { useTextLabsGeneration } = load('hooks/use-textlabs-generation.ts')
-  let api
-  function render() {
-    refCursor = 0
-    effectCursor = 0
-    params.generationPanel = { ...panel, ...methods }
-    api = useTextLabsGeneration(params)
-    while (pendingEffects.length) pendingEffects.shift()()
-    return api
+    let api
+    function render() {
+      hookState.refCursor = 0
+      hookState.effectCursor = 0
+      params.generationPanel = { ...panel, ...methods }
+      const previous = activeHookState
+      activeHookState = hookState
+      try {
+        api = useTextLabsGeneration(params)
+        while (hookState.pendingEffects.length) hookState.pendingEffects.shift()()
+      } finally {
+        activeHookState = previous
+      }
+      return api
+    }
+    render()
+
+    return {
+      render,
+      params,
+      panel,
+      blank,
+      commands,
+      toasts,
+      sessionSignals,
+      get api() { return api },
+      setLease: value => { leaseCurrent = value },
+      setTheme: next => { theme = next },
+      unmount: () => {
+        for (const state of hookState.effectStates) state?.cleanup?.()
+      },
+    }
   }
-  render()
+
+  const primary = addWaiter({
+    waiterType: type,
+    waiterResearchMode: researchMode,
+    blankId: 'blank-1',
+    presentationId: 'deck-1',
+  })
 
   async function advance(ms) {
     await flush()
@@ -404,30 +501,31 @@ function createHarness({
 
   return {
     load,
-    render,
-    params,
-    panel,
-    blank,
+    addWaiter,
+    makeJsonResponse,
+    render: primary.render,
+    params: primary.params,
+    panel: primary.panel,
+    blank: primary.blank,
+    mintCalls,
     requests,
-    commands,
-    toasts,
+    commands: primary.commands,
+    toasts: primary.toasts,
     controllers,
-    sessionSignals,
+    sessionSignals: primary.sessionSignals,
     advance,
     flush,
     form,
-    get api() { return api },
+    get api() { return primary.api },
     get now() { return now },
     get hookTimerCount() { return hookTimerIds.size },
-    setLease: value => { leaseCurrent = value },
+    setLease: primary.setLease,
     setResponse: ({ delay: nextDelay, stalled: nextStalled }) => {
       if (nextDelay !== undefined) responseDelay = nextDelay
       if (nextStalled !== undefined) isStalled = nextStalled
     },
-    setTheme: next => { theme = next },
-    unmount: () => {
-      for (const state of effectStates) state?.cleanup?.()
-    },
+    setTheme: primary.setTheme,
+    unmount: primary.unmount,
   }
 }
 
@@ -900,6 +998,518 @@ async function elementWaitBudget() {
     assert.equal(h.panel.error, null)
     assert.equal(h.toasts.some(t => t.title === 'Element generation failed'), false)
     assert.equal(h.panel.isGenerating, false)
+  })
+
+  // ======================= Signed wrapper (NEXT_PUBLIC_STUDIO_TL_SIGNED_REQUESTS=true) =======================
+  const deferred = () => {
+    let resolve
+    const promise = new Promise(r => { resolve = r })
+    return { promise, resolve }
+  }
+  const makeGate401 = code => {
+    const payload = JSON.stringify({ detail: { error_code: code, message: 'gate refused' } })
+    const build = () => ({
+      ok: false,
+      status: 401,
+      headers: { get: () => null },
+      json: async () => JSON.parse(payload),
+      clone: () => build(),
+    })
+    return build()
+  }
+  const tokenPayload = (label, nowMs = 0) => ({
+    token: `signed-${label}`,
+    expires_at: Math.floor(nowMs / 1000) + 540,
+  })
+
+  // 15. Signed happy path: fast local mint attaches X-MR-Identity-Token and 59s IMAGE succeeds once.
+  await test('signed wrapper happy path: quick mint carries token and 59s IMAGE inserts once with zero leaked listeners', async () => {
+    const h = createHarness({
+      wait90Flag: 'true',
+      textboxFlag: 'true',
+      signedFlag: 'true',
+      type: 'IMAGE',
+      delay: 59_000,
+    })
+    const work = h.api.handleGenerate(h.form('IMAGE'))
+    await h.advance(30_000)
+    assert.equal(h.mintCalls.length, 1, 'one initial mint')
+    assert.equal(h.requests.length, 1, 'one Text Labs request')
+    assert.equal(h.requests[0].headers['X-MR-Identity-Token'], 'synthetic-token-1')
+    assert.equal(h.toasts.length, 1)
+    assert.equal(h.toasts[0].title, 'Still waiting')
+    assert.equal(h.toasts[0].description, 'Still waiting for this element to finish.')
+
+    await h.advance(29_000)
+    const result = await work
+    assert.equal(result.status, 'inserted')
+    assert.equal(insertionCommands(h.commands).length, 1)
+    assert.equal(h.panel.isGenerating, false)
+    assert.equal(h.panel.error, null)
+    assert.equal(h.hookTimerCount, 0)
+    assert.equal(h.controllers[0].activeAbortListeners, 0, 'abort listeners cleaned up after signed request')
+  })
+
+  // 16. Stalled initial mint (90s IMAGE): 30s Still waiting, 90s timeout sentence, idle, no insert, late mint -> zero delayed dispatch.
+  await test('signed wrapper stalled initial mint aborts 90s IMAGE cleanly and late mint causes zero delayed dispatch', async () => {
+    for (const immediateFeedbackFlag of [undefined, 'true']) {
+      const initialMint = deferred()
+      const h = createHarness({
+        wait90Flag: 'true',
+        textboxFlag: 'true',
+        immediateFeedbackFlag,
+        signedFlag: 'true',
+        type: 'IMAGE',
+        delay: 2_000,
+        mintQueue: [() => initialMint.promise],
+      })
+      const work = h.api.handleGenerate(h.form('IMAGE'))
+
+      await h.advance(29_999)
+      assert.equal(h.mintCalls.length, 1, 'initial mint in flight')
+      assert.equal(h.requests.length, 0, 'no Text Labs dispatch while mint is stalled')
+      assert.equal(h.toasts.length, 0)
+
+      await h.advance(1)
+      assert.equal(h.now, 30_000)
+      assert.equal(h.toasts.length, 1, 'exactly one waiting notice at 30s')
+      assert.equal(h.toasts[0].title, 'Still waiting')
+      assert.equal(h.toasts[0].description, 'Still waiting for this element to finish.')
+      const waitingOverlays = h.commands.filter(
+        c => c.action === 'setElementGenerationState' && c.args.generating === true && c.args.label === 'Still waiting',
+      )
+      assert.equal(waitingOverlays.length, 1, 'short Still waiting overlay shown once at 30s')
+      assert.equal(h.panel.error, null)
+      assert.equal(h.panel.isGenerating, true)
+      assert.equal(h.requests.length, 0)
+
+      await h.advance(59_999)
+      assert.equal(h.controllers[0].signal.aborted, false, 'still waiting before 90s')
+      assert.equal(h.panel.error, null)
+      assert.equal(h.requests.length, 0)
+
+      await h.advance(1)
+      const result = await work
+      assert.equal(h.now, 90_000)
+      assert.equal(result.status, 'failed')
+      assert.equal(result.error, 'We stopped waiting. Check the slide before trying again.')
+      assert.equal(h.panel.error, 'We stopped waiting. Check the slide before trying again.')
+      assert.equal(h.panel.isGenerating, false, 'panel returns to idle at 90s')
+      assert.equal(insertionCommands(h.commands).length, 0, 'no inserted element')
+      assert.equal(h.blank.status, 'blank')
+      assert.equal(h.hookTimerCount, 0, 'no pending timer left after timeout')
+      assert.equal(h.controllers[0].activeAbortListeners, 0, 'abort listener removed in finally')
+      assert.equal(
+        h.commands.some(c => c.action === 'setElementGenerationState' && c.args.generating === false),
+        true,
+        'overlay cleared on timeout',
+      )
+      assert.equal(h.requests.length, 0, 'no Text Labs request or replacement dispatched')
+
+      // Resolve the stalled initial mint AFTER timeout -> prove ZERO delayed dispatch.
+      initialMint.resolve(tokenPayload('late-initial', h.now))
+      await h.advance(100_000)
+      assert.equal(h.requests.length, 0, 'late initial mint resolution causes zero delayed dispatch')
+      assert.equal(insertionCommands(h.commands).length, 0)
+      assert.equal(h.panel.isGenerating, false)
+      assert.equal(h.hookTimerCount, 0)
+      assert.equal(h.mintCalls.length, 1, 'no replacement mint')
+    }
+  })
+
+  // 17. Stalled re-mint after 401 (90s IMAGE): 30s Still waiting, 90s timeout sentence, idle, no insert, late re-mint -> zero delayed resend.
+  await test('signed wrapper stalled re-mint aborts 90s IMAGE cleanly and late re-mint causes zero delayed dispatch', async () => {
+    for (const immediateFeedbackFlag of [undefined, 'true']) {
+      const stalledRemint = deferred()
+      const h = createHarness({
+        wait90Flag: 'true',
+        textboxFlag: 'true',
+        immediateFeedbackFlag,
+        signedFlag: 'true',
+        type: 'IMAGE',
+        delay: 2_000,
+        mintQueue: [
+          tokenPayload('expired-1', 0),
+          () => stalledRemint.promise,
+        ],
+        tlQueue: [makeGate401('SIGNED_REQUEST_EXPIRED')],
+      })
+      const work = h.api.handleGenerate(h.form('IMAGE'))
+
+      await h.advance(1_000)
+      assert.equal(h.mintCalls.length, 2, 're-mint started after 401 SIGNED_REQUEST_EXPIRED')
+      assert.equal(h.requests.length, 1, 'only initial 401 attempt dispatched so far')
+      assert.equal(h.requests[0].headers['X-MR-Identity-Token'], 'signed-expired-1')
+
+      await h.advance(29_000)
+      assert.equal(h.now, 30_000)
+      assert.equal(h.toasts.length, 1, 'exactly one waiting notice at 30s during stalled re-mint')
+      assert.equal(h.toasts[0].title, 'Still waiting')
+      assert.equal(h.toasts[0].description, 'Still waiting for this element to finish.')
+      const waitingOverlays = h.commands.filter(
+        c => c.action === 'setElementGenerationState' && c.args.generating === true && c.args.label === 'Still waiting',
+      )
+      assert.equal(waitingOverlays.length, 1)
+      assert.equal(h.requests.length, 1)
+
+      await h.advance(59_999)
+      assert.equal(h.controllers[0].signal.aborted, false)
+      assert.equal(h.requests.length, 1)
+
+      await h.advance(1)
+      const result = await work
+      assert.equal(h.now, 90_000)
+      assert.equal(result.status, 'failed')
+      assert.equal(result.error, 'We stopped waiting. Check the slide before trying again.')
+      assert.equal(h.panel.error, 'We stopped waiting. Check the slide before trying again.')
+      assert.equal(h.panel.isGenerating, false, 'panel idle at 90s')
+      assert.equal(insertionCommands(h.commands).length, 0)
+      assert.equal(h.blank.status, 'blank')
+      assert.equal(h.hookTimerCount, 0)
+      assert.equal(h.controllers[0].activeAbortListeners, 0, 're-mint abort listener removed in finally')
+      assert.equal(h.requests.length, 1, 'no resend or replacement request at timeout')
+
+      // Resolve the stalled re-mint AFTER timeout -> prove ZERO delayed resend.
+      stalledRemint.resolve(tokenPayload('late-remint', h.now))
+      await h.advance(100_000)
+      assert.equal(h.requests.length, 1, 'late re-mint resolution causes zero delayed resend')
+      assert.equal(insertionCommands(h.commands).length, 0)
+      assert.equal(h.panel.isGenerating, false)
+      assert.equal(h.hookTimerCount, 0)
+      assert.equal(h.mintCalls.length, 2)
+    }
+  })
+
+  // 18. 180-second plain TEXT_BOX: stalled initial mint AND stalled re-mint survive 90s, abort at 180s, late mint -> zero delayed dispatch.
+  await test('signed wrapper 180s TEXT_BOX bounds both stalled initial mint and stalled re-mint with zero late dispatch', async () => {
+    for (const phase of ['initial', 'remint']) {
+      const stalledMint = deferred()
+      const h = createHarness({
+        wait90Flag: 'true',
+        textboxFlag: 'true',
+        signedFlag: 'true',
+        type: 'TEXT_BOX',
+        researchMode: 'off',
+        delay: 2_000,
+        mintQueue: phase === 'initial'
+          ? [() => stalledMint.promise]
+          : [tokenPayload('tb-old', 0), () => stalledMint.promise],
+        tlQueue: phase === 'initial' ? null : [makeGate401('SIGNED_REQUEST_INVALID')],
+      })
+      const expectedBeforeLate = phase === 'initial' ? 0 : 1
+      const work = h.api.handleGenerate(h.form('TEXT_BOX'))
+
+      await h.advance(30_000)
+      assert.equal(h.toasts.length, 1, `${phase}: Still waiting at 30s`)
+      assert.equal(h.toasts[0].description, 'Still waiting for this element to finish.')
+      assert.equal(h.requests.length, expectedBeforeLate)
+
+      await h.advance(60_000)
+      assert.equal(h.now, 90_000)
+      assert.equal(h.controllers[0].signal.aborted, false, `${phase}: 180s TEXT_BOX stays alive at 90s`)
+      assert.equal(h.panel.isGenerating, true)
+      assert.equal(h.panel.error, null)
+      assert.equal(h.requests.length, expectedBeforeLate)
+
+      await h.advance(89_999)
+      assert.equal(h.controllers[0].signal.aborted, false, `${phase}: still alive before 180s`)
+
+      await h.advance(1)
+      const result = await work
+      assert.equal(h.now, 180_000)
+      assert.equal(result.status, 'failed')
+      assert.equal(result.error, 'We stopped waiting. Check the slide before trying again.')
+      assert.equal(h.panel.error, 'We stopped waiting. Check the slide before trying again.')
+      assert.equal(h.panel.isGenerating, false)
+      assert.equal(insertionCommands(h.commands).length, 0)
+      assert.equal(h.blank.status, 'blank')
+      assert.equal(h.hookTimerCount, 0)
+      assert.equal(h.controllers[0].activeAbortListeners, 0)
+      assert.equal(h.requests.length, expectedBeforeLate)
+
+      stalledMint.resolve(tokenPayload(`tb-late-${phase}`, h.now))
+      await h.advance(100_000)
+      assert.equal(h.requests.length, expectedBeforeLate, `${phase}: late mint causes zero delayed dispatch`)
+      assert.equal(insertionCommands(h.commands).length, 0)
+    }
+  })
+
+  // 19. Owner change (presentation switch, unmount, retired lease) during stalled initial mint and stalled re-mint.
+  await test('signed wrapper owner change (presentation switch, unmount, retired lease) aborts stalled mint/re-mint with zero late dispatch', async () => {
+    for (const phase of ['initial', 'remint']) {
+      const expectedRequests = phase === 'initial' ? 0 : 1
+      for (const mode of ['presentation_switch', 'unmount', 'retired_lease']) {
+        const stalledMint = deferred()
+        const h = createHarness({
+          wait90Flag: 'true',
+          textboxFlag: 'true',
+          signedFlag: 'true',
+          type: 'IMAGE',
+          delay: 2_000,
+          mintQueue: phase === 'initial'
+            ? [() => stalledMint.promise]
+            : [tokenPayload(`owner-old-${mode}`, 0), () => stalledMint.promise],
+          tlQueue: phase === 'initial' ? null : [makeGate401('SIGNED_REQUEST_REQUIRED')],
+        })
+        const work = h.api.handleGenerate(h.form('IMAGE'))
+        await h.advance(10_000)
+        assert.equal(h.requests.length, expectedRequests)
+        assert.equal(h.hookTimerCount, 2)
+
+        if (mode === 'presentation_switch') {
+          h.params.presentationId = 'deck-2'
+          h.render()
+        } else if (mode === 'unmount') {
+          h.unmount()
+        } else {
+          h.setLease(false)
+          await h.advance(20_000)
+        }
+
+        const result = await work
+        assert.equal(result.status, 'failed')
+        assert.equal(h.controllers[0].signal.aborted, true, `${phase}/${mode}: signal aborted`)
+        assert.equal(h.hookTimerCount, 0, `${phase}/${mode}: timers cleared`)
+        assert.equal(h.controllers[0].activeAbortListeners, 0, `${phase}/${mode}: listener cleaned up`)
+        assert.equal(h.panel.isGenerating, false, `${phase}/${mode}: panel idle`)
+        assert.equal(h.panel.error, null, `${phase}/${mode}: no timeout error written`)
+        assert.equal(h.toasts.some(t => t.title === 'Still waiting'), false, `${phase}/${mode}: no Still waiting`)
+        assert.equal(insertionCommands(h.commands).length, 0)
+        assert.equal(h.requests.length, expectedRequests)
+
+        stalledMint.resolve(tokenPayload(`owner-late-${phase}-${mode}`, h.now))
+        await h.advance(100_000)
+        assert.equal(h.requests.length, expectedRequests, `${phase}/${mode}: late mint causes zero delayed dispatch`)
+        assert.equal(insertionCommands(h.commands).length, 0)
+        assert.equal(h.panel.error, null)
+      }
+    }
+  })
+
+  // 20. Manual abort during stalled initial mint and stalled re-mint (before and after 30s), with zero late dispatch and clean later click.
+  await test('signed wrapper manual abort cancels stalled mint/re-mint silently, blocks late dispatch, and allows later click', async () => {
+    for (const phase of ['initial', 'remint']) {
+      const expectedRequests = phase === 'initial' ? 0 : 1
+      for (const [cancelAtMs, immediateFeedbackFlag] of [[10_000, undefined], [10_000, 'true'], [45_000, undefined]]) {
+        const stalledMint = deferred()
+        const h = createHarness({
+          wait90Flag: 'true',
+          textboxFlag: 'true',
+          immediateFeedbackFlag,
+          signedFlag: 'true',
+          type: 'IMAGE',
+          delay: 2_000,
+          mintQueue: phase === 'initial'
+            ? [() => stalledMint.promise]
+            : [tokenPayload(`manual-old-${cancelAtMs}`, 0), () => stalledMint.promise],
+          tlQueue: phase === 'initial' ? null : [makeGate401('SIGNED_REQUEST_EXPIRED')],
+        })
+        const work = h.api.handleGenerate(h.form('IMAGE'))
+        await h.advance(cancelAtMs)
+        h.controllers[0].abort()
+        const result = await work
+
+        assert.equal(result.status, 'failed')
+        assert.equal(h.panel.error, null, `${phase}@${cancelAtMs}: manual abort shows no timeout error`)
+        assert.equal(
+          h.toasts.some(t => t.title === 'Element generation failed'),
+          false,
+          `${phase}@${cancelAtMs}: manual abort fires no failure toast`,
+        )
+        assert.equal(h.panel.isGenerating, false)
+        assert.equal(h.blank.status, 'blank')
+        assert.equal(h.hookTimerCount, 0)
+        assert.equal(h.controllers[0].activeAbortListeners, 0)
+        assert.equal(insertionCommands(h.commands).length, 0)
+        assert.equal(h.requests.length, expectedRequests)
+
+        const toastsAtCancel = h.toasts.length
+        stalledMint.resolve(tokenPayload(`manual-late-${phase}-${cancelAtMs}`, h.now))
+        await h.advance(100_000)
+        assert.equal(h.requests.length, expectedRequests, `${phase}@${cancelAtMs}: late mint causes zero delayed dispatch`)
+        assert.equal(h.toasts.length, toastsAtCancel, `${phase}@${cancelAtMs}: no late notice after manual abort`)
+        assert.equal(h.panel.error, null)
+
+        // A later explicit user click succeeds once using the minted token.
+        const retryWork = h.api.handleGenerate(h.form('IMAGE'))
+        await h.advance(2_000)
+        const retryResult = await retryWork
+        assert.equal(retryResult.status, 'inserted')
+        assert.equal(h.requests.length, expectedRequests + 1)
+        assert.equal(
+          h.requests[expectedRequests].headers['X-MR-Identity-Token'],
+          `signed-manual-late-${phase}-${cancelAtMs}`,
+        )
+        assert.equal(insertionCommands(h.commands).length, 1)
+        assert.equal(h.hookTimerCount, 0)
+      }
+    }
+  })
+
+  // 21. Two waiters sharing a mint: surviving waiter finishes ONCE (timeout abort, manual abort, and shared re-mint).
+  await test('signed wrapper two waiters sharing a mint keep mint alive so surviving waiter finishes once', async () => {
+    // 21a. Shared initial mint: Waiter 1 (IMAGE, 90s) times out at 90s; Waiter 2 (TEXT_BOX, 180s) survives and finishes once.
+    {
+      const sharedMint = deferred()
+      const h = createHarness({
+        wait90Flag: 'true',
+        textboxFlag: 'true',
+        signedFlag: 'true',
+        type: 'IMAGE',
+        researchMode: 'off',
+        delay: 5_000,
+        mintQueue: [() => sharedMint.promise],
+      })
+      const w2 = h.addWaiter({
+        waiterType: 'TEXT_BOX',
+        waiterResearchMode: 'off',
+        blankId: 'blank-2',
+        presentationId: 'deck-1',
+      })
+      const work1 = h.api.handleGenerate({ ...h.form('IMAGE'), prompt: 'Waiter 1 IMAGE' })
+      const work2 = w2.api.handleGenerate({ ...h.form('TEXT_BOX'), prompt: 'Waiter 2 TEXT_BOX' })
+
+      await h.advance(30_000)
+      assert.equal(h.mintCalls.length, 1, 'two concurrent waiters share a single mint call')
+      assert.equal(h.requests.length, 0)
+      assert.equal(h.toasts.length, 1)
+      assert.equal(w2.toasts.length, 1)
+
+      await h.advance(60_000)
+      const res1 = await work1
+      assert.equal(h.now, 90_000)
+      assert.equal(res1.status, 'failed')
+      assert.equal(h.panel.error, 'We stopped waiting. Check the slide before trying again.')
+      assert.equal(h.panel.isGenerating, false)
+      assert.equal(insertionCommands(h.commands).length, 0)
+      assert.equal(w2.panel.isGenerating, true, 'surviving waiter remains active after first waiter times out')
+      assert.equal(w2.panel.error, null)
+      assert.equal(h.controllers[0].signal.aborted, true)
+      assert.equal(h.controllers[0].activeAbortListeners, 0)
+      assert.equal(h.controllers[1].signal.aborted, false)
+      assert.equal(h.mintCalls.length, 1, 'shared mint is not restarted')
+      assert.equal(h.requests.length, 0)
+
+      await h.advance(10_000) // t = 100_000
+      sharedMint.resolve(tokenPayload('shared-initial-1', h.now))
+      await h.advance(5_000) // t = 105_000 -> Waiter 2 finishes
+      const res2 = await work2
+      assert.equal(res2.status, 'inserted', 'surviving waiter finishes cleanly after shared mint resolves')
+      assert.equal(w2.panel.isGenerating, false)
+      assert.equal(w2.panel.error, null)
+      assert.equal(insertionCommands(w2.commands).length, 1, 'surviving waiter inserts exactly once')
+      assert.equal(insertionCommands(h.commands).length, 0, 'aborted waiter never inserts')
+      assert.equal(h.mintCalls.length, 1, 'still only one mint call')
+      assert.equal(h.requests.length, 1, 'only surviving waiter dispatched to Text Labs')
+      assert.equal(h.requests[0].body.component_type, 'TEXT_BOX')
+      assert.equal(h.requests[0].body.message, 'Waiter 2 TEXT_BOX')
+      assert.equal(h.requests[0].headers['X-MR-Identity-Token'], 'signed-shared-initial-1')
+      assert.equal(h.hookTimerCount, 0)
+      assert.equal(h.controllers[1].activeAbortListeners, 0)
+
+      await h.advance(100_000)
+      assert.equal(h.requests.length, 1, 'no delayed dispatch from Waiter 1 or duplicate from Waiter 2')
+      assert.equal(insertionCommands(w2.commands).length, 1)
+    }
+
+    // 21b. Shared initial mint: Waiter 1 manually aborts at 15s; Waiter 2 (IMAGE) finishes once when mint resolves at 20s.
+    {
+      const sharedMint = deferred()
+      const h = createHarness({
+        wait90Flag: 'true',
+        textboxFlag: 'true',
+        signedFlag: 'true',
+        type: 'IMAGE',
+        delay: 5_000,
+        mintQueue: [() => sharedMint.promise],
+      })
+      const w2 = h.addWaiter({
+        waiterType: 'IMAGE',
+        waiterResearchMode: 'off',
+        blankId: 'blank-2',
+        presentationId: 'deck-1',
+      })
+      const work1 = h.api.handleGenerate({ ...h.form('IMAGE'), prompt: 'Manual-abort waiter 1' })
+      const work2 = w2.api.handleGenerate({ ...h.form('IMAGE'), prompt: 'Surviving waiter 2' })
+
+      await h.advance(15_000)
+      assert.equal(h.mintCalls.length, 1)
+      h.controllers[0].abort()
+      const res1 = await work1
+      assert.equal(res1.status, 'failed')
+      assert.equal(h.panel.error, null)
+      assert.equal(h.panel.isGenerating, false)
+      assert.equal(h.controllers[0].activeAbortListeners, 0)
+      assert.equal(w2.panel.isGenerating, true)
+
+      await h.advance(5_000)
+      sharedMint.resolve(tokenPayload('shared-manual-2', h.now))
+      await h.advance(5_000)
+      const res2 = await work2
+      assert.equal(res2.status, 'inserted')
+      assert.equal(h.mintCalls.length, 1)
+      assert.equal(h.requests.length, 1)
+      assert.equal(h.requests[0].body.message, 'Surviving waiter 2')
+      assert.equal(h.requests[0].headers['X-MR-Identity-Token'], 'signed-shared-manual-2')
+      assert.equal(insertionCommands(h.commands).length, 0)
+      assert.equal(insertionCommands(w2.commands).length, 1)
+      assert.equal(h.hookTimerCount, 0)
+      assert.equal(h.controllers[1].activeAbortListeners, 0)
+    }
+
+    // 21c. Shared re-mint after 401: Waiter 1 triggers stalled re-mint, Waiter 2 joins it; Waiter 1 times out at 90s; Waiter 2 finishes once.
+    {
+      const sharedRemint = deferred()
+      const h = createHarness({
+        wait90Flag: 'true',
+        textboxFlag: 'true',
+        signedFlag: 'true',
+        type: 'IMAGE',
+        delay: 5_000,
+        mintQueue: [
+          tokenPayload('shared-old', 0),
+          () => sharedRemint.promise,
+        ],
+        tlQueue: [makeGate401('SIGNED_REQUEST_EXPIRED')],
+      })
+      const w2 = h.addWaiter({
+        waiterType: 'TEXT_BOX',
+        waiterResearchMode: 'off',
+        blankId: 'blank-2',
+        presentationId: 'deck-1',
+      })
+      const work1 = h.api.handleGenerate({ ...h.form('IMAGE'), prompt: 'Remint waiter 1' })
+      await h.advance(5_000)
+      assert.equal(h.mintCalls.length, 2, 'Waiter 1 triggered stalled re-mint')
+      assert.equal(h.requests.length, 1, 'Waiter 1 initial 401 request')
+
+      const work2 = w2.api.handleGenerate({ ...h.form('TEXT_BOX'), prompt: 'Remint waiter 2' })
+      await h.advance(1_000)
+      assert.equal(h.mintCalls.length, 2, 'Waiter 2 shares the in-flight re-mint without starting a third mint')
+      assert.equal(h.requests.length, 1)
+
+      await h.advance(84_000) // t = 90_000 -> Waiter 1 times out
+      const res1 = await work1
+      assert.equal(h.now, 90_000)
+      assert.equal(res1.status, 'failed')
+      assert.equal(h.panel.error, 'We stopped waiting. Check the slide before trying again.')
+      assert.equal(h.panel.isGenerating, false)
+      assert.equal(w2.panel.isGenerating, true)
+      assert.equal(h.requests.length, 1)
+
+      await h.advance(10_000) // t = 100_000 -> re-mint resolves
+      sharedRemint.resolve(tokenPayload('shared-fresh-remint', h.now))
+      await h.advance(5_000)
+      const res2 = await work2
+      assert.equal(res2.status, 'inserted')
+      assert.equal(h.mintCalls.length, 2)
+      assert.equal(h.requests.length, 2, 'initial 401 + Waiter 2 single dispatch only; Waiter 1 never resends')
+      assert.equal(h.requests[1].body.message, 'Remint waiter 2')
+      assert.equal(h.requests[1].headers['X-MR-Identity-Token'], 'signed-shared-fresh-remint')
+      assert.equal(insertionCommands(h.commands).length, 0)
+      assert.equal(insertionCommands(w2.commands).length, 1)
+      assert.equal(h.hookTimerCount, 0)
+    }
   })
 
   assert.equal(blockedSockets, 0, 'zero network sockets attempted')
