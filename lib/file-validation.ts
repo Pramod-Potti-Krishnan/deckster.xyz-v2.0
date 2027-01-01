@@ -1,3 +1,11 @@
+import {
+  acceptsUploadFile,
+  isUploadFormatsNarrow,
+  isUploadTextFormats,
+  LEGACY_UPLOAD_FORMAT_ERROR,
+  uploadFormatRejectionMessage,
+} from '@/lib/studio-upload-formats'
+
 export const FILE_VALIDATION = {
   MAX_FILE_SIZE: 100 * 1024 * 1024, // 100 MB
   MAX_FILES_PER_SESSION: 5,
@@ -69,6 +77,17 @@ export function validateFile(file: File): FileValidationError | null {
       code: 'SIZE_EXCEEDED',
       message: `File size (${sizeMB} MB) exceeds 100 MB limit`,
       fileName: file.name
+    }
+  }
+
+  if (isUploadFormatsNarrow()) {
+    const textFormats = isUploadTextFormats()
+    if (!acceptsUploadFile(file.name, textFormats)) {
+      return {
+        code: 'INVALID_TYPE',
+        message: uploadFormatRejectionMessage(file.name, textFormats) ?? LEGACY_UPLOAD_FORMAT_ERROR,
+        fileName: file.name
+      }
     }
   }
 

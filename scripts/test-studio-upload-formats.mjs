@@ -32,6 +32,8 @@ import * as stripModule from './studio-upload-formats-strip.mjs'
 import * as registry from './studio-later-changes.mjs'
 import { stripPl42LockedCopy } from './studio-pl42-locked-copy-strip.mjs' // LATER-CHANGES: registry read (PL-42 locked research switches copy): a later change (stacked after this one) registers its lines after this change's; this proof names them as the only lines that may follow
 import { tolerateLaterChanges } from './studio-registry-tolerance.mjs' // PL-54-TOLERANCE: the generic tolerance (PL-54): whatever is registered after PL-42's lines is read out of this proof, so a later change needs no edit here
+import { undo118UploadFormats } from './studio-118-upload-formats-strip.mjs' // PIECE-118-UPLOAD-FORMATS
+import { uploadFormatMatrix } from './test-order-upload-formats-118.mjs' // PIECE-118-UPLOAD-FORMATS
 
 const { BASE_COMMIT, UPLOAD_FORMATS_FLAGS: FLAGS, UPLOAD_FORMATS_MARKER_RE: MARKER_RE, UPLOAD_FORMATS_SUBJECT: SUBJECT, UPLOAD_FORMATS_SUBJECT_RE: SUBJECT_RE, UPLOAD_FORMATS_FIRST_SUBJECT: FIRST_SUBJECT, UPLOAD_FORMATS_FILES: APP_FILES,
   UPLOAD_FORMATS_NEW_FILES: NEW_FILES, UPLOAD_FORMATS_EDITS: EDITS, UPLOAD_FORMATS_PIN_EDITS: PIN_EDITS, UPLOAD_FORMATS_PIN_FILES: PIN_FILES, UPLOAD_FORMATS_PIN_MARK: PIN_MARK, UPLOAD_FORMATS_SCOPE_FILES: SCOPE, UPLOAD_FORMATS_ENV_BLOCK: ENV_BLOCK, UPLOAD_FORMATS_READ_FILES: READ_FILES } = stripModule
@@ -263,7 +265,7 @@ function diffChecks(texts = {}, strip = STRIP_FN, edits = EDITS) {
   assert.equal(edits[ENV].length, 1, 'one pair for .env.example: the block, last'); assert.equal(edits[ENV][0][0], `\n${ENV_BLOCK}`, 'the blank line and the whole block'); assert.equal(edits[ENV][0][1], '')
   assert.equal(edits[REGISTRY].length, 3, 'three pairs for the registry: its three lines'); assert.ok(edits[REGISTRY].every(([has, was]) => was === '' && has.endsWith('\n') && has.includes('studio-upload-formats-strip.mjs') && has.includes('// LATER-CHANGE: FRONTEND-1, Upload formats:')), 'each a whole marked line')
   // the files this change must not touch are dev's, byte for byte (the upload hook, the validator, the page: the drop is cut in the composer only)
-  for (const rel of ['app/builder/page.tsx', 'hooks/use-file-upload.ts', 'lib/file-validation.ts', 'components/file-upload-button.tsx']) assert.equal(laterOnly(rel, texts[rel] ?? read(rel)), baseText(rel), `${rel} is dev's file, byte for byte`)
+  for (const rel of ['app/builder/page.tsx', 'hooks/use-file-upload.ts', 'lib/file-validation.ts', 'components/file-upload-button.tsx']) assert.equal(laterOnly(rel, rel === 'lib/file-validation.ts' ? undo118UploadFormats(rel, texts[rel] ?? read(rel)) : (texts[rel] ?? read(rel))), baseText(rel), `${rel} is dev's file, byte for byte`) // PIECE-118-UPLOAD-FORMATS
 }
 const PIN_GAINS = { // [lines gained, lines lost (the three that rewrite one line)]
   'scripts/test-studio-chat-element-edit.mjs': [1, 0], 'scripts/test-studio-deck-sync-truth.mjs': [1, 0], 'scripts/test-studio-connectors-gdrive-composer.mjs': [1, 0], 'scripts/test-studio-my-companions-wiring.mjs': [3, 1], 'scripts/test-studio-research-by-level.mjs': [8, 2],
@@ -427,7 +429,7 @@ function oneReadChecks(texts = {}) {
   for (const rel of git('grep', '-l', '-E', '-e', 'STUDIO_UPLOAD_(FORMATS_NARROW|TEXT_FORMATS)', '--', 'app', 'hooks', 'components', 'lib').split('\n').filter(Boolean)) assert.ok([LIB, CHAT].includes(rel), `${rel}: only the lib (and the composer's marked comment) name the flags`)
   assert.equal((texts[CHAT] ?? read(CHAT)).split('\n').filter(l => l.includes('STUDIO_UPLOAD_FORMATS_NARROW')).length, 1, 'the composer names the narrow flag once, in the comment of its spread; the text flag not at all')
   assert.equal((texts[CHAT] ?? read(CHAT)).includes('STUDIO_UPLOAD_TEXT_FORMATS'), false, 'the composer does not name the text flag')
-  for (const rel of ['hooks/use-file-upload.ts', 'lib/file-validation.ts']) assert.equal((texts[rel] ?? read(rel)).includes('studio-upload-formats'), false, `${rel}: the upload hook and the validator do not know the lib`)
+  for (const rel of ['hooks/use-file-upload.ts', 'lib/file-validation.ts']) assert.equal((rel === 'lib/file-validation.ts' ? undo118UploadFormats(rel, texts[rel] ?? read(rel)) : (texts[rel] ?? read(rel))).includes('studio-upload-formats'), false, `${rel}: the upload hook and the validator do not know the lib`) // PIECE-118-UPLOAD-FORMATS
 }
 
 // ============================================================================================================================================
@@ -446,6 +448,7 @@ await check('F. scope, in three states (the pure head, a gate-style merge, a PR-
   for (const label of labels) { try { scopeChecks(states[label]) } catch (error) { error.message = `${label}: ${error.message}`; throw error } }
 })
 await check('G. one literal env read per flag, only in the lib; nothing else knows the lib', () => oneReadChecks())
+await check('I. uploadFormatMatrix (Piece 118): legacy .doc/.ppt/.xls/.rtf rejected on picker, drop, and upload admission before storage; valid docs/images/size checks and switch-OFF parity preserved', () => uploadFormatMatrix()) // PIECE-118-UPLOAD-FORMATS
 if (sink.pickers) {
   const flagOff = [...new Set(sink.pickers.map(([a, b]) => `${a.slice(0, 12)}/${b.slice(0, 12)}`))], dropsOff = [...new Set(sink.traces.map(([a, b]) => `${a.slice(0, 12)}/${b.slice(0, 12)}`))]
   console.log(`flag off: picker markup sha256 (dev / this) ${flagOff.join(' ')}; ${sink.traces.length} drop traces (dev / this), all equal: ${sink.traces.every(([a, b]) => a === b)}`)

@@ -22,6 +22,7 @@ import ts from 'typescript'
 import { serviceUrl } from './service-url-harness.mjs'
 import * as registry from './studio-later-changes.mjs'
 import * as S from './studio-upload-session-token-strip.mjs'
+import { undo118UploadFormats } from './studio-118-upload-formats-strip.mjs' // PIECE-118-UPLOAD-FORMATS
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const { BASE_COMMIT, stripUploadSessionToken } = S
@@ -564,7 +565,7 @@ function hookWorld({ source = hookMine, hookEnv = {}, props = {}, onRequest, cre
   const deps = {
     react,
     '@/hooks/use-toast': { useToast: () => ({ toast() {} }) },
-    '@/lib/file-validation': sub(read('lib/file-validation.ts')),
+    '@/lib/file-validation': sub(read('lib/file-validation.ts'), { '@/lib/studio-upload-formats': sub(read('lib/studio-upload-formats.ts')) }),
     '@/lib/config': { getKnowledgeServiceUrl: () => `${RESEARCHER_BASE}/`, uploadConfig: { maxFiles: 5 } },
     '@/lib/upload-status': sub(read('lib/upload-status.ts')),
     '@/lib/researcher-ingest-status-auth': authLib,
@@ -863,7 +864,7 @@ for (const shell of [undefined, 'true']) {
   ok(registry.LATER_ENV_BLOCKS.includes(BLOCK), 'registered')
   // the strip: the base's files back, byte for byte, read through the registry on BOTH sides
   for (const rel of [...S.UPLOAD_SESSION_TOKEN_APP_FILES, ...S.UPLOAD_SESSION_TOKEN_PIN_FILES, S.UPLOAD_SESSION_TOKEN_FIXTURE, ENVFILE]) {
-    const now = registry.stripLaterChanges(rel, read(rel))
+    const now = registry.stripLaterChanges(rel, undo118UploadFormats(rel, read(rel))) // PIECE-118-UPLOAD-FORMATS
     ok(!S.UPLOAD_SESSION_TOKEN_MARKER_RE.test(now) && !now.includes(S.UPLOAD_SESSION_TOKEN_PIN_MARK) && !now.includes('k06_mint_and_verify'), `${rel}: none of this change's lines left after the registry`)
     eq(registry.stripLaterChanges(rel, now), now, `${rel}: idempotent`)
     const base = baseText(rel)
