@@ -1383,38 +1383,84 @@ await check('10. PublishDialog shows 128-char error without truncating/submittin
   assert.equal(wizAfter.props.progress?.[0]?.detail, TOO_LONG_ERR)
   assert.equal(wizFetches.some((f) => f.url === '/api/publish' && f.method === 'POST'), false, 'runWizard must not POST >128 passcode')
 
-  // 10h & 10i (CA2-2438 §A #1): Rotate response with NO frozenCopy: true (absent or false, i.e. switch OFF)
-  // MUST re-baseline staleness via stalenessAfterResnapshot(data.deck) and update currentSlideCount!
+  // 10h, 10i, 10j, 10k (CA2-2438 §A #1 + REPAIR-GEMINI-C.md):
+  // - Non-frozen rotate (frozenCopy absent or false): re-baselines staleness via
+  //   stalenessAfterResnapshot(data.deck) AND updates currentSlideCount to data.deck.slideCount
+  //   (uses DISTINCT pre-rotate count 6 vs published 4 vs post-rotate 9 so omitting
+  //   setCurrentSlideCount fails red!), including when snapshotDeleted is false (cleanup warning preserved).
+  // - Failed rotate (HTTP 500): leaves BOTH staleness AND prior currentSlideCount untouched.
   for (const scenario of [
     {
-      name: 'frozenCopy absent with sourceUpdatedAt -> current & slideCount updated',
+      name: 'frozenCopy absent with sourceUpdatedAt -> current & distinct slideCount 9 updated',
+      rotateStatus: 200,
       rotateBody: {
-        deck: { ...liveDeck, slug: 'slug-off-1', snapshotPresentationId: 'snap-off-1', slideCount: 7, sourceUpdatedAt: '2027-01-02T00:00:00.000Z', version: 2 },
+        deck: { ...liveDeck, slug: 'slug-off-1', snapshotPresentationId: 'snap-off-1', slideCount: 9, sourceUpdatedAt: '2027-01-02T00:00:00.000Z', version: 2 },
         snapshotDeleted: true,
       },
       expectStale: false,
       expectUnknown: false,
+      expectCleanupPending: false,
+      expectSlideCount: 9,
+      expectDeltaText: null,
+      expectToastTitle: 'Link rotated',
     },
     {
-      name: 'frozenCopy: false with sourceUpdatedAt: null -> unknown & slideCount updated',
+      name: 'frozenCopy: false with sourceUpdatedAt: null -> unknown & distinct slideCount 9 updated',
+      rotateStatus: 200,
       rotateBody: {
-        deck: { ...liveDeck, slug: 'slug-off-2', snapshotPresentationId: 'snap-off-2', slideCount: 7, sourceUpdatedAt: null, version: 2 },
+        deck: { ...liveDeck, slug: 'slug-off-2', snapshotPresentationId: 'snap-off-2', slideCount: 9, sourceUpdatedAt: null, version: 2 },
         snapshotDeleted: true,
         frozenCopy: false,
       },
       expectStale: false,
       expectUnknown: true,
+      expectCleanupPending: false,
+      expectSlideCount: 9,
+      expectDeltaText: null,
+      expectToastTitle: 'Link rotated',
+    },
+    {
+      name: 'non-frozen rotate with snapshotDeleted: false -> re-baselines & preserves cleanup warning',
+      rotateStatus: 200,
+      rotateBody: {
+        deck: { ...liveDeck, slug: 'slug-off-3', snapshotPresentationId: 'snap-off-3', slideCount: 9, sourceUpdatedAt: '2027-01-02T00:00:00.000Z', version: 2 },
+        snapshotDeleted: false,
+        pendingCleanupCount: 1,
+        cleanupError: CLEANUP_ERR,
+      },
+      expectStale: false,
+      expectUnknown: false,
+      expectCleanupPending: true,
+      expectSlideCount: 9,
+      expectDeltaText: null,
+      expectToastTitle: CLEANUP_ERR,
+    },
+    {
+      name: 'failed rotation (HTTP 500) -> leaves staleness AND prior currentSlideCount (6) untouched',
+      rotateStatus: 500,
+      rotateBody: { error: 'Layout service unavailable' },
+      expectStale: true,
+      expectUnknown: false,
+      expectCleanupPending: false,
+      expectSlideCount: 6,
+      expectDeltaText: 'Published 4 slides · deck now has 6',
+      expectToastTitle: 'Failed to rotate link',
     },
   ]) {
+    const scenarioToasts = []
     const offFetch = async (url, init = {}) => {
       if (String(url).includes('?checkStale=1')) {
-        return { ok: true, json: async () => ({ deck: liveDeck, staleness: 'stale', isStale: true, currentSlideCount: 7 }) }
+        return { ok: true, json: async () => ({ deck: liveDeck, staleness: 'stale', isStale: true, currentSlideCount: 6 }) }
       }
       if (String(url).includes('/by-session/')) {
         return { ok: true, json: async () => ({ deck: liveDeck }) }
       }
       if (String(url).endsWith('/rotate') && init.method === 'POST') {
-        return { ok: true, json: async () => scenario.rotateBody }
+        return {
+          ok: scenario.rotateStatus >= 200 && scenario.rotateStatus < 300,
+          status: scenario.rotateStatus,
+          json: async () => scenario.rotateBody,
+        }
       }
       return { ok: true, json: async () => ({}) }
     }
@@ -1446,7 +1492,7 @@ await check('10. PublishDialog shows 128-char error without truncating/submittin
           useP2ManageFacts: () => ({ questions: null, narration: null }),
         },
         '@/components/publish/floating-presenter-tile': { PublishCompanionOptInSwitches: 'PublishCompanionOptInSwitches' },
-        '@/hooks/use-toast': { useToast: () => ({ toast: () => {} }) },
+        '@/hooks/use-toast': { useToast: () => ({ toast: (t) => scenarioToasts.push(t) }) },
         '@/hooks/use-copy-to-clipboard': { useCopyToClipboard: () => ({ copied: false, copy: async () => true }) },
       },
     })
@@ -1455,7 +1501,7 @@ await check('10. PublishDialog shows 128-char error without truncating/submittin
     await tick()
     let offTree = rtOff.render(offMod.PublishDialog, props)
     assert.ok(textOf(offTree).includes('This deck has changed since you published it'), `${scenario.name}: stale before rotate`)
-    assert.ok(textOf(offTree).includes('Published 4 slides · deck now has 7'), `${scenario.name}: slide delta before rotate`)
+    assert.ok(textOf(offTree).includes('Published 4 slides · deck now has 6'), `${scenario.name}: distinct pre-rotate slide delta (4 vs 6) visible`)
 
     const armBtn = flat(offTree).find((n) => n.type === 'Button' && n.props?.title?.includes('Mint a new link'))
     armBtn.props.onClick()
@@ -1465,27 +1511,55 @@ await check('10. PublishDialog shows 128-char error without truncating/submittin
     await tick()
     offTree = rtOff.render(offMod.PublishDialog, props)
 
+    const renderedText = textOf(offTree)
     assert.equal(
-      textOf(offTree).includes('This deck has changed since you published it'),
+      renderedText.includes('This deck has changed since you published it'),
       scenario.expectStale,
-      `${scenario.name}: stale banner must clear after non-frozen rotate`,
+      `${scenario.name}: staleness state after rotate`,
     )
     assert.equal(
-      textOf(offTree).includes('Published 4 slides · deck now has 7'),
-      false,
-      `${scenario.name}: old slide delta must clear once currentSlideCount updates to rotated deck`,
-    )
-    assert.equal(
-      textOf(offTree).includes('verify whether the published copy is up to date'),
+      renderedText.includes('verify whether the published copy is up to date'),
       scenario.expectUnknown,
       `${scenario.name}: unknown freshness verdict must match stalenessAfterResnapshot(data.deck)`,
     )
-    // Open Republish wizard to confirm currentSlideCount was updated to 7 (data.deck.slideCount)
+    if (scenario.expectDeltaText) {
+      assert.ok(renderedText.includes(scenario.expectDeltaText), `${scenario.name}: expected slide delta kept`)
+    } else {
+      assert.equal(renderedText.includes('deck now has'), false, `${scenario.name}: no stale slide delta after count updated to 9`)
+    }
+    assert.equal(
+      renderedText.includes(CLEANUP_ERR),
+      scenario.expectCleanupPending,
+      `${scenario.name}: cleanup warning banner state`,
+    )
+    assert.equal(
+      Boolean(flat(offTree).find((n) => n.type === 'Button' && textOf(n).includes('Retry removal'))),
+      scenario.expectCleanupPending,
+      `${scenario.name}: Retry removal button state`,
+    )
+    assert.equal(
+      scenarioToasts.some((t) => t.title === scenario.expectToastTitle),
+      true,
+      `${scenario.name}: expected toast "${scenario.expectToastTitle}"`,
+    )
+    if (scenario.expectCleanupPending) {
+      assert.equal(
+        scenarioToasts.some((t) => t.title === 'Link rotated'),
+        false,
+        `${scenario.name}: must not show premature Link rotated toast when cleanup failed`,
+      )
+    }
+
+    // Open Republish wizard to confirm exact currentSlideCount (9 on non-frozen rotate, 6 preserved on failed rotate)
     const republishBtn = flat(offTree).find((n) => n.type === 'Button' && textOf(n).includes('Republish'))
     republishBtn.props.onClick()
     offTree = rtOff.render(offMod.PublishDialog, props)
     const offWiz = flat(offTree).find((n) => n.type === 'PublishWizard')
-    assert.equal(offWiz.props.slideCount, 7, `${scenario.name}: currentSlideCount updated from rotated deck`)
+    assert.equal(
+      offWiz.props.slideCount,
+      scenario.expectSlideCount,
+      `${scenario.name}: currentSlideCount must equal ${scenario.expectSlideCount}`,
+    )
   }
 })
 
