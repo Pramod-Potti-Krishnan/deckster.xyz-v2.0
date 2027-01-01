@@ -11,6 +11,16 @@ import { layoutServerAuthHeaders } from '@/lib/layout-server-auth' // ROW5-SERVE
 
 export { getLayoutServiceBaseUrl }
 
+export const STUDIO_FROZEN_ROTATION_FLAG = 'STUDIO_FROZEN_ROTATION_ENABLED'
+
+/** Exact "true" server-side gate (default OFF). Always false in browser contexts. */
+export function isStudioFrozenRotationEnabled(
+  env: Record<string, string | undefined> | null | undefined = process.env,
+): boolean {
+  if (typeof window !== 'undefined') return false
+  return Boolean(env && env[STUDIO_FROZEN_ROTATION_FLAG] === 'true')
+}
+
 function cleanPublishOwnerUserId(ownerUserId?: string | null): string | null {
   if (typeof ownerUserId !== 'string') return null
   const owner = ownerUserId.trim()
@@ -60,6 +70,53 @@ export async function snapshotPresentation(
   } catch (error) {
     if (error instanceof ServiceUrlConfigError) throw error
     console.error('[Publish] Snapshot request error:', error)
+    return null
+  }
+}
+
+/**
+ * Copy an existing write-locked publish snapshot into a new frozen snapshot ID
+ * without reading the editable draft deck (Piece 052).
+ * POST /api/publish/copy -> {"snapshot_id", "source_id"}
+ */
+export async function copyPublishedSnapshot(
+  snapshotId: string,
+  ownerUserId?: string,
+): Promise<SnapshotResult | null> {
+  try {
+    const owner = cleanPublishOwnerUserId(ownerUserId)
+    if (!owner) {
+      console.error('[Publish] Frozen snapshot copy refused: missing or invalid owner')
+      return null
+    }
+    const serverAuth = layoutServerAuthHeaders()
+    const serviceToken =
+      serverAuth['X-Layout-Service-Token'] ||
+      (typeof window === 'undefined' ? process.env.LAYOUT_SERVICE_TOKEN?.trim() : '') ||
+      ''
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Deckster-User-Id': owner,
+      ...(serviceToken ? { 'X-Layout-Service-Token': serviceToken } : {}),
+    }
+    const response = await fetch(
+      `${getLayoutServiceBaseUrl()}/api/publish/copy`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ snapshot_id: snapshotId }),
+      }
+    )
+    if (!response.ok) {
+      console.error('[Publish] Frozen snapshot copy failed:', response.status, await response.text().catch(() => ''))
+      return null
+    }
+    const data = await response.json()
+    if (!data?.snapshot_id) return null
+    return { snapshotId: data.snapshot_id, sourceId: data.source_id ?? snapshotId }
+  } catch (error) {
+    if (error instanceof ServiceUrlConfigError) throw error
+    console.error('[Publish] Frozen snapshot copy request error:', error)
     return null
   }
 }

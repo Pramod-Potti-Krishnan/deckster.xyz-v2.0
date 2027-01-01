@@ -6,10 +6,12 @@ import { authOptions } from '@/lib/auth-options';
 import { prisma } from '@/lib/prisma';
 import { generateSlug } from '@/lib/publish/slug';
 import {
+  copyPublishedSnapshot,
   deletePresentationSnapshot,
   getPresentationUpdatedAt,
   getPresentationUpdatedAtWithRetry,
   getSnapshotSlideCountWithRetry,
+  isStudioFrozenRotationEnabled,
   resolveStalenessBaseline,
   retryDeleteStaleSnapshots,
   snapshotPresentation,
@@ -73,6 +75,123 @@ export async function POST(
         { error: 'Forbidden' },
         { status: 403 }
       );
+    }
+
+    const frozenRotation =
+      typeof isStudioFrozenRotationEnabled === 'function'
+        ? isStudioFrozenRotationEnabled()
+        : process.env.STUDIO_FROZEN_ROTATION_ENABLED === 'true';
+    if (frozenRotation) {
+      if (existing.revokedAt) {
+        return NextResponse.json(
+          { error: 'This deck is unpublished. Republish it first.' },
+          { status: 409 }
+        );
+      }
+
+      // Mandatory copy work requires explicit configuration before any dispatch or persistence.
+      getLayoutServiceBaseUrl();
+
+      // Copy ONLY the frozen published snapshot (never read the live draft deck).
+      const snapshot = await copyPublishedSnapshot(existing.snapshotPresentationId, user.id);
+      if (!snapshot) {
+        return NextResponse.json(
+          { error: 'Failed to copy the published presentation. Please try again.' },
+          { status: 502 }
+        );
+      }
+
+      const oldSnapshotId = existing.snapshotPresentationId;
+      const carriedStale = await retryDeleteStaleSnapshots(existing.staleSnapshotIds, existing.id, user.id);
+      const willReapOld = Boolean(oldSnapshotId && oldSnapshotId !== snapshot.snapshotId);
+      const stagedStale = willReapOld
+        ? Array.from(new Set([...carriedStale, oldSnapshotId]))
+        : carriedStale;
+
+      // Under the existing version-CAS, swap slug + snapshotPresentationId while
+      // preserving title, sourcePresentationId, sourceUpdatedAt (baseline), and slideCount.
+      let swapCount = 0;
+      for (let attempt = 0; attempt < 5 && swapCount === 0; attempt++) {
+        try {
+          const res = await prisma.publishedDeck.updateMany({
+            where: { id: existing.id, version: existing.version },
+            data: {
+              slug: generateSlug(),
+              snapshotPresentationId: snapshot.snapshotId,
+              staleSnapshotIds: stagedStale,
+              qaCorpusStatus: existing.qaEnabled ? 'needs_rebuild' : 'none',
+              qaCorpusVersion: null,
+              ...(isLegacyCorpusStatus(existing.qaCorpusStatus) ? { qaAutoAnswer: false } : {}),
+              version: { increment: 1 },
+            },
+          });
+          swapCount = res.count;
+          if (swapCount === 0) {
+            const { ok } = await deletePresentationSnapshot(snapshot.snapshotId, user.id);
+            if (!ok) {
+              await prisma.publishedDeck.update({
+                where: { id: existing.id },
+                data: { staleSnapshotIds: { push: snapshot.snapshotId }, version: { increment: 1 } },
+              }).catch(() => {});
+            }
+            return NextResponse.json(
+              { error: 'Publish state changed, please retry' },
+              { status: 409 }
+            );
+          }
+        } catch (error: any) {
+          if (error?.code !== 'P2002') throw error;
+        }
+      }
+
+      if (swapCount === 0) {
+        const { ok } = await deletePresentationSnapshot(snapshot.snapshotId, user.id);
+        if (!ok) {
+          await prisma.publishedDeck.update({
+            where: { id: existing.id },
+            data: { staleSnapshotIds: { push: snapshot.snapshotId }, version: { increment: 1 } },
+          }).catch(() => {});
+        }
+        return NextResponse.json(
+          { error: 'Failed to rotate link. Please try again.' },
+          { status: 500 }
+        );
+      }
+
+      let snapshotDeleted = true;
+      if (willReapOld) {
+        const { ok } = await deletePresentationSnapshot(oldSnapshotId, user.id);
+        snapshotDeleted = ok;
+        if (ok) {
+          const fresh = await prisma.publishedDeck.findUnique({ where: { id: existing.id } });
+          if (fresh && fresh.staleSnapshotIds.includes(oldSnapshotId)) {
+            await prisma.publishedDeck.updateMany({
+              where: { id: existing.id, version: fresh.version },
+              data: {
+                staleSnapshotIds: fresh.staleSnapshotIds.filter((sid) => sid !== oldSnapshotId),
+                version: { increment: 1 },
+              },
+            }).catch(() => {});
+          }
+        }
+      }
+
+      const updated = await prisma.publishedDeck.findUnique({ where: { id: existing.id } });
+      if (!updated) {
+        return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+      }
+      const remainingStale = Array.isArray(updated.staleSnapshotIds)
+        ? updated.staleSnapshotIds.length
+        : 0;
+      if (remainingStale > 0) snapshotDeleted = false;
+
+      return NextResponse.json({
+        deck: serializePublishedDeck(updated, linkOriginOf(req)),
+        snapshotDeleted,
+        frozenCopy: true,
+        pendingCleanupCount: remainingStale,
+        ...(!snapshotDeleted ? { cleanupError: 'Old access may still work. Retry removal.' } : {}),
+      });
     }
 
     // Re-snapshot the SOURCE deck so the old snapshot id stops resolving.

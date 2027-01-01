@@ -10,6 +10,7 @@ import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { strip020OwnerChain } from './studio-020-owner-chain-strip.mjs'
+import { strip052FrozenLink } from './studio-052-frozen-link-strip.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -413,7 +414,7 @@ await check('6. studio-020-owner-chain-strip.mjs restores ALL 5 modified Studio 
     'app/api/publish/[slug]/rotate/route.ts',
     'lib/textlabs-client.ts',
   ]) {
-    const cur = read(rel)
+    const cur = strip052FrozenLink(rel, read(rel))
     const orig = git('show', `${base}:${rel}`)
     const stripped = strip020OwnerChain(rel, cur)
     assert.equal(stripped, orig, `${rel} strip mismatch against ${base}`)
