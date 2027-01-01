@@ -765,8 +765,9 @@ export function PresentationViewer({
   const slideContainerRef = useRef<HTMLDivElement>(null)
   const { toast } = useToast()
   const [isEditMode, setIsEditMode] = useState(false)
+  const studioBuildGuardEnabled = process.env.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED === 'true'
   const BUILD_MUTATING_REASON = 'Available when the build ends.'
-  const buildMutating = Boolean(isBuildMutating || isGenerating)
+  const buildMutating = studioBuildGuardEnabled && Boolean(isBuildMutating || isGenerating)
   const isBuildMutatingRef = useRef(buildMutating)
   isBuildMutatingRef.current = buildMutating
   const isEditModeRef = useRef(isEditMode)
@@ -1760,7 +1761,7 @@ export function PresentationViewer({
     templateModeOn,
     slideMutationPending: isSlideMutationPending,
     tabPausedHint: studioTabPausedHint,
-    building: buildMutating,
+    building: buildMutating || Boolean(isGenerating),
     disabledReasons: STUDIO_DISABLED_REASONS_ENABLED,
   })
   const railAddSlide = railAddSlideGate && addSlideV2Settings
@@ -2058,7 +2059,7 @@ export function PresentationViewer({
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!iframeRef.current) return
-      if (isGenerating || isBuildMutatingRef.current) return
+      if (isGenerating && !isBuildMutatingRef.current) return
       if (studioShell && !shouldHandleStudioCanvasShortcut(e)) return
 
       // Only handle if not in an input/textarea
@@ -2074,6 +2075,21 @@ export function PresentationViewer({
           e.preventDefault()
           postCommand(presentFrameRef.current, command)
         }
+        return
+      }
+
+      // Piece 054 (Row 5): let arrows and Escape pass through before the build-write guard;
+      // block only editing shortcuts (E, G, B, Ctrl/Cmd+S) while locked.
+      if (
+        isBuildMutatingRef.current
+        && (
+          ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S'))
+          || e.key === 'e' || e.key === 'E'
+          || e.key === 'g' || e.key === 'G'
+          || e.key === 'b' || e.key === 'B'
+        )
+      ) {
+        e.preventDefault()
         return
       }
 
@@ -5335,7 +5351,7 @@ export function PresentationViewer({
         iframeRef={iframeRef}
         viewerOrigin={VIEWER_ORIGIN}
       />}
-      {STUDIO_VERSION_HISTORY_V2_ENABLED && VIEWER_ORIGIN && !LAYOUT_URL_CONFIG_ERROR && <VersionHistoryPanelV2 isOpen={versionHistoryV2Open} onClose={() => setVersionHistoryV2Open(false)} iframeRef={iframeRef} viewerOrigin={VIEWER_ORIGIN} deckKey={approvedIframeNavigationUrl} building={buildMutating} buildingReason={BUILD_MUTATING_REASON} canRestore={() => !isBuildMutatingRef.current} studio={studioShell} />}{/* VERSION-HISTORY-V2: the profile menu opens it; the old panel above stays unreachable */}
+      {STUDIO_VERSION_HISTORY_V2_ENABLED && VIEWER_ORIGIN && !LAYOUT_URL_CONFIG_ERROR && <VersionHistoryPanelV2 isOpen={versionHistoryV2Open} onClose={() => setVersionHistoryV2Open(false)} iframeRef={iframeRef} viewerOrigin={VIEWER_ORIGIN} deckKey={approvedIframeNavigationUrl} building={studioBuildGuardEnabled ? buildMutating : Boolean(isGenerating)} buildingReason={studioBuildGuardEnabled ? BUILD_MUTATING_REASON : undefined} canRestore={studioBuildGuardEnabled ? () => !isBuildMutatingRef.current : undefined} studio={studioShell} />}{/* VERSION-HISTORY-V2: the profile menu opens it; the old panel above stays unreachable */}
 
       {/* Presentation Settings Panel (Footer, Logo) */}
       {VIEWER_ORIGIN && !LAYOUT_URL_CONFIG_ERROR && <PresentationSettingsPanel

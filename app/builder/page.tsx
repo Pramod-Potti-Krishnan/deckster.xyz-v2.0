@@ -1861,8 +1861,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const [templateReuseAwaitingInput, setTemplateReuseAwaitingInput] = useState(false)
   const [isGeneratingStrawman, setIsGeneratingStrawman] = useState(false)
   const isGeneratingFinalRef = useRef(false)
+  const studioBuildGuardEnabled = process.env.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED === 'true'
   const BUILD_MUTATING_REASON = 'Available when the build ends.'
-  const BUILD_MUTATING_PHASES = new Set<string>(['planning', 'building', 'qa', 'finalizing'])
+  const BUILD_MUTATING_PHASES = new Set<string>(['building', 'qa', 'finalizing'])
   const BUILD_SETTLED_PHASES = new Set<string>(['stopped', 'paused', 'error', 'complete'])
   const isBuildMutatingRef = useRef(false)
   // Build Narration: the WS hook's options are constructed before the
@@ -2680,6 +2681,33 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         return
       }
 
+      if (process.env.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED === 'true') {
+        if (message.type === 'sync_response') {
+          const syncPayload = message.payload as { current_state?: string; presentation_url?: string | null; build_state?: { phase?: unknown } | null } | null | undefined
+          const hasBuildState = Boolean(
+            syncPayload?.build_state && typeof syncPayload.build_state === 'object' && typeof syncPayload.build_state.phase === 'string' && syncPayload.build_state.phase.length > 0,
+          )
+          const hasFinishedDeck = Boolean(
+            syncPayload?.presentation_url && (syncPayload.current_state === 'CONTENT_GENERATED' || syncPayload.current_state === 'COMPLETE'),
+          )
+          if (!hasBuildState && !hasFinishedDeck) {
+            setIsGeneratingFinal(false)
+            setIsGeneratingStrawman(false)
+            setTemplateReuseAwaitingInput(false)
+          }
+          return
+        }
+        if (
+          message.type === 'action_request'
+          || (message.type === 'slide_update' && !message.payload?.is_blank)
+          || message.type === 'presentation_url'
+          || (message.type === 'chat_message' && (message.payload as { ephemeral?: boolean })?.ephemeral !== true)
+          || (message.type === 'status_update' && (message.payload.status === 'idle' || message.payload.status === 'complete' || message.payload.status === 'error'))
+        ) {
+          setIsGeneratingStrawman(false)
+        }
+      }
+
       // Terminal build frames apply to ordinary and template builds alike.
       // Restricting this guard to activeTemplate left the optimistic progress
       // pulse stuck forever when a regular Slide Builder run ended in error.
@@ -3356,6 +3384,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     // no longer ends the stopped build, so Resume stays.
     keepStoppedOnFinalUrl: process.env.NEXT_PUBLIC_STUDIO_BUILD_RESUME_FIX === 'true',
     endUnbackedBuild: process.env.NEXT_PUBLIC_STUDIO_BUILD_FAILURE_END === 'true', // BUILD-FAILURE-END (default off): a status-only "building" ends when Director's turn closes with a chat message and no build frame
+    buildGuardEnabled: process.env.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED === 'true',
   })
 
   const { showOutlinePreview, onNativeBuildPhase, cancelOutlinePreview } = useStudioOutlinePreview({
@@ -3496,44 +3525,71 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     && !templateModeOn && !templateModeSourcePresentationUrl
     && !hasStudioPartialStageVersionIntent(studioPartialVersionIntentRef.current, studioPartialAuthority, buildNarration.buildId))
   // Piece 054: explicit build-write guard for the displayed session, independent of the legacy overlay.
-  // Stays active through planning, building, QA, finalizing, partial filling, active generation, and outstanding Stop/Resume
-  // until confirmed server stop, error, or completion.
+  // Gated strictly on NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED === 'true' (off as shipped).
+  // Stays active from plan acceptance through outline generation, building, QA, finalizing, partial filling,
+  // active generation, outstanding Stop/Resume, and paused while a slide is still running/landing,
+  // until confirmed server stop, settled pause, error, completion, reconnect reconciliation, or Stop timeout.
   const displayedBuildSessionId = currentSessionId || wsSessionId || null
   const buildSessionCommitted = !currentSessionId
     || currentSessionIdRef.current === currentSessionId
     || currentSessionIdRef.current === null
   const buildMatchesDisplayedSession = buildSessionCommitted
     && (!displayedBuildSessionId || !wsSessionId || wsSessionId === displayedBuildSessionId)
+  const buildGuardStopReleased = Boolean(
+    studioBuildGuardEnabled
+    && effectiveBuildNarrationEnabled
+    && buildNarration.guardReleasedByStopTimeout,
+  )
+  const pausedSlideRunning = buildMatchesDisplayedSession
+    && effectiveBuildNarrationEnabled
+    && buildNarration.phase === 'paused'
+    && Object.values(buildNarration.slideStates ?? {}).some((state) => state === 'building' || state === 'qa')
   const narrationSettledForDisplayedSession = buildMatchesDisplayedSession
     && effectiveBuildNarrationEnabled
     && BUILD_SETTLED_PHASES.has(buildNarration.phase)
+    && !pausedSlideRunning
     && buildNarration.control !== 'stop_requested'
     && buildNarration.control !== 'resume_requested'
     && buildNarration.control !== 'pause_requested'
-  const activeGenerationMutating = buildMatchesDisplayedSession && (
-    ((isGeneratingFinal || isGeneratingStrawman) && !narrationSettledForDisplayedSession)
-    || (currentStatus?.status === 'generating' && !narrationSettledForDisplayedSession)
+  const deckStatus = currentStatus && currentStatus.source !== 'slide_progress' ? currentStatus : null
+  const hasDeckWorkingStatus = deckStatus?.status === 'thinking' || deckStatus?.status === 'generating'
+  const activeGenerationMutating = buildMatchesDisplayedSession && !narrationSettledForDisplayedSession && (
+    isGeneratingFinal
+    || isGeneratingStrawman
+    || deckStatus?.status === 'generating'
   )
+  const planningMutating = buildMatchesDisplayedSession
+    && effectiveBuildNarrationEnabled
+    && buildNarration.phase === 'planning'
+    && (hasDeckWorkingStatus || isGeneratingFinal || isGeneratingStrawman)
   const buildStopPending = buildMatchesDisplayedSession
     && effectiveBuildNarrationEnabled
     && (buildNarration.control === 'stop_requested' || buildNarration.control === 'resume_requested')
   const buildPhaseMutating = buildMatchesDisplayedSession
     && effectiveBuildNarrationEnabled
-    && BUILD_MUTATING_PHASES.has(buildNarration.phase)
+    && (BUILD_MUTATING_PHASES.has(buildNarration.phase) || planningMutating || pausedSlideRunning)
   const buildPartialFilling = buildMatchesDisplayedSession
     && (narrationCenterStage === 'final_fill' || studioPartialPending)
     && !narrationSettledForDisplayedSession
-  const isBuildMutating = activeGenerationMutating || buildStopPending || buildPhaseMutating || buildPartialFilling
+    && (!effectiveBuildNarrationEnabled || (
+      buildNarration.phase !== 'idle'
+      && buildNarration.phase !== 'awaiting_user'
+      && buildNarration.phase !== 'strawman'
+    ))
+  const isBuildMutating = studioBuildGuardEnabled
+    && !buildGuardStopReleased
+    && (activeGenerationMutating || buildStopPending || buildPhaseMutating || buildPartialFilling)
   isBuildMutatingRef.current = isBuildMutating
   const prevBuildSettledRef = useRef(false)
   useEffect(() => {
-    const enteredSettled = narrationSettledForDisplayedSession && !prevBuildSettledRef.current
-    prevBuildSettledRef.current = narrationSettledForDisplayedSession
+    const settledOrReleased = studioBuildGuardEnabled && (narrationSettledForDisplayedSession || buildGuardStopReleased)
+    const enteredSettled = settledOrReleased && !prevBuildSettledRef.current
+    prevBuildSettledRef.current = settledOrReleased
     if (!enteredSettled) return
     setIsGeneratingFinal(false)
     setIsGeneratingStrawman(false)
     setTemplateReuseAwaitingInput(false)
-  }, [narrationSettledForDisplayedSession])
+  }, [studioBuildGuardEnabled, narrationSettledForDisplayedSession, buildGuardStopReleased])
   // MULTITAB J2 P1 (flag NEXT_PUBLIC_STUDIO_DECK_CHANGED_NOTICE, default off): "This deck changed in another tab". Reload deck is the
   // deck-mutation reload that already exists (a new refresh token on the viewer URL + the rail's inventory re-read); it runs only on the
   // user's click. Off: the hook creates no channel, listener or request and the notice renders nothing.
@@ -4383,7 +4439,6 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }
 
   const handleSlideComposerAccepted = useCallback((job: SlideComposeAcceptedJob) => {
-    if (isBuildMutatingRef.current) return
     const isCurrentSession = captureStudioSlideComposeSessionOwner()
     if (studioShell && (!isCurrentSession() || job.request.session_id !== questionSubmissionScopeRef.current.sessionId)) return
     const isCurrentOwner = captureStudioSlideComposeOwner()
@@ -5228,7 +5283,11 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   })
 
   const studioFormatBusy = templateModeOn || generationPanel.isOpen || generationPanel.isGenerating
-    || isBuildMutating || templateBlueprintSaving || templateReuseAwaitingInput
+    || (studioBuildGuardEnabled
+      ? isBuildMutating
+      : (isGeneratingFinal || isGeneratingStrawman
+        || (buildNarration.active && !['idle', 'complete'].includes(buildNarration.phase))))
+    || templateBlueprintSaving || templateReuseAwaitingInput
     || Object.values(slideComposeJobs).some(job => job.status === 'building')
     || !studioViewerSafety?.ready || Boolean(studioViewerSafety?.busy || studioViewerSafety?.error)
   const studioFormatScopeRef = useRef({ userId: user?.id, sessionId: currentSessionId,
@@ -7183,9 +7242,12 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         }
 
         // Only now is the build genuinely under way, so only now show the loader.
-        if (action.value === 'accept_strawman') {
+        if (action.value === 'accept_strawman' || (process.env.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED === 'true' && action.value.startsWith('accept_strawman:'))) {
           setIsGeneratingFinal(true)
           console.log('Starting final deck generation - showing loader')
+        }
+        if (process.env.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED === 'true' && (action.value === 'accept_plan' || action.value.startsWith('accept_plan:'))) {
+          setIsGeneratingStrawman(true)
         }
         if (activeTemplate && action.value.startsWith('template_')) {
           setTemplateReuseAwaitingInput(false)

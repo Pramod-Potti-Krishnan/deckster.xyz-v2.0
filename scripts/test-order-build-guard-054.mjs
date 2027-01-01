@@ -1,33 +1,35 @@
-// Piece 054 (E06-2, Lock authoring during a build) — comprehensive 100% offline proof suite.
+// Piece 054 (E06-2, Lock authoring during a build · CA2-2435) — comprehensive 100% offline proof suite.
 // Zero Chrome, zero Playwright, zero next build, zero live network calls.
 //
 // Proves:
-//   1. app/builder/page.tsx: AST-extracted isBuildMutating state machine for the displayed session
-//      (planning, building, qa, finalizing, partial filling, outstanding Stop/Resume, active generation,
-//      cross-session isolation, WS disconnect safety, stoppedUnlock / errorUnlock / completeUnlock),
-//      entry-close useEffect (all mutation panels close on false->true entry), settled-clear useEffect,
-//      and drawer submit / panel open / addSlideV2 / TextBoxFormatPanel / ElementFormatPanel /
-//      SlideGenerationPanel ref guards returning "Available when the build ends.".
-//   2. components/builder/presentation-area.tsx: passes isBuildMutating through cleanly while keeping
-//      isGenerating overlay expression unchanged (independent of overlay), and blocks inline selection/move
-//      callbacks during build without regressing Stop/Resume (028) or viewing chrome.
-//   3. components/presentation-viewer.tsx & components/version-history-panel-v2.tsx:
-//      - buildReadOnly at slide 3 of 6 (isGenerating=false, isBuildMutating=true):
-//        strip navigation (handleGoToSlide) WORKS; rail CRUD + drag-and-drop disabled;
-//        keyboard, chat-command, beginStudioNativeSlideMutation, panel, and restore entries all check
-//        the same current ref (isBuildMutatingRef) and send NOTHING;
-//        direct editing in the frame blocked via bg-transparent guard shield (0 viewing slide pixel changes)
-//        and incoming frame-edit events blocked while save_status acknowledgements stay untouched;
-//        Present & authoring toolbar controls disabled and explain "Available when the build ends.".
-//      - VersionHistoryPanelV2 rendered in mini-React host: history list readable, Restore disabled with
-//        "Available when the build ends.", stale confirm closure blocked synchronously via canRestore ref,
-//        and unlocks cleanly after build ends (stoppedUnlock / complete).
-//   4. Model-free 6-slide build baseline comparison: real WS hook + real useBuildNarration + real page.tsx
-//      wiring compared against peeled ecdeff44 baseline (accepted builder writes, Stop/Resume controls,
-//      save acknowledgements, slide progress match baseline 100%, with 0 authoring writes during build).
-//   5. Negative-control mutants (7 load-bearing guards proven caught RED when weakened).
-//   6. studio-054-build-guard-strip.mjs: exact-once byte-for-byte recovery of ecdeff44 for all 4 product
-//      files, composition with stripStopOnly028 to recover bd57f184, and 0-match drift / 2-match duplicate RED.
+//   0. CA2-2427 OFF parity: NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED absent, 'false', or unrecognized
+//      with ALL other UAT switches ON => isBuildMutating === false and exact pre-054 (ecdeff44) parity
+//      (including Format blocked at outline review and after Stop, Pause, or error; original viewer,
+//      keyboard, narration, and VersionHistoryPanelV2 behavior; 100% byte-identical J7 build transcripts).
+//   1. app/builder/page.tsx: AST-extracted isBuildMutating state machine (with exact 'true'), entry-close
+//      and settled/stop-timeout clear effects, drawer/panel ref guards, displayed-session scoping.
+//   2. components/builder/presentation-area.tsx: pass-through & overlay independence.
+//   3. components/presentation-viewer.tsx & components/version-history-panel-v2.tsx: buildReadOnly &
+//      stoppedUnlock at slide 3 of 6, VersionHistoryPanelV2 real component, exact copy contract.
+//   4. CA2-2435 §C Six Independent Row Proofs (with exact 'true', driving real WS + narration hooks,
+//      real page.tsx handlers, and real PresentationViewer handlers, EACH proving a real edit is
+//      accepted again after unlock):
+//      - Row 1: AI slide on manual deck (slide_progress ignored for guard & narration; planning only locks
+//        with thinking/generating deck status or generating flag; no lock after slide_ready or reload).
+//      - Row 2: Accepted slide job during deck build (handleSlideComposerAccepted retains job, placeholder,
+//        watchdog & poller; dropped slide_ready recovers without a second submit).
+//      - Row 3: Reconnect after build failure while disconnected (sync_response without build_state &
+//        without finished deck releases stale planning/building/qa/finalizing & pending control; reply
+//        with active build_state keeps the guard).
+//      - Row 4: Stop gets no answer ("Director didn't respond" timeout releases guard cleanly without
+//        reporting a successful Stop, clears stale flags, and preserves real progress on later resume).
+//      - Row 5: Arrows & Escape navigation including Present mode; blocks ONLY E, G, B, Ctrl/Cmd+S.
+//      - Row 6: Lock from plan acceptance through outline generation; paused unlocks ONLY after the
+//        last running/landing slide settles.
+//   5. Model-free build write comparison vs baseline (ecdeff44).
+//   6. Negative-control mutants (load-bearing guards proven caught RED when weakened).
+//   7. studio-054-build-guard-strip.mjs: exact-once byte-for-byte recovery of ecdeff44 for all 8
+//      modified files, composition with stripStopOnly028 to recover bd57f184, and drift/duplicate RED.
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -38,19 +40,24 @@ import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { installHostNetworkGuard } from './studio-chat-harness/fake-env.mjs'
+import { installHostNetworkGuard, createEnvironment, START_MS } from './studio-chat-harness/fake-env.mjs'
 import { Root, hostNodes, textOf } from './studio-chat-harness/mini-react.mjs'
 import { createModuleLoader } from './studio-chat-harness/module-loader.mjs'
 import { esmPackages, lucideStub } from './studio-chat-harness/esm-packages.mjs'
+import { BASE_ENV, PROFILES } from './studio-chat-harness/profiles.mjs'
 import { runBuildResumeTranscript } from './studio-chat-harness/build-resume-transcript.mjs'
 import {
   BUILD_GUARD_054_AREA,
   BUILD_GUARD_054_BASE_COMMIT,
+  BUILD_GUARD_054_ENV,
   BUILD_GUARD_054_FILES,
+  BUILD_GUARD_054_HEURISTICS,
+  BUILD_GUARD_054_NARRATION_HOOK,
   BUILD_GUARD_054_PAGE,
   BUILD_GUARD_054_PAIRS,
   BUILD_GUARD_054_VERSIONS_V2,
   BUILD_GUARD_054_VIEWER,
+  BUILD_GUARD_054_WS_HOOK,
   stripBuildGuard054,
 } from './studio-054-build-guard-strip.mjs'
 import { stripStopOnly028 } from './studio-028-stop-only-strip.mjs'
@@ -166,6 +173,7 @@ function loadPureModule(rel, extraGlobals = {}) {
     Set,
     Map,
     Promise,
+    AbortController,
     setTimeout,
     clearTimeout,
     ...extraGlobals,
@@ -178,20 +186,24 @@ const pageSource = readFile(BUILD_GUARD_054_PAGE)
 const areaSource = readFile(BUILD_GUARD_054_AREA)
 const viewerSource = readFile(BUILD_GUARD_054_VIEWER)
 const versionsV2Source = readFile(BUILD_GUARD_054_VERSIONS_V2)
+const wsHookSource = readFile(BUILD_GUARD_054_WS_HOOK)
+const narrationHookSource = readFile(BUILD_GUARD_054_NARRATION_HOOK)
+const heuristicsSource = readFile(BUILD_GUARD_054_HEURISTICS)
+const envExampleSource = readFile(BUILD_GUARD_054_ENV)
 
 const pageAst = parseTsx(pageSource, BUILD_GUARD_054_PAGE)
 const areaAst = parseTsx(areaSource, BUILD_GUARD_054_AREA)
 const viewerAst = parseTsx(viewerSource, BUILD_GUARD_054_VIEWER)
 
 // ============================================================================
-// 1. app/builder/page.tsx — isBuildMutating state machine, panel close & drawers
+// 1. app/builder/page.tsx — isBuildMutating state machine, switch & Format parity
 // ============================================================================
-console.log('1. app/builder/page.tsx: isBuildMutating state machine, panel close & drawer blocks')
+console.log('1. app/builder/page.tsx: switch gating, CA2-2427 OFF parity, isBuildMutating state machine, panel close & drawer blocks')
 
 function buildPageGuardEvaluator(source = pageSource) {
-  const start = source.indexOf('const BUILD_MUTATING_REASON =')
+  const start = source.indexOf('const studioBuildGuardEnabled =')
   const endRef = source.indexOf('const isBuildMutatingRef = useRef(false)', start)
-  assert.ok(start >= 0 && endRef > start, 'BUILD_MUTATING_* constants must exist in page.tsx')
+  assert.ok(start >= 0 && endRef > start, 'studioBuildGuardEnabled + BUILD_MUTATING_* constants must exist in page.tsx')
   const constsBlock = source.slice(start, endRef)
 
   const calcStart = source.indexOf('const displayedBuildSessionId =')
@@ -199,48 +211,194 @@ function buildPageGuardEvaluator(source = pageSource) {
   assert.ok(calcStart >= 0 && calcEnd > calcStart, 'isBuildMutating computation block must exist in page.tsx')
   const calcBlock = source.slice(calcStart, calcEnd)
 
+  const fmtStart = source.indexOf('const studioFormatBusy =')
+  const fmtEnd = source.indexOf('const studioFormatScopeRef =', fmtStart)
+  assert.ok(fmtStart >= 0 && fmtEnd > fmtStart, 'studioFormatBusy computation must exist in page.tsx')
+  const fmtBlock = source.slice(fmtStart, fmtEnd)
+
   const fnSrc = `(function(input) {
     const {
+      env = { NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED: 'true' },
       currentSessionId = 'sess-A',
       wsSessionId = 'sess-A',
       currentSessionIdRef = { current: 'sess-A' },
       effectiveBuildNarrationEnabled = true,
-      buildNarration = { active: false, phase: 'idle', control: 'running' },
+      buildNarration = { active: false, phase: 'idle', control: 'running', slideStates: {} },
       isGeneratingFinal = false,
       isGeneratingStrawman = false,
       currentStatus = null,
       narrationCenterStage = 'default',
       studioPartialPending = false,
+      templateModeOn = false,
+      generationPanel = { isOpen: false, isGenerating: false },
+      templateBlueprintSaving = false,
+      templateReuseAwaitingInput = false,
+      slideComposeJobs = {},
+      studioViewerSafety = { ready: true, busy: false, error: false },
     } = input;
+    const process = { env };
     ${constsBlock}
     ${calcBlock}
+    ${fmtBlock}
     return {
+      studioBuildGuardEnabled,
       BUILD_MUTATING_REASON,
       displayedBuildSessionId,
       buildSessionCommitted,
       buildMatchesDisplayedSession,
+      buildGuardStopReleased,
+      pausedSlideRunning,
       narrationSettledForDisplayedSession,
+      deckStatus,
+      hasDeckWorkingStatus,
       activeGenerationMutating,
+      planningMutating,
       buildStopPending,
       buildPhaseMutating,
       buildPartialFilling,
       isBuildMutating,
+      studioFormatBusy,
     };
   })`
-  return evalTs(fnSrc, { Set, Boolean })
+  return evalTs(fnSrc, { Set, Boolean, Object })
+}
+
+function buildBaselineFormatBusyEvaluator() {
+  const basePage = stripBuildGuard054(BUILD_GUARD_054_PAGE, pageSource)
+  const fmtStart = basePage.indexOf('const studioFormatBusy =')
+  const fmtEnd = basePage.indexOf('const studioFormatScopeRef =', fmtStart)
+  assert.ok(fmtStart >= 0 && fmtEnd > fmtStart, 'baseline ecdeff44 studioFormatBusy must exist')
+  const fmtBlock = basePage.slice(fmtStart, fmtEnd)
+  const fnSrc = `(function(input) {
+    const {
+      buildNarration = { active: false, phase: 'idle', control: 'running', slideStates: {} },
+      isGeneratingFinal = false,
+      isGeneratingStrawman = false,
+      templateModeOn = false,
+      generationPanel = { isOpen: false, isGenerating: false },
+      templateBlueprintSaving = false,
+      templateReuseAwaitingInput = false,
+      slideComposeJobs = {},
+      studioViewerSafety = { ready: true, busy: false, error: false },
+    } = input;
+    ${fmtBlock}
+    return studioFormatBusy;
+  })`
+  return evalTs(fnSrc, { Boolean, Object })
 }
 
 const evalPageGuard = buildPageGuardEvaluator()
+const evalBaselineFormatBusy = buildBaselineFormatBusyEvaluator()
 
-await check('page.tsx isBuildMutating activates across planning, building, qa, finalizing, partial filling, outstanding Stop/Resume, and active generation (independent of legacy overlay)', () => {
+const UAT_OTHER_SETTINGS = {
+  ...BASE_ENV,
+  ...PROFILES.studio,
+  NEXT_PUBLIC_BUILD_NARRATION: 'true',
+  NEXT_PUBLIC_BUILD_CONTROL: 'true',
+  NEXT_PUBLIC_STUDIO_DISABLED_REASONS: 'true',
+  NEXT_PUBLIC_STUDIO_BUILD_RESUME_FIX: 'true',
+  NEXT_PUBLIC_STUDIO_BUILD_FAILURE_END: 'true',
+  NEXT_PUBLIC_STUDIO_ASK_CARD_IDENTITY_ENABLED: 'true',
+  NEXT_PUBLIC_STUDIO_ADD_SLIDE_V2_ENABLED: 'true',
+  NEXT_PUBLIC_STUDIO_SLIDE_REGENERATE_ENABLED: 'true',
+  NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2: 'true',
+  NEXT_PUBLIC_STUDIO_DECK_SYNC_TRUTH: 'true',
+  NEXT_PUBLIC_STUDIO_REPLACE_SLIDE_PICTURE: 'true',
+  NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE: 'true',
+  NEXT_PUBLIC_STUDIO_ADD_SLIDE_STATUS: 'true',
+  NEXT_PUBLIC_STUDIO_CHAT_COMMANDS: 'true',
+  NEXT_PUBLIC_STUDIO_CHAT_CLEAN: 'true',
+  NEXT_PUBLIC_STUDIO_CHAT_PARITY_COMMANDS: 'true',
+}
+
+await check('CA2-2427 OFF parity: NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED absent, false, or unrecognized (with UAT settings ON) sets isBuildMutating=false and matches pre-054 ecdeff44 Format exactly (outline review, Stop, Pause, error)', () => {
+  assert.match(envExampleSource, /^NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED="false"$/m, '.env.example must ship NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED="false"')
+  const offEnvs = [
+    { label: 'absent', env: { ...UAT_OTHER_SETTINGS } },
+    { label: 'false', env: { ...UAT_OTHER_SETTINGS, NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED: 'false' } },
+    { label: 'unrecognized("1")', env: { ...UAT_OTHER_SETTINGS, NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED: '1' } },
+    { label: 'unrecognized("yes")', env: { ...UAT_OTHER_SETTINGS, NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED: 'yes' } },
+    { label: 'unrecognized("TRUE")', env: { ...UAT_OTHER_SETTINGS, NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED: 'TRUE' } },
+  ]
+  const formatMatrix = [
+    ['idle', { buildNarration: { active: false, phase: 'idle', control: 'running', slideStates: {} } }, false],
+    ['complete', { buildNarration: { active: true, phase: 'complete', control: 'running', slideStates: {} } }, false],
+    ['outline review (awaiting_user)', { buildNarration: { active: true, phase: 'awaiting_user', control: 'running', slideStates: {} } }, true],
+    ['outline review (strawman)', { buildNarration: { active: true, phase: 'strawman', control: 'running', slideStates: {} } }, true],
+    ['after Stop (stopped)', { buildNarration: { active: true, phase: 'stopped', control: 'stopped', slideStates: {} }, narrationCenterStage: 'final_fill' }, true],
+    ['after Pause (paused, settled)', { buildNarration: { active: true, phase: 'paused', control: 'paused', slideStates: { 0: 'built' } }, narrationCenterStage: 'final_fill' }, true],
+    ['after Pause (paused, slide running)', { buildNarration: { active: true, phase: 'paused', control: 'paused', slideStates: { 0: 'building' } }, narrationCenterStage: 'final_fill' }, true],
+    ['after Error (error)', { buildNarration: { active: true, phase: 'error', control: 'running', slideStates: {} }, narrationCenterStage: 'final_fill' }, true],
+    ['active building', { buildNarration: { active: true, phase: 'building', control: 'running', slideStates: { 0: 'building' } }, isGeneratingFinal: true, narrationCenterStage: 'final_fill' }, true],
+    ['planning with thinking status', { buildNarration: { active: true, phase: 'planning', control: 'running', slideStates: {} }, currentStatus: { status: 'thinking', text: 'Generating presentation outline...' } }, true],
+    ['isGeneratingFinal only', { isGeneratingFinal: true }, true],
+    ['isGeneratingStrawman only', { isGeneratingStrawman: true }, true],
+    ['stop_requested pending', { buildNarration: { active: true, phase: 'building', control: 'stop_requested', slideStates: {} } }, true],
+  ]
+
+  for (const { label, env } of offEnvs) {
+    for (const [caseName, input, expectedFormatBusy] of formatMatrix) {
+      const live = evalPageGuard({ ...input, env })
+      const baseBusy = evalBaselineFormatBusy(input)
+      assert.equal(live.studioBuildGuardEnabled, false, `${label} :: ${caseName}: switch must be OFF`)
+      assert.equal(live.isBuildMutating, false, `${label} :: ${caseName}: isBuildMutating must be false when switch is OFF`)
+      assert.equal(baseBusy, expectedFormatBusy, `baseline expectation sanity (${caseName})`)
+      assert.equal(live.studioFormatBusy, baseBusy, `${label} :: ${caseName}: studioFormatBusy must match pre-054 ecdeff44 exactly`)
+    }
+  }
+
+  // Contrast with exact 'true': Format unlocks at outline review, Stop, settled Pause, and Error!
+  const onEnv = { ...UAT_OTHER_SETTINGS, NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED: 'true' }
+  assert.equal(evalPageGuard({ env: onEnv, buildNarration: { active: true, phase: 'awaiting_user', control: 'running', slideStates: {} } }).studioFormatBusy, false, 'ON: Format allowed at outline review')
+  assert.equal(evalPageGuard({ env: onEnv, buildNarration: { active: true, phase: 'stopped', control: 'stopped', slideStates: {} }, narrationCenterStage: 'final_fill' }).studioFormatBusy, false, 'ON: Format allowed after Stop')
+  assert.equal(evalPageGuard({ env: onEnv, buildNarration: { active: true, phase: 'paused', control: 'paused', slideStates: { 0: 'built' } }, narrationCenterStage: 'final_fill' }).studioFormatBusy, false, 'ON: Format allowed after settled Pause')
+  assert.equal(evalPageGuard({ env: onEnv, buildNarration: { active: true, phase: 'error', control: 'running', slideStates: {} }, narrationCenterStage: 'final_fill' }).studioFormatBusy, false, 'ON: Format allowed after Error')
+})
+
+await check('page.tsx isBuildMutating (exact true): activates across building, qa, finalizing, partial filling, outstanding Stop/Resume, active generation, planning-with-status/flags, and paused-with-running-slide; bare planning does NOT lock', () => {
   // Exact explanation copy
   assert.equal(evalPageGuard({}).BUILD_MUTATING_REASON, EXACT_REASON)
   assert.equal(evalPageGuard({}).isBuildMutating, false, 'idle session must not be locked')
 
-  // All 4 mutating phases lock even with isGeneratingFinal=false and isGeneratingStrawman=false
-  for (const phase of ['planning', 'building', 'qa', 'finalizing']) {
+  // Bare planning (restored or leftover without thinking/generating deck status or generation flags) MUST NOT lock!
+  assert.equal(
+    evalPageGuard({
+      buildNarration: { active: true, phase: 'planning', control: 'running', slideStates: {} },
+      isGeneratingFinal: false,
+      isGeneratingStrawman: false,
+      currentStatus: null,
+    }).isBuildMutating,
+    false,
+    'bare planning phase without thinking/generating status or generating flag must NOT lock',
+  )
+  // planning WITH slide_progress status MUST NOT lock!
+  assert.equal(
+    evalPageGuard({
+      buildNarration: { active: true, phase: 'planning', control: 'running', slideStates: {} },
+      currentStatus: { status: 'generating', text: 'Building slide…', source: 'slide_progress' },
+    }).isBuildMutating,
+    false,
+    'planning with slide_progress status must NOT lock',
+  )
+  // planning WITH real thinking/generating deck status OR either generating flag DOES lock!
+  for (const extra of [
+    { currentStatus: { status: 'thinking', text: 'Generating presentation outline...' } },
+    { currentStatus: { status: 'generating', text: 'Generating presentation outline...' } },
+    { isGeneratingStrawman: true },
+    { isGeneratingFinal: true },
+  ]) {
     const res = evalPageGuard({
-      buildNarration: { active: true, phase, control: 'running' },
+      buildNarration: { active: true, phase: 'planning', control: 'running', slideStates: {} },
+      ...extra,
+    })
+    assert.equal(res.isBuildMutating, true, `planning + ${JSON.stringify(extra)} must lock`)
+    assert.equal(res.planningMutating, true, `planning + ${JSON.stringify(extra)} must set planningMutating`)
+  }
+
+  // Active deck mutation phases (building, qa, finalizing) lock even with isGeneratingFinal=false and isGeneratingStrawman=false
+  for (const phase of ['building', 'qa', 'finalizing']) {
+    const res = evalPageGuard({
+      buildNarration: { active: true, phase, control: 'running', slideStates: {} },
       isGeneratingFinal: false,
       isGeneratingStrawman: false,
     })
@@ -248,42 +406,53 @@ await check('page.tsx isBuildMutating activates across planning, building, qa, f
     assert.equal(res.buildPhaseMutating, true, `phase=${phase} must set buildPhaseMutating`)
   }
 
-  // Partial filling holds lock even if phase is idle/strawman or pending admission
+  // Partial filling holds lock during building/finalizing, NOT once phase is idle/awaiting_user/strawman/settled
   assert.equal(
-    evalPageGuard({ narrationCenterStage: 'final_fill', buildNarration: { active: true, phase: 'building', control: 'running' } }).isBuildMutating,
+    evalPageGuard({ narrationCenterStage: 'final_fill', buildNarration: { active: true, phase: 'building', control: 'running', slideStates: {} } }).isBuildMutating,
     true,
     'final_fill during building must stay locked',
   )
   assert.equal(
-    evalPageGuard({ studioPartialPending: true, buildNarration: { active: true, phase: 'strawman', control: 'running' } }).isBuildMutating,
+    evalPageGuard({ studioPartialPending: true, buildNarration: { active: true, phase: 'building', control: 'running', slideStates: {} } }).isBuildMutating,
     true,
-    'studioPartialPending must keep isBuildMutating active',
+    'studioPartialPending during building must keep isBuildMutating active',
+  )
+  assert.equal(
+    evalPageGuard({ narrationCenterStage: 'final_fill', buildNarration: { active: false, phase: 'idle', control: 'running', slideStates: {} } }).isBuildMutating,
+    false,
+    'held partial deck on idle phase (e.g. after reconnect reconciliation) must NOT lock',
   )
 
   // Outstanding Stop and Resume hold lock even if phase already changed or generation flags are false
   assert.equal(
-    evalPageGuard({ buildNarration: { active: true, phase: 'stopped', control: 'stop_requested' } }).isBuildMutating,
+    evalPageGuard({ buildNarration: { active: true, phase: 'stopped', control: 'stop_requested', slideStates: {} } }).isBuildMutating,
     true,
     'stop_requested must keep isBuildMutating active until confirmed server stop',
   )
   assert.equal(
-    evalPageGuard({ buildNarration: { active: true, phase: 'stopped', control: 'resume_requested' } }).isBuildMutating,
+    evalPageGuard({ buildNarration: { active: true, phase: 'stopped', control: 'resume_requested', slideStates: {} } }).isBuildMutating,
     true,
     'resume_requested must immediately re-lock authoring',
   )
 
-  // Active generation locks both with narration on and narration off
+  // Active generation locks both with narration on and narration off (slide_progress excluded!)
   for (const enabled of [true, false]) {
     assert.equal(evalPageGuard({ effectiveBuildNarrationEnabled: enabled, isGeneratingFinal: true }).isBuildMutating, true)
     assert.equal(evalPageGuard({ effectiveBuildNarrationEnabled: enabled, isGeneratingStrawman: true }).isBuildMutating, true)
-    assert.equal(evalPageGuard({ effectiveBuildNarrationEnabled: enabled, currentStatus: { status: 'generating' } }).isBuildMutating, true)
+    assert.equal(evalPageGuard({ effectiveBuildNarrationEnabled: enabled, currentStatus: { status: 'generating', text: 'Generating...' } }).isBuildMutating, true)
+    assert.equal(evalPageGuard({ effectiveBuildNarrationEnabled: enabled, currentStatus: { status: 'generating', text: 'Building slide…', source: 'slide_progress' } }).isBuildMutating, false)
   }
 
-  // awaiting_user (outline review) without active generation is unlocked
+  // awaiting_user / strawman (outline review) without active generation is unlocked
   assert.equal(
-    evalPageGuard({ buildNarration: { active: true, phase: 'awaiting_user', control: 'running' } }).isBuildMutating,
+    evalPageGuard({ buildNarration: { active: true, phase: 'awaiting_user', control: 'running', slideStates: {} } }).isBuildMutating,
     false,
     'awaiting_user review without active generation must not lock',
+  )
+  assert.equal(
+    evalPageGuard({ buildNarration: { active: true, phase: 'strawman', control: 'running', slideStates: {} } }).isBuildMutating,
+    false,
+    'strawman review without active generation must not lock',
   )
 })
 
@@ -371,7 +540,8 @@ await check('page.tsx displayed-session scoping: switching from building Session
     currentSessionId: 'sess-new-1',
     currentSessionIdRef: { current: null },
     wsSessionId: 'sess-new-1',
-    buildNarration: { active: true, phase: 'planning', control: 'running' },
+    buildNarration: { active: true, phase: 'planning', control: 'running', slideStates: {} },
+    currentStatus: { status: 'thinking', text: 'Generating presentation outline...' },
   })
   assert.equal(freshSave.isBuildMutating, true, 'first save of active fresh build must stay locked')
 })
@@ -445,23 +615,35 @@ await check('page.tsx entry-close useEffect closes all mutation panels on false-
   runCloseEffect(true)
   assert.equal(state.studioFormatClosed, 1)
 
-  // Settled-clear useEffect clears legacy flags on false -> true
-  const settledEffects = findUseEffects(pageAst, call => call.arguments[0].getText(pageAst).includes('const enteredSettled = narrationSettledForDisplayedSession'))
+  // Settled-clear useEffect clears legacy flags on false -> true (only when switch is ON, on settled or stop-timeout release)
+  const settledEffects = findUseEffects(pageAst, call => call.arguments[0].getText(pageAst).includes('const settledOrReleased = studioBuildGuardEnabled'))
   assert.equal(settledEffects.length, 1, 'expected exactly one settled-clear useEffect')
   const settledBody = settledEffects[0].arguments[0].getText(pageAst)
   const flags = { final: true, strawman: true, reuse: true }
   const prevBuildSettledRef = { current: false }
-  const runSettled = narrationSettledForDisplayedSession => evalTs(`(${settledBody})()`, {
+  const runSettled = (studioBuildGuardEnabled, narrationSettledForDisplayedSession, buildGuardStopReleased = false) => evalTs(`(${settledBody})()`, {
+    studioBuildGuardEnabled,
     narrationSettledForDisplayedSession,
+    buildGuardStopReleased,
     prevBuildSettledRef,
     setIsGeneratingFinal: v => { flags.final = v },
     setIsGeneratingStrawman: v => { flags.strawman = v },
     setTemplateReuseAwaitingInput: v => { flags.reuse = v },
   })
-  runSettled(false)
+  // Switch OFF must NOT clear legacy flags on settled phase!
+  runSettled(false, true, false)
+  assert.deepEqual(flags, { final: true, strawman: true, reuse: true }, 'switch OFF must not clear legacy flags')
+  // Switch ON, not yet settled
+  runSettled(true, false, false)
   assert.deepEqual(flags, { final: true, strawman: true, reuse: true })
-  runSettled(true)
+  // Switch ON, entered settled
+  runSettled(true, true, false)
   assert.deepEqual(flags, { final: false, strawman: false, reuse: false })
+  // Reset and test stop-timeout release
+  flags.final = true; flags.strawman = true; flags.reuse = true
+  runSettled(true, false, false)
+  runSettled(true, false, true)
+  assert.deepEqual(flags, { final: false, strawman: false, reuse: false }, 'Stop timeout release must also clear stale flags')
 })
 
 await check('page.tsx drawer submits and mutation handlers check isBuildMutatingRef synchronously and explain "Available when the build ends."', async () => {
@@ -711,12 +893,14 @@ await check('PresentationArea passes isBuildMutating through cleanly while keepi
 // ============================================================================
 console.log('3. components/presentation-viewer.tsx & VersionHistoryPanelV2: buildReadOnly & stoppedUnlock at slide 3 of 6')
 
-function createViewerHarness(mutatedViewerSource = viewerSource) {
+function createViewerHarness(mutatedViewerSource = viewerSource, { guardEnabled = true } = {}) {
   const ast = parseTsx(mutatedViewerSource, BUILD_GUARD_054_VIEWER)
   const VIEWER_ORIGIN = 'https://layout.example.test'
   const posted = []
+  const presentPosted = []
   const listeners = { keydown: new Set(), message: new Set() }
   const state = {
+    guardEnabled,
     currentSlide: 3,
     totalSlides: 6,
     visualTotalSlides: 6,
@@ -773,9 +957,15 @@ function createViewerHarness(mutatedViewerSource = viewerSource) {
     },
   }
   const iframe = { src: `${VIEWER_ORIGIN}/p/deck-054`, contentWindow: iframeWindow }
+  const presentIframeWindow = {
+    postMessage(msg, targetOrigin) {
+      presentPosted.push({ msg, targetOrigin })
+    },
+  }
+  const presentIframe = { src: `${VIEWER_ORIGIN}/p/deck-054?viewOnly=true`, contentWindow: presentIframeWindow }
 
   const isBuildMutatingRef = {
-    get current() { return state.isBuildMutating || state.isGenerating },
+    get current() { return state.guardEnabled && (state.isBuildMutating || state.isGenerating) },
     set current(v) { state.isBuildMutating = Boolean(v) },
   }
   const isEditModeRef = { get current() { return state.isEditMode } }
@@ -804,7 +994,7 @@ function createViewerHarness(mutatedViewerSource = viewerSource) {
     BUILD_MUTATING_REASON: EXACT_REASON,
     studioShell: true,
     get isGenerating() { return state.isGenerating },
-    get buildMutating() { return state.isBuildMutating || state.isGenerating },
+    get buildMutating() { return state.guardEnabled && (state.isBuildMutating || state.isGenerating) },
     isBuildMutatingRef,
     isEditModeRef,
     isFullscreenRef,
@@ -911,7 +1101,7 @@ function createViewerHarness(mutatedViewerSource = viewerSource) {
     publishViewerSaveEvent: ev => { state.saveEvents.push(ev) },
     presentExitDesynced: () => false,
     leaveBrowserFullscreen: async () => { state.fullscreenExited++ },
-    presentNavigationCommand: () => null,
+    ...loadPureModule('lib/present-view-only.ts'),
     isLayoutViewerEvent: () => true,
     resolveRefineElementGenerationConfig: () => null,
     isSlideComposerTraceEnabled: () => false,
@@ -1066,8 +1256,13 @@ function createViewerHarness(mutatedViewerSource = viewerSource) {
     ctx,
     state,
     posted,
+    presentPosted,
     iframeWindow,
+    presentIframe,
     VIEWER_ORIGIN,
+    MockEl,
+    MockInput,
+    MockTextArea,
     runCloseFx,
     runWorkflowFx,
     getChatParity,
@@ -1076,12 +1271,12 @@ function createViewerHarness(mutatedViewerSource = viewerSource) {
         key,
         ctrlKey: Boolean(opts.ctrlKey),
         metaKey: Boolean(opts.metaKey),
-        altKey: false,
-        shiftKey: false,
-        defaultPrevented: false,
-        isComposing: false,
-        keyCode: 0,
-        target: new MockEl(),
+        altKey: Boolean(opts.altKey),
+        shiftKey: Boolean(opts.shiftKey),
+        defaultPrevented: Boolean(opts.defaultPrevented),
+        isComposing: Boolean(opts.isComposing),
+        keyCode: opts.keyCode ?? (key === 'Escape' ? 27 : 0),
+        target: opts.target || new MockEl(),
         preventDefault() { this.defaultPrevented = true },
       }
       for (const fn of [...listeners.keydown]) fn(ev)
@@ -1285,9 +1480,10 @@ await check('PresentationViewer JSX: SlideThumbnailStrip disables CRUD/DnD while
   assert.ok(viewerSource.includes('<div data-studio-v4-authoring="true" className={cn(isGenerating && "pointer-events-none opacity-50")}>'))
   assert.ok(viewerSource.includes('<div data-studio-slide-controls="true" role="group" aria-label="Presentation controls" className={cn(isGenerating && "pointer-events-none opacity-50")}'))
 
-  // Exact copy wired on Present, Add Slide, Add Element, Format, Template, Theme, Mode->Edit, Show->Grids/Borders/Master, Replace picture, Rail Add Slide, VersionHistoryPanelV2
+  // Exact copy wired on Present, Add Slide, Add Element, Format, Template, Theme, Mode->Edit, Show->Grids/Borders/Master, Replace picture, Rail Add Slide, VersionHistoryPanelV2 (gated by studioBuildGuardEnabled!)
+  assert.ok(viewerSource.includes("const studioBuildGuardEnabled = process.env.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED === 'true'"))
   assert.ok(viewerSource.includes("const BUILD_MUTATING_REASON = 'Available when the build ends.'"))
-  assert.ok(viewerSource.includes('building={buildMutating} buildingReason={BUILD_MUTATING_REASON} canRestore={() => !isBuildMutatingRef.current}'))
+  assert.ok(viewerSource.includes('building={studioBuildGuardEnabled ? buildMutating : Boolean(isGenerating)} buildingReason={studioBuildGuardEnabled ? BUILD_MUTATING_REASON : undefined} canRestore={studioBuildGuardEnabled ? () => !isBuildMutatingRef.current : undefined}'))
   assert.ok(viewerSource.includes('reason: buildMutating ? BUILD_MUTATING_REASON : railAddSlideGate.reason'))
   assert.ok(viewerSource.includes('reason={buildMutating ? BUILD_MUTATING_REASON : replacePicture.reason}'))
 
@@ -1442,15 +1638,929 @@ await check('VersionHistoryPanelV2 real component: history readable during build
   await flushRoot(32)
   const actions = posted.map(p => p.msg?.action)
   assert.ok(actions.includes('forceSave') && actions.includes('restoreVersion'), `unlocked restore must send forceSave + restoreVersion, got ${JSON.stringify(actions)}`)
+
+  // 4. CA2-2427 OFF parity: when buildingReason & canRestore are omitted (switch OFF), VersionHistoryPanelV2 shows original pre-054 copy!
+  root.setElement(React.createElement(VersionHistoryPanelV2, {
+    isOpen: true,
+    onClose() {},
+    iframeRef,
+    viewerOrigin: VIEWER_ORIGIN,
+    deckKey: 'deck-054',
+    building: true,
+    buildingReason: undefined,
+    canRestore: undefined,
+    studio: true,
+  }))
+  await flushRoot(24)
+  const offText = textOf(root.tree)
+  assert.equal(offText.includes(EXACT_REASON), false, 'switch OFF must not override VersionHistoryPanelV2 copy with 054 copy')
+  assert.ok(offText.includes('Restore is available when your deck has finished building.'), `switch OFF must preserve pre-054 VersionHistoryPanelV2 blockedReason, got: ${offText}`)
   root.unmount()
 })
 
 // ============================================================================
-// 4. Model-free build write comparison vs baseline (ecdeff44)
+// 4. CA2-2435 §C — Six Independent Row Proofs (exact 'true') + Edit-Again Recovery
 // ============================================================================
-console.log('4. Model-free build write comparison vs baseline (ecdeff44)')
+console.log('4. CA2-2435 §C: six independent row proofs (exact "true") + edit-again recovery after each')
 
-await check('accepted writes & Stop/Resume controls of model-free build transcripts match ecdeff44 baseline 100% while blocking all concurrent authoring writes', async () => {
+/** Proves a real edit succeeds on BOTH PresentationViewer and page.tsx handlers when unlocked. */
+async function assertRealEditAccepted(label) {
+  const vh = createViewerHarness(viewerSource, { guardEnabled: true })
+  vh.state.isBuildMutating = false
+  vh.state.isGenerating = false
+  vh.state.isEditMode = true
+  // 1. Viewer native slide mutation lease + duplicateSlide command reaches iframe
+  const lease = vh.ctx.beginStudioNativeSlideMutation('duplicate')
+  assert.ok(lease, `${label}: beginStudioNativeSlideMutation must succeed after unlock`)
+  vh.ctx.slideMutationRequestRef.current = null
+  vh.ctx.slideMutationPendingRef.current = false
+  await vh.ctx.handleDuplicateSlide(1)
+  assert.ok(vh.posted.some(p => p.msg.action === 'duplicateSlide'), `${label}: real duplicateSlide edit must post to iframe`)
+  // 2. Keyboard Ctrl+S forceSave reaches iframe
+  vh.posted.length = 0
+  vh.dispatchKey('s', { ctrlKey: true })
+  await Promise.resolve()
+  assert.ok(vh.posted.some(p => p.msg.action === 'forceSave'), `${label}: real Ctrl+S edit save must post to iframe`)
+  // 3. Page drawer submit (handleApprovedTextLabsGenerate) succeeds
+  let textLabsCalls = 0
+  const approvedDecl = findVarDecl(pageAst, 'handleApprovedTextLabsGenerate')
+  const approvedFn = evalTs(`(${approvedDecl.initializer.arguments[0].getText(pageAst)})`, {
+    isBuildMutatingRef: { current: false },
+    BUILD_MUTATING_REASON: EXACT_REASON,
+    effectivePresentationId: 'pres-1',
+    studioShell: true,
+    studioPartialLocalWorkRef: { current: new Set() },
+    studioPartialMountedRef: { current: true },
+    setStudioPartialRevision() {},
+    saveSessionOnFirstAction() {},
+    layoutServiceApis: { sendElementCommand: async () => ({ success: true }) },
+    generationPanel: { setError() {} },
+    handleTextLabsGenerate: async () => { textLabsCalls++; return { status: 'inserted', presentationId: 'pres-1', slideIndex: 1, elementIds: ['el-edit-1'] } },
+    toast() {},
+  })
+  const res = await approvedFn({ slideIndex: 1 }, 'generate')
+  assert.equal(res.status, 'inserted', `${label}: real drawer edit must be accepted`)
+  assert.equal(textLabsCalls, 1)
+}
+
+/**
+ * Mounts the REAL hooks/use-deckster-websocket-v2.ts + REAL hooks/use-build-narration.ts +
+ * REAL AST-extracted page.tsx onMessage, handleActionClick, and isBuildMutating in an offline
+ * virtual-clock harness with zero network.
+ */
+async function createRealHooksHarness({ guardEnvValue = 'true', sessionId = 'sess-054', extraEnv = {}, existingStorage = null } = {}) {
+  const processEnv = {
+    ...UAT_OTHER_SETTINGS,
+    ...extraEnv,
+  }
+  if (guardEnvValue === undefined) {
+    delete processEnv.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED
+  } else {
+    processEnv.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED = guardEnvValue
+  }
+  const env = createEnvironment({ processEnv })
+  if (existingStorage) {
+    for (const [k, v] of existingStorage.entries()) env.sessionStorage.setItem(k, v)
+  }
+  const toasts = []
+  const authUser = { id: 'user-054', email: 'user-054@example.invalid' }
+  const loader = createModuleLoader({
+    root: repo,
+    globals: env.globals,
+    stubs: { ...(await esmPackages(repo)), react: React, 'lucide-react': lucideStub(React) },
+    fileStubs: {
+      'hooks/use-auth': { useAuth: () => ({ user: authUser, isLoading: false }) },
+      'hooks/use-toast': { toast: t => toasts.push(t), useToast: () => ({ toast: t => toasts.push(t) }) },
+    },
+  })
+  const wsMod = loader.load(BUILD_GUARD_054_WS_HOOK)
+  const narMod = loader.load(BUILD_GUARD_054_NARRATION_HOOK)
+
+  // Extract real page.tsx onMessage and handleActionClick callbacks
+  let onMessageNode = null
+  const visitWsOpt = node => {
+    if (onMessageNode) return
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'useDecksterWebSocketV2') {
+      const arg = node.arguments[0]
+      if (arg && ts.isObjectLiteralExpression(arg)) {
+        for (const prop of arg.properties) {
+          if (ts.isPropertyAssignment(prop) && prop.name.getText(pageAst) === 'onMessage') {
+            onMessageNode = prop.initializer
+            return
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, visitWsOpt)
+  }
+  visitWsOpt(pageAst)
+  assert.ok(onMessageNode, 'page.tsx useDecksterWebSocketV2.onMessage must exist')
+  const onMessageSrc = `(${onMessageNode.getText(pageAst)})`
+  const handleActionClickDecl = findVarDecl(pageAst, 'handleActionClick')
+  const handleActionClickSrc = `(${handleActionClickDecl.initializer.arguments[0].getText(pageAst)})`
+  const settledFxNode = findUseEffects(pageAst, call => call.arguments[0].getText(pageAst).includes('const settledOrReleased = studioBuildGuardEnabled'))[0]
+  const settledFxSrc = `(${settledFxNode.arguments[0].getText(pageAst)})`
+
+  const buildStateSyncCalls = []
+  const probe = { latest: null }
+
+  function ProbeHost() {
+    const R = React
+    const [isGeneratingFinal, setIsGeneratingFinal] = R.useState(false)
+    const [isGeneratingStrawman, setIsGeneratingStrawman] = R.useState(false)
+    const [templateReuseAwaitingInput, setTemplateReuseAwaitingInput] = R.useState(false)
+    const [userMessages, setUserMessages] = R.useState([])
+    const [narrationCenterStageOverride, setNarrationCenterStageOverride] = R.useState(null)
+    const isGeneratingFinalRef = R.useRef(false)
+    isGeneratingFinalRef.current = isGeneratingFinal
+    const buildNarrationHandlersRef = R.useRef({})
+    const prevBuildSettledRef = R.useRef(false)
+    const answeredActionsRef = R.useRef(new Set())
+    const actionSubmissionPendingRef = R.useRef(new Set())
+    const userMessageIdsRef = R.useRef(new Set())
+    const questionSubmissionScopeRef = R.useRef({
+      active: true, generation: 1, sessionId, userId: authUser.id,
+    })
+
+    const onMessage = evalTs(onMessageSrc, {
+      process: env.globals.process,
+      observeThemeRestoreFrame: () => false,
+      latestThemeSyncRequestRef: { current: null },
+      isThemeSyncTerminal: () => false,
+      clearThemeSyncTimeout() {},
+      themeSyncRef: { current: { status: 'idle' } },
+      applyThemeSyncResponse: c => c,
+      themeSelectionChangedLocallyRef: { current: false },
+      commitThemeSync() {},
+      isGeneratingFinalRef,
+      setIsGeneratingFinal,
+      setIsGeneratingStrawman,
+      setTemplateReuseAwaitingInput,
+      Boolean,
+    })
+
+    const ws = wsMod.useDecksterWebSocketV2({
+      autoConnect: true,
+      existingSessionId: sessionId,
+      reconnectOnError: true,
+      maxReconnectAttempts: 4,
+      reconnectDelay: 1500,
+      onMessage,
+      onBuildPhase: payload => buildNarrationHandlersRef.current.onBuildPhase?.(payload),
+      onBuildEvent: payload => buildNarrationHandlersRef.current.onBuildEvent?.(payload),
+      onSlideBuilt: message => buildNarrationHandlersRef.current.onSlideBuilt?.(message.payload),
+      onBuildStateSync: buildState => {
+        buildStateSyncCalls.push(buildState)
+        buildNarrationHandlersRef.current.onBuildStateSync?.(buildState)
+      },
+    })
+
+    const narrationHook = narMod.useBuildNarration({
+      enabled: true,
+      sessionId,
+      messages: ws.messages,
+      currentStatus: ws.currentStatus,
+      slideStructure: ws.slideStructure,
+      isGeneratingFinal,
+      isGeneratingStrawman,
+      finalPresentationUrl: ws.finalPresentationUrl,
+      finalPresentationId: ws.finalPresentationId,
+      keepStoppedOnFinalUrl: env.globals.process.env.NEXT_PUBLIC_STUDIO_BUILD_RESUME_FIX === 'true',
+      endUnbackedBuild: env.globals.process.env.NEXT_PUBLIC_STUDIO_BUILD_FAILURE_END === 'true',
+      buildGuardEnabled: env.globals.process.env.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED === 'true',
+    })
+
+    R.useEffect(() => {
+      buildNarrationHandlersRef.current = {
+        onBuildPhase: narrationHook.onBuildPhase,
+        onBuildEvent: narrationHook.onBuildEvent,
+        onSlideBuilt: narrationHook.onSlideBuilt,
+        onBuildStateSync: narrationHook.syncBuildState,
+      }
+    }, [narrationHook.onBuildPhase, narrationHook.onBuildEvent, narrationHook.onSlideBuilt, narrationHook.syncBuildState])
+
+    // Also mirror page.tsx strawmanPreviewUrl -> setIsGeneratingStrawman(false)
+    R.useEffect(() => {
+      if (ws.strawmanPreviewUrl && isGeneratingStrawman) {
+        setIsGeneratingStrawman(false)
+      }
+    }, [ws.strawmanPreviewUrl, isGeneratingStrawman])
+
+    const buildNarration = narrationHook.narration
+    const effectiveCenterStage = narrationCenterStageOverride
+      ?? (buildNarration.buildPresentationId && !['idle', 'planning', 'strawman', 'awaiting_user', 'complete'].includes(buildNarration.phase)
+        ? 'final_fill'
+        : 'default')
+    const guard = evalPageGuard({
+      env: env.globals.process.env,
+      currentSessionId: sessionId,
+      wsSessionId: ws.sessionId || sessionId,
+      currentSessionIdRef: { current: sessionId },
+      effectiveBuildNarrationEnabled: true,
+      buildNarration,
+      isGeneratingFinal,
+      isGeneratingStrawman,
+      currentStatus: ws.currentStatus,
+      narrationCenterStage: effectiveCenterStage,
+    })
+
+    // Run real settled/stop-timeout clear useEffect from page.tsx
+    R.useEffect(() => {
+      evalTs(`${settledFxSrc}()`, {
+        studioBuildGuardEnabled: guard.studioBuildGuardEnabled,
+        narrationSettledForDisplayedSession: guard.narrationSettledForDisplayedSession,
+        buildGuardStopReleased: guard.buildGuardStopReleased,
+        prevBuildSettledRef,
+        setIsGeneratingFinal,
+        setIsGeneratingStrawman,
+        setTemplateReuseAwaitingInput,
+      })
+    }, [guard.studioBuildGuardEnabled, guard.narrationSettledForDisplayedSession, guard.buildGuardStopReleased])
+
+    const handleActionClick = evalTs(handleActionClickSrc, {
+      process: env.globals.process,
+      STUDIO_AGENT_MODE_ENABLED: false,
+      voiceOriginatedSend: () => false,
+      agentVoiceModeRef: { current: null },
+      agentBuildModeRef: { current: null },
+      questionSubmissionScopeRef,
+      currentSessionId: sessionId,
+      wsSessionId: ws.sessionId || sessionId,
+      actionSubmissionPendingRef,
+      session: {
+        answeredActionsRef,
+        userMessageIdsRef,
+        markStudioUserIntent() {},
+        setUserMessages,
+      },
+      crypto: env.crypto,
+      Date: env.globals.Date,
+      JSON,
+      console: { log() {}, warn() {}, error() {} },
+      setPendingActionInput() {},
+      setTimeout: env.clock.setTimeout,
+      textareaRef: { current: null },
+      sendMessageWhenConnected: async () => true,
+      researchEnabled: false,
+      webSearchEnabled: false,
+      extendedGenerationEnabled: true,
+      canUseKnowledgeGraph: false,
+      knowledgeGraphEnabled: false,
+      sessionStoreName: null,
+      buildSendOptions: {},
+      gdriveLinkedIdsRef: { current: null },
+      thinkingLevelRef: { current: null },
+      toast: t => toasts.push(t),
+      persistence: null,
+      setIsGeneratingFinal,
+      setIsGeneratingStrawman,
+      activeTemplate: null,
+      setTemplateReuseAwaitingInput,
+    })
+
+    probe.latest = {
+      ws,
+      narrationHook,
+      narration: buildNarration,
+      guard,
+      isGeneratingFinal,
+      isGeneratingStrawman,
+      setIsGeneratingFinal,
+      setIsGeneratingStrawman,
+      setNarrationCenterStageOverride,
+      handleActionClick,
+    }
+    return null
+  }
+
+  let root_ = new Root()
+  const settle = async () => {
+    for (let quiet = 0, rounds = 0; quiet < 2; rounds++) {
+      if (rounds > 80) throw new Error('realHooksHarness did not settle')
+      await env.macrotask()
+      quiet = root_ && root_.flush() ? 0 : quiet + 1
+    }
+  }
+  root_.setElement(React.createElement(ProbeHost))
+  await settle()
+  const activeSocket = () => env.sockets[env.sockets.length - 1]
+  activeSocket().serverOpen()
+  await settle()
+
+  return {
+    env,
+    toasts,
+    buildStateSyncCalls,
+    get latest() { return probe.latest },
+    activeSocket,
+    async sendFrame(frame) {
+      activeSocket().serverMessage(JSON.stringify({
+        message_id: `msg-${Math.random().toString(36).slice(2, 10)}`,
+        session_id: sessionId,
+        timestamp: new Date(env.clock.now()).toISOString(),
+        role: 'assistant',
+        ...frame,
+      }))
+      await settle()
+    },
+    async advance(ms) {
+      await env.clock.advance(ms, settle)
+    },
+    async act(fn) {
+      await fn()
+      await settle()
+    },
+    getStorageSnapshot() {
+      const copy = new Map()
+      const val = env.sessionStorage.getItem(`deckster_narration_${sessionId}`)
+      if (val !== null) copy.set(`deckster_narration_${sessionId}`, val)
+      return copy
+    },
+    async unmount() {
+      root_.unmount()
+      root_ = null
+      await env.clock.advance(0, async () => {})
+    },
+  }
+}
+
+// --- Row 1: AI slide on manual deck ---
+await check('CA2-2435 Row 1 (exact true): adding 1 AI slide to a manual deck ignores slide_progress for guard & narration, never starts deck planning or locks after reload, and accepts real edits again', async () => {
+  const h = await createRealHooksHarness({ guardEnvValue: 'true', sessionId: 'sess-row1' })
+  // Manual deck is open, idle
+  assert.equal(h.latest.narration.phase, 'idle')
+  assert.equal(h.latest.narration.active, false)
+  assert.equal(h.latest.guard.isBuildMutating, false)
+
+  // Single-slide progress arrives while adding 1 AI slide to manual deck
+  await h.sendFrame({
+    type: 'slide_progress',
+    payload: { job_id: 'slide-job-1', stage: 'render', text: 'Designing slide 2…' },
+  })
+  assert.equal(h.latest.ws.currentStatus?.status, 'generating', 'slide_progress still updates status display')
+  assert.equal(h.latest.ws.currentStatus?.source, 'slide_progress', 'slide_progress status must be tagged with source="slide_progress"')
+  assert.equal(h.latest.narration.phase, 'idle', 'slide_progress must NEVER transition narration to planning')
+  assert.equal(h.latest.narration.active, false, 'slide_progress must NEVER activate deck narration')
+  assert.equal(h.latest.guard.isBuildMutating, false, 'slide_progress must NEVER activate deck build guard')
+  assert.equal(h.env.sessionStorage.getItem('deckster_narration_sess-row1'), null, 'sessionStorage must stay empty (no leaked planning snapshot)')
+
+  // slide_ready clears currentStatus
+  await h.sendFrame({
+    type: 'slide_ready',
+    payload: { job_id: 'slide-job-1', slide_index: 1, presentation_id: 'manual-deck-1', real_slide_id: 's2' },
+  })
+  assert.equal(h.latest.ws.currentStatus, null)
+  assert.equal(h.latest.narration.phase, 'idle')
+  assert.equal(h.latest.guard.isBuildMutating, false)
+
+  // Simulate full browser reload on the same sessionStorage
+  const persisted = h.getStorageSnapshot()
+  await h.unmount()
+  const reloaded = await createRealHooksHarness({ guardEnvValue: 'true', sessionId: 'sess-row1', existingStorage: persisted })
+  assert.equal(reloaded.latest.narration.phase, 'idle', 'after reload manual deck must still be idle')
+  assert.equal(reloaded.latest.guard.isBuildMutating, false, 'after reload manual deck must NOT be locked')
+  await reloaded.unmount()
+
+  // Also test restored stale planning snapshot in sessionStorage: restored planning alone MUST NOT lock!
+  const heuristicsLib = loadPureModule(BUILD_GUARD_054_HEURISTICS)
+  const stalePlanningSnapshot = heuristicsLib.serializeNarration(
+    { ...heuristicsLib.initialNarrationState(), active: true, phase: 'planning', phaseLabel: 'Designing your deck plan…', startedAt: START_MS },
+    START_MS,
+  )
+  const stalePlanningStorage = new Map([['deckster_narration_sess-row1-stale', stalePlanningSnapshot]])
+  const hStale = await createRealHooksHarness({ guardEnvValue: 'true', sessionId: 'sess-row1-stale', existingStorage: stalePlanningStorage })
+  assert.equal(hStale.latest.narration.phase, 'planning', 'stale snapshot hydrated planning')
+  assert.equal(hStale.latest.guard.isBuildMutating, false, 'restored planning alone without thinking/generating status or generating flags MUST NOT lock')
+  await hStale.unmount()
+
+  // Contrast: switch OFF preserves pre-054 slide_progress behavior (no source marker)
+  const hOff = await createRealHooksHarness({ guardEnvValue: 'false', sessionId: 'sess-row1-off' })
+  await hOff.sendFrame({
+    type: 'slide_progress',
+    payload: { job_id: 'slide-job-off', stage: 'render', text: 'Designing slide 2…' },
+  })
+  assert.equal('source' in (hOff.latest.ws.currentStatus || {}), false, 'switch OFF must leave slide_progress currentStatus shape identical to pre-054')
+  assert.equal(hOff.latest.guard.isBuildMutating, false)
+  await hOff.unmount()
+
+  await assertRealEditAccepted('Row 1')
+})
+
+// --- Row 2: Accepted slide job during deck build ---
+await check('CA2-2435 Row 2 (exact true): deck build starting between slide submit and acceptance retains accepted job, placeholder, and watchdog; dropped slide_ready recovers without a second submit, then accepts real edits again', async () => {
+  // Confirm handleSlideComposerAccepted no longer has the early isBuildMutatingRef return, while keeping session & owner checks!
+  const acceptedDecl = findVarDecl(pageAst, 'handleSlideComposerAccepted')
+  const acceptedSrc = acceptedDecl.initializer.arguments[0].getText(pageAst)
+  assert.equal(acceptedSrc.includes('isBuildMutatingRef'), false, 'Row 2: app/builder/page.tsx must NOT discard accepted slide jobs when isBuildMutatingRef is true')
+  assert.ok(acceptedSrc.includes('captureStudioSlideComposeSessionOwner'), 'Row 2: session check must be preserved')
+  assert.ok(acceptedSrc.includes('captureStudioSlideComposeOwner'), 'Row 2: owner check must be preserved')
+
+  const isBuildMutatingRef = { current: false }
+  let fetchCalls = 0
+  let resolveFetch = null
+  const recordedJobs = {}
+  const placeholderAdds = []
+  const watchdogsStarted = []
+  const pollersStarted = []
+  const reloadReasons = []
+  const confirmedJobs = []
+
+  const acceptedFn = evalTs(`(${acceptedSrc})`, {
+    studioShell: true,
+    captureStudioSlideComposeSessionOwner: () => () => true,
+    questionSubmissionScopeRef: { current: { sessionId: 'sess-row2' } },
+    captureStudioSlideComposeOwner: () => () => true,
+    studioSlideComposeOwnerRef: { current: { presentationId: 'pres-row2' } },
+    slideComposerPresentationRef: { current: { presentationId: 'pres-row2', slideCount: 4 } },
+    slideComposeJobsRef: { current: recordedJobs },
+    studioSlideComposeCountsRef: { current: { 'pres-row2': 4 } },
+    getComposeVisualIndexForTarget: idx => idx,
+    currentSlideIndexRef: { current: 1 },
+    selectedLayoutSlideIndex: 1,
+    scTrace() {},
+    clearSlideComposeWatchdog() {},
+    setSlideComposePanelEvent() {},
+    setSlideComposeJobs: updater => {
+      const next = updater({ ...recordedJobs })
+      Object.assign(recordedJobs, next)
+    },
+    composeViewerApiRef: {
+      current: {
+        composePlaceholderAdd: async (jobId, visualIndex) => { placeholderAdds.push({ jobId, visualIndex }) },
+        refineOverlayMark: async () => {},
+      },
+    },
+    pendingComposePlaceholdersRef: { current: new Map() },
+    startStudioSlideComposeWatchdog: (jobId, reason, _opts, presId) => {
+      watchdogsStarted.push({
+        jobId, reason, presId,
+        fire() {
+          if (recordedJobs[jobId]?.status === 'building') {
+            reloadReasons.push(reason)
+            confirmedJobs.push(jobId)
+          }
+        },
+      })
+    },
+    slideComposeWatchdogsRef: { current: {} },
+    SLIDE_COMPOSE_WATCHDOG_MS: 480000,
+    triggerCoalescedSlideComposeReload: r => reloadReasons.push(r),
+    confirmSlideComposeJobAfterRefresh: id => confirmedJobs.push(id),
+    startSlideComposePoller: jobId => pollersStarted.push(jobId),
+    toast() {},
+    Object, Math,
+  })
+
+  // Wire real addSlideV2Settings from page.tsx with deferred fetch
+  const areaEl = findJsxElement(pageAst, 'PresentationArea')[0]
+  const addSlideV2Expr = jsxAttrText(areaEl, 'addSlideV2Settings', pageAst)
+  const { createAddSlideV2Hooks, createAddSlideV2RegenerateHooks } = loadPureModule('lib/studio-add-slide-v2-submit.ts', {
+    require: p => {
+      if (p.includes('slide-compose-async')) return loadPureModule('lib/slide-compose-async.ts')
+      if (p.includes('element-generation-timeout')) return loadPureModule('lib/element-generation-timeout.ts')
+      if (p.includes('compose-helpers')) return loadPureModule('components/slide-generation-panel/compose-helpers.ts')
+      if (p.includes('studio-add-slide-v2')) return loadPureModule('lib/studio-add-slide-v2.ts')
+      throw new Error(`unexpected require ${p}`)
+    },
+  })
+  const settings = evalTs(`(${addSlideV2Expr})`, {
+    process: { env: { NEXT_PUBLIC_STUDIO_ADD_SLIDE_V2_ENABLED: 'true', NEXT_PUBLIC_STUDIO_SLIDE_REGENERATE_ENABLED: 'false' } },
+    resolveSlideComposeSessionId: () => 'sess-row2',
+    deckOwnerSessionId: 'sess-row2',
+    currentSessionId: 'sess-row2',
+    wsSessionId: 'sess-row2',
+    effectivePresentationId: 'pres-row2',
+    uploadedFiles: [],
+    isAttachedUpload: () => false,
+    sessionStoreName: null,
+    webSearchEnabled: false,
+    researchEnabled: false,
+    canUseKnowledgeGraph: false,
+    knowledgeGraphEnabled: false,
+    activeBuildThemeProfileForSelection: null,
+    addSlideV2Open: true,
+    addSlideV2Host: null,
+    isBuildMutating: false,
+    isBuildMutatingRef,
+    BUILD_MUTATING_REASON: EXACT_REASON,
+    handleAddSlideV2PanelOpenChange() {},
+    createAddSlideV2Hooks,
+    createAddSlideV2RegenerateHooks,
+    features: { slideComposerEnabled: true, slideComposerAsyncEnabled: true, slideRefinerEnabled: false },
+    fetch: async () => {
+      fetchCalls++
+      return new Promise(resolve => { resolveFetch = resolve })
+    },
+    crypto: { randomUUID: () => 'job-row2-1' },
+    captureStudioSlideComposeSessionOwner: () => () => true,
+    studioShell: true,
+    questionSubmissionScopeRef: { current: { sessionId: 'sess-row2' } },
+    currentSlideIndexRef: { current: 1 },
+    effectiveSlideCount: 4,
+    slideComposeJobsRef: { current: recordedJobs },
+    handleSlideComposerAccepted: acceptedFn,
+    addSlideV2FollowRef: { current: new Map() },
+    STUDIO_ADD_SLIDE_STATUS_ENABLED: false,
+    addSlideV2Generated: { slides: new Map(), context: new Map(), completed: new Map(), failed: new Map() },
+    studioPartialMetadata: false,
+    slideContextByIndex: null,
+    slideComposeJobs: recordedJobs,
+    narrationNavigate() {},
+    slideComposeThumbnailJobs: [],
+    createAddSlideV2StatusSettings: () => undefined,
+    Object,
+  })
+
+  // 1. Submit starts while unlocked
+  const pendingSubmit = settings.submit({
+    sessionId: 'sess-row2',
+    presentationId: 'pres-row2',
+    anchorVisualIndex: 1,
+    slideType: 'content',
+    contentSubtype: 'summary',
+    instruction: 'Executive summary slide',
+    research: { useUploadedDocuments: false, useWebSearch: false, useDeepResearch: false, useKnowledgeGraph: false },
+    themeProfileName: null,
+  })
+  await Promise.resolve()
+  assert.equal(fetchCalls, 1, 'initial unlocked submit dispatches exactly 1 request')
+
+  // 2. Deck build starts BEFORE Director accepts!
+  isBuildMutatingRef.current = true
+
+  // A SECOND submit while locked must be refused before fetch!
+  const blockedSecond = await settings.submit({
+    sessionId: 'sess-row2',
+    presentationId: 'pres-row2',
+    anchorVisualIndex: 1,
+    slideType: 'content',
+    contentSubtype: 'summary',
+    instruction: 'Blocked second slide',
+    research: { useUploadedDocuments: false, useWebSearch: false, useDeepResearch: false, useKnowledgeGraph: false },
+    themeProfileName: null,
+  })
+  assert.equal(blockedSecond.ok, false)
+  assert.equal(blockedSecond.message, EXACT_REASON)
+  assert.equal(fetchCalls, 1, 'second submit while locked must send 0 fetches')
+
+  // 3. Director returns 202 Accepted for the first in-flight job while guard is ON!
+  resolveFetch({
+    ok: true,
+    status: 202,
+    json: async () => ({
+      status: 'accepted',
+      job_id: 'job-row2-1',
+      session_id: 'sess-row2',
+      target_index: 2,
+      presentation_id: 'pres-row2',
+      title: 'Executive summary',
+    }),
+  })
+  const submitResult = await pendingSubmit
+  assert.equal(submitResult.ok, true, 'already-submitted job acceptance must succeed')
+
+  // Verify job, placeholder, watchdog, and poller were ALL retained despite isBuildMutatingRef=true!
+  assert.equal(recordedJobs['job-row2-1']?.status, 'building', 'accepted job must be retained in slideComposeJobs')
+  assert.equal(placeholderAdds.length, 1, 'placeholder must be added for accepted job')
+  assert.equal(placeholderAdds[0].jobId, 'job-row2-1')
+  assert.equal(watchdogsStarted.length, 1, 'watchdog must be armed for accepted job')
+  assert.equal(watchdogsStarted[0].jobId, 'job-row2-1')
+  assert.deepEqual(pollersStarted, ['job-row2-1'], 'poller must be started for accepted job')
+
+  // 4. Drop slide_ready: watchdog fires and recovers WITHOUT any second submit!
+  watchdogsStarted[0].fire()
+  assert.equal(reloadReasons.length, 1, 'watchdog must trigger recovery when slide_ready is dropped')
+  assert.deepEqual(confirmedJobs, ['job-row2-1'], 'watchdog must confirm accepted job')
+  assert.equal(fetchCalls, 1, 'recovery must NOT issue a second submit')
+
+  // 5. Foreign-session job is STILL dropped by session check
+  const foreignJobs = {}
+  const foreignAcceptedFn = evalTs(`(${acceptedSrc})`, {
+    studioShell: true,
+    captureStudioSlideComposeSessionOwner: () => () => true,
+    questionSubmissionScopeRef: { current: { sessionId: 'sess-row2' } },
+    captureStudioSlideComposeOwner: () => () => true,
+    studioSlideComposeOwnerRef: { current: { presentationId: 'pres-row2' } },
+    slideComposerPresentationRef: { current: { presentationId: 'pres-row2', slideCount: 4 } },
+    slideComposeJobsRef: { current: foreignJobs },
+    studioSlideComposeCountsRef: { current: {} },
+    getComposeVisualIndexForTarget: idx => idx,
+    currentSlideIndexRef: { current: 0 },
+    selectedLayoutSlideIndex: 0,
+    scTrace() {}, clearSlideComposeWatchdog() {}, setSlideComposePanelEvent() {},
+    setSlideComposeJobs: updater => Object.assign(foreignJobs, updater(foreignJobs)),
+    composeViewerApiRef: { current: null }, pendingComposePlaceholdersRef: { current: new Map() },
+    startStudioSlideComposeWatchdog() {}, slideComposeWatchdogsRef: { current: {} },
+    SLIDE_COMPOSE_WATCHDOG_MS: 480000, triggerCoalescedSlideComposeReload() {},
+    confirmSlideComposeJobAfterRefresh() {}, startSlideComposePoller() {}, toast() {},
+    Object, Math,
+  })
+  foreignAcceptedFn({ job_id: 'foreign-1', target_index: 1, title: 'x', request: { session_id: 'sess-OTHER', presentation_id: 'pres-row2' } })
+  assert.equal(Object.keys(foreignJobs).length, 0, 'foreign-session accepted job must still be rejected')
+
+  // 6. Build ends -> real edit accepted again
+  isBuildMutatingRef.current = false
+  await assertRealEditAccepted('Row 2')
+})
+
+// --- Row 3: Reconnect after build failure while disconnected ---
+await check('CA2-2435 Row 3 (exact true): reconnect sync_response without build_state or finished deck releases stale planning, building, qa, and finalizing (and pending control); reply with active build keeps guard; real edits accepted again', async () => {
+  for (const stalePhase of ['planning', 'building', 'qa', 'finalizing']) {
+    const h = await createRealHooksHarness({ guardEnvValue: 'true', sessionId: `sess-row3-${stalePhase}` })
+    // Put build into the active stalePhase with stale status, generating flag, pending Stop, and final_fill
+    // (In real builds, Accept flips isGeneratingFinal/isGeneratingStrawman BEFORE Director emits build_phase qa/finalizing.)
+    await h.act(() => {
+      if (stalePhase === 'planning') h.latest.setIsGeneratingStrawman(true)
+      else h.latest.setIsGeneratingFinal(true)
+    })
+    if (stalePhase === 'planning') {
+      await h.sendFrame({ type: 'status_update', payload: { status: 'thinking', text: 'Generating presentation outline...', progress: null, estimated_time: null } })
+      await h.sendFrame({ type: 'build_phase', payload: { build_id: `bld-${stalePhase}`, phase: 'planning', label: 'Designing your deck plan…' } })
+    } else {
+      await h.sendFrame({ type: 'build_phase', payload: { build_id: `bld-${stalePhase}`, phase: stalePhase, label: `Phase ${stalePhase}`, slide_count: 6, presentation_id: 'pres-partial' } })
+      await h.sendFrame({ type: 'status_update', payload: { status: 'generating', text: 'Building slides...', progress: null, estimated_time: null } })
+    }
+    await h.act(() => {
+      h.latest.setNarrationCenterStageOverride('final_fill')
+      h.latest.narrationHook.markControl('stop_requested', `bld-${stalePhase}`, 'req-stale-stop')
+    })
+    assert.equal(h.latest.narration.phase, stalePhase, `setup must enter ${stalePhase}`)
+    assert.equal(h.latest.guard.isBuildMutating, true, `setup ${stalePhase} must lock guard`)
+
+    // Tab disconnects, build fails in Director while away, reconnect sync_response arrives with NO build_state and NO finished deck
+    await h.sendFrame({
+      type: 'sync_response',
+      payload: {
+        action: 'skip_history',
+        message_count: 6,
+        current_state: 'REFINE_STRAWMAN',
+        has_strawman: true,
+      },
+    })
+    assert.equal(h.latest.narration.phase, 'idle', `${stalePhase}: reconnect without build_state must clear stale phase to idle`)
+    assert.equal(h.latest.narration.active, false, `${stalePhase}: reconnect without build_state must clear active`)
+    assert.equal(h.latest.narration.control, 'running', `${stalePhase}: reconnect without build_state must clear pending control`)
+    assert.equal(h.latest.ws.currentStatus, null, `${stalePhase}: reconnect without build_state must clear stale currentStatus`)
+    assert.equal(h.latest.isGeneratingFinal, false, `${stalePhase}: reconnect without build_state must clear stale isGeneratingFinal`)
+    assert.equal(h.latest.guard.isBuildMutating, false, `${stalePhase}: guard must release even with held partial deck on stage`)
+    assert.equal(h.env.sessionStorage.getItem(`deckster_narration_sess-row3-${stalePhase}`), null, `${stalePhase}: stale sessionStorage snapshot must be removed`)
+
+    // Advancing past Stop timeout must NOT fire a stale "Director didn't respond" toast because pending control was cleared!
+    const toastsBefore = h.toasts.length
+    await h.advance(7000)
+    assert.equal(h.toasts.length, toastsBefore, `${stalePhase}: cleared pending control must not fire stale timeout toast`)
+    await h.unmount()
+  }
+
+  // Positive control: reconnect sync_response WITH an active build_state MUST KEEP the guard!
+  const hActive = await createRealHooksHarness({ guardEnvValue: 'true', sessionId: 'sess-row3-active' })
+  await hActive.sendFrame({
+    type: 'sync_response',
+    payload: {
+      action: 'skip_history',
+      message_count: 8,
+      current_state: 'CONTENT_GENERATION',
+      has_strawman: true,
+      build_state: {
+        build_id: 'bld-still-running',
+        phase: 'building',
+        slide_count: 6,
+        slides: { 0: 'built', 1: 'building' },
+      },
+    },
+  })
+  assert.equal(hActive.latest.narration.phase, 'building')
+  assert.equal(hActive.latest.guard.isBuildMutating, true, 'reconnect reply WITH active build_state must keep guard ON')
+  await hActive.unmount()
+
+  await assertRealEditAccepted('Row 3')
+})
+
+// --- Row 4: Stop gets no answer ---
+await check('CA2-2435 Row 4 (exact true): dropped Stop reply releases guard together with "Director didn\'t respond" without reporting a successful Stop, clears stale flags, accepts real edits, and preserves progress on later resume', async () => {
+  const h = await createRealHooksHarness({ guardEnvValue: 'true', sessionId: 'sess-row4' })
+  await h.sendFrame({ type: 'build_phase', payload: { build_id: 'bld-row4', phase: 'building', label: 'Building your slides…', slide_count: 6, presentation_id: 'pres-row4' } })
+  await h.sendFrame({ type: 'slide_built', payload: { build_id: 'bld-row4', session_id: 'sess-row4', presentation_id: 'pres-row4', slide_index: 0, slide_count: 6 } })
+  await h.sendFrame({ type: 'slide_built', payload: { build_id: 'bld-row4', session_id: 'sess-row4', presentation_id: 'pres-row4', slide_index: 1, slide_count: 6 } })
+  await h.sendFrame({ type: 'status_update', payload: { status: 'generating', text: 'Composing slide 3…', progress: null, estimated_time: null } })
+  await h.act(() => {
+    h.latest.setIsGeneratingFinal(true)
+    h.latest.setNarrationCenterStageOverride('final_fill')
+  })
+  assert.equal(h.latest.narration.slidesDone, 2)
+  assert.equal(h.latest.guard.isBuildMutating, true)
+
+  // User presses Stop; Director drops the reply!
+  await h.act(() => {
+    h.latest.narrationHook.markControl('stop_requested', 'bld-row4', 'req-stop-drop')
+  })
+  assert.equal(h.latest.narration.control, 'stop_requested')
+  assert.equal(h.latest.guard.isBuildMutating, true, 'must remain locked while awaiting Stop reply')
+
+  // Advance virtual clock past 6000ms CONTROL_ACK_TIMEOUT_MS
+  await h.advance(6100)
+  assert.ok(
+    h.toasts.some(t => t.title === "Director didn't respond"),
+    'Stop timeout must still show "Director didn\'t respond" notice',
+  )
+  assert.notEqual(h.latest.narration.phase, 'stopped', 'Stop timeout must NOT report a successful Stop (phase must not become stopped)')
+  assert.notEqual(h.latest.narration.control, 'stopped', 'Stop timeout must NOT report a successful Stop (control must not become stopped)')
+  assert.equal(h.latest.narration.guardReleasedByStopTimeout, true, 'Stop timeout must mark guardReleasedByStopTimeout')
+  assert.equal(h.latest.isGeneratingFinal, false, 'stale isGeneratingFinal must be cleared on Stop timeout')
+  assert.equal(h.latest.guard.isBuildMutating, false, 'guard MUST release cleanly together with timeout notice (stale phase/status/final_fill must NOT immediately relock)')
+
+  // Prove real edit is accepted again right after Stop timeout!
+  await assertRealEditAccepted('Row 4')
+
+  // Prove real progress is preserved and guard cleanly re-engages if a resumed build later emits real frames!
+  await h.sendFrame({ type: 'build_phase', payload: { build_id: 'bld-row4', phase: 'building', label: 'Resuming your build…', slide_count: 6, presentation_id: 'pres-row4' } })
+  await h.sendFrame({ type: 'slide_built', payload: { build_id: 'bld-row4', session_id: 'sess-row4', presentation_id: 'pres-row4', slide_index: 2, slide_count: 6 } })
+  assert.equal(h.latest.narration.guardReleasedByStopTimeout, undefined, 'real resumed build clears stop-timeout release latch')
+  assert.equal(h.latest.narration.slidesDone, 3, 'real progress (2 -> 3 slides built) must be preserved on later resumed build')
+  assert.equal(h.latest.guard.isBuildMutating, true, 'guard must re-engage on real resumed build')
+  await h.unmount()
+})
+
+// --- Row 5: Arrows & Escape navigation including Present mode ---
+await check('CA2-2435 Row 5 (exact true): arrows and Escape pass through before guard (including Present mode); ONLY E, G, B, Ctrl/Cmd+S are blocked while locked; real edits work again after unlock', async () => {
+  const h = createViewerHarness(viewerSource, { guardEnabled: true })
+  h.state.isGenerating = false
+  h.state.isBuildMutating = true
+  h.state.currentSlide = 3
+  h.state.totalSlides = 6
+
+  // 1. Regular viewing during active build: ArrowRight/Down/Left/Up navigate slides!
+  h.dispatchKey('ArrowRight')
+  await Promise.resolve()
+  assert.equal(h.state.currentSlide, 4, 'ArrowRight must advance slide while locked')
+  assert.equal(h.posted.at(-1)?.msg.action, 'goToSlide')
+  h.dispatchKey('ArrowDown')
+  await Promise.resolve()
+  assert.equal(h.state.currentSlide, 5, 'ArrowDown must advance slide while locked')
+  h.dispatchKey('ArrowLeft')
+  await Promise.resolve()
+  assert.equal(h.state.currentSlide, 4, 'ArrowLeft must go back while locked')
+  h.dispatchKey('ArrowUp')
+  await Promise.resolve()
+  assert.equal(h.state.currentSlide, 3, 'ArrowUp must go back while locked')
+
+  // 2. Escape passes through BEFORE guard: exits edit mode if somehow in edit mode!
+  h.posted.length = 0
+  h.state.isEditMode = true
+  const escEv = h.dispatchKey('Escape')
+  for (let i = 0; i < 6; i++) await Promise.resolve()
+  assert.equal(escEv.defaultPrevented, true, 'Escape while editing must call exitEditMode even while locked')
+  assert.ok(h.posted.some(p => p.msg.action === 'exitEditMode'), 'Escape must post exitEditMode before guard')
+  h.state.isEditMode = false
+
+  // 3. Typing inside input/textarea still ignored
+  h.posted.length = 0
+  h.dispatchKey('ArrowRight', { target: new h.MockInput() })
+  h.dispatchKey('e', { target: new h.MockTextArea() })
+  await Promise.resolve()
+  assert.equal(h.posted.length, 0, 'keys in input/textarea must not fire viewer shortcuts')
+
+  // 4. Editing shortcuts E, G, B, Ctrl+S, Cmd+S, Ctrl+Shift+S are BLOCKED and never reach frame!
+  h.posted.length = 0
+  for (const [key, opts] of [
+    ['e', {}], ['E', {}], ['g', {}], ['G', {}], ['b', {}], ['B', {}],
+    ['s', { ctrlKey: true }], ['S', { ctrlKey: true }], ['s', { metaKey: true }], ['S', { metaKey: true }],
+  ]) {
+    const ev = h.dispatchKey(key, opts)
+    assert.equal(ev.defaultPrevented, true, `locked editing shortcut ${key} should preventDefault`)
+  }
+  await Promise.resolve()
+  assert.equal(h.posted.length, 0, 'NO editing shortcut (E/G/B/Ctrl+S/Cmd+S) may reach the frame while locked')
+
+  // 5. Present mode (presentViewOnlyActiveRef=true): arrows route to Present frame, Escape passes through, editing shortcuts NEVER reach either frame!
+  h.ctx.presentViewOnlyActiveRef.current = true
+  h.ctx.presentFrameRef.current = h.presentIframe
+  h.state.isFullscreen = true
+  h.posted.length = 0
+  h.presentPosted.length = 0
+  h.dispatchKey('ArrowRight')
+  h.dispatchKey('ArrowDown')
+  h.dispatchKey('ArrowLeft')
+  h.dispatchKey('ArrowUp')
+  assert.deepEqual(
+    h.presentPosted.map(p => p.msg.action),
+    ['nextSlide', 'nextSlide', 'prevSlide', 'prevSlide'],
+    'Present mode arrows must forward to presentFrameRef even during active build',
+  )
+  const presentEsc = h.dispatchKey('Escape')
+  assert.equal(presentEsc.defaultPrevented, false, 'Present mode Escape must pass through to exit fullscreen')
+  for (const [key, opts] of [['e', {}], ['g', {}], ['b', {}], ['s', { ctrlKey: true }], ['s', { metaKey: true }]]) {
+    h.dispatchKey(key, opts)
+  }
+  assert.equal(h.posted.length, 0, 'Present mode must send 0 editing commands to underlying editing iframe')
+  assert.equal(h.presentPosted.length, 4, 'Present mode must send 0 editing commands to Present iframe')
+
+  // 6. Switch OFF parity: with isGenerating=true and guardEnabled=false, pre-054 blocks keys on isGenerating
+  const hOff = createViewerHarness(viewerSource, { guardEnabled: false })
+  hOff.state.isGenerating = true
+  hOff.state.isBuildMutating = false
+  hOff.posted.length = 0
+  hOff.dispatchKey('ArrowRight')
+  assert.equal(hOff.posted.length, 0, 'switch OFF with isGenerating=true preserves exact pre-054 keydown early return')
+
+  // 7. Unlock -> real edit accepted again!
+  h.ctx.presentViewOnlyActiveRef.current = false
+  h.state.isFullscreen = false
+  h.state.isBuildMutating = false
+  h.state.isEditMode = false
+  h.posted.length = 0
+  h.dispatchKey('e')
+  for (let i = 0; i < 6; i++) await Promise.resolve()
+  assert.ok(h.posted.some(p => p.msg.action === 'enterEditMode'), 'after unlock E shortcut must enter edit mode again')
+  await assertRealEditAccepted('Row 5')
+})
+
+// --- Row 6: Outline generation from accepted plan & Pause settle ---
+await check('CA2-2435 Row 6 (exact true): locks from plan acceptance through outline generation; paused stays locked while a slide is still running/landing and unlocks only after it settles; real edits accepted again', async () => {
+  // Part 6A: Accept plan -> outline generation -> outline review
+  const h = await createRealHooksHarness({ guardEnvValue: 'true', sessionId: 'sess-row6a' })
+  // Plan card arrives -> awaiting_user (unlocked)
+  await h.sendFrame({
+    type: 'action_request',
+    payload: {
+      prompt_text: 'Does this plan look good?',
+      actions: [{ label: "Yes, let's build it!", value: 'accept_plan', primary: true, requires_input: false }],
+    },
+  })
+  assert.equal(h.latest.guard.isBuildMutating, false, 'before accepting plan, editor must be unlocked')
+
+  // User accepts the plan via real page.tsx handleActionClick
+  await h.act(async () => {
+    await h.latest.handleActionClick({ label: "Yes, let's build it!", value: 'accept_plan', primary: true, requires_input: false }, 'plan-msg-1')
+  })
+  assert.equal(h.latest.isGeneratingStrawman, true, 'accept_plan must turn on isGeneratingStrawman immediately')
+  assert.equal(h.latest.guard.isBuildMutating, true, 'guard MUST turn ON immediately upon accepting plan')
+
+  // Director sends status_update (thinking) + build_phase (planning) + build_phase (strawman) while writing outline
+  await h.sendFrame({ type: 'status_update', payload: { status: 'thinking', text: 'Generating presentation outline...', progress: null, estimated_time: null } })
+  await h.sendFrame({ type: 'build_phase', payload: { build_id: 'bld-row6a', phase: 'planning', label: 'Designing your deck plan…' } })
+  assert.equal(h.latest.guard.isBuildMutating, true, 'guard must stay ON during outline planning')
+  await h.sendFrame({ type: 'build_phase', payload: { build_id: 'bld-row6a', phase: 'strawman', label: 'Outline ready — shaping your slides…', slide_count: 5 } })
+  assert.equal(h.latest.guard.isBuildMutating, true, 'guard must stay ON while outline is still landing before slide_update')
+
+  // Outline lands (slide_update + accept_strawman:<hash> action_request) -> unlocks for outline review!
+  await h.sendFrame({
+    type: 'slide_update',
+    payload: {
+      operation: 'full_update',
+      metadata: { preview_url: 'https://layout.example.test/p/outline-6a', preview_presentation_id: 'outline-6a' },
+      slides: [{ slide_number: 1, title: 'Cover' }, { slide_number: 2, title: 'Overview' }],
+    },
+  })
+  await h.sendFrame({
+    type: 'action_request',
+    payload: {
+      prompt_text: 'Review outline',
+      actions: [{ label: 'Looks perfect!', value: 'accept_strawman:abc123', primary: true, requires_input: false }],
+    },
+  })
+  assert.equal(h.latest.isGeneratingStrawman, false, 'outline landing clears isGeneratingStrawman')
+  assert.equal(h.latest.guard.isBuildMutating, false, 'outline review must unlock once outline is ready')
+  await h.unmount()
+
+  // Part 6B: Pause with a slide still landing -> unlocks ONLY after it settles!
+  const hPause = await createRealHooksHarness({ guardEnvValue: 'true', sessionId: 'sess-row6b' })
+  await hPause.sendFrame({ type: 'build_phase', payload: { build_id: 'bld-row6b', phase: 'building', label: 'Building…', slide_count: 4, presentation_id: 'pres-row6b' } })
+  await hPause.sendFrame({ type: 'slide_built', payload: { build_id: 'bld-row6b', session_id: 'sess-row6b', presentation_id: 'pres-row6b', slide_index: 0, slide_count: 4 } })
+  await hPause.sendFrame({ type: 'build_event', payload: { build_id: 'bld-row6b', seq: 1, scope: 'slide', stage: 'render', status: 'started', text: 'Rendering slide 2', slide_index: 1 } })
+  await hPause.act(() => { hPause.latest.setNarrationCenterStageOverride('final_fill') })
+  assert.equal(hPause.latest.narration.slideStates[1], 'building')
+  assert.equal(hPause.latest.guard.isBuildMutating, true)
+
+  // Director enters paused while slide 1 is STILL building!
+  await hPause.sendFrame({ type: 'build_phase', payload: { build_id: 'bld-row6b', phase: 'paused', label: 'Paused', slide_count: 4, presentation_id: 'pres-row6b' } })
+  assert.equal(hPause.latest.narration.phase, 'paused')
+  assert.equal(hPause.latest.guard.pausedSlideRunning, true, 'paused must detect in-flight building slide')
+  assert.equal(hPause.latest.guard.isBuildMutating, true, 'paused MUST stay locked while slide 1 is still landing')
+
+  // Slide 1 moves to QA (still running!) -> MUST stay locked!
+  await hPause.sendFrame({ type: 'build_event', payload: { build_id: 'bld-row6b', seq: 2, scope: 'slide', stage: 'qa', status: 'progress', text: 'Checking slide 2', slide_index: 1 } })
+  assert.equal(hPause.latest.narration.slideStates[1], 'qa')
+  assert.equal(hPause.latest.guard.pausedSlideRunning, true, 'paused must stay locked while slide is in QA')
+  assert.equal(hPause.latest.guard.isBuildMutating, true)
+
+  // Slide 1 finally lands (slide_built -> 'built') -> NO slide running any more -> UNLOCKS!
+  await hPause.sendFrame({ type: 'slide_built', payload: { build_id: 'bld-row6b', session_id: 'sess-row6b', presentation_id: 'pres-row6b', slide_index: 1, slide_count: 4 } })
+  assert.equal(hPause.latest.narration.slideStates[1], 'built')
+  assert.equal(hPause.latest.guard.pausedSlideRunning, false, 'all slides settled')
+  assert.equal(hPause.latest.guard.narrationSettledForDisplayedSession, true)
+  assert.equal(hPause.latest.guard.isBuildMutating, false, 'paused MUST unlock cleanly once the last running slide settles (even with partial deck on stage)')
+  await hPause.unmount()
+
+  await assertRealEditAccepted('Row 6')
+})
+
+// ============================================================================
+// 5. Model-free build write comparison vs baseline (ecdeff44)
+// ============================================================================
+console.log('5. Model-free build write comparison vs baseline (ecdeff44) — both switch OFF (UAT parity) and switch ON')
+
+await check('accepted writes & Stop/Resume controls of model-free build transcripts match ecdeff44 baseline 100% (both switch OFF and switch ON)', async () => {
   const j7Fixture = JSON.parse(readFile('scripts/fixtures/build-resume/j7-stop-resume.json'))
   // Adapt in-memory for Piece 028 (Pause->Stop on active building expectation)
   const liveJ7 = JSON.parse(JSON.stringify(j7Fixture))
@@ -1464,12 +2574,27 @@ await check('accepted writes & Stop/Resume controls of model-free build transcri
   }
   const scenarios = Object.keys(liveJ7.scenarios)
 
-  // Run A: current Piece 054 tree
-  const currentRuns = {}
+  // Run A (OFF with UAT settings) and Run A2 (ON): current Piece 054 tree
+  // (Keep NEXT_PUBLIC_STUDIO_CHAT_CLEAN='false' here so StageRibbon renders Stop/Resume as the J7 fixture expects.)
+  const ribbonUatEnv = { ...UAT_OTHER_SETTINGS, NEXT_PUBLIC_STUDIO_CHAT_CLEAN: 'false' }
+  const offRuns = {}
+  const onRuns = {}
   for (const scenario of scenarios) {
-    currentRuns[scenario] = await runBuildResumeTranscript({ root: repo, fixture: liveJ7, scenario, flag: 'on', director: 'on' })
-    assert.deepEqual(currentRuns[scenario].failures, [], `054 run ${scenario} must have 0 failures`)
-    assert.deepEqual(currentRuns[scenario].diagnostics.uncaught, [], `054 run ${scenario} must have 0 uncaught errors`)
+    offRuns[scenario] = await runBuildResumeTranscript({
+      root: repo,
+      fixture: { ...liveJ7, env: { ...ribbonUatEnv, NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED: 'false' } },
+      scenario, flag: 'on', director: 'on',
+    })
+    assert.deepEqual(offRuns[scenario].failures, [], `054 OFF run ${scenario} must have 0 failures`)
+    assert.deepEqual(offRuns[scenario].diagnostics.uncaught, [], `054 OFF run ${scenario} must have 0 uncaught errors`)
+
+    onRuns[scenario] = await runBuildResumeTranscript({
+      root: repo,
+      fixture: { ...liveJ7, env: { ...ribbonUatEnv, NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED: 'true' } },
+      scenario, flag: 'on', director: 'on',
+    })
+    assert.deepEqual(onRuns[scenario].failures, [], `054 ON run ${scenario} must have 0 failures`)
+    assert.deepEqual(onRuns[scenario].diagnostics.uncaught, [], `054 ON run ${scenario} must have 0 uncaught errors`)
   }
 
   // Run B: baseline ecdeff44 tree (peeled in memory via stripBuildGuard054 ONLY)
@@ -1484,7 +2609,11 @@ await check('accepted writes & Stop/Resume controls of model-free build transcri
   }
   try {
     for (const scenario of scenarios) {
-      baselineRuns[scenario] = await runBuildResumeTranscript({ root: peeledRoot, fixture: liveJ7, scenario, flag: 'on', director: 'on' })
+      baselineRuns[scenario] = await runBuildResumeTranscript({
+        root: peeledRoot,
+        fixture: { ...liveJ7, env: { ...ribbonUatEnv } },
+        scenario, flag: 'on', director: 'on',
+      })
     }
   } finally {
     fs.readFileSync = fsReal
@@ -1492,29 +2621,30 @@ await check('accepted writes & Stop/Resume controls of model-free build transcri
 
   // Compare EVERY builder write, outbound frame, control request, and checkpoint against baseline!
   for (const scenario of scenarios) {
-    assert.equal(currentRuns[scenario].outbound, baselineRuns[scenario].outbound, `${scenario}: outbound WS bytes must match baseline 100%`)
-    assert.equal(JSON.stringify(currentRuns[scenario].controlRequests), JSON.stringify(baselineRuns[scenario].controlRequests), `${scenario}: Stop/Resume control writes must match baseline 100%`)
-    assert.equal(JSON.stringify(currentRuns[scenario].calls), JSON.stringify(baselineRuns[scenario].calls), `${scenario}: builder write call log must match baseline 100%`)
-    assert.equal(JSON.stringify(currentRuns[scenario].checkpoints), JSON.stringify(baselineRuns[scenario].checkpoints), `${scenario}: build progress/checkpoints must match baseline 100%`)
+    for (const [modeLabel, runsMap] of [['OFF', offRuns], ['ON', onRuns]]) {
+      assert.equal(runsMap[scenario].outbound, baselineRuns[scenario].outbound, `${modeLabel} ${scenario}: outbound WS bytes must match baseline 100%`)
+      assert.equal(JSON.stringify(runsMap[scenario].controlRequests), JSON.stringify(baselineRuns[scenario].controlRequests), `${modeLabel} ${scenario}: Stop/Resume control writes must match baseline 100%`)
+      assert.equal(JSON.stringify(runsMap[scenario].calls), JSON.stringify(baselineRuns[scenario].calls), `${modeLabel} ${scenario}: builder write call log must match baseline 100%`)
+      assert.equal(JSON.stringify(runsMap[scenario].checkpoints), JSON.stringify(baselineRuns[scenario].checkpoints), `${modeLabel} ${scenario}: build progress/checkpoints must match baseline 100%`)
+    }
   }
 
-  // Verify the real state transitions recorded in those checkpoints drive isBuildMutating cleanly:
-  // mid-build -> locked (true), confirmed stop -> unlocked (false), resume -> locked (true), complete -> unlocked (false)
-  const stopResumeRun = currentRuns[scenarios[0]]
+  // Verify real checkpoints drive isBuildMutating cleanly (ON locks mid-build, unlocks on Stop; OFF always false)
+  const stopResumeRun = onRuns[scenarios[0]]
   assert.ok(stopResumeRun.checkpoints.length >= 2, 'expected multi-checkpoint stop/resume transcript')
   let sawLockedMidBuild = false
   let sawUnlockedStopped = false
   for (const cp of stopResumeRun.checkpoints) {
-    const guard = evalPageGuard({
-      buildNarration: cp.narration,
-      narrationCenterStage: cp.narration?.buildPresentationId && !['idle', 'planning', 'strawman', 'awaiting_user', 'complete'].includes(cp.narration.phase) ? 'final_fill' : 'default',
-    })
+    const center = cp.narration?.buildPresentationId && !['idle', 'planning', 'strawman', 'awaiting_user', 'complete'].includes(cp.narration.phase) ? 'final_fill' : 'default'
+    const guardOn = evalPageGuard({ buildNarration: cp.narration, narrationCenterStage: center })
+    const guardOff = evalPageGuard({ env: { ...UAT_OTHER_SETTINGS }, buildNarration: cp.narration, narrationCenterStage: center })
+    assert.equal(guardOff.isBuildMutating, false, `checkpoint ${cp.label}: switch OFF must stay false`)
     if (cp.narration?.phase === 'building') {
-      assert.equal(guard.isBuildMutating, true, `checkpoint ${cp.label} (building) must lock authoring`)
+      assert.equal(guardOn.isBuildMutating, true, `checkpoint ${cp.label} (building) must lock authoring`)
       sawLockedMidBuild = true
     }
     if (cp.narration?.phase === 'stopped' && cp.narration?.control === 'stopped') {
-      assert.equal(guard.isBuildMutating, false, `checkpoint ${cp.label} (confirmed stopped) must unlock authoring`)
+      assert.equal(guardOn.isBuildMutating, false, `checkpoint ${cp.label} (confirmed stopped) must unlock authoring`)
       sawUnlockedStopped = true
     }
   }
@@ -1523,17 +2653,16 @@ await check('accepted writes & Stop/Resume controls of model-free build transcri
 })
 
 // ============================================================================
-// 5. Negative-control mutants (every critical guard proven load-bearing!)
+// 6. Negative-control mutants (every critical guard proven load-bearing!)
 // ============================================================================
-console.log('5. Negative-control mutants (7 load-bearing guards caught RED)')
+console.log('6. Negative-control mutants (11 load-bearing guards caught RED)')
 
 await check('mutant 1 caught: removing isBuildMutatingRef.current from handleKeyDown lets E/G/B slip through during narration build', () => {
-  const mutant = viewerSource.replace('if (isGenerating || isBuildMutatingRef.current) return', 'if (isGenerating) return')
+  const mutant = viewerSource.replace('if (\n        isBuildMutatingRef.current\n        && (', 'if (\n        false\n        && (')
   assert.notEqual(mutant, viewerSource)
   const h = createViewerHarness(mutant)
   h.state.isGenerating = false
   h.state.isBuildMutating = true
-  // Spy on handleToggleGrid directly so we verify keydown entry didn't block it
   let gridCalled = 0
   h.ctx.handleToggleGrid = () => { gridCalled++ }
   h.dispatchKey('g')
@@ -1638,12 +2767,66 @@ await check('mutant 7 caught: removing displayed-session scoping leaks Session A
   assert.equal(leaked.isBuildMutating, true, 'weakened session scoping leaked lock onto Session B (mutant caught RED)')
 })
 
-// ============================================================================
-// 6. studio-054-build-guard-strip.mjs exact recovery & drift/duplicate RED
-// ============================================================================
-console.log('6. studio-054-build-guard-strip.mjs exact recovery & drift/duplicate proofs')
+await check('mutant 8 caught: loosening NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED !== "false" breaks OFF parity when absent', () => {
+  const mutant = pageSource.replace(
+    "const studioBuildGuardEnabled = process.env.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED === 'true'",
+    "const studioBuildGuardEnabled = process.env.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED !== 'false'",
+  )
+  assert.notEqual(mutant, pageSource)
+  const evalMutant = buildPageGuardEvaluator(mutant)
+  const leaked = evalMutant({
+    env: { ...UAT_OTHER_SETTINGS },
+    buildNarration: { active: true, phase: 'building', control: 'running', slideStates: {} },
+  })
+  assert.equal(leaked.isBuildMutating, true, 'loosened switch enabled guard when env var absent (mutant caught RED)')
+})
 
-await check('stripBuildGuard054 recovers ecdeff44 byte-for-byte for all 4 product files and composes with stripStopOnly028 to recover bd57f184', () => {
+await check('mutant 9 caught: restoring planning into BUILD_MUTATING_PHASES relocks bare planning (Row 1)', () => {
+  const mutant = pageSource.replace(
+    "const BUILD_MUTATING_PHASES = new Set<string>(['building', 'qa', 'finalizing'])",
+    "const BUILD_MUTATING_PHASES = new Set<string>(['planning', 'building', 'qa', 'finalizing'])",
+  )
+  assert.notEqual(mutant, pageSource)
+  const evalMutant = buildPageGuardEvaluator(mutant)
+  const leaked = evalMutant({
+    buildNarration: { active: true, phase: 'planning', control: 'running', slideStates: {} },
+    currentStatus: null,
+  })
+  assert.equal(leaked.isBuildMutating, true, 'restored unconditional planning locks bare planning (mutant caught RED)')
+})
+
+await check('mutant 10 caught: dropping !buildGuardStopReleased keeps guard stuck after Stop timeout (Row 4)', () => {
+  const mutant = pageSource.replace(
+    'const isBuildMutating = studioBuildGuardEnabled\n    && !buildGuardStopReleased\n    && (activeGenerationMutating || buildStopPending || buildPhaseMutating || buildPartialFilling)',
+    'const isBuildMutating = studioBuildGuardEnabled\n    && (activeGenerationMutating || buildStopPending || buildPhaseMutating || buildPartialFilling)',
+  )
+  assert.notEqual(mutant, pageSource)
+  const evalMutant = buildPageGuardEvaluator(mutant)
+  const stuck = evalMutant({
+    buildNarration: { active: true, phase: 'building', control: 'running', slideStates: {}, guardReleasedByStopTimeout: true },
+  })
+  assert.equal(stuck.isBuildMutating, true, 'dropping stop-timeout release keeps guard stuck (mutant caught RED)')
+})
+
+await check('mutant 11 caught: dropping pausedSlideRunning unlocks paused while a slide is still landing (Row 6)', () => {
+  const mutant = pageSource.replace(
+    "&& Object.values(buildNarration.slideStates ?? {}).some((state) => state === 'building' || state === 'qa')",
+    '&& false',
+  )
+  assert.notEqual(mutant, pageSource)
+  const evalMutant = buildPageGuardEvaluator(mutant)
+  const premature = evalMutant({
+    buildNarration: { active: true, phase: 'paused', control: 'paused', slideStates: { 0: 'built', 1: 'building' } },
+  })
+  assert.equal(premature.isBuildMutating, false, 'dropping pausedSlideRunning prematurely unlocks paused build with running slide (mutant caught RED)')
+})
+
+// ============================================================================
+// 7. studio-054-build-guard-strip.mjs exact recovery & drift/duplicate RED
+// ============================================================================
+console.log('7. studio-054-build-guard-strip.mjs exact recovery & drift/duplicate proofs')
+
+await check('stripBuildGuard054 recovers ecdeff44 byte-for-byte for all 8 modified files and composes with stripStopOnly028 to recover bd57f184', () => {
   for (const rel of BUILD_GUARD_054_FILES) {
     const baseText = execFileSync('git', ['show', `${BUILD_GUARD_054_BASE_COMMIT}:${rel}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
     const peeled = stripBuildGuard054(rel, readFile(rel))
