@@ -519,7 +519,7 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
     case 'status': {
       if (state.phase === 'complete') return state;
       const interp = interpretStatus(action.text, action.status);
-      let next = (action.status === 'thinking' || action.status === 'generating')
+      let next = (!state.active && (action.status === 'thinking' || action.status === 'generating'))
         ? clearStopTimeoutRelease(state)
         : state;
       // A status while idle activates planning (pre-deck thinking).
@@ -564,10 +564,13 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
       if (state.source === 'typed') return state; // typed frames supersede
       if (state.seenEphemeralIds.includes(action.id)) return state;
       const parsed = parseEphemeralText(action.text);
-      let next: NarrationState = clearStopTimeoutRelease({
-        ...state,
-        seenEphemeralIds: capList([...state.seenEphemeralIds, action.id], 200),
-      });
+      const base = (!state.active || (parsed.scope === 'slide' && parsed.slideIndex !== undefined))
+        ? clearStopTimeoutRelease(state)
+        : state;
+      let next: NarrationState = {
+        ...base,
+        seenEphemeralIds: capList([...base.seenEphemeralIds, action.id], 200),
+      };
       if (!next.active) next = toPhase(next, 'planning', action.ts);
       const ev: NarrationEvent = {
         id: action.id,
@@ -701,6 +704,24 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
           waitingSince: null,
           control: 'running',
         };
+      }
+      if (base.phase === 'paused') {
+        const hasRunningSlide = Object.values(base.slideStates).some(
+          (slideState) => slideState === 'building' || slideState === 'qa',
+        );
+        if (hasRunningSlide) {
+          const slideStates: Record<number, SlideBuildState> = {};
+          for (const [k, v] of Object.entries(base.slideStates)) {
+            slideStates[Number(k)] = v === 'building' || v === 'qa' ? 'pending' : v;
+          }
+          const slidesDone = Object.values(slideStates).filter((v) => v === 'built').length;
+          return {
+            ...base,
+            slideStates,
+            slidesDone,
+            control: settledControlForPhase('paused'),
+          };
+        }
       }
       if (
         base.control === 'stop_requested' ||

@@ -31,6 +31,25 @@ export const BUILD_GUARD_054_FILES = [
   BUILD_GUARD_054_ENV,
 ]
 
+const REGISTRY = 'scripts/studio-later-changes.mjs'
+
+export const BUILD_GUARD_054_ENV_BLOCK = `# Piece 054 (E06-2, CA2-2435): explicit build-write guard locking authoring controls and writes while a deck build is mutating.
+# Read at build time as exact "true"; default off. Off preserves pre-054 behavior exactly (including Format at outline review and after Stop, Pause, or error).
+NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED="false"
+`
+
+/** Every file touched by Piece 054 vs ecdeff44 (for scripts/studio-later-changes.mjs LATER_CHANGE_FILES at pre/join-studio-3). */
+export const BUILD_GUARD_054_SCOPE_FILES = new Set([
+  ...BUILD_GUARD_054_FILES,
+  'scripts/studio-054-build-guard-strip.mjs',
+  'scripts/test-edit-exit-009.mjs',
+  'scripts/test-order-build-guard-054.mjs',
+  'scripts/test-order-stop-only-028.mjs',
+  'scripts/test-studio-build-failure-end.mjs',
+  'scripts/test-studio-build-resume.mjs',
+  REGISTRY,
+])
+
 /** [after (Piece 054), before (pre/b-028-stop-only ecdeff44), label] per file. */
 export const BUILD_GUARD_054_PAIRS = {
   "app/builder/page.tsx": [
@@ -792,12 +811,12 @@ export const BUILD_GUARD_054_PAIRS = {
       "build-narration-heuristics:hunk-3-L444"
     ],
     [
-      "            : normalizedRetiredBuildIds(state),\n        }, 'planning', action.ts);\n      }\n      if (state.active || state.phase === 'complete') return clearStopTimeoutRelease(state);\n      return toPhase(clearStopTimeoutRelease({ ...state, startedAt: action.ts }), 'planning', action.ts);\n    }\n\n    case 'status': {\n      if (state.phase === 'complete') return state;\n      const interp = interpretStatus(action.text, action.status);\n      let next = (action.status === 'thinking' || action.status === 'generating')\n        ? clearStopTimeoutRelease(state)\n        : state;\n      // A status while idle activates planning (pre-deck thinking).\n      if (!next.active && (action.status === 'thinking' || action.status === 'generating')) {\n        next = toPhase(next, interp.phase || 'planning', action.ts, interp.label);\n",
+      "            : normalizedRetiredBuildIds(state),\n        }, 'planning', action.ts);\n      }\n      if (state.active || state.phase === 'complete') return clearStopTimeoutRelease(state);\n      return toPhase(clearStopTimeoutRelease({ ...state, startedAt: action.ts }), 'planning', action.ts);\n    }\n\n    case 'status': {\n      if (state.phase === 'complete') return state;\n      const interp = interpretStatus(action.text, action.status);\n      let next = (!state.active && (action.status === 'thinking' || action.status === 'generating'))\n        ? clearStopTimeoutRelease(state)\n        : state;\n      // A status while idle activates planning (pre-deck thinking).\n      if (!next.active && (action.status === 'thinking' || action.status === 'generating')) {\n        next = toPhase(next, interp.phase || 'planning', action.ts, interp.label);\n",
       "            : normalizedRetiredBuildIds(state),\n        }, 'planning', action.ts);\n      }\n      if (state.active || state.phase === 'complete') return state;\n      return toPhase({ ...state, startedAt: action.ts }, 'planning', action.ts);\n    }\n\n    case 'status': {\n      if (state.phase === 'complete') return state;\n      const interp = interpretStatus(action.text, action.status);\n      let next = state;\n      // A status while idle activates planning (pre-deck thinking).\n      if (!next.active && (action.status === 'thinking' || action.status === 'generating')) {\n        next = toPhase(next, interp.phase || 'planning', action.ts, interp.label);\n",
       "build-narration-heuristics:hunk-4-L512"
     ],
     [
-      "      if (state.source === 'typed') return state; // typed frames supersede\n      if (state.seenEphemeralIds.includes(action.id)) return state;\n      const parsed = parseEphemeralText(action.text);\n      let next: NarrationState = clearStopTimeoutRelease({\n        ...state,\n        seenEphemeralIds: capList([...state.seenEphemeralIds, action.id], 200),\n      });\n      if (!next.active) next = toPhase(next, 'planning', action.ts);\n      const ev: NarrationEvent = {\n        id: action.id,\n",
+      "      if (state.source === 'typed') return state; // typed frames supersede\n      if (state.seenEphemeralIds.includes(action.id)) return state;\n      const parsed = parseEphemeralText(action.text);\n      const base = (!state.active || (parsed.scope === 'slide' && parsed.slideIndex !== undefined))\n        ? clearStopTimeoutRelease(state)\n        : state;\n      let next: NarrationState = {\n        ...base,\n        seenEphemeralIds: capList([...base.seenEphemeralIds, action.id], 200),\n      };\n      if (!next.active) next = toPhase(next, 'planning', action.ts);\n      const ev: NarrationEvent = {\n        id: action.id,\n",
       "      if (state.source === 'typed') return state; // typed frames supersede\n      if (state.seenEphemeralIds.includes(action.id)) return state;\n      const parsed = parseEphemeralText(action.text);\n      let next: NarrationState = {\n        ...state,\n        seenEphemeralIds: capList([...state.seenEphemeralIds, action.id], 200),\n      };\n      if (!next.active) next = toPhase(next, 'planning', action.ts);\n      const ev: NarrationEvent = {\n        id: action.id,\n",
       "build-narration-heuristics:hunk-5-L564"
     ],
@@ -817,7 +836,7 @@ export const BUILD_GUARD_054_PAIRS = {
       "build-narration-heuristics:hunk-8-L667"
     ],
     [
-      "\n    case 'control_timeout': {\n      if (state.control !== action.requested) return state;\n      if (action.releaseGuard) {\n        return { ...state, control: action.fallback, guardReleasedByStopTimeout: true };\n      }\n      return { ...state, control: action.fallback };\n    }\n\n    case 'sync_no_active_build': {\n      const base = clearStopTimeoutRelease(state);\n      if (\n        base.phase === 'planning' ||\n        base.phase === 'building' ||\n        base.phase === 'qa' ||\n        base.phase === 'finalizing'\n      ) {\n        return {\n          ...base,\n          active: false,\n          phase: 'idle',\n          phaseLabel: '',\n          startedAt: null,\n          waitingSince: null,\n          control: 'running',\n        };\n      }\n      if (\n        base.control === 'stop_requested' ||\n        base.control === 'resume_requested' ||\n        base.control === 'pause_requested'\n      ) {\n        return { ...base, control: settledControlForPhase(base.phase) };\n      }\n      return base;\n    }\n\n    // ------------------------------------------------------------------\n    // Typed frames (Phase 2+). First typed frame flips the source; from then\n    // on heuristic ephemeral lines are ignored (see 'ephemeral').\n",
+      "\n    case 'control_timeout': {\n      if (state.control !== action.requested) return state;\n      if (action.releaseGuard) {\n        return { ...state, control: action.fallback, guardReleasedByStopTimeout: true };\n      }\n      return { ...state, control: action.fallback };\n    }\n\n    case 'sync_no_active_build': {\n      const base = clearStopTimeoutRelease(state);\n      if (\n        base.phase === 'planning' ||\n        base.phase === 'building' ||\n        base.phase === 'qa' ||\n        base.phase === 'finalizing'\n      ) {\n        return {\n          ...base,\n          active: false,\n          phase: 'idle',\n          phaseLabel: '',\n          startedAt: null,\n          waitingSince: null,\n          control: 'running',\n        };\n      }\n      if (base.phase === 'paused') {\n        const hasRunningSlide = Object.values(base.slideStates).some(\n          (slideState) => slideState === 'building' || slideState === 'qa',\n        );\n        if (hasRunningSlide) {\n          const slideStates: Record<number, SlideBuildState> = {};\n          for (const [k, v] of Object.entries(base.slideStates)) {\n            slideStates[Number(k)] = v === 'building' || v === 'qa' ? 'pending' : v;\n          }\n          const slidesDone = Object.values(slideStates).filter((v) => v === 'built').length;\n          return {\n            ...base,\n            slideStates,\n            slidesDone,\n            control: settledControlForPhase('paused'),\n          };\n        }\n      }\n      if (\n        base.control === 'stop_requested' ||\n        base.control === 'resume_requested' ||\n        base.control === 'pause_requested'\n      ) {\n        return { ...base, control: settledControlForPhase(base.phase) };\n      }\n      return base;\n    }\n\n    // ------------------------------------------------------------------\n    // Typed frames (Phase 2+). First typed frame flips the source; from then\n    // on heuristic ephemeral lines are ignored (see 'ephemeral').\n",
       "\n    case 'control_timeout': {\n      if (state.control !== action.requested) return state;\n      return { ...state, control: action.fallback };\n    }\n\n    // ------------------------------------------------------------------\n    // Typed frames (Phase 2+). First typed frame flips the source; from then\n    // on heuristic ephemeral lines are ignored (see 'ephemeral').\n",
       "build-narration-heuristics:hunk-9-L678"
     ],
@@ -877,6 +896,77 @@ export function stripBuildGuard054(rel, text) {
       matches,
       1,
       `studio-054-build-guard-strip (${rel} :: ${label}): expected exact 1 match, found ${matches}`,
+    )
+    out = out.replace(after, () => before)
+  }
+  return out
+}
+
+/**
+ * Base-tolerant variant for scripts/studio-later-changes.mjs (LATER_STRIPS, registered ahead of
+ * stripStopOnly028 & stripBlockA at pre/join-studio-3).
+ *
+ * Contract (matching stripBlockA for registry.stripLaterChanges(rel, baseText(rel))):
+ *   - Unowned files pass through untouched.
+ *   - On scripts/studio-later-changes.mjs, strips Piece 054's LATER-CHANGE lines (no-op if absent).
+ *   - On .env.example, strips BUILD_GUARD_054_ENV_BLOCK when present once (no-op on pre-054 base;
+ *     throws AssertionError on drifted or duplicate env block).
+ *   - On owned code files: 0/N hunks matched -> no-op (pre-054 base or idempotent 2nd pass);
+ *     partial 1..N-1 hunks matched or any hunk matched >1 times -> throws AssertionError;
+ *     N/N hunks matched -> replaces every hunk exactly once.
+ */
+export function stripBuildGuard054Later(rel, text) {
+  if (typeof text !== 'string') return text
+  if (rel === REGISTRY) {
+    return text.replace(/^.*import\('\.\/studio-054-build-guard-strip\.mjs'\).*\/\/ LATER-CHANGE:.*\n/gm, '')
+  }
+  if (rel === BUILD_GUARD_054_ENV) {
+    const block = BUILD_GUARD_054_ENV_BLOCK.replace(/^\n+/, '').replace(/\n+$/, '')
+    const matches = countOccurrences(text, block)
+    if (matches === 0) {
+      assert.equal(
+        text.includes('NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED'),
+        false,
+        `stripBuildGuard054Later (${rel}): drifted env block (NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED present but exact block missing)`,
+      )
+      return text
+    }
+    assert.equal(
+      matches,
+      1,
+      `stripBuildGuard054Later (${rel}): expected exact 1 env block match, found ${matches}`,
+    )
+    const at = text.indexOf(block)
+    const before = text.slice(0, at)
+    const after = text.slice(at + block.length)
+    if (/^\n*$/.test(after)) return before.endsWith('\n\n') ? before.slice(0, -1) : before
+    if (after.startsWith('\n\n')) return before + after.slice(2)
+    return before + (after.startsWith('\n') ? after.slice(1) : after)
+  }
+  const pairs = BUILD_GUARD_054_PAIRS[rel]
+  if (!pairs) return text
+  let matched = 0
+  for (const [after, , label] of pairs) {
+    const n = countOccurrences(text, after)
+    assert.ok(
+      n <= 1,
+      `stripBuildGuard054Later (${rel} :: ${label}): expected <=1 match, found ${n}`,
+    )
+    if (n === 1) matched += 1
+  }
+  if (matched === 0) return text
+  assert.equal(
+    matched,
+    pairs.length,
+    `stripBuildGuard054Later (${rel}): partial match (${matched}/${pairs.length} hunks) — refusing to skip`,
+  )
+  let out = text
+  for (const [after, before, label] of pairs) {
+    const n = countOccurrences(out, after)
+    assert.equal(
+      n,
+      1,
+      `stripBuildGuard054Later (${rel} :: ${label}): expected exact 1 match during replacement, found ${n}`,
     )
     out = out.replace(after, () => before)
   }

@@ -50,17 +50,21 @@ import {
   BUILD_GUARD_054_AREA,
   BUILD_GUARD_054_BASE_COMMIT,
   BUILD_GUARD_054_ENV,
+  BUILD_GUARD_054_ENV_BLOCK,
   BUILD_GUARD_054_FILES,
   BUILD_GUARD_054_HEURISTICS,
   BUILD_GUARD_054_NARRATION_HOOK,
   BUILD_GUARD_054_PAGE,
   BUILD_GUARD_054_PAIRS,
+  BUILD_GUARD_054_SCOPE_FILES,
   BUILD_GUARD_054_VERSIONS_V2,
   BUILD_GUARD_054_VIEWER,
   BUILD_GUARD_054_WS_HOOK,
   stripBuildGuard054,
+  stripBuildGuard054Later,
 } from './studio-054-build-guard-strip.mjs'
 import { stripStopOnly028 } from './studio-028-stop-only-strip.mjs'
+import { stripBlockA } from './studio-block-a-strip.mjs'
 
 const require = createRequire(import.meta.url)
 const ts = require('typescript')
@@ -2372,6 +2376,22 @@ await check('CA2-2435 Row 4 (exact true): dropped Stop reply releases guard toge
   // Prove real edit is accepted again right after Stop timeout!
   await assertRealEditAccepted('Row 4')
 
+  // Regression (#711 bug 1): an ordinary chat Q&A turn after Stop timeout (status_update thinking/generating -> non-ephemeral chat_message)
+  // MUST NOT wipe guardReleasedByStopTimeout or snap isBuildMutating back to true!
+  await h.sendFrame({ type: 'status_update', payload: { status: 'thinking', text: 'Thinking...', progress: null, estimated_time: null } })
+  assert.equal(h.latest.narration.guardReleasedByStopTimeout, true, 'Q&A thinking status must NOT wipe guardReleasedByStopTimeout')
+  assert.equal(h.latest.guard.isBuildMutating, false, 'Q&A thinking status after Stop timeout must keep guard unlocked')
+  await h.sendFrame({ type: 'chat_message', payload: { ephemeral: false, text: 'Here is the answer to your question.' } })
+  assert.equal(h.latest.ws.currentStatus, null, 'non-ephemeral chat_message clears currentStatus')
+  assert.equal(h.latest.narration.guardReleasedByStopTimeout, true, 'after Q&A reply guardReleasedByStopTimeout must still be set')
+  assert.equal(h.latest.guard.isBuildMutating, false, 'after Q&A reply clears currentStatus, guard MUST NOT snap back to locked')
+  await h.sendFrame({ type: 'status_update', payload: { status: 'generating', text: 'Generating answer...', progress: null, estimated_time: null } })
+  assert.equal(h.latest.narration.guardReleasedByStopTimeout, true, 'Q&A generating status must NOT wipe guardReleasedByStopTimeout')
+  assert.equal(h.latest.guard.isBuildMutating, false, 'Q&A generating status after Stop timeout must keep guard unlocked')
+  await h.sendFrame({ type: 'chat_message', payload: { ephemeral: false, text: 'Follow-up answer.' } })
+  assert.equal(h.latest.guard.isBuildMutating, false, 'after follow-up Q&A reply guard must stay unlocked')
+  await assertRealEditAccepted('Row 4 post-QA')
+
   // Prove real progress is preserved and guard cleanly re-engages if a resumed build later emits real frames!
   await h.sendFrame({ type: 'build_phase', payload: { build_id: 'bld-row4', phase: 'building', label: 'Resuming your build…', slide_count: 6, presentation_id: 'pres-row4' } })
   await h.sendFrame({ type: 'slide_built', payload: { build_id: 'bld-row4', session_id: 'sess-row4', presentation_id: 'pres-row4', slide_index: 2, slide_count: 6 } })
@@ -2379,6 +2399,32 @@ await check('CA2-2435 Row 4 (exact true): dropped Stop reply releases guard toge
   assert.equal(h.latest.narration.slidesDone, 3, 'real progress (2 -> 3 slides built) must be preserved on later resumed build')
   assert.equal(h.latest.guard.isBuildMutating, true, 'guard must re-engage on real resumed build')
   await h.unmount()
+
+  // Heuristic-build variant (#711 bug 1): Stop timeout in a heuristic build followed by Q&A status_update / non-slide ephemeral stays unlocked,
+  // while genuine per-slide build activity re-engages the guard!
+  const hHeur = await createRealHooksHarness({ guardEnvValue: 'true', sessionId: 'sess-row4-heur' })
+  await hHeur.sendFrame({ type: 'status_update', payload: { status: 'generating', text: 'Generating presentation content...', progress: null, estimated_time: null } })
+  await hHeur.sendFrame({ type: 'chat_message', payload: { ephemeral: true, text: 'Building slide 1/4 — intro...' } })
+  assert.equal(hHeur.latest.narration.source, 'heuristic')
+  assert.equal(hHeur.latest.narration.phase, 'building')
+  assert.equal(hHeur.latest.guard.isBuildMutating, true)
+  await hHeur.act(() => {
+    hHeur.latest.narrationHook.markControl('stop_requested', null, 'req-heur-stop-drop')
+  })
+  await hHeur.advance(6100)
+  assert.equal(hHeur.latest.narration.guardReleasedByStopTimeout, true)
+  assert.equal(hHeur.latest.guard.isBuildMutating, false)
+  // Ordinary Q&A turn + generic deck ephemeral must NOT relock
+  await hHeur.sendFrame({ type: 'status_update', payload: { status: 'thinking', text: 'Thinking...', progress: null, estimated_time: null } })
+  await hHeur.sendFrame({ type: 'chat_message', payload: { ephemeral: true, text: 'Looking that up...' } })
+  await hHeur.sendFrame({ type: 'chat_message', payload: { ephemeral: false, text: 'Heuristic Q&A answer.' } })
+  assert.equal(hHeur.latest.narration.guardReleasedByStopTimeout, true, 'heuristic build: Q&A turn must NOT clear guardReleasedByStopTimeout')
+  assert.equal(hHeur.latest.guard.isBuildMutating, false, 'heuristic build: Q&A turn must NOT relock timed-out build')
+  // Real per-slide heuristic build progress re-engages the guard
+  await hHeur.sendFrame({ type: 'chat_message', payload: { ephemeral: true, text: 'Building slide 2/4 — chart...' } })
+  assert.equal(hHeur.latest.narration.guardReleasedByStopTimeout, undefined, 'heuristic build: per-slide progress clears release latch')
+  assert.equal(hHeur.latest.guard.isBuildMutating, true, 'heuristic build: per-slide progress re-engages guard')
+  await hHeur.unmount()
 })
 
 // --- Row 5: Arrows & Escape navigation including Present mode ---
@@ -2555,6 +2601,83 @@ await check('CA2-2435 Row 6 (exact true): locks from plan acceptance through out
   await assertRealEditAccepted('Row 6')
 })
 
+// --- Row 3 + Row 6 regression (#711 bug 2): paused + running slide + reconnect without build_state ---
+await check('CA2-2435 Row 3+6 regression (exact true): paused with running/qa slide releases immediately on reconnect sync_response without build_state (preserving built/error/skipped, surviving reload), keeps guard when build_state is active, and accepts real edits again', async () => {
+  for (const runningStage of ['render', 'qa']) {
+    const sessionId = `sess-row3-6-paused-${runningStage}`
+    const h = await createRealHooksHarness({ guardEnvValue: 'true', sessionId })
+    await h.sendFrame({ type: 'build_phase', payload: { build_id: `bld-${runningStage}`, phase: 'building', label: 'Building…', slide_count: 4, presentation_id: 'pres-paused-rc' } })
+    await h.sendFrame({ type: 'slide_built', payload: { build_id: `bld-${runningStage}`, session_id: sessionId, presentation_id: 'pres-paused-rc', slide_index: 0, slide_count: 4 } })
+    await h.sendFrame({ type: 'build_event', payload: { build_id: `bld-${runningStage}`, seq: 1, scope: 'slide', stage: runningStage, status: 'progress', text: `Slide 2 ${runningStage}`, slide_index: 1 } })
+    await h.sendFrame({ type: 'build_event', payload: { build_id: `bld-${runningStage}`, seq: 2, scope: 'slide', stage: 'render', status: 'error', text: 'Slide 3 failed', slide_index: 2 } })
+    await h.sendFrame({ type: 'build_phase', payload: { build_id: `bld-${runningStage}`, phase: 'paused', label: 'Paused', slide_count: 4, presentation_id: 'pres-paused-rc' } })
+    await h.act(() => {
+      h.latest.setNarrationCenterStageOverride('final_fill')
+      if (runningStage === 'qa') {
+        h.latest.narrationHook.markControl('resume_requested', `bld-${runningStage}`, 'req-paused-resume')
+      }
+    })
+    assert.equal(h.latest.narration.phase, 'paused')
+    assert.equal(h.latest.narration.slideStates[1], runningStage === 'qa' ? 'qa' : 'building')
+    assert.equal(h.latest.guard.pausedSlideRunning, true, `${runningStage}: setup paused build must be locked while slide is running`)
+    assert.equal(h.latest.guard.isBuildMutating, true)
+
+    // Tab disconnects; build ends/fails while away; reconnect sync_response arrives with NO build_state and NO finished deck
+    await h.sendFrame({
+      type: 'sync_response',
+      payload: {
+        action: 'skip_history',
+        message_count: 9,
+        current_state: 'REFINE_STRAWMAN',
+        has_strawman: true,
+      },
+    })
+    assert.equal(h.latest.narration.phase, 'paused', `${runningStage}: paused phase preserved`)
+    assert.equal(h.latest.narration.slideStates[0], 'built', `${runningStage}: built slide preserved`)
+    assert.equal(h.latest.narration.slideStates[1], 'pending', `${runningStage}: stale in-flight slide settled to pending`)
+    assert.equal(h.latest.narration.slideStates[2], 'error', `${runningStage}: error slide preserved`)
+    assert.equal(h.latest.narration.slidesDone, 1, `${runningStage}: slidesDone preserved`)
+    assert.equal(h.latest.narration.control, 'paused', `${runningStage}: control settled to paused`)
+    assert.equal(h.latest.guard.pausedSlideRunning, false, `${runningStage}: pausedSlideRunning must become false immediately`)
+    assert.equal(h.latest.guard.narrationSettledForDisplayedSession, true, `${runningStage}: paused build now settled`)
+    assert.equal(h.latest.guard.isBuildMutating, false, `${runningStage}: guard MUST release cleanly on reconnect without build_state`)
+
+    // Persisted snapshot reflects settled slideStates so a reload also stays unlocked
+    const persisted = h.getStorageSnapshot()
+    await h.unmount()
+    const reloaded = await createRealHooksHarness({ guardEnvValue: 'true', sessionId, existingStorage: persisted })
+    assert.equal(reloaded.latest.narration.phase, 'paused')
+    assert.equal(reloaded.latest.narration.slideStates[1], 'pending')
+    assert.equal(reloaded.latest.guard.pausedSlideRunning, false)
+    assert.equal(reloaded.latest.guard.isBuildMutating, false, `${runningStage}: reload after settled paused reconnect stays unlocked`)
+    await reloaded.unmount()
+  }
+
+  // Positive control: reconnect sync_response WITH active paused build_state & running slide STILL keeps guard ON!
+  const hPos = await createRealHooksHarness({ guardEnvValue: 'true', sessionId: 'sess-row3-6-paused-active' })
+  await hPos.sendFrame({
+    type: 'sync_response',
+    payload: {
+      action: 'skip_history',
+      message_count: 9,
+      current_state: 'CONTENT_GENERATION',
+      has_strawman: true,
+      build_state: {
+        build_id: 'bld-paused-still-landing',
+        phase: 'paused',
+        slide_count: 4,
+        slides: { 0: 'built', 1: 'building', 2: 'pending', 3: 'pending' },
+      },
+    },
+  })
+  assert.equal(hPos.latest.narration.phase, 'paused')
+  assert.equal(hPos.latest.guard.pausedSlideRunning, true, 'positive control: reconnect WITH active paused running slide keeps pausedSlideRunning=true')
+  assert.equal(hPos.latest.guard.isBuildMutating, true, 'positive control: reconnect WITH active paused running slide keeps guard ON')
+  await hPos.unmount()
+
+  await assertRealEditAccepted('Row 3+6 paused reconnect')
+})
+
 // ============================================================================
 // 5. Model-free build write comparison vs baseline (ecdeff44)
 // ============================================================================
@@ -2655,7 +2778,7 @@ await check('accepted writes & Stop/Resume controls of model-free build transcri
 // ============================================================================
 // 6. Negative-control mutants (every critical guard proven load-bearing!)
 // ============================================================================
-console.log('6. Negative-control mutants (11 load-bearing guards caught RED)')
+console.log('6. Negative-control mutants (13 load-bearing guards caught RED)')
 
 await check('mutant 1 caught: removing isBuildMutatingRef.current from handleKeyDown lets E/G/B slip through during narration build', () => {
   const mutant = viewerSource.replace('if (\n        isBuildMutatingRef.current\n        && (', 'if (\n        false\n        && (')
@@ -2821,6 +2944,63 @@ await check('mutant 11 caught: dropping pausedSlideRunning unlocks paused while 
   assert.equal(premature.isBuildMutating, false, 'dropping pausedSlideRunning prematurely unlocks paused build with running slide (mutant caught RED)')
 })
 
+await check('mutant 12 caught: clearing guardReleasedByStopTimeout on active-build status_update relocks build after Q&A turn (Row 4 #711)', () => {
+  const mutant = heuristicsSource.replace(
+    "let next = (!state.active && (action.status === 'thinking' || action.status === 'generating'))",
+    "let next = (action.status === 'thinking' || action.status === 'generating')",
+  )
+  assert.notEqual(mutant, heuristicsSource)
+  const js = ts.transpileModule(mutant, {
+    fileName: BUILD_GUARD_054_HEURISTICS,
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText
+  const mod = { exports: {} }
+  vm.runInNewContext(js, { module: mod, exports: mod.exports, Object, Array, Number, String, Math, Date, JSON, RegExp })
+  const { initialNarrationState, narrationReducer } = mod.exports
+  const timedOut = {
+    ...initialNarrationState(),
+    active: true,
+    source: 'typed',
+    buildId: 'bld-m12',
+    phase: 'building',
+    control: 'running',
+    guardReleasedByStopTimeout: true,
+  }
+  const afterQa = narrationReducer(timedOut, { type: 'status', status: 'thinking', text: 'Thinking...', ts: START_MS + 1000 })
+  assert.equal(afterQa.guardReleasedByStopTimeout, undefined, 'weakened status handler wiped guardReleasedByStopTimeout')
+  const relocked = evalPageGuard({ buildNarration: afterQa, currentStatus: null })
+  assert.equal(relocked.isBuildMutating, true, 'weakened status handler permanently relocked dead build after Q&A (mutant caught RED)')
+})
+
+await check('mutant 13 caught: skipping paused in-flight slide settlement in sync_no_active_build leaves paused build permanently locked on reconnect (Row 3+6 #711)', () => {
+  const mutant = heuristicsSource.replace(
+    "if (base.phase === 'paused') {",
+    'if (false) {',
+  )
+  assert.notEqual(mutant, heuristicsSource)
+  const js = ts.transpileModule(mutant, {
+    fileName: BUILD_GUARD_054_HEURISTICS,
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  }).outputText
+  const mod = { exports: {} }
+  vm.runInNewContext(js, { module: mod, exports: mod.exports, Object, Array, Number, String, Math, Date, JSON, RegExp })
+  const { initialNarrationState, narrationReducer } = mod.exports
+  const pausedRunning = {
+    ...initialNarrationState(),
+    active: true,
+    source: 'typed',
+    buildId: 'bld-m13',
+    phase: 'paused',
+    control: 'paused',
+    slideStates: { 0: 'built', 1: 'building' },
+    slidesDone: 1,
+  }
+  const afterReconnect = narrationReducer(pausedRunning, { type: 'sync_no_active_build', ts: START_MS + 2000 })
+  assert.equal(afterReconnect.slideStates[1], 'building', 'weakened sync_no_active_build left stale building slide')
+  const stuck = evalPageGuard({ buildNarration: afterReconnect })
+  assert.equal(stuck.isBuildMutating, true, 'weakened sync_no_active_build kept paused build permanently locked (mutant caught RED)')
+})
+
 // ============================================================================
 // 7. studio-054-build-guard-strip.mjs exact recovery & drift/duplicate RED
 // ============================================================================
@@ -2860,6 +3040,64 @@ await check('every hunk in BUILD_GUARD_054_PAIRS throws ERR_ASSERTION on 0-match
       assert.throws(() => stripBuildGuard054(rel, duplicated), { code: 'ERR_ASSERTION' }, `${rel} :: ${label} duplicate must fail`)
     }
   }
+})
+
+await check('join-registry readiness (#711): BUILD_GUARD_054_SCOPE_FILES, BUILD_GUARD_054_ENV_BLOCK, and base-tolerant stripBuildGuard054Later satisfy studio-later-changes.mjs + stripBlockA contract', () => {
+  // 1. BUILD_GUARD_054_SCOPE_FILES covers every file touched since ecdeff44 + studio-later-changes.mjs
+  const diffFiles = execFileSync('git', ['diff', '--name-only', `${BUILD_GUARD_054_BASE_COMMIT}..HEAD`], { cwd: repo, encoding: 'utf8' })
+    .split('\n').map(s => s.trim()).filter(Boolean)
+  for (const rel of diffFiles) {
+    assert.ok(BUILD_GUARD_054_SCOPE_FILES.has(rel), `BUILD_GUARD_054_SCOPE_FILES must include committed file ${rel}`)
+  }
+  assert.ok(BUILD_GUARD_054_SCOPE_FILES.has('scripts/studio-later-changes.mjs'), 'BUILD_GUARD_054_SCOPE_FILES must include registry file for join')
+
+  // 2. BUILD_GUARD_054_ENV_BLOCK matches .env.example tail and recovers ecdeff44 byte-for-byte
+  const envBase = execFileSync('git', ['show', `${BUILD_GUARD_054_BASE_COMMIT}:${BUILD_GUARD_054_ENV}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
+  assert.ok(envExampleSource.includes(BUILD_GUARD_054_ENV_BLOCK.trim()), '.env.example must contain exact BUILD_GUARD_054_ENV_BLOCK')
+  assert.equal(stripBuildGuard054Later(BUILD_GUARD_054_ENV, envExampleSource), envBase, 'stripBuildGuard054Later(.env.example) must recover ecdeff44 byte-for-byte')
+  assert.equal(stripBuildGuard054Later(BUILD_GUARD_054_ENV, envBase), envBase, 'stripBuildGuard054Later(.env.example, base) must be a no-op')
+  assert.throws(
+    () => stripBuildGuard054Later(BUILD_GUARD_054_ENV, envExampleSource.replace('Piece 054', 'Piece 999')),
+    { code: 'ERR_ASSERTION' },
+    'drifted .env.example block must throw ERR_ASSERTION',
+  )
+  assert.throws(
+    () => stripBuildGuard054Later(BUILD_GUARD_054_ENV, `${envExampleSource}\n${BUILD_GUARD_054_ENV_BLOCK}`),
+    { code: 'ERR_ASSERTION' },
+    'duplicate .env.example block must throw ERR_ASSERTION',
+  )
+
+  // 3. Base-tolerant stripBuildGuard054Later: recovers ecdeff44 on current, no-op on 0/N (base & 2nd pass), throws on partial 1..N-1 & >1 duplicate
+  for (const rel of BUILD_GUARD_054_FILES) {
+    const current = readFile(rel)
+    const baseText = execFileSync('git', ['show', `${BUILD_GUARD_054_BASE_COMMIT}:${rel}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
+    const peeled = stripBuildGuard054Later(rel, current)
+    assert.equal(peeled, baseText, `stripBuildGuard054Later(${rel}, current) must recover ecdeff44 byte-for-byte`)
+    assert.equal(stripBuildGuard054Later(rel, baseText), baseText, `stripBuildGuard054Later(${rel}, base) must be a no-op (0/N hunks)`)
+    assert.equal(stripBuildGuard054Later(rel, peeled), peeled, `stripBuildGuard054Later(${rel}) must be idempotent on 2nd pass`)
+    if (rel !== BUILD_GUARD_054_ENV) {
+      const [firstAfter] = BUILD_GUARD_054_PAIRS[rel][0]
+      const partial = current.replace(firstAfter, () => '/*PARTIAL-DRIFT*/')
+      assert.throws(() => stripBuildGuard054Later(rel, partial), { code: 'ERR_ASSERTION' }, `${rel} partial match must throw ERR_ASSERTION`)
+      assert.throws(() => stripBuildGuard054Later(rel, `${current}\n${firstAfter}`), { code: 'ERR_ASSERTION' }, `${rel} >1 duplicate must throw ERR_ASSERTION`)
+    }
+  }
+
+  // 4. Composition ahead of stripBlockA on components/presentation-viewer.tsx (both current and pre-054 base)
+  const viewerBasePreBlockA = execFileSync('git', ['show', `b2f4f798ab0e168978a02cc2b5c0967971dd86d5:${BUILD_GUARD_054_VIEWER}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
+  const viewerPeeled = stripBlockA(BUILD_GUARD_054_VIEWER, stripBuildGuard054Later(BUILD_GUARD_054_VIEWER, readFile(BUILD_GUARD_054_VIEWER)))
+  assert.equal(viewerPeeled, viewerBasePreBlockA, 'stripBlockA(stripBuildGuard054Later(presentation-viewer.tsx)) must recover pre-Block-A cleanly')
+  assert.equal(
+    stripBlockA(BUILD_GUARD_054_VIEWER, stripBuildGuard054Later(BUILD_GUARD_054_VIEWER, viewerBasePreBlockA)),
+    viewerBasePreBlockA,
+    'composition on pre-Block-A base must be a clean no-op',
+  )
+
+  // 5. Registry self-strip on scripts/studio-later-changes.mjs (untouched now; cleanly strips 3 LATER-CHANGE lines once registered at pre/join-studio-3)
+  const regCurrent = readFile('scripts/studio-later-changes.mjs')
+  assert.equal(stripBuildGuard054Later('scripts/studio-later-changes.mjs', regCurrent), regCurrent, 'untouched registry passes through unchanged')
+  const synthetic = `${regCurrent}\n  ...(await import('./studio-054-build-guard-strip.mjs')).BUILD_GUARD_054_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 054 build guard (NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED)\n`
+  assert.equal(stripBuildGuard054Later('scripts/studio-later-changes.mjs', synthetic).trimEnd(), regCurrent.trimEnd(), 'registered LATER-CHANGE line stripped cleanly')
 })
 
 releaseNetwork()
