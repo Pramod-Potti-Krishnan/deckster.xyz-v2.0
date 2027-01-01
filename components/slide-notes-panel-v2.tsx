@@ -175,7 +175,9 @@ export function SlideNotesPanelV2({
       : snapshot.deckMissing
         ? snapshot.lastError || 'This deck could not be found. Your drafts were kept so you can copy them.'
         : snapshot.saveState === 'error'
-          ? snapshot.lastError || 'Changes are not saved yet. Retry to confirm and save.'
+          ? snapshot.lastError || (snapshot.hasUnsavedOrInFlightCurrentDeck
+            ? 'Changes are not saved yet. Retry to confirm and save.'
+            : 'Could not load notes from server. Retry to try again.')
           : snapshot.saveState === 'syncing'
             ? 'Changes are still waiting to save.'
             : null
@@ -324,7 +326,7 @@ export function SlideNotesPanelV2({
                     {waitingForFirstRead ? 'Loading notes…' : 'Checking slide…'}
                   </span>
                 )}
-                {snapshot.selectionStatus === 'confirmed' && waitingForFirstRead && snapshot.saveState !== 'error' && (
+                {snapshot.selectionStatus === 'confirmed' && waitingForFirstRead && !snapshot.hasUnsavedOrInFlightCurrentDeck && (
                   <span className="text-slate-500 dark:text-slate-400">Loading notes…</span>
                 )}
                 {snapshot.selectionStatus === 'error' && (
@@ -358,7 +360,7 @@ export function SlideNotesPanelV2({
                     Syncing…
                   </span>
                 )}
-                {snapshot.selectionStatus !== 'error' && snapshot.saveState === 'error' && (
+                {snapshot.selectionStatus !== 'error' && snapshot.saveState === 'error' && snapshot.hasUnsavedOrInFlightCurrentDeck && (
                   <span className="text-amber-600 dark:text-amber-400">Not saved</span>
                 )}
                 {snapshot.selectionStatus !== 'error' && snapshot.canRetrySync && presentationId && (

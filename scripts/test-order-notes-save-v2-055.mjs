@@ -2774,6 +2774,479 @@ await check('CA2-2482 §C.8: exponential backoff reaches 30 s ceiling (10 fake m
 })
 
 // ============================================================================
+// 8c. ORDER-LEAD Late-422 (all 8 modes + extra proofs) & CHIEF CA2-2488 §B.1–§B.2
+// ============================================================================
+console.log('8c. ORDER-LEAD late-422 (all 8 modes + cross-field + double-422 + hidden/visible + leave) & CA2-2488 §B.1–§B.2')
+
+await check('ORDER-LEAD late-422: all 8 probe-late-422 modes pass with exact PATCH slide IDs/values, max concurrency 1, no Saved notice while A is parked, and no late UI/relay/timers after unmount', async () => {
+  for (const mode of ['unchanged', 'edit-after', 'success', 'open', 'leave-before', 'leave-after', 'visible', 'other-slide']) {
+    let release = null
+    const pending = new Promise((resolve) => { release = resolve })
+    let started = 0
+    let activePatches = 0
+    let maxParallelPatches = 0
+    let detached = false
+    let stateChangesAfterUnmount = 0
+    const patchLog = []
+    let h = null
+    h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      envOverrides: { NEXT_PUBLIC_STUDIO_NOTES_SAVE_V2_ENABLED: 'true' },
+      async customFetch(call, { stored, nextVersion }) {
+        if (call.method !== 'PATCH') return undefined
+        const slideMatch = call.url.match(/\/slides\/([^/]+)\/narration$/)
+        const slideId = slideMatch ? decodeURIComponent(slideMatch[1]) : 'unknown'
+        activePatches += 1
+        maxParallelPatches = Math.max(maxParallelPatches, activePatches)
+        patchLog.push({ slideId, body: plain(call.body), keepalive: call.keepalive })
+        try {
+          if (++started !== 1) return undefined
+          await pending
+          if (mode !== 'success') return jsonResponse(422, { detail: 'Refused first submission' })
+          const s = stored.slides.find((x) => x.slide_id === slideId)
+          if (s && 'speaker_notes' in call.body) s.speaker_notes = call.body.speaker_notes
+          const after = nextVersion()
+          stored.updated_at = after
+          return jsonResponse(200, { ok: true, slide_id: slideId, updated_at: after })
+        } finally {
+          activePatches -= 1
+        }
+      },
+    })
+    let versionStepsAtLeave = 0
+    let toastsAtLeave = 0
+    const leave = () => {
+      versionStepsAtLeave = h.versionSteps().length
+      toastsAtLeave = h.toasts.length
+      h.unmount()
+      detached = true
+    }
+    try {
+      h.render(); await settle(50); h.render(); await settle(20)
+      assert.equal(h.typeIn('Speaker notes', 'first'), true, `${mode}: type first`)
+      const keepalive = mode === 'visible' || mode === 'other-slide'
+      if (keepalive) {
+        h.triggerHidden(); await settle(30)
+        h.triggerVisible(); await settle(30)
+      } else {
+        await h.clock.advance(800)
+      }
+      assert.equal(started, 1, `${mode}: first PATCH dispatched`)
+      if (mode === 'edit-after') { release(); await settle(40) }
+      if (mode === 'other-slide') {
+        h.frame.idx = 1
+        h.render({ currentSlideIndex: 1 })
+        await settle(50); h.render(); await settle(20)
+      }
+      if (mode !== 'unchanged') assert.equal(h.typeIn('Speaker notes', 'fixed'), true, `${mode}: type fixed`)
+      await h.clock.advance(keepalive ? 1200 : 100)
+      assert.equal(started, 1, `${mode}: single writer never starts parallel PATCH`)
+      if (mode === 'leave-before' || mode === 'success') leave()
+      release()
+      await settle(80)
+      if (mode === 'leave-after') leave()
+      await h.clock.advance(10000)
+      await settle(50)
+
+      const [a, b] = h.decks.get('deck-055').slides
+      const warning = h.triggerBeforeUnload().defaultPrevented
+      const actual = [started, a.speaker_notes, b.speaker_notes, warning]
+      const expected = mode === 'unchanged'
+        ? [1, 'Note A', 'Note B', true]
+        : mode === 'other-slide'
+          ? [2, 'Note A', 'fixed', true]
+          : [2, 'fixed', 'Note B', false]
+      assert.deepEqual(actual, expected, `${mode}: exact [patches, A, B, beforeunload]`)
+      assert.equal(maxParallelPatches, 1, `${mode}: zero parallel writers`)
+      assert.equal(patchLog[0].slideId, 'slide_a', `${mode}: PATCH 1 targets slide_a`)
+      assert.equal(patchLog[0].body.speaker_notes, 'first', `${mode}: PATCH 1 carries "first"`)
+      if (mode === 'unchanged') {
+        assert.equal(patchLog.length, 1, 'unchanged: 0 repeat PATCHes')
+        assert.equal(T(h), 'first', 'unchanged: never restores old text')
+        assert.ok(h.statusText().includes('Not saved'), 'unchanged: shows Not saved')
+        assert.ok(!h.statusText().includes('Saved'), 'unchanged: never shows Saved')
+        assert.ok(h.syncRetryButton(), 'unchanged: offers Retry')
+      } else if (mode === 'other-slide') {
+        assert.equal(patchLog.length, 2, 'other-slide: exactly 2 PATCHes (A refused, B saved)')
+        assert.equal(patchLog[1].slideId, 'slide_b', 'other-slide: PATCH 2 targets slide_b')
+        assert.equal(patchLog[1].body.speaker_notes, 'fixed', 'other-slide: PATCH 2 carries "fixed"')
+        assert.ok(h.statusText().includes('Not saved'), 'other-slide: keeps Not saved while A is parked')
+        assert.ok(!h.statusText().includes('Saved'), 'other-slide: ZERO Saved notice while A is parked')
+        assert.ok(h.syncRetryButton(), 'other-slide: keeps Retry while A is parked')
+        assert.equal(h.controller.getDeckStateForTest('deck-055').slides.get('slide_a').speaker_notes.draftText, 'first', 'other-slide: A text never restored')
+      } else {
+        assert.equal(patchLog.length, 2, `${mode}: exactly 2 PATCHes`)
+        assert.equal(patchLog[1].slideId, 'slide_a', `${mode}: PATCH 2 targets slide_a`)
+        assert.equal(patchLog[1].body.speaker_notes, 'fixed', `${mode}: PATCH 2 carries "fixed"`)
+        if (detached) {
+          assert.equal(h.versionSteps().length, versionStepsAtLeave, `${mode}: zero stamp relay after unmount`)
+          assert.equal(h.toasts.length, toastsAtLeave, `${mode}: zero late toasts after unmount`)
+          assert.equal(h.clock.count(), 0, `${mode}: zero timers after unmount`)
+        } else {
+          assert.equal(T(h), 'fixed', `${mode}: textarea keeps "fixed"`)
+        }
+      }
+      assert.equal(stateChangesAfterUnmount, 0)
+    } finally {
+      release?.()
+      if (!detached) leave()
+      await settle(50)
+    }
+  }
+})
+
+await check('ORDER-LEAD late-422 extras: different field edited on A during first PATCH (script & references), debounce-fired-while-busy resume on release, second 422 on corrected value rests, hidden-422->visible resumes B without second hidden send, and unchanged refusal never repeats on leave', async () => {
+  // 1. Different field (script, then references) on slide A edited during first speaker_notes PATCH -> 422 does NOT park A!
+  for (const extraField of [
+    { key: 'script', label: 'Slide script', value: 'Script updated in flight', expectedWire: 'Script updated in flight' },
+    { key: 'references', label: 'Slide references', value: 'Ref new 1\nRef new 2', expectedWire: ['Ref new 1', 'Ref new 2'] },
+  ]) {
+    let release = null
+    const pending = new Promise((r) => { release = r })
+    let pCount = 0
+    const log = []
+    const h = createMountedNotesV2Harness({
+      slides: threeSlides(),
+      async customFetch(c) {
+        if (c.method !== 'PATCH') return undefined
+        const slideId = decodeURIComponent(c.url.match(/\/slides\/([^/]+)\/narration$/)[1])
+        log.push({ slideId, body: plain(c.body) })
+        if (++pCount === 1) {
+          await pending
+          return jsonResponse(422, { detail: 'Refused first notes-only body' })
+        }
+      },
+    })
+    h.render(); await settle(50)
+    assert.equal(h.typeIn('Speaker notes', 'Notes first'), true)
+    await h.clock.advance(800)
+    assert.equal(pCount, 1)
+    // Edit a DIFFERENT field outside the submitted body while PATCH #1 is still in flight!
+    assert.equal(h.typeIn(extraField.label, extraField.value), true)
+    await h.clock.advance(100)
+    assert.equal(pCount, 1, 'no parallel PATCH while PATCH #1 in flight')
+    release(); await settle(50)
+    // Debounce timer (700 ms remaining) still respected before PATCH #2
+    assert.equal(pCount, 1, 'waits for remaining debounce before resending')
+    await h.clock.advance(800)
+    assert.equal(pCount, 2, `${extraField.key}: PATCH #2 sent after debounce`)
+    assert.equal(log[1].slideId, 'slide_a')
+    assert.equal(log[1].body.speaker_notes, 'Notes first')
+    assert.deepEqual(log[1].body[extraField.key], extraField.expectedWire)
+    assert.equal(slideById(h.stored, 'slide_a').speaker_notes, 'Notes first')
+    assert.deepEqual(slideById(h.stored, 'slide_a')[extraField.key], extraField.expectedWire)
+    assert.equal(h.hasBeforeUnloadListener(), false)
+    h.unmount()
+  }
+
+  // 2. Normal drainDeck PATCH #1 in flight while debounce timer ALREADY fired (>800 ms) -> resumes immediately on release!
+  //    AND second 422 on the corrected value THEN rests (no 3rd PATCH over 10 s), keeps corrected text, Not saved + Retry!
+  {
+    let release1 = null
+    const p1 = new Promise((r) => { release1 = r })
+    let pCount = 0
+    const log = []
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      async customFetch(c) {
+        if (c.method !== 'PATCH') return undefined
+        log.push(plain(c.body))
+        pCount += 1
+        if (pCount === 1) {
+          await p1
+          return jsonResponse(422, { detail: 'First refused' })
+        }
+        if (pCount === 2) {
+          return jsonResponse(422, { detail: 'Corrected also refused' })
+        }
+      },
+    })
+    h.render(); await settle(50)
+    h.typeIn('Speaker notes', 'first')
+    await h.clock.advance(800)
+    assert.equal(pCount, 1)
+    h.typeIn('Speaker notes', 'fixed-still-bad')
+    // Advance 1200 ms so debounce timer fires WHILE PATCH #1 is still busy!
+    await h.clock.advance(1200)
+    assert.equal(pCount, 1, 'no parallel writer while PATCH #1 busy')
+    release1(); await settle(80)
+    // Timer already fired while busy -> PATCH #2 ran immediately on release!
+    assert.equal(pCount, 2, 'resumed immediately on release after debounce fired while busy')
+    assert.equal(log[0].speaker_notes, 'first')
+    assert.equal(log[1].speaker_notes, 'fixed-still-bad')
+    // Corrected value ALSO got 422 with no newer edit -> now RESTS for 10 s!
+    await h.clock.advance(10_000)
+    assert.equal(pCount, 2, 'second 422 on unchanged corrected value rests (0 third PATCH)')
+    assert.equal(T(h), 'fixed-still-bad', 'never restores old text after second 422')
+    assert.ok(h.statusText().includes('Not saved'), 'shows Not saved while resting')
+    assert.ok(!h.statusText().includes('Saved'), 'no Saved notice while resting')
+    assert.ok(h.syncRetryButton(), 'offers Retry while resting')
+    assert.equal(h.hasBeforeUnloadListener(), true, 'keeps leave warning while resting')
+    // Explicit Retry wakes it and succeeds (3rd PATCH returns 200)
+    h.syncRetryButton().props.onClick()
+    await settle(60)
+    assert.equal(pCount, 3, 'Retry wakes resting slide')
+    assert.equal(slideById(h.stored, 'slide_a').speaker_notes, 'fixed-still-bad')
+    assert.equal(h.hasBeforeUnloadListener(), false)
+    h.unmount()
+  }
+
+  // 3. Keepalive 422 on A while tab STAYS hidden with B also dirty -> ZERO second hidden send;
+  //    then handleVisibilityVisible resumes B even with saveState === 'error', keeping A parked + Not saved + Retry + NO Saved notice!
+  {
+    const log = []
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      customFetch(c) {
+        if (c.method !== 'PATCH') return undefined
+        const slideId = decodeURIComponent(c.url.match(/\/slides\/([^/]+)\/narration$/)[1])
+        log.push({ slideId, body: plain(c.body), keepalive: c.keepalive })
+        if (slideId === 'slide_a') return jsonResponse(422, { detail: 'A refused while hidden' })
+      },
+    })
+    h.render(); await settle(50)
+    h.typeIn('Speaker notes', 'A bad')
+    await h.viewerCtx.handleGoToSlide(1); h.render({ currentSlideIndex: 1 }); await settle(50)
+    h.typeIn('Speaker notes', 'B good')
+    // Tab hides: sends ONLY 1 keepalive PATCH (A -> 422); MUST NOT send a 2nd hidden PATCH for B!
+    h.triggerHidden()
+    await settle(60)
+    await h.clock.advance(5000)
+    assert.equal(log.length, 1, 'no second hidden send after keepalive 422 on A')
+    assert.equal(log[0].slideId, 'slide_a')
+    assert.equal(log[0].keepalive, true)
+    assert.equal(slideById(h.stored, 'slide_b').speaker_notes, 'Note B', 'B waits while tab hidden')
+
+    // Tab returns visible -> handleVisibilityVisible resumes B even though saveState === 'error' due to parked A!
+    h.triggerVisible()
+    await h.clock.advance(1000)
+    await settle(50)
+    assert.equal(log.length, 2, 'B saved after returning visible despite parked A error state')
+    assert.equal(log[1].slideId, 'slide_b')
+    assert.equal(log[1].body.speaker_notes, 'B good')
+    assert.equal(log[1].keepalive, false)
+    assert.equal(slideById(h.stored, 'slide_b').speaker_notes, 'B good')
+    assert.equal(slideById(h.stored, 'slide_a').speaker_notes, 'Note A')
+    assert.ok(h.statusText().includes('Not saved'), 'Not saved stays visible for parked A')
+    assert.ok(!h.statusText().includes('Saved'), 'no Saved notice while A is parked')
+    assert.ok(h.syncRetryButton(), 'Retry stays visible for parked A')
+    assert.equal(h.hasBeforeUnloadListener(), true, 'beforeunload stays armed for parked A')
+    // Unchanged refused A does NOT repeat on leave either!
+    h.unmount()
+    await settle(60)
+    await h.clock.advance(5000)
+    assert.equal(log.length, 2, 'unchanged refused A is never repeated on leave')
+    assert.equal(h.clock.count(), 0, 'zero timers after unmount')
+  }
+
+  // 4. Unchanged refusal on leave-before (unmount while first PATCH in flight, no newer edit) -> 0 repeat, 0 late UI/relay/timers!
+  //    And keepalive leave-before WITH newer edit -> flushDeckOnLeave saves newer edit with 0 late UI/relay/timers!
+  {
+    let release = null
+    const pending = new Promise((r) => { release = r })
+    let pCount = 0
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      async customFetch(c) {
+        if (c.method !== 'PATCH') return undefined
+        pCount += 1
+        await pending
+        return jsonResponse(422, { detail: 'Unchanged refused on leave' })
+      },
+    })
+    h.render(); await settle(50)
+    h.typeIn('Speaker notes', 'only-bad')
+    await h.clock.advance(800)
+    assert.equal(pCount, 1)
+    h.unmount()
+    release()
+    await settle(80)
+    await h.clock.advance(10_000)
+    assert.equal(pCount, 1, 'leave-before on unchanged refusal NEVER repeats the refused PATCH')
+    assert.equal(h.versionSteps().length, 0)
+    assert.equal(h.toasts.length, 0)
+    assert.equal(h.clock.count(), 0)
+  }
+  {
+    let release = null
+    const pending = new Promise((r) => { release = r })
+    let pCount = 0
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      async customFetch(c) {
+        if (c.method !== 'PATCH') return undefined
+        if (++pCount === 1) {
+          await pending
+          return jsonResponse(422, { detail: 'Keepalive refused before leave' })
+        }
+      },
+    })
+    h.render(); await settle(50)
+    h.typeIn('Speaker notes', 'ka-first')
+    h.triggerHidden(); await settle(30)
+    h.triggerVisible(); await settle(30)
+    assert.equal(pCount, 1)
+    h.typeIn('Speaker notes', 'ka-fixed')
+    h.unmount()
+    release()
+    await settle(80)
+    await h.clock.advance(5000)
+    assert.equal(pCount, 2, 'keepalive leave-before with newer edit flushes ka-fixed cleanly')
+    assert.equal(h.decks.get('deck-055').slides[0].speaker_notes, 'ka-fixed')
+    assert.equal(h.versionSteps().length, 0)
+    assert.equal(h.toasts.length, 0)
+    assert.equal(h.clock.count(), 0)
+  }
+})
+
+await check('CHIEF CA2-2488 §B.1 (patch_404_slide_still_there): 404 + good read still holding slide defers A & backs off (1 save + 1 read at once, <=8 saves/min), saves B straight away, keeps A words + Not saved + Retry, and recovers when 404 clears', async () => {
+  let failA404 = true
+  const patchOrderAfter404 = []
+  let sawFirst404 = false
+  const h = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    customFetch(c) {
+      if (c.method === 'PATCH') {
+        const sid = decodeURIComponent(c.url.match(/\/slides\/([^/]+)\/narration$/)[1])
+        if (sawFirst404) patchOrderAfter404.push(sid)
+        if (sid === 'slide_a' && failA404) {
+          sawFirst404 = true
+          return jsonResponse(404, { detail: 'Slide not found' })
+        }
+      }
+      return undefined
+    },
+  })
+  h.render(); await settle(50)
+  const getsBefore = h.gets().length
+  assert.equal(h.typeIn('Speaker notes', 'A mine'), true)
+  await h.clock.advance(1000)
+  await settle(100)
+  // 1 save and 1 recovery read at once — NEVER 108!
+  assert.equal(h.patches().length, 1, 'exactly 1 PATCH within the first second (no 108-save spin)')
+  assert.equal(h.gets().length - getsBefore, 1, 'exactly 1 recovery GET at once')
+  assert.equal(T(h), 'A mine', 'words on A kept')
+  assert.ok(h.statusText().includes('Not saved'), 'status shows Not saved')
+  assert.ok(h.syncRetryButton(), 'Retry offered')
+
+  // Switch to B and type -> B saves straight away BEFORE deferred A; <= 8 saves in first minute!
+  h.frame.idx = 1; h.render({ currentSlideIndex: 1 }); await settle(40)
+  assert.equal(h.typeIn('Speaker notes', 'B mine'), true)
+  await h.clock.advance(60_000)
+  assert.equal(slideById(h.stored, 'slide_b').speaker_notes, 'B mine', 'slide B saved straight away')
+  assert.equal(patchOrderAfter404[0], 'slide_b', 'other slide B tried FIRST before deferred A')
+  assert.ok(h.patches().length <= 8, `at most 8 saves in the first minute (got ${h.patches().length})`)
+  assert.ok(h.gets().length <= 10, `GETs bounded by exponential backoff (got ${h.gets().length})`)
+  assert.equal(h.controller.getDeckStateForTest('deck-055').slides.get('slide_a').speaker_notes.draftText, 'A mine', 'words on A kept after a minute')
+  assert.ok(h.statusText().includes('Not saved'), 'Not saved stays shown for A')
+  assert.ok(!h.statusText().includes('Saved'), 'no false Saved while A is unsaved')
+  assert.ok(h.syncRetryButton(), 'Retry stays shown')
+  assert.equal(h.hasBeforeUnloadListener(), true, 'beforeunload stays armed for A')
+
+  // When A stops answering 404, backoff retry saves A cleanly!
+  failA404 = false
+  await h.clock.advance(35_000)
+  assert.equal(slideById(h.stored, 'slide_a').speaker_notes, 'A mine', 'A recovers on backoff once 404 clears')
+  assert.equal(h.hasBeforeUnloadListener(), false)
+  h.unmount()
+})
+
+await check('CHIEF CA2-2488 §B.2 (first_read_500_once): failed first read auto-retries with backoff up to 30 s, keeps status "Loading notes…" with Retry and NEVER shows "Not saved" without user words, and stops on leave or success', async () => {
+  // 1. Single 500 on first read -> status stays "Loading notes…" + Retry (NO "Not saved"), then auto-recovers!
+  {
+    let n = 0
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      customFetch(c) {
+        if (c.method === 'GET' && ++n === 1) return jsonResponse(500, { detail: 'Transient 500' })
+      },
+    })
+    h.render(); await settle(50)
+    // Immediately after first 500 (before 1 s backoff fires):
+    assert.equal(h.textareaByLabel('Speaker notes').props.value, 'Loading notes…')
+    assert.equal(h.textareaByLabel('Speaker notes').props.readOnly, true)
+    assert.equal(h.textareaByLabel('Speaker notes').props.disabled, false)
+    assert.ok(h.statusText().includes('Loading notes…'), `status stays "Loading notes…" (got "${h.statusText()}")`)
+    assert.ok(h.syncRetryButton(), 'Retry button offered during failed first read')
+    assert.ok(!h.statusText().includes('Not saved'), `"Not saved" MUST NOT appear when nobody typed (got "${h.statusText()}")`)
+    assert.equal(h.hasBeforeUnloadListener(), false, 'no beforeunload warning when nobody typed')
+
+    // Wait a minute without pressing anything -> auto-retries at 1 s and unlocks cleanly!
+    await h.clock.advance(60_000)
+    assert.equal(h.textareaByLabel('Speaker notes').props.value, 'Note A', 'box unlocked with Note A after auto-retry')
+    assert.equal(h.textareaByLabel('Speaker notes').props.readOnly, false)
+    assert.equal(h.textareaByLabel('Speaker notes').props.disabled, false)
+    assert.equal(h.statusText(), 'Slide 1', 'status settles cleanly to Slide 1')
+    assert.equal(h.gets().length, 2, 'exactly 2 GETs (1 failed + 1 succeeded) — stopped retrying on success')
+
+    // Next slide works cleanly without extra GET
+    h.frame.idx = 1; h.render({ currentSlideIndex: 1 }); await settle(40)
+    await h.clock.advance(2000)
+    assert.equal(h.textareaByLabel('Speaker notes').props.value, 'Note B')
+    assert.equal(h.gets().length, 2, 'no extra GET after first read already succeeded')
+    h.unmount()
+  }
+
+  // 2. Persistent 500 on first read -> exponential backoff up to 30 s, stays "Loading notes…" + Retry (NO "Not saved"),
+  //    and stops immediately on unmount (leave) AND on switching away to another deck!
+  {
+    const getTimes = []
+    let h = null
+    h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      customFetch(c) {
+        if (c.method === 'GET') {
+          getTimes.push(h.clock.now())
+          return jsonResponse(500, { detail: 'Still down' })
+        }
+      },
+    })
+    h.render(); await settle(50)
+    for (let i = 0; i < 18; i += 1) await h.clock.advance(10_000) // 3 fake minutes
+    assert.ok(h.statusText().includes('Loading notes…'), 'still shows Loading notes… during outage')
+    assert.ok(h.syncRetryButton(), 'still offers Retry during outage')
+    assert.ok(!h.statusText().includes('Not saved'), 'still NEVER shows Not saved when nobody typed')
+    const lastGap = getTimes[getTimes.length - 1] - getTimes[getTimes.length - 2]
+    assert.equal(lastGap, 30_000, `first-read backoff reaches 30 s ceiling (got ${lastGap})`)
+
+    // Leaving stops first-read retries completely!
+    const getsAtLeave = h.gets().length
+    h.unmount()
+    await h.clock.advance(120_000)
+    assert.equal(h.gets().length, getsAtLeave, 'leaving stops first-read auto-retry completely')
+    assert.equal(h.clock.count(), 0, 'zero timers left after leaving')
+  }
+
+  // 3. Switching away from a failing first-read deck stops its retries!
+  {
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      extraDecks: {
+        'deck-other': {
+          id: 'deck-other',
+          updated_at: '2027-01-01T12:00:00.000Z',
+          slides: [{ slide_id: 'slide_z', script: '', speaker_notes: 'Other note', references: [] }],
+        },
+      },
+      customFetch(c) {
+        if (c.method === 'GET' && c.url.includes('deck-055')) return jsonResponse(500, { detail: 'Deck 1 down' })
+      },
+    })
+    h.render(); await settle(50)
+    const deck1GetsBeforeSwitch = h.gets().filter((g) => g.url.includes('deck-055')).length
+    assert.equal(deck1GetsBeforeSwitch, 1)
+    h.frame.ids = ['slide_z']; h.frame.idx = 0
+    h.render({ presentationId: 'deck-other', approvedIframeNavigationUrl: 'https://layout.example/p/deck-other' })
+    await settle(50)
+    await h.clock.advance(60_000)
+    const deck1GetsAfterSwitch = h.gets().filter((g) => g.url.includes('deck-055')).length
+    assert.equal(deck1GetsAfterSwitch, deck1GetsBeforeSwitch, 'switching decks stops deck-055 first-read retries')
+    assert.equal(T(h), 'Other note', 'deck-other loaded cleanly')
+    h.unmount()
+  }
+})
+
+// ============================================================================
 // 9. CA2-2427 OFF Parity vs e3b918cf, Byte-Identical Panel, Strip & Mutants
 // ============================================================================
 console.log('9. CA2-2427 OFF parity (unset / false / 1), byte-identical panel & native-slide-order, strip & mutants')
@@ -2870,7 +3343,7 @@ await check('studio-055-notes-save-v2-strip.mjs restores presentation-viewer.tsx
   }
 })
 
-await check('8 load-bearing behavioral negative-control mutants caught RED (legacy empty note, stale GET saveSeq, Row 2 unanswered, refused-stamp 409, 60 KB keepalive, strict PATCH ack, incomplete-read missing slide_id, StrictMode remembered deck)', async () => {
+await check('11 load-bearing behavioral negative-control mutants caught RED (legacy empty note, stale GET saveSeq, Row 2 unanswered, refused-stamp 409, 60 KB keepalive, strict PATCH ack, incomplete-read missing slide_id, StrictMode remembered deck, late-422 snapshot check, 404 still-there backoff, first-read 500 auto-retry)', async () => {
   const coreSrc = readRepoFile('lib/studio-notes-save-v2.ts')
   const clientSrc = readRepoFile('lib/layout-service-client.ts')
   const hookSrc = readRepoFile('hooks/use-slide-notes-v2.ts')
@@ -3030,6 +3503,70 @@ await check('8 load-bearing behavioral negative-control mutants caught RED (lega
   await settle(40)
   assert.equal(h8.snapshot.presentationId, null, 'mutant 8 leaves StrictMode 2nd mount dead and is caught')
   h8.unmount()
+
+  // Mutant 9: always treat late 422 as unchanged -> newer edit during in-flight PATCH gets parked and dropped!
+  const m9 = coreSrc.replace(
+    'const revisionUnchanged = this.slideRevisionsMatch(deck, job.slideId, dispatchRevisions)',
+    'const revisionUnchanged = true /* mutant: ignore newer revision */',
+  )
+  assert.notEqual(m9, coreSrc)
+  let rel9 = null
+  const p9 = new Promise((r) => { rel9 = r })
+  let n9 = 0
+  const h9 = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    sourceOverrides: { 'lib/studio-notes-save-v2.ts': m9 },
+    async customFetch(c) {
+      if (c.method === 'PATCH' && ++n9 === 1) { await p9; return jsonResponse(422, { detail: 'refused' }) }
+    },
+  })
+  h9.render(); await settle(40)
+  h9.typeIn('Speaker notes', 'first'); await h9.clock.advance(800)
+  h9.typeIn('Speaker notes', 'fixed'); await h9.clock.advance(100)
+  rel9(); await settle(60); await h9.clock.advance(5000)
+  assert.equal(n9, 1, 'mutant 9 strands newer edit after late 422 and is caught')
+  assert.equal(slideById(h9.stored, 'slide_a').speaker_notes, 'Note A')
+  h9.unmount()
+
+  // Mutant 10: bypass CA2-2488 §B.1 404 still-there defer+backoff -> spins in a tight loop (>10 PATCHes in 1 s)!
+  const m10 = coreSrc.replace(
+    "if (readOutcome === 'ok' && deck.slides.has(job.slideId)) {",
+    "if (false && readOutcome === 'ok' && deck.slides.has(job.slideId)) {",
+  )
+  assert.notEqual(m10, coreSrc)
+  let n10 = 0
+  const h10 = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    sourceOverrides: { 'lib/studio-notes-save-v2.ts': m10 },
+    customFetch(c) {
+      if (c.method === 'PATCH' && c.url.includes('slide_a')) {
+        if (++n10 <= 25) return jsonResponse(404, { detail: 'Slide not found' })
+      }
+    },
+  })
+  h10.render(); await settle(40)
+  h10.typeIn('Speaker notes', 'A spin'); await h10.clock.advance(1000); await settle(80)
+  assert.ok(n10 > 10, `mutant 10 spins in tight 404 loop (${n10} PATCHes in 1 s) and is caught`)
+  h10.unmount()
+
+  // Mutant 11: disable CA2-2488 §B.2 initial-read backoff retry -> first_read_500_once stays stuck after 60 s!
+  const m11 = coreSrc.replace(
+    "else if (!deck.hasCompletedRead && this.activeDeckId === deckId) {",
+    "else if (false && !deck.hasCompletedRead && this.activeDeckId === deckId) {",
+  )
+  assert.notEqual(m11, coreSrc)
+  let g11 = 0
+  const h11 = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    sourceOverrides: { 'lib/studio-notes-save-v2.ts': m11 },
+    customFetch(c) {
+      if (c.method === 'GET' && ++g11 === 1) return jsonResponse(500, { detail: 'once' })
+    },
+  })
+  h11.render(); await settle(40)
+  await h11.clock.advance(60_000)
+  assert.equal(T(h11), 'Loading notes…', 'mutant 11 leaves panel stuck at Loading notes… after 60 s and is caught')
+  h11.unmount()
 })
 
 releaseNetwork()

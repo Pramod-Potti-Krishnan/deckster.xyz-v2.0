@@ -323,6 +323,8 @@ export interface FieldEntry {
   keepMineIntent: KeepMineIntent | null
 }
 
+type SlideRevisionSnapshot = Record<NotesFieldKey, number>
+
 function createFieldEntry(field: NotesFieldKey): FieldEntry {
   const emptyWire: FieldWireValue = field === 'references' ? [] : ''
   return {
@@ -702,6 +704,29 @@ export class NotesSaveV2Controller {
     return slide
   }
 
+  private snapshotSlideRevisions(
+    entries: Record<NotesFieldKey, FieldEntry>,
+  ): SlideRevisionSnapshot {
+    return {
+      script: entries.script.revision,
+      speaker_notes: entries.speaker_notes.revision,
+      references: entries.references.revision,
+    }
+  }
+
+  private slideRevisionsMatch(
+    deck: DeckState,
+    slideId: string,
+    snapshot: SlideRevisionSnapshot,
+  ): boolean {
+    const curSlide = deck.slides.get(slideId)
+    if (!curSlide) return false
+    for (const key of NOTES_FIELD_KEYS) {
+      if (curSlide[key].revision !== snapshot[key]) return false
+    }
+    return true
+  }
+
   private isDeckUnsavedOrInFlight(deck: DeckState): boolean {
     if (deck.isWriting || deck.reloading) return true
     for (const fields of deck.slides.values()) {
@@ -1019,6 +1044,14 @@ export class NotesSaveV2Controller {
         }
         if (this.hasDeckWritablePending(prevDeck)) {
           void this.drainDeck(prevDeckId)
+        } else if (
+          !prevDeck.hasCompletedRead
+          && !prevDeck.needsReadBeforeWrite
+          && prevDeck.retryTimer !== null
+        ) {
+          // CA2-2488 §B.2: Stop first-read backoff when the deck leaves the screen.
+          this.clearTimer(prevDeck.retryTimer)
+          prevDeck.retryTimer = null
         }
       }
     }
@@ -1422,7 +1455,12 @@ export class NotesSaveV2Controller {
       if (this.disposed || deck.reloadGen !== expectedReloadGen || deck.reloading || deck.deckMissing) {
         return
       }
-      void this.drainDeck(deckId)
+      if (this.hasDeckWritablePending(deck) || deck.needsReadBeforeWrite) {
+        void this.drainDeck(deckId)
+      } else if (!deck.hasCompletedRead && this.activeDeckId === deckId) {
+        // CA2-2488 §B.2: While a deck on screen has never been read well, auto-retry the first read.
+        void this.fetchDeck(deckId, { reason: 'initial-read-retry' })
+      }
     }, delay)
   }
 
@@ -1512,16 +1550,35 @@ export class NotesSaveV2Controller {
         return 'not_found'
       }
 
-      if (result.kind === 'error') {
+      const failRead = (message: string): 'error' => {
         // Incomplete or failed read NEVER proves deletion!
         // Preserve ALL fields, unanswered attempts, conflicts, dirty count, active selection,
         // beforeunload, updatedAt, refusedStamp, and needsReadBeforeWrite!
-        deck.lastError = result.timedOut
-          ? 'Timed out reading notes from server.'
-          : result.message || 'Could not load notes from server.'
+        deck.lastError = message
         deck.saveState = 'error'
+        // CA2-2488 §B.2: While a deck on screen has never been read well, read again with
+        // exponential backoff up to 30 s; stop when the person leaves or a read succeeds.
+        if (
+          !this.disposed
+          && !options?.allowDuringLeave
+          && !deck.hasCompletedRead
+          && !deck.reloading
+          && !deck.deckMissing
+          && !deck.isWriting
+          && this.activeDeckId === deckId
+        ) {
+          this.scheduleBackoffRetry(deckId, NOTES_V2_ERROR_BACKOFF_BASE_MS)
+        }
         this.emit()
         return 'error'
+      }
+
+      if (result.kind === 'error') {
+        return failRead(
+          result.timedOut
+            ? 'Timed out reading notes from server.'
+            : result.message || 'Could not load notes from server.',
+        )
       }
 
       // ORDER-LEAD ("An incomplete read is not a deletion") + CA2-2482 §C.6:
@@ -1533,10 +1590,7 @@ export class NotesSaveV2Controller {
         result.status !== 200
         || !validatePresentationPayloadForNotesV2(presentation, deckId)
       ) {
-        deck.lastError = 'Incomplete presentation payload'
-        deck.saveState = 'error'
-        this.emit()
-        return 'error'
+        return failRead('Incomplete presentation payload')
       }
       const serverStamp = presentation.updated_at as string
       const rawSlides = presentation.slides as Array<Record<string, any>>
@@ -1544,17 +1598,11 @@ export class NotesSaveV2Controller {
       for (let i = 0; i < rawSlides.length; i += 1) {
         const raw = rawSlides[i]
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-          deck.lastError = 'Incomplete presentation payload'
-          deck.saveState = 'error'
-          this.emit()
-          return 'error'
+          return failRead('Incomplete presentation payload')
         }
         const extracted = extractStoredSlideFields(raw)
         if (!extracted || serverSlidesById.has(extracted.slideId)) {
-          deck.lastError = 'Incomplete presentation payload'
-          deck.saveState = 'error'
-          this.emit()
-          return 'error'
+          return failRead('Incomplete presentation payload')
         }
         serverSlidesById.set(extracted.slideId, extracted)
       }
@@ -1638,6 +1686,13 @@ export class NotesSaveV2Controller {
       deck.hasCompletedRead = true
 
       if (!this.hasDeckWritablePending(deck) && !deck.isWriting) {
+        if (deck.deferredSlides.length === 0) {
+          deck.backoffAttempts = 0
+          if (deck.retryTimer !== null) {
+            this.clearTimer(deck.retryTimer)
+            deck.retryTimer = null
+          }
+        }
         if (this.hasDeckRefusedPending(deck)) {
           deck.saveState = 'error'
           deck.lastError = deck.refusedLastError ?? 'Some notes could not be saved.'
@@ -1900,6 +1955,9 @@ export class NotesSaveV2Controller {
           if (!slideEntries) continue
 
           // Rule 3: Record each sent value and revision BEFORE dispatch.
+          // ORDER-LEAD late-422: Snapshot revision numbers of ALL THREE fields on this slide
+          // (including fields outside the submitted body) immediately before dispatch.
+          const dispatchRevisions = this.snapshotSlideRevisions(slideEntries)
           for (const sf of job.sentFields) {
             slideEntries[sf.field].unanswered.push({
               attemptId: sf.attemptId,
@@ -1943,14 +2001,14 @@ export class NotesSaveV2Controller {
             deck.confirmedSaveSeq += 1
             deck.updatedAt = patchResult.updatedAt
             deck.refusedStamp = null
-            if (uncertainInThisPass.size === 0) {
-              deck.backoffAttempts = 0
-            }
             deck.immediate409RetryUsed = false
             deck.errorToastShown = false
             deck.lastError = null
             deck.refusedSlides.delete(job.slideId)
             this.removeDeferredSlide(deck, job.slideId)
+            if (uncertainInThisPass.size === 0 && deck.deferredSlides.length === 0) {
+              deck.backoffAttempts = 0
+            }
             if (deck.refusedSlides.size === 0) deck.refusedLastError = null
             anyConfirmedSaveInPass = true
 
@@ -2049,8 +2107,8 @@ export class NotesSaveV2Controller {
           }
 
           if (patchResult.kind === 'not_found') {
-            // Rule 4 + ORDER-LEAD: Slide 404 alone proves nothing! Retire refused attempt, require a valid
-            // complete read before any further write, and do a fresh deck read.
+            // Rule 4 + ORDER-LEAD + CA2-2488 §B.1: Slide 404 alone proves nothing! Retire refused
+            // attempt, require a valid complete read before any further write, and do a fresh read.
             retireAttemptIds()
             deck.needsReadBeforeWrite = true
             if (this.disposed) return
@@ -2069,28 +2127,68 @@ export class NotesSaveV2Controller {
               shouldScheduleBackoff = NOTES_V2_CONFLICT_BACKOFF_BASE_MS
               return
             }
+            if (readOutcome === 'ok' && deck.slides.has(job.slideId)) {
+              // CA2-2488 §B.1: Good deck read STILL holds this slide after PATCH 404.
+              // Treat like an uncertain result: defer slide to the back, try other slides first,
+              // then normal exponential backoff up to 30 s — NEVER spin in a tight loop!
+              this.deferSlide(deck, job.slideId)
+              uncertainInThisPass.add(job.slideId)
+              uncertainLastError = patchResult.message || 'Could not confirm slide state. Your text was kept.'
+              deck.saveState = 'error'
+              deck.lastError = uncertainLastError
+              if (!deck.errorToastShown) {
+                deck.errorToastShown = true
+                this.deps.onToast?.({
+                  title: 'Failed to save notes',
+                  description: deck.lastError,
+                  variant: 'destructive',
+                })
+              }
+              shouldScheduleBackoff = NOTES_V2_ERROR_BACKOFF_BASE_MS
+              this.emit()
+              if (this.hasNonDeferredWritableSlide(deck, uncertainInThisPass)) {
+                continue
+              }
+              return
+            }
             // If slide was confirmed deleted by the fresh complete GET, fetchDeck removed it & posted the notice.
             // Continue draining any remaining slides if present.
             continue
           }
 
           if (patchResult.kind === 'refused') {
-            // CA2-2482 §C.1: Explicit non-409/404 client refusal (400/401/403/405/422):
-            // retire attempt, rest THIS slide until its next edit or Retry, and CONTINUE with the next slide!
+            // CA2-2482 §C.1 + ORDER-LEAD late-422: Explicit non-409/404 client refusal (400/401/403/405/422):
+            // Retire ONLY this attempt. Park this slide in refusedSlides ONLY when all 3 field
+            // revisions on the slide still match the pre-dispatch snapshot! If a newer edit exists
+            // on ANY of the 3 fields, leave the slide writable, never restore old text, and let
+            // the single writer continue with the latest safe values after debounce (or immediately
+            // on release if the debounce timer already fired while busy).
             retireAttemptIds()
-            deck.refusedSlides.add(job.slideId)
-            deck.refusedLastError = patchResult.message || 'Your latest edits could not be saved.'
+            const revisionUnchanged = this.slideRevisionsMatch(deck, job.slideId, dispatchRevisions)
+            if (revisionUnchanged) {
+              deck.refusedSlides.add(job.slideId)
+              deck.refusedLastError = patchResult.message || 'Your latest edits could not be saved.'
+            }
             if (this.disposed) return
-            deck.saveState = 'error'
-            deck.lastError = deck.refusedLastError
-            this.emit()
-            if (!deck.errorToastShown) {
-              deck.errorToastShown = true
-              this.deps.onToast?.({
-                title: 'Failed to save notes',
-                description: deck.refusedLastError,
-                variant: 'destructive',
-              })
+            if (revisionUnchanged) {
+              deck.saveState = 'error'
+              deck.lastError = deck.refusedLastError
+              this.emit()
+              if (!deck.errorToastShown) {
+                deck.errorToastShown = true
+                this.deps.onToast?.({
+                  title: 'Failed to save notes',
+                  description: deck.refusedLastError ?? 'Your latest edits could not be saved.',
+                  variant: 'destructive',
+                })
+              }
+              continue
+            }
+            if (deck.debounceTimer !== null) {
+              const nextJob = this.pickNextSafeSlideJob(deck, uncertainInThisPass)
+              if (!nextJob || nextJob.slideId === job.slideId) {
+                break
+              }
             }
             continue
           }
@@ -2158,6 +2256,8 @@ export class NotesSaveV2Controller {
             && !deck.needsReadBeforeWrite
             && deck.saveState !== 'error'
           ) {
+            deck.saveState = 'idle'
+          } else if (shouldScheduleBackoff === null && deck.saveState === 'saving') {
             deck.saveState = 'idle'
           }
           this.emit()
@@ -2360,6 +2460,14 @@ export class NotesSaveV2Controller {
       deck.saveState = 'idle'
     } else if (outcome === 'error' || outcome === 'not_found') {
       deck.saveState = 'error'
+      if (
+        outcome === 'error'
+        && !deck.hasCompletedRead
+        && !deck.deckMissing
+        && this.activeDeckId === deckId
+      ) {
+        this.scheduleBackoffRetry(deckId, NOTES_V2_ERROR_BACKOFF_BASE_MS)
+      }
     } else {
       // 'stale' or 'stale_refused_stamp' after bounded retries: never leave saveState stranded in 'syncing'.
       if (deck.hasCompletedRead) {
@@ -2368,6 +2476,9 @@ export class NotesSaveV2Controller {
         deck.saveState = 'error'
         if (!deck.lastError) {
           deck.lastError = 'Reload was interrupted. Retry to load the latest notes.'
+        }
+        if (!deck.deckMissing && this.activeDeckId === deckId) {
+          this.scheduleBackoffRetry(deckId, NOTES_V2_ERROR_BACKOFF_BASE_MS)
         }
       }
     }
@@ -2398,7 +2509,9 @@ export class NotesSaveV2Controller {
               : NOTES_V2_ERROR_BACKOFF_BASE_MS,
           )
         }
-      } else if (this.hasDeckWritablePending(deck) && deck.saveState !== 'error') {
+      } else if (this.hasDeckWritablePending(deck)) {
+        // ORDER-LEAD late-422: Allow writer to resume for ANY writable pending slide
+        // even when saveState === 'error' due to another slide parked in refusedSlides.
         this.scheduleDebounce(deckId)
       }
     }
@@ -2500,6 +2613,9 @@ export class NotesSaveV2Controller {
       const dispatchFrameGen = deck.frameGen
       const dispatchFrameToken = this.deps.getCurrentFrameToken?.()
       const slideEntries = deck.slides.get(candidateSlideId)!
+      // ORDER-LEAD late-422: Snapshot revision numbers of ALL THREE fields on this slide
+      // immediately before keepalive dispatch.
+      const dispatchRevisions = this.snapshotSlideRevisions(slideEntries)
       for (const sf of candidateSent) {
         slideEntries[sf.field].unanswered.push({
           attemptId: sf.attemptId,
@@ -2532,10 +2648,12 @@ export class NotesSaveV2Controller {
             deck.confirmedSaveSeq += 1
             deck.updatedAt = patchResult.updatedAt
             deck.refusedStamp = null
-            deck.backoffAttempts = 0
             deck.lastError = null
             deck.refusedSlides.delete(candidateSlideId!)
             this.removeDeferredSlide(deck, candidateSlideId!)
+            if (deck.deferredSlides.length === 0) {
+              deck.backoffAttempts = 0
+            }
             if (deck.refusedSlides.size === 0) deck.refusedLastError = null
             const curSlide = deck.slides.get(candidateSlideId!)
             if (curSlide) {
@@ -2595,16 +2713,29 @@ export class NotesSaveV2Controller {
               deck.needsReadBeforeWrite = true
               deck.lastError = 'Notes changed elsewhere. Retrying…'
               shouldScheduleBackoff = NOTES_V2_CONFLICT_BACKOFF_BASE_MS
+              deck.saveState = 'error'
             } else if (patchResult.kind === 'not_found') {
               deck.needsReadBeforeWrite = true
+              this.deferSlide(deck, candidateSlideId!)
               deck.lastError = patchResult.message || 'Could not confirm slide state.'
               shouldScheduleBackoff = NOTES_V2_ERROR_BACKOFF_BASE_MS
+              deck.saveState = 'error'
             } else {
-              deck.refusedSlides.add(candidateSlideId!)
-              deck.refusedLastError = patchResult.message || 'Your latest edits could not be saved.'
-              deck.lastError = deck.refusedLastError
+              const revisionUnchanged = this.slideRevisionsMatch(deck, candidateSlideId!, dispatchRevisions)
+              if (revisionUnchanged) {
+                deck.refusedSlides.add(candidateSlideId!)
+                deck.refusedLastError = patchResult.message || 'Your latest edits could not be saved.'
+                deck.lastError = deck.refusedLastError
+                deck.saveState = 'error'
+              } else if (this.hasDeckRefusedPending(deck)) {
+                deck.saveState = 'error'
+                deck.lastError = deck.refusedLastError ?? 'Some notes could not be saved.'
+              } else {
+                deck.saveState = 'idle'
+                deck.lastError = null
+              }
             }
-            deck.saveState = 'error'
+            if (this.disposed) return false
             this.emit()
             return false
           }
@@ -2617,12 +2748,14 @@ export class NotesSaveV2Controller {
             ? 'Save timed out. Your text was kept.'
             : patchResult.message || 'Could not confirm whether your notes saved.'
           shouldScheduleBackoff = NOTES_V2_ERROR_BACKOFF_BASE_MS
+          if (this.disposed) return false
           this.emit()
           return false
         } finally {
           deck.isWriting = false
           deck.inFlightWritePromise = null
           const stillValid = !this.disposed && deck.reloadGen === expectedReloadGen && !deck.reloading
+          let resumeDrainNow = false
           if (stillValid && !deck.deckMissing) {
             if (succeededAllClean) {
               if (deck.savedIndicatorTimer !== null) {
@@ -2637,19 +2770,34 @@ export class NotesSaveV2Controller {
               }, this.savedIndicatorMs)
             } else if (!this.pageHidden) {
               // Tab returned visible while keepalive was in flight: resume remaining slides, newer edits, or retry backoff.
+              // ORDER-LEAD late-422: allow writer to resume for ANY writable pending slide even when
+              // saveState === 'error' due to a parked ID (no second hidden send, respect read requirement & timers).
               if (shouldScheduleBackoff !== null && (this.hasDeckWritablePending(deck) || deck.needsReadBeforeWrite)) {
                 this.scheduleBackoffRetry(deckId, shouldScheduleBackoff)
               } else if (
                 (this.hasDeckWritablePending(deck) || deck.needsReadBeforeWrite)
-                && deck.saveState !== 'error'
                 && deck.debounceTimer === null
                 && deck.retryTimer === null
               ) {
-                this.scheduleDebounce(deckId)
+                if (deck.needsReadBeforeWrite || deck.refusedStamp !== null) {
+                  this.scheduleBackoffRetry(
+                    deckId,
+                    deck.refusedStamp !== null
+                      ? NOTES_V2_CONFLICT_BACKOFF_BASE_MS
+                      : NOTES_V2_ERROR_BACKOFF_BASE_MS,
+                  )
+                } else {
+                  resumeDrainNow = true
+                }
               }
             }
           }
-          this.emit()
+          if (stillValid) {
+            this.emit()
+            if (resumeDrainNow) {
+              void this.drainDeck(deckId)
+            }
+          }
         }
       }
 
@@ -2727,6 +2875,7 @@ export class NotesSaveV2Controller {
           const slideEntries = deck.slides.get(job.slideId)
           if (!slideEntries) continue
 
+          const dispatchRevisions = this.snapshotSlideRevisions(slideEntries)
           for (const sf of job.sentFields) {
             slideEntries[sf.field].unanswered.push({
               attemptId: sf.attemptId,
@@ -2811,7 +2960,9 @@ export class NotesSaveV2Controller {
 
           if (patchResult.kind === 'refused') {
             retireAttemptIds()
-            deck.refusedSlides.add(job.slideId)
+            if (this.slideRevisionsMatch(deck, job.slideId, dispatchRevisions)) {
+              deck.refusedSlides.add(job.slideId)
+            }
             continue
           }
 
