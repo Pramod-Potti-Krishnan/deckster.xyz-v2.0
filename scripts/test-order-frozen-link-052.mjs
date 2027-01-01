@@ -105,6 +105,7 @@ function makePublishHarness({
   snapshotFn = null,
   hashSpy = null,
   raceOnUpdateMany = false,
+  onCasRace = null,
 } = {}) {
   const state = {
     session: initialSession ?? {
@@ -196,11 +197,15 @@ function makePublishHarness({
       updateMany: async ({ where, data }) => {
         state.dbWrites.push(['publishedDeck.updateMany', plain(where), plain(data)])
         if (!state.deck || state.deck.id !== where.id) return { count: 0 }
-        if (raceOnUpdateMany && !state.casRaceInjected) {
+        if ((raceOnUpdateMany || onCasRace) && !state.casRaceInjected) {
           state.casRaceInjected = true
-          // Simulate a concurrent republish bumping version + snapshotPresentationId
-          state.deck.version += 1
-          state.deck.snapshotPresentationId = 'snap-winner-republish'
+          if (onCasRace) {
+            onCasRace(state.deck)
+          } else {
+            // Simulate a concurrent republish bumping version + snapshotPresentationId
+            state.deck.version += 1
+            state.deck.snapshotPresentationId = 'snap-winner-republish'
+          }
           return { count: 0 }
         }
         if (where.version !== undefined && state.deck.version !== where.version) return { count: 0 }
@@ -1380,9 +1385,144 @@ await check('10. PublishDialog shows 128-char error without truncating/submittin
 })
 
 // ===========================================================================
-// 11. Exact-once strip helper restores all 6 modified files byte-for-byte to Piece 020 HEAD
+// 11. CAS retry loop refuses revoked-to-live Republish & concurrent access-PATCH races with 409
 // ===========================================================================
-await check('11. studio-052-frozen-link-strip.mjs restores ALL 6 modified Studio files byte-for-byte to 41287463 and is idempotent', () => {
+await check('11. CAS retry loop refuses revoked-to-live Republish race and concurrent access-PATCH revert/clear races with 409 (benign non-access retry still succeeds)', async () => {
+  // 11a. Revoked-to-live Republish race: deck starts revoked; PATCH { visibility: 'restricted', passcode }
+  //      loses attempt 0 to concurrent POST /api/publish that revives deck -> attempt 1 MUST return 409
+  //      with zero copy calls and zero mutation to the live snapshot or Q&A state.
+  {
+    const prior = makeExistingDeck({
+      revokedAt: new Date('2027-01-01T00:05:00Z'),
+      visibility: 'unlisted',
+      passcodeHash: null,
+      snapshotPresentationId: 'snap-revoked-0',
+      qaEnabled: true,
+      qaAutoAnswer: true,
+      qaCorpusStatus: 'none',
+      qaCorpusVersion: null,
+      version: 3,
+    })
+    const h = makePublishHarness({
+      env: { STUDIO_FROZEN_ROTATION_ENABLED: 'true' },
+      initialDeck: prior,
+      onCasRace: (deck) => {
+        deck.revokedAt = null
+        deck.version += 1
+        deck.snapshotPresentationId = 'snap-republished-live'
+        deck.qaCorpusStatus = 'consent_ready'
+        deck.qaCorpusVersion = 5
+      },
+    })
+    const res = await h.patchSlug(prior.slug, { visibility: 'restricted', passcode: 'secret-pass-123' })
+    assert.equal(res.status, 409)
+    assert.equal(res.body.error, 'Publish state changed, please retry')
+    assert.equal(h.state.layoutCalls.filter((c) => c[0] === 'copyPublishedSnapshot').length, 0)
+    assert.equal(h.state.deck.visibility, 'unlisted')
+    assert.equal(h.state.deck.passcodeHash, null)
+    assert.equal(h.state.deck.snapshotPresentationId, 'snap-republished-live')
+    assert.equal(h.state.deck.qaCorpusStatus, 'consent_ready')
+    assert.equal(h.state.deck.qaCorpusVersion, 5)
+    assert.equal(h.state.dbWrites.length, 1, 'attempt 1 must return 409 before issuing a second updateMany')
+  }
+
+  // 11b. Concurrent access-PATCH revert race: live unlisted deck receives PATCH { visibility: 'unlisted', allowPdf: false }
+  //      while concurrent PATCH switches deck to restricted + snap-2-restricted -> attempt 1 MUST return 409
+  //      without reverting visibility or bypassing frozen copy / Q&A deferral.
+  {
+    const prior = makeExistingDeck({
+      visibility: 'unlisted',
+      passcodeHash: null,
+      allowPdf: true,
+      snapshotPresentationId: 'snap-1-unlisted',
+      qaEnabled: true,
+      qaAutoAnswer: true,
+      qaCorpusStatus: 'consent_ready',
+      qaCorpusVersion: 4,
+      version: 3,
+    })
+    const h = makePublishHarness({
+      env: { STUDIO_FROZEN_ROTATION_ENABLED: 'true' },
+      initialDeck: prior,
+      onCasRace: (deck) => {
+        deck.version += 1
+        deck.visibility = 'restricted'
+        deck.passcodeHash = 'scrypt:salt:hash-restricted'
+        deck.snapshotPresentationId = 'snap-2-restricted'
+      },
+    })
+    const res = await h.patchSlug(prior.slug, { visibility: 'unlisted', allowPdf: false })
+    assert.equal(res.status, 409)
+    assert.equal(res.body.error, 'Publish state changed, please retry')
+    assert.equal(h.state.layoutCalls.filter((c) => c[0] === 'copyPublishedSnapshot').length, 0)
+    assert.equal(h.state.deck.visibility, 'restricted')
+    assert.equal(h.state.deck.passcodeHash, 'scrypt:salt:hash-restricted')
+    assert.equal(h.state.deck.allowPdf, true)
+    assert.equal(h.state.deck.snapshotPresentationId, 'snap-2-restricted')
+    assert.equal(h.state.deck.qaCorpusStatus, 'consent_ready')
+    assert.equal(h.state.deck.qaCorpusVersion, 4)
+    assert.equal(h.state.dbWrites.length, 1)
+  }
+
+  // 11c. Concurrent passcode-clear race: live unlisted deck with passcodeHash=null receives PATCH { passcode: '', allowPdf: false }
+  //      while concurrent PATCH sets a passcode -> attempt 1 sees currentPasscodeChanged=true and returns 409.
+  {
+    const prior = makeExistingDeck({
+      visibility: 'unlisted',
+      passcodeHash: null,
+      allowPdf: true,
+      snapshotPresentationId: 'snap-1-unlisted',
+      version: 3,
+    })
+    const h = makePublishHarness({
+      env: { STUDIO_FROZEN_ROTATION_ENABLED: 'true' },
+      initialDeck: prior,
+      onCasRace: (deck) => {
+        deck.version += 1
+        deck.passcodeHash = 'scrypt:salt:hash-concurrent'
+        deck.snapshotPresentationId = 'snap-2-passcode'
+      },
+    })
+    const res = await h.patchSlug(prior.slug, { passcode: '', allowPdf: false })
+    assert.equal(res.status, 409)
+    assert.equal(h.state.deck.passcodeHash, 'scrypt:salt:hash-concurrent')
+    assert.equal(h.state.deck.allowPdf, true)
+    assert.equal(h.state.dbWrites.length, 1)
+  }
+
+  // 11d. Benign non-access retry: PATCH { allowPdf: false } (no visibility/passcode) loses attempt 0 to concurrent
+  //      access change -> attempt 1 succeeds (200), preserving concurrent visibility/passcode/snapshot.
+  {
+    const prior = makeExistingDeck({
+      visibility: 'unlisted',
+      passcodeHash: null,
+      allowPdf: true,
+      snapshotPresentationId: 'snap-1-unlisted',
+      version: 3,
+    })
+    const h = makePublishHarness({
+      env: { STUDIO_FROZEN_ROTATION_ENABLED: 'true' },
+      initialDeck: prior,
+      onCasRace: (deck) => {
+        deck.version += 1
+        deck.visibility = 'restricted'
+        deck.passcodeHash = 'scrypt:salt:hash-restricted'
+        deck.snapshotPresentationId = 'snap-2-restricted'
+      },
+    })
+    const res = await h.patchSlug(prior.slug, { allowPdf: false })
+    assert.equal(res.status, 200)
+    assert.equal(h.state.deck.allowPdf, false)
+    assert.equal(h.state.deck.visibility, 'restricted')
+    assert.equal(h.state.deck.passcodeHash, 'scrypt:salt:hash-restricted')
+    assert.equal(h.state.deck.snapshotPresentationId, 'snap-2-restricted')
+  }
+})
+
+// ===========================================================================
+// 12. Exact-once strip helper restores all 6 modified files byte-for-byte to Piece 020 HEAD
+// ===========================================================================
+await check('12. studio-052-frozen-link-strip.mjs restores ALL 6 modified Studio files byte-for-byte to 41287463 and is idempotent', () => {
   for (const rel of [
     'lib/publish/layout.ts',
     'app/api/publish/route.ts',

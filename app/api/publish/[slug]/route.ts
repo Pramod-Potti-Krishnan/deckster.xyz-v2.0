@@ -400,6 +400,19 @@ export async function PATCH(
     let updated = null;
     let buildClaim: QaCorpusBuildClaim | null = null;
     for (let attempt = 0; attempt < 2 && !updated; attempt++) {
+      const currentPasscodeChanged =
+        data.passcodeHash !== undefined &&
+        (data.passcodeHash !== null || current.passcodeHash !== null);
+      const currentAccessChanged =
+        currentPasscodeChanged ||
+        (data.visibility !== undefined && data.visibility !== current.visibility);
+      if (frozenRotation && !current.revokedAt && currentAccessChanged) {
+        return NextResponse.json(
+          { error: 'Publish state changed, please retry' },
+          { status: 409 }
+        );
+      }
+
       const nextVisibility = data.visibility ?? current.visibility;
       const nextPasscodeHash =
         data.passcodeHash !== undefined ? data.passcodeHash : current.passcodeHash;

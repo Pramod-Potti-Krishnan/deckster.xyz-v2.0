@@ -62,6 +62,10 @@ const HUNKS = {
       "        { status: 400 }\n      );\n    }\n\n"
     ],
     [
+      "    for (let attempt = 0; attempt < 2 && !updated; attempt++) {\n      const currentPasscodeChanged =\n        data.passcodeHash !== undefined &&\n        (data.passcodeHash !== null || current.passcodeHash !== null);\n      const currentAccessChanged =\n        currentPasscodeChanged ||\n        (data.visibility !== undefined && data.visibility !== current.visibility);\n      if (frozenRotation && !current.revokedAt && currentAccessChanged) {\n        return NextResponse.json(\n          { error: 'Publish state changed, please retry' },\n          { status: 409 }\n        );\n      }\n\n      const nextVisibility = data.visibility ?? current.visibility;\n",
+      "    for (let attempt = 0; attempt < 2 && !updated; attempt++) {\n      const nextVisibility = data.visibility ?? current.visibility;\n"
+    ],
+    [
       "    for (let attempt = 0; attempt < 2 && revokedCount === 0; attempt++) {\n      // Self-heal: retry earlier failed deletes (safe anytime — unreferenced).\n      const carriedStale = await retryDeleteStaleSnapshots(current.staleSnapshotIds, existing.id, user.id);\n      // Pre-park the snapshot being revoked IN THE SAME version-CAS that flips\n      // revokedAt, BEFORE the external Layout delete. Once the revoke lands, the\n",
       "    for (let attempt = 0; attempt < 2 && revokedCount === 0; attempt++) {\n      // Self-heal: retry earlier failed deletes (safe anytime — unreferenced).\n      const carriedStale = await retryDeleteStaleSnapshots(current.staleSnapshotIds, existing.id);\n      // Pre-park the snapshot being revoked IN THE SAME version-CAS that flips\n      // revokedAt, BEFORE the external Layout delete. Once the revoke lands, the\n"
     ],
