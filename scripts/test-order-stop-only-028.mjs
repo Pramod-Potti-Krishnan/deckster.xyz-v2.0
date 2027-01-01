@@ -27,6 +27,7 @@ import dns from 'node:dns'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { installHostNetworkGuard, createEnvironment } from './studio-chat-harness/fake-env.mjs'
@@ -34,7 +35,8 @@ import { createModuleLoader } from './studio-chat-harness/module-loader.mjs'
 import { esmPackages, lucideStub } from './studio-chat-harness/esm-packages.mjs'
 import { PROFILES, BASE_ENV } from './studio-chat-harness/profiles.mjs'
 import { Root, hostNodes, textOf } from './studio-chat-harness/mini-react.mjs'
-import { runBuildResumeTranscript, buildResumeRegions } from './studio-chat-harness/build-resume-transcript.mjs'
+import { runBuildResumeTranscript } from './studio-chat-harness/build-resume-transcript.mjs'
+import * as pageExtract from './studio-chat-harness/page-extract.mjs'
 import {
   STOP_ONLY_028_CONTROL,
   STOP_ONLY_028_PAGE,
@@ -396,11 +398,16 @@ await check('already-paused builds (typed paused, typed_sync paused, E2E paused+
 console.log('3. app/builder/page.tsx buildNarrationApi wiring & real hook E2E replay')
 
 await check('page.tsx AST buildNarrationApi.control passes NO onPause and preserves onResume + onStop cleanly', () => {
-  const { regions } = buildResumeRegions(repo)
+  const pageFile = path.join(repo, STOP_ONLY_028_PAGE)
+  const rawPage = ts.createSourceFile(pageFile, fs.readFileSync(pageFile, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  assert.equal(rawPage.parseDiagnostics.length, 0, 'raw app/builder/page.tsx parses cleanly')
+  const area = pageExtract.jsxAttributes(rawPage, 'PresentationArea')
+  assert.ok(area.buildNarrationApi?.node, '<PresentationArea buildNarrationApi> exists in raw app/builder/page.tsx')
+  const buildNarrationApi = pageExtract.compile(area.buildNarrationApi.node, rawPage, 'page.<PresentationArea buildNarrationApi>')
   const sent = []
   const marked = []
   let nextReq = 1
-  const api = regions.buildNarrationApi({
+  const api = buildNarrationApi({
     effectiveBuildNarrationEnabled: true,
     pinNarrationSlide() {},
     features: { buildControlEnabled: true },
@@ -433,7 +440,7 @@ await check('page.tsx AST buildNarrationApi.control passes NO onPause and preser
   // When sendBuildControl returns null or buildId is null, markNarrationControl is not called and undefined is passed
   const nullSent = []
   const nullMarked = []
-  const apiNull = regions.buildNarrationApi({
+  const apiNull = buildNarrationApi({
     effectiveBuildNarrationEnabled: true,
     pinNarrationSlide() {},
     features: { buildControlEnabled: true },

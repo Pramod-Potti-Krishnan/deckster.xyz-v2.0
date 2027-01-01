@@ -198,6 +198,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-mai-voice-21-strip.mjs')).MAI_VOICE_21_SCOPE_FILES, // LATER-CHANGE: DECK-1, Studio MAI voice 2.1 (STUDIO_MAI_VOICE_21_ENABLED)
   ...(await import('./studio-narration-extra-strip.mjs')).NARRATION_EXTRA_SCOPE_FILES, // LATER-CHANGE: OWNER-ROUTER, narration extra facts and notes once (NARRATION_EXTRA_FACTS_ENABLED / NARRATION_NOTES_ONCE_ENABLED)
   ...(await import('./studio-block-a-strip.mjs')).BLOCK_A_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Block A Studio join (001/002/003/004/005/009/010/012/013)
+  ...(await import('./studio-join3-strip.mjs')).JOIN3_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Studio join-3 (020/028/036/054/055/056/070/075/111/112/116/119)
   // one line per later change, above this comment
 ])
 
@@ -491,6 +492,7 @@ export const LATER_STRIPS = [
   (await import('./studio-mai-voice-21-strip.mjs')).stripMaiVoice21, // LATER-CHANGE: DECK-1, Studio MAI voice 2.1 (STUDIO_MAI_VOICE_21_ENABLED)
   (await import('./studio-narration-extra-strip.mjs')).stripNarrationExtra, // LATER-CHANGE: OWNER-ROUTER, narration extra facts and notes once (NARRATION_EXTRA_FACTS_ENABLED / NARRATION_NOTES_ONCE_ENABLED)
   (await import('./studio-block-a-strip.mjs')).stripBlockA, // LATER-CHANGE: BUILD-LEAD, Block A Studio join (001/002/003/004/005/009/010/012/013)
+  (await import('./studio-join3-strip.mjs')).stripJoinStudio3, // LATER-CHANGE: BUILD-LEAD, Studio join-3 (020/028/036/054/055/056/070/075/111/112/116/119)
   // one line per later change, above this comment
 ]
 
@@ -525,9 +527,12 @@ export function stripLaterEnvBlocks(rel, text) {
  */
 export function stripLaterChanges(rel, text) {
   if (typeof text !== 'string') return text
+  const pre = LATER_STRIPS.find(s => typeof s === 'function' && s.stripFirst === true)
+  if (pre) { const p = pre(rel, text); if (typeof p === 'string') text = p }
   let out = text
   for (const strip of LATER_STRIPS) {
     if (typeof strip !== 'function') continue
+    if (strip === pre) continue
     const next = strip(rel, out)
     if (typeof next === 'string') out = next
   }
