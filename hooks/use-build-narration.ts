@@ -50,7 +50,7 @@ export interface UseBuildNarrationInputs {
   sessionId: string | null
   /** WS transcript (ephemeral chat rides here; typed frames are excluded). */
   messages: Array<{ message_id: string; type: string; payload?: any }>
-  currentStatus: { status: string; text: string } | null
+  currentStatus: { status: string; text: string; source?: 'slide_progress' } | null
   slideStructure: any
   isGeneratingFinal: boolean
   isGeneratingStrawman: boolean
@@ -64,6 +64,8 @@ export interface UseBuildNarrationInputs {
   keepStoppedOnFinalUrl?: boolean
   /** BUILD-FAILURE-END (NEXT_PUBLIC_STUDIO_BUILD_FAILURE_END): when the status_update that opened an unbacked "building" ends (the socket hook clears it on the next assistant chat_message or action card), leave that building. False: today's behaviour. */ // BUILD-FAILURE-END
   endUnbackedBuild?: boolean // BUILD-FAILURE-END
+  /** Piece 054 (NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED): ignore single-slide progress for narration, reconcile reconnect replies with no active build, and release the build guard on Stop timeout without reporting a successful Stop. */
+  buildGuardEnabled?: boolean
 }
 
 export interface UseBuildNarrationResult {
@@ -102,6 +104,7 @@ export function useBuildNarration(inputs: UseBuildNarrationInputs): UseBuildNarr
     restoredComplete = false,
     keepStoppedOnFinalUrl = false,
     endUnbackedBuild = false, // BUILD-FAILURE-END
+    buildGuardEnabled = false,
   } = inputs
 
   const [narration, dispatch] = useReducer(narrationReducer, undefined, initialNarrationState)
@@ -229,8 +232,9 @@ export function useBuildNarration(inputs: UseBuildNarrationInputs): UseBuildNarr
   // status_update → phase heuristics.
   useEffect(() => {
     if (!enabled || !currentStatus) return
+    if (buildGuardEnabled && currentStatus.source === 'slide_progress') return
     dispatch({ type: 'status', status: currentStatus.status, text: currentStatus.text || '', ts: Date.now() })
-  }, [enabled, currentStatus])
+  }, [enabled, buildGuardEnabled, currentStatus])
   // BUILD-FAILURE-END: Director's legacy invoke_tools turn opens "building" with a status_update and, when its tools fail, closes with one chat_message and no terminal frame (and no build_phase, build_event or
   // BUILD-FAILURE-END: slide_built at all). The socket hook already clears currentStatus on that chat_message (and on an action card, and 2 s after a complete / idle status); that is the moment this "building" ends.
   // BUILD-FAILURE-END: Only when this status is what moved the build to "building", no typed build frame arrived while it was on screen (buildFramesRef counts them), and the user did not accept the build with the
@@ -356,6 +360,12 @@ export function useBuildNarration(inputs: UseBuildNarrationInputs): UseBuildNarr
 
   const syncBuildState = useCallback((buildState: unknown) => {
     buildFramesRef.current += 1 // BUILD-FAILURE-END
+    if (buildState == null) {
+      if (!buildGuardEnabled) return
+      clearPendingControl()
+      dispatch({ type: 'sync_no_active_build', ts: Date.now() })
+      return
+    }
     const ack = buildState && typeof buildState === 'object'
       ? buildState as { build_id?: string | null; phase?: string | null }
       : null
@@ -378,7 +388,7 @@ export function useBuildNarration(inputs: UseBuildNarrationInputs): UseBuildNarr
       ts: Date.now(),
       ...(pending ? { pendingControl: pending.requested } : {}),
     })
-  }, [clearPendingControl, pendingControlForBuild])
+  }, [clearPendingControl, pendingControlForBuild, buildGuardEnabled])
 
   const markControl = useCallback((
     control: NarrationState['control'],
@@ -415,7 +425,13 @@ export function useBuildNarration(inputs: UseBuildNarrationInputs): UseBuildNarr
         pending.requestId,
       )
       controlRef.current = fallback
-      dispatch({ type: 'control_timeout', requested: control, fallback, ts: Date.now() })
+      dispatch({
+        type: 'control_timeout',
+        requested: control,
+        fallback,
+        ts: Date.now(),
+        ...(buildGuardEnabled && control === 'stop_requested' ? { releaseGuard: true } : {}),
+      })
       toast({
         title: "Director didn't respond",
         description: `${control === 'stop_requested' ? 'Stop' : control === 'resume_requested' ? 'Resume' : 'Pause'} may be unavailable in this environment.`,
@@ -423,7 +439,7 @@ export function useBuildNarration(inputs: UseBuildNarrationInputs): UseBuildNarr
     }, CONTROL_ACK_TIMEOUT_MS)
     controlRef.current = control
     dispatch({ type: 'control', control, ts: Date.now() })
-  }, [clearPendingControl])
+  }, [clearPendingControl, buildGuardEnabled])
 
   const inert = useMemo(() => initialNarrationState(), [])
 

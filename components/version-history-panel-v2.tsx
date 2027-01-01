@@ -335,7 +335,7 @@ export function VersionHistoryPanelV2({ isOpen, onClose, iframeRef, viewerOrigin
                     <div className="mt-3 rounded-md bg-gray-50 dark:bg-slate-800 px-3 py-3">
                       <p className="text-xs text-gray-700 dark:text-slate-200">Restore this version? Your current deck is saved as a new version first, so you can come back to it.</p>
                       <div className="mt-2 flex gap-2">
-                        <button type="button" onClick={() => void runRestore(version.versionId)} disabled={restoreDisabled} title={displayBlockedReason ?? undefined} className="px-2.5 py-1 text-xs rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed">Restore this version</button>
+                        <button type="button" onClick={() => void runRestore(version.versionId)} disabled={restoreDisabled} title={buildingReason && displayBlockedReason ? displayBlockedReason : undefined} className="px-2.5 py-1 text-xs rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed">Restore this version</button>
                         <button type="button" onClick={() => setConfirming(null)} className="px-2.5 py-1 text-xs rounded bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-slate-200 hover:bg-gray-200 dark:hover:bg-slate-600">Cancel</button>
                       </div>
                     </div>

@@ -192,6 +192,7 @@ export interface StatusUpdate {
     text: string;
     progress: number | null;
     estimated_time: number | null;
+    source?: 'slide_progress';
   };
 }
 
@@ -2460,6 +2461,18 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
                           activeVersion: 'final',
                         });
                       }
+                    } else if (process.env.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED === 'true') {
+                      const syncBuildState = (message.payload as { build_state?: { phase?: unknown } | null } | null | undefined)?.build_state;
+                      const hasSyncBuildState = Boolean(
+                        syncBuildState && typeof syncBuildState === 'object' && typeof syncBuildState.phase === 'string' && syncBuildState.phase.length > 0,
+                      );
+                      const syncHasFinishedDeck = Boolean(
+                        message.payload.presentation_url
+                        && (message.payload.current_state === 'CONTENT_GENERATED' || message.payload.current_state === 'COMPLETE'),
+                      );
+                      if (!hasSyncBuildState && !syncHasFinishedDeck) {
+                        newState.currentStatus = null;
+                      }
                     }
                   }
                   break;
@@ -2852,7 +2865,9 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
                     stage: message.payload.stage,
                     text: message.payload.text,
                   });
-                  newState.currentStatus = buildSlideComposeProgressStatus(message.payload);
+                  newState.currentStatus = process.env.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED === 'true'
+                    ? { ...buildSlideComposeProgressStatus(message.payload), source: 'slide_progress' as const }
+                    : buildSlideComposeProgressStatus(message.payload);
                   break;
 
                 case 'slide_failed':
@@ -3031,8 +3046,23 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
               options.onBuildPhase?.((message as any).payload, message.session_id);
             } else if (message.type === 'build_event') {
               options.onBuildEvent?.((message as any).payload);
-            } else if (message.type === 'sync_response' && (message.payload as any)?.build_state) {
-              options.onBuildStateSync?.((message.payload as any).build_state);
+            } else if (message.type === 'sync_response') {
+              const syncBuildState = (message.payload as { build_state?: { phase?: unknown } | null } | null | undefined)?.build_state;
+              if (syncBuildState && typeof syncBuildState === 'object' && typeof syncBuildState.phase === 'string' && syncBuildState.phase.length > 0) {
+                options.onBuildStateSync?.(syncBuildState);
+              } else if (
+                process.env.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED === 'true'
+                && (!message.session_id || message.session_id === sessionIdRef.current)
+              ) {
+                const syncPayload = message.payload as { current_state?: string; presentation_url?: string | null } | null | undefined;
+                const syncHasFinishedDeck = Boolean(
+                  syncPayload?.presentation_url
+                  && (syncPayload.current_state === 'CONTENT_GENERATED' || syncPayload.current_state === 'COMPLETE'),
+                );
+                if (!syncHasFinishedDeck) {
+                  options.onBuildStateSync?.(null);
+                }
+              }
             }
 
             // Template Ingest (C-5): persist the in-flight job so the builder can
