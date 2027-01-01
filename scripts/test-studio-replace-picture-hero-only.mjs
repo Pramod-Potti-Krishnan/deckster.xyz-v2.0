@@ -36,6 +36,7 @@ import * as replacePictureStrip from './studio-replace-picture-strip.mjs'
 import * as researchDefaultStrip from './studio-research-default-strip.mjs'
 import * as registry from './studio-later-changes.mjs'
 import { stripResearchByLevel, RESEARCH_BY_LEVEL_FILES } from './studio-research-by-level-strip.mjs' // LATER-CHANGES: registry read (RESEARCH-BY-LEVEL): the research-by-level change (stacked after this change) marks lines in the Builder page; this proof checks that the page is dev's, so it reads the page as this change left it
+import { undo116ManualElements } from './studio-116-manual-elements-strip.mjs'
 
 const { BASE_COMMIT, HERO_ONLY_FLAGS: FLAGS, HERO_ONLY_MARKER_RE: MARKER_RE, HERO_ONLY_SUBJECT: SUBJECT, HERO_ONLY_FILES: APP_FILES, HERO_ONLY_NEW_FILES: NEW_FILES, HERO_ONLY_EDITS: EDITS, HERO_ONLY_PIN_EDITS: PIN_EDITS, HERO_ONLY_PIN_FILES: PIN_FILES, HERO_ONLY_PIN_MARK: PIN_MARK, HERO_ONLY_LIB_FLAGS: LIB_FLAGS,
   REPLACE_PICTURE_HERO_ONLY_SCOPE_FILES: SCOPE, REPLACE_PICTURE_HERO_ONLY_ENV_BLOCK: ENV_BLOCK } = stripModule
@@ -393,7 +394,7 @@ const laterEnv = text => { const blocks = registry.LATER_ENV_BLOCKS, at = blocks
 const TEXTS = Object.fromEntries([...APP_FILES, ...NEW_FILES, ...PIN_FILES, ENV, REGISTRY, CSS, VIEWER, AREA, PAGE].map(rel => [rel, read(rel)]))
 function insertionChecks(texts = TEXTS, strip = STRIP_FN, edits = EDITS) {
   for (const rel of APP_FILES) {
-    const mine = laterStrips(rel, texts[rel]), diff = lineDiff(baseText(rel), mine)
+    const mine = undo116ManualElements(rel, laterStrips(rel, texts[rel])), diff = lineDiff(baseText(rel), mine)
     assert.equal(strip(rel, mine), baseText(rel), `${rel}: without this change's lines the file is dev's, byte for byte`); assert.equal(strip(rel, strip(rel, mine)), baseText(rel), `${rel}: putting back twice changes nothing more`)
     for (const line of diff.added) assert.match(line, MARKER_RE, `${rel}: a line added to the file carries the marker: ${line.trim().slice(0, 100)}`)
     assert.deepEqual(diff.removed, [], `${rel}: no base line is lost or rewritten`)
@@ -410,7 +411,7 @@ function insertionChecks(texts = TEXTS, strip = STRIP_FN, edits = EDITS) {
   for (const rel of [VIEWER, AREA, PAGE, CSS_OLD]) assert.equal(laterStrips(rel, texts[rel] ?? read(rel)), baseText(rel), `${rel}: not touched by this change (byte for byte dev's)`) // LATER-CHANGES: registry read (PL-60): later registered strips come out first
   // the older proofs this change teaches: each gains only marked lines and loses none, and is dev's without them
   for (const rel of PIN_FILES) {
-    const now = laterStrips(rel, texts[rel]), diff = lineDiff(baseText(rel), now), gained = PIN_EDITS[rel].length
+    const now = undo116ManualElements(rel, laterStrips(rel, texts[rel])), diff = lineDiff(baseText(rel), now), gained = PIN_EDITS[rel].length
     assert.equal(strip(rel, now), baseText(rel), `${rel}: without this change's lines the proof is dev's, byte for byte`); assert.equal(strip(rel, strip(rel, now)), baseText(rel), `${rel}: putting back twice changes nothing more`)
     assert.deepEqual([diff.removed.length, diff.added.length], [0, gained], `${rel}: the proof gains ${gained} marked line(s) and loses none`)
     for (const line of diff.added) assert.ok(line.includes(PIN_MARK), `${rel}: a line added to the proof carries the pin mark: ${line.trim().slice(0, 100)}`)
@@ -457,7 +458,7 @@ function registryChecks(text = read(REGISTRY)) {
   assert.ok(registry.LATER_STRIPS.indexOf(STRIP_FN) > registry.LATER_STRIPS.indexOf(researchDefaultStrip.stripResearchDefault) && registry.LATER_STRIPS.indexOf(researchDefaultStrip.stripResearchDefault) > registry.LATER_STRIPS.indexOf(replacePictureStrip.stripReplacePicture), 'the strip runs after the Research default\'s and the Replace picture\'s (the order the changes were stacked)')
   assert.ok(registry.LATER_ENV_BLOCKS.indexOf(ENV_BLOCK) > registry.LATER_ENV_BLOCKS.indexOf(researchDefaultStrip.RESEARCH_DEFAULT_ENV_BLOCK), 'and its block follows the Research default\'s')
   // an older proof that holds an app file to dev's reads it through the registry: it is dev's
-  for (const rel of [...APP_FILES, ...PIN_FILES]) assert.equal(registry.stripLaterChanges(rel, read(rel)), registry.stripLaterChanges(rel, baseText(rel)), `${rel}: read through the registry it is dev's (older proofs read it like that)`)
+  for (const rel of [...APP_FILES, ...PIN_FILES]) assert.equal(registry.stripLaterChanges(rel, undo116ManualElements(rel, read(rel))), registry.stripLaterChanges(rel, baseText(rel)), `${rel}: read through the registry it is dev's (older proofs read it like that)`)
   // the neighbouring changes' strips leave each other's lines alone, in either order
   for (const rel of [...APP_FILES, PAGE, VIEWER, AREA, ...PIN_FILES]) {
     const now = read(rel), a = STRIP_FN(rel, replacePictureStrip.stripReplacePicture(rel, researchDefaultStrip.stripResearchDefault(rel, now))), b = replacePictureStrip.stripReplacePicture(rel, researchDefaultStrip.stripResearchDefault(rel, STRIP_FN(rel, now)))

@@ -18,6 +18,7 @@ import './studio-shape-icon.css'
 
 const STUDIO_VISUAL_FORMS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
 const isManualGeometryEnabled = () => process.env.NEXT_PUBLIC_STUDIO_MANUAL_GEOMETRY_ENABLED === 'true'
+const isSimpleElementFormsEnabled = () => process.env.NEXT_PUBLIC_STUDIO_SIMPLE_ELEMENT_FORMS_ENABLED === 'true'
 const DEFAULTS = TEXT_LABS_ELEMENT_DEFAULTS.SHAPE
 type ShapeOverrideField =
   | 'sides'
@@ -142,6 +143,7 @@ interface ShapeFormProps {
 }
 
 export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentationId, elementContext, prompt, showAdvanced, registerMandatoryConfig, initialDraft, onDraftChange, targetElementId, slideIndex, getTemplateSlotCatalog }: ShapeFormProps) {
+  const simpleElementForms = isSimpleElementFormsEnabled()
   const controlsDraft = STUDIO_VISUAL_FORMS ? initialDraft?.shapeControls : null
   const initialFormData = initialDraft?.formData?.componentType === 'SHAPE'
     ? initialDraft.formData
@@ -158,7 +160,8 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
     // With the flag on, a hex target_background is the slide ground Studio itself sent last time (see handleSubmit), not a Background the user set.
     ...('target_background' in initialConfig && !(STUDIO_SHAPE_TARGET_BACKGROUND_ENABLED && isSentGroundValue(initialConfig.target_background)) ? ['background' as const] : []),
   ])
-  const [count, setCount] = useState(controlsDraft?.count ?? initialFormData?.count ?? 1)
+  const [count, setCount] = useState(simpleElementForms ? 1 : (controlsDraft?.count ?? initialFormData?.count ?? 1))
+  const effectiveCount = simpleElementForms ? 1 : count
   const [shapeType, setShapeType] = useState<TextLabsShapeType>(controlsDraft?.shapeType ?? (initialConfig.shape_type || 'custom'))
   const [sides, setSides] = useState(controlsDraft?.sides ?? (initialConfig.sides || 6))
   const [fillColor, setFillColor] = useState(controlsDraft?.fillColor ?? (initialConfig.fill_color || '#3B82F6'))
@@ -406,13 +409,13 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
     onDraftChange({
       prompt, showAdvanced,
       shapeControls: {
-        count, shapeType, sides, fillColor, strokeColor, strokeWidth, opacity, rotation,
+        count: effectiveCount, shapeType, sides, fillColor, strokeColor, strokeWidth, opacity, rotation,
         size, targetBackground, advancedModified, explicitFields: [...explicitFields], zIndex,
         themeSource, x, y, widthPx, heightPx, paddingConfig, showStyling, showPosition, showPadding,
         geometryEdited, geometryContext: geometryContextRef.current,
       },
     })
-  }, [onDraftChange, prompt, showAdvanced, count, shapeType, sides, fillColor, strokeColor,
+  }, [onDraftChange, prompt, showAdvanced, effectiveCount, shapeType, sides, fillColor, strokeColor,
     strokeWidth, opacity, rotation, size, targetBackground, advancedModified, explicitFields,
     zIndex, themeSource, x, y, widthPx, heightPx, paddingConfig, showStyling, showPosition,
     showPadding, geometryEdited, elementContext])
@@ -457,7 +460,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
     const formData: ShapeFormData = {
       componentType: 'SHAPE',
       prompt: prompt || defaultPrompt,
-      count,
+      count: effectiveCount,
       layout: 'horizontal',
       advancedModified,
       z_index: zIndex,
@@ -484,7 +487,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
       paddingConfig,
     }
     onSubmit(formData)
-  }, [prompt, count, shapeType, sides, fillColor, strokeColor, strokeWidth, opacity, rotation, size, targetBackground, x, y, widthPx, heightPx, startCol, startRow, gridW, gridH, explicitFields, advancedModified, zIndex, presentationId, useDeckTheme, themeOverrides, paddingConfig, geometryEdited, onSubmit, noBorderFromPrompt, groundHex])
+  }, [prompt, effectiveCount, shapeType, sides, fillColor, strokeColor, strokeWidth, opacity, rotation, size, targetBackground, x, y, widthPx, heightPx, startCol, startRow, gridW, gridH, explicitFields, advancedModified, zIndex, presentationId, useDeckTheme, themeOverrides, paddingConfig, geometryEdited, onSubmit, noBorderFromPrompt, groundHex])
 
   useEffect(() => {
     registerSubmit(handleSubmit)
@@ -633,19 +636,21 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
           </div>
 
           {/* Count */}
-          <div className="space-y-1">
-            <label className="text-[11px] font-medium text-gray-600 dark:text-slate-300">Count</label>
-            <select
-              aria-label={STUDIO_VISUAL_FORMS ? 'Count' : undefined}
-              value={count}
-              onChange={(e) => { setCount(Number(e.target.value)); setAdvancedModified(true) }}
-              className="w-full px-2 py-1 rounded-md bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-primary"
-            >
-              {[1, 2, 3, 4, 5, 6].map(n => (
-                <option key={n} value={n}>{n}</option>
-              ))}
-            </select>
-          </div>
+          {!simpleElementForms && (
+            <div className="space-y-1">
+              <label className="text-[11px] font-medium text-gray-600 dark:text-slate-300">Count</label>
+              <select
+                aria-label={STUDIO_VISUAL_FORMS ? 'Count' : undefined}
+                value={count}
+                onChange={(e) => { setCount(Number(e.target.value)); setAdvancedModified(true) }}
+                className="w-full px-2 py-1 rounded-md bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100 focus:outline-none focus:ring-1 focus:ring-primary"
+              >
+                {[1, 2, 3, 4, 5, 6].map(n => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Polygon Sides (conditional) */}
           {shapeType === 'polygon' && (
