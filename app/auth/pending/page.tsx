@@ -2,19 +2,18 @@
 
 import { useSession, signOut } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Sparkles, Clock, Mail, LogOut, RefreshCw } from 'lucide-react';
 import Link from 'next/link';
 
-// NEXT_PUBLIC_STUDIO_LAUNCH_WORDING (default off): launched wording instead of promises and developer-speak; off, this file is exactly as before.
-const LAUNCH_WORDING = process.env.NEXT_PUBLIC_STUDIO_LAUNCH_WORDING === 'true';
-
 export default function PendingApprovalPage() {
   const { data: session, status, update } = useSession();
   const router = useRouter();
   const [isChecking, setIsChecking] = useState(false);
+  const [checkOutcome, setCheckOutcome] = useState<'idle' | 'pending' | 'error'>('idle');
+  const checkingRef = useRef(false);
 
   // Redirect if user becomes approved
   useEffect(() => {
@@ -24,19 +23,26 @@ export default function PendingApprovalPage() {
   }, [session, router]);
 
   const handleCheckStatus = async () => {
+    if (isChecking || checkingRef.current) return;
+    checkingRef.current = true;
     setIsChecking(true);
+    setCheckOutcome('idle');
     try {
-      // Force session update to check approval status
+      // Force session update to check database-backed approval status
       const updatedSession = await update();
 
       if (updatedSession?.user?.approved) {
         router.push('/builder');
+      } else if (updatedSession?.user) {
+        setCheckOutcome('pending');
       } else {
-        // Show feedback that status hasn't changed yet
-        setTimeout(() => setIsChecking(false), 1000);
+        setCheckOutcome('error');
       }
     } catch (error) {
       console.error('Error checking status:', error);
+      setCheckOutcome('error');
+    } finally {
+      checkingRef.current = false;
       setIsChecking(false);
     }
   };
@@ -107,21 +113,32 @@ export default function PendingApprovalPage() {
               <h3 className="font-semibold text-lg">What happens next?</h3>
               <div className="space-y-2 text-muted-foreground">
                 <p>
-                  Your account is currently pending approval from our team. We're reviewing all new sign-ups to ensure the best experience for everyone.
+                  Your account is waiting for approval from our team before first use.
                 </p>
                 <p>
-                  Once approved, you'll be able to access the full deckster platform and start creating amazing presentations with our AI agents.
+                  Select Check Approval Status to check whether your account has been approved. Once approved, you can open Builder right away.
                 </p>
               </div>
             </div>
 
-            {/* Expected Timeline */}
-            {!LAUNCH_WORDING && <div className="bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-lg p-4">
-              <h4 className="font-semibold text-blue-900 dark:text-blue-100 mb-2">Expected Timeline</h4>
-              <p className="text-sm text-blue-700 dark:text-blue-200">
-                We typically review new accounts within <strong>24-48 hours</strong>. You'll receive an email notification once your account is approved.
-              </p>
-            </div>}
+            {checkOutcome === 'pending' && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-800 dark:bg-amber-950/30 p-3 text-sm text-amber-900 dark:text-amber-100 text-center"
+              >
+                Still waiting for approval
+              </div>
+            )}
+
+            {checkOutcome === 'error' && (
+              <div
+                role="alert"
+                className="rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-sm text-destructive text-center"
+              >
+                Could not check approval status. Please try again.
+              </div>
+            )}
 
             {/* Actions */}
             <div className="flex flex-col sm:flex-row gap-3 pt-4">

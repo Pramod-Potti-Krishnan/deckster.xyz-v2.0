@@ -11,19 +11,13 @@ import { Layers, Loader2, LogOut, Ticket } from "lucide-react"
 import type { FormEvent } from "react"
 import "./studio-redeem.css"
 
-export type StudioRedeemSuccess = { creditedCents: number; tier: string }
+export type StudioRedeemSuccess = { creditedCents: number }
 
 export type StudioRedeemViewProps = {
   /** "loading": the session is still being read (and the Suspense fallback). "form": the page's card, signed in. */
   phase: "loading" | "form"
   email?: string | null
-  /** The picked plan's label ("Starter", "Pro", "Max"), or null. */
-  planLabel?: string | null
   success?: StudioRedeemSuccess | null
-  /** The redeemed tier's label (the page's PLAN_LABELS[tier] ?? tier). */
-  successLabel?: string | null
-  /** The label of the plan the code activated when it is not the picked plan, else null. */
-  tierMismatch?: string | null
   code?: string
   setCode?: (value: string) => void
   error?: string | null
@@ -46,7 +40,7 @@ function StudioRedeemLoading() {
 
 export function StudioRedeemView(props: StudioRedeemViewProps) {
   if (props.phase === "loading") return <StudioRedeemLoading />
-  const { email, planLabel, success, successLabel, tierMismatch, code = "", setCode, error, setError, isRedeeming = false, onSubmit, onSignOut } = props
+  const { email, success, code = "", setCode, error, setError, isRedeeming = false, onSubmit, onSignOut } = props
 
   return (
     <div data-studio-v4-shell="true" data-studio-redeem="true" data-studio-redeem-phase="form">
@@ -66,11 +60,9 @@ export function StudioRedeemView(props: StudioRedeemViewProps) {
               <Ticket />
             </span>
             <div>
-              <h1 className="sr-title">{planLabel ? `Activate your ${planLabel} plan` : "Enter your access coupon"}</h1>
+              <h1 className="sr-title">Enter access code</h1>
               <p className="sr-desc">
-                {planLabel
-                  ? `Enter the coupon code you received to unlock the ${planLabel} plan and get started with credits.`
-                  : "Enter the coupon code you received to activate your account and get started with credits."}
+                Enter the access code you received to unlock your account and add credits.
               </p>
             </div>
           </div>
@@ -78,46 +70,48 @@ export function StudioRedeemView(props: StudioRedeemViewProps) {
           <div className="sr-body">
             {success ? (
               <div className="sr-success" role="status">
-                <p className="sr-success-title">Coupon redeemed!</p>
+                <p className="sr-success-title">Access approved</p>
                 <p>
-                  {successLabel} plan activated · $
-                  {(success.creditedCents / 100).toFixed(2)} in credits added.
+                  ${(success.creditedCents / 100).toFixed(2)} in credits added.
                 </p>
-                {tierMismatch && (
-                  <p className="sr-success-note">
-                    Your code activated the <strong>{tierMismatch}</strong> plan.
-                  </p>
-                )}
                 <p>Redirecting to the builder...</p>
               </div>
             ) : (
-              <form onSubmit={onSubmit} className="sr-form">
-                <div className="sr-field">
-                  <input
-                    value={code}
-                    onChange={(e) => {
-                      setCode?.(e.target.value.toUpperCase())
-                      setError?.(null)
-                    }}
-                    placeholder="e.g. WELCOME50"
-                    className="sr-input"
-                    autoFocus
-                    disabled={isRedeeming}
-                  />
-                  {error && <p className="sr-error">{error}</p>}
-                </div>
+              <>
+                <form onSubmit={onSubmit} className="sr-form">
+                  <div className="sr-field">
+                    <input
+                      value={code}
+                      onChange={(e) => {
+                        setCode?.(e.target.value.toUpperCase())
+                        setError?.(null)
+                      }}
+                      placeholder="e.g. WELCOME50"
+                      className="sr-input"
+                      autoFocus
+                      disabled={isRedeeming}
+                    />
+                    {error && <p className="sr-error">{error}</p>}
+                  </div>
 
-                <button type="submit" disabled={!code.trim() || isRedeeming} className="sr-primary">
-                  {isRedeeming ? (
-                    <>
-                      <Loader2 className="sr-spin" />
-                      Redeeming...
-                    </>
-                  ) : (
-                    "Redeem Coupon"
-                  )}
-                </button>
-              </form>
+                  <button type="submit" disabled={!code.trim() || isRedeeming} className="sr-primary">
+                    {isRedeeming ? (
+                      <>
+                        <Loader2 className="sr-spin" />
+                        Redeeming...
+                      </>
+                    ) : (
+                      "Redeem access code"
+                    )}
+                  </button>
+                </form>
+
+                <p className="sr-desc">
+                  <Link href="/auth/pending" className="sr-signout">
+                    No code? Check approval
+                  </Link>
+                </p>
+              </>
             )}
           </div>
 

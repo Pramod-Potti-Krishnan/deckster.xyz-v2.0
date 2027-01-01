@@ -46,7 +46,6 @@ export default function AdminCouponsPage() {
 
   const [newCode, setNewCode] = useState('')
   const [newValueDollars, setNewValueDollars] = useState('')
-  const [newTier, setNewTier] = useState('starter')
   const [newMaxRedemptions, setNewMaxRedemptions] = useState('')
   const [newExpiresAt, setNewExpiresAt] = useState('')
   const [newNote, setNewNote] = useState('')
@@ -97,7 +96,6 @@ export default function AdminCouponsPage() {
         body: JSON.stringify({
           code: newCode,
           valueCents: Math.round(parseFloat(newValueDollars) * 100),
-          tier: newTier,
           maxRedemptions: newMaxRedemptions ? parseInt(newMaxRedemptions) : null,
           expiresAt: newExpiresAt || null,
           note: newNote || null,
@@ -112,7 +110,6 @@ export default function AdminCouponsPage() {
 
       setNewCode('')
       setNewValueDollars('')
-      setNewTier('starter')
       setNewMaxRedemptions('')
       setNewExpiresAt('')
       setNewNote('')
@@ -202,8 +199,8 @@ export default function AdminCouponsPage() {
         <div className="max-w-6xl mx-auto space-y-6">
           <div className="flex items-center justify-between">
             <div>
-              <h1 className="text-3xl font-bold mb-2">Coupon Management</h1>
-              <p className="text-muted-foreground">Create and manage access coupons</p>
+              <h1 className="text-3xl font-bold mb-2">Access Codes</h1>
+              <p className="text-muted-foreground">Create and manage credit access codes (grants approval and credits only)</p>
             </div>
             <div className="flex gap-2">
               <Button variant="outline" size="icon" onClick={fetchCoupons} disabled={isLoading}>
@@ -211,7 +208,7 @@ export default function AdminCouponsPage() {
               </Button>
               <Button onClick={() => setShowCreate(!showCreate)}>
                 <Plus className="h-4 w-4 mr-2" />
-                New Coupon
+                New Access Code
               </Button>
             </div>
           </div>
@@ -220,7 +217,7 @@ export default function AdminCouponsPage() {
             <Card>
               <CardContent className="pt-6">
                 <div className="text-2xl font-bold">{coupons.length}</div>
-                <p className="text-sm text-muted-foreground">Total Coupons</p>
+                <p className="text-sm text-muted-foreground">Total Access Codes</p>
               </CardContent>
             </Card>
             <Card>
@@ -242,7 +239,10 @@ export default function AdminCouponsPage() {
           {showCreate && (
             <Card>
               <CardHeader>
-                <CardTitle>Create New Coupon</CardTitle>
+                <CardTitle>Create New Access Code</CardTitle>
+                <p className="text-sm text-muted-foreground">
+                  Codes grant account approval and wallet credits only.
+                </p>
               </CardHeader>
               <CardContent>
                 <form onSubmit={handleCreate} className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -258,7 +258,7 @@ export default function AdminCouponsPage() {
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="value">Value (USD)</Label>
+                    <Label htmlFor="value">Credits (USD)</Label>
                     <Input
                       id="value"
                       type="number"
@@ -269,19 +269,6 @@ export default function AdminCouponsPage() {
                       placeholder="e.g. 50.00"
                       required
                     />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="tier">Plan tier</Label>
-                    <select
-                      id="tier"
-                      value={newTier}
-                      onChange={(e) => setNewTier(e.target.value)}
-                      className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                    >
-                      <option value="starter">Starter</option>
-                      <option value="pro">Pro</option>
-                      <option value="premium">Max</option>
-                    </select>
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="maxRedemptions">Max Redemptions (blank = unlimited)</Label>
@@ -318,7 +305,7 @@ export default function AdminCouponsPage() {
                   <div className="md:col-span-2 flex gap-2">
                     <Button type="submit" disabled={isCreating}>
                       {isCreating ? <RefreshCw className="h-4 w-4 animate-spin mr-2" /> : <Ticket className="h-4 w-4 mr-2" />}
-                      Create Coupon
+                      Create Access Code
                     </Button>
                     <Button type="button" variant="outline" onClick={() => setShowCreate(false)}>
                       Cancel
@@ -362,10 +349,7 @@ export default function AdminCouponsPage() {
                             {coupon.active ? 'Active' : 'Inactive'}
                           </Badge>
                           <Badge variant="outline">
-                            ${(coupon.valueCents / 100).toFixed(2)}
-                          </Badge>
-                          <Badge variant="secondary">
-                            {coupon.tier === "premium" ? "Max" : coupon.tier.charAt(0).toUpperCase() + coupon.tier.slice(1)}
+                            ${(coupon.valueCents / 100).toFixed(2)} credits
                           </Badge>
                         </div>
                         <div className="text-sm text-muted-foreground space-x-3">
