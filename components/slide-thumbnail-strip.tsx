@@ -45,6 +45,13 @@ import { STUDIO_TEMPLATE_MATCH_ENABLED } from '@/lib/studio-template-match' // S
 import { StudioTemplateMatchChip } from '@/components/builder/studio-template-match-chip' // STUDIO-TEMPLATE-MATCH
 
 const STUDIO_THUMBNAILS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+const STUDIO_DIALOG_FOCUS_ENABLED = (() => {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_DIALOG_FOCUS_ENABLED === 'true'
+  } catch {
+    return false
+  }
+})()
 /** PASS2 rail v2 (flag NEXT_PUBLIC_STUDIO_SLIDE_RAIL_V2, default off): Studio shell only; its look is all in studio-thumbnails.css. */
 const RAIL_V2 = STUDIO_SLIDE_RAIL_V2 && STUDIO_THUMBNAILS
 
@@ -323,7 +330,7 @@ export function SlideThumbnailStrip({
         <button
           type="button"
           data-studio-compose-card={STUDIO_THUMBNAILS}
-          aria-label={STUDIO_THUMBNAILS ? isError ? job.onRetry ? `Retry building slide ${visualNumber}` : `Building slide ${visualNumber} failed` : `Slide ${visualNumber}: ${title}` : undefined}
+          aria-label={STUDIO_THUMBNAILS || STUDIO_DIALOG_FOCUS_ENABLED ? isError ? job.onRetry ? `Retry building slide ${visualNumber}` : `Building slide ${visualNumber} failed` : `Slide ${visualNumber}: ${title}` : undefined}
           onClick={() => {
             if (isError) job.onRetry?.(job.jobId)
             else job.onSelect?.(job.jobId)
@@ -598,7 +605,7 @@ export function SlideThumbnailStrip({
               : "border-indigo-200 bg-white text-indigo-600 hover:border-indigo-300 hover:bg-indigo-50",
           )}
           title={STUDIO_THUMBNAILS ? undefined : isRefineDisabled ? 'Refinement already queued for this slide' : 'Refine slide'}
-          aria-label={STUDIO_THUMBNAILS ? `Refine slide ${visualNumber}` : 'Refine slide'}
+          aria-label={STUDIO_THUMBNAILS || STUDIO_DIALOG_FOCUS_ENABLED ? `Refine slide ${visualNumber}` : 'Refine slide'}
         >
           <Wand2 className="h-3.5 w-3.5" />
         </button>
@@ -640,7 +647,7 @@ export function SlideThumbnailStrip({
 
         <button
           data-studio-thumbnail-navigation={STUDIO_THUMBNAILS}
-          aria-label={STUDIO_THUMBNAILS ? `Go to slide ${visualNumber}: ${displayTitle}` : undefined}
+          aria-label={STUDIO_THUMBNAILS || STUDIO_DIALOG_FOCUS_ENABLED ? `Go to slide ${visualNumber}: ${displayTitle}` : undefined}
           aria-current={STUDIO_THUMBNAILS && isActive ? 'true' : undefined}
           aria-pressed={STUDIO_THUMBNAILS ? isSelected : undefined}
           onClick={(e) => handleSlideSelect(slideIndex, visualNumber, e)}
@@ -820,10 +827,11 @@ export function SlideThumbnailStrip({
       ref={containerRef}
       data-studio-v4-shell={STUDIO_THUMBNAILS}
       data-studio-thumbnail-strip={STUDIO_THUMBNAILS}
+      data-studio-dialog-focus={STUDIO_DIALOG_FOCUS_ENABLED ? 'true' : undefined}
       data-studio-rail-v2={RAIL_V2 ? 'true' : undefined}
       data-orientation={orientation}
-      role={STUDIO_THUMBNAILS ? 'region' : undefined}
-      aria-label={STUDIO_THUMBNAILS ? 'Slide thumbnails' : undefined}
+      role={STUDIO_THUMBNAILS || STUDIO_DIALOG_FOCUS_ENABLED ? 'region' : undefined}
+      aria-label={STUDIO_THUMBNAILS || STUDIO_DIALOG_FOCUS_ENABLED ? 'Slide thumbnails' : undefined}
       tabIndex={0}
       className={cn(
         isVertical

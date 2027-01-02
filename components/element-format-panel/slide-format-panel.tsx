@@ -40,6 +40,14 @@ import {
 } from '@/lib/layout-service-client'
 import { STUDIO_SLIDE_OPS_VIA_VIEWER_ENABLED, runSlideOpViaViewer, duplicateSlideCommand, deleteSlideCommand, changeSlideLayoutCommand } from '@/lib/studio-slide-ops-via-viewer' // SLIDE-OPS-VIA-VIEWER
 
+const STUDIO_DIALOG_FOCUS_ENABLED = (() => {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_DIALOG_FOCUS_ENABLED === 'true'
+  } catch {
+    return false
+  }
+})()
+
 interface SlideFormatPanelProps {
   slideIndex: number
   presentationId: string
@@ -304,6 +312,7 @@ export function SlideFormatPanel({
                       compact && "p-1.5"
                     )}
                     title={description}
+                    aria-label={STUDIO_DIALOG_FOCUS_ENABLED ? layoutLabel : undefined}
                   >
                     {IconComponent && (
                       <IconComponent className={cn(
@@ -399,6 +408,7 @@ export function SlideFormatPanel({
               disabled={isProcessing || isApplying}
               className="p-1.5 rounded hover:bg-gray-700 text-gray-400 dark:text-slate-500 hover:text-white transition-colors"
               title="Duplicate slide"
+              aria-label={STUDIO_DIALOG_FOCUS_ENABLED ? 'Duplicate slide' : undefined}
             >
               <Copy className="h-3.5 w-3.5" />
             </button>
@@ -407,6 +417,7 @@ export function SlideFormatPanel({
               disabled={isProcessing || isApplying}
               className="p-1.5 rounded hover:bg-red-600/20 text-gray-400 dark:text-slate-500 hover:text-red-400 transition-colors"
               title="Delete slide"
+              aria-label={STUDIO_DIALOG_FOCUS_ENABLED ? 'Delete slide' : undefined}
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -618,6 +629,7 @@ export function SlideFormatPanel({
                         : "border-gray-700 hover:border-gray-600"
                     )}
                     title={name}
+                    aria-label={STUDIO_DIALOG_FOCUS_ENABLED ? name : undefined}
                   >
                     {style ? (
                       <div className="w-full h-full" style={{ background: style }} />
