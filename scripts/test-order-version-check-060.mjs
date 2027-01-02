@@ -927,7 +927,7 @@ await check('stripVersionCheck060 peels 060 cleanly to 2315f098 and composes wit
 
 await check('every hunk in VERSION_CHECK_060_PAIRS throws ERR_ASSERTION on 0-match drift and on 2-match duplication', () => {
   for (const [rel, pairs] of Object.entries(VERSION_CHECK_060_PAIRS)) {
-    const current = stripVersionCheck060D2Idempotent(rel, readFile(rel))
+    const current = stripVersionCheck060D2Idempotent(rel, stripSafeRefine062Later(rel, stripSafeSlideMenu063Later(rel, stripStopExport065Later(rel, stripViewerReady073Later(rel, readFile(rel))))))
     for (const [after, _before, label] of pairs) {
       const mid = Math.max(1, Math.floor(after.length / 2))
       const broken = `${after.slice(0, mid)}/*DRIFT*/${after.slice(mid)}`
@@ -1642,7 +1642,7 @@ await check('all 12 permutations of stripBuildGuard054Later, stripVersionCheck06
     maxBuffer: 1 << 26,
   })
   const joinedViewer = readFile(VERSION_CHECK_060_VIEWER)
-  const without055Viewer = stripNotesSaveV2055(VERSION_CHECK_060_VIEWER, stripVersionCheck060D2Idempotent(VERSION_CHECK_060_VIEWER, joinedViewer))
+  const without055Viewer = stripNotesSaveV2055(VERSION_CHECK_060_VIEWER, stripVersionCheck060D2Idempotent(VERSION_CHECK_060_VIEWER, stripSafeRefine062Later(VERSION_CHECK_060_VIEWER, stripSafeSlideMenu063Later(VERSION_CHECK_060_VIEWER, stripStopExport065Later(VERSION_CHECK_060_VIEWER, stripViewerReady073Later(VERSION_CHECK_060_VIEWER, joinedViewer))))))
 
   const fns = [
     ['054Later', stripBuildGuard054Later],

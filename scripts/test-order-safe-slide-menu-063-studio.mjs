@@ -29,7 +29,7 @@ import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createEnvironment, installHostNetworkGuard } from './studio-chat-harness/fake-env.mjs'
-import { esmPackages, lucideStub } from './studio-chat-harness/esm-packages.mjs'
+import { lucideStub } from './studio-chat-harness/esm-packages.mjs'
 import { stripStopExport065Later } from './studio-065-stop-export-strip.mjs'
 import { stripViewerReady073Later } from './studio-073-viewer-ready-strip.mjs'
 
@@ -182,7 +182,6 @@ function loadSlideFormatPanel(sourceText, env = {}) {
       console: { log() {}, info() {}, warn() {}, error() {} },
     },
     stubs: {
-      ...esmPackages(React),
       'lucide-react': lucideStub(React),
       '@/lib/utils': {
         cn: (...xs) => xs.flat(Infinity).filter((x) => typeof x === 'string' && x).join(' '),
@@ -219,7 +218,6 @@ function loadSlideThumbnailStrip(sourceText, env = {}) {
       console: { log() {}, info() {}, warn() {}, error() {} },
     },
     stubs: {
-      ...esmPackages(React),
       'lucide-react': lucideStub(React),
       '@/lib/utils': { cn: (...xs) => xs.flat(Infinity).filter((x) => typeof x === 'string' && x).join(' ') },
       '@/components/ui/tooltip': {
@@ -679,6 +677,35 @@ await check('layoutDenied: SlideThumbnailStrip ON hides Change Layout on built s
   }
   root.unmount()
 
+  // ON with onRefineSlide ABSENT (e.g. NEXT_PUBLIC_SLIDE_REFINER_ENABLED off): BOTH menus hide Change Layout AND hide Refine on built slide, keep Change Layout on eligible blank, keep Delete
+  const absentRoot = new Root()
+  const absentDeletes = []
+  absentRoot.setElement(React.createElement(SlideThumbnailStrip, {
+    slides,
+    currentSlide: 1,
+    onSlideClick() {},
+    onDuplicateSlide: async () => {},
+    onDeleteSlide: (idx) => { absentDeletes.push(idx) },
+    onDeleteSlides: () => {},
+    onChangeLayout: async () => {},
+    onReorderSlides: async () => {},
+    totalSlides: 2,
+  }))
+  absentRoot.flush()
+  const absentCtx = hostNodes(absentRoot.tree).filter((n) => n.props?.['data-menu-part'] === 'ContextMenu:content')
+  const absentDrop = hostNodes(absentRoot.tree).filter((n) => n.props?.['data-menu-part'] === 'DropdownMenu:content')
+  for (const [kind, menu] of [['ContextMenu', absentCtx[0]], ['DropdownMenu', absentDrop[0]]]) {
+    assert.equal(textOf(menu).includes('Change Layout'), false, `onRefineSlide absent: Slide 1 ${kind} must hide Change Layout`)
+    assert.equal(hostNodes(menu).filter((n) => n.props?.['data-thumbnail-action'] === 'refine').length, 0, `onRefineSlide absent: Slide 1 ${kind} must NOT offer Refine`)
+    assert.ok(hostNodes(menu).find((n) => n.props?.['data-thumbnail-action'] === 'delete'), `onRefineSlide absent: Slide 1 ${kind} keeps Delete Slide`)
+  }
+  for (const [kind, menu] of [['ContextMenu', absentCtx[1]], ['DropdownMenu', absentDrop[1]]]) {
+    assert.ok(textOf(menu).includes('Change Layout'), `onRefineSlide absent: Slide 2 (eligible blank) ${kind} keeps Change Layout`)
+  }
+  hostNodes(absentDrop[0]).find((n) => n.props?.['data-thumbnail-action'] === 'delete').props.onClick({})
+  assert.deepEqual(absentDeletes, [0], 'onRefineSlide absent: Delete Slide still opens confirmation')
+  absentRoot.unmount()
+
   // OFF parity: BOTH slides keep Change Layout across all nonliteral values!
   for (const val of NONLITERAL_FLAG_VALUES) {
     const env = { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', ...(val === undefined ? {} : { [FLAG]: val }) }
@@ -769,7 +796,7 @@ await check('layoutDenied: PresentationViewer tracks manual B1-blank slide IDs i
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS } },
   ).outputText
 
-  const runHandleChangeLayout = async ({ safeOn, slides, trackedIds, slideIndex, newLayout }) => {
+  const runHandleChangeLayout = async ({ safeOn, slides, trackedIds, slideIndex, newLayout, onRefineSlide }) => {
     const sent = []
     const toasts = []
     const cleared = []
@@ -783,6 +810,7 @@ await check('layoutDenied: PresentationViewer tracks manual B1-blank slide IDs i
       sessionManualBlankSlideIdsRef: { current: set },
       isSessionBlankSlideEligibleForLayoutChange,
       clearSessionManualBlankSlideId: (id) => { cleared.push(id ?? '*ALL*'); if (id) set.delete(id); else set.clear() },
+      onRefineSlide,
       beginStudioNativeSlideMutation: () => ({
         iframe: { tag: 'iframe' },
         isCurrent: () => true,
@@ -808,17 +836,42 @@ await check('layoutDenied: PresentationViewer tracks manual B1-blank slide IDs i
     { slideNumber: 2, slideId: 'blank-1', layout: 'B1-blank' },
   ]
 
-  // ON: built slide -> DENIED with 0 changeSlideLayout commands & toast directing to Refine
+  // ON with onRefineSlide present: built slide -> DENIED with 0 changeSlideLayout commands & Refine toast
   const builtRes = await runHandleChangeLayout({
     safeOn: true,
     slides: deckSlides,
     trackedIds: ['blank-1'],
     slideIndex: 0,
     newLayout: 'C3-chart',
+    onRefineSlide: () => {},
   })
   assert.equal(builtRes.sent.length, 0, 'ON: built slide relayout must send 0 changeSlideLayout commands')
   assert.equal(builtRes.toasts.length, 1, 'ON: denied relayout must inform user')
-  assert.match(builtRes.toasts[0].description || '', /Refine/i, 'ON: denied relayout toast must direct user to Refine')
+  assert.equal(builtRes.toasts[0].title, 'Refine slide')
+  assert.equal(builtRes.toasts[0].description, 'Layout change is only allowed on an empty blank slide; use Refine or create a new slide')
+
+  // ON with onRefineSlide ABSENT: built slide -> DENIED with 0 changeSlideLayout commands & "Add Slide" toast (no Refine direction)
+  const builtNoRefineRes = await runHandleChangeLayout({
+    safeOn: true,
+    slides: deckSlides,
+    trackedIds: ['blank-1'],
+    slideIndex: 0,
+    newLayout: 'C3-chart',
+    onRefineSlide: undefined,
+  })
+  assert.equal(builtNoRefineRes.sent.length, 0, 'ON (no Refine): built slide relayout must send 0 changeSlideLayout commands')
+  assert.equal(builtNoRefineRes.toasts.length, 1, 'ON (no Refine): denied relayout must inform user')
+  assert.equal(builtNoRefineRes.toasts[0].title, 'Add Slide')
+  assert.equal(builtNoRefineRes.toasts[0].description, 'Layout change is only allowed on an empty blank slide')
+  assert.equal(/Refine/i.test(builtNoRefineRes.toasts[0].description || ''), false, 'ON (no Refine): rejection copy must not direct to Refine')
+
+  // Verify onRefineSlide is listed in handleChangeLayout useCallback dependencies
+  assert.ok(
+    ts.isCallExpression(handleChangeDecl.initializer)
+    && handleChangeDecl.initializer.arguments.length >= 2
+    && handleChangeDecl.initializer.arguments[1].getText(ast).includes('onRefineSlide'),
+    'handleChangeLayout useCallback dependencies must include onRefineSlide',
+  )
 
   // ON: untouched session manual blank -> ALLOWED once, and cleared after relayout!
   const blankRes = await runHandleChangeLayout({
@@ -859,6 +912,530 @@ await check('layoutDenied: PresentationViewer tracks manual B1-blank slide IDs i
   assert.equal(/sessionStorage[\s\S]{0,120}sessionManualBlankSlideIds|localStorage[\s\S]{0,120}sessionManualBlankSlideIds/.test(viewerSrc), false, 'blank slide IDs must stay in-session memory only (never persisted across reloads)')
   // New-slide layout choice stays intact in SlideLayoutPicker
   assert.ok(viewerSrc.includes('<SlideLayoutPicker'), 'SlideLayoutPicker new-slide layout choice remains intact')
+})
+
+await check('layoutDenied (live PresentationViewer + SlideThumbnailStrip): saveStatusChanged slides:[1] clears edited blank B while viewing A, covers B/[0,1]/reordered/placeholder/unknown/saved/reload/060 both ways & onRefineSlide absent/present', async () => {
+  const realJsxRuntime = require('react/jsx-runtime')
+  const LAYOUT_ORIGIN = 'https://layout.example.test'
+  const DECK_URL = `${LAYOUT_ORIGIN}/p/deck-063-save`
+
+  const mountViewerHarness = async ({
+    safeOn = true,
+    deckChanged060On = false,
+    withRefineCallback = true,
+    initialSlides = [
+      { slide_id: 'blank-A', title: 'Slide 1', layout: 'B1-blank' },
+      { slide_id: 'blank-B', title: 'Slide 2', layout: 'B1-blank' },
+    ],
+  } = {}) => {
+    const env = {
+      NEXT_PUBLIC_LAYOUT_SERVICE_URL: LAYOUT_ORIGIN,
+      NEXT_PUBLIC_STUDIO_V4_SHELL: 'true',
+      NEXT_PUBLIC_STUDIO_CHAT_PARITY_COMMANDS: 'true',
+      NEXT_PUBLIC_STUDIO_CHAT_COMMANDS: 'true',
+      NEXT_PUBLIC_STUDIO_CHAT_CLEAN: 'true',
+      ...(safeOn ? { [FLAG]: 'true' } : {}),
+      ...(deckChanged060On ? { NEXT_PUBLIC_STUDIO_DECK_CHANGED_NOTICE: 'true' } : {}),
+    }
+    const envObj = createEnvironment({ processEnv: { ...env } })
+    const messageListeners = new Set()
+    const toasts = []
+    const postedCommands = []
+    let latestAddSlide = null
+    let latestLayoutPickerProps = null
+    let latestDeleteDialogProps = null
+    let latestStripProps = null
+    let parityViewerGetter = null
+    let deckSaveRefusedCount = 0
+    let ownDeckEditCount = 0
+    let activeIframeObj = null
+
+    const fakeWindow = {
+      ...envObj.globals.window,
+      innerWidth: 1280,
+      innerHeight: 800,
+      location: { origin: 'https://studio.example.test', href: 'https://studio.example.test/builder' },
+      addEventListener(type, fn) { if (type === 'message') messageListeners.add(fn) },
+      removeEventListener(type, fn) { if (type === 'message') messageListeners.delete(fn) },
+      dispatchMessage(event) {
+        for (const fn of Array.from(messageListeners)) fn(event)
+      },
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+      clearTimeout: globalThis.clearTimeout.bind(globalThis),
+      setInterval: () => 1,
+      clearInterval: () => {},
+    }
+    const fakeDocument = {
+      ...envObj.globals.document,
+      fullscreenElement: null,
+      hidden: false,
+      visibilityState: 'visible',
+      addEventListener() {},
+      removeEventListener() {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    }
+    const makeIframe = (src) => {
+      const frame = {
+        tagName: 'IFRAME',
+        src: src || '',
+        contentWindow: {
+          postMessage(msg, targetOrigin) {
+            postedCommands.push({ msg, targetOrigin })
+            if (msg && typeof msg.action === 'string' && msg.requestId) {
+              const reply = (() => {
+                if (msg.action === 'composeGetState') {
+                  return {
+                    action: 'composeGetState',
+                    requestId: msg.requestId,
+                    success: false,
+                    error: 'not-used-in-test',
+                  }
+                }
+                if (msg.action === 'addSlide') {
+                  const id = nextAddSlideIds.shift() || `added-${postedCommands.length}`
+                  return {
+                    type: 'commandResponse',
+                    requestId: msg.requestId,
+                    action: 'addSlide',
+                    success: true,
+                    slide_id: id,
+                    slide_index: currentDeckCount,
+                    slide_count: currentDeckCount + 1,
+                  }
+                }
+                if (msg.action === 'changeSlideLayout') {
+                  return {
+                    type: 'commandResponse',
+                    requestId: msg.requestId,
+                    action: 'changeSlideLayout',
+                    success: true,
+                    ...(nextLayoutPendingDraftRetained ? { pendingDraftRetained: true } : {}),
+                  }
+                }
+                if (msg.action === 'goToSlide' || msg.action === 'toggleBorderHighlight' || msg.action === 'isEditModeActive' || msg.action === 'toggleEditMode' || msg.action === 'reorderSlides') {
+                  return { type: 'commandResponse', requestId: msg.requestId, action: msg.action, success: true, isEditMode: true }
+                }
+                if (msg.action === 'getCurrentSlideInfo') {
+                  return { type: 'commandResponse', requestId: msg.requestId, action: 'getCurrentSlideInfo', success: true, data: { currentSlide: 1, totalSlides: currentDeckCount } }
+                }
+                return { type: 'commandResponse', requestId: msg.requestId, action: msg.action, success: true }
+              })()
+              queueMicrotask(() => {
+                fakeWindow.dispatchMessage({ origin: LAYOUT_ORIGIN, source: frame.contentWindow, data: reply })
+              })
+            }
+          },
+        },
+      }
+      return frame
+    }
+    const nextAddSlideIds = []
+    let currentDeckCount = initialSlides.length
+    let nextLayoutPendingDraftRetained = false
+
+    let authoringSlotProvided = false
+    const authoringSlotEl = { addEventListener() {}, removeEventListener() {}, contains: () => false, scrollIntoView() {} }
+    const wrapJsx = (fn) => (type, props, key) => {
+      if (type === 'iframe' && props && props.ref) {
+        if (!activeIframeObj) activeIframeObj = makeIframe(props.src || '')
+        else activeIframeObj.src = props.src || ''
+        if (typeof props.ref === 'function') props.ref(activeIframeObj)
+        else props.ref.current = activeIframeObj
+      }
+      if (type === 'div' && props?.['data-studio-authoring-slot'] === 'true' && typeof props.ref === 'function' && !authoringSlotProvided) {
+        authoringSlotProvided = true
+        queueMicrotask(() => props.ref(authoringSlotEl))
+      }
+      return fn(type, props, key)
+    }
+    const globals = {
+      ...envObj.globals,
+      window: fakeWindow,
+      document: fakeDocument,
+      process: { env: { ...env } },
+      ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+      MutationObserver: class { observe() {} disconnect() {} },
+      Element: class {},
+      HTMLInputElement: class {},
+      HTMLTextAreaElement: class {},
+      console: { log() {}, info() {}, warn() {}, error() {} },
+    }
+    const NoopComp = () => null
+    const ctxMenuStub = makeRadixMenuStub('ContextMenu')
+    const dropMenuStub = makeRadixMenuStub('DropdownMenu')
+    let railRows = null
+    const baseStubs = {
+        'react/jsx-runtime': { ...realJsxRuntime, jsx: wrapJsx(realJsxRuntime.jsx), jsxs: wrapJsx(realJsxRuntime.jsxs) },
+        'lucide-react': lucideStub(React),
+        'react-dom': { createPortal: (node) => React.createElement('div', { 'data-portal': 'true' }, node), preconnect() {}, prefetchDNS() {} },
+        'next-themes': { useTheme: () => ({ resolvedTheme: 'light', setTheme() {} }) },
+        'next/link': { __esModule: true, default: ({ children, ...p }) => React.createElement('a', p, children) },
+        './studio-presentation.css': {},
+        './studio-authoring-menus.css': {},
+        './studio-thumbnails.css': {},
+        '@/components/ui/context-menu': ctxMenuStub,
+        '@/components/ui/dropdown-menu': {
+          ...dropMenuStub,
+          DropdownMenuCheckboxItem: dropMenuStub.DropdownMenuItem,
+          DropdownMenuPortal: ({ children }) => React.createElement(React.Fragment, null, children),
+          DropdownMenuRadioGroup: ({ children }) => React.createElement('div', null, children),
+          DropdownMenuRadioItem: dropMenuStub.DropdownMenuItem,
+        },
+        '@/components/ui/tooltip': {
+          TooltipProvider: ({ children }) => React.createElement(React.Fragment, null, children),
+          Tooltip: ({ children }) => React.createElement(React.Fragment, null, children),
+          TooltipTrigger: ({ children }) => children,
+          TooltipContent: () => null,
+        },
+        '@radix-ui/react-tooltip': { Portal: ({ children }) => React.createElement(React.Fragment, null, children) },
+        '@/components/ui/dialog': {
+          Dialog: ({ children }) => React.createElement('div', { 'data-dialog': 'true' }, children),
+          DialogTrigger: ({ children }) => children,
+          DialogContent: ({ children }) => React.createElement('div', null, children),
+          DialogHeader: ({ children }) => React.createElement('div', null, children),
+          DialogTitle: ({ children }) => React.createElement('div', null, children),
+          DialogDescription: ({ children }) => React.createElement('div', null, children),
+        },
+        '@/components/builder/studio-waiting-state': { StudioWaitingState: NoopComp },
+        './edit-mode-guide': { EditModeGuide: NoopComp },
+        './studio-toolbar-save-feedback': { StudioToolbarSaveFeedback: NoopComp },
+        '@/components/studio-intro-replay': { StudioIntroReplay: NoopComp },
+        './studio-element-gallery': { StudioElementGalleryMenu: NoopComp },
+        '@/components/builder/voice-call/studio-call-tile': { useStudioCallCanvas: () => null },
+        './present-view-only-frame': { PresentViewOnlyFrame: NoopComp },
+        '@/components/builder/studio-slide-delete-refresh-veil': { StudioSlideDeleteRefreshVeil: NoopComp },
+        './slide-notes-panel': { SlideNotesPanel: NoopComp },
+        './slide-notes-panel-v2': { SlideNotesPanelV2: NoopComp },
+        '@/hooks/use-slide-notes-v2': {
+          useSlideNotesV2: () => ({
+            unsavedForCurrentDeck: false,
+            snapshot: { hasUnsavedOrInFlightCurrentDeck: false },
+            bridge: {
+              onFrameLoaded() {},
+              beginSelectionChange() { return 0 },
+              confirmSelectionChange() {},
+              beginStructuralChange() { return { succeeded() {}, failed() {} } },
+              flushPendingBeforeUnload() {},
+            },
+          }),
+        },
+        '@/hooks/use-slide-rail-identity': { useSlideRailIdentity: () => ({ rows: railRows, refresh() {} }) },
+        '@/hooks/use-toast': { useToast: () => ({ toast: (t) => toasts.push(t) }), toast: (t) => toasts.push(t) },
+        '@/hooks/use-studio-replace-picture': { useStudioReplacePicture: () => ({ available: false, open() {} }) },
+        '@/components/builder/replace-picture/replace-picture-control': { ReplacePictureControl: NoopComp },
+        './slide-layout-picker': {
+          SLIDE_LAYOUTS: [
+            { id: 'B1-blank', name: 'Blank', icon: null },
+            { id: 'C1-text', name: 'Text Content', icon: null },
+            { id: 'H1-structured', name: 'Title Slide', icon: null },
+          ],
+          SlideLayoutPicker: (props) => {
+            latestLayoutPickerProps = props
+            latestAddSlide = props.onAddSlide
+            return null
+          },
+        },
+        './delete-slide-dialog': {
+          DeleteSlideDialog: (props) => { latestDeleteDialogProps = props; return null },
+        },
+        './template-save-dialog': { TemplateSaveDialog: NoopComp },
+        './template-ingest-dialog': { TemplateIngestDialog: NoopComp },
+        './studio-template-workspace/entry': { StudioTemplatePicker: NoopComp },
+        './studio-disabled-reason': { StudioDisabledReason: ({ children }) => React.createElement('span', null, children) },
+        './table-insert-popover': { generateTableHTML: () => '<table></table>' },
+        './chart-picker-popover': { generateChartConfig: () => ({}) },
+        './version-history-panel-v2': { VersionHistoryPanelV2: NoopComp },
+        './presentation-settings-panel': { PresentationSettingsPanel: NoopComp },
+        './theme-panel': { ThemePanel: NoopComp },
+        './builder/template-mode-overlay': { TemplateModeOverlay: NoopComp },
+        './builder/template-picker': { TemplatePickerContent: NoopComp },
+        './slide-building-loader': { SlideBuildingLoader: NoopComp },
+        '@/lib/studio-deck-save-refused': {
+          isDeckSaveRefused: (data) => Boolean(deckChanged060On && data?.status === 'error' && data?.deckChanged === true),
+          reportDeckSaveRefused: () => { deckSaveRefusedCount += 1 },
+        },
+        '@/lib/studio-deck-changed-notice': {
+          STUDIO_DECK_CHANGED_NOTICE_ENABLED: deckChanged060On,
+          reportDeckChange: () => {},
+          reportLayoutCommandAck: () => {},
+          reportOwnDeckEdit: () => { ownDeckEditCount += 1 },
+          reportViewerDeckState: () => {},
+        },
+        '@/lib/config': {
+          features: { slideComposerEnabled: false, slideRefinerEnabled: false, buildControlEnabled: false, notesEnabled: false },
+        },
+        '@/lib/debug-log': { debugLog() {} },
+        './rail-live-preview': { RailLivePreview: NoopComp },
+        './studio-thumbnail-lag-cue': { StudioThumbnailLagCue: NoopComp },
+        './studio-rail-build-placeholder': { RailBuildPlaceholderCard: NoopComp },
+        './studio-rail-add-slide': { RailAddSlideButton: NoopComp },
+        '@/components/builder/studio-template-match-chip': { StudioTemplateMatchChip: NoopComp },
+        '@/lib/studio-chat-parity-viewer': {
+          registerViewer: (getter) => { parityViewerGetter = getter; return () => { parityViewerGetter = null } },
+          publishViewerState: () => {},
+          addBlankSlide: async () => false,
+        },
+        '@/lib/studio-chat-parity-workspace': {
+          registerWorkspacePart: () => () => {},
+          publishWorkspaceState: () => {},
+        },
+    }
+    const stripLoader = createModuleLoader({ root: repo, globals, stubs: baseStubs })
+    const realStripMod = stripLoader.load(STRIP_PATH)
+    const RealStrip = realStripMod.SlideThumbnailStrip
+    const loader = createModuleLoader({
+      root: repo,
+      globals,
+      stubs: {
+        ...baseStubs,
+        './slide-thumbnail-strip': {
+          ...realStripMod,
+          SlideThumbnailStrip: (props) => {
+            latestStripProps = props
+            return React.createElement('div', { 'data-test-strip-root': 'true' }, React.createElement(RealStrip, props))
+          },
+        },
+      },
+    })
+    const { PresentationViewer } = loader.load(VIEWER_PATH)
+
+    const root = new Root()
+    const flush = async () => {
+      for (let i = 0; i < 6; i += 1) {
+        root.flush()
+        await new Promise((r) => setImmediate(r))
+      }
+      root.flush()
+    }
+    let currentProps = {
+      presentationUrl: DECK_URL,
+      presentationId: 'deck-063-save',
+      slideCount: initialSlides.length,
+      slideStructure: { slides: initialSlides },
+      showControls: true,
+      studioAuthoringPortalTarget: {},
+      ...(withRefineCallback ? { onRefineSlide: () => {} } : {}),
+    }
+    const rerender = async (overrides = {}) => {
+      currentProps = { ...currentProps, ...overrides }
+      if (overrides.slideStructure?.slides) currentDeckCount = overrides.slideStructure.slides.length
+      if (typeof overrides.slideCount === 'number') currentDeckCount = overrides.slideCount
+      root.setElement(React.createElement(PresentationViewer, currentProps))
+      await flush()
+    }
+    await rerender()
+    // Fire iframe onLoad so viewerIsReady becomes true & frame is registered
+    const iframeNode = hostNodes(root.tree).find((n) => n.type === 'iframe')
+    assert.ok(iframeNode, 'PresentationViewer must mount iframe')
+    iframeNode.props.onLoad({ currentTarget: activeIframeObj })
+    await flush()
+
+    const addManualBlank = async (slideId, nextSlides) => {
+      nextAddSlideIds.push(slideId)
+      assert.ok(latestAddSlide, 'SlideLayoutPicker onSelectLayout must be wired')
+      await latestAddSlide('B1-blank')
+      await rerender({ slideCount: nextSlides.length, slideStructure: { slides: nextSlides } })
+    }
+    const sendSaveEvent = async (data) => {
+      fakeWindow.dispatchMessage({ origin: LAYOUT_ORIGIN, source: activeIframeObj.contentWindow, data })
+      await flush()
+    }
+    const getMenus = () => {
+      const stripRoot = hostNodes(root.tree).find((n) => n.props?.['data-test-strip-root'] === 'true')
+      assert.ok(stripRoot, 'SlideThumbnailStrip must be mounted')
+      return {
+        ctx: hostNodes(stripRoot).filter((n) => n.props?.['data-menu-part'] === 'ContextMenu:content'),
+        drop: hostNodes(stripRoot).filter((n) => n.props?.['data-menu-part'] === 'DropdownMenu:content'),
+      }
+    }
+    const changeLayoutCommands = () => postedCommands.filter((p) => p.msg?.action === 'changeSlideLayout')
+    const setRailRows = (rows) => { railRows = rows }
+    const setNextLayoutPendingDraftRetained = (v) => { nextLayoutPendingDraftRetained = Boolean(v) }
+    return {
+      root,
+      rerender,
+      flush,
+      addManualBlank,
+      sendSaveEvent,
+      getMenus,
+      changeLayoutCommands,
+      toasts,
+      getParityViewer: () => parityViewerGetter?.() ?? null,
+      setRailRows,
+      setNextLayoutPendingDraftRetained,
+      getStripProps: () => latestStripProps,
+      getDeleteDialogProps: () => latestDeleteDialogProps,
+      getCounts: () => ({ deckSaveRefusedCount, ownDeckEditCount }),
+      reloadIframe: async () => {
+        const node = hostNodes(root.tree).find((n) => n.type === 'iframe')
+        node.props.onLoad({ currentTarget: activeIframeObj })
+        await flush()
+      },
+      unmount: () => root.unmount(),
+    }
+  }
+
+  // Scenario 1: Record two manual B1 IDs A and B; while viewing A deliver slides: [1]
+  // Require Change Layout ONLY on A in BOTH menus; direct AND chat requests for B send 0 commands!
+  const h1 = await mountViewerHarness({ safeOn: true, withRefineCallback: true, initialSlides: [] })
+  const slidesAB = [
+    { slide_id: 'blank-A', title: 'Slide 1', layout: 'B1-blank' },
+    { slide_id: 'blank-B', title: 'Slide 2', layout: 'B1-blank' },
+  ]
+  await h1.addManualBlank('blank-A', [slidesAB[0]])
+  await h1.addManualBlank('blank-B', slidesAB)
+  // View slide A (index 0)
+  h1.getStripProps().onSlideClick(1)
+  await h1.flush()
+  // Deliver Layout's real saveStatusChanged event with slides: [1] (B edited while A is viewed!)
+  await h1.sendSaveEvent({ type: 'saveStatusChanged', status: 'unsaved', slides: [1], hasPendingChanges: true, pendingSlideCount: 1 })
+
+  const m1 = h1.getMenus()
+  assert.equal(m1.ctx.length, 2)
+  assert.equal(m1.drop.length, 2)
+  assert.equal(textOf(m1.ctx[0]).includes('Change Layout'), true, 'A keeps Change Layout in ContextMenu')
+  assert.equal(textOf(m1.drop[0]).includes('Change Layout'), true, 'A keeps Change Layout in DropdownMenu')
+  assert.equal(textOf(m1.ctx[1]).includes('Change Layout'), false, 'B loses Change Layout in ContextMenu after slides:[1]')
+  assert.equal(textOf(m1.drop[1]).includes('Change Layout'), false, 'B loses Change Layout in DropdownMenu after slides:[1]')
+
+  // Direct AND chat layout requests for B must send ZERO changeSlideLayout commands!
+  h1.toasts.length = 0
+  await h1.getStripProps().onChangeLayout(1, 'C1-text')
+  const parityViewer = h1.getParityViewer()
+  assert.ok(parityViewer?.actions?.changeLayout, 'chat parity viewer changeLayout must be registered')
+  const chatResB = await parityViewer.actions.changeLayout(1, 'C1-text')
+  assert.equal(chatResB, false, 'chat /layout for edited B must fail')
+  assert.equal(h1.changeLayoutCommands().length, 0, 'direct & chat layout requests for B must send 0 commands')
+  assert.equal(h1.toasts[0].title, 'Refine slide')
+  assert.equal(h1.toasts[0].description, 'Layout change is only allowed on an empty blank slide; use Refine or create a new slide')
+
+  // Later saved event MUST NEVER restore eligibility on B!
+  await h1.sendSaveEvent({ type: 'saveStatusChanged', status: 'saved', slides: [1], hasPendingChanges: false, pendingSlideCount: 0 })
+  const m1Saved = h1.getMenus()
+  assert.equal(textOf(m1Saved.ctx[1]).includes('Change Layout'), false, 'saved event must never restore B eligibility')
+  assert.equal(textOf(m1Saved.drop[0]).includes('Change Layout'), true, 'A remains eligible after B saved')
+
+  // One-confirmation Delete preserved on slide strip
+  hostNodes(m1Saved.drop[1]).find((n) => n.props?.['data-thumbnail-action'] === 'delete').props.onClick({})
+  await h1.flush()
+  assert.equal(h1.getDeleteDialogProps().open, true, 'Delete Slide opens single confirmation dialog')
+  h1.unmount()
+
+  // Scenario 2: onRefineSlide ABSENT -> rejection toast uses "Add Slide" / "Layout change is only allowed on an empty blank slide", zero commands
+  const hNoRef = await mountViewerHarness({ safeOn: true, withRefineCallback: false, initialSlides: [] })
+  await hNoRef.addManualBlank('blank-A', [slidesAB[0]])
+  await hNoRef.addManualBlank('blank-B', slidesAB)
+  await hNoRef.sendSaveEvent({ type: 'saveStatusChanged', status: 'unsaved', slides: [1], hasPendingChanges: true, pendingSlideCount: 1 })
+  hNoRef.toasts.length = 0
+  await hNoRef.getStripProps().onChangeLayout(1, 'C1-text')
+  assert.equal(hNoRef.changeLayoutCommands().length, 0)
+  assert.equal(hNoRef.toasts[0].title, 'Add Slide')
+  assert.equal(hNoRef.toasts[0].description, 'Layout change is only allowed on an empty blank slide')
+  hNoRef.unmount()
+
+  // Scenario 3: Viewing B with slides:[0] -> clears A, leaves B eligible!
+  const h2 = await mountViewerHarness({ safeOn: true, initialSlides: [] })
+  await h2.addManualBlank('blank-A', [slidesAB[0]])
+  await h2.addManualBlank('blank-B', slidesAB)
+  h2.getStripProps().onSlideClick(2)
+  await h2.flush()
+  await h2.sendSaveEvent({ type: 'saveStatusChanged', status: 'unsaved', slides: [0], hasPendingChanges: true, pendingSlideCount: 1 })
+  const m2 = h2.getMenus()
+  assert.equal(textOf(m2.ctx[0]).includes('Change Layout'), false, 'slides:[0] clears A in ContextMenu')
+  assert.equal(textOf(m2.drop[0]).includes('Change Layout'), false, 'slides:[0] clears A in DropdownMenu')
+  assert.equal(textOf(m2.ctx[1]).includes('Change Layout'), true, 'slides:[0] preserves B in ContextMenu')
+  assert.equal(textOf(m2.drop[1]).includes('Change Layout'), true, 'slides:[0] preserves B in DropdownMenu')
+  h2.unmount()
+
+  // Scenario 4: slides:[0, 1] (and duplicate entries) clears BOTH A and B!
+  const h3 = await mountViewerHarness({ safeOn: true, initialSlides: [] })
+  await h3.addManualBlank('blank-A', [slidesAB[0]])
+  await h3.addManualBlank('blank-B', slidesAB)
+  await h3.sendSaveEvent({ type: 'saveStatusChanged', status: 'unsaved', slides: [0, 1, 1], hasPendingChanges: true, pendingSlideCount: 2 })
+  const m3 = h3.getMenus()
+  assert.equal(textOf(m3.drop[0]).includes('Change Layout'), false, 'slides:[0,1] clears A')
+  assert.equal(textOf(m3.drop[1]).includes('Change Layout'), false, 'slides:[0,1] clears B')
+  h3.unmount()
+
+  // Scenario 5: Reordered IDs [B, A] with slides:[1] clears A and leaves B eligible!
+  const h4 = await mountViewerHarness({ safeOn: true, initialSlides: [] })
+  await h4.addManualBlank('blank-A', [slidesAB[0]])
+  await h4.addManualBlank('blank-B', slidesAB)
+  await h4.rerender({ slideCount: 2, slideStructure: { slides: [slidesAB[1], slidesAB[0]] } })
+  await h4.sendSaveEvent({ type: 'saveStatusChanged', status: 'unsaved', slides: [1], hasPendingChanges: true, pendingSlideCount: 1 })
+  const m4 = h4.getMenus()
+  assert.equal(textOf(m4.drop[0]).includes('Change Layout'), true, 'reordered [B,A] + slides:[1] leaves B (index 0) eligible')
+  assert.equal(textOf(m4.drop[1]).includes('Change Layout'), false, 'reordered [B,A] + slides:[1] clears A (index 1)')
+  h4.unmount()
+
+  // Scenario 6: Unknown/out-of-range index, missing target, visual placeholder ignored, legacy slideId/slideIndex, and reload!
+  const h5 = await mountViewerHarness({ safeOn: true, initialSlides: [] })
+  await h5.addManualBlank('blank-A', [slidesAB[0]])
+  await h5.addManualBlank('blank-B', slidesAB)
+  await h5.sendSaveEvent({ type: 'saveStatusChanged', status: 'unsaved', slides: [9], hasPendingChanges: true })
+  assert.equal(textOf(h5.getMenus().drop[0]).includes('Change Layout'), false, 'unknown index [9] clears A')
+  assert.equal(textOf(h5.getMenus().drop[1]).includes('Change Layout'), false, 'unknown index [9] clears B')
+
+  // No usable target -> clears all instead of guessing from currentSlide
+  await h5.addManualBlank('blank-A', [slidesAB[0]])
+  await h5.addManualBlank('blank-B', slidesAB)
+  await h5.sendSaveEvent({ type: 'saveStatusChanged', status: 'unsaved', hasPendingChanges: true })
+  assert.equal(textOf(h5.getMenus().drop[0]).includes('Change Layout'), false, 'targetless edit clears A')
+  assert.equal(textOf(h5.getMenus().drop[1]).includes('Change Layout'), false, 'targetless edit clears B')
+
+  // Visual placeholder ignored when mapping native indices via railIdentityRows
+  await h5.addManualBlank('blank-A', [slidesAB[0]])
+  await h5.addManualBlank('blank-B', slidesAB)
+  h5.setRailRows([
+    { slideNumber: 1, slideId: 'blank-A', slideIndex: 0, actualSlideIndex: 0, title: 'Slide 1', layout: 'B1-blank', thumbnailStatus: 'none' },
+    { slideNumber: 2, title: 'Placeholder', buildPlaceholder: { number: 2, total: 3 } },
+    { slideNumber: 3, slideId: 'blank-B', slideIndex: 1, actualSlideIndex: 1, title: 'Slide 2', layout: 'B1-blank', thumbnailStatus: 'none' },
+  ])
+  await h5.rerender({ slideCount: 2 })
+  await h5.sendSaveEvent({ type: 'saveStatusChanged', status: 'unsaved', slides: [1], hasPendingChanges: true })
+  assert.equal(h5.getStripProps().slides.find((s) => s.slideId === 'blank-A').canChangeLayout, true, 'visual placeholder ignored: blank-A stays eligible')
+  assert.equal(h5.getStripProps().slides.find((s) => s.slideId === 'blank-B').canChangeLayout, false, 'visual placeholder ignored: blank-B cleared')
+
+  // Legacy single slideId and slideIndex from older frames still work
+  h5.setRailRows(null)
+  await h5.addManualBlank('blank-A', [slidesAB[0]])
+  await h5.addManualBlank('blank-B', slidesAB)
+  await h5.sendSaveEvent({ type: 'save_status', status: 'unsaved', slideId: 'blank-B' })
+  assert.equal(textOf(h5.getMenus().drop[0]).includes('Change Layout'), true, 'legacy slideId preserves A')
+  assert.equal(textOf(h5.getMenus().drop[1]).includes('Change Layout'), false, 'legacy slideId clears B')
+  await h5.sendSaveEvent({ type: 'save_status', status: 'unsaved', slideIndex: 0 })
+  assert.equal(textOf(h5.getMenus().drop[0]).includes('Change Layout'), false, 'legacy slideIndex clears A')
+
+  // Reload clears all tracked IDs
+  await h5.addManualBlank('blank-A', [slidesAB[0]])
+  await h5.addManualBlank('blank-B', slidesAB)
+  await h5.reloadIframe()
+  assert.equal(textOf(h5.getMenus().drop[0]).includes('Change Layout'), false, 'reload clears A')
+  assert.equal(textOf(h5.getMenus().drop[1]).includes('Change Layout'), false, 'reload clears B')
+  h5.unmount()
+
+  // Scenario 7: Piece 060 BOTH ways (ON & OFF) + 063 OFF behavior!
+  for (const deckChanged060On of [false, true]) {
+    const h060 = await mountViewerHarness({ safeOn: true, deckChanged060On, initialSlides: [] })
+    await h060.addManualBlank('blank-A', [slidesAB[0]])
+    await h060.addManualBlank('blank-B', slidesAB)
+    await h060.sendSaveEvent({ type: 'saveStatusChanged', status: 'error', deckChanged: true, slides: [1], hasPendingChanges: true })
+    assert.equal(textOf(h060.getMenus().drop[0]).includes('Change Layout'), true, `060=${deckChanged060On}: A keeps Change Layout`)
+    assert.equal(textOf(h060.getMenus().drop[1]).includes('Change Layout'), false, `060=${deckChanged060On}: B cleared on status=error`)
+    assert.equal(h060.getCounts().deckSaveRefusedCount, deckChanged060On ? 1 : 0, `060=${deckChanged060On}: preserves 060 deckSaveRefused handling`)
+    assert.equal(h060.getCounts().ownDeckEditCount, deckChanged060On ? 0 : 1, `060=${deckChanged060On}: preserves ownDeckEdit handling`)
+    h060.unmount()
+  }
+
+  // 063 OFF: slides:[1] leaves Change Layout enabled on BOTH slides & sends changeSlideLayout as before
+  const hOff = await mountViewerHarness({ safeOn: false, initialSlides: slidesAB })
+  await hOff.sendSaveEvent({ type: 'saveStatusChanged', status: 'unsaved', slides: [1], hasPendingChanges: true })
+  assert.equal(textOf(hOff.getMenus().drop[0]).includes('Change Layout'), true, 'OFF: A keeps Change Layout')
+  assert.equal(textOf(hOff.getMenus().drop[1]).includes('Change Layout'), true, 'OFF: B keeps Change Layout')
+  await hOff.getStripProps().onChangeLayout(1, 'C1-text')
+  assert.equal(hOff.changeLayoutCommands().length, 1, 'OFF: handleChangeLayout still sends changeSlideLayout')
+  hOff.unmount()
 })
 
 // ============================================================================
@@ -1034,4 +1611,4 @@ await check('strict NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED === "true" gate &
 
 releaseNetwork()
 console.log(`\n${failed ? 'FAILED' : 'PASS'}: ${passed} passed, ${failed} failed`)
-process.exit(failed ? 1 : 0)
+process.exitCode = failed ? 1 : 0
