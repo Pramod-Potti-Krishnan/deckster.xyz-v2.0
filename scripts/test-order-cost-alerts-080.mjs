@@ -563,6 +563,8 @@ async function main() {
     const clock = makeFakeClock()
     const logs = []
     let capturedSignal = null
+    let markFetchStarted
+    const fetchStarted = new Promise((resolve) => { markFetchStarted = resolve })
     const { mod } = loadRoute({
       env: {
         [SERVER_FLAG]: 'true',
@@ -576,14 +578,13 @@ async function main() {
       logs,
       fetchImpl: (_url, init) => new Promise((_resolve, reject) => {
         capturedSignal = init?.signal
+        markFetchStarted()
         init?.signal?.addEventListener('abort', () => reject(new Error('Aborted at 1000ms')))
       }),
     })
 
     const pendingRes = mod.POST(makeRequest({ code: 'job_timeout' }))
-    // Let microtasks reach fetch
-    await Promise.resolve()
-    await Promise.resolve()
+    await fetchStarted
     assert.ok(capturedSignal, 'relay passes AbortSignal to fetch')
     assert.equal(capturedSignal.aborted, false, 'not yet aborted before 1000ms')
     clock.advance(999)

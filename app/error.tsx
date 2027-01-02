@@ -1,11 +1,18 @@
 "use client"
 
+import { useEffect } from 'react'
+import { reportStudioFailure } from '@/lib/error-handler'
+
 export default function ErrorPage({
   error: _error,
 }: {
   error: Error & { digest?: string }
   reset?: () => void
 }) {
+  useEffect(() => {
+    reportStudioFailure('render_failure')
+  }, [])
+
   return (
     <div
       role="alert"

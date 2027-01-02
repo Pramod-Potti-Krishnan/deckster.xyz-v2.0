@@ -355,9 +355,11 @@ async function main() {
 
     for (const nodeEnv of ['production', 'development']) {
       const w = makeFakeWindow()
+      const handlerMod = loadTs(FILES.errorHandler, { env: { NODE_ENV: nodeEnv, [FLAG]: 'true' } })
       const mod = loadTs(FILES.globalErrorPage, {
         env: { NODE_ENV: nodeEnv, [FLAG]: 'true' },
         globals: { window: w.window, localStorage: w.localStorage, sessionStorage: w.sessionStorage },
+        deps: { '@/lib/error-handler': handlerMod },
       })
       const GlobalError = mod.default
       const secretErr = new Error('TOP_SECRET_ROOT_BOOM token=sk-abc123')
@@ -394,9 +396,11 @@ async function main() {
 
     for (const nodeEnv of ['production', 'development']) {
       const w = makeFakeWindow()
+      const handlerMod = loadTs(FILES.errorHandler, { env: { NODE_ENV: nodeEnv, [FLAG]: 'true' } })
       const mod = loadTs(FILES.errorPage, {
         env: { NODE_ENV: nodeEnv, [FLAG]: 'true' },
         globals: { window: w.window, localStorage: w.localStorage, sessionStorage: w.sessionStorage },
+        deps: { '@/lib/error-handler': handlerMod },
       })
       const ErrorPage = mod.default
       const secretErr = new Error('CHILD_CRASH_Unauthorized_SQL_SELECT')
@@ -555,10 +559,11 @@ async function main() {
 
     // Strip helper recovery check (079 strip reverses modified product files cleanly)
     const stripMod = await import('./studio-079-error-page-strip.mjs')
+    const { stripCostAlerts080Later } = await import('./studio-080-cost-alerts-strip.mjs')
     assert.equal(stripMod.ERROR_PAGE_079_BASE_COMMIT, BASE_COMMIT)
     assert.equal(stripMod.stripErrorPage079Later.stripFirst, true, 'stripErrorPage079Later sets stripFirst=true')
     for (const rel of stripMod.ERROR_PAGE_079_MODIFIED_FILES) {
-      const head = readRel(rel)
+      const head = stripCostAlerts080Later(rel, readRel(rel))
       const base = gitShow(BASE_COMMIT, rel)
       const stripped = stripMod.stripErrorPage079(rel, head)
       assert.equal(stripped, base, `${rel}: stripErrorPage079 recovers ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)

@@ -3082,6 +3082,14 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     ...(CHAT_ELEMENT_EDIT_2_ENABLED && CHAT_ELEMENT_REFINE_ENABLED ? { getChatElementReference: () => chatElementEdit2Reference() } : {}), // CHAT-ELEMENT-EDIT-2: the reference of a send names the slide by no id (Director fills Layout's), overriding the refine option above
     // NEXT_PUBLIC_STUDIO_JOB_LEDGER: Director's job rows (job_update, sync_response jobs) go to this tab's ledger. Off: not passed.
     ...(STUDIO_JOB_LEDGER_ENABLED ? { onJobUpdate: studioJobLedger.onJobUpdate, onJobsSync: studioJobLedger.onJobsSync } : {}),
+    ...(STUDIO_JOB_LEDGER_ENABLED && isStudioFailureReportsClientOn() ? {
+      onJobUpdate: (row: JobLedgerRow, owner: JobLedgerOwner) => {
+        studioJobLedger.onJobUpdate(row, owner)
+        if (owner.isCurrent() && row.state === 'timed_out') {
+          reportStudioFailure('job_timeout')
+        }
+      },
+    } : {}),
     ...(STUDIO_AGENT_MODE_ENABLED ? { onAgentFrame: (frame: unknown, owner: { isCurrent: () => boolean }) => { if (owner.isCurrent()) dispatchAgentRun(frame) } } : {}), // AGENT-MODE-WIRE: Director's agent frames go to the run card's reducer; off: not passed
     // Build Narration: typed-frame ref-forwarders (WS options precede the
     // useBuildNarration hook, so the handlers land via a ref).
@@ -10000,6 +10008,8 @@ import { STUDIO_RESEARCH_DEFAULT_FREE, STUDIO_RESEARCH_DEFAULT_ON, researchDefau
 import { RESEARCH_BY_LEVEL_FRESH, STUDIO_RESEARCH_DEFAULT_BY_LEVEL, researchByLevel, type ResearchByLevelState } from '@/lib/studio-research-by-level' // RESEARCH-BY-LEVEL
 import { ErrorBoundary } from '@/components/error-boundary'
 import { isStudioRecoverableErrorPageOn } from '@/lib/error-handler'
+import { isStudioFailureReportsClientOn, reportStudioFailure } from '@/lib/error-handler'
+import type { JobLedgerOwner, JobLedgerRow } from '@/lib/studio-job-ledger'
 import { StudioChatV2Header } from '@/components/builder/chat-v2/studio-chat-v2-header' // CHAT-V2 (NEXT_PUBLIC_STUDIO_CHAT_V2, default off; PK-2012-K)
 import { studioChatV2On } from '@/lib/studio-chat-v2' // CHAT-V2
 import { StudioChatV2Back } from '@/components/builder/chat-v2/studio-chat-v2-fix-v' // CHAT-V2-FIX-V (PK-2012-P slice V, NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the canvas's one "Back to Maya" pill, in place of the Slides | Director strip

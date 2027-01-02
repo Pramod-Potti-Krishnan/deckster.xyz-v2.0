@@ -41,6 +41,7 @@ import { stripCloseDeck058Later } from './studio-058-delete-deck-strip.mjs'
 import { stripSafeSlideMenu063Later } from './studio-063-safe-slide-menu-strip.mjs'
 import { stripStopExport065Later } from './studio-065-stop-export-strip.mjs'
 import { stripRefineStatus068Later } from './studio-068-refine-status-strip.mjs'
+import { stripCostAlerts080Later } from './studio-080-cost-alerts-strip.mjs'
 import { stripErrorPage079Later } from './studio-079-error-page-strip.mjs'
 import { stripDraftWhileBusy078Later } from './studio-078-draft-while-busy-strip.mjs'
 import { stripNoCheckout077Later } from './studio-077-no-checkout-strip.mjs'
@@ -2106,7 +2107,7 @@ check('6. stripStopCapability057 recovers b75fbe88 byte-for-byte, base-tolerant 
   assert.equal(stripStopCapability057Later.stripFirst, true, 'stripStopCapability057Later runs stripFirst')
 
   for (const rel of STOP_CAPABILITY_057_PRODUCT_FILES) {
-    const cur = stripRealLimit051Later(rel, stripManualGeometry111R2Later(rel, stripSpendableCredits076Later(rel, stripCloseDeck058Later(rel, stripSafeSlideMenu063Later(rel, stripStopExport065Later(rel, stripRefineStatus068Later(rel, stripJobEnd069Later(rel, stripOutlineDetail072Later(rel, stripNoCheckout077Later(rel, stripDraftWhileBusy078Later(rel, stripErrorPage079Later(rel, readFile(rel)))))))))))))
+    const cur = stripRealLimit051Later(rel, stripManualGeometry111R2Later(rel, stripSpendableCredits076Later(rel, stripCloseDeck058Later(rel, stripSafeSlideMenu063Later(rel, stripStopExport065Later(rel, stripRefineStatus068Later(rel, stripJobEnd069Later(rel, stripOutlineDetail072Later(rel, stripNoCheckout077Later(rel, stripDraftWhileBusy078Later(rel, stripErrorPage079Later(rel, stripCostAlerts080Later(rel, readFile(rel))))))))))))))
     const base = gitShow(BASE_COMMIT, rel)
     const peeled = stripStopCapability057(rel, cur)
     assert.equal(peeled, base, `${rel}: stripStopCapability057 must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)

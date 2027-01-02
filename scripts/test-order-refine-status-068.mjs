@@ -1055,6 +1055,7 @@ await check('strict NEXT_PUBLIC_STUDIO_REFINE_RECOVERY_ENABLED === "true" gate &
   }
 
   const strip068 = await import('./studio-068-refine-status-strip.mjs')
+  const { stripCostAlerts080Later } = await import('./studio-080-cost-alerts-strip.mjs')
   const { stripErrorPage079Later } = await import('./studio-079-error-page-strip.mjs')
   const { stripDraftWhileBusy078Later } = await import('./studio-078-draft-while-busy-strip.mjs')
   const { stripNoCheckout077Later } = await import('./studio-077-no-checkout-strip.mjs')
@@ -1065,7 +1066,7 @@ await check('strict NEXT_PUBLIC_STUDIO_REFINE_RECOVERY_ENABLED === "true" gate &
 
   for (const rel of [LIB_PATH, HOOK_PATH, PAGE_PATH, STRIP_PATH]) {
     const baseText = gitShow(BASE_COMMIT, rel)
-    const cur = stripJobEnd069Later(rel, stripOutlineDetail072Later(rel, stripNoCheckout077Later(rel, stripDraftWhileBusy078Later(rel, stripErrorPage079Later(rel, readFile(rel))))))
+    const cur = stripJobEnd069Later(rel, stripOutlineDetail072Later(rel, stripNoCheckout077Later(rel, stripDraftWhileBusy078Later(rel, stripErrorPage079Later(rel, stripCostAlerts080Later(rel, readFile(rel)))))))
     const peeled = strip068.stripRefineStatus068(rel, cur)
     assert.equal(peeled, baseText, `stripRefineStatus068(${rel}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
     assert.throws(() => strip068.stripRefineStatus068(rel, peeled), { code: 'ERR_ASSERTION' }, `strict 2nd pass on ${rel} must fail`)

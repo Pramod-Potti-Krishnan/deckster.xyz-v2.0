@@ -1528,6 +1528,9 @@ async function checkStripAndMutants() {
   const mod079 = fs.existsSync(path.join(ROOT, 'scripts/studio-079-error-page-strip.mjs'))
     ? await import('./studio-079-error-page-strip.mjs')
     : null
+  const mod080 = fs.existsSync(path.join(ROOT, 'scripts/studio-080-cost-alerts-strip.mjs'))
+    ? await import('./studio-080-cost-alerts-strip.mjs')
+    : null
 
   assert.equal(mod.REAL_LIMIT_051_BASE_COMMIT, BASE_COMMIT)
   assert.equal(mod.stripRealLimit051Later.stripFirst, true, 'stripRealLimit051Later has stripFirst=true')
@@ -1536,6 +1539,7 @@ async function checkStripAndMutants() {
   const { stripStopCapability057, STOP_CAPABILITY_057_BASE_COMMIT } = await import('./studio-057-stop-capability-strip.mjs')
   for (const rel of mod.REAL_LIMIT_051_PRODUCT_FILES) {
     let head = readHead(rel)
+    if (mod080) head = mod080.stripCostAlerts080Later(rel, head)
     if (mod079) head = mod079.stripErrorPage079Later(rel, head)
     if (mod078) head = mod078.stripDraftWhileBusy078Later(rel, head)
     if (mod077) head = mod077.stripNoCheckout077Later(rel, head)

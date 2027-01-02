@@ -841,11 +841,12 @@ try {
 
     // Exact strip recovery to BASE_COMMIT
     const { stripNoCheckout077, NO_CHECKOUT_077_FILES } = await import('./studio-077-no-checkout-strip.mjs')
+    const { stripCostAlerts080Later } = await import('./studio-080-cost-alerts-strip.mjs')
     const { stripErrorPage079Later } = await import('./studio-079-error-page-strip.mjs')
     const { stripDraftWhileBusy078Later } = await import('./studio-078-draft-while-busy-strip.mjs')
     assert.ok(NO_CHECKOUT_077_FILES.length >= 11, 'strip lists all modified Piece 077 product files')
     for (const rel of NO_CHECKOUT_077_FILES) {
-      const headText = stripDraftWhileBusy078Later(rel, stripErrorPage079Later(rel, readFile(rel)))
+      const headText = stripDraftWhileBusy078Later(rel, stripErrorPage079Later(rel, stripCostAlerts080Later(rel, readFile(rel))))
       const baseText = gitShow(BASE_COMMIT, rel)
       const stripped = stripNoCheckout077(rel, headText)
       assert.equal(stripped, baseText, `stripNoCheckout077(${rel}) recovers 11002c39 byte-for-byte`)

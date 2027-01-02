@@ -1,11 +1,18 @@
 "use client"
 
+import { useEffect } from 'react'
+import { reportStudioFailure } from '@/lib/error-handler'
+
 export default function GlobalErrorPage({
   error: _error,
 }: {
   error: Error & { digest?: string }
   reset?: () => void
 }) {
+  useEffect(() => {
+    reportStudioFailure('render_failure')
+  }, [])
+
   return (
     <html lang="en">
       <body style={{ margin: 0, fontFamily: 'system-ui, -apple-system, sans-serif' }}>
