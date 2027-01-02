@@ -233,6 +233,7 @@ import { STUDIO_APP_TEXT_MARK_ENABLED, appTextForSend, appTextHandoff, appTextOn
 import { useTextLabsGeneration, type TextLabsGenerationResult } from '@/hooks/use-textlabs-generation'
 import { useKnowledgeGraph } from '@/hooks/use-knowledge-graph'
 import { useQuota } from '@/hooks/use-quota'
+import { isBuildBlockedByQuota } from '@/lib/quota/build-quota'
 import { useThemeProfiles } from '@/hooks/use-theme-profiles'
 import {
   isTemplateGenerationReady,
@@ -6536,26 +6537,50 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
 
     // Pre-flight quota gate: block a new turn only when a plan cap is fully
     // exhausted AND there is no prepaid reserve to cover the overflow.
-    const q = quota.status
-    if (q && (q.flags.dailyAt || q.flags.weeklyAt) && q.walletBalanceCents <= 0) {
-      const isDaily = q.flags.dailyAt
-      const which = isDaily ? 'daily' : 'weekly'
-      const resetIso = isDaily ? q.resetAt.daily : q.resetAt.weekly
-      const resetLabel = new Date(resetIso).toLocaleString(undefined, {
-        weekday: 'short',
-        hour: 'numeric',
-        minute: '2-digit',
+    const studioBuildQuotaStrictOn = (() => {
+      try { return process.env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED === 'true' } catch { return false }
+    })()
+    const studioServerTurnReceiptsOn = (() => {
+      try { return process.env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED === 'true' } catch { return false }
+    })()
+    if (studioServerTurnReceiptsOn && quota.missingReceipt) {
+      toast({
+        title: 'Usage unavailable',
+        description: 'We could not read your usage just now.',
+        variant: 'destructive',
       })
+      return false
+    }
+    const q = quota.status
+    const quotaBlocked = q
+      ? (studioBuildQuotaStrictOn
+          ? isBuildBlockedByQuota(q, { strict: true })
+          : (q.flags.dailyAt || q.flags.weeklyAt) && q.walletBalanceCents <= 0)
+      : false
+    if (q && quotaBlocked) {
+      const isMonthly =
+        studioBuildQuotaStrictOn &&
+        (Boolean(q.flags.monthlyAt) || (typeof q.resetAt.monthly === 'string' && !q.flags.dailyAt && !q.flags.weeklyAt))
+      const isDaily = !isMonthly && q.flags.dailyAt
+      const which = isMonthly ? 'monthly' : isDaily ? 'daily' : 'weekly'
+      const resetIso = isMonthly ? (q.resetAt.monthly ?? q.resetAt.weekly) : isDaily ? q.resetAt.daily : q.resetAt.weekly
+      const resetLabel = isMonthly
+        ? `${new Date(resetIso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })} (UTC)`
+        : new Date(resetIso).toLocaleString(undefined, {
+            weekday: 'short',
+            hour: 'numeric',
+            minute: '2-digit',
+          })
       setTopUpReason(`You've reached your ${which} limit.`)
       setTopUpOpen(true)
       toast({
-        title: `${isDaily ? 'Daily' : 'Weekly'} limit reached`,
+        title: `${isMonthly ? 'Monthly' : isDaily ? 'Daily' : 'Weekly'} limit reached`,
         description: `Your ${which} budget resets ${resetLabel}. Top up reserve credits to keep generating now.`,
         variant: 'destructive',
       })
       if (STUDIO_BLOCKED_SEND_FEEDBACK_ENABLED) {
         setBlockedSendNotice(previous => nextBlockedSendNotice(previous, quotaBlockedSendNotice(
-          { which, resetLabel, caps: q.caps }, source)))
+          { which: which as 'daily' | 'weekly', resetLabel, caps: q.caps }, source)))
       }
       return false
     }
@@ -6575,7 +6600,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     if (STUDIO_BLOCKED_SEND_FEEDBACK_ENABLED) setBlockedSendNotice(null)
     return true
   }, [user, oneLiveTabSuperseded, session.isLoadingSession, awaitingDirectorReply, activeTemplate,
-    isGeneratingFinal, uploadedFiles, quota.status, toast])
+    isGeneratingFinal, uploadedFiles, quota.status, quota.missingReceipt, toast])
 
   const chatV2MidC = useChatV2MidC({ scopeKey: currentSessionId || wsSessionId, draft: inputMessage, ready: isReady, socketSessionId: wsSessionId, readSessionId: () => session.currentSessionIdRef.current }) // CHAT-V2-MID-C: state only; its three handlers are reached only with the switch on
   const handleSendMessage = useCallback(async (

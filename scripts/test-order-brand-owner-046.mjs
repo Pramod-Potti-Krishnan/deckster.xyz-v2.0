@@ -2961,6 +2961,7 @@ async function run() {
     const { PIECE_046_BASE_COMMIT, PIECE_046_STRIP_FILES, undo046BrandOwner } = await import('./studio-046-brand-owner-strip.mjs')
     const { undo047DirectorLocks } = await import('./studio-047-director-locks-strip.mjs')
     const { stripStopCapability057Later } = await import('./studio-057-stop-capability-strip.mjs')
+    const { stripRealLimit051Later } = await import('./studio-051-real-limit-strip.mjs')
     const { stripJoinStudio3 } = await import('./studio-join3-strip.mjs')
     const { stripAppText } = await import('./studio-app-text-strip.mjs')
     assert.equal(PIECE_046_BASE_COMMIT, BASE_COMMIT)
@@ -2971,7 +2972,7 @@ async function run() {
         .replaceAll('stripFinishedDecks053(rel, readFile(rel))', 'readFile(rel)')
     }
     for (const rel of PIECE_046_STRIP_FILES) {
-      const current = undo047DirectorLocks(rel, peel053On054Test(rel, stripStopCapability057Later(rel, readRaw(rel))))
+      const current = undo047DirectorLocks(rel, peel053On054Test(rel, stripStopCapability057Later(rel, stripRealLimit051Later(rel, readRaw(rel)))))
       const base = git('show', `${PIECE_046_BASE_COMMIT}:${rel}`)
       const stripped = undo046BrandOwner(rel, current)
       assert.equal(stripped, base, `${rel}: strip restores exact e3b918cf bytes`)
@@ -2983,7 +2984,7 @@ async function run() {
     const rawPage = readRaw(BUILDER_PAGE)
     const basePage = git('show', `${BASE_COMMIT}:${BUILDER_PAGE}`)
     assert.equal(
-      stripJoinStudio3(BUILDER_PAGE, undo046BrandOwner(BUILDER_PAGE, stripStopCapability057Later(BUILDER_PAGE, rawPage))),
+      stripJoinStudio3(BUILDER_PAGE, undo046BrandOwner(BUILDER_PAGE, stripStopCapability057Later(BUILDER_PAGE, stripRealLimit051Later(BUILDER_PAGE, rawPage)))),
       stripJoinStudio3(BUILDER_PAGE, basePage),
       'undo046BrandOwner composes cleanly ahead of stripJoinStudio3 on app/builder/page.tsx',
     )

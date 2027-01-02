@@ -69,6 +69,21 @@ export function resolveUatMonthlyCapCents(userId: string | undefined, tier: Tier
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null // UAT-MONTHLY-CAP
 } // UAT-MONTHLY-CAP
 
+export function isStudioBuildQuotaStrictEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  try {
+    return (
+      env.STUDIO_BUILD_QUOTA_STRICT_ENABLED === "true" ||
+      env.DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED === "true"
+    )
+  } catch {
+    return false
+  }
+}
+
+export function nextMonthResetUtc(now: Date = new Date()): Date {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1))
+}
+
 export interface QuotaStatus {
   tier: Tier
   tierLabel: string
@@ -81,10 +96,12 @@ export interface QuotaStatus {
     dailyAt: boolean
     weeklyNear: boolean
     weeklyAt: boolean
+    monthlyNear?: boolean
+    monthlyAt?: boolean
   }
   /** Persistent prepaid reserve used for overflow once a cap is hit. */
   walletBalanceCents: number
-  resetAt: { daily: string; weekly: string }
+  resetAt: { daily: string; weekly: string; monthly?: string }
   /** Background tracking — not necessarily surfaced in the UI. */
   totals: {
     monthTokens: number
@@ -168,6 +185,27 @@ export async function getQuotaStatus(userId: string, tier: Tier): Promise<QuotaS
       lifetimeSpendCents: lifeSum._sum.amountCents ?? 0,
     },
     ...(monthlyOnlyCaps() ? { flags: { dailyNear: false, dailyAt: false, weeklyNear: false, weeklyAt: false }, remainingPct: { daily: 1, weekly: 1, monthly: remaining(monthlyCents, caps.monthlyCents) } } : {}), // BILLING-F4F6: flat_strict has no daily or weekly cap
+    ...(monthlyOnlyCaps() && isStudioBuildQuotaStrictEnabled()
+      ? (() => {
+          const monthlyAt = !fitsWithinCaps(caps, { dailyCents, weeklyCents, monthlyCents }, 1)
+          const monthlyNear =
+            !monthlyAt && caps.monthlyCents > 0 && monthlyCents >= caps.monthlyCents * NEAR_THRESHOLD
+          const monthlyPct = remaining(monthlyCents, caps.monthlyCents)
+          const monthlyReset = nextMonthResetUtc(now).toISOString()
+          return {
+            flags: {
+              dailyNear: false,
+              dailyAt: false,
+              weeklyNear: false,
+              weeklyAt: false,
+              monthlyNear,
+              monthlyAt,
+            },
+            remainingPct: { daily: monthlyPct, weekly: monthlyPct, monthly: monthlyPct },
+            resetAt: { daily: monthlyReset, weekly: monthlyReset, monthly: monthlyReset },
+          }
+        })()
+      : {}),
   }
 }
 

@@ -28,9 +28,35 @@ import { mintRestEntitlement, REST_ENTITLEMENT_HEADER } from '@/lib/director-res
 import { prisma } from '@/lib/prisma'
 
 export const STUDIO_DIRECTOR_REST_SIGN_ALL_FLAG = 'STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED'
+export const DIRECTOR_REST_BUILD_QUOTA_ENFORCED_FLAG = 'DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED'
 
 export function isStudioDirectorRestSignAllEnabled(): boolean {
   return process.env.STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED === 'true'
+}
+
+export function isDirectorRestBqClaimEnabled(): boolean {
+  try {
+    return (
+      process.env.STUDIO_BUILD_QUOTA_STRICT_ENABLED === 'true' ||
+      process.env.DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED === 'true'
+    )
+  } catch {
+    return false
+  }
+}
+
+const PAID_DIRECTOR_REST_POST_PATTERNS: readonly RegExp[] = [
+  /^\/api\/v1\/slides\/compose-one$/,
+  /^\/api\/v1\/slides\/refine-one$/,
+  /^\/api\/users\/[^/]+\/templates\/[^/]+\/enrich$/,
+  /^\/api\/sessions\/[^/]+\/handoff$/,
+  /^\/api\/template-ingest\/stage\/import-reference$/,
+]
+
+export function isPaidDirectorRestPost(method: string, path?: string): boolean {
+  if (typeof method !== 'string' || method.toUpperCase() !== 'POST') return false
+  if (typeof path !== 'string' || !path) return false
+  return PAID_DIRECTOR_REST_POST_PATTERNS.some((pattern) => pattern.test(path))
 }
 
 export interface DirectorRestSignDeps {
@@ -45,6 +71,10 @@ export interface DirectorRestSignDeps {
 export interface DirectorRestSignOptions extends DirectorRestSignDeps {
   /** The Director path of this call (no host, no query); bound in the claims as `path`. */
   path?: string
+  /** Optional explicit signed build-quota claim; paid POSTs mint live from DB when strict/REST quota is ON. */
+  bq?: object | null
+  /** Optional live claim minter override (tests only). */
+  mintBq?: (userId: string) => Promise<object>
 }
 
 /** How long a verified DB id is reused for the same session user. */
@@ -119,13 +149,16 @@ export function signDirectorEntitlementForVerifiedUser(
   verifiedUserId: string,
   method: string,
   path?: string,
+  bq?: object | null,
 ): DirectorRestSignResult {
-  if (!isStudioDirectorRestSignAllEnabled()) return { ok: true, headers: {} }
+  if (!isStudioDirectorRestSignAllEnabled() && !(isDirectorRestBqClaimEnabled() && isPaidDirectorRestPost(method, path))) {
+    return { ok: true, headers: {} }
+  }
   if (typeof verifiedUserId !== 'string' || !verifiedUserId) {
     return { ok: false, status: 401, reason: 'invalid_identity' }
   }
   try {
-    const value = mintRestEntitlement({ sub: verifiedUserId, method, ...(path ? { path } : {}) })
+    const value = mintRestEntitlement({ sub: verifiedUserId, method, ...(bq ? { bq } : {}), ...(path ? { path } : {}) })
     return value
       ? { ok: true, headers: { [REST_ENTITLEMENT_HEADER]: value } }
       : { ok: false, status: 503, reason: 'signing_unavailable' }
@@ -150,7 +183,8 @@ async function evaluateDirectorRestSign(
   method: string,
   options: DirectorRestSignOptions = {},
 ): Promise<DirectorRestSignResult> {
-  if (!isStudioDirectorRestSignAllEnabled()) return { ok: true, headers: {} }
+  const attachLiveBq = isDirectorRestBqClaimEnabled() && isPaidDirectorRestPost(method, options.path)
+  if (!isStudioDirectorRestSignAllEnabled() && !attachLiveBq) return { ok: true, headers: {} }
   try {
     if (typeof sentUserId !== 'string' || !sentUserId) {
       return { ok: false, status: 401, reason: 'invalid_identity' }
@@ -162,7 +196,12 @@ async function evaluateDirectorRestSign(
       }
       return { ok: false, status: 401, reason: 'invalid_identity' }
     }
-    const value = mintRestEntitlement({ sub: sentUserId, method, ...(options.path ? { path: options.path } : {}) })
+    let bq: object | null = options.bq ?? null
+    if (attachLiveBq && !bq) {
+      const mintBq = options.mintBq ?? (await import('@/lib/quota/build-quota-claim')).mintBuildQuotaClaim
+      bq = await mintBq(sentUserId)
+    }
+    const value = mintRestEntitlement({ sub: sentUserId, method, ...(bq ? { bq } : {}), ...(options.path ? { path: options.path } : {}) })
     return value
       ? { ok: true, headers: { [REST_ENTITLEMENT_HEADER]: value } }
       : { ok: false, status: 503, reason: 'signing_unavailable' }
