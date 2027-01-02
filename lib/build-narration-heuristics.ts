@@ -102,6 +102,8 @@ export interface NarrationState {
   retiredBuildIds: string[];
   /** Piece 054 (Row 4): set only when a Stop request times out while the build guard is enabled; releases the guard without reporting a successful Stop until real build activity resumes. */
   guardReleasedByStopTimeout?: boolean;
+  /** Piece 057 (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY): verified Director stop-resume capability; defaults false. */
+  canResume?: boolean;
 }
 
 export const DECK_EVENT_CAP = 60;
@@ -114,6 +116,16 @@ export const RETIRED_BUILD_ID_CAP = 16;
 function isFinishedBuildGuardEnabled(): boolean {
   try {
     return process.env.NEXT_PUBLIC_STUDIO_FINISHED_BUILD_GUARD === 'true';
+  } catch {
+    return false;
+  }
+}
+
+// Piece 057 (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY, exact "true", default off):
+// default canResume to false and accept only explicit boolean true on stopped build_phase / typed_sync.
+export function isStopCapabilityEnabled(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_STOP_CAPABILITY === 'true';
   } catch {
     return false;
   }
@@ -145,6 +157,7 @@ export function initialNarrationState(): NarrationState {
     lastEventAt: null,
     seenEphemeralIds: [],
     retiredBuildIds: [],
+    ...(isStopCapabilityEnabled() ? { canResume: false } : {}),
   };
 }
 
@@ -476,6 +489,7 @@ function normalizeNarrationState(state: NarrationState): NarrationState {
     qaSkipped: cleaned.qaSkipped || {},
     buildPresentationId: cleaned.buildPresentationId ?? null,
     waitingSince: cleaned.waitingSince ?? null,
+    ...(isStopCapabilityEnabled() ? { canResume: cleaned.phase === 'stopped' && cleaned.canResume === true } : {}),
   };
 }
 
@@ -687,6 +701,9 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
       if (action.control === 'running' && (state.phase === 'paused' || state.phase === 'stopped')) {
         next = toPhase(next, 'building', action.ts);
       }
+      if (isStopCapabilityEnabled()) {
+        next = { ...next, canResume: false };
+      }
       return next;
     }
 
@@ -766,6 +783,12 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
       // timeout. Without that proof, a typed phase is authoritative and must
       // settle any orphaned optimistic state restored from an older render.
       next = { ...next, control: action.pendingControl ?? settledControlForPhase(p.phase as NarrationPhase) };
+      if (isStopCapabilityEnabled()) {
+        next = {
+          ...next,
+          canResume: p.phase === 'stopped' && (p as { canResume?: unknown }).canResume === true,
+        };
+      }
       return next;
     }
 
@@ -842,7 +865,17 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
       // live overlay. Reconcile its build identity/slides but keep it receded;
       // live completion still gets its settle beat through typed_phase/URL.
       const active = bs.phase === 'complete' ? false : next.active;
-      return { ...next, active, slideStates, slidesDone, slideCount, control };
+      return {
+        ...next,
+        active,
+        slideStates,
+        slidesDone,
+        slideCount,
+        control,
+        ...(isStopCapabilityEnabled()
+          ? { canResume: bs.phase === 'stopped' && (bs as { canResume?: unknown }).canResume === true }
+          : {}),
+      };
     }
 
     case 'typed_slide_built': {

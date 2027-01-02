@@ -228,7 +228,8 @@ export function ChatInput({
   const chatClean = STUDIO_CHAT_CLEAN_ENABLED && studio ? studioChatClean ?? null : null // CHAT-CLEAN
   const TEXTAREA_MIN_HEIGHT = STUDIO_CHAT_CLEAN_ENABLED && studio ? CHAT_CLEAN_TEXTAREA_MIN_HEIGHT : 96 // CHAT-CLEAN: shadows the module constant (96) for the two resize effects below; the v3 box starts one line tall
   const chatCleanPlaceholder: { placeholder?: string } = chatClean?.composer.placeholder ? { placeholder: chatClean.composer.placeholder } : {} // CHAT-CLEAN: spread after the base placeholder, it wins while a build runs or is held
-  const chatCleanSendGate: { disabled?: boolean; 'aria-disabled'?: boolean } = chatClean && chatClean.composer.sendMode === 'instructions' && inputMessage.trim() && user && !isLoadingSession ? { disabled: false, 'aria-disabled': false } : {} // CHAT-CLEAN: spread after the base's disabled, it frees Send for directions while the build is held
+  const stopCapabilityOn = process.env.NEXT_PUBLIC_STUDIO_STOP_CAPABILITY === 'true'
+  const chatCleanSendGate: { disabled?: boolean; 'aria-disabled'?: boolean } = !stopCapabilityOn && chatClean && chatClean.composer.sendMode === 'instructions' && inputMessage.trim() && user && !isLoadingSession ? { disabled: false, 'aria-disabled': false } : {} // CHAT-CLEAN: spread after the base's disabled, it frees Send for directions while the build is held
   const chatCleanResearch = { deep: researchEnabled, onDeep: onResearchEnabledChange, web: webSearchEnabled, onWeb: onWebSearchEnabledChange, locked: researchSettingsLocked } // CHAT-CLEAN: the v3 study's toggle chips (CHAT_CLEAN_CHOICES.research = 'chips' only), bound to the same props the research menu uses (nothing new on the wire)
   // PASS2 composer copy (flag NEXT_PUBLIC_STUDIO_COMPOSER_COPY, Studio shell only, default off): plain words for the idle placeholder.
   const studioComposerCopy = studio && process.env.NEXT_PUBLIC_STUDIO_COMPOSER_COPY === 'true'
@@ -278,7 +279,9 @@ export function ChatInput({
   const composerConnection = isLoadingSession ? 'Loading session…' : connected ? 'Connected' : connecting ? 'Connecting…' : 'Disconnected'
 
   const guardedSubmit = (e?: React.FormEvent) => {
-    if (chatClean && chatClean.composer.sendMode !== 'message') { e?.preventDefault(); if (chatClean.composer.sendMode !== 'wait' && inputMessage.trim()) chatClean.onSendDirections(); return } // CHAT-CLEAN: while the build is held, Enter / Send carry the draft as new directions (resume with instructions, or the rebuild path); while rebuilding or resuming they wait
+    if (stopCapabilityOn) {
+      if (chatClean && chatClean.composer.sendMode === 'wait') { e?.preventDefault(); return }
+    } else if (chatClean && chatClean.composer.sendMode !== 'message') { e?.preventDefault(); if (chatClean.composer.sendMode !== 'wait' && inputMessage.trim()) chatClean.onSendDirections(); return } // CHAT-CLEAN: while the build is held, Enter / Send carry the draft as new directions (resume with instructions, or the rebuild path); while rebuilding or resuming they wait
     if (isSendBlocked) {
       e?.preventDefault()
       return

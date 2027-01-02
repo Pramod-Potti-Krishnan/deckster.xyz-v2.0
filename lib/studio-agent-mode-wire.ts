@@ -8,12 +8,22 @@
 // Never a paid start without a click: nothing here sends at render, on a frame, on a timer or on a reconnect. A card is answered only by the person's click, through answerAgentCard, and a failed send leaves the card open (nothing queued, nothing replayed).
 import { STUDIO_AGENT_MODE_ENABLED, agentAnswerOpenCard, agentAnswered, agentEligible, agentRunReducer, initialAgentRunState, readAgentFrame, type AgentAnswer, type AgentPlan, type AgentRunState, type BuildMode } from '@/lib/studio-agent-mode'
 import { voiceCallBus } from '@/lib/studio-voice-call-ui'
+import { isStopCapabilityEnabled } from '@/lib/build-narration-heuristics'
 
 /** The one local action the page's reducer takes besides a frame: clear the run (the person is in another session now). */
 export const AGENT_WIRE_RESET = 'agent_wire_reset'
 
-/** A run that is over (done or failed): its card stays on screen until the next run replaces it, but it takes no more frames of its own. */
-const agentRunOver = (state: AgentRunState): boolean => state.status === 'done' || state.status === 'failed'
+/** Piece 057: an open, unanswered A3 (cost checkpoint), A4 (research offer), or A1 estimate card stays live and is never treated as a stop. */
+export const agentHasUnresolvedCard = (state: AgentRunState): boolean =>
+  (state.pending !== null && state.pending.answered === null)
+  || (state.status === 'estimate' && state.estimate !== null && state.estimate.answered === null)
+
+/** Piece 057: an Agent stop with no unresolved card is terminal for the composer and picker (no extra resume path). */
+export const agentTerminalStop = (state: AgentRunState): boolean =>
+  isStopCapabilityEnabled() && state.status === 'stopped' && !agentHasUnresolvedCard(state)
+
+/** A run that is over (done or failed; under Piece 057 also a stopped run with no unresolved card): its card stays on screen until the next run replaces it, but it takes no more frames of its own. */
+const agentRunOver = (state: AgentRunState): boolean => state.status === 'done' || state.status === 'failed' || agentTerminalStop(state)
 
 /**
  * The page's reducer: 'reset' clears the run (an idle state comes back as the same object, so nothing re-renders); anything else is a frame or a local answer for #607's reducer, which refuses what it does not take (the same state comes back).
@@ -27,8 +37,8 @@ export function agentWireReducer(state: AgentRunState, action: unknown): AgentRu
   return agentRunReducer(frame !== null && frame.payload.run_id !== state.runId ? initialAgentRunState() : state, action)
 }
 
-/** A run is in progress (an estimate waiting, running, paused, or stopped and resumable): the build mode must not change under it (Director would stop it as "mode changed"). */
-export const agentRunBusy = (state: AgentRunState): boolean => state.status === 'estimate' || state.status === 'running' || state.status === 'paused' || state.status === 'stopped'
+/** A run is in progress (an estimate waiting, running, paused, or stopped and resumable; under Piece 057 a stopped run stays busy only while an unresolved card is open): the build mode must not change under it (Director would stop it as "mode changed"). */
+export const agentRunBusy = (state: AgentRunState): boolean => state.status === 'estimate' || state.status === 'running' || state.status === 'paused' || (state.status === 'stopped' && (!isStopCapabilityEnabled() || agentHasUnresolvedCard(state)))
 
 /** The page moved from one session to another (or to none): a run, an open card and a picked mode belong to the session they were made in. The first assignment (null to an id, when a new chat is saved by its first message) is not a move. */
 export const agentSessionChanged = (previous: string | null, next: string | null): boolean => previous !== null && previous !== next
