@@ -643,11 +643,15 @@ await check('1. All behavioral checks (flag OFF parity, flag ON auth headers, br
   await runBehaviorChecks()
 })
 
-const stripPeers = (rel, text) =>
-  LATER_STRIPS.slice()
-    .reverse()
-    .filter((s) => s !== stripStudioRow5ServerAuth)
-    .reduce((out, s) => s(rel, out) ?? out, text)
+const stripPeers = (rel, text) => {
+  const peers = LATER_STRIPS.filter((s) => s !== stripStudioRow5ServerAuth)
+  const joinIdx = peers.findIndex((s) => s?.name === 'stripCloseDeck058Later')
+  const ordered =
+    joinIdx >= 0
+      ? [...peers.slice(joinIdx), ...peers.slice(0, joinIdx).reverse()]
+      : peers.slice().reverse()
+  return ordered.reduce((out, s) => s(rel, out) ?? out, text)
+}
 
 await check('2. Strip restores every modified file byte-for-byte to origin/uat base (stack-tolerant) and is idempotent', () => {
   const base = STUDIO_ROW5_SERVER_AUTH_BASE_COMMIT

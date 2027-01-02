@@ -253,12 +253,52 @@ function verifyRestEntitlement(header, { secret, expectedSub, expectedMethod, ex
 // =============================================================================
 
 function findDirectorRepo() {
-  const candidates = [
-    process.env.PIECE_046_DIRECTOR_REPO,
-    '/Users/pramodkrishnan/Software/pre-release-build/repos/director',
-    path.resolve(repoRoot, '../../repos/director'),
-    path.resolve(repoRoot, '../director'),
-  ].filter(Boolean)
+  const seen = new Set()
+  const candidates = []
+  const add = dir => {
+    if (!dir) return
+    const resolved = path.resolve(dir)
+    if (!seen.has(resolved)) {
+      seen.add(resolved)
+      candidates.push(resolved)
+    }
+  }
+  add(process.env.PIECE_046_DIRECTOR_REPO)
+  add(process.env.DIRECTOR_REPO)
+  add(process.env.DIRECTOR_DIR)
+  add(process.env.DECKSTER_DIRECTOR_REPO)
+
+  const roots = [
+    repoRoot,
+    path.dirname(repoRoot),
+    path.resolve(repoRoot, '../..'),
+    path.resolve(repoRoot, '../../..'),
+  ]
+  try {
+    const commonDir = gitIn(repoRoot, 'rev-parse', '--path-format=absolute', '--git-common-dir').trim()
+    if (commonDir) {
+      roots.push(
+        path.dirname(commonDir),
+        path.resolve(commonDir, '../..'),
+        path.resolve(commonDir, '../../..'),
+      )
+    }
+  } catch {
+    // ignore if git-common-dir is unavailable
+  }
+  const home = os.homedir()
+  if (home) {
+    roots.push(
+      path.join(home, 'Software/pre-release-build'),
+      path.join(home, 'Software'),
+      path.join(home, 'Software/work'),
+    )
+  }
+  add('/Users/pramodkrishnan/Software/pre-release-build/repos/director')
+  const names = ['director', 'director-v4.0', 'director_v4.0', 'repos/director', 'repos/director-v4.0']
+  for (const base of roots) {
+    for (const name of names) add(path.join(base, name))
+  }
   for (const dir of candidates) {
     if (!fs.existsSync(dir)) continue
     try {
@@ -268,7 +308,27 @@ function findDirectorRepo() {
       // try next candidate
     }
   }
-  throw new Error(`Could not locate Director repository containing ${DIRECTOR_COMMIT}`)
+  // Direct 1-level scan of immediate sibling/Software directories named like director
+  for (const base of new Set([path.dirname(repoRoot), path.resolve(repoRoot, '../..'), ...(home ? [path.join(home, 'Software')] : [])])) {
+    if (!fs.existsSync(base)) continue
+    let entries = []
+    try { entries = fs.readdirSync(base, { withFileTypes: true }) } catch { continue }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !/director/i.test(entry.name)) continue
+      const dir = path.join(base, entry.name)
+      if (seen.has(dir)) continue
+      seen.add(dir)
+      try {
+        gitIn(dir, 'cat-file', '-e', `${DIRECTOR_COMMIT}^{commit}`)
+        return dir
+      } catch {
+        // continue scanning
+      }
+    }
+  }
+  throw new Error(
+    `Could not locate Director repository containing ${DIRECTOR_COMMIT} (set PIECE_046_DIRECTOR_REPO=/path/to/director)`,
+  )
 }
 
 const DIRECTOR_BRIDGE_PY = `

@@ -143,3 +143,173 @@ export function strip088SilentPublish(rel, text) {
   }
   return out
 }
+
+const HUNKS_088_EXTRA = {
+  'app/api/narration/manifest/route.ts': [
+    [
+      "export const dynamic = 'force-dynamic';\n\nfunction isStudioSilentPublishEnabled(): boolean {\n  try {\n    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true';\n  } catch {\n    return false;\n  }\n}\n\nfunction silentPublishClosedResponse(): NextResponse {\n  return NextResponse.json(\n    { error: 'Not found' },\n    { status: 404, headers: { 'Cache-Control': 'no-store' } }\n  );\n}\n\nexport async function GET(request: NextRequest) {\n  if (isStudioSilentPublishEnabled()) return silentPublishClosedResponse();\n",
+      "export const dynamic = 'force-dynamic';\n\nexport async function GET(request: NextRequest) {\n",
+    ],
+  ],
+  'app/api/narration/render/route.ts': [
+    [
+      "const CLOSING_SLIDE_ID = '__closing__';\n\nfunction isStudioSilentPublishEnabled(): boolean {\n  try {\n    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true';\n  } catch {\n    return false;\n  }\n}\n\nfunction silentPublishClosedResponse(): NextResponse {\n  return NextResponse.json(\n    { error: 'Not found' },\n    { status: 404, headers: { 'Cache-Control': 'no-store' } }\n  );\n}\n\ninterface Job {",
+      "const CLOSING_SLIDE_ID = '__closing__';\n\ninterface Job {",
+    ],
+    [
+      "export async function POST(request: NextRequest) {\n  if (isStudioSilentPublishEnabled()) return silentPublishClosedResponse();\n",
+      "export async function POST(request: NextRequest) {\n",
+    ],
+  ],
+  'app/api/narration/voice/sample/[voiceId]/route.ts': [
+    [
+      "export const dynamic = 'force-dynamic';\n\nfunction isStudioSilentPublishEnabled(): boolean {\n  try {\n    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true';\n  } catch {\n    return false;\n  }\n}\n\nfunction silentPublishClosedResponse(): NextResponse {\n  return NextResponse.json(\n    { error: 'Not found' },\n    { status: 404, headers: { 'Cache-Control': 'no-store' } }\n  );\n}\n\n/**\n * The preview line every voice reads.",
+      "export const dynamic = 'force-dynamic';\n\n/**\n * The preview line every voice reads.",
+    ],
+    [
+      "  { params }: { params: Promise<{ voiceId: string }> }\n) {\n  if (isStudioSilentPublishEnabled()) return silentPublishClosedResponse();\n",
+      "  { params }: { params: Promise<{ voiceId: string }> }\n) {\n",
+    ],
+  ],
+  'components/publish-p2.tsx': [
+    [
+      "const STUDIO_P2_POLISH = STUDIO_P2_PUBLISH_ENABLED && STUDIO_P2_POLISH_ENABLED\nconst STUDIO_SILENT_PUBLISH_ENABLED = (() => {\n  try {\n    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true'\n  } catch {\n    return false\n  }\n})()\n",
+      "const STUDIO_P2_POLISH = STUDIO_P2_PUBLISH_ENABLED && STUDIO_P2_POLISH_ENABLED\n",
+    ],
+    [
+      "  onConsent: (cents: number | null) => void\n}) {\n  if (STUDIO_SILENT_PUBLISH_ENABLED) return null\n",
+      "  onConsent: (cents: number | null) => void\n}) {\n",
+    ],
+    [
+      "  const rows = capabilityRows(\n    STUDIO_SILENT_PUBLISH_ENABLED ? { ...input, narrationEnabled: undefined } : input\n  )\n",
+      "  const rows = capabilityRows(input)\n",
+    ],
+    [
+      "  const narrates = !STUDIO_SILENT_PUBLISH_ENABLED && record?.narrationEnabled === true\n",
+      "  const narrates = record?.narrationEnabled === true\n",
+    ],
+    [
+      "    if (STUDIO_SILENT_PUBLISH_ENABLED || !slug || !narrates) return\n",
+      "    if (!slug || !narrates) return\n",
+    ],
+    [
+      "    narration: !STUDIO_SILENT_PUBLISH_ENABLED && slug && narrates && narrationRead?.slug === slug ? narrationRead.state : null,\n",
+      "    narration: slug && narrates && narrationRead?.slug === slug ? narrationRead.state : null,\n",
+    ],
+  ],
+  'components/publish-wizard.tsx': [
+    [
+      "const STUDIO_P2_POLISH = STUDIO_P2_PUBLISH && STUDIO_P2_POLISH_ENABLED\nconst STUDIO_SILENT_PUBLISH_ENABLED = (() => {\n  try {\n    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true'\n  } catch {\n    return false\n  }\n})()\n",
+      "const STUDIO_P2_POLISH = STUDIO_P2_PUBLISH && STUDIO_P2_POLISH_ENABLED\n",
+    ],
+    [
+      "    narrationEnabled: STUDIO_SILENT_PUBLISH_ENABLED ? false : (record?.narrationEnabled ?? false),\n    narrationBudgetMinutes: STUDIO_SILENT_PUBLISH_ENABLED ? null : (record?.narrationBudgetMinutes ?? null),\n    qaReserveMinutes: STUDIO_SILENT_PUBLISH_ENABLED ? null : (record?.qaReserveMinutes ?? null),\n",
+      "    narrationEnabled: record?.narrationEnabled ?? false,\n    narrationBudgetMinutes: record?.narrationBudgetMinutes ?? null,\n    qaReserveMinutes: record?.qaReserveMinutes ?? null,\n",
+    ],
+    [
+      "  const visibleSteps = useMemo(() => (STUDIO_SILENT_PUBLISH_ENABLED ? [0, 1, 3] : [0, 1, 2, 3]), [])\n  const activeSteps = STUDIO_SILENT_PUBLISH_ENABLED ? (['Audience', 'Questions', 'Review'] as const) : STEPS\n  const currentStep = visibleSteps[step] ?? 0\n",
+      "  const visibleSteps = useMemo(() => [0, 1, 2, 3], [])\n",
+    ],
+    [
+      "              {published ? failed\n                ? STUDIO_SILENT_PUBLISH_ENABLED\n                  ? 'The share link is live. Review the failed steps above and manage settings from the published deck.'\n                  : 'The share link is live. Review the failed steps above; manage settings, scripts and recording from the published deck.'\n                : 'Your published copy is ready to share. You can manage the link and its settings next.'",
+      "              {published ? failed\n                ? 'The share link is live. Review the failed steps above; manage settings, scripts and recording from the published deck.'\n                : 'Your published copy is ready to share. You can manage the link and its settings next.'",
+    ],
+    [
+      "        <ol className=\"studio-publish-steps\" aria-label=\"Publish setup steps\">\n          {activeSteps.map((label, i) => (",
+      "        <ol className=\"studio-publish-steps\" aria-label=\"Publish setup steps\">\n          {STEPS.map((label, i) => (",
+    ],
+    [
+      "      <ol className=\"flex items-center gap-1 text-xs\">\n        {activeSteps.map((label, i) => (",
+      "      <ol className=\"flex items-center gap-1 text-xs\">\n        {STEPS.map((label, i) => (",
+    ],
+    [
+      "            {i < activeSteps.length - 1 && <span className=\"h-px flex-1 bg-slate-200 dark:bg-slate-700\" />}",
+      "            {i < STEPS.length - 1 && <span className=\"h-px flex-1 bg-slate-200 dark:bg-slate-700\" />}",
+    ],
+    [
+      "        {currentStep === 0 && (",
+      "        {step === 0 && (",
+    ],
+    [
+      "        {currentStep === 1 && (",
+      "        {step === 1 && (",
+    ],
+    [
+      "        {!STUDIO_SILENT_PUBLISH_ENABLED && currentStep === 2 && (",
+      "        {step === 2 && (",
+    ],
+    [
+      "        {currentStep === 3 && (",
+      "        {step === 3 && (",
+    ],
+    [
+      "              {!STUDIO_SILENT_PUBLISH_ENABLED && (\n                <Summary label=\"Narration\">\n                  {choices.narrationEnabled\n                    ? budget\n                      ? `On · ${budget.narrationMinutes} min of talking`\n                      : 'On · no session length set'\n                    : 'Off'}\n                </Summary>\n              )}\n",
+      "              <Summary label=\"Narration\">\n                {choices.narrationEnabled\n                  ? budget\n                    ? `On · ${budget.narrationMinutes} min of talking`\n                    : 'On · no session length set'\n                  : 'Off'}\n              </Summary>\n",
+    ],
+    [
+      "            {!STUDIO_SILENT_PUBLISH_ENABLED && STUDIO_PUBLISH && choices.narrationEnabled && !budget && (",
+      "            {STUDIO_PUBLISH && choices.narrationEnabled && !budget && (",
+    ],
+    [
+      "            {!STUDIO_SILENT_PUBLISH_ENABLED && choices.narrationEnabled && (STUDIO_P2_PUBLISH ? (",
+      "            {choices.narrationEnabled && (STUDIO_P2_PUBLISH ? (",
+    ],
+    [
+      "              input={{ visibility: choices.visibility, allowPdf: choices.allowPdf, allowPptx: choices.allowPptx, qaEnabled: choices.qaEnabled, qaAutoAnswer: choices.qaAutoAnswer, narrationEnabled: STUDIO_SILENT_PUBLISH_ENABLED ? undefined : choices.narrationEnabled }} />",
+      "              input={{ visibility: choices.visibility, allowPdf: choices.allowPdf, allowPptx: choices.allowPptx, qaEnabled: choices.qaEnabled, qaAutoAnswer: choices.qaAutoAnswer, narrationEnabled: choices.narrationEnabled }} />",
+    ],
+    [
+      "            {!STUDIO_SILENT_PUBLISH_ENABLED && <li><Volume2 size={15} /><span><strong>Narration {choices.narrationEnabled ? 'on' : 'off'}</strong><small>{choices.narrationEnabled ? 'Requires a script and recorded audio. Playback never autoplays.' : 'Viewers move through the slides themselves.'}</small></span></li>}",
+      "            <li><Volume2 size={15} /><span><strong>Narration {choices.narrationEnabled ? 'on' : 'off'}</strong><small>{choices.narrationEnabled ? 'Requires a script and recorded audio. Playback never autoplays.' : 'Viewers move through the slides themselves.'}</small></span></li>",
+    ],
+    [
+      "            {STUDIO_PUBLISH ? `Next · ${activeSteps[step + 1]}` : 'Next'} <ArrowRight className=\"ml-1 h-3.5 w-3.5\" />",
+      "            {STUDIO_PUBLISH ? `Next · ${STEPS[step + 1]}` : 'Next'} <ArrowRight className=\"ml-1 h-3.5 w-3.5\" />",
+    ],
+    [
+      "          <Button size=\"sm\" onClick={() => {\n            const nextChoices = STUDIO_SILENT_PUBLISH_ENABLED\n              ? { ...choices, narrationEnabled: false, narrationBudgetMinutes: null, qaReserveMinutes: null, writeScript: false, recordNarration: false, recordConsentCents: null }\n              : choices\n            onPublish(STUDIO_P2_PUBLISH ? publishChoicesFor(nextChoices, !STUDIO_SILENT_PUBLISH_ENABLED && budget !== null) : nextChoices)\n          }} disabled={busy}>",
+      "          <Button size=\"sm\" onClick={() => onPublish(STUDIO_P2_PUBLISH ? publishChoicesFor(choices, budget !== null) : choices)} disabled={busy}>",
+    ],
+  ],
+  'components/studio-sections-v2/intelligence/intelligence-v2.tsx': [
+    [
+      "const ACCOUNT_ROUTE_ON = process.env.NEXT_PUBLIC_STUDIO_MODEL_CHOICE === \"true\"\nconst STUDIO_SILENT_PUBLISH_ENABLED = (() => {\n  try {\n    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === \"true\"\n  } catch {\n    return false\n  }\n})()\n",
+      "const ACCOUNT_ROUTE_ON = process.env.NEXT_PUBLIC_STUDIO_MODEL_CHOICE === \"true\"\n",
+    ],
+    [
+      "  function hear(k: string) {\n    if (STUDIO_SILENT_PUBLISH_ENABLED) return\n",
+      "  function hear(k: string) {\n",
+    ],
+    [
+      "      {!STUDIO_SILENT_PUBLISH_ENABLED && j === \"speak\" ? <button type=\"button\" className=\"b wd\" onClick={() => hear(c)}><Icon n={play === c ? \"pause\" : \"play\"} z={17} />{play === c ? \"Playing\" : \"Hear it\"}</button> : null}\n",
+      "      {j === \"speak\" ? <button type=\"button\" className=\"b wd\" onClick={() => hear(c)}><Icon n={play === c ? \"pause\" : \"play\"} z={17} />{play === c ? \"Playing\" : \"Hear it\"}</button> : null}\n",
+    ],
+  ],
+}
+
+/**
+ * Idempotent exact-once reverse-hunk strip for Piece 088 ONLY (leaves Piece 081 intact on publish-dialog.tsx).
+ * Fail-closed on drift, partial match, or duplicate; no-op on already-peeled / base text.
+ */
+export function strip088SilentPublishLater(rel, text) {
+  if (typeof text !== 'string') return text
+  const hunks = Object.hasOwn(HUNKS_088, rel)
+    ? HUNKS_088[rel]
+    : Object.hasOwn(HUNKS_088_EXTRA, rel)
+      ? HUNKS_088_EXTRA[rel]
+      : null
+  if (!hunks) return text
+  const counts = hunks.map(([after]) => countOccurrences(text, after))
+  const total = counts.reduce((a, b) => a + b, 0)
+  if (total === 0) {
+    if (
+      text.includes('NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED') ||
+      text.includes('STUDIO_SILENT_PUBLISH_ENABLED') ||
+      text.includes('isStudioSilentPublishEnabled')
+    ) {
+      throw new Error(`strip088SilentPublishLater(${rel}): drifted (088 signature present but exact hunks missing)`)
+    }
+    return text
+  }
+  return applyExactUniqueHunks(`strip088SilentPublishLater(${rel})`, text, hunks)
+}

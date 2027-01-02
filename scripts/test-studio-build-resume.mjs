@@ -49,7 +49,11 @@ const release = installHostNetworkGuard(net, dns)
 const { runBuildResumeTranscript, buildResumeRegions } = await import('./studio-chat-harness/build-resume-transcript.mjs')
 const { stripStopOnly028, STOP_ONLY_028_FILES } = await import('./studio-028-stop-only-strip.mjs') // Piece 028: exact-once inverse for historical pre-028 baseline checkpoint hashes only
 const { stripBuildGuard054, BUILD_GUARD_054_FILES } = await import('./studio-054-build-guard-strip.mjs') // Piece 054: exact-once inverse for historical pre-054 baseline checkpoint hashes only
-const { stripStopCapability057, STOP_CAPABILITY_057_FILES } = await import('./studio-057-stop-capability-strip.mjs') // Piece 057: exact-once inverse for historical pre-057 baseline checkpoint hashes only
+const { stripFinishedDecks053Later } = await import('./studio-053-finished-decks-strip.mjs') // Piece 053: exact-once inverse for historical baseline checkpoint hashes only
+const { undo046BrandOwner } = await import('./studio-046-brand-owner-strip.mjs') // Piece 046: exact-once inverse for historical baseline checkpoint hashes only
+const { stripStopCapability057Later } = await import('./studio-057-stop-capability-strip.mjs') // Piece 057: exact-once inverse for historical pre-057 baseline checkpoint hashes only
+const { stripRealLimit051Later } = await import('./studio-051-real-limit-strip.mjs') // Piece 051: exact-once inverse for historical baseline checkpoint hashes only
+const { stripManualGeometry111R2Later } = await import('./studio-111-geometry-r2-strip.mjs') // Piece 111 r2: exact-once inverse for historical baseline checkpoint hashes only
 // Piece 028: project only the 3 outdated expect steps ("button": "Pause" -> "button": "Stop") in memory without overwriting the saved fixture on disk.
 const liveFixture = JSON.parse(JSON.stringify(fixture))
 for (const steps of Object.values(liveFixture.scenarios)) {
@@ -74,8 +78,8 @@ if (!recordBaseline) {
     const text = fsReal.call(fs, file, ...rest)
     if (typeof file !== 'string') return text
     const rel = path.relative(root, file)
-    const without057 = STOP_CAPABILITY_057_FILES.includes(rel) ? stripStopCapability057(rel, text) : text
-    const without054 = BUILD_GUARD_054_FILES.includes(rel) ? stripBuildGuard054(rel, without057) : without057
+    const withoutLater = stripFinishedDecks053Later(rel, undo046BrandOwner(rel, stripStopCapability057Later(rel, stripRealLimit051Later(rel, stripManualGeometry111R2Later(rel, text)))))
+    const without054 = BUILD_GUARD_054_FILES.includes(rel) ? stripBuildGuard054(rel, withoutLater) : withoutLater
     return STOP_ONLY_028_FILES.includes(rel) ? stripStopOnly028(rel, without054) : without054
   }
   try {

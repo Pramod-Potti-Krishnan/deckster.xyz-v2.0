@@ -65,8 +65,11 @@ const { installHostNetworkGuard } = await import('./studio-chat-harness/fake-env
 const { runBuildResumeTranscript } = await import('./studio-chat-harness/build-resume-transcript.mjs')
 const { stripStopOnly028, STOP_ONLY_028_FILES } = await import('./studio-028-stop-only-strip.mjs') // Piece 028: exact-once inverse for historical pre-028 baseline hashes only
 const { stripBuildGuard054, BUILD_GUARD_054_FILES } = await import('./studio-054-build-guard-strip.mjs') // Piece 054: exact-once inverse for historical pre-054 baseline hashes only
-const { stripFinishedDecks053 } = await import('./studio-053-finished-decks-strip.mjs') // Piece 053: exact-once inverse for historical pre-053 checks only
-const { stripStopCapability057 } = await import('./studio-057-stop-capability-strip.mjs') // Piece 057: exact-once inverse for historical pre-057 baseline hashes only
+const { stripFinishedDecks053Later } = await import('./studio-053-finished-decks-strip.mjs') // Piece 053: exact-once inverse for historical pre-053 checks only
+const { undo046BrandOwner } = await import('./studio-046-brand-owner-strip.mjs') // Piece 046: exact-once inverse for historical baseline hashes only
+const { stripStopCapability057Later } = await import('./studio-057-stop-capability-strip.mjs') // Piece 057: exact-once inverse for historical pre-057 baseline hashes only
+const { stripRealLimit051Later } = await import('./studio-051-real-limit-strip.mjs') // Piece 051: exact-once inverse for historical baseline hashes only
+const { stripManualGeometry111R2Later } = await import('./studio-111-geometry-r2-strip.mjs') // Piece 111 r2: exact-once inverse for historical baseline hashes only
 
 // ---- 1-3. the transcripts ----------------------------------------------------------------------------------------------------------------------------------------------------------------
 const mine = JSON.parse(fs.readFileSync(path.join(repo, 'scripts/fixtures/build-failure-end/outline-gate-typed-approval-failure.json'), 'utf8'))
@@ -116,7 +119,8 @@ if (!recordBaseline) {
     const text = fsReal.call(fs, file, ...rest)
     if (typeof file !== 'string') return text
     const rel = path.relative(root, file)
-    const without054 = BUILD_GUARD_054_FILES.includes(rel) ? stripBuildGuard054(rel, stripFinishedDecks053(rel, stripStopCapability057(rel, text))) : text
+    const withoutLater = stripFinishedDecks053Later(rel, undo046BrandOwner(rel, stripStopCapability057Later(rel, stripRealLimit051Later(rel, stripManualGeometry111R2Later(rel, text)))))
+    const without054 = BUILD_GUARD_054_FILES.includes(rel) ? stripBuildGuard054(rel, withoutLater) : withoutLater
     return STOP_ONLY_028_FILES.includes(rel) ? stripStopOnly028(rel, without054) : without054
   }
   try {
@@ -387,7 +391,7 @@ await check('plumbing: the page reads the literal env name, exact "true", into t
   assert.equal((pageText.match(/NEXT_PUBLIC_STUDIO_BUILD_FAILURE_END/g) || []).length, 1)
   assert.match(pageText, /^    endUnbackedBuild: process\.env\.NEXT_PUBLIC_STUDIO_BUILD_FAILURE_END === 'true', \/\/ BUILD-FAILURE-END/m)
   assert.doesNotMatch(hookText, /process\.env/, 'the narration hook takes the flag as an input (it is unit-tested in a bare vm)')
-  assert.doesNotMatch(stripFinishedDecks053(REDUCER, stripStopCapability057(REDUCER, reducerText)), /process\.env/)
+  assert.doesNotMatch(stripFinishedDecks053Later(REDUCER, stripStopCapability057Later(REDUCER, reducerText)), /process\.env/)
   assert.doesNotMatch(read('hooks/use-deckster-websocket-v2.ts'), /BUILD_FAILURE_END|BUILD-FAILURE-END/, 'the socket hook is untouched')
   assert.match(read('.env.example'), new RegExp(`^${FLAG}="false"$`, 'm'))
   assert.equal((read('.env.example').match(new RegExp(FLAG, 'g')) || []).length, 1)

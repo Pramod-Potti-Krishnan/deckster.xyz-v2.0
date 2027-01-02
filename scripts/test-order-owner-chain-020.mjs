@@ -15,11 +15,13 @@ import { strip020OwnerChain } from './studio-020-owner-chain-strip.mjs'
 import { strip052FrozenLink } from './studio-052-frozen-link-strip.mjs'
 import { stripNotesSaveV2055 } from './studio-055-notes-save-v2-strip.mjs'
 import { stripCloseDeck058Later } from './studio-058-delete-deck-strip.mjs'
+import { strip088SilentPublishLater } from './studio-088-silent-publish-strip.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = (rel) => stripCloseDeck058Later(rel, fs.readFileSync(path.join(root, rel), 'utf8'))
+const cleanGitEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')))
+const read = (rel) => strip088SilentPublishLater(rel, stripCloseDeck058Later(rel, fs.readFileSync(path.join(root, rel), 'utf8')))
 const plain = (v) => JSON.parse(JSON.stringify(v))
-const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
+const git = (...args) => execFileSync('git', args, { cwd: root, env: cleanGitEnv(), encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
 
 function compileTs(src, rel) {
   const res = ts.transpileModule(src, {
@@ -411,6 +413,20 @@ await check('5. POST /api/publish/[slug]/rotate forwards verified user.id on EVE
 
 await check('6. studio-020-owner-chain-strip.mjs restores ALL 10 modified Studio product files (and pinned narration-router read) byte-for-byte to pre/join-studio-2 (bd57f184) and is idempotent', () => {
   const base = 'bd57f1848d905888092839ace0a77f4b85b9231f'
+  const peelLaterNarrationRouterTest = (rel, text) => {
+    if (rel !== 'scripts/test-studio-narration-router.mjs') return text
+    return text
+      .replace("import { stripCostOwner048 } from './studio-048-cost-owner-strip.mjs' // PIECE-048: peel Piece 048 cache-only sample hunks before historical base comparison\n", '')
+      .replace("import { strip088SilentPublishLater } from './studio-088-silent-publish-strip.mjs' // PIECE-088: peel Piece 088 silent-publish hunks before historical base comparison\n", '')
+      .replace(
+        "strip020OwnerChain(rel, stripCostOwner048(rel, strip088SilentPublishLater(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))))",
+        "strip020OwnerChain(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))",
+      )
+      .replace(
+        "strip020OwnerChain(rel, stripCostOwner048(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))",
+        "strip020OwnerChain(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))",
+      )
+  }
   for (const rel of [
     'lib/publish/layout.ts',
     'app/api/publish/route.ts',
@@ -424,7 +440,7 @@ await check('6. studio-020-owner-chain-strip.mjs restores ALL 10 modified Studio
     'app/api/narration/manifest/route.ts',
     'scripts/test-studio-narration-router.mjs',
   ]) {
-    const cur = strip052FrozenLink(rel, stripNotesSaveV2055(rel, read(rel)))
+    const cur = peelLaterNarrationRouterTest(rel, strip052FrozenLink(rel, stripNotesSaveV2055(rel, read(rel))))
     const orig = git('show', `${base}:${rel}`)
     const stripped = strip020OwnerChain(rel, cur)
     assert.equal(stripped, orig, `${rel} strip mismatch against ${base}`)
@@ -1265,7 +1281,7 @@ function findOfflineLayoutAssets() {
   let layoutRepo = null
   for (const cand of repoCandidates) {
     try {
-      execFileSync('git', ['-C', cand, 'cat-file', '-e', `${LAYOUT_67E988DD}^{commit}`], { stdio: 'ignore' })
+      execFileSync('git', ['-C', cand, 'cat-file', '-e', `${LAYOUT_67E988DD}^{commit}`], { env: cleanGitEnv(), stdio: 'ignore' })
       layoutRepo = cand
       break
     } catch {}
@@ -1297,7 +1313,7 @@ await check('11. Real offline Layout 67e988dd ASGI proof (LAYOUT_SERVICE_OWNER_C
   process.on('exit', cleanup)
 
   try {
-    const tarBuf = execFileSync('git', ['-C', layoutRepo, 'archive', LAYOUT_67E988DD], { maxBuffer: 64 * 1024 * 1024 })
+    const tarBuf = execFileSync('git', ['-C', layoutRepo, 'archive', LAYOUT_67E988DD], { env: cleanGitEnv(), maxBuffer: 64 * 1024 * 1024 })
     execFileSync('tar', ['-x', '-C', archiveDir], { input: tarBuf })
 
     const bridgePy = `

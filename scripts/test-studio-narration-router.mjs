@@ -28,6 +28,7 @@ import { stripPl70StepBB3a } from './studio-pl70-stepb-b3a-strip.mjs' // LATER-C
 import { stripNarrationExtra } from './studio-narration-extra-strip.mjs' // NARRATION-EXTRA: a later change on files this proof reads; its lines come out first
 import { strip020OwnerChain } from './studio-020-owner-chain-strip.mjs' // PIECE-020: peel Piece 020 narration owner hunks before historical base comparison
 import { stripCostOwner048 } from './studio-048-cost-owner-strip.mjs' // PIECE-048: peel Piece 048 cache-only sample hunks before historical base comparison
+import { strip088SilentPublishLater } from './studio-088-silent-publish-strip.mjs' // PIECE-088: peel Piece 088 silent-publish hunks before historical base comparison
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -62,7 +63,7 @@ const HARNESS = 'scripts/studio-library-manage-harness.mjs'
 const STACK_TOLERANT = 'scripts/studio-stack-tolerant.mjs' // the scope and shared-file rules for a tree that holds later PRs too (read from its text, so the mutants below can edit it)
 const NR_PKG_CHANGES = [['    "test:studio-narration-router": "node scripts/test-studio-narration-router.mjs"', '']] // this change's one package.json line
 
-const tryRead = rel => { try { return stripApiHardening(rel, stripVoiceCore(rel, stripPl70StepBB3a(rel, stripNarrationExtra(rel, strip020OwnerChain(rel, stripCostOwner048(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8'))))))) } catch { return null } } // LATER-CHANGE: PROGRAM-1 API hardening reads through its strip // LATER-CHANGES: registry read (PL-70-STEPB-B3A): innermost, so the older strips see the file as it was before this change // NARRATION-EXTRA
+const tryRead = rel => { try { return stripApiHardening(rel, stripVoiceCore(rel, stripPl70StepBB3a(rel, stripNarrationExtra(rel, strip020OwnerChain(rel, stripCostOwner048(rel, strip088SilentPublishLater(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))))))) } catch { return null } } // LATER-CHANGE: PROGRAM-1 API hardening reads through its strip // LATER-CHANGES: registry read (PL-70-STEPB-B3A): innermost, so the older strips see the file as it was before this change // NARRATION-EXTRA
 const baseCache = new Map()
 const headCache = new Map()
 const ownHeadSource = rel => { if (!headCache.has(rel)) headCache.set(rel, gitOut('show', `${OWN_HEAD}:${rel}`)); return headCache.get(rel) }

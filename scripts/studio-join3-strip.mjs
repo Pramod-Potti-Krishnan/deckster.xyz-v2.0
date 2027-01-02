@@ -31,6 +31,8 @@ import { ELEMENT_WAIT_070_HOOK_HUNKS } from './studio-070-hook-strip.mjs'
 import { stripReplacePicture } from './studio-replace-picture-strip.mjs'
 import { stripAuditConsole } from './studio-audit-console-strip.mjs'
 import { stripStudioCard4FirmLogo } from './studio-card4-firm-logo-strip.mjs'
+import { strip088SilentPublishLater } from './studio-088-silent-publish-strip.mjs'
+import { stripCostOwner048 } from './studio-048-cost-owner-strip.mjs'
 
 const REGISTRY = 'scripts/studio-later-changes.mjs'
 const APP_TEXT_STRIP = 'scripts/studio-app-text-strip.mjs'
@@ -65,6 +67,7 @@ export const JOIN3_SCOPE_FILES = new Set([
   'app/api/narration/manifest/route.ts',
   'app/api/narration/render/route.ts',
   'app/api/narration/script/route.ts',
+  'app/api/narration/voice/route.ts',
   'app/api/publish/[slug]/rotate/route.ts',
   'app/api/publish/[slug]/route.ts',
   'app/api/publish/by-session/[sessionId]/route.ts',
@@ -79,6 +82,7 @@ export const JOIN3_SCOPE_FILES = new Set([
   'components/builder/presentation-area.tsx',
   'components/builder/replace-picture/replace-picture-control.tsx',
   'components/builder/studio-format-inspector.tsx',
+  'components/element-format-panel/slide-format-panel.tsx',
   'components/element-format-panel/tabs/arrange-tab.tsx',
   'components/generation-panel/forms/chart-form.tsx',
   'components/generation-panel/forms/icon-label-form.tsx',
@@ -89,14 +93,21 @@ export const JOIN3_SCOPE_FILES = new Set([
   'components/generation-panel/forms/text-box-form.tsx',
   'components/marketing/v3-uat/ZoomBuild.tsx',
   'components/marketing/v3/ZoomBuild.tsx',
+  'components/narration-voice-picker.tsx',
+  'components/onboarding-modal.tsx',
   'components/presentation-viewer.tsx',
   'components/publish-dialog.tsx',
+  'components/publish-p2.tsx',
+  'components/publish-session-controls.tsx',
   'components/published-qa-panel.tsx',
   'components/published-viewer.tsx',
   'components/settings/profile-companions-section.tsx',
   'components/slide-generation-panel/index.tsx',
+  'components/slide-script-preview.tsx',
   'components/studio-add-slide-v2.tsx',
   'components/studio-redeem.tsx',
+  'components/studio-sections-v2/frame/primitives.tsx',
+  'components/studio-sections-v2/intelligence/intelligence-v2.tsx',
   'components/studio-sections-v2/knowledge/screen.tsx',
   'components/studio-sections-v2/themes/app.tsx',
   'components/studio-sections-v2/themes/create.tsx',
@@ -104,6 +115,7 @@ export const JOIN3_SCOPE_FILES = new Set([
   'components/studio-sections-v2/themes/model.ts',
   'components/studio-sections-v2/themes/screen.tsx',
   'components/studio-sections-v2/themes/views.tsx',
+  'components/studio-thumbnails.css',
   'components/version-history-panel-v2.tsx',
   'hooks/use-build-narration.ts',
   'hooks/use-deckster-websocket-v2.ts',
@@ -119,10 +131,12 @@ export const JOIN3_SCOPE_FILES = new Set([
   'lib/studio-companion.ts',
   'lib/studio-replace-picture.ts',
   'lib/studio-upload-formats.ts',
+  'lib/studio-version-history-v2.ts',
   'lib/text-labs-signed-fetch.ts',
   'lib/textlabs-client.ts',
   'scripts/studio-020-owner-chain-strip.mjs',
   'scripts/studio-028-stop-only-strip.mjs',
+  'scripts/studio-048-cost-owner-strip.mjs',
   'scripts/studio-052-frozen-link-strip.mjs',
   'scripts/studio-053-finished-decks-strip.mjs',
   'scripts/studio-054-build-guard-strip.mjs',
@@ -131,7 +145,10 @@ export const JOIN3_SCOPE_FILES = new Set([
   'scripts/studio-060-version-check-strip.mjs',
   'scripts/studio-070-hook-strip.mjs',
   'scripts/studio-075-privacy-cut-strip.mjs',
+  'scripts/studio-086-call-lifetime-strip.mjs',
+  'scripts/studio-088-silent-publish-strip.mjs',
   'scripts/studio-111-geometry-hook-strip.mjs',
+  'scripts/studio-114-dialog-focus-strip.mjs',
   'scripts/studio-116-manual-elements-strip.mjs',
   'scripts/studio-118-upload-formats-strip.mjs',
   'scripts/studio-135-theme-actions-strip.mjs',
@@ -147,10 +164,15 @@ export const JOIN3_SCOPE_FILES = new Set([
   'scripts/test-atlas-security-lifecycle.mjs',
   'scripts/test-copy-status.mjs',
   'scripts/test-edit-exit-009.mjs',
+  'scripts/test-join-pv-1a.mjs',
   'scripts/test-order-blank-reload.mjs',
   'scripts/test-order-build-guard-054.mjs',
+  'scripts/test-order-call-lifetime-086.mjs',
   'scripts/test-order-caption-row-112.mjs',
+  'scripts/test-order-citation-101.mjs',
   'scripts/test-order-common-themes.mjs',
+  'scripts/test-order-cost-owner-048.mjs',
+  'scripts/test-order-dialog-focus-114.mjs',
   'scripts/test-order-element-wait.mjs',
   'scripts/test-order-finished-decks-053.mjs',
   'scripts/test-order-format-scope-105.mjs',
@@ -161,6 +183,7 @@ export const JOIN3_SCOPE_FILES = new Set([
   'scripts/test-order-owner-chain-020.mjs',
   'scripts/test-order-privacy-cut.mjs',
   'scripts/test-order-private-stock-081.mjs',
+  'scripts/test-order-silent-publish-088.mjs',
   'scripts/test-order-stop-only-028.mjs',
   'scripts/test-order-submit-once.mjs',
   'scripts/test-order-upload-formats-118.mjs',
@@ -525,12 +548,12 @@ const PASS2B_CHAT_028_PAIRS = {
 const APP_TEXT_TEST_JOIN3_PAIRS = {
   [APP_TEXT_TEST]: [
     [
-      "import { undo118UploadFormats } from './studio-118-upload-formats-strip.mjs' // JOIN3-STRIP: peel Piece 118 lines from taught chat-v2/knowledge proofs before APP-TEXT-MARK checks\nimport { stripJoinStudio3 } from './studio-join3-strip.mjs' // JOIN3-STRIP: peel Join-3 hunks (054/028/etc.) from page/hook/registry before APP-TEXT-MARK checks\nimport { undo046BrandOwner } from './studio-046-brand-owner-strip.mjs' // JOIN3-STRIP: peel Piece 046 lines from app/builder/page.tsx before APP-TEXT-MARK checks\n",
+      "import { undo118UploadFormats } from './studio-118-upload-formats-strip.mjs' // JOIN3-STRIP: peel Piece 118 lines from taught chat-v2/knowledge proofs before APP-TEXT-MARK checks\nimport { stripJoinStudio3 } from './studio-join3-strip.mjs' // JOIN3-STRIP: peel Join-3 hunks (054/028/etc.) from page/hook/registry before APP-TEXT-MARK checks\nimport { undo046BrandOwner } from './studio-046-brand-owner-strip.mjs' // JOIN3-STRIP: peel Piece 046 lines from app/builder/page.tsx before APP-TEXT-MARK checks\nimport { stripCloseDeck058Later } from './studio-058-delete-deck-strip.mjs' // JOIN3-STRIP\nimport { stripManualGeometry111R2Later } from './studio-111-geometry-r2-strip.mjs' // JOIN3-STRIP\nimport { stripSpendableCredits076Later } from './studio-076-spendable-credits-strip.mjs' // JOIN3-STRIP\nimport { stripRealLimit051Later } from './studio-051-real-limit-strip.mjs' // JOIN3-STRIP\nimport { stripStopCapability057Later } from './studio-057-stop-capability-strip.mjs' // JOIN3-STRIP\n",
       '',
       'app-text-test:join3-imports',
     ],
     [
-      "const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : stripMaiVoice21(rel, undo046BrandOwner(rel, stripJoinStudio3(rel, undo118UploadFormats(rel, fs.readFileSync(path.join(root, rel), 'utf8')))))) // MAI-VOICE-21\n",
+      "const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : stripMaiVoice21(rel, stripJoinStudio3(rel, undo046BrandOwner(rel, stripStopCapability057Later(rel, stripRealLimit051Later(rel, stripSpendableCredits076Later(rel, stripManualGeometry111R2Later(rel, stripCloseDeck058Later(rel, undo118UploadFormats(rel, fs.readFileSync(path.join(root, rel), 'utf8'))))))))))) // MAI-VOICE-21\n",
       "const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : stripMaiVoice21(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // MAI-VOICE-21\n",
       'app-text-test:join3-read',
     ],
@@ -1206,6 +1229,8 @@ export function stripJoinStudio3(rel, text) {
       .replace(/^.*import\('\.\/studio-060-version-check-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 060\b.*\n/gm, '')
       .replace(/^.*import\('\.\/studio-055-notes-save-v2-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 055\b.*\n/gm, '')
       .replace(/^.*import\('\.\/studio-062-safe-refine-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 062\b.*\n/gm, '')
+      .replace(/^  const pre = LATER_STRIPS\.filter\(s => typeof s === 'function' && s\.stripFirst === true\)\n  for \(const strip of pre\) \{ const p = strip\(rel, text\); if \(typeof p === 'string'\) text = p \}\n/m, '')
+      .replace(/^    if \(pre\.includes\(strip\)\) continue\n/m, '')
   }
   if (rel === APP_TEXT_STRIP) {
     const hadTopImports = /^import .* \/\/ (?:JOIN3-STRIP|PIECE-046-BRAND-OWNER|PIECE-047-DIRECTOR-LOCKS|PIECE-118-UPLOAD-FORMATS)\n/m.test(text)
@@ -1237,6 +1262,8 @@ export function stripJoinStudio3(rel, text) {
     }
   }
   out = applyPairsIdempotent('028', rel, out, STOP_ONLY_028_PAIRS, stripStopOnly028, SIGS_028)
+  out = strip088SilentPublishLater(rel, out)
+  out = stripCostOwner048(rel, out)
   out = applyPairsIdempotent('081', rel, out, PRIVATE_STOCK_081_PAIRS, null, SIGS_081)
   out = apply052Idempotent(rel, out)
   out = apply020Idempotent(rel, out)
