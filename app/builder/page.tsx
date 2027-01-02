@@ -2744,6 +2744,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     stopAwaitingReply,
     canResume: wsCanResume,
     stopCapabilityBuildId: wsStopBuildId,
+    stopCapabilitySettledNoActiveBuild: wsStopSettledNoActiveBuild,
   } = useDecksterWebSocketV2({
     getStudioVoiceAssistantAdmission: STUDIO_VOICE_INTERACTIVE_ENABLED ? message => !classifyDirectorMessage(message, {
       userMessageIds: session.userMessageIdsRef.current,
@@ -7037,7 +7038,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
             ? (buildNarration.canResume === true && wsCanResume === true)
             : null
   const effectiveStopCanResume = studioStopCapabilityOn && stopCanResumeVerdict === true
-  const stopSettledSyncMissing = studioStopCapabilityOn && stopCanResumeVerdict === null && buildNarration.stopCapabilitySettledSync === true
+  const stopSettledSyncMissing = studioStopCapabilityOn && stopCanResumeVerdict === null && (
+    buildNarration.stopCapabilitySettledSync === true
+    || (wsStopSettledNoActiveBuild === true && (buildNarration.phase === 'stopped' || buildNarration.control === 'stopped' || buildNarration.control === 'stop_requested'))
+  )
   const rawTerminalDeckUrl = (!isBlankPresentation && finalPresentationUrl)
     || (effectivePresentationUrl && !isBlankPresentation && (activeVersion === 'final' || buildNarration.slidesDone > 0 || (agentRun.failure?.slidesKept ?? 0) > 0 || (agentRun.doneSlides ?? 0) > 0) ? effectivePresentationUrl : null)
   const terminalStopSavedDeckUrl = typeof rawTerminalDeckUrl === 'string' && /^(https?:\/\/|\/)/.test(rawTerminalDeckUrl.trim()) ? rawTerminalDeckUrl.trim() : null
@@ -8880,7 +8884,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                     // Stop/Resume (Phase 5, Piece 028) — needs BOTH flags; the
                     // component renders nothing when enabled is false.
                     control: {
-                      enabled: features.buildControlEnabled && !(studioStopCapabilityOn && (studioTerminalStop || (buildNarration.control !== 'stop_requested' && (buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume))),
+                      enabled: features.buildControlEnabled && !(studioStopCapabilityOn && (studioTerminalStop || ((buildNarration.control !== 'stop_requested' || stopSettledSyncMissing) && (buildNarration.phase === 'stopped' || buildNarration.control === 'stopped' || stopSettledSyncMissing) && !effectiveStopCanResume))),
                       onResume: () => {
                         if (studioStopCapabilityOn && (studioTerminalStop || ((buildNarration.phase === 'stopped' || buildNarration.control === 'stopped' || buildNarration.control === 'stop_requested') && !effectiveStopCanResume))) return
                         const requestId = sendBuildControl('resume', buildNarration.buildId ?? undefined)

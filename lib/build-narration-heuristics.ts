@@ -740,7 +740,7 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
 
     case 'sync_no_active_build': {
       const cleared = clearStopTimeoutRelease(state);
-      const base = isStopCapabilityEnabled() ? { ...cleared, canResume: null, stopCapabilitySettledSync: false } : cleared;
+      const base = isStopCapabilityEnabled() ? { ...cleared, canResume: null, stopCapabilitySettledSync: cleared.phase === 'stopped' } : cleared;
       if (
         base.phase === 'planning' ||
         base.phase === 'building' ||
@@ -816,7 +816,15 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
       // settle any orphaned optimistic state restored from an older render.
       next = { ...next, control: action.pendingControl ?? settledControlForPhase(p.phase as NarrationPhase) };
       if (isStopCapabilityEnabled()) {
-        const parsedCanResume = parseStopCanResume(p.phase, (p as { canResume?: unknown }).canResume);
+        const rawParsedCanResume = parseStopCanResume(p.phase, (p as { canResume?: unknown }).canResume);
+        const sameStoppedBuild =
+          state.phase === 'stopped'
+          && p.phase === 'stopped'
+          && (!p.build_id || !state.buildId || p.build_id === state.buildId);
+        const parsedCanResume =
+          sameStoppedBuild && rawParsedCanResume === null && typeof state.canResume === 'boolean'
+            ? state.canResume
+            : rawParsedCanResume;
         const drainingStop = p.phase === 'stopped' && parsedCanResume === null;
         next = {
           ...next,
@@ -902,8 +910,16 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
       // live completion still gets its settle beat through typed_phase/URL.
       const active = bs.phase === 'complete' ? false : next.active;
       if (isStopCapabilityEnabled()) {
-        const parsedCanResume = parseStopCanResume(bs.phase, (bs as { canResume?: unknown }).canResume);
+        const rawParsedCanResume = parseStopCanResume(bs.phase, (bs as { canResume?: unknown }).canResume);
         const sameBuild = Boolean(bs.build_id && state.buildId && bs.build_id === state.buildId);
+        const sameStoppedBuild =
+          state.phase === 'stopped'
+          && bs.phase === 'stopped'
+          && (!bs.build_id || !state.buildId || bs.build_id === state.buildId);
+        const parsedCanResume =
+          sameStoppedBuild && rawParsedCanResume === null && typeof state.canResume === 'boolean'
+            ? state.canResume
+            : rawParsedCanResume;
         const hasInFlightSlide = Object.values(slideStates).some((v) => v === 'building' || v === 'qa');
         const drainingSync = bs.phase === 'stopped' && parsedCanResume === null && (
           action.pendingControl === 'stop_requested'

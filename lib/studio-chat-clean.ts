@@ -234,6 +234,18 @@ export function chatCleanComposerState(input: ChatCleanComposerInput): ChatClean
   const held = control === 'stopped' || control === 'paused' || phase === 'stopped' || phase === 'paused'
   const from = chatCleanDirectionsFrom(input.slidesDone, input.slideCount)
   if (control === 'stop_requested') {
+    if (stopCap && input.stopSettledSync === true) {
+      return {
+        ...COMPOSER_IDLE,
+        mode: 'idle',
+        barText: CHAT_CLEAN_WORDS.stoppedTitle,
+        barDetail: input.slidesDone > 0 ? chatCleanSlidesKept(input.slidesDone) : null,
+        showContinue: false,
+        continueEnabled: false,
+        sendMode: 'message',
+        terminalStop: false,
+      }
+    }
     return {
       ...COMPOSER_IDLE, mode: 'stopping', showStop: true, stopEnabled: false, sendMode: 'message',
       placeholder: CHAT_CLEAN_WORDS.placeholderStopping, hint: CHAT_CLEAN_WORDS.hintStopping,
