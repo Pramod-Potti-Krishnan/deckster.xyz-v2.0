@@ -1428,12 +1428,14 @@ async function creditParity() {
       })
       const { useQuota } = loaderQuota.load('hooks/use-quota.ts')
       const { TokenUsageStrip } = loaderStrip.load('components/builder/token-usage-strip.tsx')
+      let currentMessageId = messageId
+      let currentUsage = TOKEN_USAGE_FIXTURE
       let latestQuota = null
       const render = () => {
         reactQuota.reset()
-        latestQuota = useQuota(TOKEN_USAGE_FIXTURE, messageId)
+        latestQuota = useQuota(currentUsage, currentMessageId)
         reactStrip.reset()
-        return expand(TokenUsageStrip({ tokenUsage: TOKEN_USAGE_FIXTURE, quota: latestQuota, displayMode }))
+        return expand(TokenUsageStrip({ tokenUsage: currentUsage, quota: latestQuota, displayMode }))
       }
       const settle = async () => {
         await reactQuota.settle()
@@ -1441,9 +1443,18 @@ async function creditParity() {
         await reactStrip.settle()
         return render()
       }
+      const setTurn = async (nextMessageId, turnTokens) => {
+        currentMessageId = nextMessageId
+        currentUsage = {
+          ...TOKEN_USAGE_FIXTURE,
+          turn: { ...TOKEN_USAGE_FIXTURE.turn, total_tokens: turnTokens },
+        }
+        render()
+        return settle()
+      }
       render()
       const tree = await settle()
-      return { tree, fetchCalls, render, settle, getQuota: () => latestQuota }
+      return { tree, fetchCalls, render, settle, setTurn, getQuota: () => latestQuota }
     }
 
     let precheckMode = 'MISSING_409'
@@ -1595,6 +1606,140 @@ async function creditParity() {
     assert.doesNotMatch(normText(mOff.tree), /Plan credits left|Top-up credits|Usage unavailable/, 'L2h OFF: legacy TokenUsageStrip unchanged')
 
     ok(true, 'L2h (CA2-2527 §B.2): Retry re-checks missing receipt, unblocks on 200, handles 402 capped, stays blocked on 409/500/network, and preserves OFF parity')
+
+    // --- Scenario 7e (CA2-2563 §B.3): Second receipt goes missing while first recheck is in flight ---
+    // Good 200 (or 402 wallet_capped) answer for msg1 MUST NOT clear missingReceipt for msg2;
+    // Retry must stay available and check msg2 next, clearing ONLY once msg2 resolves!
+    {
+      const WIDE_C = 'msg_cccccccccccccccccccccccccccccccc'
+      const WIDE_D = 'msg_dddddddddddddddddddddddddddddddd'
+
+      // 7e-1: msg1 missing -> start recheck(msg1) -> msg2 goes missing while in flight -> msg1 resolves 200 ->
+      //       missingReceipt MUST stay true with msg2 remembered -> next Retry checks msg2 -> 200 clears!
+      let resolveMsg1Precheck
+      const msg1PrecheckPromise = new Promise(r => { resolveMsg1Precheck = r })
+      const mRace200 = await mountStripWithUseQuota({
+        env: RECEIPTS_ENV_ON,
+        messageId: WIDE_A,
+        fetchImpl: async (url) => {
+          if (url === '/api/usage/quota') {
+            return { ok: true, status: 200, json: async () => QUOTA_FIXTURES.emptyWalletActivePlan }
+          }
+          if (url === '/api/wallet/debit') {
+            return {
+              ok: false,
+              status: 409,
+              json: async () => ({ code: 'missing_turn_receipt', refreshOnly: true, receiptFound: false, blocked: true }),
+            }
+          }
+          if (url === `/api/wallet/precheck?messageId=${WIDE_A}`) {
+            return msg1PrecheckPromise
+          }
+          if (url === `/api/wallet/precheck?messageId=${WIDE_B}`) {
+            return { ok: true, status: 200, json: async () => ({ ok: true, checked: true }) }
+          }
+          throw new Error(`unexpected fetch ${url}`)
+        },
+      })
+      assert.equal(mRace200.getQuota().missingReceipt, true, 'L2i (200 race): msg1 starts missing')
+      // Start recheck for msg1 (in flight)
+      const firstRecheckPromise = mRace200.getQuota().recheckMissingReceipt()
+      assert.equal(
+        mRace200.fetchCalls.filter(c => c.url === `/api/wallet/precheck?messageId=${WIDE_A}`).length,
+        1,
+        'L2i (200 race): first Retry checks msg1',
+      )
+      // While msg1 precheck is in flight, msg2 arrives and goes missing (409)!
+      await mRace200.setTurn(WIDE_B, 2500)
+      assert.equal(mRace200.getQuota().missingReceipt, true, 'L2i (200 race): msg2 also missing while msg1 in flight')
+
+      // Now msg1 resolves 200! MUST NOT clear msg2!
+      resolveMsg1Precheck({ ok: true, status: 200, json: async () => ({ ok: true, checked: true }) })
+      const firstOutcome = await firstRecheckPromise
+      const treeAfterMsg1 = await mRace200.settle()
+      assert.equal(firstOutcome.ok, false, 'L2i (200 race): stale msg1 200 must NOT report ok:true when msg2 is still missing')
+      assert.equal(mRace200.getQuota().missingReceipt, true, 'L2i (200 race): stale msg1 200 MUST keep missingReceipt=true for msg2')
+      assert.equal(mRace200.getQuota().capped, true, 'L2i (200 race): stale msg1 200 MUST keep capped=true for msg2')
+      assert.match(normText(treeAfterMsg1), /Usage unavailable/, 'L2i (200 race): Retry banner stays visible for msg2')
+
+      // Subsequent Retry MUST check msg2 and clear cleanly once msg2 resolves 200!
+      const retryForMsg2 = allNodes(treeAfterMsg1).find(n => n.type === 'button' && normText(n) === 'Retry')
+      assert.ok(retryForMsg2, 'L2i (200 race): Retry button stays available for msg2')
+      retryForMsg2.props.onClick()
+      const treeAfterMsg2 = await mRace200.settle()
+      assert.equal(
+        mRace200.fetchCalls.filter(c => c.url === `/api/wallet/precheck?messageId=${WIDE_B}`).length,
+        1,
+        'L2i (200 race): second Retry checks exact msg2 ID',
+      )
+      assert.equal(mRace200.getQuota().missingReceipt, false, 'L2i (200 race): msg2 200 clears missingReceipt')
+      assert.equal(mRace200.getQuota().capped, false, 'L2i (200 race): msg2 200 clears capped')
+      assert.match(normText(treeAfterMsg2), /Plan credits left: 3,800 credits/, 'L2i (200 race): restores spendable credits after msg2 resolves')
+
+      // 7e-2: msg1 missing -> start recheck(msg1) -> msg2 goes missing -> msg1 resolves 402 wallet_capped ->
+      //       MUST keep missingReceipt=true with msg2 remembered until msg2 itself resolves!
+      let resolveMsgCPrecheck
+      const msgCPrecheckPromise = new Promise(r => { resolveMsgCPrecheck = r })
+      let race402Capped = false
+      const mRace402 = await mountStripWithUseQuota({
+        env: RECEIPTS_ENV_ON,
+        messageId: WIDE_C,
+        fetchImpl: async (url) => {
+          if (url === '/api/usage/quota') {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => (race402Capped ? QUOTA_FIXTURES.spentPlanEmptyWallet : QUOTA_FIXTURES.emptyWalletActivePlan),
+            }
+          }
+          if (url === '/api/wallet/debit') {
+            return {
+              ok: false,
+              status: 409,
+              json: async () => ({ code: 'missing_turn_receipt', refreshOnly: true, receiptFound: false, blocked: true }),
+            }
+          }
+          if (url === `/api/wallet/precheck?messageId=${WIDE_C}`) {
+            return msgCPrecheckPromise
+          }
+          if (url === `/api/wallet/precheck?messageId=${WIDE_D}`) {
+            return {
+              ok: false,
+              status: 402,
+              json: async () => ({ code: 'wallet_capped', ok: false, checked: true, capped: true, quota: QUOTA_FIXTURES.spentPlanEmptyWallet }),
+            }
+          }
+          throw new Error(`unexpected fetch ${url}`)
+        },
+      })
+      const first402Promise = mRace402.getQuota().recheckMissingReceipt()
+      await mRace402.setTurn(WIDE_D, 2750)
+      race402Capped = true
+      resolveMsgCPrecheck({
+        ok: false,
+        status: 402,
+        json: async () => ({ code: 'wallet_capped', ok: false, checked: true, capped: true, quota: QUOTA_FIXTURES.spentPlanEmptyWallet }),
+      })
+      const first402Outcome = await first402Promise
+      const treeAfterC = await mRace402.settle()
+      assert.equal(first402Outcome.code, 'missing_turn_receipt', 'L2i (402 race): stale msg1 402 preserves missing_turn_receipt for msg2')
+      assert.equal(mRace402.getQuota().missingReceipt, true, 'L2i (402 race): stale msg1 402 MUST keep missingReceipt=true for msg2')
+      assert.match(normText(treeAfterC), /Usage unavailable/, 'L2i (402 race): keeps Retry available for msg2')
+
+      // Retry checks msg2 -> 402 wallet_capped clears missingReceipt and transitions to Monthly limit reached!
+      allNodes(treeAfterC).find(n => n.type === 'button' && normText(n) === 'Retry').props.onClick()
+      const treeAfterD = await mRace402.settle()
+      assert.equal(
+        mRace402.fetchCalls.filter(c => c.url === `/api/wallet/precheck?messageId=${WIDE_D}`).length,
+        1,
+        'L2i (402 race): Retry checks msg2 ID',
+      )
+      assert.equal(mRace402.getQuota().missingReceipt, false, 'L2i (402 race): msg2 402 clears missingReceipt')
+      assert.equal(mRace402.getQuota().capped, true, 'L2i (402 race): msg2 402 keeps capped=true')
+      assert.match(normText(treeAfterD), /Monthly limit reached/, 'L2i (402 race): transitions to Monthly limit reached after msg2 settles')
+
+      ok(true, 'L2i (CA2-2563 §B.3): stale msg1 200/402 precheck never clears a newer missing msg2; Retry stays available and clears msg2 on resolution')
+    }
   }
 
   // ---------------------------------------------------------------------------

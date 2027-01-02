@@ -221,12 +221,12 @@ export function useQuota(
     if (!isStudioServerTurnReceiptsClientOn() || !missingReceiptRef.current) return { ok: true }
     if (recheckInFlightRef.current) return recheckInFlightRef.current
     const run = (async (): Promise<{ ok: boolean; code?: string }> => {
-      const pendingId = missingReceiptMessageIdRef.current
+      const requestedMessageId = missingReceiptMessageIdRef.current
       const strictOn = isStudioBuildQuotaStrictClientOn()
       try {
         const url =
-          pendingId && WIDE_TOKEN_USAGE_MESSAGE_ID_RE.test(pendingId)
-            ? `/api/wallet/precheck?messageId=${encodeURIComponent(pendingId)}`
+          requestedMessageId && WIDE_TOKEN_USAGE_MESSAGE_ID_RE.test(requestedMessageId)
+            ? `/api/wallet/precheck?messageId=${encodeURIComponent(requestedMessageId)}`
             : "/api/wallet/precheck"
         const res = await fetch(url, { method: "GET", cache: "no-store" })
         const body = await res.json().catch(() => null)
@@ -235,11 +235,17 @@ export function useQuota(
             Boolean(body && typeof body === "object" && (body as { checked?: unknown }).checked === true && (body as { ok?: unknown }).ok === true)
           : res.status === 200 && Boolean(body && typeof body === "object" && (body as { ok?: unknown }).ok === true)
         if (precheckOk) {
+          if (missingReceiptMessageIdRef.current !== requestedMessageId) {
+            return { ok: false, code: "missing_turn_receipt" }
+          }
           missingReceiptRef.current = false
           missingReceiptMessageIdRef.current = null
           setMissingReceipt(false)
           setCapped(false)
           await refetch()
+          if (missingReceiptRef.current) {
+            return { ok: false, code: "missing_turn_receipt" }
+          }
           return { ok: true }
         }
         const code =
@@ -247,11 +253,14 @@ export function useQuota(
             ? ((body as { code: string }).code || undefined)
             : undefined
         if (res.status === 402 && body && typeof body === "object" && (body as { quota?: unknown }).quota) {
+          setStatus((body as { quota: QuotaStatus }).quota)
+          setCapped(true)
+          if (missingReceiptMessageIdRef.current !== requestedMessageId) {
+            return { ok: false, code: "missing_turn_receipt" }
+          }
           missingReceiptRef.current = false
           missingReceiptMessageIdRef.current = null
           setMissingReceipt(false)
-          setStatus((body as { quota: QuotaStatus }).quota)
-          setCapped(true)
           return { ok: false, code: code ?? "wallet_capped" }
         }
         missingReceiptRef.current = true
