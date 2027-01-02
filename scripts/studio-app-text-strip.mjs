@@ -159,6 +159,7 @@ export function stripAppText(rel, text) {
   if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-051-real-limit-strip\.mjs'\).*\n/gm, '') // PIECE-051-REAL-LIMIT
   if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-076-spendable-credits-strip\.mjs'\).*\n/gm, '') // PIECE-076-SPENDABLE-CREDITS
   if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-111-geometry-r2-strip\.mjs'\).*\n/gm, '') // PIECE-111-GEOMETRY-R2
+  if (rel === REGISTRY) text = stripJoinStudio3(rel, text) // JOIN3-STRIP
   if (rel === 'scripts/test-studio-chat-v2.mjs') text = undo118UploadFormats(rel, text) // PIECE-118-UPLOAD-FORMATS
   text = stripManualGeometry111R2Later(rel, text) // PIECE-111-GEOMETRY-R2
   text = stripSpendableCredits076Later(rel, text) // PIECE-076-SPENDABLE-CREDITS
@@ -166,7 +167,7 @@ export function stripAppText(rel, text) {
   text = stripStopCapability057Later(rel, text) // PIECE-057-STOP-CAPABILITY
   if (rel === 'app/api/director/ws-token/route.ts') text = undo047DirectorLocks(rel, text) // PIECE-047-DIRECTOR-LOCKS
   if (rel === PAGE) text = undo046BrandOwner(rel, text) // PIECE-046-BRAND-OWNER
-  if (rel === PAGE || rel === HOOK || rel === '.env.example' || rel === 'lib/studio-companion.ts') text = stripJoinStudio3(rel, text) // JOIN3-STRIP
+  if (rel === PAGE || rel === HOOK || rel === COMMANDS || rel === 'components/builder/chat-input.tsx' || rel === '.env.example' || rel === 'lib/studio-companion.ts') text = stripJoinStudio3(rel, text) // JOIN3-STRIP
   if (rel === 'package.json') text = text.replace(/^ {4}"test:studio-narration-extra": .*\n/gm, '') // NARRATION-EXTRA
   if (rel === '.env.example') text = text.replace(/\n# NARRATION: FACTS THAT ARE NOT ON THE SLIDE, AND NOTES ONCE \(OWNER-ROUTER[\s\S]*?\nNARRATION_NOTES_ONCE_ENABLED="false"\n/, '') // NARRATION-EXTRA
   if (rel === REGISTRY) return text.replace(/^.*import\('\.\/studio-app-text-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, Studio app text mark\b.*\n/gm, '')

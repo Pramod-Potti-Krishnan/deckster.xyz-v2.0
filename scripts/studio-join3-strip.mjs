@@ -1254,6 +1254,8 @@ export function stripJoinStudio3(rel, text) {
       .replace(/^.*import\('\.\/studio-055-notes-save-v2-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 055\b.*\n/gm, '')
       .replace(/^.*import\('\.\/studio-062-safe-refine-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 062\b.*\n/gm, '')
       .replace(/^.*import\('\.\/studio-063-safe-slide-menu-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 063\b.*\n/gm, '')
+      .replace(/^.*import\('\.\/studio-058-delete-deck-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 058\b.*\n/gm, '')
+      .replace(/^.*import\('\.\/studio-165-unpublish-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 165\b.*\n/gm, '')
       .replace(/^.*import\('\.\/studio-090-template-guard-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 090\b.*\n/gm, '')
       .replace(/^.*import\('\.\/studio-167-account-guards-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 167\b.*\n/gm, '')
       .replace(/^.*import\('\.\/studio-popups-safe-slide-error-toast-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Two Pop-ups\b.*\n/gm, '')
