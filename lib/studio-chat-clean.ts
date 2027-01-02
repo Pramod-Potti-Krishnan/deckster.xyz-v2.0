@@ -649,10 +649,12 @@ export function isBusyDraftReplyCompletion(message: { type?: unknown; payload?: 
   return BUSY_DRAFT_COMPLETION_FRAME_TYPES.has(message.type)
 }
 
+const BUSY_DRAFT_PENDING_SESSION = '__pending__'
+
 export function busyDraftScopeKey(accountId: string | null | undefined, sessionId: string | null | undefined): string | null {
   const account = typeof accountId === 'string' ? accountId.trim() : ''
-  const session = typeof sessionId === 'string' ? sessionId.trim() : ''
-  if (!account || !session) return null
+  if (!account) return null
+  const session = typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : BUSY_DRAFT_PENDING_SESSION
   return `${account}\0${session}`
 }
 
@@ -682,6 +684,35 @@ export class BusyDraftStore {
     if (!key) return
     if (draft) this.drafts.set(key, draft)
     else this.drafts.delete(key)
+  }
+
+  /** Migrate an in-progress draft when the same live chat receives its session id (null -> wsSessionId or wsSessionId -> dbSession.id). */
+  promoteSession(
+    accountId: string | null | undefined,
+    fromSessionId: string | null | undefined,
+    toSessionId: string | null | undefined,
+  ): string {
+    this.setAccount(accountId)
+    const fromKey = busyDraftScopeKey(accountId, fromSessionId)
+    const toKey = busyDraftScopeKey(accountId, toSessionId)
+    if (fromKey && toKey && fromKey !== toKey) {
+      const fromDraft = this.drafts.get(fromKey) ?? ''
+      const toDraft = this.drafts.get(toKey) ?? ''
+      if (fromDraft && !toDraft) {
+        this.drafts.set(toKey, fromDraft)
+        this.drafts.delete(fromKey)
+      }
+    }
+    return this.get(accountId, toSessionId)
+  }
+
+  clearIfMatches(accountId: string | null | undefined, sessionId: string | null | undefined, expectedDraft: string): void {
+    const account = typeof accountId === 'string' && accountId.trim() ? accountId.trim() : null
+    if (!account || this.activeAccount !== account) return
+    const key = busyDraftScopeKey(account, sessionId)
+    if (key && this.drafts.get(key) === expectedDraft) {
+      this.drafts.delete(key)
+    }
   }
 
   clearSession(accountId: string | null | undefined, sessionId: string | null | undefined): void {
