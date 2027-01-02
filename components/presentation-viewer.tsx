@@ -46,6 +46,7 @@ import {
   Tag,
   Pentagon,
   Upload,
+  History,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { features } from '@/lib/config'
@@ -129,7 +130,6 @@ import { FormatTextParams } from './text-format-popover'
 import { generateTableHTML } from './table-insert-popover'
 import { InsertChartParams, generateChartConfig } from './chart-picker-popover'
 import { ElementType, ElementProperties, BaseElementProperties, ChartType } from '@/types/elements'
-import { VersionHistoryPanel } from './version-history-panel'
 import { VersionHistoryPanelV2 } from './version-history-panel-v2' // VERSION-HISTORY-V2
 import { STUDIO_VERSION_HISTORY_V2_ENABLED, versionHistoryBridge } from '@/lib/studio-version-history-v2' // VERSION-HISTORY-V2
 import { onRestoreDraftRetained } from '@/lib/studio-version-history-v2'
@@ -5098,7 +5098,16 @@ export function PresentationViewer({
                     >
                       <Settings className="h-4 w-4 mr-2" /> Master…
                     </DropdownMenuItem>
-                    {studioShell && viewerIsReady && (strawmanPreviewUrl || finalPresentationUrl) && (
+                    {STUDIO_VERSION_HISTORY_V2_ENABLED && VIEWER_ORIGIN && !LAYOUT_URL_CONFIG_ERROR && approvedIframeNavigationUrl && viewerIsReady && (
+                      <DropdownMenuItem
+                        data-studio-show-version-history="true"
+                        onSelect={() => { if (!versionHistoryBridge.open()) setVersionHistoryV2Open(true) }}
+                        className="cursor-pointer whitespace-nowrap"
+                      >
+                        <History className="h-4 w-4 mr-2" /> Version history
+                      </DropdownMenuItem>
+                    )}
+                    {studioShell && viewerIsReady && (strawmanPreviewUrl || finalPresentationUrl) && !(STUDIO_VERSION_HISTORY_V2_ENABLED && Boolean(finalPresentationUrl) && !studioPartialArtifact) && (
                       <>
                         <DropdownMenuSeparator />
                         <DropdownMenuLabel>Version</DropdownMenuLabel>
@@ -5131,7 +5140,7 @@ export function PresentationViewer({
               />
 
               {/* Version switcher — only surfaces once a tagged strawman/final version exists */}
-              {!studioShell && viewerIsReady && (strawmanPreviewUrl || finalPresentationUrl) && (
+              {!studioShell && viewerIsReady && (strawmanPreviewUrl || finalPresentationUrl) && !(STUDIO_VERSION_HISTORY_V2_ENABLED && Boolean(finalPresentationUrl) && !studioPartialArtifact) && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <button
@@ -5589,12 +5598,6 @@ export function PresentationViewer({
       )}
 
       {/* Version History Panel */}
-      {VIEWER_ORIGIN && !LAYOUT_URL_CONFIG_ERROR && <VersionHistoryPanel
-        isOpen={showVersionHistory && !buildMutating}
-        onClose={() => setShowVersionHistory(false)}
-        iframeRef={iframeRef}
-        viewerOrigin={VIEWER_ORIGIN}
-      />}
       {STUDIO_VERSION_HISTORY_V2_ENABLED && VIEWER_ORIGIN && !LAYOUT_URL_CONFIG_ERROR && <VersionHistoryPanelV2 isOpen={versionHistoryV2Open} onClose={() => setVersionHistoryV2Open(false)} iframeRef={iframeRef} viewerOrigin={VIEWER_ORIGIN} deckKey={approvedIframeNavigationUrl} building={studioBuildGuardEnabled ? buildMutating : Boolean(isGenerating)} buildingReason={studioBuildGuardEnabled ? BUILD_MUTATING_REASON : undefined} canRestore={studioBuildGuardEnabled ? () => !isBuildMutatingRef.current : undefined} studio={studioShell} />}{/* VERSION-HISTORY-V2: the profile menu opens it; the old panel above stays unreachable */}
 
       {/* Presentation Settings Panel (Footer, Logo) */}

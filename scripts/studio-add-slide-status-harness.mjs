@@ -46,6 +46,7 @@ export function loadLibs({ env = {}, sources = {} } = {}) {
   const add = load(src('lib/studio-add-slide-v2.ts'), { env })
   const regenerate = load(src('lib/studio-add-slide-v2-regenerate.ts'), { env })
   const status = load(src('lib/studio-add-slide-status.ts'), { env })
+  const versionHistoryV2 = load(src('lib/studio-version-history-v2.ts'), { env })
   const async_ = load(src('lib/slide-compose-async.ts'), { env })
   const submit = load(src('lib/studio-add-slide-v2-submit.ts'), { env, imports: {
     '@/lib/slide-compose-async': async_,
@@ -53,7 +54,7 @@ export function loadLibs({ env = {}, sources = {} } = {}) {
     '@/components/slide-generation-panel/compose-helpers': load(src('components/slide-generation-panel/compose-helpers.ts'), { env }),
     '@/lib/studio-add-slide-v2': add,
   } })
-  return { add, regenerate, status, async: async_, submit }
+  return { add, regenerate, status, versionHistoryV2, async: async_, submit }
 }
 
 // ---------------------------------------------------------------- the panel under a tiny hooks runtime
@@ -89,6 +90,7 @@ export function loadPanel(source, libs, { realIcons = false } = {}) {
     'lucide-react': { Layout: icon('Layout'), Plus: icon('Plus'), RefreshCw: icon('RefreshCw'), Sparkles: icon('Sparkles'), Square: icon('Square'), X: icon('X') },
     '@/lib/utils': { cn: (...a) => a.filter(Boolean).join(' ') }, '@/lib/theme-builder': { FALLBACK_THEME_PRESETS: [] },
     '@/lib/studio-add-slide-v2': libs.add, '@/lib/studio-add-slide-v2-regenerate': libs.regenerate,
+    '@/lib/studio-version-history-v2': libs.versionHistoryV2,
     '@/lib/studio-panel-eyebrow': { slidePanelEyebrow: () => ({ label: '', detail: '' }) }, '@/components/studio-panel-eyebrow': { StudioPanelEyebrow: () => null }, // PASS2B G29: off here
     '@/components/builder/studio-panels.css': {}, './studio-add-slide-v2.css': {},
   } })

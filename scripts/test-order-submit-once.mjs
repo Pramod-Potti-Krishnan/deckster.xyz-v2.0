@@ -24,6 +24,7 @@ import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { SUBMIT_ONCE_056_FILES, SUBMIT_ONCE_056_PAIRS, stripSubmitOnce056 } from './studio-056-submit-once-strip.mjs'
+import { stripSafeRefine062Later } from './studio-062-safe-refine-strip.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -346,6 +347,7 @@ function mountSlidePanel({
     '@/lib/studio-goto-new-slide': { STUDIO_GOTO_NEW_SLIDE_ENABLED: false },
     '@/lib/studio-panel-eyebrow': { slidePanelEyebrow: () => ({ label: '', detail: '' }) },
     '@/components/studio-panel-eyebrow': { StudioPanelEyebrow: () => null },
+    '@/lib/studio-version-history-v2': { STUDIO_VERSION_HISTORY_V2_ENABLED: false, versionHistoryBridge: { isAvailable: () => false, subscribe: () => () => {}, open: () => false } },
     '@/components/generation-panel/shared/generation-input': genInputMod,
     '@/components/generation-panel/shared/collapsible-section': { CollapsibleSection: 'CollapsibleSection' },
     'lucide-react': iconProxy,
@@ -611,6 +613,7 @@ function mountAddSlideV2({
       '@/lib/studio-add-slide-v2-regenerate': addV2RegenLib,
       '@/lib/studio-panel-eyebrow': { slidePanelEyebrow: () => ({ label: '', detail: '' }) },
       '@/components/studio-panel-eyebrow': { StudioPanelEyebrow: () => null },
+      '@/lib/studio-version-history-v2': { STUDIO_VERSION_HISTORY_V2_ENABLED: false, versionHistoryBridge: { isAvailable: () => false, subscribe: () => () => {}, open: () => false } },
       '@/components/builder/studio-panels.css': {},
       './studio-add-slide-v2.css': {},
     },
@@ -1608,7 +1611,8 @@ function runStripHelperSuite() {
   check(assert.deepEqual, SUBMIT_ONCE_056_FILES, [ADD_SLIDE_V2_PATH, SLIDE_PANEL_PATH], 'helper targets exact two 056 files')
   check(assert.equal, stripSubmitOnce056('app/builder/page.tsx', 'unchanged'), 'unchanged', 'non-056 file passes through untouched')
 
-  for (const [rel, currentSrc] of [[ADD_SLIDE_V2_PATH, ADD_SLIDE_V2_SRC], [SLIDE_PANEL_PATH, SLIDE_PANEL_SRC]]) {
+  for (const [rel, diskSrc] of [[ADD_SLIDE_V2_PATH, ADD_SLIDE_V2_SRC], [SLIDE_PANEL_PATH, SLIDE_PANEL_SRC]]) {
+    const currentSrc = stripSafeRefine062Later(rel, diskSrc)
     const recovered = stripSubmitOnce056(rel, currentSrc)
     check(assert.notEqual, recovered, currentSrc, `${rel}: helper reverses 056 hunks`)
     check(assert.equal, recovered.includes('submitLockRef'), false, `${rel}: no submitLockRef remains after inverse`)
