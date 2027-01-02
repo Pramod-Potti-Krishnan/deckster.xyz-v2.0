@@ -116,6 +116,30 @@ const CLEANUP_PENDING_ERROR = 'Old access may still work. Retry removal.'
 const LINK_STILL_OPEN_CODE = 'LINK_STILL_OPEN'
 const LINK_STILL_OPEN_ERROR = 'The link is still open. Please try again.'
 
+type LinkStillOpenTarget = {
+  sessionId: string
+  id: string
+  slug: string
+  snapshotPresentationId: string
+  version: number
+}
+
+const matchesLinkStillOpenTarget = (
+  deck: SerializedPublishedDeck | null | undefined,
+  target: LinkStillOpenTarget | null,
+  currentSessionId?: string,
+): boolean =>
+  Boolean(
+    deck &&
+      !deck.revokedAt &&
+      target &&
+      (currentSessionId === undefined || target.sessionId === currentSessionId) &&
+      deck.id === target.id &&
+      deck.slug === target.slug &&
+      deck.snapshotPresentationId === target.snapshotPresentationId &&
+      deck.version === target.version
+  )
+
 export interface PublishControlsProps {
   /** ChatSession id — the publish record key */
   sessionId: string | null
@@ -271,13 +295,40 @@ export function PublishDialog({
   const [savingField, setSavingField] = useState<SettingsField | null>(null)
   const [isRotating, setIsRotating] = useState(false)
   const [isUnpublishing, setIsUnpublishing] = useState(false)
-  const [linkStillOpen, setLinkStillOpen] = useState(false)
+  const [linkStillOpenTarget, setLinkStillOpenTargetState] = useState<LinkStillOpenTarget | null>(null)
+  const linkStillOpenTargetRef = React.useRef<LinkStillOpenTarget | null>(null)
+  const currentRecordRef = React.useRef<SerializedPublishedDeck | null>(record)
+  currentRecordRef.current = record
+  const currentSessionIdRef = React.useRef(sessionId)
+  currentSessionIdRef.current = sessionId
+  const setLinkStillOpenTarget = useCallback(
+    (
+      next:
+        | LinkStillOpenTarget
+        | null
+        | ((prev: LinkStillOpenTarget | null) => LinkStillOpenTarget | null),
+    ) => {
+      if (typeof next === 'function') {
+        const resolved = next(linkStillOpenTargetRef.current)
+        linkStillOpenTargetRef.current = resolved
+        setLinkStillOpenTargetState(resolved)
+        return
+      }
+      linkStillOpenTargetRef.current = next
+      setLinkStillOpenTargetState(next)
+    },
+    [],
+  )
   const [isRetryingCleanup, setIsRetryingCleanup] = useState(false)
   const [cleanupPending, setCleanupPending] = useState(false)
   const [confirmUnpublish, setConfirmUnpublish] = useState(false)
   const [confirmRotate, setConfirmRotate] = useState(false)
 
   const isLive = Boolean(record && !record.revokedAt)
+  const activeLinkStillOpenTarget =
+    isLive && matchesLinkStillOpenTarget(record, linkStillOpenTarget, sessionId)
+      ? linkStillOpenTarget
+      : null
   const isStale = staleness === 'stale'
   const busy = isPublishing || savingField !== null || isRotating || isUnpublishing || isRetryingCleanup
   // NEXT_PUBLIC_STUDIO_P2_PUBLISH (PUB-11): question counts and narration state of the live copy. Flag off: no request, nothing returned.
@@ -298,17 +349,19 @@ export function PublishDialog({
       setAllowPptx(true)
       setPasscode('')
       setCleanupPending(false)
-      setLinkStillOpen(false)
+      setLinkStillOpenTarget(null)
       setConfirmUnpublish(false)
       setConfirmRotate(false)
       return
     }
-    if (deck.revokedAt) setLinkStillOpen(false)
+    setLinkStillOpenTarget((prev) =>
+      matchesLinkStillOpenTarget(deck, prev, currentSessionIdRef.current) ? prev : null
+    )
     setVisibility((deck.visibility as PublishVisibility) || 'unlisted')
     setAllowPdf(deck.allowPdf)
     setAllowPptx(deck.allowPptx)
     setPasscode('')
-  }, [])
+  }, [setLinkStillOpenTarget])
 
   // Load the current publish state whenever the dialog opens, in TWO decoupled
   // passes — because the two facts have completely different failure costs.
@@ -336,12 +389,13 @@ export function PublishDialog({
     if (!open) {
       setConfirmUnpublish(false)
       setConfirmRotate(false)
-      setLinkStillOpen(false)
+      setLinkStillOpenTarget(null)
       return
     }
     let cancelled = false
     setIsLoading(true)
     setLoadError(false)
+    setLinkStillOpenTarget(null)
     setStaleness('checking')
     setCurrentSlideCount(null)
 
@@ -405,7 +459,7 @@ export function PublishDialog({
     return () => {
       cancelled = true
     }
-  }, [open, sessionId, reloadToken, syncFormFromRecord])
+  }, [open, sessionId, reloadToken, syncFormFromRecord, setLinkStillOpenTarget])
 
   // A revoked record keeps its passcode hash, so republishing a restricted
   // deck doesn't require re-entering one
@@ -447,12 +501,15 @@ export function PublishDialog({
   const applySavedRecord = useCallback(
     (deck: SerializedPublishedDeck, sent: Record<string, unknown>) => {
       setRecord(deck)
+      setLinkStillOpenTarget((prev) =>
+        matchesLinkStillOpenTarget(deck, prev, currentSessionIdRef.current) ? prev : null
+      )
       if (sent.visibility !== undefined) setVisibility(deck.visibility as PublishVisibility)
       if (sent.allowPdf !== undefined) setAllowPdf(deck.allowPdf)
       if (sent.allowPptx !== undefined) setAllowPptx(deck.allowPptx)
       if (sent.passcode !== undefined) setPasscode('')
     },
-    []
+    [setLinkStillOpenTarget]
   )
 
   /**
@@ -718,6 +775,7 @@ export function PublishDialog({
       const deck = published.deck as SerializedPublishedDeck
       const publishCleanupPending = published.snapshotDeleted === false
       setRecord(deck)
+      setLinkStillOpenTarget(null)
       syncFormFromRecord(deck)
       setCleanupPending(publishCleanupPending)
       setStaleness(stalenessAfterResnapshot(deck))
@@ -747,7 +805,12 @@ export function PublishDialog({
         ),
       })
       const settled = await settings.json().catch(() => ({}))
-      if (settings.ok && settled?.deck) setRecord(settled.deck)
+      if (settings.ok && settled?.deck) {
+        setRecord(settled.deck)
+        setLinkStillOpenTarget((prev) =>
+          matchesLinkStillOpenTarget(settled.deck, prev, currentSessionIdRef.current) ? prev : null
+        )
+      }
       update(1, settings.ok ? { status: 'done' } : { status: 'failed', detail: settled?.error })
 
       if (!STUDIO_SILENT_PUBLISH_ENABLED && steps[2]?.status === 'pending') {
@@ -829,7 +892,7 @@ export function PublishDialog({
     } finally {
       setIsPublishing(false)
     }
-  }, [sessionId, syncFormFromRecord, toast])
+  }, [sessionId, syncFormFromRecord, setLinkStillOpenTarget, toast])
 
 
   /**
@@ -866,7 +929,7 @@ export function PublishDialog({
       }
       if (!data?.deck) throw new Error('The server did not return the rotated deck')
       setRecord(data.deck)
-      setLinkStillOpen(false)
+      setLinkStillOpenTarget(null)
       setConfirmRotate(false)
       if (data.frozenCopy !== true) {
         // Legacy re-snapshot rotate (STUDIO_FROZEN_ROTATION_ENABLED OFF):
@@ -899,14 +962,21 @@ export function PublishDialog({
     } finally {
       setIsRotating(false)
     }
-  }, [record, toast])
+  }, [record, setLinkStillOpenTarget, toast])
 
   const applyUnpublishResponse = useCallback(
     async (targetRecord: SerializedPublishedDeck, response: Response) => {
       const data = await response.json().catch(() => ({}))
+      if (currentSessionIdRef.current !== sessionId) return
       if (!response.ok) {
         if (data?.code === LINK_STILL_OPEN_CODE) {
-          setLinkStillOpen(true)
+          setLinkStillOpenTarget({
+            sessionId,
+            id: targetRecord.id,
+            slug: targetRecord.slug,
+            snapshotPresentationId: targetRecord.snapshotPresentationId,
+            version: targetRecord.version,
+          })
           setConfirmUnpublish(false)
           return
         }
@@ -917,11 +987,12 @@ export function PublishDialog({
         !returnedDeck ||
         !returnedDeck.revokedAt ||
         returnedDeck.id !== targetRecord.id ||
-        returnedDeck.slug !== targetRecord.slug
+        returnedDeck.slug !== targetRecord.slug ||
+        returnedDeck.snapshotPresentationId !== targetRecord.snapshotPresentationId
       ) {
         throw new Error('Could not confirm that the link was closed. Please try again.')
       }
-      setLinkStillOpen(false)
+      setLinkStillOpenTarget(null)
       setRecord(returnedDeck)
       // No live copy left to compare against; the verdict is simply not applicable.
       setStaleness('unknown')
@@ -941,7 +1012,7 @@ export function PublishDialog({
         })
       }
     },
-    [toast]
+    [sessionId, setLinkStillOpenTarget, toast]
   )
 
   const handleUnpublish = useCallback(async () => {
@@ -962,7 +1033,16 @@ export function PublishDialog({
   }, [record, applyUnpublishResponse, toast])
 
   const handleRetryUnpublish = useCallback(async () => {
-    if (!record) return
+    const target = linkStillOpenTargetRef.current
+    const currentRecord = currentRecordRef.current
+    if (
+      !target ||
+      !matchesLinkStillOpenTarget(currentRecord, target, sessionId) ||
+      currentSessionIdRef.current !== sessionId
+    ) {
+      setLinkStillOpenTarget(null)
+      return
+    }
     setIsUnpublishing(true)
     try {
       const stateRes = await fetch(`/api/publish/by-session/${sessionId}`)
@@ -970,6 +1050,12 @@ export function PublishDialog({
         throw new Error('Failed to refresh publish status')
       }
       const stateData = await stateRes.json().catch(() => ({}))
+      if (
+        currentSessionIdRef.current !== sessionId ||
+        linkStillOpenTargetRef.current !== target
+      ) {
+        return
+      }
       const freshDeck = (stateData?.deck ?? null) as SerializedPublishedDeck | null
       const pendingCleanup = Boolean(
         stateData?.snapshotDeleted === false ||
@@ -979,23 +1065,25 @@ export function PublishDialog({
         setRecord(freshDeck)
         syncFormFromRecord(freshDeck)
         setCleanupPending(Boolean(freshDeck && pendingCleanup))
-        setLinkStillOpen(false)
+        setLinkStillOpenTarget(null)
         setStaleness('unknown')
         return
       }
-      if (
-        freshDeck.id !== record.id ||
-        freshDeck.slug !== record.slug ||
-        freshDeck.snapshotPresentationId !== record.snapshotPresentationId
-      ) {
+      if (!matchesLinkStillOpenTarget(freshDeck, target, sessionId)) {
         setRecord(freshDeck)
         syncFormFromRecord(freshDeck)
         setCleanupPending(Boolean(pendingCleanup))
-        setLinkStillOpen(false)
+        setLinkStillOpenTarget(null)
         return
       }
       setRecord(freshDeck)
       const response = await fetch(`/api/publish/${freshDeck.slug}`, { method: 'DELETE' })
+      if (
+        currentSessionIdRef.current !== sessionId ||
+        linkStillOpenTargetRef.current !== target
+      ) {
+        return
+      }
       await applyUnpublishResponse(freshDeck, response)
     } catch (error) {
       toast({
@@ -1006,7 +1094,7 @@ export function PublishDialog({
     } finally {
       setIsUnpublishing(false)
     }
-  }, [record, sessionId, syncFormFromRecord, applyUnpublishResponse, toast])
+  }, [sessionId, syncFormFromRecord, applyUnpublishResponse, setLinkStillOpenTarget, toast])
 
   const handleRetryCleanup = useCallback(async () => {
     if (!record) return
@@ -1325,7 +1413,7 @@ export function PublishDialog({
     </div>
   )
 
-  const linkStillOpenNotice = linkStillOpen && isLive && (
+  const linkStillOpenNotice = activeLinkStillOpenTarget && (
     <div
       role="alert"
       data-publish-link-still-open="true"

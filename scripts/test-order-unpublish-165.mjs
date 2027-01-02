@@ -1250,7 +1250,7 @@ await section('7. components/publish-dialog.tsx: LINK_STILL_OPEN persistent warn
     for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r))
   }
 
-  function mountDialog(fetchHandler) {
+  function mountDialog(fetchHandler, { env = {} } = {}) {
     const toasts = []
     let states = []
     let refs = []
@@ -1306,7 +1306,7 @@ await section('7. components/publish-dialog.tsx: LINK_STILL_OPEN persistent warn
 
     const iconProxy = new Proxy({}, { get: (_t, name) => `Icon_${String(name)}` })
     const mod = loadModule('components/publish-dialog.tsx', {
-      env: {}, // ZERO client switch!
+      env, // ZERO client switch for Piece 165!
       globals: { fetch: fetchHandler },
       deps: {
         react: reactStub,
@@ -1339,9 +1339,10 @@ await section('7. components/publish-dialog.tsx: LINK_STILL_OPEN persistent warn
     })
 
     const props = { open: true, onOpenChange: () => {}, sessionId: 'sess-165', deckTitle: 'Board Review Deck', slideCount: 6 }
-    const render = () => {
+    const render = (overrideProps = {}) => {
+      Object.assign(props, overrideProps)
       cursor = 0
-      const tree = mod.PublishDialog(props)
+      const tree = mod.PublishDialog({ ...props })
       while (pendingEffects.length > 0) pendingEffects.shift()()
       return tree
     }
@@ -1538,6 +1539,7 @@ await section('7. components/publish-dialog.tsx: LINK_STILL_OPEN persistent warn
     ['200 with revokedAt: null', { deck: { ...liveSerialized, revokedAt: null }, snapshotDeleted: true }],
     ['200 with missing deck', { ok: true, snapshotDeleted: true }],
     ['200 with mismatched slug', { deck: { ...liveSerialized, slug: 'other-slug', revokedAt: '2027-01-02T16:00:00Z' }, snapshotDeleted: true }],
+    ['200 with mismatched snapshotPresentationId', { deck: { ...liveSerialized, snapshotPresentationId: 'snap-other', revokedAt: '2027-01-02T16:00:00Z' }, snapshotDeleted: true }],
   ]) {
     const ui = mountDialog(async (url, init = {}) => {
       const m = (init.method || 'GET').toUpperCase()
@@ -1576,6 +1578,278 @@ await section('7. components/publish-dialog.tsx: LINK_STILL_OPEN persistent warn
     await tick(); tree = ui.render()
     assert.equal(flat(tree).some((n) => n.props?.['data-publish-link-still-open'] === 'true'), false)
     assert.ok(ui.toasts.some((t) => t.title === 'Failed to unpublish'))
+  }
+
+  // 7f. D1 regression: In-dialog Republish after LINK_STILL_OPEN clears alert AND never lets Try again revoke the new republished snapshot!
+  {
+    const calls = []
+    let currentDeck = { ...liveSerialized }
+    const repubDeck = {
+      ...liveSerialized,
+      snapshotPresentationId: 'snap-repub-v2',
+      republishedAt: '2027-01-02T17:00:00.000Z',
+      version: 4,
+      revokedAt: null,
+    }
+    const settledDeck = { ...repubDeck, version: 5 }
+    const ui = mountDialog(async (url, init = {}) => {
+      const m = (init.method || 'GET').toUpperCase()
+      calls.push([m, String(url)])
+      if (String(url).includes('checkStale=1')) {
+        return { ok: true, status: 200, json: async () => ({ staleness: 'current', currentSlideCount: 6 }) }
+      }
+      if (String(url) === '/api/publish/by-session/sess-165') {
+        return { ok: true, status: 200, json: async () => ({ deck: currentDeck }) }
+      }
+      if (m === 'DELETE' && String(url) === '/api/publish/slug-165') {
+        if (currentDeck.snapshotPresentationId === 'snap-live') {
+          return { ok: false, status: 503, json: async () => ({ error: LINK_STILL_OPEN_MSG, code: LINK_STILL_OPEN_CODE }) }
+        }
+        currentDeck = { ...currentDeck, revokedAt: '2027-01-02T17:05:00.000Z', version: currentDeck.version + 1 }
+        return { ok: true, status: 200, json: async () => ({ deck: currentDeck, snapshotDeleted: true }) }
+      }
+      if (m === 'POST' && String(url) === '/api/publish') {
+        currentDeck = { ...repubDeck }
+        return { ok: true, status: 200, json: async () => ({ deck: currentDeck, snapshotDeleted: true }) }
+      }
+      if (m === 'PATCH' && String(url) === '/api/publish/slug-165') {
+        currentDeck = { ...settledDeck }
+        return { ok: true, status: 200, json: async () => ({ deck: currentDeck, snapshotDeleted: true }) }
+      }
+      throw new Error(`Unexpected ${m} ${url}`)
+    })
+
+    ui.render(); await tick(); let tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).trim() === 'Unpublish').props.onClick()
+    tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')).props.onClick()
+    await tick(); tree = ui.render()
+
+    const alertBefore = flat(tree).find((n) => n.props?.['data-publish-link-still-open'] === 'true')
+    assert.ok(alertBefore, '7f: LINK_STILL_OPEN alert renders on snap-live before Republish')
+    const staleTryAgain = flat(alertBefore).find((n) => n.type === 'Button' && textOf(n).includes('Try again')).props.onClick
+
+    // Open Republish wizard in the SAME open dialog and publish snap-repub-v2
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Republish')).props.onClick()
+    tree = ui.render()
+    const wizard = flat(tree).find((n) => n.type === 'PublishWizard')
+    assert.ok(wizard, '7f: PublishWizard rendered for in-dialog Republish')
+    await wizard.props.onPublish({
+      visibility: 'unlisted',
+      allowPdf: true,
+      allowPptx: true,
+      qaEnabled: false,
+      qaAutoAnswer: false,
+      narrationEnabled: false,
+      writeScript: false,
+      recordNarration: false,
+    })
+    await tick(); tree = ui.render()
+    flat(tree).find((n) => n.type === 'PublishWizard').props.onCancel()
+    tree = ui.render()
+
+    assert.equal(
+      flat(tree).some((n) => n.props?.['data-publish-link-still-open'] === 'true'),
+      false,
+      '7f: stale LINK_STILL_OPEN alert MUST be cleared after in-dialog Republish to snap-repub-v2',
+    )
+    const beforeStaleClick = calls.length
+    await staleTryAgain()
+    await tick(); tree = ui.render()
+    assert.deepEqual(
+      calls.slice(beforeStaleClick),
+      [],
+      '7f: invoking stale Try again after in-dialog Republish MUST NOT send DELETE on snap-repub-v2',
+    )
+    assert.equal(currentDeck.revokedAt, null, '7f: newly republished snap-repub-v2 MUST remain live')
+  }
+
+  // 7g. D1 regression: In-dialog 052 access-change snapshot swap after LINK_STILL_OPEN clears alert & blocks stale Try again
+  {
+    const calls = []
+    let currentDeck = { ...liveSerialized }
+    const swappedDeck = {
+      ...liveSerialized,
+      visibility: 'public',
+      snapshotPresentationId: 'snap-swapped-052',
+      version: 4,
+      revokedAt: null,
+    }
+    const ui = mountDialog(async (url, init = {}) => {
+      const m = (init.method || 'GET').toUpperCase()
+      calls.push([m, String(url)])
+      if (String(url).includes('checkStale=1')) {
+        return { ok: true, status: 200, json: async () => ({ staleness: 'current', currentSlideCount: 6 }) }
+      }
+      if (String(url) === '/api/publish/by-session/sess-165') {
+        return { ok: true, status: 200, json: async () => ({ deck: currentDeck }) }
+      }
+      if (m === 'DELETE' && String(url) === '/api/publish/slug-165') {
+        if (currentDeck.snapshotPresentationId === 'snap-live') {
+          return { ok: false, status: 503, json: async () => ({ error: LINK_STILL_OPEN_MSG, code: LINK_STILL_OPEN_CODE }) }
+        }
+        currentDeck = { ...currentDeck, revokedAt: '2027-01-02T17:10:00.000Z', version: currentDeck.version + 1 }
+        return { ok: true, status: 200, json: async () => ({ deck: currentDeck, snapshotDeleted: true }) }
+      }
+      if (m === 'PATCH' && String(url) === '/api/publish/slug-165') {
+        currentDeck = { ...swappedDeck }
+        return { ok: true, status: 200, json: async () => ({ deck: currentDeck, snapshotDeleted: true }) }
+      }
+      throw new Error(`Unexpected ${m} ${url}`)
+    })
+
+    ui.render(); await tick(); let tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).trim() === 'Unpublish').props.onClick()
+    tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')).props.onClick()
+    await tick(); tree = ui.render()
+
+    const alertBefore = flat(tree).find((n) => n.props?.['data-publish-link-still-open'] === 'true')
+    assert.ok(alertBefore, '7g: LINK_STILL_OPEN alert renders on snap-live before 052 visibility swap')
+    const staleTryAgain = flat(alertBefore).find((n) => n.type === 'Button' && textOf(n).includes('Try again')).props.onClick
+
+    const visSelect = flat(tree).find((n) => n.type === 'Select')
+    assert.ok(visSelect, '7g: visibility Select rendered')
+    visSelect.props.onValueChange('public')
+    await tick(); tree = ui.render()
+
+    assert.equal(
+      flat(tree).some((n) => n.props?.['data-publish-link-still-open'] === 'true'),
+      false,
+      '7g: stale LINK_STILL_OPEN alert MUST be cleared after in-dialog 052 snapshot swap',
+    )
+    const beforeStaleClick = calls.length
+    await staleTryAgain()
+    await tick(); tree = ui.render()
+    assert.deepEqual(
+      calls.slice(beforeStaleClick),
+      [],
+      '7g: stale Try again after 052 snapshot swap MUST NOT send DELETE on snap-swapped-052',
+    )
+    assert.equal(currentDeck.revokedAt, null, '7g: swapped snap-swapped-052 MUST remain live')
+  }
+
+  // 7h. D1 regression: sessionId switch while open={true} clears LINK_STILL_OPEN immediately (both on live load & loadError)
+  {
+    const calls = []
+    const otherSerialized = {
+      ...liveSerialized,
+      id: 'deck-other',
+      slug: 'slug-other',
+      sessionId: 'sess-other',
+      snapshotPresentationId: 'snap-other',
+      publicUrl: 'https://deckster.xyz/p/slug-other',
+      version: 1,
+    }
+    const ui = mountDialog(async (url, init = {}) => {
+      const m = (init.method || 'GET').toUpperCase()
+      calls.push([m, String(url)])
+      if (String(url).includes('checkStale=1')) {
+        return { ok: true, status: 200, json: async () => ({ staleness: 'current', currentSlideCount: 6 }) }
+      }
+      if (String(url) === '/api/publish/by-session/sess-165') {
+        return { ok: true, status: 200, json: async () => ({ deck: liveSerialized }) }
+      }
+      if (String(url) === '/api/publish/by-session/sess-other') {
+        return { ok: true, status: 200, json: async () => ({ deck: otherSerialized }) }
+      }
+      if (String(url) === '/api/publish/by-session/sess-err') {
+        return { ok: false, status: 500, json: async () => ({ error: 'boom' }) }
+      }
+      if (m === 'DELETE' && String(url) === '/api/publish/slug-165') {
+        return { ok: false, status: 503, json: async () => ({ error: LINK_STILL_OPEN_MSG, code: LINK_STILL_OPEN_CODE }) }
+      }
+      throw new Error(`Unexpected ${m} ${url}`)
+    })
+
+    ui.render(); await tick(); let tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).trim() === 'Unpublish').props.onClick()
+    tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')).props.onClick()
+    await tick(); tree = ui.render()
+
+    const alertBefore = flat(tree).find((n) => n.props?.['data-publish-link-still-open'] === 'true')
+    assert.ok(alertBefore, '7h: LINK_STILL_OPEN renders on sess-165')
+    const staleTryAgain = flat(alertBefore).find((n) => n.type === 'Button' && textOf(n).includes('Try again')).props.onClick
+
+    // Switch sessionId while open={true} — zero flash even on transition render AND cleared after load!
+    tree = ui.render({ sessionId: 'sess-other', deckTitle: 'Other Deck' })
+    assert.equal(
+      flat(tree).some((n) => n.props?.['data-publish-link-still-open'] === 'true'),
+      false,
+      '7h: LINK_STILL_OPEN MUST NOT flash on transition render when sessionId switches while open={true}',
+    )
+    await tick(); tree = ui.render()
+    assert.equal(
+      flat(tree).some((n) => n.props?.['data-publish-link-still-open'] === 'true'),
+      false,
+      '7h: LINK_STILL_OPEN MUST NOT leak onto sess-other after load completes',
+    )
+    const beforeStaleClick = calls.length
+    await staleTryAgain()
+    await tick(); tree = ui.render()
+    assert.deepEqual(
+      calls.slice(beforeStaleClick),
+      [],
+      '7h: stale Try again after sessionId switch MUST NOT send DELETE',
+    )
+
+    // Switch back to sess-165, trigger LINK_STILL_OPEN again, then switch to sess-err (load failure keeping previous record visible)
+    ui.render({ sessionId: 'sess-165', deckTitle: 'Board Review Deck' })
+    await tick(); tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).trim() === 'Unpublish').props.onClick()
+    tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')).props.onClick()
+    await tick(); tree = ui.render()
+    assert.ok(flat(tree).some((n) => n.props?.['data-publish-link-still-open'] === 'true'))
+    ui.render({ sessionId: 'sess-err', deckTitle: 'Err Deck' })
+    await tick(); tree = ui.render()
+    assert.equal(
+      flat(tree).some((n) => n.props?.['data-publish-link-still-open'] === 'true'),
+      false,
+      '7h: LINK_STILL_OPEN MUST stay cleared at load start even when switched session load errors',
+    )
+  }
+
+  // 7i. D1 regression: Try again compares freshDeck.version against captured linkStillOpenTarget (version bump -> 0 DELETEs!)
+  {
+    const calls = []
+    let bySessionNum = 0
+    const ui = mountDialog(async (url, init = {}) => {
+      const m = (init.method || 'GET').toUpperCase()
+      calls.push([m, String(url)])
+      if (String(url).includes('checkStale=1')) {
+        return { ok: true, status: 200, json: async () => ({ staleness: 'current' }) }
+      }
+      if (String(url) === '/api/publish/by-session/sess-165') {
+        bySessionNum += 1
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            deck: bySessionNum === 1 ? liveSerialized : { ...liveSerialized, version: liveSerialized.version + 1 },
+          }),
+        }
+      }
+      if (m === 'DELETE') {
+        return { ok: false, status: 503, json: async () => ({ error: LINK_STILL_OPEN_MSG, code: LINK_STILL_OPEN_CODE }) }
+      }
+      throw new Error(`Unexpected ${m} ${url}`)
+    })
+    ui.render(); await tick(); let tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).trim() === 'Unpublish').props.onClick()
+    tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')).props.onClick()
+    await tick(); tree = ui.render()
+    const beforeLen = calls.length
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Try again')).props.onClick()
+    await tick(); tree = ui.render()
+    assert.deepEqual(
+      calls.slice(beforeLen),
+      [['GET', '/api/publish/by-session/sess-165']],
+      '7i: version bump on authoritative refresh MUST clear alert with ZERO DELETE calls',
+    )
+    assert.equal(flat(tree).some((n) => n.props?.['data-publish-link-still-open'] === 'true'), false)
   }
 })
 
