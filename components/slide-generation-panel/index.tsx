@@ -248,15 +248,16 @@ export function SlideGenerationPanel({
   const [isGenerating, setIsGenerating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
+  const safeRefineEnabled = STUDIO_VERSION_HISTORY_V2_ENABLED && process.env.NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED === 'true'
   const [canRestorePreviousDeck, setCanRestorePreviousDeck] = useState(false)
   const [versionHistoryAvailable, setVersionHistoryAvailable] = useState(() =>
-    STUDIO_VERSION_HISTORY_V2_ENABLED ? versionHistoryBridge.isAvailable() : false,
+    safeRefineEnabled ? versionHistoryBridge.isAvailable() : false,
   )
   useEffect(() => {
-    if (!STUDIO_VERSION_HISTORY_V2_ENABLED) return
+    if (!safeRefineEnabled) return
     setVersionHistoryAvailable(versionHistoryBridge.isAvailable())
     return versionHistoryBridge.subscribe(() => setVersionHistoryAvailable(versionHistoryBridge.isAvailable()))
-  }, [])
+  }, [safeRefineEnabled])
   const [acceptedJobId, setAcceptedJobId] = useState<string | null>(null)
   const [needsInput, setNeedsInput] = useState<SlideComposeNeedsInputResult | null>(null)
   const [answers, setAnswers] = useState<Record<string, string>>({})
@@ -944,7 +945,7 @@ export function SlideGenerationPanel({
           <div data-studio-slide-generation-part={process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' ? 'result' : undefined} role={process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' ? 'status' : undefined} className="mx-3 mb-2 flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs text-emerald-700">
             <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
             <span>{successMessage}</span>
-            {STUDIO_VERSION_HISTORY_V2_ENABLED && canRestorePreviousDeck && versionHistoryAvailable && (
+            {safeRefineEnabled && canRestorePreviousDeck && versionHistoryAvailable && (
               <button
                 type="button"
                 onClick={() => { versionHistoryBridge.open() }}

@@ -125,14 +125,15 @@ export function AddSlideV2Panel<TTheme = unknown>({
   // nothing changed, which is what stops this settling.
   const [tracked, setTracked] = useState<{ jobId: string; status: AddSlideStatus | null } | null>(null)
   const [retrySent, setRetrySent] = useState<string | null>(null)
+  const safeRefineEnabled = STUDIO_VERSION_HISTORY_V2_ENABLED && process.env.NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED === 'true'
   const [versionHistoryAvailable, setVersionHistoryAvailable] = useState(() =>
-    STUDIO_VERSION_HISTORY_V2_ENABLED ? versionHistoryBridge.isAvailable() : false,
+    safeRefineEnabled ? versionHistoryBridge.isAvailable() : false,
   )
   useEffect(() => {
-    if (!STUDIO_VERSION_HISTORY_V2_ENABLED) return
+    if (!safeRefineEnabled) return
     setVersionHistoryAvailable(versionHistoryBridge.isAvailable())
     return versionHistoryBridge.subscribe(() => setVersionHistoryAvailable(versionHistoryBridge.isAvailable()))
-  }, [])
+  }, [safeRefineEnabled])
   const addStatus = statusSettings && tracked ? statusSettings.read(tracked.jobId, tracked.status) : null
   if (tracked && addStatus !== tracked.status) setTracked({ jobId: tracked.jobId, status: addStatus })
   const ids = useId()
@@ -427,7 +428,7 @@ export function AddSlideV2Panel<TTheme = unknown>({
               {regenRun.status === 'ready' && target.slideNumber === runSlideNumber && (
                 <p className="asv2-queued asv2-regenerated" role="status">
                   {`Regenerated. The new slide replaced slide ${runSlideNumber}. `}
-                  {STUDIO_VERSION_HISTORY_V2_ENABLED && versionHistoryAvailable && (
+                  {safeRefineEnabled && versionHistoryAvailable && (
                     <>
                       <button type="button" className="asv2-discard" disabled={disabled} onClick={() => { versionHistoryBridge.open() }}>Restore previous deck</button>
                       {' · '}
@@ -529,7 +530,7 @@ export function AddSlideV2Panel<TTheme = unknown>({
               <p className="asv2-queued asv2-status" role="status" data-add-slide-status="added">
                 {`Added as slide ${addStatus.slideNumber} · `}
                 <button type="button" className="asv2-discard" disabled={disabled} onClick={() => statusSettings?.goToSlide(addStatus.slideNumber - 1)}>Go to slide</button>
-                {STUDIO_VERSION_HISTORY_V2_ENABLED && versionHistoryAvailable && (
+                {safeRefineEnabled && versionHistoryAvailable && (
                   <>
                     {' · '}
                     <button type="button" className="asv2-discard" disabled={disabled} onClick={() => { versionHistoryBridge.open() }}>Restore previous deck</button>
