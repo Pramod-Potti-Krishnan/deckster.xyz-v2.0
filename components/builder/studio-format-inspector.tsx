@@ -83,6 +83,8 @@ const describeFailure = (error: unknown): string => {
   return 'Formatting change was not confirmed.'
 }
 export const STUDIO_FORMAT_NARROW_UX = process.env.NEXT_PUBLIC_STUDIO_FORMAT_NARROW_UX_ENABLED === 'true' // CHAT-GFM-FORMAT-UX
+/** Piece 105: NEXT_PUBLIC_STUDIO_SIMPLE_FORMAT_ENABLED (exact 'true', default off). Omits ThemeColors, range-only inline text controls (including Highlight), and unavailable Lock controls/notes in Format while retaining direct colour inputs, positioning, alignment, Unlock, and floating-toolbar guidance. */
+export const STUDIO_SIMPLE_FORMAT = process.env.NEXT_PUBLIC_STUDIO_SIMPLE_FORMAT_ENABLED === 'true'
 
 export function StudioFormatInspector(props: StudioFormatInspectorProps) {
   const latest = useRef(props)
@@ -124,6 +126,12 @@ export function StudioFormatInspector(props: StudioFormatInspectorProps) {
     const commands = target.kind === 'editable-text'
       ? [...STUDIO_FORMAT_COMMANDS.appearance, ...STUDIO_FORMAT_COMMANDS.arrange]
       : target.kind === 'textbox-shell' ? [...STUDIO_FORMAT_COMMANDS.box, ...STUDIO_FORMAT_COMMANDS.arrange] : STUDIO_FORMAT_COMMANDS.arrange
+    if (STUDIO_SIMPLE_FORMAT && action === 'lockElement' && params.locked !== false) {
+      return refuse('Locking elements is unavailable in Format.')
+    }
+    if (STUDIO_SIMPLE_FORMAT && (action === 'applyTextFormatCommand' || action === 'setTextHighlightColor')) {
+      return refuse('Select text on the slide and use the floating text toolbar for inline formatting.')
+    }
     if ((action === 'applyTextFormatCommand' || action === 'setTextHighlightColor') && (admitted.kind !== 'editable-text' || !admitted.textRangeOwner || admitted.textRangeOwner !== (target.kind === 'editable-text' ? target.textRangeOwner : null))) return refuse('The editable text selection must be confirmed before using this action.')
     if (!commands.includes(action as never) || !admitted.supportedCommands.includes(action as StudioFormatCommand)) {
       return refuse('This formatting command is not available for the selected element.')
@@ -180,7 +188,7 @@ function InspectorControls({ target, send, disabled, readRevision }: { readRevis
         </div>
         <div role="tabpanel" aria-label="Appearance" hidden={tab !== 'appearance'}>
           <CompactAppearance key={`appearance-${readRevision}`} target={target} send={send} disabled={disabled}/>
-          <ThemeColors key={`theme-${readRevision}`} target={target} send={send} disabled={disabled}/>
+          {!STUDIO_SIMPLE_FORMAT && <ThemeColors key={`theme-${readRevision}`} target={target} send={send} disabled={disabled}/>}
           {!boxTab && <BoxControls key={`box-${readRevision}`} target={{...target,box:target.box ?? {padding:target.formatting?.padding,backgroundColor:target.formatting?.backgroundColor}}} send={send} disabled={disabled}/>}
         </div>
         {boxTab && <div role="tabpanel" aria-label="Box" hidden={tab !== 'box'}>
@@ -191,7 +199,7 @@ function InspectorControls({ target, send, disabled, readRevision }: { readRevis
       {target.kind === 'textbox-shell' && <div role="tabpanel" aria-label="Appearance" hidden={tab !== 'appearance'}>
         <p className="px-4 pt-3 text-xs">Box properties affect the surrounding container. Text and artwork inside it keep their rendered appearance.</p>
         <BoxControls key={`box-${readRevision}`} target={target} send={send} disabled={disabled}/>
-        <ThemeColors key={`theme-${readRevision}`} target={target} send={send} disabled={disabled}/>
+        {!STUDIO_SIMPLE_FORMAT && <ThemeColors key={`theme-${readRevision}`} target={target} send={send} disabled={disabled}/>}
       </div>}
       <div role="tabpanel" aria-label="Arrange" hidden={tab !== 'arrange'}>
         {STUDIO_ARRANGE && (nativeProperties || studioArrangeNotYet(target)) ? <StudioArrange key={`arrange-${readRevision}`} target={target} properties={nativeProperties} send={send} disabled={disabled}/> : <>{/* STUDIO-ARRANGE: the Studio Arrange controls; otherwise the panel as it was */}
@@ -223,8 +231,10 @@ function CompactAppearance({ target, send, disabled }: { target: Extract<StudioF
     </select></label>
     <div className="grid grid-cols-2 gap-2"><label className="space-y-1 text-xs"><span>Weight</span><select aria-label="Text weight" className="w-full border px-2 py-1.5" value={draft.fontWeight} disabled={!allowed('setTextBoxFontWeight')} onChange={event=>{update('fontWeight',event.target.value);void call('setTextBoxFontWeight',{fontWeight:event.target.value})}}><option value="" disabled>Not read</option>{draft.fontWeight && !['400','500','600','700'].includes(draft.fontWeight) && <option value={draft.fontWeight}>{draft.fontWeight}</option>}{[['400','Regular'],['500','Medium'],['600','Semibold'],['700','Bold']].map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></label>
       <label className="space-y-1 text-xs"><span>Size (pt)</span><input aria-label="Text size" type="number" min={1} max={200} className="w-full border px-2 py-1.5" value={draft.fontSize} placeholder="Not read" disabled={!allowed('setTextBoxFontSize')} onChange={event=>update('fontSize',event.target.value)} onBlur={()=>{const value=parseInt(draft.fontSize,10);if(draft.fontSize !== fontSizeInPoints(target.formatting?.fontSize) && Number.isFinite(value)&&value>=1){update('fontSize',String(Math.min(value,200)));void call('setTextBoxFontSize',{fontSize:`${Math.min(value,200)}pt`})}}}/></label></div>
-    <div className="flex flex-wrap gap-1">{[['bold','Bold'],['italic','Italic'],['underline','Underline'],['strikeThrough','Strike'],['insertUnorderedList','Bullets'],['insertOrderedList','Numbered']].map(([command,label])=><button type="button" key={command} className="rounded-md border px-2 py-1.5 text-xs" disabled={!allowed('applyTextFormatCommand')} onClick={()=>void call('applyTextFormatCommand',{command})}>{label}</button>)}</div>
-    <div className="space-y-2">{[['color','Text color','setTextBoxColor'],['backgroundColor','Highlight','setTextHighlightColor'],['lineHeight','Line height','setTextBoxLineHeight']].map(([field,label,command])=><label key={field} className={STUDIO_FORMAT_NARROW_UX ? "flex min-w-0 items-center gap-1.5 text-xs" : "flex min-w-0 items-center gap-2 text-xs"}><span className={STUDIO_FORMAT_NARROW_UX ? "w-20 shrink-0 leading-tight" : "w-24 shrink-0"}>{label}</span><input type="text" aria-label={label} className="min-w-0 flex-1 border px-2 py-1.5" value={draft[field as keyof typeof draft]} placeholder="Not read" disabled={!allowed(command as StudioFormatCommand)} onChange={event=>update(field as keyof typeof draft,event.target.value)} onBlur={()=>{const value=draft[field as keyof typeof draft];if(value.trim() && value !== (target.formatting?.[field as 'color'|'backgroundColor'|'lineHeight'] ?? ''))void call(command as StudioFormatCommand,field==='lineHeight'?{lineHeight:value}:{color:value,themeBinding:null})}}/></label>)}</div>
+    {STUDIO_SIMPLE_FORMAT
+      ? <p className="text-xs" data-studio-simple-format-hint="floating-toolbar">Select text on the slide and use the floating text toolbar for inline formatting.</p>
+      : <div className="flex flex-wrap gap-1">{[['bold','Bold'],['italic','Italic'],['underline','Underline'],['strikeThrough','Strike'],['insertUnorderedList','Bullets'],['insertOrderedList','Numbered']].map(([command,label])=><button type="button" key={command} className="rounded-md border px-2 py-1.5 text-xs" disabled={!allowed('applyTextFormatCommand')} onClick={()=>void call('applyTextFormatCommand',{command})}>{label}</button>)}</div>}
+    <div className="space-y-2">{(STUDIO_SIMPLE_FORMAT ? [['color','Text color','setTextBoxColor'],['lineHeight','Line height','setTextBoxLineHeight']] : [['color','Text color','setTextBoxColor'],['backgroundColor','Highlight','setTextHighlightColor'],['lineHeight','Line height','setTextBoxLineHeight']]).map(([field,label,command])=><label key={field} className={STUDIO_FORMAT_NARROW_UX ? "flex min-w-0 items-center gap-1.5 text-xs" : "flex min-w-0 items-center gap-2 text-xs"}><span className={STUDIO_FORMAT_NARROW_UX ? "w-20 shrink-0 leading-tight" : "w-24 shrink-0"}>{label}</span><input type="text" aria-label={label} className="min-w-0 flex-1 border px-2 py-1.5" value={draft[field as keyof typeof draft]} placeholder="Not read" disabled={!allowed(command as StudioFormatCommand)} onChange={event=>update(field as keyof typeof draft,event.target.value)} onBlur={()=>{const value=draft[field as keyof typeof draft];if(value.trim() && value !== (target.formatting?.[field as 'color'|'backgroundColor'|'lineHeight'] ?? ''))void call(command as StudioFormatCommand,field==='lineHeight'?{lineHeight:value}:{color:value,themeBinding:null})}}/></label>)}</div>
     <div className="grid grid-cols-2 gap-2">{(['before','after'] as const).map(field=><label key={field} className="space-y-1 text-xs"><span>{field === 'before' ? 'Before paragraph (pt)' : 'After paragraph (pt)'}</span><input aria-label={`${field} paragraph spacing`} type="number" className="w-full border px-2 py-1.5" value={draft[field]} placeholder="Not read" disabled={!allowed('setTextBoxParagraphSpacing')} onChange={event=>update(field,event.target.value)} onBlur={()=>{if(draft.before.trim() && draft.after.trim())void call('setTextBoxParagraphSpacing',{marginTop:`${draft.before}pt`,marginBottom:`${draft.after}pt`})}}/></label>)}</div>
     <h3 className="text-xs font-semibold">Alignment</h3><div className="flex flex-wrap gap-1">{['left','center','right','justify'].map(alignment=><button key={alignment} type="button" aria-label={`Align text ${alignment}`} className="rounded-md border px-2 py-1.5 text-xs" disabled={!allowed('setTextBoxAlignment')} onClick={()=>void call('setTextBoxAlignment',{alignment})}>{alignment}</button>)}</div>
     <div className="flex flex-wrap gap-1">{['top','middle','bottom'].map(verticalAlignment=><button key={verticalAlignment} type="button" aria-label={`Align text vertically ${verticalAlignment}`} className="rounded-md border px-2 py-1.5 text-xs" disabled={!allowed('setTextBoxVerticalAlignment')} onClick={()=>void call('setTextBoxVerticalAlignment',{verticalAlignment})}>{verticalAlignment}</button>)}</div>
@@ -304,9 +314,11 @@ function StudioArrange({ target, properties, send, disabled }: { target: StudioF
     <div className="grid grid-cols-2 gap-2">{(['width', 'height'] as const).map(side => <label key={side} className="space-y-1 text-xs"><span>{side === 'width' ? 'Width' : 'Height'}</span><input type="number" min={1} aria-label={side === 'width' ? 'Width in slide pixels' : 'Height in slide pixels'} className={field} value={draft[side]} placeholder={hint} disabled={!allowed('resizeElement')} onChange={event => setDraft(previous => ({ ...previous, [side]: event.target.value }))} onBlur={() => commitSize(side)}/></label>)}</div>{/* STUDIO-ARRANGE */}
     <label className="flex min-h-[44px] items-center gap-2 text-xs md:min-h-0"><input type="checkbox" checked={keepRatio} disabled={!allowed('resizeElement')} onChange={event => setKeepRatio(event.target.checked)}/>Keep proportions</label>{/* STUDIO-ARRANGE */}
     <p className="text-xs">Slide pixels of the 1920 × 1080 slide. Positions and sizes snap to the 12 px grid and stay on the slide.</p>{/* STUDIO-ARRANGE */}
-    <h3 className="text-xs font-semibold">Lock</h3>{/* STUDIO-ARRANGE */}
-    <button type="button" className={tap} aria-label={STUDIO_ARRANGE_LOCK_ENABLED ? undefined : 'Lock unavailable'} disabled={!STUDIO_ARRANGE_LOCK_ENABLED || !allowed('lockElement')} onClick={() => { if (STUDIO_ARRANGE_LOCK_ENABLED) call('lockElement', { locked: true }) }}>Lock</button>{/* STUDIO-ARRANGE */}
-    {!STUDIO_ARRANGE_LOCK_ENABLED && <p className="text-xs" role="status">Not available yet: a locked element cannot be selected again to unlock it.</p>}{/* STUDIO-ARRANGE */}
+    {!STUDIO_SIMPLE_FORMAT && <>
+      <h3 className="text-xs font-semibold">Lock</h3>{/* STUDIO-ARRANGE */}
+      <button type="button" className={tap} aria-label={STUDIO_ARRANGE_LOCK_ENABLED ? undefined : 'Lock unavailable'} disabled={!STUDIO_ARRANGE_LOCK_ENABLED || !allowed('lockElement')} onClick={() => { if (STUDIO_ARRANGE_LOCK_ENABLED) call('lockElement', { locked: true }) }}>Lock</button>{/* STUDIO-ARRANGE */}
+      {!STUDIO_ARRANGE_LOCK_ENABLED && <p className="text-xs" role="status">Not available yet: a locked element cannot be selected again to unlock it.</p>}{/* STUDIO-ARRANGE */}
+    </>}
     <h3 className="text-xs font-semibold">Rotate, flip and style classes</h3>{/* STUDIO-ARRANGE */}
     <label className="block text-xs">Rotate<input aria-label="Rotate unavailable" disabled placeholder="Not available yet" className={`mt-1 ${field}`}/></label>{/* STUDIO-ARRANGE */}
     <div className="flex flex-wrap gap-1"><button type="button" aria-label="Flip horizontally unavailable" disabled className={tap}>Flip horizontal</button><button type="button" aria-label="Flip vertically unavailable" disabled className={tap}>Flip vertical</button></div>{/* STUDIO-ARRANGE */}

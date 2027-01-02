@@ -26,6 +26,8 @@ import {
   Divider,
 } from '@/components/ui/panel'
 
+export const STUDIO_SIMPLE_FORMAT = process.env.NEXT_PUBLIC_STUDIO_SIMPLE_FORMAT_ENABLED === 'true'
+
 export function ArrangeTab({ properties, onSendCommand, isApplying, elementId }: ArrangeTabProps) {
   const studio = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
   // Size state
@@ -168,7 +170,8 @@ export function ArrangeTab({ properties, onSendCommand, isApplying, elementId }:
 
   // Lock handler
   const handleLockToggle = async () => {
-    const newLocked = !isLocked
+    if (STUDIO_SIMPLE_FORMAT && !isLocked) return
+    const newLocked = STUDIO_SIMPLE_FORMAT ? false : !isLocked
     setIsLocked(newLocked)
     await onSendCommand('lockElement', { elementId, locked: newLocked })
   }
@@ -417,37 +420,44 @@ export function ArrangeTab({ properties, onSendCommand, isApplying, elementId }:
         </div>
       </PanelSection>
 
-      <Divider />
+      {(!STUDIO_SIMPLE_FORMAT || isLocked) && <Divider />}
 
       {/* Lock Section */}
-      <PanelSection title="Lock">
-        <button
-          data-studio-arrange-control={studio ? 'handleLockToggle' : undefined}
-          aria-label={studio ? 'Lock element' : undefined}
-          aria-pressed={studio ? isLocked : undefined}
-          onClick={handleLockToggle}
-          disabled={isApplying}
-          className={cn(
-            "w-full flex items-center justify-center gap-2 h-9",
-            "rounded-lg transition-all",
-            isLocked
-              ? "bg-amber-500/20 text-amber-400 border border-amber-500/30"
-              : "bg-gray-800 dark:bg-slate-700/60 text-gray-300 hover:text-white hover:bg-gray-700/50"
-          )}
-        >
-          {isLocked ? (
-            <>
-              <Lock className="h-3.5 w-3.5" />
-              <span className="text-[11px] font-medium">Locked</span>
-            </>
-          ) : (
-            <>
-              <Unlock className="h-3.5 w-3.5" />
-              <span className="text-[11px] font-medium">Click to Lock</span>
-            </>
-          )}
-        </button>
-      </PanelSection>
+      {(!STUDIO_SIMPLE_FORMAT || isLocked) && (
+        <PanelSection title="Lock">
+          <button
+            data-studio-arrange-control={studio ? 'handleLockToggle' : undefined}
+            aria-label={studio ? (STUDIO_SIMPLE_FORMAT ? 'Unlock element' : 'Lock element') : undefined}
+            aria-pressed={studio && !STUDIO_SIMPLE_FORMAT ? isLocked : undefined}
+            onClick={handleLockToggle}
+            disabled={isApplying}
+            className={cn(
+              "w-full flex items-center justify-center gap-2 h-9",
+              "rounded-lg transition-all",
+              isLocked
+                ? "bg-amber-500/20 text-amber-400 border border-amber-500/30"
+                : "bg-gray-800 dark:bg-slate-700/60 text-gray-300 hover:text-white hover:bg-gray-700/50"
+            )}
+          >
+            {STUDIO_SIMPLE_FORMAT ? (
+              <>
+                <Unlock className="h-3.5 w-3.5" />
+                <span className="text-[11px] font-medium">Unlock</span>
+              </>
+            ) : isLocked ? (
+              <>
+                <Lock className="h-3.5 w-3.5" />
+                <span className="text-[11px] font-medium">Locked</span>
+              </>
+            ) : (
+              <>
+                <Unlock className="h-3.5 w-3.5" />
+                <span className="text-[11px] font-medium">Click to Lock</span>
+              </>
+            )}
+          </button>
+        </PanelSection>
+      )}
 
       <Divider />
 
