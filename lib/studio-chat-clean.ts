@@ -167,8 +167,12 @@ export interface ChatCleanComposerInput {
   /** Director's acknowledgement of the last directions (chatCleanAckState), while it shows: 'applied' / 'not_applied' and its line, or null. */
   ackKey: ChatCleanAckKey | null
   ackLine: string
-  /** Piece 057: Director-verified stop capability (same property name across Studio; defaults false). */
-  canResume?: boolean
+  /** Piece 057: tri-state Director stop capability (true = resumable, false = final stop, null/undefined = missing/draining). */
+  canResume?: boolean | null
+  /** Piece 057: true when a stopped build arrived via settled sync without an explicit boolean canResume (older server). */
+  stopSettledSync?: boolean
+  /** Piece 057: true only when a saved deck link exists (prevents "Open saved slides" guidance without a link). */
+  hasSavedDeck?: boolean
   /** Piece 057: an Agent run has an unresolved card (e.g. paused cost card A3) — never treat as a stop. */
   agentPendingCard?: boolean
   /** Piece 057: an Agent stop is terminal for the composer, with no extra resume path. */
@@ -215,7 +219,7 @@ export function chatCleanComposerState(input: ChatCleanComposerInput): ChatClean
       return {
         ...COMPOSER_IDLE,
         mode: 'idle',
-        barText: CHAT_CLEAN_TERMINAL_STOP_TEXT,
+        barText: input.hasSavedDeck === true ? CHAT_CLEAN_TERMINAL_STOP_TEXT : CHAT_CLEAN_WORDS.stoppedTitle,
         barDetail: null,
         showContinue: false,
         continueEnabled: false,
@@ -233,6 +237,7 @@ export function chatCleanComposerState(input: ChatCleanComposerInput): ChatClean
     return {
       ...COMPOSER_IDLE, mode: 'stopping', showStop: true, stopEnabled: false, sendMode: 'message',
       placeholder: CHAT_CLEAN_WORDS.placeholderStopping, hint: CHAT_CLEAN_WORDS.hintStopping,
+      ...(stopCap ? { terminalStop: false } : {}),
     }
   }
   if (control === 'resume_requested') {
@@ -246,9 +251,8 @@ export function chatCleanComposerState(input: ChatCleanComposerInput): ChatClean
   if (held) {
     const kind = control === 'paused' || (control !== 'stopped' && phase === 'paused') ? 'paused' : 'stopped'
     if (stopCap) {
-      const canResume = input.canResume === true
       if (kind === 'stopped') {
-        if (canResume) {
+        if (input.canResume === true) {
           return {
             ...COMPOSER_IDLE,
             mode: 'held',
@@ -260,15 +264,41 @@ export function chatCleanComposerState(input: ChatCleanComposerInput): ChatClean
             terminalStop: false,
           }
         }
+        if (input.canResume === false) {
+          return {
+            ...COMPOSER_IDLE,
+            mode: 'idle',
+            barText: input.hasSavedDeck === true ? CHAT_CLEAN_TERMINAL_STOP_TEXT : CHAT_CLEAN_WORDS.stoppedTitle,
+            barDetail: null,
+            showContinue: false,
+            continueEnabled: false,
+            sendMode: 'message',
+            terminalStop: true,
+          }
+        }
+        if (input.stopSettledSync === true) {
+          return {
+            ...COMPOSER_IDLE,
+            mode: 'idle',
+            barText: CHAT_CLEAN_WORDS.stoppedTitle,
+            barDetail: input.slidesDone > 0 ? chatCleanSlidesKept(input.slidesDone) : null,
+            showContinue: false,
+            continueEnabled: false,
+            sendMode: 'message',
+            terminalStop: false,
+          }
+        }
         return {
           ...COMPOSER_IDLE,
-          mode: 'idle',
-          barText: CHAT_CLEAN_TERMINAL_STOP_TEXT,
-          barDetail: null,
+          mode: 'stopping',
+          showStop: true,
+          stopEnabled: false,
           showContinue: false,
           continueEnabled: false,
           sendMode: 'message',
-          terminalStop: true,
+          placeholder: CHAT_CLEAN_WORDS.placeholderStopping,
+          hint: CHAT_CLEAN_WORDS.hintStopping,
+          terminalStop: false,
         }
       }
       return {
@@ -298,7 +328,7 @@ export function chatCleanComposerState(input: ChatCleanComposerInput): ChatClean
     if (!input.controlEnabled) return COMPOSER_IDLE
     return {
       ...COMPOSER_IDLE, mode: 'running', showStop: true, stopEnabled: true, sendMode: 'message',
-      placeholder: CHAT_CLEAN_WORDS.placeholderRunning, hint: input.ackKey && input.ackLine ? input.ackLine : CHAT_CLEAN_WORDS.hintRunning,
+      placeholder: stopCap ? null : CHAT_CLEAN_WORDS.placeholderRunning, hint: input.ackKey && input.ackLine ? input.ackLine : (stopCap ? null : CHAT_CLEAN_WORDS.hintRunning),
     }
   }
   return COMPOSER_IDLE
@@ -437,7 +467,8 @@ export function chatCleanJobModel(input: ChatCleanJobInput): ChatCleanJobModel {
     ? held ? `${done} of ${count} built` : `${done} of ${count}` : null
   const over = phase === 'complete' || phase === 'error'
   let line: string
-  if (held && stopped) line = `Stopped while working on slide ${chatCleanDirectionsFrom(done, count)}.`
+  if (isStopCapabilityEnabled() && control === 'stop_requested') line = W.hintStopping
+  else if (held && stopped) line = `Stopped while working on slide ${chatCleanDirectionsFrom(done, count)}.`
   else if (held) line = `Paused before slide ${chatCleanDirectionsFrom(done, count)}.`
   else if (phase === 'error') line = input.latestEventStatus === 'error' && input.latestEventText ? input.latestEventText : (input.phaseLabel || W.errorTitle)
   else line = input.latestEventText || input.phaseLabel || title

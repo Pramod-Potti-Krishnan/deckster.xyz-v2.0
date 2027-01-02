@@ -102,8 +102,10 @@ export interface NarrationState {
   retiredBuildIds: string[];
   /** Piece 054 (Row 4): set only when a Stop request times out while the build guard is enabled; releases the guard without reporting a successful Stop until real build activity resumes. */
   guardReleasedByStopTimeout?: boolean;
-  /** Piece 057 (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY): verified Director stop-resume capability; defaults false. */
-  canResume?: boolean;
+  /** Piece 057 (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY): tri-state Director stop-resume capability (true/false/null=missing); omitted when OFF. */
+  canResume?: boolean | null;
+  /** Piece 057: true when a stopped build arrived via settled sync without an explicit boolean canResume (older server); omitted when OFF. */
+  stopCapabilitySettledSync?: boolean;
 }
 
 export const DECK_EVENT_CAP = 60;
@@ -122,13 +124,20 @@ function isFinishedBuildGuardEnabled(): boolean {
 }
 
 // Piece 057 (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY, exact "true", default off):
-// default canResume to false and accept only explicit boolean true on stopped build_phase / typed_sync.
+// distinguish missing/omitted canResume (null, draining or older-server sync) from explicit boolean true/false.
 export function isStopCapabilityEnabled(): boolean {
   try {
     return process.env.NEXT_PUBLIC_STUDIO_STOP_CAPABILITY === 'true';
   } catch {
     return false;
   }
+}
+
+function parseStopCanResume(phase: unknown, value: unknown): boolean | null {
+  if (phase !== 'stopped') return null;
+  if (value === true) return true;
+  if (value === false) return false;
+  return null;
 }
 
 export function initialNarrationState(): NarrationState {
@@ -157,7 +166,7 @@ export function initialNarrationState(): NarrationState {
     lastEventAt: null,
     seenEphemeralIds: [],
     retiredBuildIds: [],
-    ...(isStopCapabilityEnabled() ? { canResume: false } : {}),
+    ...(isStopCapabilityEnabled() ? { canResume: null, stopCapabilitySettledSync: false } : {}),
   };
 }
 
@@ -433,8 +442,8 @@ export function phaseLabelFor(phase: NarrationPhase): string {
 
 function toPhase(state: NarrationState, phase: NarrationPhase, ts: number, label?: string): NarrationState {
   if (state.phase === phase && (!label || state.phaseLabel === label)) {
-    if (isStopCapabilityEnabled() && phase !== 'stopped' && state.canResume) {
-      return { ...state, canResume: false };
+    if (isStopCapabilityEnabled() && phase !== 'stopped' && (state.canResume !== null || state.stopCapabilitySettledSync)) {
+      return { ...state, canResume: null, stopCapabilitySettledSync: false };
     }
     return state;
   }
@@ -456,7 +465,7 @@ function toPhase(state: NarrationState, phase: NarrationPhase, ts: number, label
     phaseLabel: label || phaseLabelFor(phase),
     startedAt,
     waitingSince,
-    ...(isStopCapabilityEnabled() && phase !== 'stopped' ? { canResume: false } : {}),
+    ...(isStopCapabilityEnabled() && phase !== 'stopped' ? { canResume: null, stopCapabilitySettledSync: false } : {}),
   };
 }
 
@@ -495,7 +504,15 @@ function normalizeNarrationState(state: NarrationState): NarrationState {
     qaSkipped: cleaned.qaSkipped || {},
     buildPresentationId: cleaned.buildPresentationId ?? null,
     waitingSince: cleaned.waitingSince ?? null,
-    ...(isStopCapabilityEnabled() ? { canResume: cleaned.phase === 'stopped' && cleaned.canResume === true } : {}),
+    ...(isStopCapabilityEnabled()
+      ? {
+          canResume: parseStopCanResume(cleaned.phase, cleaned.canResume),
+          stopCapabilitySettledSync:
+            cleaned.phase === 'stopped'
+            && parseStopCanResume(cleaned.phase, cleaned.canResume) === null
+            && cleaned.stopCapabilitySettledSync === true,
+        }
+      : {}),
   };
 }
 
@@ -708,7 +725,7 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
         next = toPhase(next, 'building', action.ts);
       }
       if (isStopCapabilityEnabled()) {
-        next = { ...next, canResume: false };
+        next = { ...next, canResume: null, stopCapabilitySettledSync: false };
       }
       return next;
     }
@@ -723,7 +740,7 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
 
     case 'sync_no_active_build': {
       const cleared = clearStopTimeoutRelease(state);
-      const base = isStopCapabilityEnabled() ? { ...cleared, canResume: false } : cleared;
+      const base = isStopCapabilityEnabled() ? { ...cleared, canResume: null, stopCapabilitySettledSync: false } : cleared;
       if (
         base.phase === 'planning' ||
         base.phase === 'building' ||
@@ -775,6 +792,14 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
 
     case 'typed_phase': {
       const p = action.payload;
+      if (
+        isStopCapabilityEnabled()
+        && p.phase === 'stopped'
+        && state.buildId
+        && (!p.build_id || p.build_id !== state.buildId)
+      ) {
+        return state;
+      }
       let next = typedStateForBuild(state, p.build_id);
       if (!next) return state;
       next = clearStopTimeoutRelease(next);
@@ -791,9 +816,13 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
       // settle any orphaned optimistic state restored from an older render.
       next = { ...next, control: action.pendingControl ?? settledControlForPhase(p.phase as NarrationPhase) };
       if (isStopCapabilityEnabled()) {
+        const parsedCanResume = parseStopCanResume(p.phase, (p as { canResume?: unknown }).canResume);
+        const drainingStop = p.phase === 'stopped' && parsedCanResume === null;
         next = {
           ...next,
-          canResume: p.phase === 'stopped' && (p as { canResume?: unknown }).canResume === true,
+          control: drainingStop ? 'stop_requested' : next.control,
+          canResume: parsedCanResume,
+          stopCapabilitySettledSync: false,
         };
       }
       return next;
@@ -872,17 +901,28 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
       // live overlay. Reconcile its build identity/slides but keep it receded;
       // live completion still gets its settle beat through typed_phase/URL.
       const active = bs.phase === 'complete' ? false : next.active;
-      return {
-        ...next,
-        active,
-        slideStates,
-        slidesDone,
-        slideCount,
-        control,
-        ...(isStopCapabilityEnabled()
-          ? { canResume: bs.phase === 'stopped' && (bs as { canResume?: unknown }).canResume === true }
-          : {}),
-      };
+      if (isStopCapabilityEnabled()) {
+        const parsedCanResume = parseStopCanResume(bs.phase, (bs as { canResume?: unknown }).canResume);
+        const sameBuild = Boolean(bs.build_id && state.buildId && bs.build_id === state.buildId);
+        const hasInFlightSlide = Object.values(slideStates).some((v) => v === 'building' || v === 'qa');
+        const drainingSync = bs.phase === 'stopped' && parsedCanResume === null && (
+          action.pendingControl === 'stop_requested'
+          || (sameBuild && state.control === 'stop_requested')
+          || hasInFlightSlide
+        );
+        const settledSyncMissing = bs.phase === 'stopped' && parsedCanResume === null && !drainingSync;
+        return {
+          ...next,
+          active,
+          slideStates,
+          slidesDone,
+          slideCount,
+          control: drainingSync ? 'stop_requested' : control,
+          canResume: parsedCanResume,
+          stopCapabilitySettledSync: settledSyncMissing,
+        };
+      }
+      return { ...next, active, slideStates, slidesDone, slideCount, control };
     }
 
     case 'typed_slide_built': {

@@ -2743,6 +2743,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     awaitingDirectorReply,
     stopAwaitingReply,
     canResume: wsCanResume,
+    stopCapabilityBuildId: wsStopBuildId,
   } = useDecksterWebSocketV2({
     getStudioVoiceAssistantAdmission: STUDIO_VOICE_INTERACTIVE_ENABLED ? message => !classifyDirectorMessage(message, {
       userMessageIds: session.userMessageIdsRef.current,
@@ -7023,24 +7024,35 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const studioStopCapabilityOn = process.env.NEXT_PUBLIC_STUDIO_STOP_CAPABILITY === 'true'
   const stopAgentPendingCard = studioStopCapabilityOn && agentHasUnresolvedCard(agentRun)
   const stopAgentTerminal = studioStopCapabilityOn && agentTerminalStop(agentRun)
-  const effectiveStopCanResume = studioStopCapabilityOn
-    ? (buildNarration.canResume === true && wsCanResume === true && !stopAgentTerminal && !stopAgentPendingCard)
-    : false
+  const stopBuildIdsAligned = !buildNarration.buildId || !wsStopBuildId || buildNarration.buildId === wsStopBuildId
+  const stopCanResumeVerdict: boolean | null = !studioStopCapabilityOn
+    ? null
+    : stopAgentPendingCard
+      ? null
+      : stopAgentTerminal
+        ? false
+        : !stopBuildIdsAligned
+          ? null
+          : typeof buildNarration.canResume === 'boolean' && typeof wsCanResume === 'boolean'
+            ? (buildNarration.canResume === true && wsCanResume === true)
+            : null
+  const effectiveStopCanResume = studioStopCapabilityOn && stopCanResumeVerdict === true
+  const stopSettledSyncMissing = studioStopCapabilityOn && stopCanResumeVerdict === null && buildNarration.stopCapabilitySettledSync === true
+  const rawTerminalDeckUrl = (!isBlankPresentation && finalPresentationUrl)
+    || (effectivePresentationUrl && !isBlankPresentation && (activeVersion === 'final' || buildNarration.slidesDone > 0 || (agentRun.failure?.slidesKept ?? 0) > 0 || (agentRun.doneSlides ?? 0) > 0) ? effectivePresentationUrl : null)
+  const terminalStopSavedDeckUrl = typeof rawTerminalDeckUrl === 'string' && /^(https?:\/\/|\/)/.test(rawTerminalDeckUrl.trim()) ? rawTerminalDeckUrl.trim() : null
   const chatCleanComposer = chatCleanComposerState({
     enabled: chatCleanOn, active: buildNarration.active, phase: buildNarration.phase, control: buildNarration.control, slidesDone: buildNarration.slidesDone, slideCount: buildNarration.slideCount, controlEnabled: features.buildControlEnabled, ackKey: chatCleanNotes.ack.key, ackLine: chatCleanNotes.ack.line,
-    ...(studioStopCapabilityOn ? { canResume: effectiveStopCanResume, agentPendingCard: stopAgentPendingCard, agentStopped: stopAgentTerminal } : {}),
+    ...(studioStopCapabilityOn ? { canResume: stopCanResumeVerdict, stopSettledSync: stopSettledSyncMissing, hasSavedDeck: Boolean(terminalStopSavedDeckUrl), agentPendingCard: stopAgentPendingCard, agentStopped: stopAgentTerminal } : {}),
   }) // CHAT-CLEAN
   const chatCleanStop = () => { const requestId = sendBuildControl('stop', buildNarration.buildId ?? undefined); if (requestId) markNarrationControl('stop_requested', buildNarration.buildId, requestId); else toast({ title: "Couldn't stop the build", description: 'Director did not take the request. Your draft is still in the box.' }) } // CHAT-CLEAN: the composer's Stop (non-destructive, as the ribbon's: built slides are kept)
-  const chatCleanContinue = () => { if (studioStopCapabilityOn && (buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume) return; const requestId = sendBuildControl('resume', buildNarration.buildId ?? undefined); if (requestId) markNarrationControl('resume_requested', buildNarration.buildId, requestId) } // CHAT-CLEAN: Continue = resume as planned (the draft stays in the box)
+  const chatCleanContinue = () => { if (studioStopCapabilityOn && (buildNarration.phase === 'stopped' || buildNarration.control === 'stopped' || buildNarration.control === 'stop_requested') && !effectiveStopCanResume) return; const requestId = sendBuildControl('resume', buildNarration.buildId ?? undefined); if (requestId) markNarrationControl('resume_requested', buildNarration.buildId, requestId) } // CHAT-CLEAN: Continue = resume as planned (the draft stays in the box)
   const chatCleanSendDirections = () => { if (studioStopCapabilityOn) return; const text = chatCleanInstructions(inputMessage); if (!text || chatCleanComposer.sendMode !== 'instructions') return; flowBus.instructions = text; const requestId = sendBuildControl('resume', buildNarration.buildId ?? undefined); flowBus.instructions = undefined; if (!requestId) { toast({ title: "Couldn't send your directions", description: 'Director did not take the request. Your draft is still in the box.' }); return } markNarrationControl('resume_requested', buildNarration.buildId, requestId); chatCleanNotes.addDirections(text); setInputMessage('') } // CHAT-CLEAN: Send with a draft while held ALWAYS goes as build_control resume {instructions} (Director !564: a plain message after a stop never rebuilds); the bus hands the text to this one request, as the flow hook does
   const studioTerminalStop = studioStopCapabilityOn && !stopAgentPendingCard && (
     stopAgentTerminal
     || chatCleanComposer.terminalStop === true
-    || (buildNarration.active && (buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume)
+    || (buildNarration.active && (buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && stopCanResumeVerdict === false)
   )
-  const rawTerminalDeckUrl = finalPresentationUrl
-    || (effectivePresentationUrl && !isBlankPresentation && (activeVersion === 'final' || buildNarration.slidesDone > 0 || (agentRun.failure?.slidesKept ?? 0) > 0 || (agentRun.doneSlides ?? 0) > 0) ? effectivePresentationUrl : null)
-  const terminalStopSavedDeckUrl = typeof rawTerminalDeckUrl === 'string' && /^(https?:\/\/|\/)/.test(rawTerminalDeckUrl) ? rawTerminalDeckUrl : null
   const strawmanChatOn = STUDIO_STRAWMAN_CHAT_ENABLED && studioShell && effectiveBuildNarrationEnabled // STRAWMAN-CHAT (NEXT_PUBLIC_STUDIO_STRAWMAN_CHAT, default off): no slide list in the outline card, no progress card in the chat, one quiet status line while the stage is hidden (lib/studio-strawman-chat.ts)
   const strawmanChat = useStudioStrawmanChat({ enabled: strawmanChatOn, sessionId: currentSessionId, buildId: buildNarration.buildId, handlers: buildNarrationHandlersRef }) // STRAWMAN-CHAT: Director's auto_proceed for this build, read through the narration handlers ref (declared after chat clean's notes hook)
   const strawmanChatStageOpen = useStudioStageOpen() && !studioWelcome && !studioCanvasCovered // STRAWMAN-CHAT: FRONTEND-2's stage open gate (lib/studio-stage-open-gate.ts, PR #554: true when its flag is off or the stage is open, false only while the gate holds the stage hidden) AND what the page has today: the welcome is not what the canvas shows, and a narrow layout's chat is not covering it. Stage open means its chain of thought is on screen, so the chat says nothing
@@ -8514,7 +8526,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                         suppressEphemeral={effectiveBuildNarrationEnabled}
                       />
                       {process.env.NEXT_PUBLIC_STUDIO_SPEED_PERCEIVED === 'true' && speedPerceivedEcho.echo && <StudioSpeedEcho key={speedPerceivedEcho.echo.key} echo={speedPerceivedEcho.echo} studio={studioShell} rootProps={studioShell && process.env.NEXT_PUBLIC_STUDIO_CHAT_POLISH === 'true' ? { 'data-studio-chat-polish': 'message' } : undefined} />}{/* SPEED-PERCEIVED: the echo right after the transcript, where the real bubble appears; off, nothing */}
-                      {STUDIO_AGENT_MODE_ENABLED && agentRun.status !== 'idle' ? <div ref={agentCardsRef} className="space-y-4"><AgentRunCards state={agentRun} onAnswer={answer => { answerAgentCard(agentRun, answer, sendAgentAnswer, dispatchAgentRun, () => toast(AGENT_WIRE_COPY.answerNotSent)) }} onControl={action => { if (studioStopCapabilityOn && action === 'resume' && (stopAgentTerminal || agentRun.status === 'stopped' || ((buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume))) return; const requestId = sendBuildControl(action, buildNarration.buildId ?? undefined); if (requestId) markNarrationControl(AGENT_WIRE_CONTROL_MARK[action], buildNarration.buildId, requestId); else toast(AGENT_WIRE_COPY.controlNotSent(action)) }} /></div> : null}{/* AGENT-MODE-WIRE (NEXT_PUBLIC_AGENT_MODE and NEXT_PUBLIC_STUDIO_V4_SHELL): the estimate, run and A3 / A4 / A6 cards, in the chat after the messages; a card is answered only by a click, and the answer goes out only on the live socket; off, null */}
+                      {STUDIO_AGENT_MODE_ENABLED && agentRun.status !== 'idle' ? <div ref={agentCardsRef} className="space-y-4"><AgentRunCards state={agentRun} onAnswer={answer => { answerAgentCard(agentRun, answer, sendAgentAnswer, dispatchAgentRun, () => toast(AGENT_WIRE_COPY.answerNotSent)) }} onControl={action => { if (studioStopCapabilityOn && action === 'resume' && (stopAgentTerminal || agentRun.status === 'stopped' || ((buildNarration.phase === 'stopped' || buildNarration.control === 'stopped' || buildNarration.control === 'stop_requested') && !effectiveStopCanResume))) return; const requestId = sendBuildControl(action, buildNarration.buildId ?? undefined); if (requestId) markNarrationControl(AGENT_WIRE_CONTROL_MARK[action], buildNarration.buildId, requestId); else toast(AGENT_WIRE_COPY.controlNotSent(action)) }} /></div> : null}{/* AGENT-MODE-WIRE (NEXT_PUBLIC_AGENT_MODE and NEXT_PUBLIC_STUDIO_V4_SHELL): the estimate, run and A3 / A4 / A6 cards, in the chat after the messages; a card is answered only by a click, and the answer goes out only on the live socket; off, null */}
                       {/* NEXT_PUBLIC_STUDIO_JOB_LEDGER (Studio shell): a card per failed or timed-out job of this session; Retry sends job_retry. */}
                       {STUDIO_JOB_LEDGER_ENABLED && studioShell && (
                         <StudioJobLedgerCards sessionId={currentSessionId || wsSessionId} sendJobRetry={jobId => sendControlMessage('job_retry', { job_id: jobId })} />
@@ -8562,7 +8574,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                         {terminalStopSavedDeckUrl ? (
                           <>Stopped. <a href={terminalStopSavedDeckUrl} target="_blank" rel="noopener noreferrer" data-studio-stop-saved-slides="true" className="underline underline-offset-2">Open saved slides</a> or start a new deck.</>
                         ) : (
-                          CHAT_CLEAN_TERMINAL_STOP_TEXT
+                          CHAT_CLEAN_WORDS.stoppedTitle
                         )}
                       </span>
                       <button type="button" onClick={handleNewChatWrapped} data-studio-stop-new-deck="true" className="rounded-md border border-border bg-card px-2 py-1 text-xs font-medium hover:bg-muted">
@@ -8868,9 +8880,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                     // Stop/Resume (Phase 5, Piece 028) — needs BOTH flags; the
                     // component renders nothing when enabled is false.
                     control: {
-                      enabled: features.buildControlEnabled && !(studioStopCapabilityOn && (studioTerminalStop || ((buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume))),
+                      enabled: features.buildControlEnabled && !(studioStopCapabilityOn && (studioTerminalStop || (buildNarration.control !== 'stop_requested' && (buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume))),
                       onResume: () => {
-                        if (studioStopCapabilityOn && (studioTerminalStop || ((buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume))) return
+                        if (studioStopCapabilityOn && (studioTerminalStop || ((buildNarration.phase === 'stopped' || buildNarration.control === 'stopped' || buildNarration.control === 'stop_requested') && !effectiveStopCanResume))) return
                         const requestId = sendBuildControl('resume', buildNarration.buildId ?? undefined)
                         if (requestId) {
                           markNarrationControl('resume_requested', buildNarration.buildId, requestId)
@@ -9158,7 +9170,7 @@ import { useStudioFlowControl } from '@/hooks/use-studio-flow-control' // FLOW-C
 import { useStudioVoiceCall } from '@/hooks/use-studio-voice-call' // VOICE-CALL
 import { StudioCallTileProvider } from '@/components/builder/voice-call/studio-call-tile' // STUDIO-COMP3-CALL-TILE
 import { STUDIO_VOICE_CALL_CC_ENABLED, setVoiceCallAnswerSubmitter } from '@/lib/studio-voice-call-cc' // VOICE-CALL-CC
-import { CHAT_CLEAN_TERMINAL_STOP_TEXT, STUDIO_CHAT_CLEAN_ENABLED, chatCleanComposerState, chatCleanInstructions, chatCleanRootAttributes } from '@/lib/studio-chat-clean' // CHAT-CLEAN: placed here with the flow import, after the Builder's runners, for the same older proof
+import { CHAT_CLEAN_WORDS, STUDIO_CHAT_CLEAN_ENABLED, chatCleanComposerState, chatCleanInstructions, chatCleanRootAttributes } from '@/lib/studio-chat-clean' // CHAT-CLEAN: placed here with the flow import, after the Builder's runners, for the same older proof
 import { flowBus } from '@/lib/studio-flow-control' // CHAT-CLEAN: the one-request hand-over of the resume's instructions (taken by sendBuildControl, whatever the flow flags)
 import { StudioChatCleanBar, useStudioChatCleanNotes } from '@/components/builder/chat/studio-chat-clean' // CHAT-CLEAN
 import { STUDIO_STRAWMAN_STAGE_ENABLED, strawmanStageBuildStarted, strawmanStagePhase } from '@/lib/studio-strawman-stage' // STRAWMAN-STAGE: placed here with the flow and chat imports, after the Builder, for the same older proofs
