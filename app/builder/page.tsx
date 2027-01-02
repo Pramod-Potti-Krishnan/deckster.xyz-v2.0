@@ -8514,7 +8514,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                         suppressEphemeral={effectiveBuildNarrationEnabled}
                       />
                       {process.env.NEXT_PUBLIC_STUDIO_SPEED_PERCEIVED === 'true' && speedPerceivedEcho.echo && <StudioSpeedEcho key={speedPerceivedEcho.echo.key} echo={speedPerceivedEcho.echo} studio={studioShell} rootProps={studioShell && process.env.NEXT_PUBLIC_STUDIO_CHAT_POLISH === 'true' ? { 'data-studio-chat-polish': 'message' } : undefined} />}{/* SPEED-PERCEIVED: the echo right after the transcript, where the real bubble appears; off, nothing */}
-                      {STUDIO_AGENT_MODE_ENABLED && agentRun.status !== 'idle' ? <div ref={agentCardsRef} className="space-y-4"><AgentRunCards state={agentRun} onAnswer={answer => { answerAgentCard(agentRun, answer, sendAgentAnswer, dispatchAgentRun, () => toast(AGENT_WIRE_COPY.answerNotSent)) }} onControl={action => { const requestId = sendBuildControl(action, buildNarration.buildId ?? undefined); if (requestId) markNarrationControl(AGENT_WIRE_CONTROL_MARK[action], buildNarration.buildId, requestId); else toast(AGENT_WIRE_COPY.controlNotSent(action)) }} /></div> : null}{/* AGENT-MODE-WIRE (NEXT_PUBLIC_AGENT_MODE and NEXT_PUBLIC_STUDIO_V4_SHELL): the estimate, run and A3 / A4 / A6 cards, in the chat after the messages; a card is answered only by a click, and the answer goes out only on the live socket; off, null */}
+                      {STUDIO_AGENT_MODE_ENABLED && agentRun.status !== 'idle' ? <div ref={agentCardsRef} className="space-y-4"><AgentRunCards state={agentRun} onAnswer={answer => { answerAgentCard(agentRun, answer, sendAgentAnswer, dispatchAgentRun, () => toast(AGENT_WIRE_COPY.answerNotSent)) }} onControl={action => { if (studioStopCapabilityOn && action === 'resume' && (stopAgentTerminal || agentRun.status === 'stopped' || ((buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume))) return; const requestId = sendBuildControl(action, buildNarration.buildId ?? undefined); if (requestId) markNarrationControl(AGENT_WIRE_CONTROL_MARK[action], buildNarration.buildId, requestId); else toast(AGENT_WIRE_COPY.controlNotSent(action)) }} /></div> : null}{/* AGENT-MODE-WIRE (NEXT_PUBLIC_AGENT_MODE and NEXT_PUBLIC_STUDIO_V4_SHELL): the estimate, run and A3 / A4 / A6 cards, in the chat after the messages; a card is answered only by a click, and the answer goes out only on the live socket; off, null */}
                       {/* NEXT_PUBLIC_STUDIO_JOB_LEDGER (Studio shell): a card per failed or timed-out job of this session; Retry sends job_retry. */}
                       {STUDIO_JOB_LEDGER_ENABLED && studioShell && (
                         <StudioJobLedgerCards sessionId={currentSessionId || wsSessionId} sendJobRetry={jobId => sendControlMessage('job_retry', { job_id: jobId })} />
@@ -8868,8 +8868,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                     // Stop/Resume (Phase 5, Piece 028) — needs BOTH flags; the
                     // component renders nothing when enabled is false.
                     control: {
-                      enabled: features.buildControlEnabled,
+                      enabled: features.buildControlEnabled && !(studioStopCapabilityOn && (studioTerminalStop || ((buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume))),
                       onResume: () => {
+                        if (studioStopCapabilityOn && (studioTerminalStop || ((buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume))) return
                         const requestId = sendBuildControl('resume', buildNarration.buildId ?? undefined)
                         if (requestId) {
                           markNarrationControl('resume_requested', buildNarration.buildId, requestId)

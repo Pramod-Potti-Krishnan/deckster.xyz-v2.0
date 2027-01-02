@@ -22,6 +22,7 @@ export function AgentRunCard({ state, onControl }: { state: AgentRunState; onCon
   if (!STUDIO_AGENT_MODE_ENABLED || state.runId === null || state.status === "idle" || state.status === "estimate") return null
   const cap = state.capCredits, shown = cap === null ? state.usedCredits : Math.min(state.usedCredits, cap)
   const live = state.status === "running" || state.status === "paused" || state.status === "stopped"
+  const stopCapHideStopped = state.status === "stopped" && (() => { try { return process.env.NEXT_PUBLIC_STUDIO_STOP_CAPABILITY === "true" } catch { return false } })()
   return (
     <AgentCardFrame kind="run" label={AGENT_COPY.heading}>
       <div
@@ -48,7 +49,7 @@ export function AgentRunCard({ state, onControl }: { state: AgentRunState; onCon
         </ol>
       ) : null}
       {STATUS_WORDS[state.status] ? <AgentCardText part="status">{STATUS_WORDS[state.status]}</AgentCardText> : null}
-      {live ? (
+      {live && !stopCapHideStopped ? (
         <AgentActions>
           {state.status === "running" ? <AgentControlButton control="pause" onClick={() => onControl?.("pause")}>{AGENT_COPY.pause}</AgentControlButton> : <AgentControlButton control="resume" primary onClick={() => onControl?.("resume")}>{AGENT_COPY.resume}</AgentControlButton>}
           {state.status === "stopped" ? null : <AgentControlButton control="stop" onClick={() => onControl?.("stop")}>{AGENT_COPY.stop}</AgentControlButton>}

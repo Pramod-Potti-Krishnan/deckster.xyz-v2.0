@@ -432,7 +432,12 @@ export function phaseLabelFor(phase: NarrationPhase): string {
 }
 
 function toPhase(state: NarrationState, phase: NarrationPhase, ts: number, label?: string): NarrationState {
-  if (state.phase === phase && (!label || state.phaseLabel === label)) return state;
+  if (state.phase === phase && (!label || state.phaseLabel === label)) {
+    if (isStopCapabilityEnabled() && phase !== 'stopped' && state.canResume) {
+      return { ...state, canResume: false };
+    }
+    return state;
+  }
   // Decision gates don't count as build time (PK 2026-09-03): entering
   // awaiting_user stamps the wait start; leaving it shifts startedAt forward
   // by the waited span, so the elapsed clock freezes while the user thinks.
@@ -451,6 +456,7 @@ function toPhase(state: NarrationState, phase: NarrationPhase, ts: number, label
     phaseLabel: label || phaseLabelFor(phase),
     startedAt,
     waitingSince,
+    ...(isStopCapabilityEnabled() && phase !== 'stopped' ? { canResume: false } : {}),
   };
 }
 
@@ -716,7 +722,8 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
     }
 
     case 'sync_no_active_build': {
-      const base = clearStopTimeoutRelease(state);
+      const cleared = clearStopTimeoutRelease(state);
+      const base = isStopCapabilityEnabled() ? { ...cleared, canResume: false } : cleared;
       if (
         base.phase === 'planning' ||
         base.phase === 'building' ||

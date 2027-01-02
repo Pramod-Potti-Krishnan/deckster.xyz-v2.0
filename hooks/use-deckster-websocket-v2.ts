@@ -2504,6 +2504,10 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
                     newState.currentStatus = null;
                     break;
                   }
+                  if (isStudioStopCapabilityEnabled()) {
+                    stopCapabilityRef.current = { phase: 'complete', canResume: false };
+                    newState.canResume = false;
+                  }
                   newState.directorWorkflowState = 'CONTENT_GENERATED';
                   newState.hasStrawman = true;
 

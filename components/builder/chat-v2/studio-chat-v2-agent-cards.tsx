@@ -50,7 +50,8 @@ export function ChatV2AgentRunCards({ state, onAnswer, onControl }: { state: Age
 
   if (state.status !== "estimate") {
     const cap = state.capCredits, shown = cap === null ? state.usedCredits : Math.min(state.usedCredits, cap)
-    const live = state.status === "running" || state.status === "paused" || state.status === "stopped"
+    const stopCapOn = (() => { try { return process.env.NEXT_PUBLIC_STUDIO_STOP_CAPABILITY === "true" } catch { return false } })()
+    const live = state.status === "running" || state.status === "paused" || (!stopCapOn && state.status === "stopped")
     const controls = !live ? [] : [
       state.status === "running"
         ? { key: "pause", label: AGENT_COPY.pause, icon: <Pause {...CV2_SMALL_ICON} />, attrs: { "data-agent-control": "pause" }, onSelect: () => onControl?.("pause") }
