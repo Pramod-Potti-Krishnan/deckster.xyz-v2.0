@@ -3,7 +3,7 @@
 // 060f3389045f8f639e0568130fd40148c7f7749c in memory for historical base-commit / saved-baseline comparisons.
 import assert from 'node:assert/strict'
 
-export const COST_ALERTS_080_BASE_COMMIT = '060f3389045f8f639e0568130fd40148c7f7749c'
+export const COST_ALERTS_080_BASE_COMMIT = 'ae56e5d96a35c14581eddd453f5f924618639b6e'
 const REGISTRY = 'scripts/studio-later-changes.mjs'
 
 export const COST_ALERTS_080_MODIFIED_FILES = [
@@ -93,7 +93,7 @@ function countOccurrences(haystack, needle) {
 
 export function stripCostAlerts080(rel, text) {
   if (rel === REGISTRY) {
-    return text.replace(/^\s*\(await import\('\.\/studio-080-cost-alerts-strip\.mjs'\)\)\.stripCostAlerts080Later,[^\n]*\n/m, '')
+    return text.replace(/^.*import\('\.\/studio-080-cost-alerts-strip\.mjs'\).*\/\/ LATER-CHANGE:.*\n/gm, '')
   }
   const pairs = COST_ALERTS_080_PAIRS[rel]
   if (!pairs) return text
@@ -108,7 +108,7 @@ export function stripCostAlerts080(rel, text) {
 
 export function stripCostAlerts080Later(rel, text) {
   if (rel === REGISTRY) {
-    return text.replace(/^\s*\(await import\('\.\/studio-080-cost-alerts-strip\.mjs'\)\)\.stripCostAlerts080Later,[^\n]*\n/m, '')
+    return text.replace(/^.*import\('\.\/studio-080-cost-alerts-strip\.mjs'\).*\/\/ LATER-CHANGE:.*\n/gm, '')
   }
   const pairs = COST_ALERTS_080_PAIRS[rel]
   if (!pairs) return text

@@ -20,7 +20,7 @@ const React = require('react')
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SERVER_FLAG = 'STUDIO_FAILURE_REPORTS_ENABLED'
 const CLIENT_FLAG = 'NEXT_PUBLIC_STUDIO_FAILURE_REPORTS_ENABLED'
-const BASE_COMMIT = '060f3389045f8f639e0568130fd40148c7f7749c'
+const BASE_COMMIT = 'ae56e5d96a35c14581eddd453f5f924618639b6e'
 
 const FILES = {
   errorHandler: 'lib/error-handler.ts',
@@ -614,6 +614,11 @@ async function main() {
     }
     const registry = await import('./studio-later-changes.mjs')
     assert.ok(registry.LATER_STRIPS.includes(stripMod.stripCostAlerts080Later), 'registered in studio-later-changes.mjs')
+    for (const scopeFile of stripMod.COST_ALERTS_080_SCOPE_FILES) {
+      assert.ok(registry.LATER_CHANGE_FILES.has(scopeFile), `${scopeFile} registered in LATER_CHANGE_FILES`)
+    }
+    const strippedReg = stripMod.stripCostAlerts080Later('scripts/studio-later-changes.mjs', readRel('scripts/studio-later-changes.mjs'))
+    assert.equal(strippedReg.includes('studio-080-cost-alerts-strip.mjs'), false, 'stripCostAlerts080Later strips both LATER_CHANGE_FILES and LATER_STRIPS lines')
   })
 
   console.log(`Piece 080 summary: ${passed} passed, ${failed} failed`)
