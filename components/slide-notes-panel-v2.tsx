@@ -175,7 +175,8 @@ export function SlideNotesPanelV2({
     && snapshot.hasUnsavedOrInFlightCurrentDeck
     && (snapshot.saveState === 'saving' || snapshot.saveState === 'syncing')
 
-  // CA2-2542 §A.1: wait strictly >10s before offering Reload deck during saving; clear cleanly on settle/slide-switch/deck-switch/unmount.
+  // CA2-2542 §A.1 / REPAIR-GEMINI-C.md: wait strictly >10s of continuous saving per deck before offering Reload deck;
+  // keyed strictly by deck and continuous saving (never slide switch or draft text), cleared on settle/deck-switch/unmount.
   useEffect(() => {
     setSlowSaveWaiting(false)
     if (!isSavingWaiting) return
@@ -183,7 +184,7 @@ export function SlideNotesPanelV2({
       setSlowSaveWaiting(true)
     }, NOTES_V2_SLOW_SAVE_RELOAD_MS)
     return () => clearTimeout(timer)
-  }, [isSavingWaiting, presentationId, snapshot.activeSlideId])
+  }, [isSavingWaiting, presentationId])
 
   const showReloadAction =
     Boolean(presentationId) && (hasConflicts || hasFailedSave || (isSavingWaiting && slowSaveWaiting))
