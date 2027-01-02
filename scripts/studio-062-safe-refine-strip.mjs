@@ -32,9 +32,9 @@ export const SAFE_REFINE_062_SCOPE_FILES = new Set([
 ])
 
 export const SAFE_REFINE_062_SIGS = {
-  [SAFE_REFINE_062_VIEWER]: ['data-studio-show-version-history="true"'],
-  [SAFE_REFINE_062_ADD_V2]: ['Restore previous deck'],
-  [SAFE_REFINE_062_SLIDE_PANEL]: ['Restore previous deck', 'canRestorePreviousDeck'],
+  [SAFE_REFINE_062_VIEWER]: ['data-studio-show-version-history="true"', 'data-studio-show-final-version="true"', 'NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED'],
+  [SAFE_REFINE_062_ADD_V2]: ['Restore previous deck', 'NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED'],
+  [SAFE_REFINE_062_SLIDE_PANEL]: ['Restore previous deck', 'canRestorePreviousDeck', 'NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED'],
 }
 
 /** [after (Piece 062), before (48103823 / 060 r2), label] per file. */
@@ -51,12 +51,17 @@ export const SAFE_REFINE_062_PAIRS = {
       'presentation-viewer:062-hunk-2-legacy-import',
     ],
     [
-      "                      <Settings className=\"h-4 w-4 mr-2\" /> Master…\n                    </DropdownMenuItem>\n                    {STUDIO_VERSION_HISTORY_V2_ENABLED && VIEWER_ORIGIN && !LAYOUT_URL_CONFIG_ERROR && approvedIframeNavigationUrl && viewerIsReady && (\n                      <DropdownMenuItem\n                        data-studio-show-version-history=\"true\"\n                        onSelect={() => { if (!versionHistoryBridge.open()) setVersionHistoryV2Open(true) }}\n                        className=\"cursor-pointer whitespace-nowrap\"\n                      >\n                        <History className=\"h-4 w-4 mr-2\" /> Version history\n                      </DropdownMenuItem>\n                    )}\n                    {studioShell && viewerIsReady && (strawmanPreviewUrl || finalPresentationUrl) && !(STUDIO_VERSION_HISTORY_V2_ENABLED && Boolean(finalPresentationUrl) && !studioPartialArtifact) && (",
+      "        const studioElementGallery = studioShell && !isFullscreen && process.env.NEXT_PUBLIC_STUDIO_ELEMENT_GALLERY === 'true'\n        const safeRefineEnabled = STUDIO_VERSION_HISTORY_V2_ENABLED && process.env.NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED === 'true'\n        const hasValidFinalPresentationUrl = Boolean(\n          safeRefineEnabled &&\n          !LAYOUT_URL_CONFIG_ERROR &&\n          finalPresentationUrl &&\n          evaluateLayoutViewerUrl(finalPresentationUrl, LAYOUT_VIEWER_URL_POLICY).status === 'allowed',\n        )\n        const safeRefineFinishedDeck = safeRefineEnabled && hasValidFinalPresentationUrl && !studioPartialArtifact\n        const safeRefineReturnToFinal = safeRefineFinishedDeck && viewerIsReady && activeVersion !== 'final'\n\n        const versionMenuItems = (",
+      "        const studioElementGallery = studioShell && !isFullscreen && process.env.NEXT_PUBLIC_STUDIO_ELEMENT_GALLERY === 'true'\n\n        const versionMenuItems = (",
+      'presentation-viewer:062-hunk-2b-safe-refine-flags',
+    ],
+    [
+      "                      <Settings className=\"h-4 w-4 mr-2\" /> Master…\n                    </DropdownMenuItem>\n                    {safeRefineEnabled && VIEWER_ORIGIN && !LAYOUT_URL_CONFIG_ERROR && approvedIframeNavigationUrl && viewerIsReady && (\n                      <DropdownMenuItem\n                        data-studio-show-version-history=\"true\"\n                        onSelect={() => { if (!versionHistoryBridge.open()) setVersionHistoryV2Open(true) }}\n                        className=\"cursor-pointer whitespace-nowrap\"\n                      >\n                        <History className=\"h-4 w-4 mr-2\" /> Version history\n                      </DropdownMenuItem>\n                    )}\n                    {safeRefineReturnToFinal && (\n                      <DropdownMenuItem\n                        data-studio-show-final-version=\"true\"\n                        onSelect={() => onVersionSwitch?.('final')}\n                        className=\"cursor-pointer whitespace-nowrap\"\n                      >\n                        <Layers className=\"h-4 w-4 mr-2\" /> Final\n                      </DropdownMenuItem>\n                    )}\n                    {studioShell && viewerIsReady && (strawmanPreviewUrl || finalPresentationUrl) && !safeRefineFinishedDeck && (",
       "                      <Settings className=\"h-4 w-4 mr-2\" /> Master…\n                    </DropdownMenuItem>\n                    {studioShell && viewerIsReady && (strawmanPreviewUrl || finalPresentationUrl) && (",
       'presentation-viewer:062-hunk-3-show-version-history',
     ],
     [
-      "              {/* Version switcher — only surfaces once a tagged strawman/final version exists */}\n              {!studioShell && viewerIsReady && (strawmanPreviewUrl || finalPresentationUrl) && !(STUDIO_VERSION_HISTORY_V2_ENABLED && Boolean(finalPresentationUrl) && !studioPartialArtifact) && (",
+      "              {/* Version switcher — only surfaces once a tagged strawman/final version exists */}\n              {!studioShell && viewerIsReady && (strawmanPreviewUrl || finalPresentationUrl) && !safeRefineFinishedDeck && (",
       "              {/* Version switcher — only surfaces once a tagged strawman/final version exists */}\n              {!studioShell && viewerIsReady && (strawmanPreviewUrl || finalPresentationUrl) && (",
       'presentation-viewer:062-hunk-4-classic-version-switcher',
     ],
@@ -73,17 +78,17 @@ export const SAFE_REFINE_062_PAIRS = {
       'studio-add-slide-v2:062-hunk-1-import',
     ],
     [
-      "  const [retrySent, setRetrySent] = useState<string | null>(null)\n  const [versionHistoryAvailable, setVersionHistoryAvailable] = useState(() =>\n    STUDIO_VERSION_HISTORY_V2_ENABLED ? versionHistoryBridge.isAvailable() : false,\n  )\n  useEffect(() => {\n    if (!STUDIO_VERSION_HISTORY_V2_ENABLED) return\n    setVersionHistoryAvailable(versionHistoryBridge.isAvailable())\n    return versionHistoryBridge.subscribe(() => setVersionHistoryAvailable(versionHistoryBridge.isAvailable()))\n  }, [])\n  const addStatus = statusSettings && tracked ? statusSettings.read(tracked.jobId, tracked.status) : null",
+      "  const [retrySent, setRetrySent] = useState<string | null>(null)\n  const safeRefineEnabled = STUDIO_VERSION_HISTORY_V2_ENABLED && process.env.NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED === 'true'\n  const [versionHistoryAvailable, setVersionHistoryAvailable] = useState(() =>\n    safeRefineEnabled ? versionHistoryBridge.isAvailable() : false,\n  )\n  useEffect(() => {\n    if (!safeRefineEnabled) return\n    setVersionHistoryAvailable(versionHistoryBridge.isAvailable())\n    return versionHistoryBridge.subscribe(() => setVersionHistoryAvailable(versionHistoryBridge.isAvailable()))\n  }, [safeRefineEnabled])\n  const addStatus = statusSettings && tracked ? statusSettings.read(tracked.jobId, tracked.status) : null",
       "  const [retrySent, setRetrySent] = useState<string | null>(null)\n  const addStatus = statusSettings && tracked ? statusSettings.read(tracked.jobId, tracked.status) : null",
       'studio-add-slide-v2:062-hunk-2-bridge-state',
     ],
     [
-      "                  {`Regenerated. The new slide replaced slide ${runSlideNumber}. `}\n                  {STUDIO_VERSION_HISTORY_V2_ENABLED && versionHistoryAvailable && (\n                    <>\n                      <button type=\"button\" className=\"asv2-discard\" disabled={disabled} onClick={() => { versionHistoryBridge.open() }}>Restore previous deck</button>\n                      {' · '}\n                    </>\n                  )}\n                  <button type=\"button\" className=\"asv2-discard\" onClick={() => dispatchRegenRun({ type: 'dismiss' })}>Dismiss</button>",
+      "                  {`Regenerated. The new slide replaced slide ${runSlideNumber}. `}\n                  {safeRefineEnabled && versionHistoryAvailable && (\n                    <>\n                      <button type=\"button\" className=\"asv2-discard\" disabled={disabled} onClick={() => { versionHistoryBridge.open() }}>Restore previous deck</button>\n                      {' · '}\n                    </>\n                  )}\n                  <button type=\"button\" className=\"asv2-discard\" onClick={() => dispatchRegenRun({ type: 'dismiss' })}>Dismiss</button>",
       "                  {`Regenerated. The new slide replaced slide ${runSlideNumber}. `}\n                  <button type=\"button\" className=\"asv2-discard\" onClick={() => dispatchRegenRun({ type: 'dismiss' })}>Dismiss</button>",
       'studio-add-slide-v2:062-hunk-3-regen-link',
     ],
     [
-      "                <button type=\"button\" className=\"asv2-discard\" disabled={disabled} onClick={() => statusSettings?.goToSlide(addStatus.slideNumber - 1)}>Go to slide</button>\n                {STUDIO_VERSION_HISTORY_V2_ENABLED && versionHistoryAvailable && (\n                  <>\n                    {' · '}\n                    <button type=\"button\" className=\"asv2-discard\" disabled={disabled} onClick={() => { versionHistoryBridge.open() }}>Restore previous deck</button>\n                  </>\n                )}\n              </p>",
+      "                <button type=\"button\" className=\"asv2-discard\" disabled={disabled} onClick={() => statusSettings?.goToSlide(addStatus.slideNumber - 1)}>Go to slide</button>\n                {safeRefineEnabled && versionHistoryAvailable && (\n                  <>\n                    {' · '}\n                    <button type=\"button\" className=\"asv2-discard\" disabled={disabled} onClick={() => { versionHistoryBridge.open() }}>Restore previous deck</button>\n                  </>\n                )}\n              </p>",
       "                <button type=\"button\" className=\"asv2-discard\" disabled={disabled} onClick={() => statusSettings?.goToSlide(addStatus.slideNumber - 1)}>Go to slide</button>\n              </p>",
       'studio-add-slide-v2:062-hunk-4-add-link',
     ],
@@ -95,7 +100,7 @@ export const SAFE_REFINE_062_PAIRS = {
       'slide-generation-panel:062-hunk-1-import',
     ],
     [
-      "  const [error, setError] = useState<string | null>(null)\n  const [successMessage, setSuccessMessage] = useState<string | null>(null)\n  const [canRestorePreviousDeck, setCanRestorePreviousDeck] = useState(false)\n  const [versionHistoryAvailable, setVersionHistoryAvailable] = useState(() =>\n    STUDIO_VERSION_HISTORY_V2_ENABLED ? versionHistoryBridge.isAvailable() : false,\n  )\n  useEffect(() => {\n    if (!STUDIO_VERSION_HISTORY_V2_ENABLED) return\n    setVersionHistoryAvailable(versionHistoryBridge.isAvailable())\n    return versionHistoryBridge.subscribe(() => setVersionHistoryAvailable(versionHistoryBridge.isAvailable()))\n  }, [])\n  const [acceptedJobId, setAcceptedJobId] = useState<string | null>(null)",
+      "  const [error, setError] = useState<string | null>(null)\n  const [successMessage, setSuccessMessage] = useState<string | null>(null)\n  const safeRefineEnabled = STUDIO_VERSION_HISTORY_V2_ENABLED && process.env.NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED === 'true'\n  const [canRestorePreviousDeck, setCanRestorePreviousDeck] = useState(false)\n  const [versionHistoryAvailable, setVersionHistoryAvailable] = useState(() =>\n    safeRefineEnabled ? versionHistoryBridge.isAvailable() : false,\n  )\n  useEffect(() => {\n    if (!safeRefineEnabled) return\n    setVersionHistoryAvailable(versionHistoryBridge.isAvailable())\n    return versionHistoryBridge.subscribe(() => setVersionHistoryAvailable(versionHistoryBridge.isAvailable()))\n  }, [safeRefineEnabled])\n  const [acceptedJobId, setAcceptedJobId] = useState<string | null>(null)",
       "  const [error, setError] = useState<string | null>(null)\n  const [successMessage, setSuccessMessage] = useState<string | null>(null)\n  const [acceptedJobId, setAcceptedJobId] = useState<string | null>(null)",
       'slide-generation-panel:062-hunk-2-state',
     ],
@@ -145,7 +150,7 @@ export const SAFE_REFINE_062_PAIRS = {
       'slide-generation-panel:062-hunk-11-prompt-reset',
     ],
     [
-      "            <CheckCircle2 className=\"h-4 w-4 flex-shrink-0\" />\n            <span>{successMessage}</span>\n            {STUDIO_VERSION_HISTORY_V2_ENABLED && canRestorePreviousDeck && versionHistoryAvailable && (\n              <button\n                type=\"button\"\n                onClick={() => { versionHistoryBridge.open() }}\n                className=\"ml-auto flex-shrink-0 font-medium underline underline-offset-2 hover:text-emerald-900\"\n              >\n                Restore previous deck\n              </button>\n            )}\n          </div>",
+      "            <CheckCircle2 className=\"h-4 w-4 flex-shrink-0\" />\n            <span>{successMessage}</span>\n            {safeRefineEnabled && canRestorePreviousDeck && versionHistoryAvailable && (\n              <button\n                type=\"button\"\n                onClick={() => { versionHistoryBridge.open() }}\n                className=\"ml-auto flex-shrink-0 font-medium underline underline-offset-2 hover:text-emerald-900\"\n              >\n                Restore previous deck\n              </button>\n            )}\n          </div>",
       "            <CheckCircle2 className=\"h-4 w-4 flex-shrink-0\" />\n            <span>{successMessage}</span>\n          </div>",
       'slide-generation-panel:062-hunk-12-restore-link',
     ],
