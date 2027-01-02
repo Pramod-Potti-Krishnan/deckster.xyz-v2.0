@@ -121,6 +121,20 @@ export async function copyPublishedSnapshot(
   }
 }
 
+export const STUDIO_UNPUBLISH_ALWAYS_CLOSES_FLAG = 'STUDIO_UNPUBLISH_ALWAYS_CLOSES_ENABLED'
+
+/** Exact "true" server-side gate (default OFF). Always false in browser contexts. */
+export function isStudioUnpublishAlwaysClosesEnabled(
+  env: Record<string, string | undefined> | null | undefined =
+    typeof process !== 'undefined' ? process.env : undefined,
+): boolean {
+  if (typeof window !== 'undefined') return false
+  return Boolean(env && env[STUDIO_UNPUBLISH_ALWAYS_CLOSES_FLAG] === 'true')
+}
+
+/** Hard ceiling per snapshot delete call when STUDIO_UNPUBLISH_ALWAYS_CLOSES_ENABLED is on. */
+export const SNAPSHOT_DELETE_TIMEOUT_MS = 10_000
+
 export interface DeleteResult {
   /** true only when the snapshot is confirmed gone from the Layout Service */
   ok: boolean
@@ -146,10 +160,14 @@ export async function deletePresentationSnapshot(
   presentationId: string,
   ownerUserId?: string,
 ): Promise<DeleteResult> {
+  const bounded = isStudioUnpublishAlwaysClosesEnabled()
+  const controller = bounded ? new AbortController() : null
+  const timer = controller ? setTimeout(() => controller.abort(), SNAPSHOT_DELETE_TIMEOUT_MS) : null
   try {
-    const deleteInit: { method: string; headers: Record<string, string> } = {
+    const deleteInit: { method: string; headers: Record<string, string>; signal?: AbortSignal } = {
       method: 'DELETE',
       headers: { 'X-Publish-Key': process.env.LAYOUT_PUBLISH_KEY || '', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH
+      ...(controller ? { signal: controller.signal } : {}),
     }
     const owner = cleanPublishOwnerUserId(ownerUserId)
     if (owner && 'X-Layout-Service-Token' in deleteInit.headers) {
@@ -159,12 +177,19 @@ export async function deletePresentationSnapshot(
       `${getLayoutServiceBaseUrl()}/api/presentations/${presentationId}`,
       deleteInit
     )
-    if (response.ok || response.status === 404) return { ok: true }
+    if (response.ok || response.status === 404) {
+      if (bounded && typeof response.text === 'function') {
+        await response.text()
+      }
+      return { ok: true }
+    }
     console.error('[Publish] Snapshot delete failed:', presentationId, response.status)
     return { ok: false }
   } catch (error) {
     console.error('[Publish] Snapshot delete error:', presentationId, error)
     return { ok: false }
+  } finally {
+    if (timer !== null) clearTimeout(timer)
   }
 }
 
@@ -190,12 +215,23 @@ export async function retryDeleteStaleSnapshots(
   // issuing the same DELETE twice in one sweep.
   const unique = Array.from(new Set(ids))
   const stillStale: string[] = []
-  await Promise.all(
-    unique.map(async (id) => {
-      const { ok } = await deletePresentationSnapshot(id, ownerUserId)
-      if (!ok) stillStale.push(id)
+  if (isStudioUnpublishAlwaysClosesEnabled()) {
+    const outcomes = await Promise.allSettled(
+      unique.map((id) => deletePresentationSnapshot(id, ownerUserId))
+    )
+    outcomes.forEach((outcome, index) => {
+      if (outcome.status !== 'fulfilled' || !outcome.value?.ok) {
+        stillStale.push(unique[index])
+      }
     })
-  )
+  } else {
+    await Promise.all(
+      unique.map(async (id) => {
+        const { ok } = await deletePresentationSnapshot(id, ownerUserId)
+        if (!ok) stillStale.push(id)
+      })
+    )
+  }
   // A growing backlog means revocation DELETEs keep failing — surface it loudly
   // for operators instead of accumulating silently. Do NOT cap or discard ids
   // (that would leak live snapshots); just make the trend visible in logs.

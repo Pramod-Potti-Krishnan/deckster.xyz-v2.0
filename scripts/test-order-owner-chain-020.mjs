@@ -15,11 +15,12 @@ import { strip020OwnerChain } from './studio-020-owner-chain-strip.mjs'
 import { strip052FrozenLink } from './studio-052-frozen-link-strip.mjs'
 import { stripNotesSaveV2055 } from './studio-055-notes-save-v2-strip.mjs'
 import { stripCloseDeck058Later } from './studio-058-delete-deck-strip.mjs'
+import { stripUnpublish165Later } from './studio-165-unpublish-strip.mjs'
 import { strip088SilentPublishLater } from './studio-088-silent-publish-strip.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const cleanGitEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')))
-const read = (rel) => strip088SilentPublishLater(rel, stripCloseDeck058Later(rel, fs.readFileSync(path.join(root, rel), 'utf8')))
+const read = (rel) => strip088SilentPublishLater(rel, stripCloseDeck058Later(rel, stripUnpublish165Later(rel, fs.readFileSync(path.join(root, rel), 'utf8'))))
 const plain = (v) => JSON.parse(JSON.stringify(v))
 const git = (...args) => execFileSync('git', args, { cwd: root, env: cleanGitEnv(), encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
 

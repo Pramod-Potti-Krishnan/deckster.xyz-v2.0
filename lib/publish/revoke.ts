@@ -6,6 +6,7 @@
 import { prisma } from '@/lib/prisma';
 import {
   deletePresentationSnapshot,
+  isStudioUnpublishAlwaysClosesEnabled,
   retryDeleteStaleSnapshots,
 } from '@/lib/publish/layout';
 import { isLegacyCorpusStatus } from '@/lib/publish/qa-corpus';
@@ -291,10 +292,18 @@ async function deleteQaCorpusForClose(
   }
 }
 
+export const UNPUBLISH_LOCK_TIMEOUT_MS = 3_000;
+export const UNPUBLISH_MAX_ATTEMPTS = 3;
+export const UNPUBLISH_RETRY_DELAY_MS = 1_000;
+export const LINK_STILL_OPEN_CODE = 'LINK_STILL_OPEN' as const;
+export const LINK_STILL_OPEN_ERROR = 'The link is still open. Please try again.';
+
 export interface RevokePublishedDeckInput {
   prismaClient?: any;
   deck: {
     id: string;
+    userId?: string;
+    slug?: string;
     version: number;
     snapshotPresentationId: string;
     staleSnapshotIds: string[];
@@ -321,9 +330,262 @@ export type RevokePublishedDeckResult =
     }
   | {
       ok: false;
-      status: 404 | 409 | 500;
+      status: 404 | 409 | 500 | 503;
       error: string;
+      code?: typeof LINK_STILL_OPEN_CODE;
     };
+
+async function revokePublishedDeckAlwaysCloses({
+  prismaClient = prisma,
+  deck,
+  ownerUserId,
+  preserveRevokedAt = false,
+  awaitQaTeardown = false,
+}: RevokePublishedDeckInput): Promise<RevokePublishedDeckResult> {
+  const targetId = deck.id;
+  const targetOwnerId = deck.userId ?? ownerUserId;
+  const targetSlug = deck.slug;
+  const targetVersion = deck.version;
+  const targetSnapshotId = deck.snapshotPresentationId;
+  const startedAlreadyRevoked = Boolean(deck.revokedAt);
+
+  const matchesIdentity = (row: any): boolean => {
+    if (!row || row.id !== targetId) return false;
+    if (row.userId !== undefined && row.userId !== targetOwnerId) return false;
+    if (targetSlug !== undefined && row.slug !== targetSlug) return false;
+    if (row.snapshotPresentationId !== targetSnapshotId) return false;
+    return true;
+  };
+
+  const isSameLivePublication = (row: any): boolean =>
+    matchesIdentity(row) && !row.revokedAt && row.version === targetVersion;
+
+  const isConfirmedTargetRevocation = (row: any): boolean => {
+    if (!matchesIdentity(row) || !row.revokedAt) return false;
+    if (!startedAlreadyRevoked) return true;
+    const stale = Array.isArray(row.staleSnapshotIds) ? row.staleSnapshotIds : [];
+    return row.version > targetVersion || !targetSnapshotId || stale.includes(targetSnapshotId);
+  };
+
+  let current = deck;
+  let confirmedRevoked: any = null;
+
+  for (let attempt = 0; attempt < UNPUBLISH_MAX_ATTEMPTS; attempt++) {
+    const existingStale = Array.isArray(current.staleSnapshotIds) ? current.staleSnapshotIds : [];
+    const stagedStale = targetSnapshotId
+      ? Array.from(new Set([...existingStale, targetSnapshotId]))
+      : Array.from(new Set(existingStale));
+
+    const updateData = {
+      revokedAt: preserveRevokedAt && current.revokedAt ? current.revokedAt : new Date(),
+      ...(awaitQaTeardown
+        ? {}
+        : {
+            qaCorpusStatus: 'none',
+            qaCorpusVersion: null,
+          }),
+      ...(isLegacyCorpusStatus(current.qaCorpusStatus) ? { qaAutoAnswer: false } : {}),
+      staleSnapshotIds: stagedStale,
+      version: { increment: 1 },
+    };
+
+    let writeCount = 0;
+    let writeFailed = false;
+    try {
+      if (typeof prismaClient?.$transaction !== 'function') {
+        throw new Error('Closing write transaction unavailable');
+      }
+      const res = await prismaClient.$transaction(async (tx: any) => {
+        if (typeof tx?.$executeRaw !== 'function') {
+          throw new Error('Closing write lock_timeout unavailable');
+        }
+        await tx.$executeRaw`SELECT set_config('lock_timeout', '3000', true)`;
+        return tx.publishedDeck.updateMany({
+          where: {
+            id: current.id,
+            version: current.version,
+            ...(current.userId !== undefined ? { userId: targetOwnerId } : {}),
+            ...(targetSlug !== undefined ? { slug: targetSlug } : {}),
+            snapshotPresentationId: targetSnapshotId,
+          },
+          data: updateData,
+        });
+      });
+      writeCount = res?.count ?? 0;
+    } catch {
+      writeFailed = true;
+    }
+
+    if (!writeFailed && writeCount > 0) {
+      let readBack: any = null;
+      try {
+        readBack = await prismaClient.publishedDeck.findUnique({ where: { id: targetId } });
+      } catch {
+        return { ok: false, status: 503, code: LINK_STILL_OPEN_CODE, error: LINK_STILL_OPEN_ERROR };
+      }
+      if (!readBack) {
+        return { ok: false, status: 503, code: LINK_STILL_OPEN_CODE, error: LINK_STILL_OPEN_ERROR };
+      }
+      if (!matchesIdentity(readBack)) {
+        return { ok: false, status: 409, error: 'Publish state changed, please retry' };
+      }
+      if (!readBack.revokedAt) {
+        return { ok: false, status: 503, code: LINK_STILL_OPEN_CODE, error: LINK_STILL_OPEN_ERROR };
+      }
+      confirmedRevoked = readBack;
+      break;
+    }
+
+    if (attempt < UNPUBLISH_MAX_ATTEMPTS - 1) {
+      await new Promise((resolve) => setTimeout(resolve, UNPUBLISH_RETRY_DELAY_MS));
+    }
+
+    let fresh: any = null;
+    try {
+      fresh = await prismaClient.publishedDeck.findUnique({ where: { id: targetId } });
+    } catch {
+      return { ok: false, status: 503, code: LINK_STILL_OPEN_CODE, error: LINK_STILL_OPEN_ERROR };
+    }
+    if (!fresh) {
+      return { ok: false, status: 404, error: 'Published deck not found' };
+    }
+    if (fresh.revokedAt) {
+      if (isConfirmedTargetRevocation(fresh)) {
+        confirmedRevoked = fresh;
+        break;
+      }
+      if (!matchesIdentity(fresh)) {
+        return { ok: false, status: 409, error: 'Publish state changed, please retry' };
+      }
+      current = fresh;
+      continue;
+    }
+    if (!isSameLivePublication(fresh)) {
+      return { ok: false, status: 409, error: 'Publish state changed, please retry' };
+    }
+    current = fresh;
+  }
+
+  if (!confirmedRevoked) {
+    return {
+      ok: false,
+      status: 503,
+      code: LINK_STILL_OPEN_CODE,
+      error: LINK_STILL_OPEN_ERROR,
+    };
+  }
+
+  // Confirmed revocation read back; now start all snapshot deletions together in parallel (bounded at 10s).
+  const idsToReap = Array.from(
+    new Set(Array.isArray(confirmedRevoked.staleSnapshotIds) ? confirmedRevoked.staleSnapshotIds : []),
+  ) as string[];
+  const stillStale =
+    idsToReap.length > 0 ? await retryDeleteStaleSnapshots(idsToReap, targetId, ownerUserId) : [];
+  const confirmedGone = new Set(idsToReap.filter((sid) => !stillStale.includes(sid)));
+
+  if (confirmedGone.size > 0) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const fresh =
+        attempt === 0
+          ? confirmedRevoked
+          : await prismaClient.publishedDeck.findUnique({ where: { id: targetId } }).catch(() => null);
+      if (!fresh || !fresh.revokedAt || !matchesIdentity(fresh)) {
+        break;
+      }
+      const curStale = Array.isArray(fresh.staleSnapshotIds) ? fresh.staleSnapshotIds : [];
+      const nextStale = curStale.filter((sid: string) => !confirmedGone.has(sid));
+      if (nextStale.length === curStale.length) {
+        break;
+      }
+      const updated = await prismaClient.publishedDeck
+        .updateMany({
+          where: { id: fresh.id, version: fresh.version },
+          data: {
+            staleSnapshotIds: nextStale,
+            version: { increment: 1 },
+          },
+        })
+        .catch(() => ({ count: 0 }));
+      if (updated.count > 0) break;
+    }
+  }
+
+  let revoked: any = null;
+  try {
+    revoked = await prismaClient.publishedDeck.findUnique({ where: { id: targetId } });
+  } catch {
+    return { ok: false, status: 503, code: LINK_STILL_OPEN_CODE, error: LINK_STILL_OPEN_ERROR };
+  }
+  if (!revoked) {
+    return { ok: false, status: 503, code: LINK_STILL_OPEN_CODE, error: LINK_STILL_OPEN_ERROR };
+  }
+  if (!revoked.revokedAt || !matchesIdentity(revoked)) {
+    return { ok: false, status: 409, error: 'Publish state changed, please retry' };
+  }
+
+  const remainingStale = Array.isArray(revoked.staleSnapshotIds)
+    ? revoked.staleSnapshotIds.length
+    : 0;
+  const snapshotDeleted = remainingStale === 0;
+
+  let qaTornDown = true;
+  let finalDeck = revoked;
+  if (awaitQaTeardown) {
+    const hadQaSigns = hasPendingQaCorpus(deck) || hasPendingQaCorpus(revoked);
+    const deletedCorpus = await deleteQaCorpusForClose(revoked.id, {
+      allowNotFound: !hadQaSigns,
+    });
+    if (!deletedCorpus) {
+      qaTornDown = false;
+    } else if (hadQaSigns) {
+      let savedCompletion = false;
+      let qaCurrent = revoked;
+      try {
+        for (let attempt = 0; attempt < 2 && !savedCompletion; attempt++) {
+          if (!qaCurrent.revokedAt || !matchesIdentity(qaCurrent)) {
+            return { ok: false, status: 409, error: 'Publish state changed, please retry' };
+          }
+          const cleared = await prismaClient.publishedDeck.updateMany({
+            where: { id: qaCurrent.id, version: qaCurrent.version },
+            data: {
+              qaEnabled: false,
+              qaAutoAnswer: false,
+              qaCorpusStatus: 'none',
+              qaCorpusVersion: null,
+              version: { increment: 1 },
+            },
+          });
+          if (cleared.count > 0) {
+            savedCompletion = true;
+            const afterClear = await prismaClient.publishedDeck.findUnique({ where: { id: qaCurrent.id } });
+            if (!afterClear) {
+              return { ok: false, status: 503, code: LINK_STILL_OPEN_CODE, error: LINK_STILL_OPEN_ERROR };
+            }
+            if (!afterClear.revokedAt || !matchesIdentity(afterClear)) {
+              return { ok: false, status: 409, error: 'Publish state changed, please retry' };
+            }
+            finalDeck = afterClear;
+            break;
+          }
+          const fresh = await prismaClient.publishedDeck.findUnique({ where: { id: qaCurrent.id } });
+          if (!fresh) break;
+          qaCurrent = fresh;
+        }
+      } catch {
+        savedCompletion = false;
+      }
+      qaTornDown = savedCompletion;
+    }
+  }
+
+  return {
+    ok: true,
+    deck: finalDeck,
+    snapshotDeleted,
+    remainingStale,
+    qaTornDown,
+  };
+}
 
 /**
  * Extracted Unpublish / revocation core (Piece 058):
@@ -342,6 +604,16 @@ export async function revokePublishedDeck({
   preserveRevokedAt = false,
   awaitQaTeardown = false,
 }: RevokePublishedDeckInput): Promise<RevokePublishedDeckResult> {
+  if (isStudioUnpublishAlwaysClosesEnabled()) {
+    return revokePublishedDeckAlwaysCloses({
+      prismaClient,
+      deck,
+      ownerUserId,
+      preserveRevokedAt,
+      awaitQaTeardown,
+    });
+  }
+
   let current = deck;
   let revokedCount = 0;
 

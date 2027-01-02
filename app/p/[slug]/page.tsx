@@ -14,6 +14,15 @@ import { ServiceUrlConfigError } from '@/lib/service-url'
 // Slug resolution reads the database — never prerender/cache this page
 export const dynamic = 'force-dynamic'
 
+function isStudioUnpublishAlwaysClosesEnabled(): boolean {
+  if (typeof window !== 'undefined') return false
+  try {
+    return typeof process !== 'undefined' && process.env?.STUDIO_UNPUBLISH_ALWAYS_CLOSES_ENABLED === 'true'
+  } catch {
+    return false
+  }
+}
+
 interface PublishedDeckPageProps {
   params: Promise<{ slug: string }>
 }
@@ -58,10 +67,29 @@ export default async function PublishedDeckPage({ params }: PublishedDeckPagePro
     }
   }
 
-  // Fire-and-forget view counter — rendering never waits on (or fails with) it
-  prisma.publishedDeck
-    .update({ where: { id: deck.id }, data: { viewCount: { increment: 1 } } })
-    .catch(() => {})
+  if (isStudioUnpublishAlwaysClosesEnabled()) {
+    const deckId = deck.id
+    try {
+      const { after } = await import('next/server')
+      after(async () => {
+        try {
+          await prisma.$transaction([
+            prisma.$executeRaw`SELECT set_config('idle_in_transaction_session_timeout', '2000', true), set_config('lock_timeout', '1000', true)`,
+            prisma.$executeRaw`UPDATE fe_published_decks SET view_count = view_count + 1 WHERE id = ${deckId}`,
+          ])
+        } catch {
+          // Keep view-count failures isolated from page rendering and response completion
+        }
+      })
+    } catch {
+      // Keep view-count scheduling failures isolated from page rendering
+    }
+  } else {
+    // Fire-and-forget view counter — rendering never waits on (or fails with) it
+    prisma.publishedDeck
+      .update({ where: { id: deck.id }, data: { viewCount: { increment: 1 } } })
+      .catch(() => {})
+  }
 
   const ownerName = deck.user?.name?.trim() || 'the deck owner'
 

@@ -11,6 +11,7 @@ import {
   deletePresentationSnapshot,
   getLayoutServiceBaseUrl,
   isStudioFrozenRotationEnabled,
+  isStudioUnpublishAlwaysClosesEnabled,
   retryDeleteStaleSnapshots,
 } from '@/lib/publish/layout';
 import { isPublishVisibility, serializePublishedDeck } from '@/lib/publish/serialize';
@@ -655,7 +656,10 @@ export async function DELETE(
     });
     if (!revokeResult.ok) {
       return NextResponse.json(
-        { error: revokeResult.error },
+        {
+          error: revokeResult.error,
+          ...(revokeResult.code ? { code: revokeResult.code } : {}),
+        },
         { status: revokeResult.status }
       );
     }
@@ -666,7 +670,31 @@ export async function DELETE(
     // deck before it reads anything, so this is hygiene rather than the
     // security boundary — but leaving a corpus behind for a deck the owner
     // deliberately revoked is not a defensible default.
-    after(() => teardownQaCorpus(revoked.id));
+    if (isStudioUnpublishAlwaysClosesEnabled()) {
+      const revokedId = revoked.id;
+      const revokedOwnerId = revoked.userId;
+      const revokedSlug = revoked.slug;
+      const revokedSnapshotId = revoked.snapshotPresentationId;
+      after(async () => {
+        try {
+          const latest = await prisma.publishedDeck.findUnique({ where: { id: revokedId } });
+          if (
+            !latest ||
+            !latest.revokedAt ||
+            latest.userId !== revokedOwnerId ||
+            latest.slug !== revokedSlug ||
+            latest.snapshotPresentationId !== revokedSnapshotId
+          ) {
+            return;
+          }
+          await teardownQaCorpus(revokedId);
+        } catch {
+          // Keep post-response corpus teardown isolated
+        }
+      });
+    } else {
+      after(() => teardownQaCorpus(revoked.id));
+    }
 
     return NextResponse.json({
       deck: serializePublishedDeck(revoked, linkOriginOf(req)),

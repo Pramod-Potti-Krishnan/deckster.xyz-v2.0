@@ -792,7 +792,8 @@ await runSection('1. Switch discipline, single positive literal flag, untouched 
     )
   }
 
-  // Verify untouched boundaries remain untouched vs b842a39f
+  // Verify untouched boundaries remain untouched vs b842a39f (peeling Piece 165 exact hunks on app/p/[slug]/page.tsx)
+  const { stripUnpublish165Later } = await import('./studio-165-unpublish-strip.mjs')
   for (const untouched of [
     'app/api/narration/speak/route.ts',
     'app/api/narration/script/route.ts',
@@ -800,7 +801,7 @@ await runSection('1. Switch discipline, single positive literal flag, untouched 
     'app/api/publish/by-session/[sessionId]/route.ts',
     'app/p/[slug]/page.tsx',
   ]) {
-    eq(readWorktreeFile(untouched), readBaseFile(untouched), `${untouched} must remain untouched`)
+    eq(stripUnpublish165Later(untouched, readWorktreeFile(untouched)), readBaseFile(untouched), `${untouched} must remain untouched`)
   }
 
   // Verify Piece 081 guards stay intact

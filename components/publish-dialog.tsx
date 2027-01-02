@@ -113,6 +113,8 @@ const VISIBILITY_LABELS: Record<PublishVisibility, { label: string; hint: string
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
 const PASSCODE_TOO_LONG_ERROR = 'Passcode must be 128 characters or fewer.'
 const CLEANUP_PENDING_ERROR = 'Old access may still work. Retry removal.'
+const LINK_STILL_OPEN_CODE = 'LINK_STILL_OPEN'
+const LINK_STILL_OPEN_ERROR = 'The link is still open. Please try again.'
 
 export interface PublishControlsProps {
   /** ChatSession id — the publish record key */
@@ -269,6 +271,7 @@ export function PublishDialog({
   const [savingField, setSavingField] = useState<SettingsField | null>(null)
   const [isRotating, setIsRotating] = useState(false)
   const [isUnpublishing, setIsUnpublishing] = useState(false)
+  const [linkStillOpen, setLinkStillOpen] = useState(false)
   const [isRetryingCleanup, setIsRetryingCleanup] = useState(false)
   const [cleanupPending, setCleanupPending] = useState(false)
   const [confirmUnpublish, setConfirmUnpublish] = useState(false)
@@ -295,10 +298,12 @@ export function PublishDialog({
       setAllowPptx(true)
       setPasscode('')
       setCleanupPending(false)
+      setLinkStillOpen(false)
       setConfirmUnpublish(false)
       setConfirmRotate(false)
       return
     }
+    if (deck.revokedAt) setLinkStillOpen(false)
     setVisibility((deck.visibility as PublishVisibility) || 'unlisted')
     setAllowPdf(deck.allowPdf)
     setAllowPptx(deck.allowPptx)
@@ -331,6 +336,7 @@ export function PublishDialog({
     if (!open) {
       setConfirmUnpublish(false)
       setConfirmRotate(false)
+      setLinkStillOpen(false)
       return
     }
     let cancelled = false
@@ -860,6 +866,7 @@ export function PublishDialog({
       }
       if (!data?.deck) throw new Error('The server did not return the rotated deck')
       setRecord(data.deck)
+      setLinkStillOpen(false)
       setConfirmRotate(false)
       if (data.frozenCopy !== true) {
         // Legacy re-snapshot rotate (STUDIO_FROZEN_ROTATION_ENABLED OFF):
@@ -894,17 +901,28 @@ export function PublishDialog({
     }
   }, [record, toast])
 
-  const handleUnpublish = useCallback(async () => {
-    if (!record) return
-    setIsUnpublishing(true)
-    try {
-      const response = await fetch(`/api/publish/${record.slug}`, { method: 'DELETE' })
+  const applyUnpublishResponse = useCallback(
+    async (targetRecord: SerializedPublishedDeck, response: Response) => {
       const data = await response.json().catch(() => ({}))
       if (!response.ok) {
+        if (data?.code === LINK_STILL_OPEN_CODE) {
+          setLinkStillOpen(true)
+          setConfirmUnpublish(false)
+          return
+        }
         throw new Error(data.error || 'Failed to unpublish')
       }
-      if (!data?.deck) throw new Error('The server did not return the unpublished deck')
-      setRecord(data.deck)
+      const returnedDeck = data?.deck as SerializedPublishedDeck | undefined
+      if (
+        !returnedDeck ||
+        !returnedDeck.revokedAt ||
+        returnedDeck.id !== targetRecord.id ||
+        returnedDeck.slug !== targetRecord.slug
+      ) {
+        throw new Error('Could not confirm that the link was closed. Please try again.')
+      }
+      setLinkStillOpen(false)
+      setRecord(returnedDeck)
       // No live copy left to compare against; the verdict is simply not applicable.
       setStaleness('unknown')
       setConfirmUnpublish(false)
@@ -922,6 +940,16 @@ export function PublishDialog({
           description: 'The link no longer works and the copy has been removed. You can publish again anytime.',
         })
       }
+    },
+    [toast]
+  )
+
+  const handleUnpublish = useCallback(async () => {
+    if (!record) return
+    setIsUnpublishing(true)
+    try {
+      const response = await fetch(`/api/publish/${record.slug}`, { method: 'DELETE' })
+      await applyUnpublishResponse(record, response)
     } catch (error) {
       toast({
         title: 'Failed to unpublish',
@@ -931,7 +959,54 @@ export function PublishDialog({
     } finally {
       setIsUnpublishing(false)
     }
-  }, [record, toast])
+  }, [record, applyUnpublishResponse, toast])
+
+  const handleRetryUnpublish = useCallback(async () => {
+    if (!record) return
+    setIsUnpublishing(true)
+    try {
+      const stateRes = await fetch(`/api/publish/by-session/${sessionId}`)
+      if (!stateRes.ok) {
+        throw new Error('Failed to refresh publish status')
+      }
+      const stateData = await stateRes.json().catch(() => ({}))
+      const freshDeck = (stateData?.deck ?? null) as SerializedPublishedDeck | null
+      const pendingCleanup = Boolean(
+        stateData?.snapshotDeleted === false ||
+        (typeof stateData?.pendingCleanupCount === 'number' && stateData.pendingCleanupCount > 0)
+      )
+      if (!freshDeck || Boolean(freshDeck.revokedAt)) {
+        setRecord(freshDeck)
+        syncFormFromRecord(freshDeck)
+        setCleanupPending(Boolean(freshDeck && pendingCleanup))
+        setLinkStillOpen(false)
+        setStaleness('unknown')
+        return
+      }
+      if (
+        freshDeck.id !== record.id ||
+        freshDeck.slug !== record.slug ||
+        freshDeck.snapshotPresentationId !== record.snapshotPresentationId
+      ) {
+        setRecord(freshDeck)
+        syncFormFromRecord(freshDeck)
+        setCleanupPending(Boolean(pendingCleanup))
+        setLinkStillOpen(false)
+        return
+      }
+      setRecord(freshDeck)
+      const response = await fetch(`/api/publish/${freshDeck.slug}`, { method: 'DELETE' })
+      await applyUnpublishResponse(freshDeck, response)
+    } catch (error) {
+      toast({
+        title: 'Failed to unpublish',
+        description: error instanceof Error ? error.message : 'Unknown error',
+        variant: 'destructive',
+      })
+    } finally {
+      setIsUnpublishing(false)
+    }
+  }, [record, sessionId, syncFormFromRecord, applyUnpublishResponse, toast])
 
   const handleRetryCleanup = useCallback(async () => {
     if (!record) return
@@ -1250,6 +1325,27 @@ export function PublishDialog({
     </div>
   )
 
+  const linkStillOpenNotice = linkStillOpen && isLive && (
+    <div
+      role="alert"
+      data-publish-link-still-open="true"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900 dark:border-red-800/70 dark:bg-red-950/50 dark:text-red-200"
+    >
+      <p className="flex-1 font-medium">{LINK_STILL_OPEN_ERROR}</p>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={handleRetryUnpublish}
+        disabled={busy}
+        className="flex-shrink-0"
+      >
+        {isUnpublishing ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
+        Try again
+      </Button>
+    </div>
+  )
+
   const cleanupNotice = cleanupPending && record && (
     <div
       role="alert"
@@ -1393,6 +1489,7 @@ export function PublishDialog({
         ) : (
           <div className="space-y-5 studio-publish-live">
             {loadError && loadErrorNotice}
+            {linkStillOpenNotice}
             {cleanupNotice}
 
             {/* The link */}

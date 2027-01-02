@@ -2010,6 +2010,7 @@ await check('11. CAS retry loop refuses revoked-to-live Republish race and concu
 // ===========================================================================
 await check('12. studio-052-frozen-link-strip.mjs restores ALL 6 modified Studio files byte-for-byte to repaired 020 (b326b86e) and is idempotent', async () => {
   const { stripCloseDeck058Later } = await import('./studio-058-delete-deck-strip.mjs')
+  const { stripUnpublish165Later } = await import('./studio-165-unpublish-strip.mjs')
   for (const rel of [
     'lib/publish/layout.ts',
     'app/api/publish/route.ts',
@@ -2018,7 +2019,7 @@ await check('12. studio-052-frozen-link-strip.mjs restores ALL 6 modified Studio
     'app/api/publish/by-session/[sessionId]/route.ts',
     'components/publish-dialog.tsx',
   ]) {
-    const cur = stripCloseDeck058Later(rel, read(rel))
+    const cur = stripCloseDeck058Later(rel, stripUnpublish165Later(rel, read(rel)))
     const orig = git('show', `${PIECE_052_BASE_COMMIT}:${rel}`)
     const without088 = strip088SilentPublish(rel, cur)
     const stripped = strip052FrozenLink(rel, without088)
@@ -2032,7 +2033,7 @@ await check('12. studio-052-frozen-link-strip.mjs restores ALL 6 modified Studio
     'app/api/publish/[slug]/route.ts',
     'components/publish-dialog.tsx',
   ]) {
-    const cur = read(rel)
+    const cur = stripCloseDeck058Later(rel, stripUnpublish165Later(rel, read(rel)))
     const orig = git('show', `${PIECE_052_BASE_COMMIT}:${rel}`)
     const expectStripFails = (mutated, label) => {
       let failed = false
@@ -2066,7 +2067,7 @@ await check('12. studio-052-frozen-link-strip.mjs restores ALL 6 modified Studio
   }
 
   // 4. Missing expected 081 hunk in publish-dialog.tsx must also throw
-  const dialogCur = read('components/publish-dialog.tsx')
+  const dialogCur = stripUnpublish165Later('components/publish-dialog.tsx', read('components/publish-dialog.tsx'))
   assert.throws(
     () =>
       strip088SilentPublish(
