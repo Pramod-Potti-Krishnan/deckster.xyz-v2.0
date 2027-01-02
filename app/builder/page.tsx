@@ -738,6 +738,8 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const busyDraftAccountId = user?.id ?? user?.email ?? null
   const busyDraftPrevAccountRef = useRef<string | null>(busyDraftAccountId)
   const busyDraftPrevSessionRef = useRef<string | null>(null)
+  const busyDraftPrevCurrentSessionRef = useRef<string | null>(null)
+  const busyDraftLatestKeyRef = useRef<string | null>(null)
   const [buildMode, setBuildMode] = useState<BuildMode>('standard') // AGENT-MODE-WIRE: the build mode the picker holds; nothing is sent until a build request carries it (buildModeWire below)
   const [buildModeFrom, setBuildModeFrom] = useState<BuildMode | undefined>(undefined) // AGENT-MODE-WIRE: set once the person picked Author or Agent, so that going back to Standard is sent as an explicit reset
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>('auto') // THINKING-LEVELS: the level the picker was moved to (Auto until then, and after a reload or another session); it drives buildMode above and is never saved
@@ -6959,23 +6961,48 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       buildNarration.control !== 'paused'),
   )
   const busyDraftSessionKey = currentSessionId || wsSessionId || null
+  busyDraftLatestKeyRef.current = busyDraftSessionKey
   useEffect(() => {
     if (!studioBusyDraftOn) return
     const store = busyDraftStoreRef.current
     if (!store) return
-    if (busyDraftPrevAccountRef.current !== busyDraftAccountId) {
+    const prevAccount = busyDraftPrevAccountRef.current
+    const prevSession = busyDraftPrevSessionRef.current
+    const prevCurrent = busyDraftPrevCurrentSessionRef.current
+    if (prevAccount !== busyDraftAccountId) {
       busyDraftPrevAccountRef.current = busyDraftAccountId
       busyDraftPrevSessionRef.current = busyDraftSessionKey
+      busyDraftPrevCurrentSessionRef.current = currentSessionId
       store.setAccount(busyDraftAccountId)
       setInputMessage("")
       return
     }
-    if (busyDraftPrevSessionRef.current !== busyDraftSessionKey) {
+    if (prevSession !== busyDraftSessionKey) {
       busyDraftPrevSessionRef.current = busyDraftSessionKey
+      busyDraftPrevCurrentSessionRef.current = currentSessionId
       store.setAccount(busyDraftAccountId)
+      const isInitialWsAssign = prevSession === null && busyDraftSessionKey !== null
+      const isUnsavedToSavedPromotion = prevCurrent === null && currentSessionId !== null && prevSession === wsSessionId && busyDraftSessionKey === currentSessionId
+      if (isInitialWsAssign || isUnsavedToSavedPromotion) {
+        const migrated = store.promoteSession(busyDraftAccountId, prevSession, busyDraftSessionKey)
+        if (migrated) {
+          setInputMessage(migrated)
+          return
+        }
+        setInputMessage(current => {
+          if (current) {
+            store.set(busyDraftAccountId, busyDraftSessionKey, current)
+            return current
+          }
+          return store.get(busyDraftAccountId, busyDraftSessionKey)
+        })
+        return
+      }
       setInputMessage(store.get(busyDraftAccountId, busyDraftSessionKey))
+    } else if (prevCurrent !== currentSessionId) {
+      busyDraftPrevCurrentSessionRef.current = currentSessionId
     }
-  }, [studioBusyDraftOn, busyDraftAccountId, busyDraftSessionKey])
+  }, [studioBusyDraftOn, busyDraftAccountId, busyDraftSessionKey, currentSessionId, wsSessionId])
   const handleBusyDraftInputChange = useCallback((next: string) => {
     setInputMessage(next)
     if (studioBusyDraftOn) {
@@ -7336,7 +7363,12 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         if (submittedDraft.trim() === messageText) {
           setInputMessage(current => current === submittedDraft ? '' : current)
           if ((() => { try { return process.env.NEXT_PUBLIC_STUDIO_BUSY_DRAFT === 'true' } catch { return false } })()) {
-            busyDraftStoreRef.current?.clearSession(busyDraftAccountId, busyDraftSessionKey)
+            const store = busyDraftStoreRef.current
+            const latestKey = busyDraftLatestKeyRef.current
+            store?.clearIfMatches(busyDraftAccountId, busyDraftSessionKey, submittedDraft)
+            if (latestKey !== busyDraftSessionKey) {
+              store?.clearIfMatches(busyDraftAccountId, latestKey, submittedDraft)
+            }
           }
         }
         if (submittedAction && isCurrentActionIntent()) setPendingActionInput(null)
@@ -7604,7 +7636,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     blankPresentationId, presentationId, effectivePresentationId,
     effectivePresentationUrl, isBlankPresentation, activeVersion,
     pendingManualDeckBuild, templateModeOn,
-      canUseKnowledgeGraph, builderCacheOwner,
+      canUseKnowledgeGraph, builderCacheOwner, wsSessionId, busyDraftAccountId, busyDraftSessionKey,
   ])
   const speedPerceivedEcho = useStudioSpeedPerceivedEcho({ userMessages: session.userMessages, scopeKey: currentSessionId || wsSessionId, inputMessage, uploadedFiles, choiceOpen: Boolean(pendingManualDeckBuild) }) // SPEED-PERCEIVED: state only; the send and the commit stay handleSendMessage's
   // FLOW-CONTROL (P3-1 D): the follow-the-build navigation and the steer-a-paused-build bar. Every decision is lib/studio-flow-control.ts; with the flags off it fills nothing, listens to nothing and sends nothing.

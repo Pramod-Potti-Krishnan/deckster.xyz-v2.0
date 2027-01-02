@@ -788,21 +788,56 @@ try {
     assert.match(pageSrc, /source === 'typed'[\s\S]{0,160}isBusyDraftSendBlocked\(/, 'preflightDirectorTurn uses shared isBusyDraftSendBlocked for typed sends only, keeping card answers available')
   })
 
-  await check('6. In-memory BusyDraftStore keyed to (account, session) through reconnect; NEVER transfers drafts across accounts', async () => {
+  await check('6. In-memory BusyDraftStore keyed to (account, session) through reconnect; survives null->ws->db promotion & async send; NEVER transfers across accounts', async () => {
     const mod = loadTs(FILES.chatClean, { env: { [FLAG]: 'true' } })
     const store = new mod.BusyDraftStore()
     store.set('acct-1', 'sess-A', 'Draft for A')
     store.set('acct-1', 'sess-B', 'Draft for B')
     assert.equal(store.get('acct-1', 'sess-A'), 'Draft for A', 'session A draft retained')
     assert.equal(store.get('acct-1', 'sess-B'), 'Draft for B', 'session B draft isolated')
-    // Account switch immediately clears previous account drafts (even for identical session id!)
+
+    // Defect #2 repro (a): pre-session draft (null -> wsSessionId) & unsaved->saved promotion (wsSessionId -> dbSession.id) survive under same account!
+    store.set('acct-1', null, 'Draft before WS')
+    assert.equal(store.get('acct-1', null), 'Draft before WS', 'pre-session draft stored under active account pending slot')
+    assert.equal(typeof store.promoteSession, 'function', 'BusyDraftStore exposes promoteSession')
+    assert.equal(store.promoteSession('acct-1', null, 'ws-new'), 'Draft before WS', 'null -> wsSessionId migrates pending draft')
+    assert.equal(store.get('acct-1', 'ws-new'), 'Draft before WS', 'migrated draft readable under wsSessionId')
+    assert.equal(store.get('acct-1', null), '', 'pending slot cleared after promotion')
+    store.set('acct-1', 'ws-new', 'Draft B while saving')
+    assert.equal(store.promoteSession('acct-1', 'ws-new', 'db-1'), 'Draft B while saving', 'wsSessionId -> dbSession.id migrates unsaved chat draft')
+    assert.equal(store.get('acct-1', 'db-1'), 'Draft B while saving', 'promoted draft readable under dbSession.id')
+    assert.equal(store.get('acct-1', 'sess-A'), 'Draft for A', 'other saved sessions remain isolated')
+
+    // Defect #2 repro (b): clearIfMatches clears consumed snapshot ONLY and NEVER wipes a newer draft B typed while send awaited!
+    assert.equal(typeof store.clearIfMatches, 'function', 'BusyDraftStore exposes clearIfMatches')
+    store.set('acct-1', 'db-1', 'Newer Draft B')
+    store.clearIfMatches('acct-1', 'db-1', 'Submitted Turn A')
+    assert.equal(store.get('acct-1', 'db-1'), 'Newer Draft B', 'async completion of Turn A MUST NOT wipe newer Draft B')
+    store.clearIfMatches('acct-1', 'db-1', 'Newer Draft B')
+    assert.equal(store.get('acct-1', 'db-1'), '', 'clearIfMatches clears when snapshot matches')
+
+    // Account switch immediately clears previous account drafts (including pending & promoted sessions!)
+    store.set('acct-1', null, 'Acct 1 pending')
+    store.set('acct-1', 'sess-A', 'Acct 1 saved')
     store.setAccount('acct-2')
+    assert.equal(store.get('acct-2', null), '', 'acct-2 never sees acct-1 pending draft')
     assert.equal(store.get('acct-2', 'sess-A'), '', 'acct-2 never sees acct-1 draft for same session id')
     assert.equal(store.get('acct-1', 'sess-A'), '', 'acct-1 draft cleared on account transition')
     store.set('acct-2', 'sess-A', 'Acct 2 draft')
     assert.equal(store.get('acct-2', 'sess-A'), 'Acct 2 draft')
     store.clearSession('acct-2', 'sess-A')
     assert.equal(store.get('acct-2', 'sess-A'), '', 'cleared after explicit send')
+
+    // Verify app/builder/page.tsx wires promoteSession, clearIfMatches, and includes wsSessionId + busyDraftAccountId in handleSendMessage deps
+    const pageSrc = readFile(FILES.page)
+    assert.match(pageSrc, /store\.promoteSession\(/, 'page.tsx promotes pre-session and unsaved->saved drafts without wiping')
+    assert.match(pageSrc, /clearIfMatches\(busyDraftAccountId,\s*busyDraftSessionKey,\s*submittedDraft\)/, 'page.tsx clears BusyDraftStore only when matching submittedDraft')
+    assert.doesNotMatch(pageSrc, /busyDraftStoreRef\.current\?\.clearSession\(busyDraftAccountId,\s*busyDraftSessionKey\)/, 'page.tsx no longer unconditionally calls clearSession in clearSubmittedComposer')
+    const depsIdx = pageSrc.indexOf('canUseKnowledgeGraph, builderCacheOwner')
+    assert.ok(depsIdx > 0, 'located handleSendMessage deps')
+    const depsSlice = pageSrc.slice(depsIdx - 400, depsIdx + 120)
+    assert.match(depsSlice, /\bwsSessionId\b/, 'handleSendMessage deps include wsSessionId')
+    assert.match(depsSlice, /\bbusyDraftAccountId\b/, 'handleSendMessage deps include busyDraftAccountId')
   })
 
   await check('7. CA2-2427 / CA2-2565 OFF parity across all 7 nonliteral values vs bc9824f7 + exact strip recovery', async () => {

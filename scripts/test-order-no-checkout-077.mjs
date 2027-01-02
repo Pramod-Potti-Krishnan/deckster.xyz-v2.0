@@ -399,6 +399,33 @@ try {
     assert.match(builderSrc, /NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED === ['"]true['"]/, 'app/builder/page.tsx reads dedicated OFF switch')
     assert.match(builderSrc, /!studioInviteOnlyAccessOn\s*&&\s*<TopUpModal\b/, 'Builder does not mount TopUpModal when ON')
     assert.match(builderSrc, /<BuilderQuotaRefusal\s+tier=\{studioInviteOnlyAccessOn/, 'Builder passes tier to BuilderQuotaRefusal when ON')
+
+    // Defect #5 cure: blocked-send feedback notice (V4_SHELL + BLOCKED_SEND_FEEDBACK + 077 ON) emits ZERO purchase/top-up offers
+    const blockedOn = loadTs('lib/studio-blocked-send.ts', {
+      env: { ...INVITE_ON, NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', NEXT_PUBLIC_STUDIO_BLOCKED_SEND_FEEDBACK_ENABLED: 'true' },
+    })
+    assert.equal(blockedOn.STUDIO_BLOCKED_SEND_FEEDBACK_ENABLED, true)
+    for (const source of ['typed', 'answers']) {
+      const noAllow = blockedOn.quotaBlockedSendNotice({ which: 'daily', resetLabel: 'Mon 12:00 PM', caps: { monthlyCents: 0 } }, source)
+      assert.doesNotMatch(noAllow.text, /Add reserve credits|reserve credits|Top up|upgrade/i, `ON (${source}, no_allowance): zero purchase copy`)
+      assert.match(noAllow.text, /no build quota/, `ON (${source}, no_allowance): keeps reason`)
+      const quotaLeft = blockedOn.quotaBlockedSendNotice({ which: 'weekly', resetLabel: 'Mon 12:00 PM', caps: { monthlyCents: 2000 } }, source)
+      assert.doesNotMatch(quotaLeft.text, /Add reserve credits|reserve credits|Top up|upgrade/i, `ON (${source}, quota): zero purchase copy`)
+      assert.match(quotaLeft.text, /Your weekly budget resets Mon 12:00 PM\./, `ON (${source}, quota): keeps reset date`)
+    }
+    const blockedOff = loadTs('lib/studio-blocked-send.ts', {
+      env: { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', NEXT_PUBLIC_STUDIO_BLOCKED_SEND_FEEDBACK_ENABLED: 'true' },
+    })
+    assert.match(
+      blockedOff.quotaBlockedSendNotice({ which: 'daily', resetLabel: 'Mon 12:00 PM', caps: { monthlyCents: 0 } }, 'typed').text,
+      /Add reserve credits to build\./,
+      'OFF parity: no_allowance preserves reserve credits sentence',
+    )
+    assert.match(
+      blockedOff.quotaBlockedSendNotice({ which: 'weekly', resetLabel: 'Mon 12:00 PM', caps: { monthlyCents: 2000 } }, 'typed').text,
+      /reserve credits keep you building now\./,
+      'OFF parity: quota preserves reserve credits sentence',
+    )
   })
 
   await check('4. CA2-2597 C3-06: /api/subscription canManage, useSubscription race protection, and Billing page across all tiers', async () => {
