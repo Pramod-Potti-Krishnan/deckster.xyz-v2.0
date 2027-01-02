@@ -483,19 +483,21 @@ check('negative-control mutants caught RED (removed typed_sync guard + loosened 
 // 7. Exact-once strip helper recovery & drift/duplicate RED
 // ---------------------------------------------------------------------------
 const { stripFinishedDecks053, stripFinishedDecks053Later, FINISHED_DECKS_053_PAIRS } = await import('./studio-053-finished-decks-strip.mjs')
+const { stripStopCapability057 } = await import('./studio-057-stop-capability-strip.mjs')
 check('stripFinishedDecks053 recovers e3b918cf byte-for-byte, base-tolerant variant is idempotent, and drift/duplicate throw ERR_ASSERTION', () => {
-  const peeled = stripFinishedDecks053(HEURISTICS_REL, currentSource)
+  const after053 = stripStopCapability057(HEURISTICS_REL, currentSource)
+  const peeled = stripFinishedDecks053(HEURISTICS_REL, after053)
   assert.equal(peeled, baseSource, 'stripFinishedDecks053 must recover e3b918cf byte-for-byte')
-  assert.equal(stripFinishedDecks053Later(HEURISTICS_REL, currentSource), baseSource)
+  assert.equal(stripFinishedDecks053Later(HEURISTICS_REL, after053), baseSource)
   assert.equal(stripFinishedDecks053Later(HEURISTICS_REL, baseSource), baseSource)
   assert.equal(stripFinishedDecks053Later(HEURISTICS_REL, peeled), peeled)
   assert.throws(() => stripFinishedDecks053(HEURISTICS_REL, peeled), { code: 'ERR_ASSERTION' })
   for (const [after, _before, label] of FINISHED_DECKS_053_PAIRS[HEURISTICS_REL]) {
     const mid = Math.max(1, Math.floor(after.length / 2))
-    const drifted = currentSource.replace(after, () => `${after.slice(0, mid)}/*DRIFT*/${after.slice(mid)}`)
+    const drifted = after053.replace(after, () => `${after.slice(0, mid)}/*DRIFT*/${after.slice(mid)}`)
     assert.throws(() => stripFinishedDecks053(HEURISTICS_REL, drifted), { code: 'ERR_ASSERTION' }, label)
     assert.throws(() => stripFinishedDecks053Later(HEURISTICS_REL, drifted), { code: 'ERR_ASSERTION' }, label)
-    assert.throws(() => stripFinishedDecks053(HEURISTICS_REL, `${currentSource}\n${after}`), { code: 'ERR_ASSERTION' }, label)
+    assert.throws(() => stripFinishedDecks053(HEURISTICS_REL, `${after053}\n${after}`), { code: 'ERR_ASSERTION' }, label)
   }
 })
 

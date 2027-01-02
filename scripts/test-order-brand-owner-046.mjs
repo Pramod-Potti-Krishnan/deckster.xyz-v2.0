@@ -1302,9 +1302,10 @@ function mountRealChatInput({
 // =============================================================================
 
 async function checkThemeBuilderAndBaseParity(overrides = {}) {
-  // 1. chat-input.tsx MUST be byte-for-byte identical to e3b918cf (CA2-2481 §C.1)
+  // 1. chat-input.tsx MUST be byte-for-byte identical to e3b918cf (CA2-2481 §C.1), after peeling later Piece 057
+  const { stripStopCapability057Later } = await import('./studio-057-stop-capability-strip.mjs')
   const baseChatInput = git('show', `${BASE_COMMIT}:${CHAT_INPUT}`)
-  assert.equal(readRaw(CHAT_INPUT), baseChatInput, 'components/builder/chat-input.tsx must match e3b918cf byte-for-byte')
+  assert.equal(stripStopCapability057Later(CHAT_INPUT, readRaw(CHAT_INPUT)), baseChatInput, 'components/builder/chat-input.tsx must match e3b918cf byte-for-byte')
 
   // 1b. CA2-2491 §B.1 & CA2-2492 §A: standardThemeHydratedRef removed altogether; global buildThemeSelectionsEqual unchanged vs e3b918cf
   const pageSrcNow = Object.prototype.hasOwnProperty.call(overrides, BUILDER_PAGE) ? overrides[BUILDER_PAGE] : readRaw(BUILDER_PAGE)
@@ -2959,11 +2960,18 @@ async function run() {
   await check('5. exact-once strip helper (scripts/studio-046-brand-owner-strip.mjs) restores e3b918cf byte-for-byte', async () => {
     const { PIECE_046_BASE_COMMIT, PIECE_046_STRIP_FILES, undo046BrandOwner } = await import('./studio-046-brand-owner-strip.mjs')
     const { undo047DirectorLocks } = await import('./studio-047-director-locks-strip.mjs')
+    const { stripStopCapability057Later } = await import('./studio-057-stop-capability-strip.mjs')
     const { stripJoinStudio3 } = await import('./studio-join3-strip.mjs')
     const { stripAppText } = await import('./studio-app-text-strip.mjs')
     assert.equal(PIECE_046_BASE_COMMIT, BASE_COMMIT)
+    const peel053On054Test = (rel, text) => {
+      if (rel !== 'scripts/test-order-build-guard-054.mjs') return text
+      return text
+        .replace("import { stripFinishedDecks053 } from './studio-053-finished-decks-strip.mjs'\n", '')
+        .replaceAll('stripFinishedDecks053(rel, readFile(rel))', 'readFile(rel)')
+    }
     for (const rel of PIECE_046_STRIP_FILES) {
-      const current = undo047DirectorLocks(rel, readRaw(rel))
+      const current = undo047DirectorLocks(rel, peel053On054Test(rel, stripStopCapability057Later(rel, readRaw(rel))))
       const base = git('show', `${PIECE_046_BASE_COMMIT}:${rel}`)
       const stripped = undo046BrandOwner(rel, current)
       assert.equal(stripped, base, `${rel}: strip restores exact e3b918cf bytes`)
@@ -2975,7 +2983,7 @@ async function run() {
     const rawPage = readRaw(BUILDER_PAGE)
     const basePage = git('show', `${BASE_COMMIT}:${BUILDER_PAGE}`)
     assert.equal(
-      stripJoinStudio3(BUILDER_PAGE, undo046BrandOwner(BUILDER_PAGE, rawPage)),
+      stripJoinStudio3(BUILDER_PAGE, undo046BrandOwner(BUILDER_PAGE, stripStopCapability057Later(BUILDER_PAGE, rawPage))),
       stripJoinStudio3(BUILDER_PAGE, basePage),
       'undo046BrandOwner composes cleanly ahead of stripJoinStudio3 on app/builder/page.tsx',
     )

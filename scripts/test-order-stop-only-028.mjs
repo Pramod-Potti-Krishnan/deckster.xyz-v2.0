@@ -46,6 +46,7 @@ import {
 } from './studio-028-stop-only-strip.mjs'
 import { stripBuildGuard054 } from './studio-054-build-guard-strip.mjs'
 import { undo046BrandOwner } from './studio-046-brand-owner-strip.mjs'
+import { stripStopCapability057 } from './studio-057-stop-capability-strip.mjs'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const release = installHostNetworkGuard(net, dns)
@@ -652,7 +653,7 @@ await check('stripStopOnly028 recovers pre/join-studio-2 (bd57f184) byte-for-byt
   const baseCommit = 'bd57f1848d905888092839ace0a77f4b85b9231f'
   for (const rel of STOP_ONLY_028_FILES) {
     const baseText = execFileSync('git', ['show', `${baseCommit}:${rel}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
-    const after028 = stripBuildGuard054(rel, undo046BrandOwner(rel, readFile(rel)))
+    const after028 = stripBuildGuard054(rel, undo046BrandOwner(rel, stripStopCapability057(rel, readFile(rel))))
     const peeled = stripStopOnly028(rel, after028)
     assert.equal(peeled, baseText, `${rel} must recover bd57f184 byte-for-byte`)
     // Unrelated edits outside 028 hunks are preserved verbatim (so comparison against base catches them RED)
@@ -667,7 +668,7 @@ await check('stripStopOnly028 recovers pre/join-studio-2 (bd57f184) byte-for-byt
 
 await check('every hunk in STOP_ONLY_028_PAIRS throws ERR_ASSERTION on 0-match drift and on 2-match duplication', () => {
   for (const [rel, pairs] of Object.entries(STOP_ONLY_028_PAIRS)) {
-    const current = stripBuildGuard054(rel, undo046BrandOwner(rel, readFile(rel)))
+    const current = stripBuildGuard054(rel, undo046BrandOwner(rel, stripStopCapability057(rel, readFile(rel))))
     for (const [after, _before, label] of pairs) {
       const mid = Math.max(1, Math.floor(after.length / 2))
       const broken = `${after.slice(0, mid)}/*DRIFT*/${after.slice(mid)}`

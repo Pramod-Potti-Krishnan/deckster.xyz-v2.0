@@ -26,6 +26,16 @@ export function chatCleanFlagOn(value: string | undefined): boolean {
 
 export const STUDIO_CHAT_CLEAN_ENABLED = chatCleanFlagOn(process.env.NEXT_PUBLIC_STUDIO_CHAT_CLEAN)
 export const STUDIO_CHAT_CLEAN_HELD_ALL_BUILT_ENABLED = chatCleanFlagOn(process.env.NEXT_PUBLIC_STUDIO_CHAT_CLEAN_HELD_ALL_BUILT) // CHAT-CLEAN-HELD-ALL-BUILT: NEXT_PUBLIC_STUDIO_CHAT_CLEAN_HELD_ALL_BUILT, the string "true", default off, build-time (needs NEXT_PUBLIC_STUDIO_CHAT_CLEAN: chatCleanComposerState is idle without it)
+// Piece 057 (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY, exact "true", default off): bare-VM safe check.
+function isStopCapabilityEnabled(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_STOP_CAPABILITY === 'true'
+  } catch {
+    return false
+  }
+}
+/** Piece 057 exact terminal stop line (when !canResume). */
+export const CHAT_CLEAN_TERMINAL_STOP_TEXT = 'Stopped. Open saved slides or start a new deck.'
 
 // ---------------------------------------------------------------------------
 // PK's open choices: ONE token each, so each is a one-line change here. They reach the stylesheet as data attributes on
@@ -157,6 +167,12 @@ export interface ChatCleanComposerInput {
   /** Director's acknowledgement of the last directions (chatCleanAckState), while it shows: 'applied' / 'not_applied' and its line, or null. */
   ackKey: ChatCleanAckKey | null
   ackLine: string
+  /** Piece 057: Director-verified stop capability (same property name across Studio; defaults false). */
+  canResume?: boolean
+  /** Piece 057: an Agent run has an unresolved card (e.g. paused cost card A3) — never treat as a stop. */
+  agentPendingCard?: boolean
+  /** Piece 057: an Agent stop is terminal for the composer, with no extra resume path. */
+  agentStopped?: boolean
 }
 
 export interface ChatCleanComposerState {
@@ -178,6 +194,8 @@ export interface ChatCleanComposerState {
   directionsFrom: number | null
   /** The context line's words for the held state ("New directions apply from slide 4"), or null. */
   context: string | null
+  /** Piece 057: true for terminal stops (!canResume) showing the terminal stop notice instead of Continue. */
+  terminalStop?: boolean
 }
 
 const COMPOSER_IDLE: ChatCleanComposerState = Object.freeze({
@@ -189,7 +207,24 @@ const RUNNING_PHASES = ['planning', 'strawman', 'building', 'qa', 'finalizing']
 
 /** Director's acknowledgement of the last directions (applied / nothing left to build) is the hint while it shows. */
 export function chatCleanComposerState(input: ChatCleanComposerInput): ChatCleanComposerState {
-  if (!input.enabled || !input.active) return COMPOSER_IDLE
+  const stopCap = isStopCapabilityEnabled()
+  if (!input.enabled) return COMPOSER_IDLE
+  if (stopCap) {
+    if (input.agentPendingCard === true) return COMPOSER_IDLE
+    if (input.agentStopped === true) {
+      return {
+        ...COMPOSER_IDLE,
+        mode: 'idle',
+        barText: CHAT_CLEAN_TERMINAL_STOP_TEXT,
+        barDetail: null,
+        showContinue: false,
+        continueEnabled: false,
+        sendMode: 'message',
+        terminalStop: true,
+      }
+    }
+  }
+  if (!input.active) return COMPOSER_IDLE
   const { phase, control } = input
   if (phase === 'complete' || phase === 'error' || phase === 'idle' || phase === 'awaiting_user') return COMPOSER_IDLE
   const held = control === 'stopped' || control === 'paused' || phase === 'stopped' || phase === 'paused'
@@ -210,6 +245,43 @@ export function chatCleanComposerState(input: ChatCleanComposerInput): ChatClean
   }
   if (held) {
     const kind = control === 'paused' || (control !== 'stopped' && phase === 'paused') ? 'paused' : 'stopped'
+    if (stopCap) {
+      const canResume = input.canResume === true
+      if (kind === 'stopped') {
+        if (canResume) {
+          return {
+            ...COMPOSER_IDLE,
+            mode: 'held',
+            barText: chatCleanHeldAt('stopped', input.slidesDone, input.slideCount),
+            barDetail: chatCleanSlidesKept(input.slidesDone),
+            showContinue: true,
+            continueEnabled: input.controlEnabled,
+            sendMode: 'message',
+            terminalStop: false,
+          }
+        }
+        return {
+          ...COMPOSER_IDLE,
+          mode: 'idle',
+          barText: CHAT_CLEAN_TERMINAL_STOP_TEXT,
+          barDetail: null,
+          showContinue: false,
+          continueEnabled: false,
+          sendMode: 'message',
+          terminalStop: true,
+        }
+      }
+      return {
+        ...COMPOSER_IDLE,
+        mode: 'held',
+        barText: chatCleanHeldAt('paused', input.slidesDone, input.slideCount),
+        barDetail: chatCleanSlidesKept(input.slidesDone),
+        showContinue: true,
+        continueEnabled: input.controlEnabled,
+        sendMode: 'message',
+        terminalStop: false,
+      }
+    }
     // CHAT-CLEAN-HELD-ALL-BUILT: a STOPPED build with every slide already built has nothing left to direct, so the composer is the base's own (a typed message is a plain user_message, which Director answers without resuming or rebuilding); the bar and Continue stay, the directions placeholder, hint and context go. A PAUSED build is not in this rule: its turn still holds Director's per-session message lock, so a plain message would queue until Continue or a Stop
     if (STUDIO_CHAT_CLEAN_HELD_ALL_BUILT_ENABLED && kind === 'stopped' && Number.isSafeInteger(input.slideCount) && input.slideCount > 0 && Number.isSafeInteger(input.slidesDone) && input.slidesDone >= input.slideCount) return { ...COMPOSER_IDLE, mode: 'held', barText: chatCleanHeldAt(kind, input.slidesDone, input.slideCount), barDetail: chatCleanSlidesKept(input.slidesDone), showContinue: true, continueEnabled: input.controlEnabled, hint: input.controlEnabled ? null : `${chatCleanSlidesKept(input.slidesDone)} · the build cannot be resumed from here` } // CHAT-CLEAN-HELD-ALL-BUILT
     // Director's contract: a plain message after a stop never rebuilds, so a draft always goes as the resume's instructions (the control flag gates the send, as Continue).

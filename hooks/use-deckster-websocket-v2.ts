@@ -764,6 +764,8 @@ export interface UseDecksterWebSocketV2State {
   templateIngestResult: TemplateIngestReady['payload'] | null;
   templateIngestError: string | null;
   templateIngestJobId: string | null;
+  /** Piece 057 (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY): verified stop-resume capability; defaults false. */
+  canResume?: boolean;
 }
 
 // Hook options
@@ -825,6 +827,14 @@ export interface UseDecksterWebSocketV2Options {
     activeVersion?: 'blank' | 'strawman' | 'final';
     slideStructure?: any;
   }) => void;
+}
+
+function isStudioStopCapabilityEnabled(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_STOP_CAPABILITY === 'true';
+  } catch {
+    return false;
+  }
 }
 
 // Resolve only at the transport/action boundary; absence never chooses a host.
@@ -1045,6 +1055,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
         templateIngestResult: (cached as any).templateIngestResult || null,
         templateIngestError: null,
         templateIngestJobId: null,
+        ...(isStudioStopCapabilityEnabled() ? { canResume: false } : {}),
       };
     }
 
@@ -1090,6 +1101,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       templateIngestResult: null,
       templateIngestError: null,
       templateIngestJobId: null,
+      ...(isStudioStopCapabilityEnabled() ? { canResume: false } : {}),
     };
   };
 
@@ -1273,6 +1285,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
   // Ephemeral per-connection capability. It is intentionally never copied to
   // React state or sessionStorage, and is cleared before every reconnect.
   const buildControlTokenRef = useRef<string | null>(null);
+  const stopCapabilityRef = useRef<{ phase: string | null; canResume: boolean }>({ phase: null, canResume: false });
   // Round-5 fix (R4-6): monotonically increasing socket-generation counter,
   // incremented on every successful `onopen`. Consumers (the builder's
   // one-shot ingest handoff + mount poller) depend on it so a NEW connection
@@ -2475,6 +2488,13 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
                       }
                     }
                   }
+                  if (isStudioStopCapabilityEnabled()) {
+                    const syncStopState = (message.payload as { build_state?: { phase?: unknown; canResume?: unknown } | null } | null | undefined)?.build_state;
+                    const syncPhase = syncStopState && typeof syncStopState === 'object' && typeof syncStopState.phase === 'string' ? syncStopState.phase : null;
+                    const syncCanResume = Boolean(syncPhase === 'stopped' && syncStopState?.canResume === true);
+                    stopCapabilityRef.current = { phase: syncPhase, canResume: syncCanResume };
+                    newState.canResume = syncCanResume;
+                  }
                   break;
 
                 case 'presentation_url':
@@ -2984,6 +3004,13 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
                     build_id: (message.payload as any).build_id,
                     phase: (message.payload as any).phase,
                   });
+                  if (isStudioStopCapabilityEnabled()) {
+                    const bp = message.payload as { phase?: unknown; canResume?: unknown } | null | undefined;
+                    const bpPhase = bp && typeof bp.phase === 'string' ? bp.phase : null;
+                    const bpCanResume = Boolean(bpPhase === 'stopped' && bp?.canResume === true);
+                    stopCapabilityRef.current = { phase: bpPhase, canResume: bpCanResume };
+                    newState.canResume = bpCanResume;
+                  }
                   break;
 
                 case 'build_event':
@@ -3043,13 +3070,24 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
             } else if (message.type === 'template_ingest_failed' && ingestFrameIsForDisplayedSession) {
               options.onTemplateIngestFailed?.(message);
             } else if (message.type === 'build_phase') {
-              options.onBuildPhase?.((message as any).payload, message.session_id);
+              const rawPhase = (message as any).payload;
+              if (isStudioStopCapabilityEnabled() && rawPhase && typeof rawPhase === 'object') {
+                const canResume = rawPhase.phase === 'stopped' && rawPhase.canResume === true;
+                options.onBuildPhase?.({ ...rawPhase, canResume }, message.session_id);
+              } else {
+                options.onBuildPhase?.(rawPhase, message.session_id);
+              }
             } else if (message.type === 'build_event') {
               options.onBuildEvent?.((message as any).payload);
             } else if (message.type === 'sync_response') {
-              const syncBuildState = (message.payload as { build_state?: { phase?: unknown } | null } | null | undefined)?.build_state;
+              const syncBuildState = (message.payload as { build_state?: { phase?: unknown; canResume?: unknown } | null } | null | undefined)?.build_state;
               if (syncBuildState && typeof syncBuildState === 'object' && typeof syncBuildState.phase === 'string' && syncBuildState.phase.length > 0) {
-                options.onBuildStateSync?.(syncBuildState);
+                if (isStudioStopCapabilityEnabled()) {
+                  const canResume = syncBuildState.phase === 'stopped' && syncBuildState.canResume === true;
+                  options.onBuildStateSync?.({ ...syncBuildState, canResume });
+                } else {
+                  options.onBuildStateSync?.(syncBuildState);
+                }
               } else if (
                 process.env.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED === 'true'
                 && (!message.session_id || message.session_id === sessionIdRef.current)
@@ -3875,7 +3913,11 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
   // Requires Director BUILD_CONTROL_ENABLED; the ack is the resulting
   // build_phase frame (paused/building/stopped).
   const sendBuildControl = useCallback((action: BuildControlData['action'], buildId?: string): string | null => {
-    const instructions = takeFlowInstructions(); // FLOW-CONTROL: what the flow hook left for this one request (a resume with the user's changes), taken once
+    const rawInstructions = takeFlowInstructions(); // FLOW-CONTROL: what the flow hook left for this one request (a resume with the user's changes), taken once
+    if (isStudioStopCapabilityEnabled() && action === 'resume' && stopCapabilityRef.current.phase === 'stopped' && !stopCapabilityRef.current.canResume) {
+      return null;
+    }
+    const instructions = isStudioStopCapabilityEnabled() && action === 'resume' ? undefined : rawInstructions;
     const requestId = createBuildControlRequestId(
       typeof globalThis.crypto?.randomUUID === 'function'
         ? globalThis.crypto.randomUUID.bind(globalThis.crypto)
@@ -4174,6 +4216,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       templateIngestResult: null,
       templateIngestError: null,
       templateIngestJobId: null,
+      ...(isStudioStopCapabilityEnabled() ? { canResume: (stopCapabilityRef.current = { phase: null, canResume: false }).canResume } : {}),
     }));
   }, [retireDeckMutationOwner, retireHandoffRequest, sessionCache, setStateWithCache, retireVoiceTranscript]);
 
@@ -4390,6 +4433,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
         templateIngestResult: (sessionState as any).templateIngestResult || null,
         templateIngestError: null,
         templateIngestJobId: null,
+        ...(isStudioStopCapabilityEnabled() ? { canResume: (stopCapabilityRef.current = { phase: null, canResume: false }).canResume } : {}),
       };
     });
   }, [retireDeckMutationOwner, retireHandoffRequest, sessionCache, setStateWithCache, retireVoiceTranscript]);

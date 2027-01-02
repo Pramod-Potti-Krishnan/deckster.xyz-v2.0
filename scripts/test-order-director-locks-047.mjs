@@ -828,7 +828,8 @@ async function checkSignedModeMatrix(overrides = {}) {
 // Check 3: Invariants (guest publication, client isolation, untouched PR #312 helper)
 // -----------------------------------------------------------------------------
 
-function checkInvariants() {
+async function checkInvariants() {
+  const { stripStopCapability057Later } = await import('./studio-057-stop-capability-strip.mjs')
   // 1. lib/director-rest-entitlement.ts and app/builder/page.tsx match base da118b13 byte-for-byte
   assert.equal(
     readRaw('lib/director-rest-entitlement.ts'),
@@ -836,7 +837,7 @@ function checkInvariants() {
     'lib/director-rest-entitlement.ts untouched (PR #312 blob preserved)',
   )
   assert.equal(
-    readRaw('app/builder/page.tsx'),
+    stripStopCapability057Later('app/builder/page.tsx', readRaw('app/builder/page.tsx')),
     readBase('app/builder/page.tsx'),
     'app/builder/page.tsx untouched (exact da118b13 blob preserved)',
   )
@@ -912,13 +913,14 @@ async function checkMutants() {
 async function checkStripHelper() {
   const { PIECE_047_BASE_COMMIT, PIECE_047_STRIP_FILES, undo047DirectorLocks } = await import('./studio-047-director-locks-strip.mjs')
   const { undo046BrandOwner } = await import('./studio-046-brand-owner-strip.mjs')
+  const { stripStopCapability057Later } = await import('./studio-057-stop-capability-strip.mjs')
   const { stripLaterChanges } = await import('./studio-later-changes.mjs')
 
   assert.equal(PIECE_047_BASE_COMMIT, BASE_COMMIT)
   assert.equal(undo047DirectorLocks.stripFirst, true)
 
   for (const rel of PIECE_047_STRIP_FILES) {
-    const current = readRaw(rel)
+    const current = stripStopCapability057Later(rel, readRaw(rel))
     const base = readBase(rel)
     const stripped = undo047DirectorLocks(rel, current)
     assert.equal(stripped, base, `${rel}: strip restores exact da118b13 bytes`)
