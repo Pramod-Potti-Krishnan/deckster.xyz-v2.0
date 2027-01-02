@@ -1581,13 +1581,44 @@ await section('8. Strict literal === "true" switch & scope hygiene (published-vi
   )
 
   if (HAVE_BASE) {
-    const allowedFiles = new Set([VIEWER_FILE, 'scripts/test-order-citation-101.mjs'])
+    // Piece 101 standalone files + authorized Build 7 Batch 1a join companions (114, 088, join-pv-1a).
+    const allowedFiles = new Set([
+      VIEWER_FILE,
+      'scripts/test-order-citation-101.mjs',
+      // Piece 114 (c1432d27)
+      'components/element-format-panel/slide-format-panel.tsx',
+      'components/onboarding-modal.tsx',
+      'components/published-presenter.tsx',
+      'components/slide-thumbnail-strip.tsx',
+      'components/studio-sections-v2/frame/primitives.tsx',
+      'components/studio-thumbnails.css',
+      'scripts/test-order-dialog-focus-114.mjs',
+      // Piece 088 (9814f110)
+      'app/api/narration/manifest/route.ts',
+      'app/api/narration/render/route.ts',
+      'app/api/narration/segment/[segmentId]/route.ts',
+      'app/api/narration/voice/route.ts',
+      'app/api/narration/voice/sample/[voiceId]/route.ts',
+      'app/api/publish/[slug]/route.ts',
+      'app/api/publish/route.ts',
+      'components/narration-voice-picker.tsx',
+      'components/publish-dialog.tsx',
+      'components/publish-p2.tsx',
+      'components/publish-session-controls.tsx',
+      'components/publish-wizard.tsx',
+      'components/settings/profile-companions-section.tsx',
+      'components/slide-script-preview.tsx',
+      'components/studio-sections-v2/intelligence/intelligence-v2.tsx',
+      'scripts/test-order-silent-publish-088.mjs',
+      // Batch 1a coexistence proof
+      'scripts/test-join-pv-1a.mjs',
+    ])
     const changed = git(['diff', '--name-only', BASE_COMMIT])
       .split('\n')
       .map((s) => s.trim())
       .filter(Boolean)
     for (const file of changed) {
-      ok(allowedFiles.has(file), `changed file strictly within Piece 101 scope: ${file}`)
+      ok(allowedFiles.has(file), `changed file strictly within Batch 1a (101+114+088) scope: ${file}`)
     }
   }
 })
