@@ -17,6 +17,7 @@
 //   5. Unrelated edits in any pinned product file survive every strip and turn byte-pin tests RED.
 
 import { VERSION_CHECK_060_PAIRS, stripVersionCheck060, stripVersionCheck060D2Idempotent } from './studio-060-version-check-strip.mjs'
+import { stripSafeSlideMenu063Later } from './studio-063-safe-slide-menu-strip.mjs'
 import { stripSafeRefine062Later } from './studio-062-safe-refine-strip.mjs'
 import { stripNotesSaveV2055Idempotent } from './studio-055-notes-save-v2-strip.mjs'
 import { stripFinishedDecks053Later } from './studio-053-finished-decks-strip.mjs'
@@ -1206,6 +1207,7 @@ export function stripJoinStudio3(rel, text) {
       .replace(/^.*import\('\.\/studio-060-version-check-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 060\b.*\n/gm, '')
       .replace(/^.*import\('\.\/studio-055-notes-save-v2-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 055\b.*\n/gm, '')
       .replace(/^.*import\('\.\/studio-062-safe-refine-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 062\b.*\n/gm, '')
+      .replace(/^.*import\('\.\/studio-063-safe-slide-menu-strip\.mjs'\).*\/\/ LATER-CHANGE: BUILD-LEAD, Piece 063\b.*\n/gm, '')
   }
   if (rel === APP_TEXT_STRIP) {
     const hadTopImports = /^import .* \/\/ (?:JOIN3-STRIP|PIECE-046-BRAND-OWNER|PIECE-047-DIRECTOR-LOCKS|PIECE-118-UPLOAD-FORMATS)\n/m.test(text)
@@ -1217,6 +1219,7 @@ export function stripJoinStudio3(rel, text) {
     return out
   }
   let out = text
+  out = stripSafeSlideMenu063Later(rel, out)
   out = stripSafeRefine062Later(rel, out)
   out = stripThemeActions135(rel, out)
   out = stripFinishedDecks053Later(rel, out)

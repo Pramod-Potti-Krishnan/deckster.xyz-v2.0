@@ -3954,11 +3954,12 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const studioElementVisible = inspectorIsVisible('element')
   const studioSlideVisible = inspectorIsVisible('slide')
   const studioTemplateVisible = inspectorIsVisible('template')
+  const safeSlideMenuEnabled = process.env.NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED === 'true'
   // PASS2B G02 (flag NEXT_PUBLIC_STUDIO_WELCOME_POLISH, default off): no collapsed Slide edge tab on the welcome screen or over the outline.
-  const studioSlideTabHidden = studioShell && studioSlideEdgeTabHidden({
+  const studioSlideTabHidden = (studioShell && studioSlideEdgeTabHidden({
     enabled: process.env.NEXT_PUBLIC_STUDIO_WELCOME_POLISH === 'true', panelOpen: isSlideDrawerOpen || studioSlideVisible,
     landing: studioWelcome, builtDeck: studioCanvasLifecycle.hasGeneratedDeck, activeVersion: effectiveActiveVersion,
-  })
+  })) || (safeSlideMenuEnabled && process.env.NEXT_PUBLIC_STUDIO_ADD_SLIDE_V2_ENABLED === 'true' && !isSlideDrawerOpen && !studioSlideVisible)
   const studioInspectorWidth = workspaceLayout.inspectorWidth
   const studioChatWidth = workspaceLayout.chatWidth
   const showStudioInspectorTabs = availableInspectors.length > 1 && !(activeInspector === 'template' && templateParamsCollapsed)
@@ -9198,6 +9199,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
             }}
             onTextBoxDeselected={() => {
               if (studioShell) closeStudioFormat()
+              if (safeSlideMenuEnabled) {
+                setShowTextBoxPanel(false)
+                setShowElementPanel(false)
+              }
               setSelectedTextBoxId(null)
               setSelectedTextBoxFormatting(null)
               if (!generationPanel.isGenerating && (generationPanel.mode === 'edit' || generationPanel.mode === 'refine')) {
@@ -9228,6 +9233,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
             }}
             onElementDeselected={() => {
               if (studioShell) closeStudioFormat()
+              if (safeSlideMenuEnabled) {
+                setShowElementPanel(false)
+                setShowTextBoxPanel(false)
+              }
               setSelectedElementId(null)
               setSelectedElementType(null)
               setSelectedElementProperties(null)
@@ -9242,6 +9251,11 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                 || generationPanel.refineContext?.elementId === elementId
                 || generationPanel.blankElementId === elementId
               if (!deletedActiveElement) return
+              if (safeSlideMenuEnabled) {
+                if (studioShell) closeStudioFormat()
+                setShowElementPanel(false)
+                setShowTextBoxPanel(false)
+              }
               setSelectedElementId(null)
               setSelectedElementType(null)
               setSelectedElementProperties(null)

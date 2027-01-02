@@ -98,7 +98,9 @@ export function SlideFormatPanel({
   onSlideDeleted,
   onLayoutChanged,
 }: SlideFormatPanelProps) {
-  const [activeTab, setActiveTab] = useState<TabType>('add')
+  const safeSlideMenuEnabled = process.env.NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED === 'true'
+  const [activeTab, setActiveTab] = useState<TabType>(() => (safeSlideMenuEnabled ? 'format' : 'add'))
+  const effectiveTab: TabType = safeSlideMenuEnabled ? 'format' : activeTab
 
   // Format tab state
   const [backgroundColor, setBackgroundColor] = useState('#1a1a2e')
@@ -402,6 +404,7 @@ export function SlideFormatPanel({
             <span className="text-sm font-medium">Slide {slideIndex + 1}</span>
           </div>
           {/* Quick Actions */}
+          {!safeSlideMenuEnabled && (
           <div className="flex items-center gap-1">
             <button
               onClick={handleDuplicateSlide}
@@ -422,10 +425,12 @@ export function SlideFormatPanel({
               <Trash2 className="h-3.5 w-3.5" />
             </button>
           </div>
+          )}
         </div>
       </div>
 
       {/* Tab Selector */}
+      {!safeSlideMenuEnabled && (
       <div className="px-3 pt-3">
         <div className="flex bg-gray-800 dark:bg-slate-700 rounded-lg p-0.5">
           <button
@@ -466,6 +471,7 @@ export function SlideFormatPanel({
           </button>
         </div>
       </div>
+      )}
 
       {/* Tab Content */}
       <div className="flex-1 overflow-y-auto p-3 space-y-4">
@@ -476,7 +482,7 @@ export function SlideFormatPanel({
           </div>
         )}
 
-        {activeTab === 'add' && (
+        {effectiveTab === 'add' && (
           <>
             {/* Layout Selector */}
             <div className="space-y-2">
@@ -550,7 +556,7 @@ export function SlideFormatPanel({
           </>
         )}
 
-        {activeTab === 'layout' && (
+        {effectiveTab === 'layout' && (
           <>
             {/* Layout Change Info */}
             <div className="text-xs text-gray-400 dark:text-slate-500 mb-2">
@@ -589,7 +595,7 @@ export function SlideFormatPanel({
           </>
         )}
 
-        {activeTab === 'format' && (
+        {effectiveTab === 'format' && (
           <>
             {/* Background Color */}
             <div className="space-y-1.5">
