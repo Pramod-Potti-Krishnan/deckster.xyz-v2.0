@@ -33,6 +33,7 @@ import { stripVersionCheck060D2Idempotent } from './studio-060-version-check-str
 import { stripSafeSlideMenu063Later } from './studio-063-safe-slide-menu-strip.mjs'
 import { stripStopExport065Later } from './studio-065-stop-export-strip.mjs'
 import { stripRefineStatus068Later } from './studio-068-refine-status-strip.mjs'
+import { stripJobEnd069Later } from './studio-069-job-end-strip.mjs'
 import { stripViewerReady073Later } from './studio-073-viewer-ready-strip.mjs'
 
 const cleanGitEnv = () => Object.fromEntries(
@@ -1462,7 +1463,7 @@ await check('exact wording "Restore previous deck", strict NEXT_PUBLIC_STUDIO_SA
   }
 
   // app/builder/page.tsx and lib/studio-version-history-v2.ts MUST stay byte-identical to join-studio-1b-mid base 87c12f57 (after peeling later 063)
-  assert.equal(stripSafeSlideMenu063Later(PAGE_PATH, stripStopExport065Later(PAGE_PATH, stripRefineStatus068Later(PAGE_PATH, readFile(PAGE_PATH)))), gitShow(JOIN_1B_MID_COMMIT, PAGE_PATH), 'app/builder/page.tsx must NOT be touched by Piece 062 Studio half')
+  assert.equal(stripSafeSlideMenu063Later(PAGE_PATH, stripStopExport065Later(PAGE_PATH, stripRefineStatus068Later(PAGE_PATH, stripJobEnd069Later(PAGE_PATH, readFile(PAGE_PATH))))), gitShow(JOIN_1B_MID_COMMIT, PAGE_PATH), 'app/builder/page.tsx must NOT be touched by Piece 062 Studio half')
   assert.equal(readFile(VH_LIB_PATH), gitShow(JOIN_1B_MID_COMMIT, VH_LIB_PATH), 'lib/studio-version-history-v2.ts must remain untouched (V2 left alone)')
 })
 

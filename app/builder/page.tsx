@@ -223,11 +223,14 @@ import {
 } from '@/lib/studio-compose-job-failsafe'
 import {
   COMPOSE_JOB_LOST_MESSAGE,
+  COMPOSE_JOB_PROGRESS_UNKNOWN_MESSAGE,
   COMPOSE_JOB_TIMEOUT_MESSAGE,
+  STUDIO_JOB_HEARTBEAT_RECOVERY_ENABLED,
   STUDIO_REFINE_RECOVERY_ENABLED,
   buildRefineRetryPayload,
   classifyRefineJobDurableStatus,
   isStableRefineJobTarget,
+  type ComposeJobStatusPollInput,
   type RefineRecoveryState,
 } from '@/lib/studio-compose-job-failsafe'
 import { STUDIO_COMPOSER_DRAFT_ENABLED } from '@/lib/studio-composer-draft'
@@ -1352,7 +1355,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   } | null>(null)
   const [slideComposeJobs, setSlideComposeJobs] = useState<Record<string, SlideComposeJobState>>({})
   const refineRecoveryActive = STUDIO_COMPOSE_JOB_FAILSAFE_ENABLED && STUDIO_REFINE_RECOVERY_ENABLED
+  const jobHeartbeatRecoveryActive = STUDIO_COMPOSE_JOB_FAILSAFE_ENABLED && STUDIO_JOB_HEARTBEAT_RECOVERY_ENABLED
   const refineRecoveryActionInFlightRef = useRef<Set<string>>(new Set())
+  const slideComposePollSeqRef = useRef<Record<string, number>>({})
+  const composeFailsafeReportStatusPollRef = useRef<((poll: ComposeJobStatusPollInput) => void) | null>(null)
   const [slideComposePanelEvent, setSlideComposePanelEvent] = useState<SlideComposePanelEvent | null>(null)
   const slideComposerPresentationRef = useRef<{
     presentationUrl: string | null
@@ -1623,16 +1629,29 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
 
       if (requestSessionId) {
         try {
+          const pollSeq = jobHeartbeatRecoveryActive
+            ? ((slideComposePollSeqRef.current[jobId] ?? 0) + 1)
+            : 0
+          if (jobHeartbeatRecoveryActive) slideComposePollSeqRef.current[jobId] = pollSeq
           const response = await fetch(buildSlideComposeJobStatusPath({
             jobId,
             sessionId: requestSessionId,
             presentationId: snapshot.presentationId,
           }), { cache: 'no-store' })
           if (!isCurrentOwner()) return
+          const rawBody = response.ok ? await response.json().catch(() => null) : null
+          if (!isCurrentOwner()) return
+          if (jobHeartbeatRecoveryActive) {
+            composeFailsafeReportStatusPollRef.current?.({
+              sessionId: requestSessionId,
+              jobId,
+              seq: pollSeq,
+              status: response.status,
+              body: rawBody,
+            })
+          }
           if (response.ok) {
-            const recovered = normalizeSlideComposeJobRecoveryResult(
-              await response.json().catch(() => null),
-            )
+            const recovered = normalizeSlideComposeJobRecoveryResult(rawBody)
             if (!isCurrentOwner()) return
             if (recovered?.job_id === jobId) {
               if (recovered.status === 'building') return
@@ -1774,6 +1793,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     clearSlideComposePoller,
     confirmSlideComposeJobAfterRefresh,
     fetchSlideComposePresentationSnapshot,
+    jobHeartbeatRecoveryActive,
     refineRecoveryActive,
     toast,
     triggerCoalescedSlideComposeReload,
@@ -5318,7 +5338,15 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       queueComposeSelectionRestore(current > visualIndex ? current - 1 : current)
       triggerCoalescedSlideComposeReload('compose job dismissed', { force: true })
     },
+    ...(jobHeartbeatRecoveryActive
+      ? {
+          onLateBuiltRefresh: (job) => {
+            triggerCoalescedSlideComposeReload(`late completion for job ${job.job_id}`, { force: true })
+          },
+        }
+      : {}),
   })
+  composeFailsafeReportStatusPollRef.current = jobHeartbeatRecoveryActive ? composeFailsafe.reportStatusPoll : null
 
   const slideComposeThumbnailJobs = useMemo<SlideComposeThumbnailJob[]>(
     () => Object.values(slideComposeJobs)
@@ -5336,8 +5364,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         onRetry: handleRetrySlideCompose,
         onSelect: handleSelectPendingSlideCompose,
         ...(refineRecoveryActive && job.kind === 'refine' ? { onCheckAgain: handleCheckRefineJobStatus } : {}),
+        ...(jobHeartbeatRecoveryActive && job.errors?.[0] === COMPOSE_JOB_PROGRESS_UNKNOWN_MESSAGE ? { onCheckAgain: composeFailsafe.refreshJobStatus } : {}),
       }, job)),
-    [composeFailsafe.decorate, handleRetrySlideCompose, handleSelectPendingSlideCompose, handleCheckRefineJobStatus, refineRecoveryActive, slideComposeJobs],
+    [composeFailsafe.decorate, handleRetrySlideCompose, handleSelectPendingSlideCompose, handleCheckRefineJobStatus, refineRecoveryActive, jobHeartbeatRecoveryActive, composeFailsafe.refreshJobStatus, slideComposeJobs],
   )
 
   // Retire pending answers as soon as navigation/account intent changes; an

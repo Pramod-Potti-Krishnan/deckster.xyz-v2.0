@@ -11,6 +11,7 @@ import {
   type ComposeFailsafeJob,
   type ComposeFailsafeViewerApi,
   type ComposeJobFailsafeController,
+  type ComposeJobStatusPollInput,
   type ComposeJobStorage,
 } from '@/lib/studio-compose-job-failsafe'
 
@@ -30,6 +31,7 @@ export interface UseStudioComposeJobFailsafeOptions<TJob extends ComposeFailsafe
   disarmJob: (jobId: string) => void
   onFailed: (job: TJob, message: string) => void
   onDismissed: (job: TJob, visualIndex: number) => void
+  onLateBuiltRefresh?: (job: TJob, info: { real_slide_id?: string | null }) => void
 }
 
 export function useStudioComposeJobFailsafe<TJob extends ComposeFailsafeJob>(options: UseStudioComposeJobFailsafeOptions<TJob>) {
@@ -58,6 +60,7 @@ export function useStudioComposeJobFailsafe<TJob extends ComposeFailsafeJob>(opt
       disarmJob: jobId => optionsRef.current.disarmJob(jobId),
       onFailed: (job, message) => optionsRef.current.onFailed(job, message),
       onDismissed: (job, visualIndex) => optionsRef.current.onDismissed(job, visualIndex),
+      onLateBuiltRefresh: (job, info) => optionsRef.current.onLateBuiltRefresh?.(job, info),
     })
     controllerRef.current = controller
     controller.sync(optionsRef.current.jobs)
@@ -85,8 +88,16 @@ export function useStudioComposeJobFailsafe<TJob extends ComposeFailsafeJob>(opt
     })
   }, [])
 
+  const reportStatusPoll = useCallback((poll: ComposeJobStatusPollInput) => {
+    controllerRef.current?.reportStatusPoll(poll)
+  }, [])
+
+  const refreshJobStatus = useCallback((jobId: string) => {
+    return controllerRef.current?.refreshJobStatus(jobId) ?? Promise.resolve()
+  }, [])
+
   const decorate = useCallback(<TCard extends ComposeFailsafeCard>(card: TCard, job: TJob | undefined): TCard =>
     decorateComposeJobCard(card, job, { enabled, onDismiss: dismiss }), [enabled, dismiss])
 
-  return { decorate, dismiss }
+  return { decorate, dismiss, reportStatusPoll, refreshJobStatus }
 }

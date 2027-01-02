@@ -881,12 +881,13 @@ await check('strict NEXT_PUBLIC_STUDIO_REFINE_RECOVERY_ENABLED === "true" gate &
   }
 
   const strip068 = await import('./studio-068-refine-status-strip.mjs')
+  const { stripJobEnd069Later } = await import('./studio-069-job-end-strip.mjs')
   assert.equal(typeof strip068.stripRefineStatus068, 'function')
   assert.equal(typeof strip068.stripRefineStatus068Later, 'function')
 
   for (const rel of [LIB_PATH, PAGE_PATH, STRIP_PATH]) {
     const baseText = gitShow(BASE_COMMIT, rel)
-    const cur = readFile(rel)
+    const cur = stripJobEnd069Later(rel, readFile(rel))
     const peeled = strip068.stripRefineStatus068(rel, cur)
     assert.equal(peeled, baseText, `stripRefineStatus068(${rel}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
     assert.throws(() => strip068.stripRefineStatus068(rel, peeled), { code: 'ERR_ASSERTION' }, `strict 2nd pass on ${rel} must fail`)
