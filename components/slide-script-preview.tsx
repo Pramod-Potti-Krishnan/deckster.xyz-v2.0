@@ -17,6 +17,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Loader2, Pause, Play } from 'lucide-react'
 
+const STUDIO_SILENT_PUBLISH_ENABLED = (() => {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true'
+  } catch {
+    return false
+  }
+})()
+
 interface SlideAudio {
   slideId: string
   index: number
@@ -34,6 +42,7 @@ interface Props {
 }
 
 export function SlideScriptPreview({ presentationId, slideId, refreshToken }: Props) {
+  if (STUDIO_SILENT_PUBLISH_ENABLED) return null
   const scopeKey = JSON.stringify([presentationId, slideId, refreshToken ?? null])
   const scopeRef = useRef({ key: scopeKey })
   if (scopeRef.current.key !== scopeKey) scopeRef.current = { key: scopeKey }

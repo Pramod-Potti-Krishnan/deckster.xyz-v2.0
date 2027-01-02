@@ -23,6 +23,13 @@ import "./intelligence-v2.css"
 const CATALOGUE_ROUTE_ON = process.env.NEXT_PUBLIC_STUDIO_MODEL_CATALOG === "true"
 /** NEXT_PUBLIC_STUDIO_MODEL_CHOICE (existing, exact "true", default off): the prefs route exists only with it on; without it choices are kept on this device. */
 const ACCOUNT_ROUTE_ON = process.env.NEXT_PUBLIC_STUDIO_MODEL_CHOICE === "true"
+const STUDIO_SILENT_PUBLISH_ENABLED = (() => {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === "true"
+  } catch {
+    return false
+  }
+})()
 
 type Pick = Partial<Record<JobKey, string>>
 type SaveMode = "account" | "device"
@@ -242,6 +249,7 @@ export function IntelligenceSv2({ fixture, dark: forceDark }: { fixture?: Screen
     if (read.outcome === "ready") say("The list is up to date")
   }
   function hear(k: string) {
+    if (STUDIO_SILENT_PUBLISH_ENABLED) return
     audio.current?.pause()
     if (play === k) { setPlay(""); return }
     setPlay(k)
@@ -275,7 +283,7 @@ export function IntelligenceSv2({ fixture, dark: forceDark }: { fixture?: Screen
       <label className="fld"><span>Compare with</span><select className="sel" value={c} onChange={e => setLook(e.target.value)}>
         {makers(models).map(m => <optgroup key={m} label={m}>{models.filter(k => k !== a && T.M[k][1] === m).map(k => <option key={k} value={k}>{T.M[k][0]}</option>)}</optgroup>)}
       </select></label>
-      {j === "speak" ? <button type="button" className="b wd" onClick={() => hear(c)}><Icon n={play === c ? "pause" : "play"} z={17} />{play === c ? "Playing" : "Hear it"}</button> : null}
+      {!STUDIO_SILENT_PUBLISH_ENABLED && j === "speak" ? <button type="button" className="b wd" onClick={() => hear(c)}><Icon n={play === c ? "pause" : "play"} z={17} />{play === c ? "Playing" : "Hear it"}</button> : null}
       {t
         ? <><button type="button" className="b wd" disabled>{live && !closedTo(j, c) ? "Being tested" : "Not open yet"}</button><p className="mu sm" style={{ marginTop: 8 }}>{live && !closedTo(j, c) ? (text ? "You can use it as soon as it passes on real decks." : "Pictures and voices open after the three text jobs.") : "Choosing opens when the tests are done."}</p></>
         : <button type="button" className="b p wd" disabled={busy || !text} onClick={() => void use()}>Use {T.M[c][0]}</button>}

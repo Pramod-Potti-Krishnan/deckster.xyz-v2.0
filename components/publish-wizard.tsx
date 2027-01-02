@@ -40,6 +40,13 @@ import './studio-publish.css'
 const STUDIO_PUBLISH = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
 /** NEXT_PUBLIC_STUDIO_P2_POLISH, with the page's own flag. */
 const STUDIO_P2_POLISH = STUDIO_P2_PUBLISH && STUDIO_P2_POLISH_ENABLED
+const STUDIO_SILENT_PUBLISH_ENABLED = (() => {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true'
+  } catch {
+    return false
+  }
+})()
 
 export interface WizardChoices {
   visibility: 'public' | 'unlisted' | 'restricted'
@@ -113,9 +120,9 @@ export function PublishWizard({
       record.qaCorpusStatus !== 'slides_ready'
         ? record.qaAutoAnswer === true
         : false,
-    narrationEnabled: record?.narrationEnabled ?? false,
-    narrationBudgetMinutes: record?.narrationBudgetMinutes ?? null,
-    qaReserveMinutes: record?.qaReserveMinutes ?? null,
+    narrationEnabled: STUDIO_SILENT_PUBLISH_ENABLED ? false : (record?.narrationEnabled ?? false),
+    narrationBudgetMinutes: STUDIO_SILENT_PUBLISH_ENABLED ? null : (record?.narrationBudgetMinutes ?? null),
+    qaReserveMinutes: STUDIO_SILENT_PUBLISH_ENABLED ? null : (record?.qaReserveMinutes ?? null),
     // Both default ON when narration is being switched on, because a deck that
     // narrates but has no script and no audio is a setting, not a feature.
     writeScript: true,
@@ -150,7 +157,9 @@ export function PublishWizard({
     || (STUDIO_P2_PUBLISH && choices.visibility === 'restricted' && passcodeShortBy(choices.passcode) > 0)
 
   // Steps that are switched off are skipped entirely rather than shown empty.
-  const visibleSteps = useMemo(() => [0, 1, 2, 3], [])
+  const visibleSteps = useMemo(() => (STUDIO_SILENT_PUBLISH_ENABLED ? [0, 1, 3] : [0, 1, 2, 3]), [])
+  const activeSteps = STUDIO_SILENT_PUBLISH_ENABLED ? (['Audience', 'Questions', 'Review'] as const) : STEPS
+  const currentStep = visibleSteps[step] ?? 0
 
   if (progress) {
     const failed = progress.some((item) => item.status === 'failed')
@@ -200,7 +209,9 @@ export function PublishWizard({
           <div className="studio-publish-progress-actions">
             <p className="text-xs text-muted-foreground">
               {published ? failed
-                ? 'The share link is live. Review the failed steps above; manage settings, scripts and recording from the published deck.'
+                ? STUDIO_SILENT_PUBLISH_ENABLED
+                  ? 'The share link is live. Review the failed steps above and manage settings from the published deck.'
+                  : 'The share link is live. Review the failed steps above; manage settings, scripts and recording from the published deck.'
                 : 'Your published copy is ready to share. You can manage the link and its settings next.'
                 : record && !record.revokedAt
                   ? 'Review your choices and try again. No new published copy was returned; the existing link remains available.'
@@ -221,7 +232,7 @@ export function PublishWizard({
           length is just a form that keeps asking for one more thing. */}
       {STUDIO_PUBLISH ? (
         <ol className="studio-publish-steps" aria-label="Publish setup steps">
-          {STEPS.map((label, i) => (
+          {activeSteps.map((label, i) => (
             <li key={label} data-step-state={i < step ? 'complete' : i === step ? 'current' : 'next'}>
               <button type="button" aria-current={i === step ? 'step' : undefined}
                 disabled={busy || i > step} onClick={() => setStep(i)}>
@@ -232,7 +243,7 @@ export function PublishWizard({
         </ol>
       ) : (
       <ol className="flex items-center gap-1 text-xs">
-        {STEPS.map((label, i) => (
+        {activeSteps.map((label, i) => (
           <li key={label} className="flex flex-1 items-center gap-1">
             <span
               className={`flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full text-[10px] font-medium ${
@@ -252,7 +263,7 @@ export function PublishWizard({
             >
               {label}
             </span>
-            {i < STEPS.length - 1 && <span className="h-px flex-1 bg-slate-200 dark:bg-slate-700" />}
+            {i < activeSteps.length - 1 && <span className="h-px flex-1 bg-slate-200 dark:bg-slate-700" />}
           </li>
         ))}
       </ol>
@@ -260,7 +271,7 @@ export function PublishWizard({
 
       <div className="studio-publish-setup-grid">
       <div ref={stepBodyRef} className="min-h-[13rem] studio-publish-step-body">
-        {step === 0 && (
+        {currentStep === 0 && (
           <div className="space-y-3">
             <Header icon={Users} title="Who is this for?" hint="You can change this later." />
             {STUDIO_PUBLISH ? (
@@ -328,7 +339,7 @@ export function PublishWizard({
           </div>
         )}
 
-        {step === 1 && (
+        {currentStep === 1 && (
           <div className="space-y-3">
             <Header
               icon={MessageSquare}
@@ -366,7 +377,7 @@ export function PublishWizard({
           </div>
         )}
 
-        {step === 2 && (
+        {!STUDIO_SILENT_PUBLISH_ENABLED && currentStep === 2 && (
           <div className="space-y-3">
             <Header
               icon={Volume2}
@@ -439,7 +450,7 @@ export function PublishWizard({
           </div>
         )}
 
-        {step === 3 && (
+        {currentStep === 3 && (
           <div className="space-y-3">
             <Header icon={Check} title="Ready to publish" hint="Here's what happens next." />
             <ul className="space-y-1.5 text-sm">
@@ -462,23 +473,25 @@ export function PublishWizard({
                     : 'Every question comes to you'
                   : 'Off'}
               </Summary>
-              <Summary label="Narration">
-                {choices.narrationEnabled
-                  ? budget
-                    ? `On · ${budget.narrationMinutes} min of talking`
-                    : 'On · no session length set'
-                  : 'Off'}
-              </Summary>
+              {!STUDIO_SILENT_PUBLISH_ENABLED && (
+                <Summary label="Narration">
+                  {choices.narrationEnabled
+                    ? budget
+                      ? `On · ${budget.narrationMinutes} min of talking`
+                      : 'On · no session length set'
+                    : 'Off'}
+                </Summary>
+              )}
             </ul>
 
-            {STUDIO_PUBLISH && choices.narrationEnabled && !budget && (
+            {!STUDIO_SILENT_PUBLISH_ENABLED && STUDIO_PUBLISH && choices.narrationEnabled && !budget && (
               <div className="studio-publish-incomplete" role="note">
                 <strong>Set a session length to write the script</strong>
                 <p>Publishing is available now. Narration setup needs a session length; you can also finish it later in Sharing and Voice.</p>
                 <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setStep(2)}>Set session length</Button>
               </div>
             )}
-            {choices.narrationEnabled && (STUDIO_P2_PUBLISH ? (
+            {!STUDIO_SILENT_PUBLISH_ENABLED && choices.narrationEnabled && (STUDIO_P2_PUBLISH ? (
               <PublishRecordReview deckSessionId={sessionId} deckSlides={slideCount} budget={budget} scriptOn={choices.writeScript} recordOn={choices.recordNarration}
                 busyNow={busy} onScriptToggle={(next) => set('writeScript', next)} onRecordToggle={(next) => set('recordNarration', next)}
                 onConsent={(cents) => set('recordConsentCents', cents)} />
@@ -512,13 +525,13 @@ export function PublishWizard({
           <p className="studio-publish-preview-count">{slideCount === null ? 'A view-only presentation' : `${slideCount} slides · view-only`}</p>
           {STUDIO_P2_PUBLISH ? (
             <PublishCapabilityRows label="What viewers get, from your choices"
-              input={{ visibility: choices.visibility, allowPdf: choices.allowPdf, allowPptx: choices.allowPptx, qaEnabled: choices.qaEnabled, qaAutoAnswer: choices.qaAutoAnswer, narrationEnabled: choices.narrationEnabled }} />
+              input={{ visibility: choices.visibility, allowPdf: choices.allowPdf, allowPptx: choices.allowPptx, qaEnabled: choices.qaEnabled, qaAutoAnswer: choices.qaAutoAnswer, narrationEnabled: STUDIO_SILENT_PUBLISH_ENABLED ? undefined : choices.narrationEnabled }} />
           ) : (
           <ul>
             <li><Users size={15} /><span><strong>{AUDIENCES.find((item) => item.value === choices.visibility)?.title}</strong><small>Access follows your audience choice.</small></span></li>
             <li><Download size={15} /><span><strong>{[choices.allowPdf && 'PDF', choices.allowPptx && 'PowerPoint'].filter(Boolean).join(' and ') || 'No downloads'}</strong><small>Only allowed formats appear to viewers.</small></span></li>
             <li><MessageSquare size={15} /><span><strong>Questions {choices.qaEnabled ? 'on' : 'off'}</strong><small>{choices.qaEnabled ? 'Answer sources are prepared after publishing.' : 'New questions are switched off.'}</small></span></li>
-            <li><Volume2 size={15} /><span><strong>Narration {choices.narrationEnabled ? 'on' : 'off'}</strong><small>{choices.narrationEnabled ? 'Requires a script and recorded audio. Playback never autoplays.' : 'Viewers move through the slides themselves.'}</small></span></li>
+            {!STUDIO_SILENT_PUBLISH_ENABLED && <li><Volume2 size={15} /><span><strong>Narration {choices.narrationEnabled ? 'on' : 'off'}</strong><small>{choices.narrationEnabled ? 'Requires a script and recorded audio. Playback never autoplays.' : 'Viewers move through the slides themselves.'}</small></span></li>}
           </ul>
           )}
           <p className="studio-publish-summary-note">These are your selected settings. Publication and setup results appear after you publish.</p>
@@ -537,10 +550,15 @@ export function PublishWizard({
         </Button>
         {step < visibleSteps.length - 1 ? (
           <Button size="sm" onClick={() => setStep((s) => s + 1)} disabled={busy || (step === 0 && needsPasscode)}>
-            {STUDIO_PUBLISH ? `Next · ${STEPS[step + 1]}` : 'Next'} <ArrowRight className="ml-1 h-3.5 w-3.5" />
+            {STUDIO_PUBLISH ? `Next · ${activeSteps[step + 1]}` : 'Next'} <ArrowRight className="ml-1 h-3.5 w-3.5" />
           </Button>
         ) : (
-          <Button size="sm" onClick={() => onPublish(STUDIO_P2_PUBLISH ? publishChoicesFor(choices, budget !== null) : choices)} disabled={busy}>
+          <Button size="sm" onClick={() => {
+            const nextChoices = STUDIO_SILENT_PUBLISH_ENABLED
+              ? { ...choices, narrationEnabled: false, narrationBudgetMinutes: null, qaReserveMinutes: null, writeScript: false, recordNarration: false, recordConsentCents: null }
+              : choices
+            onPublish(STUDIO_P2_PUBLISH ? publishChoicesFor(nextChoices, !STUDIO_SILENT_PUBLISH_ENABLED && budget !== null) : nextChoices)
+          }} disabled={busy}>
             {busy && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
             {record ? 'Republish' : 'Publish'}
           </Button>

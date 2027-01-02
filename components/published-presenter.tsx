@@ -76,6 +76,13 @@ interface Props {
 
 const EMPTY_SPOKEN_ANSWER_IDS: string[] = []
 const NOOP_QUEUE_FOR_PRESENTER = () => {}
+const STUDIO_DIALOG_FOCUS_ENABLED = (() => {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_DIALOG_FOCUS_ENABLED === 'true'
+  } catch {
+    return false
+  }
+})()
 
 export function PublishedPresenter({ slug, manifest, onSlide, onExit }: Props) {
   const [index, setIndex] = useState(0)
@@ -407,6 +414,7 @@ export function PublishedPresenter({ slug, manifest, onSlide, onExit }: Props) {
                 onClick={() => setAskOpen((open) => !open)}
                 className="flex h-9 items-center gap-1.5 rounded-full bg-white/15 px-3 text-sm text-white transition-colors hover:bg-white/25"
                 title="Ask a question"
+                aria-label={STUDIO_DIALOG_FOCUS_ENABLED ? 'Ask a question' : undefined}
               >
                 <MessageCircleQuestion className="h-4 w-4" />
                 <span className="hidden sm:inline">Ask</span>

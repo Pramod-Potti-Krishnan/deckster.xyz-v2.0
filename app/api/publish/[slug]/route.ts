@@ -20,6 +20,14 @@ import { clampVisitorBurst, clampVisitorDaily } from '@/lib/publish/qa-limits';
 import { isQaBackendConfigured } from '@/lib/publish/qa';
 import type { QaCorpusBuildClaim } from '@/lib/publish/qa-corpus';
 
+function isStudioSilentPublishEnabled(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * PATCH /api/publish/[slug]
  * Update sharing settings on a published deck.
@@ -180,8 +188,9 @@ export async function PATCH(
     }
 
     // --- Narration -------------------------------------------------------
+    const silentPublish = isStudioSilentPublishEnabled();
     if (typeof body.narrationEnabled === 'boolean') {
-      data.narrationEnabled = body.narrationEnabled;
+      data.narrationEnabled = silentPublish ? false : body.narrationEnabled;
     }
     // null is meaningful for both of these and must survive: it is how the
     // publisher says "no slot set" and "use the suggested reserve". Coercing
@@ -267,6 +276,10 @@ export async function PATCH(
         { error: 'No fields to update' },
         { status: 400 }
       );
+    }
+
+    if (silentPublish) {
+      data.narrationEnabled = false;
     }
 
     // STUDIO_FROZEN_ROTATION_ENABLED (Piece 052, default OFF): changes to

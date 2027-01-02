@@ -42,6 +42,13 @@ async function narrationFetch(input: string, init: RequestInit | undefined, kind
 const STUDIO_NARRATION = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
 // NEXT_PUBLIC_STUDIO_LAUNCH_WORDING (default off): launched wording instead of promises and developer-speak; off, this file is exactly as before.
 const LAUNCH_WORDING = process.env.NEXT_PUBLIC_STUDIO_LAUNCH_WORDING === 'true'
+const STUDIO_SILENT_PUBLISH_ENABLED = (() => {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true'
+  } catch {
+    return false
+  }
+})()
 
 interface VoiceOption {
   id: string
@@ -109,6 +116,7 @@ function formatCost(usd: number): string {
 }
 
 export function NarrationVoicePicker({ sessionId, slideCount, slug, hasBudget }: Props) {
+  if (STUDIO_SILENT_PUBLISH_ENABLED) return null
   const { toast } = useToast()
   const [voices, setVoices] = useState<VoiceOption[]>([])
   const [selected, setSelected] = useState<string | null>(null)

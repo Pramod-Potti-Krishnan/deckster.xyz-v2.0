@@ -13,7 +13,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { PIECE_052_BASE_COMMIT, strip052FrozenLink } from './studio-052-frozen-link-strip.mjs'
-import { strip081PublishDialog } from './studio-join3-strip.mjs'
+import { strip088SilentPublish } from './studio-088-silent-publish-strip.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const nodeRequire = createRequire(path.join(ROOT, 'package.json'))
@@ -28,6 +28,7 @@ globalThis.fetch = () => {
 
 const FLAG = 'NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED'
 const BASE_COMMIT = process.env.PIECE_081_BASE_COMMIT || 'e3b918cf5fc26acd66b5efd8baeff7a604bec53a'
+const PIECE_081_COMMIT = process.env.PIECE_081_COMMIT || 'b842a39ff1a404a6bfcfcb4f09cbda0a808dfecd'
 
 const FILES = {
   companionsPage: 'app/(app)/studio/companions/page.tsx',
@@ -1619,7 +1620,7 @@ await section('1. Scope hygiene, strict NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED pa
     )
   }
 
-  // Verify no excluded files were modified in Piece 081 (original e3b918cf..b842a39f scope on joined trees)
+  // Verify original 081 8-file scope (e3b918cf -> b842a39f) and exact dialog history against e3b918cf & b326b86e
   if (HAVE_BASE) {
     const allowedEdited = new Set([
       FILES.companionsPage,
@@ -1631,18 +1632,13 @@ await section('1. Scope hygiene, strict NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED pa
       FILES.publishedViewer,
       'scripts/test-order-private-stock-081.mjs',
     ])
-    const PIECE_081_COMMIT = 'b842a39ff1a404a6bfcfcb4f09cbda0a808dfecd'
-    let hasPiece081Commit = false
-    try {
-      git(['cat-file', '-e', `${PIECE_081_COMMIT}^{commit}`])
-      hasPiece081Commit = true
-    } catch {
-      hasPiece081Commit = false
-    }
-    const changed = git(hasPiece081Commit ? ['diff', '--name-only', `${BASE_COMMIT}..${PIECE_081_COMMIT}`] : ['diff', '--name-only', BASE_COMMIT])
+    git(['cat-file', '-e', `${PIECE_081_COMMIT}^{commit}`])
+    git(['merge-base', '--is-ancestor', PIECE_081_COMMIT, 'HEAD'])
+    const changed = git(['diff', '--name-only', `${BASE_COMMIT}..${PIECE_081_COMMIT}`])
       .split('\n')
       .map((s) => s.trim())
       .filter(Boolean)
+    eq(changed.length, allowedEdited.size, 'original 081 commit e3b918cf..b842a39f touches strictly the 8-file scope')
     for (const file of changed) {
       ok(allowedEdited.has(file), `modified file within 081 scope (no server/payment/page.tsx/viewer edits): ${file}`)
       ok(!file.startsWith('app/api/'), `no server API route edited: ${file}`)
@@ -1650,31 +1646,19 @@ await section('1. Scope hygiene, strict NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED pa
       ok(file !== 'app/builder/page.tsx', 'builder page.tsx untouched')
       ok(file !== 'components/presentation-viewer.tsx', 'presentation-viewer.tsx untouched')
     }
-    if (hasPiece081Commit) {
-      for (const rel of [
-        FILES.companionsPage,
-        FILES.companionsCreate,
-        FILES.profileSection,
-        FILES.companionLib,
-        FILES.voiceCallHook,
-        FILES.publishDialog,
-        FILES.publishedViewer,
-      ]) {
-        eq(read(rel), git(['show', `${PIECE_081_COMMIT}:${rel}`]), `${rel} on HEAD stays byte-identical to Piece 081 (${PIECE_081_COMMIT.slice(0, 8)})`)
-      }
-    }
-    // Verify Piece 052 hunks in components/publish-dialog.tsx are 100% intact (peeling only 081's 2 exact unique lines restores e3b918cf and b326b86e byte-for-byte)
-    const pd081Peeled = strip081PublishDialog(read(FILES.publishDialog))
-    eq(pd081Peeled, baseSource(FILES.publishDialog), 'peeling 081 lines from publish-dialog.tsx matches exact base e3b918cf byte-for-byte')
+    // Verify Piece 052 & 081 hunks in current components/publish-dialog.tsx are 100% intact
+    // (reversing exact 088 edits b842a39f -> 9814f110, then 081's 2 lines, restores e3b918cf & b326b86e byte-for-byte)
+    const pd081Peeled = strip088SilentPublish(FILES.publishDialog, read(FILES.publishDialog))
+    eq(pd081Peeled, baseSource(FILES.publishDialog), 'peeling 088 + 081 lines from publish-dialog.tsx matches exact base e3b918cf byte-for-byte')
     eq(
       strip052FrozenLink(FILES.publishDialog, pd081Peeled),
       git(['show', `${PIECE_052_BASE_COMMIT}:${FILES.publishDialog}`]),
       'all Piece 052 hunks in publish-dialog.tsx remain 100% intact against b326b86e',
     )
     assert.throws(
-      () => strip081PublishDialog(read(FILES.publishDialog).replace("const STUDIO_STOCK_ONLY_ENABLED = process.env.NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED === 'true'\n", '')),
-      /partial match|drifted/i,
-      'missing an expected 081 hunk in publish-dialog.tsx must fail strip081PublishDialog',
+      () => strip088SilentPublish(FILES.publishDialog, read(FILES.publishDialog).replace("const STUDIO_STOCK_ONLY_ENABLED = process.env.NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED === 'true'\n", '')),
+      /081|hunk|partial match|drifted/i,
+      'missing an expected 081 hunk in publish-dialog.tsx must fail strip088SilentPublish',
     )
   }
 })
