@@ -9,6 +9,7 @@ import type { Sv2Theme } from './ship-themes'
 import { BRAND_COPY, BRAND_EXTRACT_WORDS, BRAND_COLOUR_KEYS, BRAND_COLOUR_LABELS } from '@/lib/studio-brand-kit'
 import type { BrandKitController } from '@/components/studio-libraries/brand-kit-panel'
 
+const STUDIO_THEME_ACTIONS_V1_ENABLED = process.env.NEXT_PUBLIC_STUDIO_THEME_ACTIONS_V1_ENABLED === 'true'
 const Btn = ({ c = 'b', onClick, children, disabled }: { c?: string; onClick: () => void; children: ReactNode; disabled?: boolean }) => <button type="button" className={c} onClick={onClick} disabled={disabled}>{children}</button>
 
 export function BigDialog({ t, kind, form, onTurn, onClose }: { t: Sv2Theme; kind: SlideKind; form: SlideForm; onTurn: (by: number) => void; onClose: () => void }) {
@@ -35,11 +36,21 @@ export function UseDialog({ t, onNew, onClose }: { t: Sv2Theme; onNew: () => voi
   </Sv2Dialog>
 }
 
-export function MoreDialog({ t, onRename, onDelete, onClose }: { t: Sv2Theme; onRename: () => void; onDelete: () => void; onClose: () => void }) {
+export function MoreDialog({ t, onCopy, onRename, onDelete, deleting, onClose }: { t: Sv2Theme; onCopy?: () => void; onRename: () => void; onDelete: () => void; deleting?: boolean; onClose: () => void }) {
+  if (!STUDIO_THEME_ACTIONS_V1_ENABLED) {
+    return <Sv2Dialog title={t.name} onClose={onClose}>
+      <div className="pick">
+        <button type="button" className="pk" onClick={onRename}><span className="ico"><Ic n="pen" z={22} /></span><span><b>Rename</b></span><Ic n="ch" /></button>
+        <button type="button" className="pk" onClick={onDelete}><span className="ico"><Ic n="bin" z={22} /></span><span><b>Delete</b></span><Ic n="ch" /></button>
+      </div>
+    </Sv2Dialog>
+  }
+  const busy = Boolean(deleting)
   return <Sv2Dialog title={t.name} onClose={onClose}>
     <div className="pick">
-      <button type="button" className="pk" onClick={onRename}><span className="ico"><Ic n="pen" z={22} /></span><span><b>Rename</b></span><Ic n="ch" /></button>
-      <button type="button" className="pk" onClick={onDelete}><span className="ico"><Ic n="bin" z={22} /></span><span><b>Delete</b></span><Ic n="ch" /></button>
+      {t.own && onCopy ? <button type="button" className="pk" onClick={onCopy}><span className="ico"><Ic n="copy" z={22} /></span><span><b>Copy and edit</b></span><Ic n="ch" /></button> : null}
+      <button type="button" className="pk" onClick={onRename} disabled={busy}><span className="ico"><Ic n="pen" z={22} /></span><span><b>Rename</b></span><Ic n="ch" /></button>
+      <button type="button" className="pk" onClick={onDelete} disabled={busy}><span className="ico"><Ic n="bin" z={22} /></span><span><b>{busy ? 'Deleting…' : 'Delete'}</b></span><Ic n="ch" /></button>
     </div>
   </Sv2Dialog>
 }
@@ -50,8 +61,11 @@ export function RenameDialog({ value, error, busy, onChange, onSave, onClose }: 
   </Sv2Dialog>
 }
 
-export function DeleteDialog({ t, isDefault, onKeep, onDelete, onClose }: { t: Sv2Theme; isDefault: boolean; onKeep: () => void; onDelete: () => void; onClose: () => void }) {
-  return <Sv2Dialog title="Delete this theme?" onClose={onClose} footer={<><Btn onClick={onKeep}>Keep it</Btn><Btn c="b d" onClick={onDelete}>Delete</Btn></>}>
+export function DeleteDialog({ t, isDefault, deleting, onKeep, onDelete, onClose }: { t: Sv2Theme; isDefault: boolean; deleting?: boolean; onKeep: () => void; onDelete: () => void; onClose: () => void }) {
+  const busy = STUDIO_THEME_ACTIONS_V1_ENABLED && Boolean(deleting)
+  return <Sv2Dialog title="Delete this theme?" onClose={onClose} footer={busy
+    ? <><Btn onClick={onKeep}>Keep it</Btn><Btn c="b d" onClick={onDelete} disabled>Deleting…</Btn></>
+    : <><Btn onClick={onKeep}>Keep it</Btn><Btn c="b d" onClick={onDelete}>Delete</Btn></>}>
     <div style={{ maxWidth: 260, marginBottom: 14 }}><Sv2Slide k="title" t={t} /></div>
     <p><b>{t.name}</b></p>
     <p className="mu" style={{ marginTop: 6 }}>Decks built with it stay as they are.{isDefault ? ' It is your default, so new decks will start with Corporate Light.' : ''}</p>

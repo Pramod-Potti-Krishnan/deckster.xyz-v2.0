@@ -19,6 +19,7 @@ import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
+import { stripThemeActions135 } from './studio-135-theme-actions-strip.mjs'
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
 const nodeRequire = createRequire(path.join(repoRoot, 'package.json'))
@@ -101,7 +102,7 @@ const HELD = ['app/(app)/dashboard/page.tsx', 'app/(app)/dashboard/layout.tsx', 
   'components/studio-sections-v2/intelligence/intelligence-v2.tsx', /* knowledge/screen.tsx left the base-identical list: Knowledge live data (WP-7, NEXT_PUBLIC_STUDIO_KNOWLEDGE_LIVE) edits it; its heading line is still pinned below (the <h1>Knowledge</h1> checks) and test-studio-knowledge-live.mjs hashes its off-render against the base commit */ 'components/studio-sections-v2/themes/app.tsx', 'components/studio-sections-v2/templates/entry.tsx', 'components/studio-sections-v2/frame/primitives.tsx', 'components/studio-sections-v2/frame/sv2-frame.css']
 // WP-T3 (NEXT_PUBLIC_STUDIO_TEMPLATES_LIVE): components/studio-sections-v2/templates/sv2-templates.tsx is the one container that wires the live Templates parts, so it is no longer held here; scripts/test-studio-templates-live.mjs proves it is unchanged with that switch off.
 if (baseSource('lib/studio-sections-v2.ts')) {
-  for (const rel of HELD) eq(read(rel), baseSource(rel), rel + ' is the base commit\'s, byte for byte')
+  for (const rel of HELD) eq(stripThemeActions135(rel, read(rel)), baseSource(rel), rel + ' is the base commit\'s, byte for byte')
   // the one edited component source differs from base by its Templates-name line only
   const withoutEdit = (rel, edits) => edits.reduce((text, [from, to]) => { ok(text.includes(from), rel + ': edit present: ' + from.slice(0, 40)); return text.replace(from, to) }, read(rel))
   // PK-2012-E (NEXT_PUBLIC_STUDIO_FINISH_V2): the old Knowledge page's own title reads "Knowledge" with the finish switch on. That one line is the only difference this pin allows: with it undone, the page is the base's, byte for byte.

@@ -14,6 +14,7 @@ import { Sv2ThemesApp } from './app'
 import type { Sv2Features, Sv2ThemesApi } from './types'
 
 const FEATURES: Sv2Features = { brandKit: BRAND_KIT_ENABLED, fonts: THEME_FONT_SELECTION_ENABLED }
+const STUDIO_THEME_ACTIONS_V1_ENABLED = process.env.NEXT_PUBLIC_STUDIO_THEME_ACTIONS_V1_ENABLED === 'true'
 
 /** `isReady` reads the live account state (confirmed sign-in, not loading); the gate remounts this screen when the signed-in person changes. */
 export function Sv2ThemesScreen({ ready, isReady }: { ready: boolean; isReady: () => boolean }) {
@@ -36,10 +37,16 @@ export function Sv2ThemesScreen({ ready, isReady }: { ready: boolean; isReady: (
   // The same hand-off as the library's "Choose theme in Studio" (components/studio-libraries/studio-workflow-action.tsx).
   const openInStudio = useCallback((savedThemeId?: string) => {
     if (!isReady()) return
+    if (STUDIO_THEME_ACTIONS_V1_ENABLED) {
+      router.push(getStudioWorkflowHref('theme', undefined, savedThemeId))
+      return
+    }
     const userId = user?.id ?? user?.email
     let sessionId: string | undefined
     try { sessionId = userId ? window.localStorage.getItem(lastBuilderSessionKey(userId)) || undefined : undefined } catch { /* a new Studio is opened instead */ }
     router.push(getStudioWorkflowHref('theme', sessionId, savedThemeId))
   }, [isReady, user, router])
-  return <Sv2ThemesApp api={api} kit={kit} features={FEATURES} openInStudio={openInStudio} dark={resolvedTheme === 'dark'} />
+  return STUDIO_THEME_ACTIONS_V1_ENABLED
+    ? <Sv2ThemesApp api={api} kit={kit} features={FEATURES} openInStudio={openInStudio} dark={resolvedTheme === 'dark'} owner={user?.id ?? ''} />
+    : <Sv2ThemesApp api={api} kit={kit} features={FEATURES} openInStudio={openInStudio} dark={resolvedTheme === 'dark'} />
 }
