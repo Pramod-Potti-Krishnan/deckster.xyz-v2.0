@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   getPresentationForNotesV2,
   updateSlideNarrationV2,
+  type SlideNarrationUpdateV2Result,
 } from '@/lib/layout-service-client'
 import {
   createNotesSaveV2Controller,
@@ -15,6 +16,8 @@ import {
 import { CHAT_ELEMENT_EDIT_ENABLED, NOTES_UPDATED_EVENT } from '@/lib/chat-element-edit-wire'
 
 const READ_FRAME_ORDER_TIMEOUT_MS = 8_000
+const ACQUIRE_DECK_WRITE_TURN_TIMEOUT_MS = 15_000
+const RELEASE_DECK_WRITE_TURN_TIMEOUT_MS = 5_000
 
 export interface NotesV2ViewerBridge {
   beginStructuralChange: (kind: 'move' | 'add' | 'duplicate' | 'delete') => StructuralMutationHandle
@@ -111,11 +114,65 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
   }
 
   // Track exact iframe instance bound to each frame generation so recordDeckVersionStep
-  // ONLY ever relays to the exact same current trusted edit frame.
+  // and Piece 060 write turns ONLY ever communicate with the exact same current trusted edit frame.
   const frameInstanceByGenRef = useRef<{ frameGen: number; iframe: HTMLIFrameElement | null }>({
     frameGen: 0,
     iframe: null,
   })
+  const frameWriteTurnRef = useRef<{
+    frameGen: number
+    deckId: string | null
+    iframe: HTMLIFrameElement | null
+    capable: boolean
+    pendingCancels: Set<() => void>
+  }>({
+    frameGen: 0,
+    deckId: null,
+    iframe: null,
+    capable: false,
+    pendingCancels: new Set(),
+  })
+  const turnSeqRef = useRef(0)
+  const turnRecordedStepsRef = useRef<Set<string>>(new Set())
+
+  const rotateFrameGeneration = (nextIframe: HTMLIFrameElement | null, nextDeckId: string | null) => {
+    const prevCancels = Array.from(frameWriteTurnRef.current.pendingCancels)
+    frameWriteTurnRef.current.pendingCancels.clear()
+    for (const cancel of prevCancels) {
+      try {
+        cancel()
+      } catch {
+        // ignore cancel listener errors
+      }
+    }
+    const nextGen = frameInstanceByGenRef.current.frameGen + 1
+    frameInstanceByGenRef.current = { frameGen: nextGen, iframe: nextIframe }
+    frameWriteTurnRef.current = {
+      frameGen: nextGen,
+      deckId: nextDeckId,
+      iframe: nextIframe,
+      capable: false,
+      pendingCancels: new Set(),
+    }
+    turnRecordedStepsRef.current.clear()
+  }
+
+  const hasTrustedWriteTurnCapability = (deckId: string): boolean => {
+    const cur = latestRef.current
+    const frame = iframeRef.current
+    const state = frameWriteTurnRef.current
+    return Boolean(
+      frame
+      && cur.viewerOrigin
+      && !cur.layoutUrlConfigError
+      && deckId
+      && deckId === cur.presentationId
+      && state.capable === true
+      && state.iframe === frame
+      && state.deckId === deckId
+      && state.frameGen === frameInstanceByGenRef.current.frameGen
+    )
+  }
 
   const controllerRef = useRef<NotesSaveV2Controller | null>(null)
   const [snapshotState, setSnapshotState] = useState<{
@@ -131,13 +188,222 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
     let created: NotesSaveV2Controller
     created = createNotesSaveV2Controller({
       getPresentation: (deckId) => getPresentationForNotesV2(deckId),
-      updateSlideNarration: (deckId, slideId, fields, expectedUpdatedAt, opts) =>
-        updateSlideNarrationV2(deckId, slideId, fields, expectedUpdatedAt, opts),
-      readFrameState: () => {
+      updateSlideNarration: async (deckId, slideId, fields, expectedUpdatedAt, opts): Promise<SlideNarrationUpdateV2Result> => {
+        if (opts?.keepalive === true || !hasTrustedWriteTurnCapability(deckId)) {
+          return updateSlideNarrationV2(deckId, slideId, fields, expectedUpdatedAt, opts)
+        }
+
+        const capturedFrame = iframeRef.current
+        const capturedGen = frameInstanceByGenRef.current.frameGen
+        const capturedTurnState = frameWriteTurnRef.current
+        const turnId = `notes-turn-${++turnSeqRef.current}-${capturedGen}`
+
+        const isStillSameFrame = (): boolean => {
+          const now = latestRef.current
+          return Boolean(
+            capturedFrame
+            && iframeRef.current === capturedFrame
+            && frameInstanceByGenRef.current.frameGen === capturedGen
+            && now.presentationId === deckId
+            && now.viewerOrigin
+            && !now.layoutUrlConfigError
+          )
+        }
+
+        const raceWithFrameInvalidation = async <T,>(
+          work: Promise<T>,
+        ): Promise<{ cancelled: true } | { cancelled: false; value: T }> => {
+          if (!isStillSameFrame()) return { cancelled: true }
+          let cancelResolver: (() => void) | null = null
+          const cancelPromise = new Promise<{ cancelled: true }>((resolve) => {
+            cancelResolver = () => resolve({ cancelled: true })
+          })
+          const cancelFn = () => cancelResolver?.()
+          capturedTurnState.pendingCancels.add(cancelFn)
+          try {
+            return await Promise.race([
+              work.then((value) => ({ cancelled: false as const, value })),
+              cancelPromise,
+            ])
+          } finally {
+            capturedTurnState.pendingCancels.delete(cancelFn)
+          }
+        }
+
+        const acquireTimeoutMs = opts?.timeoutMs ?? ACQUIRE_DECK_WRITE_TURN_TIMEOUT_MS
+        let grant: any
+        try {
+          const raced = await raceWithFrameInvalidation(
+            latestRef.current.sendCommand(
+              capturedFrame,
+              'acquireDeckWriteTurn',
+              { deckId, turnId, frameGen: capturedGen },
+              { timeoutMs: acquireTimeoutMs, requireRequestId: true },
+            ),
+          )
+          if (raced.cancelled || !isStillSameFrame()) {
+            return {
+              kind: 'uncertain',
+              code: 'FRAME_REPLACED',
+              message: 'The presentation frame reloaded before the note could be saved. Your text was kept.',
+            }
+          }
+          grant = raced.value
+        } catch (error: any) {
+          if (!isStillSameFrame()) {
+            return {
+              kind: 'uncertain',
+              code: 'FRAME_REPLACED',
+              message: 'The presentation frame reloaded before the note could be saved. Your text was kept.',
+            }
+          }
+          if (error && typeof error === 'object' && (error.code === 'DECK_CHANGED' || error.deckChanged === true)) {
+            return { kind: 'conflict', status: 409 }
+          }
+          latestRef.current.postCommand(capturedFrame, 'releaseDeckWriteTurn', {
+            deckId,
+            turnId,
+            frameGen: capturedGen,
+            outcome: 'cancelled',
+          })
+          const msg = typeof error?.message === 'string' ? error.message : ''
+          return {
+            kind: 'uncertain',
+            timedOut: /timeout/i.test(msg),
+            code: 'WRITE_TURN_UNAVAILABLE',
+            message: 'Could not confirm the deck write turn. Your text was kept.',
+          }
+        }
+
+        const validGrant = Boolean(
+          grant
+          && typeof grant === 'object'
+          && grant.success === true
+          && grant.action === 'acquireDeckWriteTurn'
+          && grant.deckId === deckId
+          && grant.turnId === turnId
+          && grant.frameGen === capturedGen
+        )
+
+        const releaseTurn = async (
+          outcome: 'success' | 'failure' | 'uncertain' | 'cancelled',
+          step?: { before: string; after: string },
+        ): Promise<boolean> => {
+          if (!isStillSameFrame()) return false
+          try {
+            const raced = await raceWithFrameInvalidation(
+              latestRef.current.sendCommand(
+                capturedFrame,
+                'releaseDeckWriteTurn',
+                {
+                  deckId,
+                  turnId,
+                  frameGen: capturedGen,
+                  outcome,
+                  ...(step ? { before: step.before, after: step.after } : {}),
+                },
+                { timeoutMs: RELEASE_DECK_WRITE_TURN_TIMEOUT_MS, requireRequestId: true },
+              ),
+            )
+            if (raced.cancelled || !isStillSameFrame()) return false
+            const rel = raced.value
+            return Boolean(rel && typeof rel === 'object' && rel.success === true && rel.recorded === true)
+          } catch {
+            if (isStillSameFrame()) {
+              latestRef.current.postCommand(capturedFrame, 'releaseDeckWriteTurn', {
+                deckId,
+                turnId,
+                frameGen: capturedGen,
+                outcome: outcome === 'success' ? 'uncertain' : outcome,
+              })
+            }
+            return false
+          }
+        }
+
+        if (!validGrant) {
+          await releaseTurn('cancelled')
+          return {
+            kind: 'uncertain',
+            code: 'WRITE_TURN_MISMATCH',
+            message: 'Could not verify the deck write turn. Your text was kept.',
+          }
+        }
+
+        // If a same-tab write (e.g. footer/logo/canvas) advanced the edit frame before our turn,
+        // NEVER blindly overwrite our draft's stamp: cancel the turn with 0 stale PATCHes and let
+        // 055 run its full GET + 4-row stale-note comparison before retrying cleanly.
+        const frameVersion = typeof grant.currentVersion === 'string' && grant.currentVersion.trim()
+          ? grant.currentVersion.trim()
+          : null
+        if (frameVersion && expectedUpdatedAt && frameVersion !== expectedUpdatedAt) {
+          await releaseTurn('cancelled')
+          return { kind: 'conflict', status: 409, currentUpdatedAt: frameVersion }
+        }
+
+        let patchResult: SlideNarrationUpdateV2Result
+        try {
+          patchResult = await updateSlideNarrationV2(deckId, slideId, fields, expectedUpdatedAt, opts)
+        } catch (error: any) {
+          await releaseTurn('uncertain')
+          return {
+            kind: 'uncertain',
+            code: 'WRITE_ERROR',
+            message: typeof error?.message === 'string' && error.message
+              ? error.message
+              : 'Could not confirm the note save. Your text was kept.',
+          }
+        }
+
+        if (patchResult.kind === 'ok') {
+          if (expectedUpdatedAt && patchResult.updatedAt && expectedUpdatedAt !== patchResult.updatedAt) {
+            const stepKey = `${capturedGen}|${deckId}|${expectedUpdatedAt}|${patchResult.updatedAt}`
+            turnRecordedStepsRef.current.add(stepKey)
+            await releaseTurn('success', { before: expectedUpdatedAt, after: patchResult.updatedAt })
+          } else {
+            await releaseTurn('cancelled')
+          }
+          return patchResult
+        }
+
+        if (
+          patchResult.kind === 'conflict'
+          || patchResult.kind === 'not_found'
+          || patchResult.kind === 'refused'
+          || patchResult.kind === 'too_large'
+        ) {
+          await releaseTurn('failure')
+          return patchResult
+        }
+
+        await releaseTurn('uncertain')
+        return patchResult
+      },
+      readFrameState: async () => {
         const cur = latestRef.current
         const frame = iframeRef.current
-        if (!frame) return Promise.reject(new Error('Iframe not ready'))
-        return cur.sendCommand(frame, 'composeGetState', {}, { timeoutMs: READ_FRAME_ORDER_TIMEOUT_MS })
+        if (!frame) throw new Error('Iframe not ready')
+        const capturedGen = frameInstanceByGenRef.current.frameGen
+        const capturedDeckId = cur.presentationId
+        const reply = await cur.sendCommand(frame, 'composeGetState', {}, { timeoutMs: READ_FRAME_ORDER_TIMEOUT_MS })
+        const now = latestRef.current
+        if (
+          iframeRef.current === frame
+          && frameInstanceByGenRef.current.frameGen === capturedGen
+          && now.presentationId === capturedDeckId
+          && Boolean(now.viewerOrigin)
+          && !now.layoutUrlConfigError
+          && frameWriteTurnRef.current.frameGen === capturedGen
+        ) {
+          frameWriteTurnRef.current.capable = Boolean(
+            reply
+            && typeof reply === 'object'
+            && (reply as Record<string, unknown>).deck_write_serialization === true
+          )
+          frameWriteTurnRef.current.iframe = frame
+          frameWriteTurnRef.current.deckId = capturedDeckId
+        }
+        return reply
       },
       getCurrentFrameToken: () => iframeRef.current,
       relayDeckVersionStep: (step: DeckVersionStepRelay) => {
@@ -146,6 +412,10 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
         if (!frame || !cur.viewerOrigin || cur.layoutUrlConfigError) return
         if (!step.deckId || step.deckId !== cur.presentationId) return
         if (!step.before || !step.after || step.before === step.after) return
+        const stepKey = `${frameInstanceByGenRef.current.frameGen}|${step.deckId}|${step.before}|${step.after}`
+        if (turnRecordedStepsRef.current.delete(stepKey)) {
+          return
+        }
         // Only relay to the exact same current trusted edit frame!
         if (
           frameInstanceByGenRef.current.iframe !== null
@@ -213,6 +483,7 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
       setSnapshotState({ ctrl: fresh, snap: fresh.getSnapshot() })
     }
     return () => {
+      rotateFrameGeneration(null, null)
       controllerRef.current?.dispose()
       controllerRef.current = null
       prevDeckIdRef.current = undefined
@@ -228,7 +499,7 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
     if (!enabled || !controllerRef.current) return
     if (prevDeckIdRef.current === presentationId) return
     prevDeckIdRef.current = presentationId
-    frameInstanceByGenRef.current = { frameGen: frameInstanceByGenRef.current.frameGen + 1, iframe: iframeRef.current }
+    rotateFrameGeneration(iframeRef.current, presentationId)
     controllerRef.current.setActiveDeck(presentationId, { ready: latestRef.current.viewerIsReady })
   }, [enabled, presentationId, iframeRef])
 
@@ -239,7 +510,7 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
     prevUrlRef.current = { deckId: presentationId, url: approvedIframeNavigationUrl }
     if (!presentationId || prev.deckId !== presentationId) return
     if (prev.url !== null && prev.url !== approvedIframeNavigationUrl) {
-      frameInstanceByGenRef.current = { frameGen: frameInstanceByGenRef.current.frameGen + 1, iframe: iframeRef.current }
+      rotateFrameGeneration(iframeRef.current, presentationId)
       controllerRef.current.onAutomaticFrameAddressChange(latestRef.current.viewerIsReady)
     }
   }, [enabled, presentationId, approvedIframeNavigationUrl, iframeRef])
@@ -250,7 +521,7 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
     const wasReady = prevReadyRef.current
     prevReadyRef.current = viewerIsReady
     if (viewerIsReady && !wasReady && presentationId) {
-      frameInstanceByGenRef.current = { frameGen: frameInstanceByGenRef.current.frameGen + 1, iframe: iframeRef.current }
+      rotateFrameGeneration(iframeRef.current, presentationId)
       controllerRef.current.onFrameReady('ready')
     }
   }, [enabled, viewerIsReady, presentationId, iframeRef])
@@ -370,10 +641,7 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
       onFrameLoaded: () => {
         prevReadyRef.current = true
         setCanvasPendingChanges(false)
-        frameInstanceByGenRef.current = {
-          frameGen: frameInstanceByGenRef.current.frameGen + 1,
-          iframe: iframeRef.current,
-        }
+        rotateFrameGeneration(iframeRef.current, latestRef.current.presentationId)
         controllerRef.current?.onFrameReady('ready')
       },
       onBuildOrChatChange: () => {

@@ -921,7 +921,7 @@ export function createMountedNotesV2Harness({
       if (showToast) {
         stableToast({
           title: 'This deck was updated',
-          description: 'Another change updated this deck. Your drafts were kept — reload the deck before trying again.',
+          description: "Another change updated this deck. Your last change isn't saved yet. Copy your text, then reload the deck.",
           variant: 'destructive',
         })
       }

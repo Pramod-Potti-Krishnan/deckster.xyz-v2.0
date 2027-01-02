@@ -1375,8 +1375,8 @@ await check('trusted capability ON: confirmed failure (409 from other tab) relea
     assert.equal(h1.frameState.version, v0, 'confirmed failure must NOT advance Layout version to Tab 1 stamp')
     assert.equal(h1.serverDeck.slides[0].speaker_notes, 'Tab 1 Note Winner', 'Tab 1 note must NOT be overwritten')
     const snap = h1.v2.controller.getSnapshot()
-    assert.equal(snap.fields.speaker_notes.draftText, 'Tab 2 Conflicting Note', 'Tab 2 draft kept')
-    assert.ok(snap.fields.speaker_notes.conflict !== null, '055 stale-note conflict surfaced')
+    assert.equal(snap.activeDraft.notes, 'Tab 2 Conflicting Note', 'Tab 2 draft kept')
+    assert.ok(snap.activeFieldConflicts.notes !== null, '055 stale-note conflict surfaced')
   } finally {
     h1.cleanup()
   }
@@ -1396,7 +1396,7 @@ await check('trusted capability ON: confirmed failure (409 from other tab) relea
     assert.equal(releases.length, 1)
     assert.equal(releases[0].params.outcome, 'uncertain')
     assert.equal(h2.frameState.freshReadRequired, true, 'Layout frame must require fresh read after uncertain turn')
-    assert.equal(h2.v2.controller.getSnapshot().fields.speaker_notes.draftText, 'Uncertain Draft')
+    assert.equal(h2.v2.controller.getSnapshot().activeDraft.notes, 'Uncertain Draft')
     assert.equal(h2.v2.controller.getSnapshot().hasUnsavedOrInFlightCurrentDeck, true)
   } finally {
     h2.cleanup()
@@ -1567,9 +1567,16 @@ await check('all 12 permutations of stripBuildGuard054Later, stripVersionCheck06
   assert.throws(() => stripBuildGuard054Later(VERSION_CHECK_060_VIEWER, altered054), '054 altered hunk must throw')
   assert.throws(() => stripBuildGuard054Later(VERSION_CHECK_060_VIEWER, `${joinedViewer}\n${after054}`), '054 doubled hunk must throw')
 
-  // 3) Join3 altered & doubled (via 060 hunk drift on joined viewer)
-  assert.throws(() => stripJoinStudio3(VERSION_CHECK_060_VIEWER, altered060), 'Join3 altered hunk must throw')
-  assert.throws(() => stripJoinStudio3(VERSION_CHECK_060_VIEWER, `${joinedViewer}\n${after060}`), 'Join3 doubled hunk must throw')
+  // 3) Join3 & 055 altered & doubled hunk must fail
+  assert.throws(() => stripJoinStudio3(VERSION_CHECK_060_VIEWER, altered060), 'Join3 altered 060 hunk must throw')
+  assert.throws(() => stripJoinStudio3(VERSION_CHECK_060_VIEWER, `${joinedViewer}\n${after060}`), 'Join3 doubled 060 hunk must throw')
+  assert.throws(() => stripJoinStudio3(VERSION_CHECK_060_VIEWER, altered054), 'Join3 altered 054 hunk must throw')
+  assert.throws(() => stripJoinStudio3(VERSION_CHECK_060_VIEWER, `${joinedViewer}\n${after054}`), 'Join3 doubled 054 hunk must throw')
+  const marker055 = 'const STUDIO_NOTES_SAVE_V2_ENABLED'
+  assert.ok(joinedViewer.includes(marker055))
+  const altered055 = joinedViewer.replace(marker055, 'const STUDIO_NOTES_SAVE_V2_ENABLED /*DRIFT055*/')
+  assert.throws(() => stripVersionCheck060Later(VERSION_CHECK_060_VIEWER, altered055), '055 altered hunk must throw in stripVersionCheck060Later')
+  assert.throws(() => stripJoinStudio3(VERSION_CHECK_060_VIEWER, altered055), '055 altered hunk must throw in stripJoinStudio3')
 })
 
 releaseNetwork()

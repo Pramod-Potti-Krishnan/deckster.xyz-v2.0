@@ -10,6 +10,7 @@
 //   - Non-054 files pass through untouched.
 //   - Kept standalone on pre/b-054-build-guard; register in studio-later-changes.mjs at pre/join-studio-3.
 import assert from 'node:assert/strict'
+import { stripVersionCheck060Later } from './studio-060-version-check-strip.mjs'
 
 export const BUILD_GUARD_054_BASE_COMMIT = "ecdeff44103504eb1c487b54081c88dfd20357c8"
 export const BUILD_GUARD_054_PAGE = 'app/builder/page.tsx'
@@ -917,6 +918,9 @@ export function stripBuildGuard054(rel, text) {
  */
 export function stripBuildGuard054Later(rel, text) {
   if (typeof text !== 'string') return text
+  if (rel === BUILD_GUARD_054_VIEWER) {
+    text = stripVersionCheck060Later(rel, text)
+  }
   if (rel === REGISTRY) {
     return text.replace(/^.*import\('\.\/studio-054-build-guard-strip\.mjs'\).*\/\/ LATER-CHANGE:.*\n/gm, '')
   }

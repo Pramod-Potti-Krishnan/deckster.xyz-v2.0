@@ -10,12 +10,16 @@
 //   - Non-060 files pass through untouched.
 //   - Kept standalone on pre/b-060-version-check; register in studio-later-changes.mjs at pre/join-studio-3.
 import assert from 'node:assert/strict'
+import { stripNotesSaveV2055Idempotent } from './studio-055-notes-save-v2-strip.mjs'
 
 export const VERSION_CHECK_060_BASE_COMMIT = '2315f0985648c11afe7dbbabaa06e1fee29fb884'
 export const VERSION_CHECK_060_VIEWER = 'components/presentation-viewer.tsx'
 export const VERSION_CHECK_060_FILES = [
   VERSION_CHECK_060_VIEWER,
 ]
+export const VERSION_CHECK_060_SIGS = {
+  [VERSION_CHECK_060_VIEWER]: ['STRUCTURAL_DECK_CONFLICT_ACTIONS'],
+}
 
 /** [after (Piece 060), before (pre/b-054-build-guard 2315f098), label] per file. */
 export const VERSION_CHECK_060_PAIRS = {
@@ -26,7 +30,7 @@ export const VERSION_CHECK_060_PAIRS = {
       'presentation-viewer:hunk-1-sendCommand-error',
     ],
     [
-      "  )\n}\n\nconst STRUCTURAL_DECK_CONFLICT_ACTIONS = new Set([\n  'addSlide',\n  'deleteSlide',\n  'deleteSlides',\n  'reorderSlides',\n  'duplicateSlide',\n  'changeSlideLayout',\n  'restoreVersion',\n  'updateDerivativeElements',\n  'clearDerivativeElements',\n  'setTheme',\n])\n\nfunction isDeckChangedCommandReply(data: unknown): boolean {\n  if (!data || typeof data !== 'object' || Array.isArray(data)) return false\n  const record = data as Record<string, unknown>\n  if (record.success !== false) return false\n  const action = typeof record.action === 'string'\n    ? record.action\n    : typeof record.command === 'string'\n      ? record.command\n      : ''\n  if (record.deckChanged === true || record.code === 'DECK_CHANGED') return true\n  if (!STRUCTURAL_DECK_CONFLICT_ACTIONS.has(action)) return false\n  const error = record.error\n  if (typeof error === 'string' && error.includes('DECK_CHANGED')) return true\n  if (error && typeof error === 'object' && (error as Record<string, unknown>).code === 'DECK_CHANGED') return true\n  return false\n}\n\nfunction isDeckChangedError(error: unknown): boolean {\n  if (!error || typeof error !== 'object') return false\n  const record = error as { code?: unknown; deckChanged?: unknown; message?: unknown }\n  if (record.deckChanged === true || record.code === 'DECK_CHANGED') return true\n  return typeof record.message === 'string' && record.message.includes('DECK_CHANGED')\n}\n\nconst DECK_CONFLICT_TOAST = {\n  title: 'This deck was updated',\n  description: 'Another change updated this deck. Your drafts were kept — reload the deck before trying again.',\n  variant: 'destructive' as const,\n}\n\nconst DEFAULT_LAYOUT_COMMAND_TIMEOUT_MS = 5_000",
+      "  )\n}\n\nconst STRUCTURAL_DECK_CONFLICT_ACTIONS = new Set([\n  'addSlide',\n  'deleteSlide',\n  'deleteSlides',\n  'reorderSlides',\n  'duplicateSlide',\n  'changeSlideLayout',\n  'restoreVersion',\n  'updateDerivativeElements',\n  'clearDerivativeElements',\n  'setTheme',\n])\n\nfunction isDeckChangedCommandReply(data: unknown): boolean {\n  if (!data || typeof data !== 'object' || Array.isArray(data)) return false\n  const record = data as Record<string, unknown>\n  if (record.success !== false) return false\n  const action = typeof record.action === 'string'\n    ? record.action\n    : typeof record.command === 'string'\n      ? record.command\n      : ''\n  if (record.deckChanged === true || record.code === 'DECK_CHANGED') return true\n  if (!STRUCTURAL_DECK_CONFLICT_ACTIONS.has(action)) return false\n  const error = record.error\n  if (typeof error === 'string' && error.includes('DECK_CHANGED')) return true\n  if (error && typeof error === 'object' && (error as Record<string, unknown>).code === 'DECK_CHANGED') return true\n  return false\n}\n\nfunction isDeckChangedError(error: unknown): boolean {\n  if (!error || typeof error !== 'object') return false\n  const record = error as { code?: unknown; deckChanged?: unknown; message?: unknown }\n  if (record.deckChanged === true || record.code === 'DECK_CHANGED') return true\n  return typeof record.message === 'string' && record.message.includes('DECK_CHANGED')\n}\n\nconst DECK_CONFLICT_TOAST = {\n  title: 'This deck was updated',\n  description: \"Another change updated this deck. Your last change isn't saved yet. Copy your text, then reload the deck.\",\n  variant: 'destructive' as const,\n}\n\nconst DEFAULT_LAYOUT_COMMAND_TIMEOUT_MS = 5_000",
       "  )\n}\n\nconst DEFAULT_LAYOUT_COMMAND_TIMEOUT_MS = 5_000",
       'presentation-viewer:hunk-2-conflict-helpers',
     ],
@@ -116,6 +120,17 @@ function replaceExactOnce(text, target, replacement, label) {
   return text.slice(0, first) + replacement + text.slice(first + target.length)
 }
 
+function countOccurrences(haystack, needle) {
+  let count = 0
+  let pos = 0
+  while (true) {
+    const idx = haystack.indexOf(needle, pos)
+    if (idx === -1) return count
+    count += 1
+    pos = idx + needle.length
+  }
+}
+
 export function stripVersionCheck060(relPath, text) {
   const pairs = VERSION_CHECK_060_PAIRS[relPath]
   if (!pairs) return text
@@ -123,5 +138,61 @@ export function stripVersionCheck060(relPath, text) {
   for (const [after, before, label] of pairs) {
     out = replaceExactOnce(out, after, before, `${relPath} :: ${label}`)
   }
+  return out
+}
+
+/**
+ * Exact-once inverse of Piece 060 r2's single CHIEF notice wording line in components/presentation-viewer.tsx
+ * back to Piece 060 r1 (e3b918cf), for historical 055-vs-e3b918cf byte-pin comparison only.
+ */
+export function stripVersionCheck060R2Notice(relPath, text) {
+  if (typeof text !== 'string' || relPath !== VERSION_CHECK_060_VIEWER) return text
+  return replaceExactOnce(
+    text,
+    "const DECK_CONFLICT_TOAST = {\n  title: 'This deck was updated',\n  description: \"Another change updated this deck. Your last change isn't saved yet. Copy your text, then reload the deck.\",\n  variant: 'destructive' as const,\n}",
+    "const DECK_CONFLICT_TOAST = {\n  title: 'This deck was updated',\n  description: 'Another change updated this deck. Your drafts were kept — reload the deck before trying again.',\n  variant: 'destructive' as const,\n}",
+    `${relPath} :: 060-r2-chief-notice`,
+  )
+}
+
+/**
+ * Order-independent, base-tolerant helper for historical comparisons only (REPAIR-GEMINI-C L11-18).
+ * Peels 055 on components/presentation-viewer.tsx first, calls strict stripVersionCheck060 when 060 is present,
+ * no-ops ONLY when 0 after-hunks AND 0 VERSION_CHECK_060_SIGS remain, and throws on partial/duplicate/drifted input.
+ */
+export function stripVersionCheck060Later(relPath, text) {
+  if (typeof text !== 'string') return text
+  const pairs = VERSION_CHECK_060_PAIRS[relPath]
+  if (!pairs) return text
+  const out = relPath === VERSION_CHECK_060_VIEWER
+    ? stripNotesSaveV2055Idempotent(relPath, text)
+    : text
+  let matched = 0
+  for (const [after, , label] of pairs) {
+    const n = countOccurrences(out, after)
+    assert.ok(
+      n <= 1,
+      `stripVersionCheck060Later (${relPath} :: ${label}): expected <=1 match, found ${n}`,
+    )
+    if (n === 1) matched += 1
+  }
+  if (matched === pairs.length) {
+    return stripVersionCheck060(relPath, out)
+  }
+  if (matched === 0) {
+    for (const sig of VERSION_CHECK_060_SIGS[relPath] ?? []) {
+      assert.equal(
+        out.includes(sig),
+        false,
+        `stripVersionCheck060Later (${relPath}): drifted (signature ${JSON.stringify(sig)} present but exact hunks missing)`,
+      )
+    }
+    return out
+  }
+  assert.equal(
+    matched,
+    pairs.length,
+    `stripVersionCheck060Later (${relPath}): partial match (${matched}/${pairs.length} hunks) — refusing to skip`,
+  )
   return out
 }
