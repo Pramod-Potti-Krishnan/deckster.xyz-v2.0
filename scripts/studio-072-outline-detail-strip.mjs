@@ -3,7 +3,7 @@
 // 29309eda319ae029a9416af3ef44bc1de09d568f in memory for historical base-commit / saved-baseline comparisons.
 import assert from 'node:assert/strict'
 
-export const OUTLINE_DETAIL_072_BASE_COMMIT = "29309eda319ae029a9416af3ef44bc1de09d568f"
+export const OUTLINE_DETAIL_072_BASE_COMMIT = "d5ee534adb05f4fcb02b4e196ef3ae7503b6ce10"
 const REGISTRY = 'scripts/studio-later-changes.mjs'
 
 export const OUTLINE_DETAIL_072_FILES = [

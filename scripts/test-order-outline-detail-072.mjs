@@ -46,7 +46,7 @@ const gitShow = (rev, rel) => execFileSync('git', ['show', `${rev}:${rel}`], {
 })
 const releaseNetwork = installHostNetworkGuard(net, dns)
 
-const BASE_COMMIT = '29309eda319ae029a9416af3ef44bc1de09d568f'
+const BASE_COMMIT = 'd5ee534adb05f4fcb02b4e196ef3ae7503b6ce10'
 const FLAG = 'NEXT_PUBLIC_STUDIO_OUTLINE_DETAIL_ENABLED'
 const NONLITERAL_FLAG_VALUES = [undefined, '', 'false', '1', 'TRUE', 'yes', ' true ']
 
