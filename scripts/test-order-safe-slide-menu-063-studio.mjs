@@ -30,6 +30,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createEnvironment, installHostNetworkGuard } from './studio-chat-harness/fake-env.mjs'
 import { esmPackages, lucideStub } from './studio-chat-harness/esm-packages.mjs'
+import { stripStopExport065Later } from './studio-065-stop-export-strip.mjs'
 
 const cleanGitEnv = () => Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')),
@@ -1012,7 +1013,7 @@ await check('strict NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED === "true" gate &
 
   for (const rel of [SLIDE_FORMAT_PANEL_PATH, PAGE_PATH, VIEWER_PATH, MENU_LIB_PATH, STRIP_PATH, ADD_V2_LIB_PATH]) {
     const baseText = gitShow(BASE_COMMIT, rel)
-    const cur = readFile(rel)
+    const cur = stripStopExport065Later(rel, readFile(rel))
     const peeled = strip063.stripSafeSlideMenu063(rel, cur)
     assert.equal(peeled, baseText, `stripSafeSlideMenu063(${rel}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
     assert.throws(() => strip063.stripSafeSlideMenu063(rel, peeled), { code: 'ERR_ASSERTION' }, `strict stripSafeSlideMenu063(${rel}) must throw on 2nd pass`)

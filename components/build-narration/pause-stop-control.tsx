@@ -23,6 +23,9 @@ export interface PauseStopControlProps {
   slideCount: number
   onResume: () => void
   onStop: () => void
+  /** Piece 065 (NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED): explicit canResume gate & running flag for stage actions. */
+  canResume?: boolean | null
+  running?: boolean
 }
 
 /**
@@ -38,16 +41,53 @@ export function PauseStopControl({
   slideCount,
   onResume,
   onStop,
+  canResume,
+  running,
 }: PauseStopControlProps) {
   const [confirmStop, setConfirmStop] = useState(false)
+  const stageActionsEnabled = process.env.NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED === 'true'
   if (!enabled) return null
-  if (process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && process.env.NEXT_PUBLIC_STUDIO_CHAT_CLEAN === 'true') return null // CHAT-CLEAN: one stop concept; the composer's Send <-> Stop and the slim Continue bar replace these
+  if (!stageActionsEnabled && process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && process.env.NEXT_PUBLIC_STUDIO_CHAT_CLEAN === 'true') return null // CHAT-CLEAN: one stop concept; the composer's Send <-> Stop and the slim Continue bar replace these
 
   const paused = control === 'paused'
   const resuming = control === 'resume_requested'
   const stopping = control === 'stop_requested'
   const stopped = control === 'stopped'
   const pending = isBuildControlRequestPending(control)
+
+  if (stageActionsEnabled) {
+    const showContinue = (paused || stopped || resuming) && canResume === true
+    const showStop = (running !== undefined ? running : (!paused && !stopped)) || stopping
+    if (!showContinue && !showStop) return null
+    return (
+      <div className="flex items-center gap-1.5" data-testid="bn-controls" data-studio-stage-actions="true">
+        {showContinue && (
+          <button
+            type="button"
+            data-studio-stage-action="continue"
+            onClick={onResume}
+            disabled={pending}
+            className="flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground hover:opacity-90 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Play className="h-3 w-3" />
+            {resuming ? 'Continuing…' : 'Continue'}
+          </button>
+        )}
+        {showStop && (
+          <button
+            type="button"
+            data-studio-stage-action="stop"
+            onClick={onStop}
+            disabled={pending}
+            className="flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-xs text-muted-foreground hover:text-foreground hover:bg-muted disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Square className="h-3 w-3" />
+            {stopping ? 'Stopping…' : 'Stop'}
+          </button>
+        )}
+      </div>
+    )
+  }
 
   return (
     <div className="flex items-center gap-1.5" data-testid="bn-controls">

@@ -12,6 +12,9 @@ import './studio-build-status.css'
 export interface StageRibbonProps {
   narration: NarrationState
   control?: Omit<PauseStopControlProps, 'control' | 'slidesDone' | 'slideCount'>
+  /** Piece 065 (NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED): error actions (Dismiss for this build + Review in chat). */
+  onDismissError?: () => void
+  onReviewInChat?: () => void
   className?: string
 }
 
@@ -46,7 +49,8 @@ const PHASE_STAGE: Record<string, string> = {
  * elapsed + slide tally + Pause/Stop. Mounted whenever narration is active, so
  * the controls are reachable in every phase (incl. error, which v1 lacked).
  */
-export function StageRibbon({ narration: n, control, className }: StageRibbonProps) {
+export function StageRibbon({ narration: n, control, onDismissError, onReviewInChat, className }: StageRibbonProps) {
+  const stageActionsEnabled = process.env.NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED === 'true'
   // PAUSED-LABEL (NEXT_PUBLIC_STUDIO_PAUSED_LABEL, default off): while the control state is paused the headline reads the existing "Paused" label (lib/build-narration-heuristics.ts PHASE_LABELS.paused; the proof holds the two equal),
   // PAUSED-LABEL: whatever phase the build is in. The reducer lets a "building" status move a paused build's phase back to "building" (control stays paused), so Resume showed under "Building your slides…". Only the headline.
   n = process.env.NEXT_PUBLIC_STUDIO_PAUSED_LABEL === 'true' && n.control === 'paused' ? { ...n, phaseLabel: 'Paused' } : n // PAUSED-LABEL
@@ -133,9 +137,38 @@ export function StageRibbon({ narration: n, control, className }: StageRibbonPro
           </span>
         )}
       </div>
-      {control && !buildErrorState ? (
+      {stageActionsEnabled && isError ? (
+        (onDismissError || onReviewInChat) ? (
+          <div className="flex flex-none items-center gap-1.5" data-studio-stage-error-actions="true">
+            {onReviewInChat ? (
+              <button
+                type="button"
+                data-studio-stage-action="review-in-chat"
+                onClick={onReviewInChat}
+                className="flex items-center gap-1 rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Review in chat
+              </button>
+            ) : null}
+            {onDismissError ? (
+              <button
+                type="button"
+                data-studio-stage-action="dismiss"
+                onClick={onDismissError}
+                className="flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-xs text-muted-foreground hover:text-foreground hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                Dismiss
+              </button>
+            ) : null}
+          </div>
+        ) : null
+      ) : control && !buildErrorState ? (
         <PauseStopControl
           {...control}
+          {...(stageActionsEnabled ? {
+            running: !isHalted && !isError && !isComplete && n.phase !== 'idle' && n.phase !== 'awaiting_user',
+            canResume: control.canResume !== undefined ? control.canResume : (n.canResume === true),
+          } : {})}
           control={n.control}
           slidesDone={n.slidesDone}
           slideCount={n.slideCount}

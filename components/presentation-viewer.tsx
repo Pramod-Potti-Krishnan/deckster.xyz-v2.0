@@ -308,6 +308,8 @@ interface PresentationViewerProps {
   completedBuildSnapshot?: CompletedBuildSnapshot | null
   /** RAIL-SLIDES-1-MIDBUILD (NEXT_PUBLIC_STUDIO_RAIL_BUILD_COUNT): the running build's plan, set only while this viewer shows its filling deck; the rail never counts below it. Absent = the rail reads the frame's own count. */
   railBuildPlan?: RailBuildPlan | null // RAIL-SLIDES-1-MIDBUILD
+  /** Piece 065 (NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED): matching plan total while filling; null after settle/stop. */
+  stageFillingPlanTotal?: number | null
   slideStructure?: any // SlideUpdate payload from WebSocket
   showControls?: boolean
   downloadControls?: React.ReactNode
@@ -746,6 +748,30 @@ function isSessionBlankSlideEligibleForLayoutChange(
   return true
 }
 
+function resolveStageSlideCounter(input: {
+  currentSlide: number
+  stageFillingPlanTotal: number | null | undefined
+  visualTotalSlides: number
+  totalSlides: number
+  slideCount: number | null
+  studioPartialArtifact: boolean
+}): { position: number; total: number | string } {
+  const rawPos = Number.isFinite(input.currentSlide) && input.currentSlide >= 1 ? Math.floor(input.currentSlide) : 1
+  if (typeof input.stageFillingPlanTotal === 'number' && Number.isFinite(input.stageFillingPlanTotal) && input.stageFillingPlanTotal > 0) {
+    const planTotal = Math.floor(input.stageFillingPlanTotal)
+    return { position: Math.min(rawPos, planTotal), total: planTotal }
+  }
+  const persisted = input.totalSlides > 0
+    ? Math.floor(input.totalSlides)
+    : (typeof input.slideCount === 'number' && Number.isFinite(input.slideCount) && input.slideCount > 0
+      ? Math.floor(input.slideCount)
+      : (input.visualTotalSlides > 0 ? Math.floor(input.visualTotalSlides) : 0))
+  if (persisted > 0) {
+    return { position: Math.min(rawPos, persisted), total: persisted }
+  }
+  return { position: rawPos, total: input.studioPartialArtifact ? '—' : 1 }
+}
+
 export interface StudioPartialNativeReadback {
   readonly presentationId: string
   readonly presentationUrl: string
@@ -805,6 +831,7 @@ export function PresentationViewer({
   stageChrome = null,
   completedBuildSnapshot = null,
   railBuildPlan = null, // RAIL-SLIDES-1-MIDBUILD
+  stageFillingPlanTotal = null,
   sessionId,
   deckOwnerSessionId,
   templateSavePresentationId,
@@ -4867,6 +4894,7 @@ export function PresentationViewer({
         )
 
         const safeSlideMenuToolbarEnabled = process.env.NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED === 'true'
+        const stageActionsToolbarEnabled = process.env.NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED === 'true'
         // PASS2 #5: with the flag on (normal Studio viewer) Present closes the authoring strip instead of sitting in the slide footer.
         const presentInStrip = studioToolbarCleanup && !isFullscreen
         const presentBlocked = buildMutating && !isFullscreen
@@ -5313,7 +5341,7 @@ export function PresentationViewer({
               {(!studioShell || isFullscreen) && presentControl}
 
               {/* Download Controls */}
-              {viewerIsReady ? downloadControls : null}
+              {stageActionsToolbarEnabled || viewerIsReady ? downloadControls : null}
             </div>
         )
         const toolbarContent = (
@@ -5347,12 +5375,26 @@ export function PresentationViewer({
               studioAuthoringPortalTarget
             )}
             {studioShell && !isFullscreen && studioPresentPortalTarget && createPortal(
-              <div data-studio-slide-controls="true" role="group" aria-label="Presentation controls" className={cn(isGenerating && "pointer-events-none opacity-50")} {...(presentInStrip ? { 'data-studio-position-only': 'true' } : {})}>
-              <span>Slide {currentSlide} / {STUDIO_SLIDE_COUNT_SYNC_ENABLED
-                ? syncedFooterTotal({ visualTotalSlides, totalSlides, slideCount, partialArtifact: Boolean(studioPartialArtifact) })
-                : visualTotalSlides || totalSlides || slideCount || (studioPartialArtifact ? '—' : 1)}</span>
-                {!presentInStrip && presentControl}
-              </div>,
+              (() => {
+                const counter = stageActionsToolbarEnabled
+                  ? resolveStageSlideCounter({
+                      currentSlide,
+                      stageFillingPlanTotal,
+                      visualTotalSlides,
+                      totalSlides,
+                      slideCount,
+                      studioPartialArtifact: Boolean(studioPartialArtifact),
+                    })
+                  : null
+                return (
+                  <div data-studio-slide-controls="true" role="group" aria-label="Presentation controls" className={cn(isGenerating && "pointer-events-none opacity-50")} {...(presentInStrip ? { 'data-studio-position-only': 'true' } : {})} {...(stageActionsToolbarEnabled ? { 'data-studio-stage-actions': 'true' } : {})}>
+                  <span>Slide {counter ? counter.position : currentSlide} / {counter ? counter.total : (STUDIO_SLIDE_COUNT_SYNC_ENABLED
+                    ? syncedFooterTotal({ visualTotalSlides, totalSlides, slideCount, partialArtifact: Boolean(studioPartialArtifact) })
+                    : visualTotalSlides || totalSlides || slideCount || (studioPartialArtifact ? '—' : 1))}</span>
+                    {!presentInStrip && presentControl}
+                  </div>
+                )
+              })(),
               studioPresentPortalTarget
             )}
             {/* Normal: portal to header slot */}

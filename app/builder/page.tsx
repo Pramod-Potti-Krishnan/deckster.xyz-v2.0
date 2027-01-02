@@ -7216,6 +7216,32 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   if (chatCommandsPage && chatParityOn) chatCommandsPage.parity = { addNote: text => { chatCleanNotes.addNote(text); setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 60) } } // CHAT-PARITY-VIEWER: a viewer command's one short note goes into the thread's notes (chat clean's own note style) and the thread shows the end
   if (chatCommandsPage?.parity) { const thread = chatCommandsPage.parity.addNote; chatCommandsPage.parity = { addNote: text => { if (chatParityThreadOn.current) thread?.(text); else toast({ title: text }) } } } // CHAT-PARITY-WORKSPACE: a chosen template turns the build narration off (effectiveNarrationEnabled), so chat clean's thread, and its notes, are off too: a command's note, read when it is made (not when the command was picked), goes to the thread while it is on, else to a toast, never dropped
 
+  // Piece 065 (NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED, default OFF): stage Stop/Continue + per-build error Dismiss & Review in chat.
+  const stageActionsEnabled = process.env.NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED === 'true'
+  const [dismissedErrorBuildKey, setDismissedErrorBuildKey] = useState<string | null>(null)
+  const currentStageErrorBuildKey = stageActionsEnabled && buildNarration.active && buildNarration.phase === 'error'
+    ? (buildNarration.buildId || `err:${buildNarration.startedAt ?? 0}`)
+    : null
+  const stageRibbonErrorDismissed = Boolean(currentStageErrorBuildKey && dismissedErrorBuildKey === currentStageErrorBuildKey)
+  const stageErrorSavedRequest = (() => {
+    if (!stageActionsEnabled) return ''
+    for (let i = session.userMessages.length - 1; i >= 0; i -= 1) {
+      const text = session.userMessages[i]?.text?.trim()
+      if (text) return text
+    }
+    return ''
+  })()
+  const handleStageDismissError = useCallback(() => {
+    if (currentStageErrorBuildKey) setDismissedErrorBuildKey(currentStageErrorBuildKey)
+  }, [currentStageErrorBuildKey])
+  const handleStageReviewInChat = useCallback(() => {
+    setShowChat(true)
+    selectWorkspacePane('chat')
+    if (stageErrorSavedRequest) {
+      setInputMessage(prev => (prev.trim() ? prev : stageErrorSavedRequest))
+    }
+  }, [selectWorkspacePane, stageErrorSavedRequest])
+
   const handleCancelManualDeckBuild = useCallback(() => {
     if (manualDeckHandoffBusy) return
     setPendingManualDeckBuild(null)
@@ -9075,6 +9101,33 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                   }
                 : null
             }
+            {...(stageActionsEnabled && effectiveBuildNarrationEnabled ? ({
+              buildNarrationApi: {
+                onPin: pinNarrationSlide,
+                control: {
+                  enabled: features.buildControlEnabled,
+                  canResume: studioStopCapabilityOn ? effectiveStopCanResume : (buildNarration.canResume === true && wsCanResume === true),
+                  onResume: chatCleanContinue,
+                  onStop: chatCleanStop,
+                },
+                errorDismissed: stageRibbonErrorDismissed,
+                onDismissError: handleStageDismissError,
+                onReviewInChat: handleStageReviewInChat,
+              },
+            } as {
+              buildNarrationApi?: {
+                onPin: typeof pinNarrationSlide
+                control: {
+                  enabled: boolean
+                  canResume: boolean
+                  onResume: () => void
+                  onStop: () => void
+                }
+                errorDismissed: boolean
+                onDismissError: () => void
+                onReviewInChat: () => void
+              }
+            }) : {})}
             onApiReady={studioShell ? handleStudioPartialApiReady : setLayoutServiceApis}
             onComposeApiReady={studioShell ? handleStudioPartialComposeApiReady : handleComposeApiReady}
             onRefineSlide={features.slideRefinerEnabled ? handleOpenSlideRefine : undefined}

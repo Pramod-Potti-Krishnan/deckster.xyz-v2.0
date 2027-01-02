@@ -183,6 +183,9 @@ export interface PresentationAreaProps {
   buildNarrationApi?: {
     onPin: (slideIndex: number | null) => void
     control?: Omit<PauseStopControlProps, 'control' | 'slidesDone' | 'slideCount'>
+    errorDismissed?: boolean
+    onDismissError?: () => void
+    onReviewInChat?: () => void
   } | null
   // Canvas v2 R1: the narration flag itself (placeholder shows before any
   // build starts, when buildNarration is still inactive) + the per-session
@@ -296,8 +299,16 @@ export function PresentationArea({
   studioWorkflowRequest = null,
 }: PresentationAreaProps) {
   const studioShell = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+  const stageActionsEnabled = process.env.NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED === 'true'
   const narrationActive = !!(buildNarration && buildNarration.active)
   const narrationPhase = buildNarration?.phase ?? 'idle'
+  const stageRibbonVisible = narrationActive && Boolean(buildNarration) && !(stageActionsEnabled && buildNarrationApi?.errorDismissed === true && narrationPhase === 'error')
+  const stageFillingPlanTotal = stageActionsEnabled && narrationActive
+    && (narrationPhase === 'building' || narrationPhase === 'qa' || narrationPhase === 'finalizing')
+    && (buildNarration?.slideCount ?? 0) > 0
+    && Boolean(presentationId && (!buildNarration?.buildPresentationId || buildNarration.buildPresentationId === presentationId))
+    ? buildNarration!.slideCount
+    : null
   // RAIL-SLIDES-1-MIDBUILD (NEXT_PUBLIC_STUDIO_RAIL_BUILD_COUNT, default off): while the viewer shows this build's filling deck the rail keeps the plan's slide count (the frame only holds the slides persisted when it loaded). Null otherwise; then nothing extra reaches the viewer.
   const railBuildPlan = railBuildPlanFor({ enabled: STUDIO_RAIL_BUILD_COUNT_ENABLED, studioShell, partialArtifact: Boolean(studioPartialArtifact), narrationActive, phase: narrationPhase, slideCount: buildNarration?.slideCount ?? 0, buildPresentationId: buildNarration?.buildPresentationId, presentationId, ghosts: buildNarration?.ghosts, slideStates: buildNarration?.slideStates }) // RAIL-SLIDES-1-MIDBUILD
   // Canvas v2 R3: the deck walkthrough — auto-step the real strawman once,
@@ -314,6 +325,44 @@ export function PresentationArea({
   // F-4 export-safety, re-derived for v2 (the old hidden-strawman state is gone):
   // Download/Publish only when the deck on stage is a settled artifact.
   const exportsAllowed = !studioPartialArtifact && exportControlsAllowed(narrationActive, narrationPhase)
+  // Piece 065 (NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED): unified build state for Download & Publish.
+  // Keep delivery controls mounted; enable Download ONLY for a settled final or a confirmed terminal partial
+  // with matching persisted deck and >= 1 finished slide. Explain "Waiting for finished slides" elsewhere. Keep partial Publish OFF.
+  const stageMatchingPersistedDeck = Boolean(
+    presentationUrl
+    && presentationId
+    && !isBlankPresentation
+    && (!buildNarration?.buildPresentationId || buildNarration.buildPresentationId === presentationId),
+  )
+  const stageSettledFinal = Boolean(
+    !studioPartialArtifact
+    && !isGeneratingFinal
+    && presentationUrl
+    && (
+      (finalPresentationUrl && presentationUrl === finalPresentationUrl)
+      || (hasFinalDeck && currentStage >= 5 && activeVersion === 'final')
+    )
+    && (!narrationActive || narrationPhase === 'complete' || narrationPhase === 'idle')
+    && (typeof slideCount !== 'number' || slideCount >= 1),
+  )
+  const stageTerminalPartialFinishedCount = stageActionsEnabled && narrationActive
+    && (narrationPhase === 'stopped' || narrationPhase === 'error')
+    && buildNarration?.control !== 'stop_requested'
+    && stageMatchingPersistedDeck
+    && (activeVersion !== 'strawman' || Boolean(buildNarration?.buildPresentationId && buildNarration.buildPresentationId === presentationId))
+    ? (() => {
+        const done = Math.max(0, buildNarration?.slidesDone ?? 0)
+        const persisted = typeof slideCount === 'number' && slideCount > 0 ? slideCount : done
+        return done >= 1 && persisted >= 1 ? Math.min(done, persisted) : 0
+      })()
+    : 0
+  const stageConfirmedTerminalPartial = stageTerminalPartialFinishedCount >= 1
+  const stageDownloadAllowed = stageSettledFinal || stageConfirmedTerminalPartial
+  const stageDownloadBlockedReason = stageDownloadAllowed ? null : 'Waiting for finished slides'
+  const stageDownloadSlideCount = stageConfirmedTerminalPartial
+    ? stageTerminalPartialFinishedCount
+    : (typeof slideCount === 'number' && slideCount > 0 ? slideCount : null)
+  const stagePublishHasFinalDeck = stageSettledFinal && hasFinalDeck
   // Toolbar hidden only while nothing real is on stage yet.
   const toolbarSuppressed = narrationActive && narrationPhase === 'planning'
   // Canvas v2 R1 (rev 2): cover any CONTENTLESS landing deck with the designed
@@ -383,9 +432,18 @@ export function PresentationArea({
               : <StagePlaceholder mode="overlay" onDismiss={onDismissBlankPlaceholder} />
           ) : undefined,
           ribbon:
-            studioPartialStagePending || (narrationActive && buildNarration) ? (
+            studioPartialStagePending || stageRibbonVisible ? (
               <>
-                {narrationActive && buildNarration ? <StageRibbon narration={buildNarration} control={buildNarrationApi?.control} /> : null}
+                {stageRibbonVisible && buildNarration ? (
+                  <StageRibbon
+                    narration={buildNarration}
+                    control={buildNarrationApi?.control}
+                    {...(stageActionsEnabled ? {
+                      onDismissError: buildNarrationApi?.onDismissError,
+                      onReviewInChat: buildNarrationApi?.onReviewInChat,
+                    } : {})}
+                  />
+                ) : null}
                 {studioPartialStagePending ? <div role="status" className="px-4 py-2 text-sm bg-background text-muted-foreground border-b">
                   New slides are available. Keeping the current canvas until it is ready to switch.
                 </div> : null}
@@ -441,6 +499,7 @@ export function PresentationArea({
               : null
             }
             {...(railBuildPlan ? { railBuildPlan } : {})} // RAIL-SLIDES-1-MIDBUILD
+            {...(stageActionsEnabled ? { stageFillingPlanTotal } : {})}
             slideStructure={slideStructure}
             strawmanPreviewUrl={strawmanPreviewUrl}
             finalPresentationUrl={finalPresentationUrl}
@@ -449,20 +508,25 @@ export function PresentationArea({
             onVersionSwitch={onVersionSwitch}
             showControls={!toolbarSuppressed}
             downloadControls={
-              !exportsAllowed ? undefined : (
+              !stageActionsEnabled && !exportsAllowed ? undefined : (
                 <>
                   <PresentationDownloadControls
                     presentationUrl={presentationUrl}
                     presentationId={presentationId}
-                    slideCount={slideCount}
+                    slideCount={stageActionsEnabled ? stageDownloadSlideCount : slideCount}
                     stage={currentStage}
-                    hasFinalDeck={hasFinalDeck}
+                    hasFinalDeck={stageActionsEnabled ? stageSettledFinal : hasFinalDeck}
+                    {...(stageActionsEnabled ? {
+                      stageDownloadAllowed,
+                      stageDownloadBlockedReason,
+                      stageFinishedSlidesCount: stageDownloadSlideCount,
+                    } : {})}
                   />
                   <PublishControls
                     sessionId={publishSessionId ?? null}
                     deckTitle={deckTitle ?? null}
                     slideCount={slideCount}
-                    hasFinalDeck={hasFinalDeck}
+                    hasFinalDeck={stageActionsEnabled ? stagePublishHasFinalDeck : hasFinalDeck}
                     deckPreview={process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' ? {
                       sessionId: publishSessionId ?? null,
                       ownerSessionId: deckOwnerSessionId ?? null,
@@ -574,9 +638,24 @@ export function PresentationArea({
               <PublishControls sessionId={null} deckTitle={deckTitle ?? null} slideCount={null} hasFinalDeck={false} />
             </div></div>, toolbarPortalTarget)}
             <div className="flex w-full min-h-0 flex-col items-center gap-3">
-              {narrationActive && buildNarration && <StageRibbon narration={buildNarration} control={buildNarrationApi?.control} />}
-              <StudioWelcomeStage studioIntroReplay={studioIntroReplay} {...studioPosterPlanning} />
-              {waitingForDirector && <StudioWaitingState scope="canvas" narration={waitingNarration} activity={waitingActivity} />}
+              {stageRibbonVisible && buildNarration && (
+                <StageRibbon
+                  narration={buildNarration}
+                  control={buildNarrationApi?.control}
+                  {...(stageActionsEnabled ? {
+                    onDismissError: buildNarrationApi?.onDismissError,
+                    onReviewInChat: buildNarrationApi?.onReviewInChat,
+                  } : {})}
+                />
+              )}
+              {stageActionsEnabled && waitingForDirector ? (
+                <StudioWaitingState scope="canvas" narration={waitingNarration} activity={waitingActivity} />
+              ) : (
+                <>
+                  <StudioWelcomeStage studioIntroReplay={studioIntroReplay} {...studioPosterPlanning} />
+                  {waitingForDirector && <StudioWaitingState scope="canvas" narration={waitingNarration} activity={waitingActivity} />}
+                </>
+              )}
               {onDismissBlankPlaceholder && <button type="button" onClick={onDismissBlankPlaceholder}
                 className="rounded-md border border-border px-3 py-2 text-sm text-muted-foreground hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary"
                 data-studio-stage-placeholder-dismiss="true">Start on this blank canvas</button>}
@@ -587,7 +666,16 @@ export function PresentationArea({
             {studioShell ? (
               (lifecycle.mode === 'awaiting_owner' || lifecycle.mode === 'awaiting_viewer') ? <StudioWaitingState scope="canvas" message="Loading your selected deck…" />
                 : waitingForDirector ? <div className="flex w-full min-h-0 flex-col gap-4">
-                  {narrationActive && buildNarration && <StageRibbon narration={buildNarration} control={buildNarrationApi?.control} />}
+                  {stageRibbonVisible && buildNarration && (
+                    <StageRibbon
+                      narration={buildNarration}
+                      control={buildNarrationApi?.control}
+                      {...(stageActionsEnabled ? {
+                        onDismissError: buildNarrationApi?.onDismissError,
+                        onReviewInChat: buildNarrationApi?.onReviewInChat,
+                      } : {})}
+                    />
+                  )}
                   <StudioWaitingState scope="canvas" narration={waitingNarration} activity={waitingActivity} />
                   {narrationActive && buildNarration && <StageProgressFooter narration={buildNarration} />}
                 </div>

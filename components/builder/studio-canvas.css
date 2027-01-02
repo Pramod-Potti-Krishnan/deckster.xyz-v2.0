@@ -139,3 +139,13 @@
 @container studio-canvas (max-width: 440px) {
   [data-studio-v4-shell="true"] [data-studio-canvas-brand="true"] > a > img[alt="Deckster"] { display:none; }
 }
+/* Piece 065 (NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED): keep a compact slide counter visible below 560px. */
+@container studio-canvas (max-width: 560px) {
+  [data-studio-v4-shell="true"] [data-studio-slide-controls="true"][data-studio-stage-actions="true"],
+  [data-studio-v4-shell="true"] [data-studio-slide-controls="true"][data-studio-position-only="true"][data-studio-stage-actions="true"] {
+    position: static; width: max-content; height: auto; padding: 2px 8px; margin: 0 auto; overflow: visible; clip: auto; gap: 6px;
+  }
+  [data-studio-v4-shell="true"] [data-studio-slide-controls="true"][data-studio-stage-actions="true"] > span {
+    position: static; width: auto; height: auto; padding: 0; margin: 0; overflow: visible; clip: auto; font-size: 10px; white-space: nowrap;
+  }
+}

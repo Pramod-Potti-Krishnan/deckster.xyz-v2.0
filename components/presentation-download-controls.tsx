@@ -45,6 +45,10 @@ export interface PresentationDownloadControlsProps {
   stage: number;
   /** PASS2B G16 (NEXT_PUBLIC_STUDIO_EXPORT_AFTER_BUILD): a final deck exists. Read only with that flag on. */
   hasFinalDeck?: boolean;
+  /** Piece 065 (NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED): unified download availability, reason & finished slide count. */
+  stageDownloadAllowed?: boolean;
+  stageDownloadBlockedReason?: string | null;
+  stageFinishedSlidesCount?: number | null;
   className?: string;
 }
 
@@ -67,6 +71,9 @@ export function PresentationDownloadControls({
   slideCount,
   stage,
   hasFinalDeck = false,
+  stageDownloadAllowed,
+  stageDownloadBlockedReason,
+  stageFinishedSlidesCount,
   className = ''
 }: PresentationDownloadControlsProps) {
   const { toast } = useToast();
@@ -82,9 +89,17 @@ export function PresentationDownloadControls({
   // Enable from Stage 4 onwards when presentationUrl is available
   // PASS2B G16 (NEXT_PUBLIC_STUDIO_EXPORT_AFTER_BUILD, default off, Studio shell only): while the open deck is only the outline, Export stays disabled and
   // says why. Off, exportBlockedReason is null and this is the base's rule.
+  const stageActionsEnabled = process.env.NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED === 'true';
   const exportAfterBuild = STUDIO_DELIVERY && process.env.NEXT_PUBLIC_STUDIO_EXPORT_AFTER_BUILD === 'true';
-  const exportBlockedReason = studioExportBlockedReason({ enabled: exportAfterBuild, stage, hasFinalDeck });
-  const isDownloadEnabled = presentationUrl !== null && stage >= 4 && exportBlockedReason === null;
+  const exportBlockedReason = stageActionsEnabled && stageDownloadAllowed !== undefined
+    ? (stageDownloadAllowed ? null : (stageDownloadBlockedReason ?? 'Waiting for finished slides'))
+    : studioExportBlockedReason({ enabled: exportAfterBuild, stage, hasFinalDeck });
+  const effectiveDisplaySlideCount = stageActionsEnabled && typeof stageFinishedSlidesCount === 'number' && stageFinishedSlidesCount > 0
+    ? stageFinishedSlidesCount
+    : slideCount;
+  const isDownloadEnabled = stageActionsEnabled && stageDownloadAllowed !== undefined
+    ? presentationUrl !== null && stageDownloadAllowed && exportBlockedReason === null
+    : presentationUrl !== null && stage >= 4 && exportBlockedReason === null;
 
   // Get stage label for user feedback
   const getStageLabel = (): string => {
@@ -150,7 +165,7 @@ export function PresentationDownloadControls({
 
     try {
       // Use slideCount if available, otherwise default to 1 (backend will auto-detect)
-      const effectiveSlideCount = slideCount && slideCount > 0 ? slideCount : 1;
+      const effectiveSlideCount = effectiveDisplaySlideCount && effectiveDisplaySlideCount > 0 ? effectiveDisplaySlideCount : 1;
       const result = await downloadPPTX(presentationUrl, effectiveSlideCount, quality);
 
       if (result.success) {
@@ -215,7 +230,7 @@ export function PresentationDownloadControls({
             <>
               <DropdownMenuLabel className="studio-download-heading">
                 <span>Delivery</span><strong>Download your presentation</strong>
-                <small>Deck stage: {getStageLabel()} · {quality} quality{slideCount && slideCount > 0 ? ` · ${slideCount} slides` : ''}</small>
+                <small>Deck stage: {getStageLabel()} · {quality} quality{effectiveDisplaySlideCount && effectiveDisplaySlideCount > 0 ? ` · ${effectiveDisplaySlideCount} slides` : ''}</small>
               </DropdownMenuLabel>
               <DropdownMenuSeparator />
             </>
@@ -268,5 +283,5 @@ export function PresentationDownloadControls({
     </div>
   );
   // With the flag on the box is always there (inert while Export is allowed), so the menu never remounts when the deck gets built.
-  return exportAfterBuild ? <StudioDisabledReason reason={exportBlockedReason} label="Export">{controls}</StudioDisabledReason> : controls;
+  return (exportAfterBuild || (stageActionsEnabled && stageDownloadAllowed !== undefined)) ? <StudioDisabledReason reason={exportBlockedReason} label={STUDIO_EXPORT_LABEL ? 'Export' : 'Download'}>{controls}</StudioDisabledReason> : controls;
 }
