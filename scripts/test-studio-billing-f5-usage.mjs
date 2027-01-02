@@ -115,6 +115,7 @@ const PIECE_076_ALLOWED_FILES = new Set([
   'components/user-profile-menu-p2.tsx',
   'components/builder/token-usage-strip.tsx',
   'app/(app)/billing/page.tsx',
+  'hooks/use-quota.ts',
   'scripts/test-studio-billing-f5-usage.mjs',
   'scripts/studio-076-spendable-credits-strip.mjs',
   'scripts/studio-later-changes.mjs',
@@ -1362,6 +1363,238 @@ async function creditParity() {
     })
     assert.deepEqual(approved.result, { kind: 'next' }, 'L2 middleware ON: approved /usage allowed')
     ok(true, 'L2g: middleware.ts /usage protection ON vs OFF verified')
+  }
+
+  // --- Scenario 7 (CA2-2527 §B.2): Retry when a turn receipt is missing MUST re-ask for the missing receipt ---
+  {
+    const WIDE_A = 'msg_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    const WIDE_B = 'msg_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+    const RECEIPTS_ENV_ON = {
+      ...ENV_ON,
+      NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'true',
+      NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'true',
+    }
+
+    // 7a. Direct TokenUsageStrip: when missingReceipt=true, Retry calls quota.recheckMissingReceipt() (NOT only quota.refetch())
+    {
+      let refetchCalls = 0
+      let recheckCalls = 0
+      const t = await runTokenUsageStrip({
+        sourceOf: headSource,
+        env: RECEIPTS_ENV_ON,
+        quotaProp: {
+          status: QUOTA_FIXTURES.emptyWalletActivePlan,
+          isLoading: false,
+          capped: true,
+          missingReceipt: true,
+          refetch: async () => { refetchCalls++ },
+          recheckMissingReceipt: async () => { recheckCalls++; return { ok: true } },
+        },
+        displayMode: 'all',
+      })
+      assert.match(normText(t.tree), /Usage unavailable/, 'L2h (076): missingReceipt shows "Usage unavailable"')
+      const retryBtn = allNodes(t.tree).find(n => n.type === 'button' && normText(n) === 'Retry')
+      assert.ok(retryBtn, 'L2h (076): missingReceipt shows Retry button')
+      retryBtn.props.onClick()
+      await t.settle()
+      assert.equal(recheckCalls, 1, 'L2h (076): clicking Retry with missingReceipt=true MUST invoke recheckMissingReceipt()')
+      assert.equal(refetchCalls, 0, 'L2h (076): clicking Retry with missingReceipt=true must NOT only call refetch()')
+    }
+
+    // 7b. End-to-end real useQuota + real TokenUsageStrip: missing receipt -> Retry while still missing (409) & errored (500) ->
+    //     double-click dedupe & unblock when receipt arrives (200) -> 402 wallet_capped clears missingReceipt cleanly
+    async function mountStripWithUseQuota({ env, messageId, fetchImpl, displayMode = 'all' }) {
+      const reactQuota = makeReact()
+      const reactStrip = makeReact()
+      const fetchCalls = []
+      const trackedFetch = async (url, init) => {
+        fetchCalls.push({ url: String(url), init })
+        return fetchImpl(String(url), init)
+      }
+      const loaderQuota = createLoader({
+        sourceOf: headSource,
+        env,
+        deps: {
+          react: reactQuota.api,
+          'next-auth/react': { useSession: () => ({ data: { user: { id: 'u1' } } }) },
+        },
+        globals: { fetch: trackedFetch },
+      })
+      const loaderStrip = createLoader({
+        sourceOf: headSource,
+        env,
+        deps: { react: reactStrip.api },
+        globals: { fetch: trackedFetch },
+      })
+      const { useQuota } = loaderQuota.load('hooks/use-quota.ts')
+      const { TokenUsageStrip } = loaderStrip.load('components/builder/token-usage-strip.tsx')
+      let latestQuota = null
+      const render = () => {
+        reactQuota.reset()
+        latestQuota = useQuota(TOKEN_USAGE_FIXTURE, messageId)
+        reactStrip.reset()
+        return expand(TokenUsageStrip({ tokenUsage: TOKEN_USAGE_FIXTURE, quota: latestQuota, displayMode }))
+      }
+      const settle = async () => {
+        await reactQuota.settle()
+        render()
+        await reactStrip.settle()
+        return render()
+      }
+      render()
+      const tree = await settle()
+      return { tree, fetchCalls, render, settle, getQuota: () => latestQuota }
+    }
+
+    let precheckMode = 'MISSING_409'
+    let precheckDeferred = null
+    const m1 = await mountStripWithUseQuota({
+      env: RECEIPTS_ENV_ON,
+      messageId: WIDE_A,
+      fetchImpl: async (url) => {
+        if (url === '/api/usage/quota') {
+          return { ok: true, status: 200, json: async () => QUOTA_FIXTURES.emptyWalletActivePlan }
+        }
+        if (url === '/api/wallet/debit') {
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              code: 'missing_turn_receipt',
+              refreshOnly: true,
+              receiptFound: false,
+              blocked: true,
+              quota: QUOTA_FIXTURES.emptyWalletActivePlan,
+            }),
+          }
+        }
+        if (url.startsWith('/api/wallet/precheck')) {
+          if (precheckDeferred) {
+            const d = precheckDeferred
+            precheckDeferred = null
+            return d.promise
+          }
+          if (precheckMode === 'MISSING_409') {
+            return { ok: false, status: 409, json: async () => ({ ok: false, checked: true, blocked: true, code: 'missing_turn_receipt' }) }
+          }
+          if (precheckMode === 'ERR_500') {
+            return { ok: false, status: 500, json: async () => ({ error: 'Internal server error' }) }
+          }
+          if (precheckMode === 'THROW') {
+            throw new Error('network down')
+          }
+          return { ok: true, status: 200, json: async () => ({ ok: true, checked: true }) }
+        }
+        throw new Error(`unexpected fetch ${url}`)
+      },
+    })
+
+    assert.equal(m1.getQuota().missingReceipt, true, 'L2h: initial missing receipt blocks useQuota')
+    assert.equal(m1.getQuota().capped, true, 'L2h: initial missing receipt sets capped=true')
+    assert.equal(typeof m1.getQuota().recheckMissingReceipt, 'function', 'L2h: useQuota exposes recheckMissingReceipt when receipts ON')
+    assert.match(normText(m1.tree), /Usage unavailable/, 'L2h: Builder strip shows "Usage unavailable" when receipt missing')
+
+    // Click Retry while receipt is STILL missing (409) -> must call uncached GET /api/wallet/precheck?messageId=WIDE_A and stay blocked!
+    const precheckCountBefore = m1.fetchCalls.filter(c => c.url.startsWith('/api/wallet/precheck')).length
+    assert.equal(precheckCountBefore, 0)
+    allNodes(m1.tree).find(n => n.type === 'button' && normText(n) === 'Retry').props.onClick()
+    let tree1 = await m1.settle()
+    const precheckCalls1 = m1.fetchCalls.filter(c => c.url.startsWith('/api/wallet/precheck'))
+    assert.equal(precheckCalls1.length, 1, 'L2h: clicking Retry runs receipt precheck')
+    assert.equal(precheckCalls1[0].url, `/api/wallet/precheck?messageId=${WIDE_A}`, 'L2h: Retry precheck asks for exact missing wide messageId')
+    assert.equal(precheckCalls1[0].init?.method, 'GET', 'L2h: Retry precheck uses GET')
+    assert.equal(precheckCalls1[0].init?.cache, 'no-store', 'L2h: Retry precheck is uncached')
+    assert.equal(m1.getQuota().missingReceipt, true, 'L2h: still-missing 409 keeps missingReceipt=true')
+    assert.equal(m1.getQuota().capped, true, 'L2h: still-missing 409 keeps capped=true')
+    assert.match(normText(tree1), /Usage unavailable/, 'L2h: still-missing 409 keeps "Usage unavailable" + Retry')
+
+    // Click Retry during transient 500 & network error -> stays cleanly blocked
+    precheckMode = 'ERR_500'
+    allNodes(tree1).find(n => n.type === 'button' && normText(n) === 'Retry').props.onClick()
+    tree1 = await m1.settle()
+    assert.equal(m1.getQuota().missingReceipt, true, 'L2h: 500 keeps missingReceipt=true')
+    assert.match(normText(tree1), /Usage unavailable/, 'L2h: 500 keeps "Usage unavailable"')
+
+    precheckMode = 'THROW'
+    allNodes(tree1).find(n => n.type === 'button' && normText(n) === 'Retry').props.onClick()
+    tree1 = await m1.settle()
+    assert.equal(m1.getQuota().missingReceipt, true, 'L2h: network error keeps missingReceipt=true')
+    assert.match(normText(tree1), /Usage unavailable/, 'L2h: network error keeps "Usage unavailable"')
+
+    // Receipt now lands on server -> double-click Retry in 1 tick deduplicates to 1 precheck & unblocks cleanly!
+    let resolvePrecheck
+    precheckDeferred = { promise: new Promise(r => { resolvePrecheck = r }) }
+    const countBeforeResolve = m1.fetchCalls.filter(c => c.url.startsWith('/api/wallet/precheck')).length
+    const retryBtnNow = allNodes(tree1).find(n => n.type === 'button' && normText(n) === 'Retry')
+    retryBtnNow.props.onClick()
+    retryBtnNow.props.onClick()
+    assert.equal(
+      m1.fetchCalls.filter(c => c.url.startsWith('/api/wallet/precheck')).length,
+      countBeforeResolve + 1,
+      'L2h: double-clicking Retry deduplicates in-flight receipt precheck to strictly 1 request',
+    )
+    resolvePrecheck({ ok: true, status: 200, json: async () => ({ ok: true, checked: true }) })
+    tree1 = await m1.settle()
+    assert.equal(m1.getQuota().missingReceipt, false, 'L2h: 200 precheck clears missingReceipt')
+    assert.equal(m1.getQuota().capped, false, 'L2h: 200 precheck clears capped')
+    assert.doesNotMatch(normText(tree1), /Usage unavailable/, 'L2h: Builder strip leaves "Usage unavailable" once receipt arrives')
+    assert.match(normText(tree1), /Plan credits left: 3,800 credits/, 'L2h: Builder strip restores real spendable plan credits')
+    assert.match(normText(tree1), /Top-up credits: 0 credits/, 'L2h: Builder strip restores real spendable top-up credits')
+
+    // 7c. Receipt arrives on Retry, but quota is now exhausted (402 wallet_capped) -> clears missingReceipt & shows actual refusal
+    let m2ReceiptLanded = false
+    const m2 = await mountStripWithUseQuota({
+      env: RECEIPTS_ENV_ON,
+      messageId: WIDE_B,
+      fetchImpl: async (url) => {
+        if (url === '/api/usage/quota') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => (m2ReceiptLanded ? QUOTA_FIXTURES.spentPlanEmptyWallet : QUOTA_FIXTURES.emptyWalletActivePlan),
+          }
+        }
+        if (url === '/api/wallet/debit') {
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({ code: 'missing_turn_receipt', refreshOnly: true, receiptFound: false, blocked: true }),
+          }
+        }
+        if (url === `/api/wallet/precheck?messageId=${WIDE_B}`) {
+          return {
+            ok: false,
+            status: 402,
+            json: async () => ({ code: 'wallet_capped', ok: false, checked: true, capped: true, quota: QUOTA_FIXTURES.spentPlanEmptyWallet }),
+          }
+        }
+        throw new Error(`unexpected fetch ${url}`)
+      },
+    })
+    assert.equal(m2.getQuota().missingReceipt, true, 'L2h (402): starts blocked on missing receipt')
+    m2ReceiptLanded = true
+    allNodes(m2.tree).find(n => n.type === 'button' && normText(n) === 'Retry').props.onClick()
+    const tree2 = await m2.settle()
+    assert.equal(m2.getQuota().missingReceipt, false, 'L2h (402): 402 wallet_capped clears missingReceipt')
+    assert.equal(m2.getQuota().capped, true, 'L2h (402): 402 wallet_capped keeps capped=true')
+    assert.doesNotMatch(normText(tree2), /Usage unavailable/, 'L2h (402): transitions cleanly from Usage unavailable to actual refusal')
+    assert.match(normText(tree2), /Monthly limit reached/, 'L2h (402): displays actual Monthly limit reached refusal')
+
+    // 7d. OFF parity: with NEXT_PUBLIC_STUDIO_USAGE_PAGE OFF and receipts OFF, useQuota omits recheckMissingReceipt & missingReceipt
+    const mOff = await mountStripWithUseQuota({
+      env: { ...UAT_RECORDED_FLAGS, NEXT_PUBLIC_STUDIO_USAGE_PAGE: 'false' },
+      messageId: WIDE_A,
+      fetchImpl: async (url) => {
+        if (url === '/api/usage/quota') return { ok: true, status: 200, json: async () => QUOTA_FIXTURES.emptyWalletActivePlan }
+        if (url === '/api/wallet/debit') return { ok: true, status: 200, json: async () => ({ costCents: 1, deducted: false, capped: false, quota: QUOTA_FIXTURES.emptyWalletActivePlan }) }
+        throw new Error(`unexpected OFF fetch ${url}`)
+      },
+    })
+    assert.equal('missingReceipt' in mOff.getQuota(), false, 'L2h OFF: missingReceipt omitted when receipts OFF')
+    assert.equal('recheckMissingReceipt' in mOff.getQuota(), false, 'L2h OFF: recheckMissingReceipt omitted when receipts OFF')
+    assert.doesNotMatch(normText(mOff.tree), /Plan credits left|Top-up credits|Usage unavailable/, 'L2h OFF: legacy TokenUsageStrip unchanged')
+
+    ok(true, 'L2h (CA2-2527 §B.2): Retry re-checks missing receipt, unblocks on 200, handles 402 capped, stays blocked on 409/500/network, and preserves OFF parity')
   }
 
   // ---------------------------------------------------------------------------

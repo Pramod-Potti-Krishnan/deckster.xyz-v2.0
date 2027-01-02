@@ -178,7 +178,11 @@ export function TokenUsageStrip({ tokenUsage, quota, onTopUp, displayMode = "all
     if (effectiveLoading) return null
     const handleRetry = () => {
       if (quota !== undefined) {
-        void quota.refetch()
+        if (missingReceipt && typeof quota.recheckMissingReceipt === "function") {
+          void quota.recheckMissingReceipt()
+        } else {
+          void quota.refetch()
+        }
       } else {
         void loadQuotaFallback()
       }
