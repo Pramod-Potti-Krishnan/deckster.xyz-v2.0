@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Plus, Search, CheckSquare, Trash2, Check, Loader2, MessageSquare } from 'lucide-react';
 import {
-  CLOSE_DECK_CONFIRM_COPY,
+  getCloseDeckConfirmContent,
   useChatSessions,
   SessionListItem as SessionType,
   type CloseSessionOutcome,
@@ -53,8 +53,22 @@ export function ChatHistorySidebar({
       return false;
     }
   })();
-  const closeConfirmCopy =
-    CLOSE_DECK_CONFIRM_COPY || 'Delete this deck? If it has a public link, the link stops working too.';
+  const getCloseConfirm = (count: number) =>
+    typeof getCloseDeckConfirmContent === 'function'
+      ? getCloseDeckConfirmContent(count)
+      : count >= 2
+        ? {
+            title: `Delete ${Math.floor(count)} decks?`,
+            description:
+              "You can't get them back here. Their public links stop working too. Files you've already downloaded stay.",
+            action: 'Delete decks',
+          }
+        : {
+            title: 'Delete this deck?',
+            description:
+              "You can't get it back here. If it has a public link, that link stops working too. Files you've already downloaded stay.",
+            action: 'Delete deck',
+          };
   const { loadSessions, deleteSession, closeSession, stopAndCloseSession, loading } = useChatSessions();
   const { user } = useAuth();
   const { toast } = useToast();
@@ -725,51 +739,50 @@ export function ChatHistorySidebar({
       </div>
 
       {/* Bulk Delete Confirmation Modal */}
-      {closeDeckUi ? (
-        <AlertDialog
-          open={Boolean(closeConfirmIds && closeConfirmIds.length > 0)}
-          onOpenChange={(open) => {
-            if (!open && !isClosingConfirm) setCloseConfirmIds(null);
-          }}
-        >
-          <AlertDialogContent data-studio-session-dialog={studio ? 'session-history' : undefined} className="max-w-md">
-            <AlertDialogHeader>
-              <AlertDialogTitle>
-                {closeConfirmIds && closeConfirmIds.length > 1
-                  ? `Delete ${closeConfirmIds.length} decks?`
-                  : 'Delete deck?'}
-              </AlertDialogTitle>
-              <AlertDialogDescription data-studio-close-deck-description="true" className="pt-2">
-                {closeConfirmCopy}
-              </AlertDialogDescription>
-            </AlertDialogHeader>
-            <AlertDialogFooter>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={isClosingConfirm}
-                onClick={() => setCloseConfirmIds(null)}
-              >
-                Cancel
-              </Button>
-              <AlertDialogAction
-                data-studio-close-deck-confirm="true"
-                disabled={isClosingConfirm}
-                onClick={(event) => {
-                  event.preventDefault();
-                  if (closeConfirmIds) return runCloseForIds(closeConfirmIds);
-                }}
-              >
-                {isClosingConfirm
-                  ? deletionProgress.total > 1
-                    ? `Deleting ${deletionProgress.current}/${deletionProgress.total}…`
-                    : 'Deleting…'
-                  : 'Delete'}
-              </AlertDialogAction>
-            </AlertDialogFooter>
-          </AlertDialogContent>
-        </AlertDialog>
-      ) : (
+      {closeDeckUi ? (() => {
+        const closeConfirm = getCloseConfirm(closeConfirmIds?.length ?? 1);
+        return (
+          <AlertDialog
+            open={Boolean(closeConfirmIds && closeConfirmIds.length > 0)}
+            onOpenChange={(open) => {
+              if (!open && !isClosingConfirm) setCloseConfirmIds(null);
+            }}
+          >
+            <AlertDialogContent data-studio-session-dialog={studio ? 'session-history' : undefined} className="max-w-md">
+              <AlertDialogHeader>
+                <AlertDialogTitle>{closeConfirm.title}</AlertDialogTitle>
+                <AlertDialogDescription data-studio-close-deck-description="true" className="pt-2">
+                  {closeConfirm.description}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={isClosingConfirm}
+                  onClick={() => setCloseConfirmIds(null)}
+                >
+                  Cancel
+                </Button>
+                <AlertDialogAction
+                  data-studio-close-deck-confirm="true"
+                  disabled={isClosingConfirm}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    if (closeConfirmIds) return runCloseForIds(closeConfirmIds);
+                  }}
+                >
+                  {isClosingConfirm
+                    ? deletionProgress.total > 1
+                      ? `Deleting ${deletionProgress.current}/${deletionProgress.total}…`
+                      : 'Deleting…'
+                    : closeConfirm.action}
+                </AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        );
+      })() : (
         <DeleteConfirmModal
           studioSurface={studio ? 'session-history' : undefined}
           open={showBulkDeleteModal}

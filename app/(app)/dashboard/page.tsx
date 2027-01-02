@@ -5,7 +5,7 @@ import "@/components/builder/studio-duplicate-deck.css"
 
 import { useState, useEffect, useCallback, useRef } from "react"
 import { useAuth } from "@/hooks/use-auth"
-import { CLOSE_DECK_CONFIRM_COPY, useChatSessions, type CloseSessionOutcome } from "@/hooks/use-chat-sessions"
+import { getCloseDeckConfirmContent, useChatSessions, type CloseSessionOutcome } from "@/hooks/use-chat-sessions"
 import { sessionCacheKey, sessionMetadataCacheKey } from "@/hooks/use-session-cache"
 import { lastBuilderSessionKey } from "@/lib/last-builder-session"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
@@ -178,7 +178,15 @@ function DashboardForAccount({ user, isLoading }: Pick<ReturnType<typeof useAuth
       return false
     }
   })()
-  const closeConfirmCopy = CLOSE_DECK_CONFIRM_COPY || "Delete this deck? If it has a public link, the link stops working too."
+  const closeConfirm =
+    typeof getCloseDeckConfirmContent === "function"
+      ? getCloseDeckConfirmContent(1)
+      : {
+          title: "Delete this deck?",
+          description:
+            "You can't get it back here. If it has a public link, that link stops working too. Files you've already downloaded stay.",
+          action: "Delete deck",
+        }
   const [presentations, setPresentations] = useState<Presentation[]>([])
   const [folders, setFolders] = useState<Folder[]>([])
   const [searchQuery, setSearchQuery] = useState("")
@@ -852,14 +860,14 @@ function DashboardForAccount({ user, isLoading }: Pick<ReturnType<typeof useAuth
       {studioShell && <AlertDialog open={Boolean(deleteTarget && deleteTarget.owner === owner)} onOpenChange={open => { if (!open && !deletionPending.current) { setDeleteTarget(null); setDeleteError("") } }}>
         <AlertDialogContent data-studio-deck-delete-dialog="true" aria-busy={isDeletingSession} onCloseAutoFocus={event => { event.preventDefault(); searchInput.current?.focus() }} onEscapeKeyDown={event => { if (deletionPending.current) event.preventDefault() }}>
           <AlertDialogHeader>
-            <AlertDialogTitle>{closeDeckUi ? "Delete this deck?" : "Delete this session?"}</AlertDialogTitle>
-            <AlertDialogDescription data-studio-deck-delete-description="true">{closeDeckUi ? closeConfirmCopy : "This removes the session and its presentation from your Decks library and session history. There is no restore option here. Exported files and shared presentation links are not deleted."}</AlertDialogDescription>
+            <AlertDialogTitle>{closeDeckUi ? closeConfirm.title : "Delete this session?"}</AlertDialogTitle>
+            <AlertDialogDescription data-studio-deck-delete-description="true">{closeDeckUi ? closeConfirm.description : "This removes the session and its presentation from your Decks library and session history. There is no restore option here. Exported files and shared presentation links are not deleted."}</AlertDialogDescription>
           </AlertDialogHeader>
           <div data-studio-deck-delete-summary="true"><strong>{deleteTarget ? deckTitle(deleteTarget.presentation) : undefined}</strong><span>{deleteTarget?.presentation.slideCount} slides · {deleteTarget?.presentation.status}</span></div>
           {deleteError && <p data-studio-deck-delete-error="true" role="alert">{deleteError}</p>}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={isDeletingSession}>Cancel</AlertDialogCancel>
-            <AlertDialogAction data-studio-deck-delete-confirm="true" disabled={isDeletingSession} onClick={event => { event.preventDefault(); void confirmDelete() }}>{isDeletingSession ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Deleting…</> : deleteError ? "Retry deletion" : "Delete session"}</AlertDialogAction>
+            <AlertDialogAction data-studio-deck-delete-confirm="true" disabled={isDeletingSession} onClick={event => { event.preventDefault(); void confirmDelete() }}>{isDeletingSession ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" />Deleting…</> : deleteError ? "Retry deletion" : closeDeckUi ? closeConfirm.action : "Delete session"}</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>}

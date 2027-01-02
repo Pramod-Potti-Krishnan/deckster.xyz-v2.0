@@ -2,8 +2,31 @@ import { useState, useCallback } from 'react';
 import { sessionLoadKindForStatus, type SessionLoadOutcome } from '@/lib/studio-session-hygiene';
 import { STUDIO_BLANK_START_NEW_SESSION_ENABLED, browserBlankStartStorage, forgetBlankStartEverywhere } from '@/lib/studio-blank-start-new-session';
 
+export interface CloseDeckConfirmContent {
+  title: string;
+  description: string;
+  action: string;
+}
+
 export const CLOSE_DECK_CONFIRM_COPY =
-  'Delete this deck? If it has a public link, the link stops working too.';
+  "You can't get it back here. If it has a public link, that link stops working too. Files you've already downloaded stay.";
+
+export function getCloseDeckConfirmContent(count: number): CloseDeckConfirmContent {
+  const n = Number.isFinite(count) && count >= 2 ? Math.floor(count) : 1;
+  if (n >= 2) {
+    return {
+      title: `Delete ${n} decks?`,
+      description:
+        "You can't get them back here. Their public links stop working too. Files you've already downloaded stay.",
+      action: 'Delete decks',
+    };
+  }
+  return {
+    title: 'Delete this deck?',
+    description: CLOSE_DECK_CONFIRM_COPY,
+    action: 'Delete deck',
+  };
+}
 export const STUDIO_CLOSE_DECK_HEADER = 'X-Studio-Close-Deck';
 
 /** Piece 058 UI switch (strictly exact "true", default OFF, bare-VM safe). */
