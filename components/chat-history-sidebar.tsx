@@ -54,7 +54,7 @@ export function ChatHistorySidebar({
     }
   })();
   const closeConfirmCopy =
-    CLOSE_DECK_CONFIRM_COPY || 'Delete this deck and end its public link? Stop any active build first.';
+    CLOSE_DECK_CONFIRM_COPY || 'Delete this deck? If it has a public link, the link stops working too.';
   const { loadSessions, deleteSession, closeSession, stopAndCloseSession, loading } = useChatSessions();
   const { user } = useAuth();
   const { toast } = useToast();

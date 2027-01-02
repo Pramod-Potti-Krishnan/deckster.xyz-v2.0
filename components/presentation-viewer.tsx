@@ -132,6 +132,7 @@ import { ElementType, ElementProperties, BaseElementProperties, ChartType } from
 import { VersionHistoryPanel } from './version-history-panel'
 import { VersionHistoryPanelV2 } from './version-history-panel-v2' // VERSION-HISTORY-V2
 import { STUDIO_VERSION_HISTORY_V2_ENABLED, versionHistoryBridge } from '@/lib/studio-version-history-v2' // VERSION-HISTORY-V2
+import { onRestoreDraftRetained } from '@/lib/studio-version-history-v2'
 import { warmStudioFirstPaintConnections, studioSlideInfoPollWiring, isUsableFirstPollAnswer } from '@/lib/studio-first-paint' // STUDIO-FIRST-PAINT
 import { PresentationSettingsPanel } from './presentation-settings-panel'
 import { ThemePanel } from './theme-panel'
@@ -2711,6 +2712,7 @@ export function PresentationViewer({
         // Backend sends new_slide_index directly (not nested in data)
         const newSlideIndex = result.new_slide_index ?? result.data?.newSlideIndex ?? slideIndex + 1
         const newTotal = result.slide_count ?? result.data?.slideCount ?? totalSlides + 1
+        const retainedDraft = (result?.pendingDraftRetained === true)
 
         mutation.commit(setTotalSlides, newTotal)
         if (STUDIO_SLIDE_COUNT_SYNC_ENABLED) {
@@ -2718,10 +2720,18 @@ export function PresentationViewer({
             totalBefore: slideTotalsRef.current.total, visualBefore: slideTotalsRef.current.visual, totalAfter: newTotal,
           }))
         }
-        mutation.commitSelection(setCurrentSlide, newSlideIndex + 1)
+        if (!retainedDraft) {
+          mutation.commitSelection(setCurrentSlide, newSlideIndex + 1)
+        }
         mutation.commit<boolean>(setSlidesModifiedByCrud, true) // Invalidate stale slideStructure
         invalidateThumbnails()
         if (!mutation.isCurrent()) { mutation.reportUnconfirmed('duplicate'); return }
+
+        if (retainedDraft) {
+          notesV2DupOp?.succeeded()
+          surfaceDeckCommandConflict(true)
+          return
+        }
 
         toast({
           title: 'Slide Duplicated',
@@ -2846,7 +2856,8 @@ export function PresentationViewer({
           || JSON.stringify(result)
         throw new Error(errorMsg)
       }
-      if (STUDIO_SLIDE_DELETE_CANVAS_REFRESH_ENABLED && studioShell) studioSlideDeleteRefresh.acknowledged({ revisionAtSend: deleteLoadRevision, revisionNow: studioComposeLoadRevisionRef.current }) // PASS2D B4: cover the stale canvas until the reloaded frame loads
+      const retainedDraft = (result?.pendingDraftRetained === true)
+      if (!retainedDraft && STUDIO_SLIDE_DELETE_CANVAS_REFRESH_ENABLED && studioShell) studioSlideDeleteRefresh.acknowledged({ revisionAtSend: deleteLoadRevision, revisionNow: studioComposeLoadRevisionRef.current }) // PASS2D B4: cover the stale canvas until the reloaded frame loads
 
       // Update local state based on response
       const deletedCount = result.deleted_count || slidesToDelete.length
@@ -2861,6 +2872,13 @@ export function PresentationViewer({
       mutation.commit<boolean>(setSlidesModifiedByCrud, true) // Invalidate stale slideStructure
       invalidateThumbnails()
       mutation.commitSelection<number[]>(setSelectedSlideIndices, []) // Clear the mutation's selection after delete
+
+      if (retainedDraft) {
+        if (!mutation.isCurrent()) { mutation.reportUnconfirmed('delete'); return }
+        notesV2DelOp?.succeeded()
+        surfaceDeckCommandConflict(true)
+        return
+      }
 
       // Adjust current slide if needed
       if (currentSlide > remainingCount) {
@@ -2938,6 +2956,10 @@ export function PresentationViewer({
         invalidateThumbnails()
         if (!mutation.isCurrent()) { mutation.reportUnconfirmed('layout change'); return }
         chatParityLayoutDone.current = true // CHAT-PARITY-VIEWER
+        if ((result?.pendingDraftRetained === true)) {
+          surfaceDeckCommandConflict(true)
+          return
+        }
         toast({
           title: 'Layout Changed',
           description: `Slide ${slideIndex + 1} layout updated`
@@ -2983,13 +3005,20 @@ export function PresentationViewer({
       if (!mutation.isCurrent()) { notesV2MoveOp?.failed({ refused: false, ambiguous: true }); mutation.reportUnconfirmed('reorder'); return }
 
       if (result.success) {
+        const retainedDraft = (result?.pendingDraftRetained === true)
         // Update current slide if it was moved
-        if (currentSlide === fromIndex + 1) {
+        if (!retainedDraft && currentSlide === fromIndex + 1) {
           mutation.commitSelection(setCurrentSlide, toIndex + 1)
         }
         mutation.commit<boolean>(setSlidesModifiedByCrud, true) // Invalidate stale slideStructure
         invalidateThumbnails()
         if (!mutation.isCurrent()) { notesV2MoveOp?.failed({ refused: false, ambiguous: true }); mutation.reportUnconfirmed('reorder'); return }
+
+        if (retainedDraft) {
+          notesV2MoveOp?.succeeded()
+          surfaceDeckCommandConflict(true)
+          return
+        }
 
         toast({
           title: 'Slide Moved',
@@ -3549,13 +3578,15 @@ export function PresentationViewer({
       } finally {
         notesV2SlideOp?.failed({ refused: false, ambiguous: true })
       }
-      if (action === 'deleteSlides' && STUDIO_SLIDE_DELETE_CANVAS_REFRESH_ENABLED && studioShell) studioSlideDeleteRefresh.acknowledged({ revisionAtSend: loadRevisionAtSend, revisionNow: studioComposeLoadRevisionRef.current }) // SLIDE-OPS-VIA-VIEWER: the same veil path as the rail's delete
+      const retainedDraft = Boolean(result?.success && (result?.pendingDraftRetained === true))
+      if (!retainedDraft && action === 'deleteSlides' && STUDIO_SLIDE_DELETE_CANVAS_REFRESH_ENABLED && studioShell) studioSlideDeleteRefresh.acknowledged({ revisionAtSend: loadRevisionAtSend, revisionNow: studioComposeLoadRevisionRef.current }) // SLIDE-OPS-VIA-VIEWER: the same veil path as the rail's delete
       const newTotal = slideTotalAfterAck(action, result) // SLIDE-OPS-VIA-VIEWER: the rail's own count commits for a delete or a duplicate, so the footer and the rail agree before the reloaded frame reports
       if (newTotal !== null) { // SLIDE-OPS-VIA-VIEWER
         setTotalSlides(newTotal) // SLIDE-OPS-VIA-VIEWER
         if (STUDIO_SLIDE_COUNT_SYNC_ENABLED) setVisualTotalSlides(visualTotalAfterCommit({ totalBefore: slideTotalsRef.current.total, visualBefore: slideTotalsRef.current.visual, totalAfter: newTotal })) // SLIDE-OPS-VIA-VIEWER
         setSlidesModifiedByCrud(true) // SLIDE-OPS-VIA-VIEWER
       } // SLIDE-OPS-VIA-VIEWER
+      if (retainedDraft) surfaceDeckCommandConflict(true)
       return result // SLIDE-OPS-VIA-VIEWER
     } // SLIDE-OPS-VIA-VIEWER
     // Direct Layout Service command - send to iframe
@@ -4439,7 +4470,14 @@ export function PresentationViewer({
       surfaceDeckCommandConflict(false)
     }
     window.addEventListener('message', handleStructuralCommandConflict)
-    return () => window.removeEventListener('message', handleStructuralCommandConflict)
+    const unsubscribeRestoreDraftRetained =
+      typeof onRestoreDraftRetained === 'function'
+        ? onRestoreDraftRetained(() => surfaceDeckCommandConflict(false))
+        : () => {}
+    return () => {
+      window.removeEventListener('message', handleStructuralCommandConflict)
+      unsubscribeRestoreDraftRetained()
+    }
   }, [surfaceDeckCommandConflict])
 
   // Listen for text box selection events from iframe

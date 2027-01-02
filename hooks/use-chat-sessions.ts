@@ -3,7 +3,7 @@ import { sessionLoadKindForStatus, type SessionLoadOutcome } from '@/lib/studio-
 import { STUDIO_BLANK_START_NEW_SESSION_ENABLED, browserBlankStartStorage, forgetBlankStartEverywhere } from '@/lib/studio-blank-start-new-session';
 
 export const CLOSE_DECK_CONFIRM_COPY =
-  'Delete this deck and end its public link? Stop any active build first.';
+  'Delete this deck? If it has a public link, the link stops working too.';
 export const STUDIO_CLOSE_DECK_HEADER = 'X-Studio-Close-Deck';
 
 /** Piece 058 UI switch (strictly exact "true", default OFF, bare-VM safe). */

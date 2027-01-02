@@ -449,26 +449,52 @@ export function strictPrecheckAllows(status: number, body: unknown): { ok: boole
   return typeof code === "string" && code ? { ok: false, code } : { ok: false }
 }
 
-/** Before a send: POST /api/wallet/precheck (legacy) or uncached GET requiring 200 + checked + ok (Piece 051 strict). */
+/** Before a send: POST /api/wallet/precheck (legacy) or uncached GET requiring 200 + checked + ok (Piece 051 strict/receipts). */
 export async function walletPrecheckAllows(
   fetcher: typeof fetch = fetch,
-  options?: { receiptMessageId?: string | null },
+  options?: { receiptMessageId?: string | null; signal?: AbortSignal | null },
 ): Promise<boolean> {
   if (isStudioBuildQuotaStrictOn() || isStudioServerTurnReceiptsOn()) {
-    const strictOn = isStudioBuildQuotaStrictOn()
+    const signal = options?.signal ?? null
+    if (signal?.aborted) return false
+    const abortCleanup: { run: (() => void) | null } = { run: null }
+    const raceWithAbort = <T,>(promise: Promise<T>): Promise<T> => {
+      if (!signal) return promise
+      if (signal.aborted) return Promise.reject(new Error("aborted"))
+      return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(new Error("aborted"))
+        signal.addEventListener("abort", onAbort, { once: true })
+        abortCleanup.run = () => {
+          signal.removeEventListener("abort", onAbort)
+          abortCleanup.run = null
+        }
+        promise.then(
+          value => {
+            signal.removeEventListener("abort", onAbort)
+            abortCleanup.run = null
+            resolve(value)
+          },
+          err => {
+            signal.removeEventListener("abort", onAbort)
+            abortCleanup.run = null
+            reject(err)
+          },
+        )
+      })
+    }
     try {
       const rawId = typeof options?.receiptMessageId === "string" ? options.receiptMessageId.trim() : ""
       const receiptId = WIDE_RECEIPT_MESSAGE_ID_RE.test(rawId) ? rawId : null
       const url = receiptId
         ? `/api/wallet/precheck?messageId=${encodeURIComponent(receiptId)}`
         : "/api/wallet/precheck"
-      const res = await fetcher(url, { method: "GET", cache: "no-store" })
-      const body = await res.json().catch(() => null)
-      const verdict = strictOn
-        ? strictPrecheckAllows(res.status, body)
-        : (res.status === 409 && body && typeof body === "object" && (body as { code?: unknown }).code === "missing_turn_receipt"
-            ? { ok: false, code: "missing_turn_receipt" }
-            : precheckAllows(res.status, body))
+      const res = await raceWithAbort(
+        fetcher(url, { method: "GET", cache: "no-store", ...(signal ? { signal } : {}) }),
+      )
+      if (signal?.aborted) return false
+      const body = await raceWithAbort(res.json()).catch(() => null)
+      if (signal?.aborted) return false
+      const verdict = strictPrecheckAllows(res.status, body)
       if (!verdict.ok) {
         const announceCode = verdict.code && refusalKind(verdict.code) ? verdict.code : "usage_unavailable"
         announceQuotaRefusal(announceCode)
@@ -476,11 +502,12 @@ export async function walletPrecheckAllows(
       }
       return true
     } catch {
-      if (strictOn) {
+      if (!signal?.aborted) {
         announceQuotaRefusal("usage_unavailable")
-        return false
       }
-      return true
+      return false
+    } finally {
+      abortCleanup.run?.()
     }
   }
   if (!isStudioQuotaScreensOn()) return true

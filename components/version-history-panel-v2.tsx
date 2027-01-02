@@ -12,6 +12,7 @@ import { reportDeckChange } from '@/lib/studio-deck-changed-notice'
 import { STUDIO_SLIDE_DELETE_CANVAS_REFRESH_ENABLED, studioSlideDeleteRefresh } from '@/lib/studio-slide-delete-refresh'
 import {
   RESTORE_UNCONFIRMED_MESSAGE,
+  RESTORED_DRAFT_RETAINED_NOTICE,
   RESTORED_NOTICE,
   RESTORED_RELOADING_NOTICE,
   VERSION_HISTORY_FAILED_MESSAGE,
@@ -21,6 +22,7 @@ import {
   findPreRestoreBackup,
   formatVersionTime,
   getVersionHistoryRequest,
+  notifyRestoreDraftRetained,
   parseVersionHistoryReply,
   restoreBlockedReason,
   restoreResultFromAck,
@@ -242,6 +244,11 @@ export function VersionHistoryPanelV2({ isOpen, onClose, iframeRef, viewerOrigin
       return
     }
     reportDeckChange('slide') // other tabs on this deck hear about it (no-op unless NEXT_PUBLIC_STUDIO_DECK_CHANGED_NOTICE)
+    if (outcome.pendingDraftRetained) {
+      notifyRestoreDraftRetained()
+      setNotice(RESTORED_DRAFT_RETAINED_NOTICE)
+      return
+    }
     restoreCheckRef.current = { before, versionId }
     if (frameLoadsRef.current === loadsAtSend) { // the viewer has not reloaded yet: its old document is still on screen, and it must not be edited
       if (STUDIO_SLIDE_DELETE_CANVAS_REFRESH_ENABLED && studio) studioSlideDeleteRefresh.acknowledged({ revisionAtSend: loadsAtSend, revisionNow: frameLoadsRef.current }) // PASS2D B4's veil: covers the canvas until the reloaded frame loads

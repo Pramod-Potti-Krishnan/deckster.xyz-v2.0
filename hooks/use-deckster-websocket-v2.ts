@@ -823,7 +823,10 @@ export interface UseDecksterWebSocketV2Options {
   // sync_response.build_state (mid-flight/paused build re-hydration).
   onBuildStateSync?: (buildState: unknown) => void;
   /** Piece 051 (CA2-2563 §B.2): notifies whether strict Resume quota/auth_refreshed check is currently in flight. */
-  onBuildControlResumeCheckingChange?: (checking: boolean) => void;
+  onBuildControlResumeCheckingChange?: (
+    checking: boolean,
+    pending?: { requestId: string; sessionId: string; buildId: string | null } | null,
+  ) => void;
   /** Piece 051 (CA2-2529 §A.2): called once strict Resume finishes auth_refreshed and actually dispatches. */
   onBuildControlResumeDispatched?: (buildId: string | null, requestId: string) => void;
   /** Piece 051 (CA2-2529 §A.2): called when strict Resume is refused before dispatch. */
@@ -1548,20 +1551,25 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     socket: WebSocket;
     sessionId: string;
     generation: number;
+    refreshId: string;
     resolve: (result: { ok: boolean; code?: string }) => void;
   }>>(new Set());
   const resumeAuthRefreshNonceRef = useRef(0);
   const resumeAuthRefreshInFlightNonceRef = useRef<number | null>(null);
+  const resumePrecheckAbortRef = useRef<(() => void) | null>(null);
   const resumeCheckingStateRef = useRef(false);
-  const setResumeChecking = useCallback((checking: boolean) => {
+  const setResumeChecking = useCallback((
+    checking: boolean,
+    pending?: { requestId: string; sessionId: string; buildId: string | null } | null,
+  ) => {
     if (resumeCheckingStateRef.current === checking) return;
     resumeCheckingStateRef.current = checking;
     if (isStudioBuildQuotaStrictClientOn() || isStudioServerTurnReceiptsClientOn()) {
-      transportCallbacksRef.current.onBuildControlResumeCheckingChange?.(checking);
+      transportCallbacksRef.current.onBuildControlResumeCheckingChange?.(checking, checking ? (pending ?? null) : null);
     }
   }, []);
   const settleAuthRefreshAckWaiters = useCallback((
-    matcher: (w: { socket: WebSocket; sessionId: string; generation: number }) => boolean,
+    matcher: (w: { socket: WebSocket; sessionId: string; generation: number; refreshId: string }) => boolean,
     result: { ok: boolean; code?: string },
   ) => {
     for (const waiter of Array.from(authRefreshAckWaitersRef.current)) {
@@ -2259,12 +2267,22 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
               const acknowledged = rawMessage.type === 'auth_refreshed';
               if (acknowledged && (!Number.isInteger(payload.expires_at) || payload.expires_at <= 0)) return;
               if (!acknowledged && (typeof payload.code !== 'string' || !payload.code || typeof payload.message !== 'string' || !payload.message)) return;
+              const frameRefreshId = typeof payload.refresh_id === 'string' && payload.refresh_id ? payload.refresh_id : null;
               if (acknowledged && isCurrentSocket()) {
-                settleAuthRefreshAckWaiters(
-                  w => w.socket === ws && w.sessionId === socketSessionId && w.generation === attemptGeneration,
-                  { ok: true },
-                );
-              } else if (rawMessage.type === 'auth_refresh_failed' || rawMessage.type === 'auth_expired') {
+                if (frameRefreshId) {
+                  settleAuthRefreshAckWaiters(
+                    w => w.socket === ws && w.sessionId === socketSessionId && w.generation === attemptGeneration && w.refreshId === frameRefreshId,
+                    { ok: true },
+                  );
+                }
+              } else if (rawMessage.type === 'auth_refresh_failed') {
+                if (frameRefreshId) {
+                  settleAuthRefreshAckWaiters(
+                    w => w.socket === ws && w.sessionId === socketSessionId && w.generation === attemptGeneration && w.refreshId === frameRefreshId,
+                    { ok: false, code: payload.code },
+                  );
+                }
+              } else if (rawMessage.type === 'auth_expired') {
                 settleAuthRefreshAckWaiters(
                   w => w.socket === ws && w.sessionId === socketSessionId && w.generation === attemptGeneration,
                   { ok: false, code: payload.code },
@@ -3508,6 +3526,12 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
 
         ws.onclose = (event) => {
           openOwnerProofFrame = undefined; // D16-OWNER-PROOF
+          if (wsRef.current === ws) {
+            resumePrecheckAbortRef.current?.();
+            resumePrecheckAbortRef.current = null;
+            resumeAuthRefreshInFlightNonceRef.current = null;
+            setResumeChecking(false, null);
+          }
           settleAuthRefreshAckWaiters(w => w.socket === ws, { ok: false, code: 'socket_closed' });
           if (!isCurrentSocket()) {
             debugLog('⏭️ Ignoring close from stale WebSocket', {
@@ -4342,6 +4366,10 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     };
     if (!data.session_id || !data.user_id) return null;
     if (action === 'stop' || action === 'pause') {
+      if (typeof resumePrecheckAbortRef !== 'undefined' && resumePrecheckAbortRef.current) {
+        resumePrecheckAbortRef.current();
+        resumePrecheckAbortRef.current = null;
+      }
       if (typeof resumeAuthRefreshNonceRef !== 'undefined') {
         resumeAuthRefreshNonceRef.current += 1;
       }
@@ -4349,7 +4377,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
         resumeAuthRefreshInFlightNonceRef.current = null;
       }
       if (typeof setResumeChecking === 'function') {
-        setResumeChecking(false);
+        setResumeChecking(false, null);
       }
       if (typeof settleAuthRefreshAckWaiters === 'function') {
         settleAuthRefreshAckWaiters(() => true, { ok: false, code: 'cancelled_by_control' });
@@ -4483,7 +4511,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       const requestGen = connectionAttemptGenerationRef.current;
       const myNonce = ++resumeAuthRefreshNonceRef.current;
       resumeAuthRefreshInFlightNonceRef.current = myNonce;
-      setResumeChecking(true);
+      setResumeChecking(true, { requestId, sessionId: requestSessionId, buildId: buildId ?? null });
       const isSameLiveResumeSocket = () => Boolean(
         requestSocket &&
         wsRef.current === requestSocket &&
@@ -4502,7 +4530,40 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       );
       void (async () => {
         const abort = typeof AbortController === 'function' ? new AbortController() : null;
-        const fetchTimeout = setTimeout(() => abort?.abort(), RESEARCHER_PROOF_TIMEOUT_MS);
+        let precheckListenerCleanup: (() => void) | null = null;
+        let fetchTimedOut = false;
+        let fetchTimeoutCleared = false;
+        const clearFetchTimeout = () => {
+          if (fetchTimeoutCleared) return;
+          fetchTimeoutCleared = true;
+          clearTimeout(fetchTimeout);
+        };
+        const abortInFlightPrecheck = () => {
+          clearFetchTimeout();
+          abort?.abort();
+          precheckListenerCleanup?.();
+        };
+        resumePrecheckAbortRef.current = abortInFlightPrecheck;
+        const fetchTimeout = setTimeout(() => {
+          fetchTimeoutCleared = true;
+          fetchTimedOut = true;
+          if (resumePrecheckAbortRef.current === abortInFlightPrecheck) {
+            resumePrecheckAbortRef.current = null;
+          }
+          abort?.abort();
+          precheckListenerCleanup?.();
+          const shouldNotify = isSameLiveResumeSocket();
+          if (resumeAuthRefreshNonceRef.current === myNonce) {
+            resumeAuthRefreshNonceRef.current += 1;
+          }
+          if (resumeAuthRefreshInFlightNonceRef.current === myNonce) {
+            resumeAuthRefreshInFlightNonceRef.current = null;
+            setResumeChecking(false, null);
+          }
+          if (shouldNotify) {
+            notifyRefused('usage_unavailable');
+          }
+        }, RESEARCHER_PROOF_TIMEOUT_MS);
         try {
           const receiptOpts = isStudioServerTurnReceiptsClientOn()
             ? { receiptMessageId: lastTokenUsageMessageIdRef.current }
@@ -4513,32 +4574,48 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
             const c = (ev as CustomEvent<{ code?: unknown }>).detail?.code;
             if (typeof c === 'string' && c) precheckRefusalCode = c;
           };
-          if (listenPrecheckRefusal) window.addEventListener('studio-quota-refusal', onPrecheckRefusal);
+          if (listenPrecheckRefusal) {
+            window.addEventListener('studio-quota-refusal', onPrecheckRefusal);
+            let listenerRemoved = false;
+            precheckListenerCleanup = () => {
+              if (listenerRemoved) return;
+              listenerRemoved = true;
+              window.removeEventListener('studio-quota-refusal', onPrecheckRefusal);
+            };
+          }
           let precheckOk = false;
           try {
-            precheckOk = await walletPrecheckAllows(fetch, receiptOpts);
+            precheckOk = await walletPrecheckAllows(fetch, {
+              ...(receiptOpts ?? {}),
+              ...(abort ? { signal: abort.signal } : {}),
+            });
           } finally {
-            if (listenPrecheckRefusal) window.removeEventListener('studio-quota-refusal', onPrecheckRefusal);
+            precheckListenerCleanup?.();
+            precheckListenerCleanup = null;
           }
+          if (fetchTimedOut || !isSameLiveResumeSocket()) return;
           if (!precheckOk) {
             if (isSameLiveResumeSocket()) {
               transportCallbacksRef.current.onBuildControlResumeRefused?.(precheckRefusalCode ?? 'usage_unavailable');
             }
             return;
           }
-          if (!isSameLiveResumeSocket()) return;
 
           const resp = await fetch(
             `/api/director/ws-token?session_id=${encodeURIComponent(requestSessionId)}`,
             { cache: 'no-store', ...(abort ? { signal: abort.signal } : {}) },
           );
-          if (!isSameLiveResumeSocket()) return;
+          if (fetchTimedOut || !isSameLiveResumeSocket()) return;
           if (!resp.ok) {
             notifyRefused('usage_unavailable');
             return;
           }
           const tokenData = await resp.json().catch(() => null);
-          if (!isSameLiveResumeSocket()) return;
+          clearFetchTimeout();
+          if (resumePrecheckAbortRef.current === abortInFlightPrecheck) {
+            resumePrecheckAbortRef.current = null;
+          }
+          if (fetchTimedOut || !isSameLiveResumeSocket()) return;
           const checked = validateFreshResumeBqToken(tokenData, requestSessionId, requestUserId);
           if (!checked.ok) {
             notifyRefused(checked.code);
@@ -4555,6 +4632,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
               socket: requestSocket,
               sessionId: requestSessionId,
               generation: requestGen,
+              refreshId: requestId,
               resolve: (result: { ok: boolean; code?: string }) => {
                 if (settled) return;
                 settled = true;
@@ -4572,7 +4650,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
           try {
             requestSocket.send(JSON.stringify({
               type: 'auth_refresh',
-              payload: { token: checked.token, ...proofExtra },
+              payload: { token: checked.token, refresh_id: requestId, ...proofExtra },
             }));
           } catch {
             settleAckWaiter({ ok: false, code: 'usage_unavailable' });
@@ -4600,14 +4678,18 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
             transportCallbacksRef.current.onBuildControlResumeDispatched?.(buildId ?? null, requestId);
           }
         } catch {
-          if (isSameLiveResumeSocket()) {
+          if (!fetchTimedOut && isSameLiveResumeSocket()) {
             notifyRefused('usage_unavailable');
           }
         } finally {
-          clearTimeout(fetchTimeout);
+          clearFetchTimeout();
+          precheckListenerCleanup?.();
+          if (resumePrecheckAbortRef.current === abortInFlightPrecheck) {
+            resumePrecheckAbortRef.current = null;
+          }
           if (resumeAuthRefreshInFlightNonceRef.current === myNonce) {
             resumeAuthRefreshInFlightNonceRef.current = null;
-            setResumeChecking(false);
+            setResumeChecking(false, null);
           }
         }
       })();

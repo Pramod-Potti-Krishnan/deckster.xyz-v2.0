@@ -136,6 +136,19 @@ export function versionSummary(row: VersionRow): string | null {
 export const RESTORED_NOTICE = 'Version restored.'
 /** Between Layout's answer and the viewer's reload the old document is still on screen (14-20 s on the UAT Layout); an edit made in it must not be made. */
 export const RESTORED_RELOADING_NOTICE = 'Version restored. Your deck is reloading onto it: wait for it before editing.'
+/** Piece 060 (CA2-2564 §D.2): restore committed while a late canvas draft was retained — warn without reloading. */
+export const RESTORED_DRAFT_RETAINED_NOTICE = "Another change updated this deck. Your last change isn't saved yet. Copy your text, then reload the deck."
+
+const restoreDraftRetainedListeners = new Set<() => void>()
+export function onRestoreDraftRetained(listener: () => void): () => void {
+  restoreDraftRetainedListeners.add(listener)
+  return () => { restoreDraftRetainedListeners.delete(listener) }
+}
+export function notifyRestoreDraftRetained(): void {
+  for (const listener of Array.from(restoreDraftRetainedListeners)) {
+    try { listener() } catch { /* a listener never breaks the restore path */ }
+  }
+}
 
 /** The line shown once the list has been read again after a restore and Layout's safety copy is in it. */
 export function restoredNoticeWithBackup(backup: VersionRow, now: Date = new Date()): string {
@@ -158,9 +171,9 @@ export function findPreRestoreBackup(before: readonly VersionRow[], after: reado
 // ---------------------------------------------------------------- restore: the current deck is saved first, then restored, and any failure stops here
 
 export type SaveCurrentResult = { ok: true } | { ok: false; message: string }
-export type RestoreSendResult = { ok: true } | { ok: false; message: string; unconfirmed?: boolean }
+export type RestoreSendResult = { ok: true; pendingDraftRetained?: boolean } | { ok: false; message: string; unconfirmed?: boolean }
 export type RestoreOutcome =
-  | { ok: true }
+  | { ok: true; pendingDraftRetained?: boolean }
   | { ok: false; stage: 'save' | 'restore' | 'unconfirmed'; message: string }
 export type RestorePhase = 'saving' | 'restoring'
 
@@ -186,7 +199,12 @@ export function restoreFailureMessage(detail: unknown): string {
  */
 export function restoreResultFromAck(ack: Promise<unknown>): Promise<RestoreSendResult> {
   return ack.then(
-    (): RestoreSendResult => ({ ok: true }),
+    (reply: unknown): RestoreSendResult => {
+      const retained = Boolean(
+        reply && typeof reply === 'object' && (reply as { pendingDraftRetained?: unknown }).pendingDraftRetained === true,
+      )
+      return retained ? { ok: true, pendingDraftRetained: true } : { ok: true }
+    },
     (error: unknown): RestoreSendResult => {
       const detail = error instanceof Error ? error.message : ''
       if (/command timeout/i.test(detail)) return { ok: false, unconfirmed: true, message: RESTORE_UNCONFIRMED_MESSAGE }
@@ -243,7 +261,7 @@ export async function restoreVersionSafely(deps: {
   } catch {
     sent = { ok: false, unconfirmed: true, message: RESTORE_UNCONFIRMED_MESSAGE }
   }
-  if (sent && sent.ok === true) return { ok: true }
+  if (sent && sent.ok === true) return sent.pendingDraftRetained ? { ok: true, pendingDraftRetained: true } : { ok: true }
   if (sent && sent.unconfirmed === true) return { ok: false, stage: 'unconfirmed', message: sent.message || RESTORE_UNCONFIRMED_MESSAGE }
   return { ok: false, stage: 'restore', message: (sent && sent.message) || RESTORE_FAILED_MESSAGE }
 }

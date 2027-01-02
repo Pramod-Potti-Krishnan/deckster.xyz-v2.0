@@ -66,6 +66,10 @@ export interface StudioFlowControlInput {
   stopAwaiting: () => void
   sessionKey: string | null | undefined
   onStopFailed: () => void
+  /** Piece 051 (REPAIR-GEMINI-C): true while strict Resume check is pending. */
+  resumeChecking?: boolean
+  /** Piece 051 (REPAIR-GEMINI-C): returns the originating pending Resume metadata while checking. */
+  getPendingResume?: () => { requestId: string; sessionId: string; buildId: string | null } | null
 }
 
 export interface StudioFlowControl {
@@ -76,6 +80,10 @@ export interface StudioFlowControl {
   rebuild: () => void
   /** The viewer reported the slide it is on (0-based). */
   noteSlideChange: (index: number) => void
+  /** Piece 051 (REPAIR-GEMINI-C): completes a deferred pending Resume after auth_refreshed dispatch. */
+  onResumeDispatched?: (buildId: string | null, requestId: string) => void
+  /** Piece 051 (REPAIR-GEMINI-C): discards pending Resume draft capture without altering live draft. */
+  clearPendingResume?: () => void
 }
 
 const INITIAL_SIGNALS = initialFlowSignals()
@@ -166,6 +174,13 @@ export function useStudioFlowControl(input: StudioFlowControlInput): StudioFlowC
   const [amendTick, setAmendTick] = useState(0)
   const sentRef = useRef<number | null>(null)
   const resumedWithRef = useRef<string | null>(null)
+  const pendingResumeRef = useRef<{
+    requestId: string
+    sessionKey: string | null
+    buildId: string | null
+    capturedDraft: string
+    instructions?: string
+  } | null>(null)
 
   // The socket hook shows the frames here (lib flowBus): only with their flags on, and not once the page is gone.
   flowBus.focus = !STUDIO_FLOW_FOCUS_ENABLED ? null : frame => runFocus(flowFocusEventFromFrame(frame))
@@ -186,9 +201,21 @@ export function useStudioFlowControl(input: StudioFlowControlInput): StudioFlowC
   useEffect(() => {
     if (!amendOn) return
     resumedWithRef.current = null
+    pendingResumeRef.current = null
     setRebuildState(null)
     setSignals(INITIAL_SIGNALS)
   }, [amendOn, input.sessionKey])
+
+  // Discard pending Resume capture on build change or when strict checking settles/cancels.
+  useEffect(() => {
+    pendingResumeRef.current = null
+  }, [input.narration.buildId])
+
+  useEffect(() => {
+    if (input.resumeChecking === false) {
+      pendingResumeRef.current = null
+    }
+  }, [input.resumeChecking])
 
   // "Applied to slides 4–7." is a moment, not a state.
   useEffect(() => {
@@ -215,6 +242,7 @@ export function useStudioFlowControl(input: StudioFlowControlInput): StudioFlowC
 
   const resume = useCallback(() => {
     const current = latestRef.current
+    if (current.resumeChecking || pendingResumeRef.current) return
     const draft = current.draft
     const instructions = flowResumeInstructions({ instructionsEnabled: STUDIO_FLOW_AMEND_INSTRUCTIONS_ENABLED, draft })
     const buildId = current.narration.buildId
@@ -223,6 +251,19 @@ export function useStudioFlowControl(input: StudioFlowControlInput): StudioFlowC
     const requestId = current.sendBuildControl('resume', buildId ?? undefined)
     flowBus.instructions = undefined
     if (!requestId) return
+    if (requestId === 'checking') {
+      const meta = current.getPendingResume?.()
+      if (meta && meta.requestId) {
+        pendingResumeRef.current = {
+          requestId: meta.requestId,
+          sessionKey: current.sessionKey ?? null,
+          buildId: buildId ?? null,
+          capturedDraft: draft,
+          instructions,
+        }
+      }
+      return
+    }
     current.markControl('resume_requested', buildId, requestId)
     // Director has the text now; leave nothing behind to be sent a second time (if it applies it to no slide, it comes back).
     if (instructions) {
@@ -231,7 +272,30 @@ export function useStudioFlowControl(input: StudioFlowControlInput): StudioFlowC
     }
   }, [])
 
+  const onResumeDispatched = useCallback((buildId: string | null, requestId: string) => {
+    const pending = pendingResumeRef.current
+    if (!pending) return
+    const current = latestRef.current
+    if (
+      pending.requestId !== requestId ||
+      pending.sessionKey !== (current.sessionKey ?? null) ||
+      pending.buildId !== (buildId ?? null)
+    ) {
+      return
+    }
+    pendingResumeRef.current = null
+    if (pending.instructions) {
+      resumedWithRef.current = pending.instructions
+      current.setDraft(value => (value === pending.capturedDraft ? '' : value))
+    }
+  }, [])
+
+  const clearPendingResume = useCallback(() => {
+    pendingResumeRef.current = null
+  }, [])
+
   const rebuild = useCallback(() => {
+    pendingResumeRef.current = null
     const current = latestRef.current
     const text = current.draft.trim()
     if (!text || !amendOn) return
@@ -276,5 +340,5 @@ export function useStudioFlowControl(input: StudioFlowControlInput): StudioFlowC
 
   if (!STUDIO_FLOW_FOCUS_ENABLED && !amendOn) return IDLE
   const bar = STUDIO_FLOW_AMEND_ENABLED ? createElement(FlowAmendBar, { state: amend, onResume: resume, onRebuild: rebuild }) : null
-  return { bar, amend, resume, rebuild, noteSlideChange }
+  return { bar, amend, resume, rebuild, noteSlideChange, onResumeDispatched, clearPendingResume }
 }

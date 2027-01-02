@@ -178,7 +178,7 @@ function DashboardForAccount({ user, isLoading }: Pick<ReturnType<typeof useAuth
       return false
     }
   })()
-  const closeConfirmCopy = CLOSE_DECK_CONFIRM_COPY || "Delete this deck and end its public link? Stop any active build first."
+  const closeConfirmCopy = CLOSE_DECK_CONFIRM_COPY || "Delete this deck? If it has a public link, the link stops working too."
   const [presentations, setPresentations] = useState<Presentation[]>([])
   const [folders, setFolders] = useState<Folder[]>([])
   const [searchQuery, setSearchQuery] = useState("")
