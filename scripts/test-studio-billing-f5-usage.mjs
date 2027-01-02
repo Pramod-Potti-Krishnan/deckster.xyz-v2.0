@@ -774,10 +774,10 @@ async function runTokenUsageStrip({ sourceOf, env, quotaProp, tokenUsage = TOKEN
     react.reset()
     return expand(mod.TokenUsageStrip({ tokenUsage, quota: overrideQuota, onTopUp, displayMode }))
   }
-  let tree = render()
+  const firstRenderTree = render()
   await react.settle()
-  tree = render()
-  return { tree, fetchCalls, render, settle: () => react.settle() }
+  const tree = render()
+  return { firstRenderTree, tree, fetchCalls, render, settle: () => react.settle() }
 }
 
 async function runAccountUsageRoute({ sourceOf, env, userId = 'u1', sessions }) {
@@ -1274,13 +1274,30 @@ async function creditParity() {
     }
     mode = 'ERR_500'
     const tc = await runTokenUsageStrip({ sourceOf: headSource, env: ENV_ON, quotaProp: undefined, displayMode: 'counter', fetchImpl: dynamicFetch })
-    assert.match(normText(tc.tree), /Usage unavailable/, 'L2 unavailable: Builder strip (counter) shows "Usage unavailable"')
+    assert.doesNotMatch(
+      normText(tc.firstRenderTree),
+      /Usage unavailable|Retry/,
+      'L2 unavailable: Builder strip (counter, quota=undefined) must NOT flash "Usage unavailable" on render 1 before fetch runs',
+    )
+    assert.match(normText(tc.tree), /Usage unavailable/, 'L2 unavailable: Builder strip (counter) shows "Usage unavailable" after failed fetch')
     const tcRetry = allNodes(tc.tree).find(n => n.type === 'button' && normText(n) === 'Retry')
     assert.ok(tcRetry, 'L2 unavailable: Builder strip (counter) has Retry button')
     mode = 'OK'
     tcRetry.props.onClick()
     await tc.settle()
     assert.match(normText(tc.render()), /3,800 credits/, 'L2 unavailable: Builder strip (counter) Retry recovers to 3,800 credits')
+
+    // Malformed HTTP 200 {} payload with quota=undefined must also stay silent on render 1 and show "Usage unavailable" + Retry once settled
+    const tcMalformed = await runTokenUsageStrip({
+      sourceOf: headSource,
+      env: ENV_ON,
+      quotaProp: undefined,
+      displayMode: 'counter',
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({}) }),
+    })
+    assert.doesNotMatch(normText(tcMalformed.firstRenderTree), /Usage unavailable|Retry/, 'L2 unavailable: malformed counter render 1 stays quiet before fetch')
+    assert.match(normText(tcMalformed.tree), /Usage unavailable/, 'L2 unavailable: malformed 200 {} shows "Usage unavailable"')
+    assert.ok(allNodes(tcMalformed.tree).some(n => n.type === 'button' && normText(n) === 'Retry'), 'L2 unavailable: malformed 200 {} has Retry button')
 
     ok(true, 'L2e: creditParity unavailable response passed across all 4 surfaces ("Usage unavailable" + working Retry recovery)')
   }
