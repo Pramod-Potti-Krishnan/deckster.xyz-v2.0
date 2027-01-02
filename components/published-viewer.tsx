@@ -42,6 +42,13 @@ import { CompanionQaHelper } from '@/components/publish/companion-qa-helper'
 const STUDIO_PUBLISHED = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
 const STUDIO_STOCK_ONLY_ENABLED = process.env.NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED === 'true'
 const STUDIO_CITATION_NAV_ENABLED = process.env.NEXT_PUBLIC_STUDIO_CITATION_NAV_ENABLED === 'true'
+const STUDIO_DIALOG_FOCUS_ENABLED = (() => {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_DIALOG_FOCUS_ENABLED === 'true'
+  } catch {
+    return false
+  }
+})()
 
 const CITATION_READY_RETRY_MS = 150
 const MAX_CITATION_READY_ATTEMPTS = 40
@@ -728,7 +735,7 @@ export function PublishedViewer({
               onClick={() => setQaOpen((value) => !value)}
               className="relative flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white"
               title={qaEnabled ? 'Ask a question about this deck' : 'Read answered questions'}
-              aria-label={STUDIO_PUBLISHED ? qaEnabled ? 'Ask a question about this deck' : 'Read answered questions' : undefined}
+              aria-label={STUDIO_PUBLISHED || STUDIO_DIALOG_FOCUS_ENABLED ? qaEnabled ? 'Ask a question about this deck' : 'Read answered questions' : undefined}
               aria-expanded={qaOpen}
             >
               <MessageCircleQuestion className="h-4 w-4" />
@@ -752,7 +759,7 @@ export function PublishedViewer({
                   disabled={isPreparingDownload}
                   className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-50 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white"
                   title={isPreparingDownload ? 'Preparing download…' : 'Download this presentation'}
-                  aria-label={STUDIO_PUBLISHED ? (isPreparingDownload ? 'Preparing download…' : 'Download this presentation') : undefined}
+                  aria-label={STUDIO_PUBLISHED || STUDIO_DIALOG_FOCUS_ENABLED ? (isPreparingDownload ? 'Preparing download…' : 'Download this presentation') : undefined}
                   aria-busy={isPreparingDownload || undefined}
                 >
                   {isPreparingDownload ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
@@ -804,7 +811,7 @@ export function PublishedViewer({
               }}
               className="studio-published-present flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm font-medium text-indigo-600 transition-colors hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-slate-700"
               title="Present this deck"
-              aria-label={STUDIO_PUBLISHED ? 'Present this deck' : undefined}
+              aria-label={STUDIO_PUBLISHED || STUDIO_DIALOG_FOCUS_ENABLED ? 'Present this deck' : undefined}
             >
               <PlayCircle className="h-4 w-4" />
               <span className="hidden sm:inline">Present</span>
@@ -815,7 +822,7 @@ export function PublishedViewer({
               disabled={!viewerUrl}
               className="flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-slate-200 dark:hover:bg-slate-700 dark:hover:text-white"
               title={isFullscreen ? 'Exit fullscreen' : 'Present fullscreen'}
-              aria-label={STUDIO_PUBLISHED ? isFullscreen ? 'Exit fullscreen' : 'Present fullscreen' : undefined}
+              aria-label={STUDIO_PUBLISHED || STUDIO_DIALOG_FOCUS_ENABLED ? isFullscreen ? 'Exit fullscreen' : 'Present fullscreen' : undefined}
             >
               {isFullscreen ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
               <span className="hidden sm:inline">{isFullscreen ? 'Exit' : 'Present'}</span>

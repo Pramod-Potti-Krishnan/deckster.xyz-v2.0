@@ -12,6 +12,13 @@ import { useSession } from "next-auth/react"
 import './studio-onboarding.css'
 
 const STUDIO_ONBOARDING = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+const STUDIO_DIALOG_FOCUS_ENABLED = (() => {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_DIALOG_FOCUS_ENABLED === 'true'
+  } catch {
+    return false
+  }
+})()
 
 const studioChapters = [
   { title: 'Start with a spark.', description: 'Tell the Director what you are making, who it is for and what it should help them decide.',
@@ -211,14 +218,16 @@ export function OnboardingModal({ open: controlledOpen, onClose, onCloseAutoFocu
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
       <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto">
-        <Button
-          variant="ghost"
-          size="icon"
-          className="absolute right-4 top-4"
-          onClick={handleClose}
-        >
-          <X className="h-4 w-4" />
-        </Button>
+        {!STUDIO_DIALOG_FOCUS_ENABLED && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="absolute right-4 top-4"
+            onClick={handleClose}
+          >
+            <X className="h-4 w-4" />
+          </Button>
+        )}
         
         <DialogHeader className="text-center">
           <div className="w-16 h-16 bg-gradient-to-br from-purple-600 to-blue-600 rounded-lg flex items-center justify-center mx-auto mb-4">
