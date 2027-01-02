@@ -234,7 +234,7 @@ import { useTextLabsGeneration, type TextLabsGenerationResult } from '@/hooks/us
 import { useKnowledgeGraph } from '@/hooks/use-knowledge-graph'
 import { useQuota } from '@/hooks/use-quota'
 import { isBuildBlockedByQuota } from '@/lib/quota/build-quota'
-import { announceQuotaRefusal, QUOTA_REFUSAL_EVENT } from '@/lib/studio-billing-usage'
+import { announceQuotaRefusal, isStudioQuotaScreensOn, QUOTA_REFUSAL_EVENT, refusalCopy, refusalKind } from '@/lib/studio-billing-usage'
 import { useThemeProfiles } from '@/hooks/use-theme-profiles'
 import {
   isTemplateGenerationReady,
@@ -2045,6 +2045,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     onBuildEvent?: (payload: any) => void
     onSlideBuilt?: (payload: any) => void
     onBuildStateSync?: (buildState: unknown) => void
+    onBuildControlResumeDispatched?: (buildId: string | null, requestId: string) => void
   }>({})
   // Persist isUnsavedSession in sessionStorage so it survives page refresh.
   // Without this, refreshing after immediateConnection generates a UUID loses
@@ -3023,6 +3024,15 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     onBuildPhase: (payload, ownerSessionId) => buildNarrationHandlersRef.current.onBuildPhase?.(payload, ownerSessionId),
     onBuildEvent: (payload) => buildNarrationHandlersRef.current.onBuildEvent?.(payload),
     onBuildStateSync: (buildState) => buildNarrationHandlersRef.current.onBuildStateSync?.(buildState),
+    ...((() => { try { return process.env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED === 'true' || process.env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED === 'true' } catch { return false } })() ? {
+      onBuildControlResumeDispatched: (buildId: string | null, requestId: string) => buildNarrationHandlersRef.current.onBuildControlResumeDispatched?.(buildId, requestId),
+      onBuildControlResumeRefused: (code: string) => {
+        if (isStudioQuotaScreensOn()) return
+        const kind = refusalKind(code) ?? 'usage_unavailable'
+        const copy = refusalCopy(kind)
+        toast({ title: copy.title, description: copy.body, variant: 'destructive' })
+      },
+    } : {}),
     onSlideComposeReady: (message: SlideComposeReady) => {
       const payload = message.payload
       const readyJob = slideComposeJobsRef.current[payload.job_id]
@@ -3595,9 +3605,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
           onBuildEvent: narrationOnBuildEvent,
           onSlideBuilt: narrationOnSlideBuilt,
           onBuildStateSync: narrationSyncBuildState,
+          onBuildControlResumeDispatched: (buildId, requestId) => markNarrationControl('resume_requested', buildId, requestId),
       }
       : {}
-  }, [effectiveBuildNarrationEnabled, narrationOnBuildPhase, onNativeBuildPhase, narrationOnBuildEvent, narrationOnSlideBuilt, narrationSyncBuildState])
+  }, [effectiveBuildNarrationEnabled, narrationOnBuildPhase, onNativeBuildPhase, narrationOnBuildEvent, narrationOnSlideBuilt, narrationSyncBuildState, markNarrationControl])
 
   const directorOwnedPresentation = useMemo(
     () => resolveEffectivePresentation({

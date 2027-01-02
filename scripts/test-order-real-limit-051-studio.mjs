@@ -2310,6 +2310,530 @@ async function checkChiefCa22525SectionD() {
   }
 }
 
+// -----------------------------------------------------------------------------
+// Check 8: CHIEF CA2-2529 §A.2 — Continue/Resume refreshes bq via auth_refresh + waits for auth_refreshed on SAME socket
+// -----------------------------------------------------------------------------
+async function checkChiefCa22529SectionA2() {
+  const nowSec = Math.floor(Date.now() / 1000)
+  const makeSignedWsToken = ({
+    sub = USER_A,
+    sid = SESSION_A,
+    iat = nowSec,
+    exp = nowSec + 900,
+    bq = { v: 1, ok: true, r: null, tier: 'starter', reset: null },
+    omitBq = false,
+  } = {}) => {
+    const payloadObj = { sub, sid, iat, exp, kg_entitled: false, ...(omitBq ? {} : { bq }) }
+    const payload = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url')
+    const sig = crypto.createHmac('sha256', WS_SECRET).update(payload).digest('base64url')
+    return `${payload}.${sig}`
+  }
+
+  // Mount the REAL hooks/use-deckster-websocket-v2.ts hook in a lightweight VM with mock WebSocket, fetch, and window events
+  async function mountRealWsHook({
+    env = {},
+    directorWsUrl = 'wss://director.test/ws',
+    httpBuildControlResponder = async () => ({ ok: true, status: 200, json: async () => ({ status: 'accepted' }) }),
+    precheckResponder = async () => ({ ok: true, status: 200, json: async () => ({ ok: true, checked: true }) }),
+    wsTokenResponder = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ auth_enabled: true, auth_token: makeSignedWsToken(), bq_claim: true, expires_in: 900 }),
+    }),
+    onBuildControlResumeDispatched,
+    autoConnect = true,
+    disableHttpBuildControlEndpoint = false,
+  } = {}) {
+    const slots = []
+    const effects = []
+    let cursor = 0
+    const reactStub = {
+      useState(init) {
+        const i = cursor++
+        if (!(i in slots)) slots[i] = { value: typeof init === 'function' ? init() : init }
+        return [slots[i].value, v => { slots[i].value = typeof v === 'function' ? v(slots[i].value) : v }]
+      },
+      useRef(init) {
+        const i = cursor++
+        return (slots[i] ||= { current: init })
+      },
+      useCallback: fn => fn,
+      useMemo: fn => fn(),
+      useEffect(fn, deps) {
+        const i = cursor++
+        const prev = slots[i]
+        if (!prev || !deps || deps.some((x, idx) => !Object.is(x, prev.deps?.[idx]))) {
+          slots[i] = { deps }
+          effects.push(fn)
+        }
+      },
+      useLayoutEffect(fn, deps) {
+        const i = cursor++
+        const prev = slots[i]
+        if (!prev || !deps || deps.some((x, idx) => !Object.is(x, prev.deps?.[idx]))) {
+          slots[i] = { deps }
+          effects.push(fn)
+        }
+      },
+    }
+
+    const sockets = []
+    class MockWebSocket {
+      static CONNECTING = 0
+      static OPEN = 1
+      static CLOSING = 2
+      static CLOSED = 3
+      constructor(url) {
+        this.url = url
+        this.readyState = MockWebSocket.CONNECTING
+        this.sent = []
+        this.onopen = null
+        this.onmessage = null
+        this.onerror = null
+        this.onclose = null
+        sockets.push(this)
+      }
+      send(raw) {
+        if (this.readyState !== MockWebSocket.OPEN) throw new Error('socket not open')
+        this.sent.push(JSON.parse(raw))
+      }
+      open() {
+        this.readyState = MockWebSocket.OPEN
+        this.onopen?.({})
+      }
+      deliver(obj) {
+        this.onmessage?.({ data: JSON.stringify(obj) })
+      }
+      close(code = 1000, reason = '') {
+        if (this.readyState === MockWebSocket.CLOSED) return
+        this.readyState = MockWebSocket.CLOSED
+        this.onclose?.({ code, reason, wasClean: code === 1000 })
+      }
+    }
+
+    const fetchCalls = []
+    const announcedCodes = []
+    const mockFetch = async (url, init = {}) => {
+      const s = String(url)
+      fetchCalls.push({ url: s, init })
+      if (s.startsWith('/api/wallet/precheck')) return precheckResponder(s, init)
+      if (s.startsWith('/api/director/ws-token')) return wsTokenResponder(s, init)
+      if (s.includes('/api/v1/build-control')) return httpBuildControlResponder(s, init)
+      return { ok: true, status: 200, json: async () => ({ ok: true }) }
+    }
+
+    const customWindow = {
+      addEventListener() {},
+      removeEventListener() {},
+      dispatchEvent(ev) {
+        if (ev?.type === 'studio-quota-refusal') announcedCodes.push(ev.detail?.code)
+      },
+      navigator: { onLine: true },
+    }
+    const CustomEventImpl = class CustomEvent {
+      constructor(type, init = {}) {
+        this.type = type
+        this.detail = init.detail
+      }
+    }
+
+    const fullEnv = {
+      NEXT_PUBLIC_STUDIO_QUOTA_SCREENS: 'true',
+      ...env,
+    }
+    const wUsage = createWorld({ env: fullEnv, globals: { window: customWindow, CustomEvent: CustomEventImpl } })
+    const usageMod = wUsage.load('lib/studio-billing-usage')
+    const buildControlHelpersMod = wUsage.load('lib/build-control-helpers')
+    const reconnectPolicyMod = wUsage.load('lib/director-reconnect-policy')
+    const layoutPolicyMod = wUsage.load('lib/layout-viewer-url-policy')
+
+    const hookSrc = readHead('hooks/use-deckster-websocket-v2.ts')
+    const compiledHook = transpile(hookSrc, 'hooks/use-deckster-websocket-v2.ts')
+    const mod = { exports: {} }
+    class ServiceUrlConfigError extends Error {}
+
+    const noopProxy = new Proxy({}, {
+      get(_t, prop) {
+        if (prop === '__esModule') return true
+        if (typeof prop === 'string' && prop.endsWith('ENABLED')) return false
+        return () => false
+      },
+    })
+
+    const req = spec => {
+      if (spec === 'react') return reactStub
+      if (spec === '@/lib/studio-billing-usage') return usageMod
+      if (spec === '@/lib/build-control-helpers') {
+        return disableHttpBuildControlEndpoint
+          ? { ...buildControlHelpersMod, buildControlEndpointFromWsUrl: () => null }
+          : buildControlHelpersMod
+      }
+      if (spec === '@/lib/director-reconnect-policy') return reconnectPolicyMod
+      if (spec === '@/lib/layout-viewer-url-policy') return layoutPolicyMod
+      if (spec === '@/lib/layout-service-client') return { LAYOUT_VIEWER_URL_POLICY: layoutPolicyMod.createLayoutViewerUrlPolicy('https://layout.test') }
+      if (spec === '@/lib/service-url') return { requireServiceUrl: () => directorWsUrl, ServiceUrlConfigError }
+      if (spec === './use-auth') return { useAuth: () => ({ user: { id: USER_A, email: 'a@example.test' }, isLoading: false }) }
+      if (spec === './use-session-cache') {
+        return { useSessionCache: () => ({ getCachedState: () => null, isCacheValid: () => false, setCachedState: () => {}, clearCache: () => {} }) }
+      }
+      if (spec === '@/lib/debug-log') return { debugLog: () => {} }
+      if (spec === '@/lib/mdc-flags') return { CHAT_DIRECTIVES: false, CHAT_MENTIONS: false }
+      if (spec === '@/lib/mdc-mentions') return { parseSlideMentions: () => [] }
+      if (spec === '@/lib/composer-theme-policy') return { composerThemeFromSync: () => null, composerThemeSyncBlocked: () => false, readComposerAdoption: () => null }
+      if (spec === '@/lib/studio-chat-parity') return { CHAT_PARITY_CAPS: {}, CHAT_PARITY_NOTES_FIELDS_EVENT: 'x', STUDIO_CHAT_PARITY_ANY_ENABLED: false, addChatParityCaps: x => x, chatParityBus: {}, chatParityNotesFields: () => ({}), chatParityRequestId: () => null, chatParityResultFrame: x => x, isChatParityRequestFrame: () => false }
+      if (spec === '@/lib/studio-flow-control') return { STUDIO_FLOW_AMEND_ENABLED: false, STUDIO_FLOW_FOCUS_ENABLED: false, flowBus: {}, isFlowFocusFrameType: () => false, isFlowSettledPhase: () => false, takeFlowInstructions: () => undefined }
+      if (spec === '@/lib/studio-voice-call-ui') return { STUDIO_VOICE_CALL_UI_ENABLED: false, addVoiceCallFields: x => x, isVoiceCallFrameType: () => false, voiceCallBus: {} }
+      if (spec === '@/lib/studio-bulk-edit-store') return { bulkEditUndoContext: () => null, routeStudioBulkEditUndoFrame: () => false }
+      if (spec === '@/lib/studio-companion') return { studioCompanionOn: () => false, studioCompanionStore: { get: () => null, set: () => {} } }
+      if (spec === '@/lib/studio-chat-v2') return { studioChatV2On: () => false }
+      if (spec === '@/lib/studio-chat-v2-trail') return { studioChatV2Trail: { record: () => {}, read: () => null } }
+      if (spec === '@/lib/director-layout-url-ingress') return { guardDirectorLayoutUrlMessage: m => ({ message: m, ingress: { status: 'allowed' } }) }
+      if (spec === '@/lib/director-sync-recovery') return { applyFinalSyncRecovery: s => s }
+      if (spec === '@/lib/director-chat-history') return { mergeDirectorChatHistory: (_a, b) => b, historyReplayClientTimestamp: () => '', isPairedAssistantReplay: () => false }
+      if (spec === '@/lib/director-history-presentation') return { projectVerifiedOutlineReplay: x => x }
+      if (spec === '@/lib/studio-voice-transcript-provenance') return { createStudioVoiceTranscriptProvenance: () => ({}), admitStudioVoiceTranscriptFrame: () => ({ accept: false }), completeStudioVoiceTranscriptRestore: () => ({}) }
+      if (spec === '@/lib/slide-compose-async') return { buildSlideComposeProgressStatus: () => null, markSlideStateFrameProcessed: () => true, normalizeSlideComposeSocketFrame: x => x }
+      if (spec === '@/lib/studio-one-live-tab') return { STUDIO_ONE_LIVE_TAB_ENABLED: false, isDirectorSupersededClose: () => false }
+      if (spec === '@/lib/studio-agent-mode') return { STUDIO_AGENT_MODE_ENABLED: false, agentAnswerFrame: x => x, agentAnswerSendable: () => false, isAgentFrameType: () => false }
+      if (spec === '@/lib/studio-thinking-levels') return { STUDIO_THINKING_LEVELS_ENABLED: false }
+      if (spec === '@/lib/studio-research-switch') return { STUDIO_RESEARCH_SWITCH_ENABLED: false, researchOnWire: () => false }
+      if (spec === '@/lib/studio-knowledge-search') return { STUDIO_KNOWLEDGE_SEARCH_ON: false, knowledgeMessageFields: () => ({}), knowledgeSearchFrame: () => null, knowledgeSearchSession: () => null }
+      if (spec === '@/lib/connectors-gdrive-session-links') return { linkedItemIdsField: () => ({}) }
+      if (spec === '@/lib/studio-app-text') return { STUDIO_APP_TEXT_MARK_ENABLED: false, addAppTextField: x => x }
+      if (spec === '@/lib/studio-job-ledger') return { STUDIO_JOB_LEDGER_ENABLED: false, JOB_UPDATE_TYPE: 'job_update', jobLedgerRow: () => null, jobLedgerRows: () => [] }
+      if (spec === '@/lib/studio-template-match') return { STUDIO_TEMPLATE_MATCH_ENABLED: false, isTemplateMatchMessage: () => false }
+      if (spec === '@/lib/studio-template-match-wire') return { addTemplateMatchCap: x => x, templateMatchBaseCaps: () => ({}) }
+      if (spec === '@/hooks/use-studio-template-match') return { templateMatchFrameReceived: () => {}, templateMatchSocketOpened: () => {} }
+      if (spec === '@/lib/studio-chat-caps') return { STUDIO_CHAT_CAPS_META_ENABLED: false, chatCapsSyncReceived: () => {} }
+      if (spec === '@/lib/studio-voice-interactive') return { STUDIO_VOICE_INTERACTIVE_ENABLED: false }
+      if (spec === '@/lib/chat-element-refine-wire') return { CHAT_ELEMENT_REFINE_ENABLED: false, ELEMENT_REFINE_DIRECTIVE_TYPE: 'x', addChatElementRefineFields: x => x, elementRefineDirectiveId: () => null }
+      if (spec === '@/lib/chat-element-edit-wire') return { CHAT_ELEMENT_EDIT_ENABLED: false, addChatElementEditCaps: x => x, elementEditResultFrame: x => x, routeElementEditFrame: () => false, routeNotesUpdatedFrame: () => false }
+      if (spec === '@/lib/chat-theme-export-wire') return { CHAT_THEME_EXPORT_CAPS: {}, chatThemeExportDirectiveKind: () => null, themeExportDirectiveId: () => null }
+      if (spec === '@/lib/studio-bulk-edit-wire') return { STUDIO_BULK_EDIT_UNDO_ENABLED: false, STUDIO_CHAT_UNDO_ENABLED: false, BULK_EDIT_UNDO_CLIENT_CAPS: {}, addBulkEditUndoCaps: x => x, normaliseDeckRestored: x => x }
+      if (spec === '@/lib/studio-chat-commands-wire') return { STUDIO_CHAT_COMMANDS_ENABLED: false, addChatCommandsFields: x => x, chatCommandsSent: () => {} }
+      return noopProxy
+    }
+
+    const sandbox = {
+      module: mod,
+      exports: mod.exports,
+      require: req,
+      process: { env: fullEnv },
+      fetch: mockFetch,
+      WebSocket: MockWebSocket,
+      window: customWindow,
+      CustomEvent: CustomEventImpl,
+      navigator: { onLine: true },
+      AbortController,
+      URL,
+      URLSearchParams,
+      Buffer,
+      atob: b64 => Buffer.from(b64, 'base64').toString('binary'),
+      TextDecoder,
+      crypto: { randomUUID: () => `req-uuid-${Math.random().toString(36).slice(2, 10)}` },
+      setTimeout: (fn, ms, ...a) => { const id = setTimeout(fn, ms, ...a); id.unref?.(); return id },
+      clearTimeout,
+      setInterval: (fn, ms, ...a) => { const id = setInterval(fn, ms, ...a); id.unref?.(); return id },
+      clearInterval,
+      console: { log: () => {}, warn: () => {}, error: () => {} },
+    }
+    vm.runInNewContext(compiledHook, sandbox, { filename: 'hooks/use-deckster-websocket-v2.ts' })
+    const { useDecksterWebSocketV2 } = mod.exports
+
+    let api
+    const render = () => {
+      cursor = 0
+      api = useDecksterWebSocketV2({
+        existingSessionId: SESSION_A,
+        autoConnect,
+        ...(onBuildControlResumeDispatched ? { onBuildControlResumeDispatched } : {}),
+      })
+      return api
+    }
+    const flushEffects = async () => {
+      for (let i = 0; i < 6; i++) {
+        while (effects.length) {
+          const fn = effects.shift()
+          fn()
+        }
+        await new Promise(r => setTimeout(r, 15))
+      }
+      render()
+    }
+    render()
+    await flushEffects()
+    if (autoConnect && sockets.length > 0) {
+      sockets[0].open()
+      await flushEffects()
+      sockets[0].deliver({
+        message_id: 'cap-1',
+        session_id: SESSION_A,
+        timestamp: '2026-11-15T12:00:00Z',
+        type: 'build_control_capability',
+        payload: { control_token: 'ctrl-tok-live' },
+      })
+      sockets[0].deliver({
+        message_id: 'bp-stopped-1',
+        session_id: SESSION_A,
+        timestamp: '2026-11-15T12:00:01Z',
+        type: 'build_phase',
+        payload: { build_id: 'build-1', phase: 'stopped', label: 'Stopped', canResume: true },
+      })
+      await flushEffects()
+    }
+    const clearLogs = () => {
+      fetchCalls.length = 0
+      announcedCodes.length = 0
+      for (const s of sockets) s.sent.length = 0
+    }
+    return { get api() { return api }, sockets, fetchCalls, announcedCodes, render, flushEffects, clearLogs }
+  }
+
+  const ON_ENV = {
+    NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'true',
+    NEXT_PUBLIC_STUDIO_STOP_CAPABILITY: 'true',
+  }
+
+  // 8a. HTTP path: Continue/Resume sends auth_refresh, WAITS for auth_refreshed on SAME socket, THEN POSTs /api/v1/build-control!
+  {
+    const dispatched = []
+    const h = await mountRealWsHook({
+      env: ON_ENV,
+      onBuildControlResumeDispatched: (buildId, requestId) => dispatched.push({ buildId, requestId }),
+    })
+    h.clearLogs()
+    const syncRet = h.api.sendBuildControl('resume', 'build-1')
+    assert.equal(syncRet, null, '8a: strict Resume defers dispatch until auth_refreshed (does not flip UI to resume_requested prematurely)')
+    await new Promise(r => setTimeout(r, 30))
+
+    // Before auth_refreshed arrives: auth_refresh MUST have been sent on socket[0], and ZERO build-control HTTP/WS calls yet!
+    assert.equal(h.fetchCalls.filter(c => c.url.startsWith('/api/wallet/precheck')).length, 1, '8a: runs uncached GET precheck')
+    assert.equal(h.fetchCalls.filter(c => c.url.startsWith('/api/director/ws-token')).length, 1, '8a: fetches fresh ws-token')
+    assert.equal(h.sockets[0].sent.filter(f => f.type === 'auth_refresh').length, 1, '8a: sends auth_refresh on open socket')
+    assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control')).length, 0, '8a: ZERO HTTP build-control BEFORE auth_refreshed')
+    assert.equal(h.sockets[0].sent.filter(f => f.type === 'build_control').length, 0, '8a: ZERO WS build_control BEFORE auth_refreshed')
+    assert.equal(dispatched.length, 0, '8a: attempt stays stopped BEFORE auth_refreshed')
+
+    // Deliver auth_refreshed on the SAME socket -> NOW HTTP /api/v1/build-control dispatches!
+    h.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900 } })
+    await new Promise(r => setTimeout(r, 30))
+    const httpResumeCalls = h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control'))
+    assert.equal(httpResumeCalls.length, 1, '8a: HTTP /api/v1/build-control dispatches AFTER auth_refreshed')
+    const sentBody = JSON.parse(httpResumeCalls[0].init.body)
+    assert.equal(sentBody.action, 'resume')
+    assert.equal(sentBody.build_id, 'build-1')
+    assert.equal(sentBody.control_token, 'ctrl-tok-live')
+    assert.equal(dispatched.length, 1, '8a: onBuildControlResumeDispatched fires once dispatched')
+    assert.equal(dispatched[0].requestId, sentBody.request_id)
+  }
+
+  // 8b. WebSocket path (when HTTP endpoint unavailable AND when HTTP fails & falls back to WS): waits for auth_refreshed on SAME socket!
+  {
+    const dispatched = []
+    const hWs = await mountRealWsHook({
+      env: ON_ENV,
+      disableHttpBuildControlEndpoint: true,
+      onBuildControlResumeDispatched: (buildId, requestId) => dispatched.push({ buildId, requestId }),
+    })
+    hWs.clearLogs()
+    hWs.api.sendBuildControl('resume', 'build-ws')
+    await new Promise(r => setTimeout(r, 30))
+    assert.equal(hWs.sockets[0].sent.map(f => f.type).join(','), 'auth_refresh', '8b WS: sends auth_refresh first, waits before WS resume')
+    assert.equal(dispatched.length, 0, '8b WS: attempt stays stopped before auth_refreshed')
+    hWs.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900 } })
+    await new Promise(r => setTimeout(r, 30))
+    assert.deepEqual(hWs.sockets[0].sent.map(f => f.type), ['auth_refresh', 'build_control'], '8b WS: dispatches WS build_control ONLY after auth_refreshed')
+    assert.equal(hWs.sockets[0].sent[1].data.action, 'resume')
+    assert.equal(dispatched.length, 1)
+
+    // HTTP 500 fallback -> still waits for auth_refreshed first, then HTTP fails and falls back to WS on same socket
+    const hFallback = await mountRealWsHook({
+      env: ON_ENV,
+      httpBuildControlResponder: async () => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }) }),
+    })
+    hFallback.clearLogs()
+    hFallback.api.sendBuildControl('resume', 'build-fb')
+    await new Promise(r => setTimeout(r, 30))
+    assert.equal(hFallback.sockets[0].sent.filter(f => f.type === 'build_control').length, 0, '8b fallback: 0 WS resume before auth_refreshed')
+    hFallback.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900 } })
+    await new Promise(r => setTimeout(r, 30))
+    assert.deepEqual(hFallback.sockets[0].sent.map(f => f.type), ['auth_refresh', 'build_control'], '8b fallback: WS fallback fires on same refreshed socket after HTTP 500')
+  }
+
+  // 8c. Failed refresh (auth_refresh_failed, ws-token 503) -> 0 Resume calls, stays stopped, existing refusal shown, subsequent retry allowed!
+  {
+    let mode = 'REFRESH_FAILED'
+    const dispatched = []
+    const h = await mountRealWsHook({
+      env: ON_ENV,
+      wsTokenResponder: async () => {
+        if (mode === 'TOKEN_503') return { ok: false, status: 503, json: async () => ({ error: 'down' }) }
+        return { ok: true, status: 200, json: async () => ({ auth_enabled: true, auth_token: makeSignedWsToken(), bq_claim: true, expires_in: 900 }) }
+      },
+      onBuildControlResumeDispatched: (buildId, requestId) => dispatched.push({ buildId, requestId }),
+    })
+    h.clearLogs()
+    h.api.sendBuildControl('resume', 'build-1')
+    await new Promise(r => setTimeout(r, 30))
+    assert.equal(h.sockets[0].sent.filter(f => f.type === 'auth_refresh').length, 1)
+    h.sockets[0].deliver({ type: 'auth_refresh_failed', payload: { code: 'WS_AUTH_REFRESH_REJECTED', message: 'Rejected' } })
+    await new Promise(r => setTimeout(r, 30))
+    assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control')).length, 0, '8c: auth_refresh_failed -> 0 HTTP resume calls')
+    assert.equal(h.sockets[0].sent.filter(f => f.type === 'build_control').length, 0, '8c: auth_refresh_failed -> 0 WS resume calls')
+    assert.equal(dispatched.length, 0, '8c: auth_refresh_failed keeps attempt stopped')
+    assert.ok(h.announcedCodes.includes('usage_unavailable'), '8c: auth_refresh_failed shows existing usage_unavailable refusal')
+
+    // ws-token 503 -> 0 auth_refresh, 0 resume, announces usage_unavailable
+    h.clearLogs()
+    mode = 'TOKEN_503'
+    h.api.sendBuildControl('resume', 'build-1')
+    await new Promise(r => setTimeout(r, 30))
+    assert.equal(h.sockets[0].sent.length, 0, '8c: ws-token 503 -> 0 WS frames')
+    assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control')).length, 0, '8c: ws-token 503 -> 0 HTTP resume')
+    assert.ok(h.announcedCodes.includes('usage_unavailable'), '8c: ws-token 503 announces usage_unavailable')
+
+    // Subsequent allowed retry works cleanly!
+    h.clearLogs()
+    mode = 'OK'
+    h.api.sendBuildControl('resume', 'build-1')
+    await new Promise(r => setTimeout(r, 30))
+    h.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900 } })
+    await new Promise(r => setTimeout(r, 30))
+    assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control')).length, 1, '8c: allowed retry after prior failure succeeds')
+  }
+
+  // 8d. Missing / unverified / stale / exhausted bq claim & exhausted precheck & missing receipt -> 0 Resume calls, stays stopped!
+  for (const [label, opts] of [
+    ['missing bq_claim flag', { wsTokenBody: { auth_enabled: true, auth_token: makeSignedWsToken({ omitBq: true }), expires_in: 900 }, expectCode: 'usage_unavailable' }],
+    ['tokenless auth_enabled=false', { wsTokenBody: { auth_enabled: false, auth_token: null }, expectCode: 'usage_unavailable' }],
+    ['unverified bq ok=null', { wsTokenBody: { auth_enabled: true, auth_token: makeSignedWsToken({ bq: { v: 1, ok: null, r: 'unverified', tier: 'starter', reset: null } }), bq_claim: true }, expectCode: 'usage_unavailable' }],
+    ['stale iat claim', { wsTokenBody: { auth_enabled: true, auth_token: makeSignedWsToken({ iat: nowSec - 300, exp: nowSec + 600 }), bq_claim: true }, expectCode: 'usage_unavailable' }],
+    ['expired exp claim', { wsTokenBody: { auth_enabled: true, auth_token: makeSignedWsToken({ iat: nowSec - 10, exp: nowSec - 1 }), bq_claim: true }, expectCode: 'usage_unavailable' }],
+    ['wrong session sid claim', { wsTokenBody: { auth_enabled: true, auth_token: makeSignedWsToken({ sid: SESSION_B }), bq_claim: true }, expectCode: 'usage_unavailable' }],
+    ['exhausted monthly_limit in bq', { wsTokenBody: { auth_enabled: true, auth_token: makeSignedWsToken({ bq: { v: 1, ok: false, r: 'monthly_limit', tier: 'starter', reset: '2026-12-01T00:00:00.000Z' } }), bq_claim: true }, expectCode: 'QUOTA_EXCEEDED' }],
+    ['plan_required in bq', { wsTokenBody: { auth_enabled: true, auth_token: makeSignedWsToken({ bq: { v: 1, ok: false, r: 'plan_required', tier: 'free', reset: null } }), bq_claim: true }, expectCode: 'PLAN_REQUIRED' }],
+    ['precheck 402 wallet_capped', { precheckResp: { ok: false, status: 402, json: async () => ({ code: 'wallet_capped', ok: false, checked: true }) }, expectCode: 'wallet_capped' }],
+    ['precheck 409 missing_turn_receipt', { extraEnv: { NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'true' }, precheckResp: { ok: false, status: 409, json: async () => ({ code: 'missing_turn_receipt', ok: false, checked: true, blocked: true }) }, expectCode: 'missing_turn_receipt' }],
+  ]) {
+    const dispatched = []
+    let tokenFetches = 0
+    const h = await mountRealWsHook({
+      env: { ...ON_ENV, ...(opts.extraEnv || {}) },
+      precheckResponder: async () => opts.precheckResp ?? { ok: true, status: 200, json: async () => ({ ok: true, checked: true }) },
+      wsTokenResponder: async () => {
+        tokenFetches += 1
+        // First ws-token call is during initial autoConnect handshake; subsequent call is Resume's refresh!
+        if (tokenFetches === 1) {
+          return { ok: true, status: 200, json: async () => ({ auth_enabled: true, auth_token: makeSignedWsToken(), bq_claim: true, expires_in: 900 }) }
+        }
+        return { ok: true, status: 200, json: async () => opts.wsTokenBody }
+      },
+      onBuildControlResumeDispatched: (buildId, requestId) => dispatched.push({ buildId, requestId }),
+    })
+    h.clearLogs()
+    h.api.sendBuildControl('resume', 'build-1')
+    await new Promise(r => setTimeout(r, 30))
+    assert.equal(h.sockets[0].sent.length, 0, `8d (${label}): 0 auth_refresh & 0 WS resume frames`)
+    assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control')).length, 0, `8d (${label}): 0 HTTP resume calls`)
+    assert.equal(dispatched.length, 0, `8d (${label}): attempt stays stopped`)
+    assert.ok(h.announcedCodes.includes(opts.expectCode), `8d (${label}): announces existing refusal ${opts.expectCode} (got ${h.announcedCodes.join(',')})`)
+  }
+
+  // 8e. Changed / closed socket before auth_refreshed -> 0 Resume calls (even if stale/new socket receives auth_refreshed!)
+  {
+    const dispatched = []
+    const h = await mountRealWsHook({
+      env: ON_ENV,
+      onBuildControlResumeDispatched: (buildId, requestId) => dispatched.push({ buildId, requestId }),
+    })
+    h.clearLogs()
+    h.api.sendBuildControl('resume', 'build-1')
+    await new Promise(r => setTimeout(r, 30))
+    assert.equal(h.sockets[0].sent.filter(f => f.type === 'auth_refresh').length, 1, '8e: sent auth_refresh on socket[0]')
+
+    // Close socket[0] and open replacement socket[1] BEFORE auth_refreshed arrives!
+    const oldSocket = h.sockets[0]
+    oldSocket.close(1006, 'network drop')
+    h.api.connect()
+    await h.flushEffects()
+    if (h.sockets.length > 1) {
+      h.sockets[1].open()
+      await h.flushEffects()
+    }
+    // Deliver auth_refreshed on old socket AND on new socket -> NEITHER may trigger Resume for the old click!
+    oldSocket.deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900 } })
+    h.sockets[1]?.deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900 } })
+    await new Promise(r => setTimeout(r, 30))
+    assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control')).length, 0, '8e: changed/closed socket -> 0 HTTP resume calls')
+    assert.equal(h.sockets.flatMap(s => s.sent).filter(f => f.type === 'build_control').length, 0, '8e: changed/closed socket -> 0 WS resume calls')
+    assert.equal(dispatched.length, 0, '8e: changed/closed socket keeps attempt stopped')
+
+    // Resume on an already-closed socket -> 0 ws-token, 0 HTTP resume, 0 WS resume
+    h.sockets.at(-1)?.close(1000, 'closed')
+    await h.flushEffects()
+    h.clearLogs()
+    assert.equal(h.api.sendBuildControl('resume', 'build-1'), null, '8e: closed socket refuses Resume synchronously')
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control')).length, 0, '8e: closed socket -> 0 HTTP resume')
+    assert.equal(h.fetchCalls.filter(c => c.url.startsWith('/api/director/ws-token')).length, 0, '8e: closed socket -> 0 ws-token')
+    assert.ok(h.announcedCodes.includes('usage_unavailable'), '8e: closed socket announces usage_unavailable')
+  }
+
+  // 8f. Pause and Stop MUST NEVER wait for auth_refresh or quota, AND Stop cancels any in-flight Resume refresh!
+  {
+    const h = await mountRealWsHook({
+      env: { ...ON_ENV, NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'true' },
+      precheckResponder: async () => ({ ok: false, status: 402, json: async () => ({ code: 'wallet_capped', ok: false, checked: true }) }),
+      wsTokenResponder: async () => ({ ok: true, status: 200, json: async () => ({ auth_enabled: true, auth_token: makeSignedWsToken(), bq_claim: true, expires_in: 900 }) }),
+    })
+    h.clearLogs()
+    const stopId = h.api.sendBuildControl('stop', 'build-1')
+    const pauseId = h.api.sendBuildControl('pause', 'build-1')
+    assert.ok(stopId, '8f: Stop returns requestId immediately even when quota exhausted')
+    assert.ok(pauseId, '8f: Pause returns requestId immediately even when quota exhausted')
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(h.fetchCalls.filter(c => c.url.startsWith('/api/wallet/precheck')).length, 0, '8f: Stop & Pause NEVER call precheck')
+    assert.equal(h.fetchCalls.filter(c => c.url.startsWith('/api/director/ws-token')).length, 0, '8f: Stop & Pause NEVER fetch ws-token')
+    assert.equal(h.sockets[0].sent.filter(f => f.type === 'auth_refresh').length, 0, '8f: Stop & Pause NEVER send auth_refresh')
+    const ctrlActions = h.fetchCalls
+      .filter(c => c.url.includes('/api/v1/build-control'))
+      .map(c => JSON.parse(c.init.body).action)
+    assert.deepEqual(ctrlActions, ['stop', 'pause'], '8f: Stop & Pause both dispatch immediately')
+
+    // Stop clicked while a Resume auth_refresh is waiting for auth_refreshed cancels the pending Resume!
+    const hRace = await mountRealWsHook({ env: ON_ENV })
+    hRace.clearLogs()
+    hRace.api.sendBuildControl('resume', 'build-1')
+    await new Promise(r => setTimeout(r, 30))
+    assert.equal(hRace.sockets[0].sent.filter(f => f.type === 'auth_refresh').length, 1, '8f race: resume auth_refresh in flight')
+    const raceStopId = hRace.api.sendBuildControl('stop', 'build-1')
+    assert.ok(raceStopId, '8f race: Stop dispatches immediately while Resume refresh waits')
+    hRace.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900 } })
+    await new Promise(r => setTimeout(r, 30))
+    const raceActions = hRace.fetchCalls
+      .filter(c => c.url.includes('/api/v1/build-control'))
+      .map(c => JSON.parse(c.init.body).action)
+    assert.deepEqual(raceActions, ['stop'], '8f race: Stop cancelled pending Resume (strictly 0 Resume dispatches)')
+  }
+
+  // 8g. CA2-2427 OFF parity: with 051 switches OFF (even with UAT flags ON), Resume dispatches immediately with 0 precheck / 0 auth_refresh!
+  for (const offVal of [undefined, 'false', '1', 'TRUE']) {
+    const offEnv = {
+      ...UAT_RECORDED_FLAGS,
+      ...(offVal !== undefined ? { NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: offVal, NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: offVal } : {}),
+    }
+    const hOff = await mountRealWsHook({ env: offEnv })
+    hOff.clearLogs()
+    const offReqId = hOff.api.sendBuildControl('resume', 'build-1')
+    assert.ok(offReqId, `8g OFF (${String(offVal)}): Resume returns requestId synchronously`)
+    await new Promise(r => setTimeout(r, 20))
+    assert.equal(hOff.fetchCalls.filter(c => c.url.startsWith('/api/wallet/precheck')).length, 0, `8g OFF (${String(offVal)}): 0 precheck calls`)
+    assert.equal(hOff.fetchCalls.filter(c => c.url.startsWith('/api/director/ws-token')).length, 0, `8g OFF (${String(offVal)}): 0 ws-token calls`)
+    assert.equal(hOff.sockets[0].sent.filter(f => f.type === 'auth_refresh').length, 0, `8g OFF (${String(offVal)}): 0 auth_refresh frames`)
+    assert.equal(hOff.fetchCalls.filter(c => c.url.includes('/api/v1/build-control')).length, 1, `8g OFF (${String(offVal)}): immediate HTTP build-control resume`)
+  }
+}
+
 async function main() {
   let passed = 0
   const run = async (label, fn) => {
@@ -2325,6 +2849,7 @@ async function main() {
     await run('5. Server-to-server turn receipts (separate secret, owner+session match, wide ID, owner-lock last_cent_race, detached turns, repeat receipts, browser refresh-only & missing receipt block)', checkServerTurnReceiptsAndRace)
     await run('6. Exact-once strip helper recovery of ea77bf89 + negative-control mutants + PR #312 preservation', checkStripAndMutants)
     await run('7. CHIEF CA2-2525 §D Studio fixes (§D.1 0-token turns, §D.2 missing receipt escape, §D.3 old short IDs, §D.4 refusal notice & kept text, §D.5 studio-deck-import bq)', checkChiefCa22525SectionD)
+    await run('8. CHIEF CA2-2529 §A.2 Continue/Resume refreshes bq via auth_refresh + waits for auth_refreshed on SAME socket (HTTP & WS, fail-closed, Pause/Stop immediate, OFF parity)', checkChiefCa22529SectionA2)
     console.log(`\nPASS — ${passed}/${passed} Piece 051 Studio checks passed`)
   } finally {
     releaseNetwork()

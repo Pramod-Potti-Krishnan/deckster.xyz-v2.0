@@ -822,6 +822,10 @@ export interface UseDecksterWebSocketV2Options {
   onBuildEvent?: (payload: BuildEventSocketMessage['payload']) => void;
   // sync_response.build_state (mid-flight/paused build re-hydration).
   onBuildStateSync?: (buildState: unknown) => void;
+  /** Piece 051 (CA2-2529 §A.2): called once strict Resume finishes auth_refreshed and actually dispatches. */
+  onBuildControlResumeDispatched?: (buildId: string | null, requestId: string) => void;
+  /** Piece 051 (CA2-2529 §A.2): called when strict Resume is refused before dispatch. */
+  onBuildControlResumeRefused?: (code: string) => void;
   onSessionStateChange?: (state: {
     presentationUrl?: string;
     presentationId?: string;
@@ -941,6 +945,88 @@ function trackedTurnReceiptMessageId(
   const turnTokens = payload?.turn?.total_tokens;
   if (typeof turnTokens !== 'number' || !Number.isFinite(turnTokens) || turnTokens <= 0) return null;
   return messageId;
+}
+
+const FRESH_RESUME_BQ_MAX_AGE_SECONDS = 120;
+const FRESH_RESUME_BQ_MAX_FUTURE_SKEW_SECONDS = 60;
+
+function decodeBase64UrlJsonSegment(segment: string): Record<string, unknown> | null {
+  try {
+    if (!segment || !/^[A-Za-z0-9_-]+$/.test(segment)) return null;
+    const b64 = segment.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = b64.padEnd(Math.ceil(b64.length / 4) * 4, '=');
+    let jsonStr: string | null = null;
+    if (typeof atob === 'function') {
+      const binary = atob(padded);
+      if (typeof TextDecoder === 'function') {
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+        jsonStr = new TextDecoder().decode(bytes);
+      } else {
+        jsonStr = binary;
+      }
+    } else if (typeof Buffer !== 'undefined') {
+      jsonStr = Buffer.from(padded, 'base64').toString('utf8');
+    }
+    if (!jsonStr) return null;
+    const parsed = JSON.parse(jsonStr);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function validateFreshResumeBqToken(
+  tokenData: unknown,
+  expectedSessionId: string,
+  expectedUserId: string,
+  nowSeconds: number = Math.floor(Date.now() / 1000),
+): { ok: true; token: string } | { ok: false; code: string } {
+  if (!tokenData || typeof tokenData !== 'object' || Array.isArray(tokenData)) {
+    return { ok: false, code: 'usage_unavailable' };
+  }
+  const body = tokenData as Record<string, unknown>;
+  if (body.auth_enabled === false || typeof body.auth_token !== 'string' || !body.auth_token) {
+    return { ok: false, code: 'usage_unavailable' };
+  }
+  if (body.bq_claim !== true) {
+    return { ok: false, code: 'usage_unavailable' };
+  }
+  const parts = body.auth_token.split('.');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    return { ok: false, code: 'usage_unavailable' };
+  }
+  const claims = decodeBase64UrlJsonSegment(parts[0]);
+  if (!claims) return { ok: false, code: 'usage_unavailable' };
+  if (claims.sid !== expectedSessionId || claims.sub !== expectedUserId) {
+    return { ok: false, code: 'usage_unavailable' };
+  }
+  const exp = claims.exp;
+  const iat = claims.iat;
+  if (typeof exp !== 'number' || !Number.isFinite(exp) || exp <= nowSeconds) {
+    return { ok: false, code: 'usage_unavailable' };
+  }
+  if (
+    typeof iat !== 'number' ||
+    !Number.isFinite(iat) ||
+    nowSeconds - iat > FRESH_RESUME_BQ_MAX_AGE_SECONDS ||
+    iat > nowSeconds + FRESH_RESUME_BQ_MAX_FUTURE_SKEW_SECONDS
+  ) {
+    return { ok: false, code: 'usage_unavailable' };
+  }
+  const bq = claims.bq as Record<string, unknown> | null | undefined;
+  if (!bq || typeof bq !== 'object' || Array.isArray(bq) || bq.v !== 1 || !('ok' in bq)) {
+    return { ok: false, code: 'usage_unavailable' };
+  }
+  if (bq.ok === false) {
+    return { ok: false, code: bq.r === 'plan_required' ? 'PLAN_REQUIRED' : 'QUOTA_EXCEEDED' };
+  }
+  if (bq.ok !== true) {
+    return { ok: false, code: 'usage_unavailable' };
+  }
+  return { ok: true, token: body.auth_token };
 }
 
 // Resolve only at the transport/action boundary; absence never chooses a host.
@@ -1453,6 +1539,25 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
   const forceAuthRefreshRef = useRef<(() => void) | null>(null); // WS-BQ-CLAIM
   const forcedAuthRefreshInFlightRef = useRef(false); // WS-BQ-CLAIM
   const lastTokenUsageMessageIdRef = useRef<string | null>(null);
+  const authRefreshAckWaitersRef = useRef<Set<{
+    socket: WebSocket;
+    sessionId: string;
+    generation: number;
+    resolve: (result: { ok: boolean; code?: string }) => void;
+  }>>(new Set());
+  const resumeAuthRefreshNonceRef = useRef(0);
+  const resumeAuthRefreshInFlightNonceRef = useRef<number | null>(null);
+  const settleAuthRefreshAckWaiters = useCallback((
+    matcher: (w: { socket: WebSocket; sessionId: string; generation: number }) => boolean,
+    result: { ok: boolean; code?: string },
+  ) => {
+    for (const waiter of Array.from(authRefreshAckWaitersRef.current)) {
+      if (matcher(waiter)) {
+        authRefreshAckWaitersRef.current.delete(waiter);
+        waiter.resolve(result);
+      }
+    }
+  }, []);
   const pongDeadlineTimeoutRef = useRef<NodeJS.Timeout | undefined>(undefined);
   const awaitingPongRef = useRef(false);
   const lastCloseDiagnosticAtRef = useRef(0);
@@ -1696,6 +1801,9 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     // Retire any pending token continuation and loaded socket before cleanup.
     // A separate action refusal cannot let an older transport publish later.
     connectionAttemptGenerationRef.current += 1;
+    resumeAuthRefreshNonceRef.current += 1;
+    resumeAuthRefreshInFlightNonceRef.current = null;
+    settleAuthRefreshAckWaiters(() => true, { ok: false, code: 'socket_closed' });
     const retiredSocket = wsRef.current;
     wsRef.current = null;
     socketSessionRef.current = null;
@@ -2137,6 +2245,17 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
               const acknowledged = rawMessage.type === 'auth_refreshed';
               if (acknowledged && (!Number.isInteger(payload.expires_at) || payload.expires_at <= 0)) return;
               if (!acknowledged && (typeof payload.code !== 'string' || !payload.code || typeof payload.message !== 'string' || !payload.message)) return;
+              if (acknowledged && isCurrentSocket()) {
+                settleAuthRefreshAckWaiters(
+                  w => w.socket === ws && w.sessionId === socketSessionId && w.generation === attemptGeneration,
+                  { ok: true },
+                );
+              } else if (rawMessage.type === 'auth_refresh_failed' || rawMessage.type === 'auth_expired') {
+                settleAuthRefreshAckWaiters(
+                  w => w.socket === ws && w.sessionId === socketSessionId && w.generation === attemptGeneration,
+                  { ok: false, code: payload.code },
+                );
+              }
               let notice: DirectorTransportNotice = {
                 type: rawMessage.type,
                 sessionId: socketSessionId,
@@ -3375,6 +3494,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
 
         ws.onclose = (event) => {
           openOwnerProofFrame = undefined; // D16-OWNER-PROOF
+          settleAuthRefreshAckWaiters(w => w.socket === ws, { ok: false, code: 'socket_closed' });
           if (!isCurrentSocket()) {
             debugLog('⏭️ Ignoring close from stale WebSocket', {
               code: event.code,
@@ -3600,6 +3720,9 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       // Detach before closing so a delayed close from the pre-offline socket
       // cannot schedule a second reconnect alongside the immediate one.
       wsRef.current = null;
+      resumeAuthRefreshNonceRef.current += 1;
+      resumeAuthRefreshInFlightNonceRef.current = null;
+      settleAuthRefreshAckWaiters(() => true, { ok: false, code: 'socket_closed' });
       if (socket) {
         try {
           socket.close(4001, 'Browser online reconnect');
@@ -3671,6 +3794,9 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     // Detach before close so late events from the old socket are ignored and
     // cannot schedule a second reconnect for the newly adopted session.
     wsRef.current = null;
+    resumeAuthRefreshNonceRef.current += 1;
+    resumeAuthRefreshInFlightNonceRef.current = null;
+    settleAuthRefreshAckWaiters(() => true, { ok: false, code: 'socket_closed' });
     if (previousSocket) previousSocket.close();
     isConnectingRef.current = false;
     setState(prev => ({
@@ -3731,6 +3857,9 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     const socket = wsRef.current;
     // Detach before close so a manual shutdown can never schedule recovery.
     wsRef.current = null;
+    resumeAuthRefreshNonceRef.current += 1;
+    resumeAuthRefreshInFlightNonceRef.current = null;
+    settleAuthRefreshAckWaiters(() => true, { ok: false, code: 'socket_closed' });
     if (socket) {
       socket.close();
     }
@@ -4193,6 +4322,17 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       ...(requestControlToken ? { control_token: requestControlToken } : {}),
     };
     if (!data.session_id || !data.user_id) return null;
+    if (action === 'stop' || action === 'pause') {
+      if (typeof resumeAuthRefreshNonceRef !== 'undefined') {
+        resumeAuthRefreshNonceRef.current += 1;
+      }
+      if (typeof resumeAuthRefreshInFlightNonceRef !== 'undefined') {
+        resumeAuthRefreshInFlightNonceRef.current = null;
+      }
+      if (typeof settleAuthRefreshAckWaiters === 'function') {
+        settleAuthRefreshAckWaiters(() => true, { ok: false, code: 'cancelled_by_control' });
+      }
+    }
     const sendWsFallback = (): boolean => {
       if (!requestSocket || !isCurrentBuildControlTransportSnapshot(transportSnapshot, {
         sessionId: sessionIdRef.current,
@@ -4244,57 +4384,213 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       return null;
     }
     const endpoint = buildControlEndpointFromWsUrl(configuredWsUrl)
-    if (endpoint && typeof fetch === 'function') {
-      debugLog('📤 Sending build_control via HTTP:', {
-        session_id: data.session_id,
-        user_id: data.user_id,
-        action,
-        build_id: buildId,
-        request_id: requestId,
-        has_control_token: Boolean(requestControlToken),
-      });
-      const controller = typeof AbortController === 'function' ? new AbortController() : null
-      let fallbackAttempted = false
-      const sendWsFallbackOnce = () => {
-        if (fallbackAttempted) return false
-        fallbackAttempted = true
-        return sendWsFallback()
+    const dispatchBuildControlNow = (): boolean => {
+      if (endpoint && typeof fetch === 'function') {
+        debugLog('📤 Sending build_control via HTTP:', {
+          session_id: data.session_id,
+          user_id: data.user_id,
+          action,
+          build_id: buildId,
+          request_id: requestId,
+          has_control_token: Boolean(requestControlToken),
+        });
+        const controller = typeof AbortController === 'function' ? new AbortController() : null
+        let fallbackAttempted = false
+        const sendWsFallbackOnce = () => {
+          if (fallbackAttempted) return false
+          fallbackAttempted = true
+          return sendWsFallback()
+        }
+        const timeoutId = setTimeout(() => {
+          debugLog('build_control HTTP timed out; falling back to WebSocket', { request_id: requestId })
+          controller?.abort()
+          sendWsFallbackOnce()
+        }, BUILD_CONTROL_HTTP_TIMEOUT_MS)
+        try {
+          fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(data),
+            ...(controller ? { signal: controller.signal } : {}),
+          })
+            .then((response) => {
+              if (!response.ok) throw new Error(`HTTP ${response.status}`)
+              clearTimeout(timeoutId)
+            })
+            .catch((error) => {
+              clearTimeout(timeoutId)
+              debugLog('build_control HTTP failed; falling back to WebSocket', error)
+              sendWsFallbackOnce()
+            })
+        } catch (error) {
+          clearTimeout(timeoutId)
+          debugLog('build_control HTTP threw; falling back to WebSocket', error)
+          sendWsFallbackOnce()
+        }
+        return true
       }
-      const timeoutId = setTimeout(() => {
-        debugLog('build_control HTTP timed out; falling back to WebSocket', { request_id: requestId })
-        controller?.abort()
-        sendWsFallbackOnce()
-      }, BUILD_CONTROL_HTTP_TIMEOUT_MS)
       try {
-        fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(data),
-          ...(controller ? { signal: controller.signal } : {}),
-        })
-          .then((response) => {
-            if (!response.ok) throw new Error(`HTTP ${response.status}`)
-            clearTimeout(timeoutId)
-          })
-          .catch((error) => {
-            clearTimeout(timeoutId)
-            debugLog('build_control HTTP failed; falling back to WebSocket', error)
-            sendWsFallbackOnce()
-          })
+        return sendWsFallback()
       } catch (error) {
-        clearTimeout(timeoutId)
-        debugLog('build_control HTTP threw; falling back to WebSocket', error)
-        sendWsFallbackOnce()
+        console.error('Failed to send build_control:', error);
+        return false;
       }
-      return requestId
     }
-    try {
-      return sendWsFallback() ? requestId : null
-    } catch (error) {
-      console.error('Failed to send build_control:', error);
+    const strictResumeRefreshOn =
+      action === 'resume' &&
+      ((typeof isStudioBuildQuotaStrictClientOn === 'function' && isStudioBuildQuotaStrictClientOn()) ||
+        (typeof isStudioServerTurnReceiptsClientOn === 'function' && isStudioServerTurnReceiptsClientOn()));
+    if (strictResumeRefreshOn) {
+      const notifyRefused = (code: string) => {
+        announceQuotaRefusal(code);
+        transportCallbacksRef.current.onBuildControlResumeRefused?.(code);
+      };
+      if (
+        !requestSocket ||
+        wsRef.current !== requestSocket ||
+        requestSocket.readyState !== WebSocket.OPEN ||
+        socketSessionRef.current !== requestSessionId ||
+        typeof fetch !== 'function'
+      ) {
+        notifyRefused('usage_unavailable');
+        return null;
+      }
+      if (resumeAuthRefreshInFlightNonceRef.current !== null) {
+        return null;
+      }
+      const requestGen = connectionAttemptGenerationRef.current;
+      const myNonce = ++resumeAuthRefreshNonceRef.current;
+      resumeAuthRefreshInFlightNonceRef.current = myNonce;
+      const isSameLiveResumeSocket = () => Boolean(
+        requestSocket &&
+        wsRef.current === requestSocket &&
+        requestSocket.readyState === WebSocket.OPEN &&
+        socketSessionRef.current === requestSessionId &&
+        sessionIdRef.current === requestSessionId &&
+        userIdRef.current === requestUserId &&
+        connectionAttemptGenerationRef.current === requestGen &&
+        resumeAuthRefreshNonceRef.current === myNonce &&
+        isCurrentBuildControlTransportSnapshot(transportSnapshot, {
+          sessionId: sessionIdRef.current,
+          userId: userIdRef.current,
+          controlToken: buildControlTokenRef.current,
+          socket: wsRef.current,
+        }),
+      );
+      void (async () => {
+        const abort = typeof AbortController === 'function' ? new AbortController() : null;
+        const fetchTimeout = setTimeout(() => abort?.abort(), RESEARCHER_PROOF_TIMEOUT_MS);
+        try {
+          const receiptOpts = isStudioServerTurnReceiptsClientOn()
+            ? { receiptMessageId: lastTokenUsageMessageIdRef.current }
+            : undefined;
+          let precheckRefusalCode: string | null = null;
+          const listenPrecheckRefusal = typeof window !== 'undefined';
+          const onPrecheckRefusal = (ev: Event) => {
+            const c = (ev as CustomEvent<{ code?: unknown }>).detail?.code;
+            if (typeof c === 'string' && c) precheckRefusalCode = c;
+          };
+          if (listenPrecheckRefusal) window.addEventListener('studio-quota-refusal', onPrecheckRefusal);
+          let precheckOk = false;
+          try {
+            precheckOk = await walletPrecheckAllows(fetch, receiptOpts);
+          } finally {
+            if (listenPrecheckRefusal) window.removeEventListener('studio-quota-refusal', onPrecheckRefusal);
+          }
+          if (!precheckOk) {
+            if (isSameLiveResumeSocket()) {
+              transportCallbacksRef.current.onBuildControlResumeRefused?.(precheckRefusalCode ?? 'usage_unavailable');
+            }
+            return;
+          }
+          if (!isSameLiveResumeSocket()) return;
+
+          const resp = await fetch(
+            `/api/director/ws-token?session_id=${encodeURIComponent(requestSessionId)}`,
+            { cache: 'no-store', ...(abort ? { signal: abort.signal } : {}) },
+          );
+          if (!isSameLiveResumeSocket()) return;
+          if (!resp.ok) {
+            notifyRefused('usage_unavailable');
+            return;
+          }
+          const tokenData = await resp.json().catch(() => null);
+          if (!isSameLiveResumeSocket()) return;
+          const checked = validateFreshResumeBqToken(tokenData, requestSessionId, requestUserId);
+          if (!checked.ok) {
+            notifyRefused(checked.code);
+            return;
+          }
+          bqClaimActiveRef.current = true;
+          if (!isSameLiveResumeSocket()) return;
+
+          let settleAckWaiter: ((result: { ok: boolean; code?: string }) => void) = () => {};
+          let ackTimer: ReturnType<typeof setTimeout> | undefined;
+          const ackPromise = new Promise<{ ok: boolean; code?: string }>((resolve) => {
+            let settled = false;
+            const waiter = {
+              socket: requestSocket,
+              sessionId: requestSessionId,
+              generation: requestGen,
+              resolve: (result: { ok: boolean; code?: string }) => {
+                if (settled) return;
+                settled = true;
+                if (ackTimer !== undefined) clearTimeout(ackTimer);
+                authRefreshAckWaitersRef.current.delete(waiter);
+                resolve(result);
+              },
+            };
+            settleAckWaiter = waiter.resolve;
+            ackTimer = setTimeout(() => waiter.resolve({ ok: false, code: 'auth_refresh_timeout' }), RESEARCHER_PROOF_TIMEOUT_MS);
+            authRefreshAckWaitersRef.current.add(waiter);
+          });
+
+          const proofExtra = STUDIO_RESEARCHER_OWNER_PROOF ? researcherProofField(tokenData) : {};
+          try {
+            requestSocket.send(JSON.stringify({
+              type: 'auth_refresh',
+              payload: { token: checked.token, ...proofExtra },
+            }));
+          } catch {
+            settleAckWaiter({ ok: false, code: 'usage_unavailable' });
+            if (isSameLiveResumeSocket()) notifyRefused('usage_unavailable');
+            return;
+          }
+
+          const ack = await ackPromise;
+          if (!ack.ok || !isSameLiveResumeSocket()) {
+            if (
+              resumeAuthRefreshNonceRef.current === myNonce &&
+              sessionIdRef.current === requestSessionId &&
+              userIdRef.current === requestUserId
+            ) {
+              notifyRefused(
+                ack.code === 'QUOTA_EXCEEDED' || ack.code === 'PLAN_REQUIRED'
+                  ? ack.code
+                  : 'usage_unavailable',
+              );
+            }
+            return;
+          }
+
+          if (dispatchBuildControlNow()) {
+            transportCallbacksRef.current.onBuildControlResumeDispatched?.(buildId ?? null, requestId);
+          }
+        } catch {
+          if (isSameLiveResumeSocket()) {
+            notifyRefused('usage_unavailable');
+          }
+        } finally {
+          clearTimeout(fetchTimeout);
+          if (resumeAuthRefreshInFlightNonceRef.current === myNonce) {
+            resumeAuthRefreshInFlightNonceRef.current = null;
+          }
+        }
+      })();
       return null;
     }
-  }, [reportConfigurationError]);
+    return dispatchBuildControlNow() ? requestId : null
+  }, [reportConfigurationError, settleAuthRefreshAckWaiters]);
 
   // Template Ingest (C-5): apply a completed ingest job fetched via the REST
   // reconnect-polling path exactly as if the template_ingest_ready WS frame had
