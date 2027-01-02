@@ -55,7 +55,7 @@ export interface QuotaState {
   capped: boolean
   /** Piece 051 (NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED): true when a turn receipt was missing on server refresh. */
   missingReceipt?: boolean
-  /** Piece 051 (CA2-2525 §D.2): re-ask precheck/quota on next send before blocking; clears missingReceipt if receipt arrived. */
+  /** Piece 051 / 076 (CA2-2525 §D.2, CA2-2527 §B.2): re-ask precheck/quota for a missing receipt; clears missingReceipt if receipt arrived. */
   recheckMissingReceipt?: () => Promise<{ ok: boolean; code?: string }>
   refetch: () => Promise<void>
 }
