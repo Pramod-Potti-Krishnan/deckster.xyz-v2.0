@@ -4702,6 +4702,15 @@ export function PresentationViewer({
         // PASS2 #6 (flag NEXT_PUBLIC_STUDIO_ELEMENT_GALLERY, default off): the Add Element picker as a card gallery in the
         // normal Studio viewer. Same items, handlers and follow-on panel; off: the dropdown below is unchanged.
         const studioElementGallery = studioShell && !isFullscreen && process.env.NEXT_PUBLIC_STUDIO_ELEMENT_GALLERY === 'true'
+        const safeRefineEnabled = STUDIO_VERSION_HISTORY_V2_ENABLED && process.env.NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED === 'true'
+        const hasValidFinalPresentationUrl = Boolean(
+          safeRefineEnabled &&
+          !LAYOUT_URL_CONFIG_ERROR &&
+          finalPresentationUrl &&
+          evaluateLayoutViewerUrl(finalPresentationUrl, LAYOUT_VIEWER_URL_POLICY).status === 'allowed',
+        )
+        const safeRefineFinishedDeck = safeRefineEnabled && hasValidFinalPresentationUrl && !studioPartialArtifact
+        const safeRefineReturnToFinal = safeRefineFinishedDeck && viewerIsReady && activeVersion !== 'final'
 
         const versionMenuItems = (
           <>
@@ -5098,7 +5107,7 @@ export function PresentationViewer({
                     >
                       <Settings className="h-4 w-4 mr-2" /> Master…
                     </DropdownMenuItem>
-                    {STUDIO_VERSION_HISTORY_V2_ENABLED && VIEWER_ORIGIN && !LAYOUT_URL_CONFIG_ERROR && approvedIframeNavigationUrl && viewerIsReady && (
+                    {safeRefineEnabled && VIEWER_ORIGIN && !LAYOUT_URL_CONFIG_ERROR && approvedIframeNavigationUrl && viewerIsReady && (
                       <DropdownMenuItem
                         data-studio-show-version-history="true"
                         onSelect={() => { if (!versionHistoryBridge.open()) setVersionHistoryV2Open(true) }}
@@ -5107,7 +5116,16 @@ export function PresentationViewer({
                         <History className="h-4 w-4 mr-2" /> Version history
                       </DropdownMenuItem>
                     )}
-                    {studioShell && viewerIsReady && (strawmanPreviewUrl || finalPresentationUrl) && !(STUDIO_VERSION_HISTORY_V2_ENABLED && Boolean(finalPresentationUrl) && !studioPartialArtifact) && (
+                    {safeRefineReturnToFinal && (
+                      <DropdownMenuItem
+                        data-studio-show-final-version="true"
+                        onSelect={() => onVersionSwitch?.('final')}
+                        className="cursor-pointer whitespace-nowrap"
+                      >
+                        <Layers className="h-4 w-4 mr-2" /> Final
+                      </DropdownMenuItem>
+                    )}
+                    {studioShell && viewerIsReady && (strawmanPreviewUrl || finalPresentationUrl) && !safeRefineFinishedDeck && (
                       <>
                         <DropdownMenuSeparator />
                         <DropdownMenuLabel>Version</DropdownMenuLabel>
@@ -5140,7 +5158,7 @@ export function PresentationViewer({
               />
 
               {/* Version switcher — only surfaces once a tagged strawman/final version exists */}
-              {!studioShell && viewerIsReady && (strawmanPreviewUrl || finalPresentationUrl) && !(STUDIO_VERSION_HISTORY_V2_ENABLED && Boolean(finalPresentationUrl) && !studioPartialArtifact) && (
+              {!studioShell && viewerIsReady && (strawmanPreviewUrl || finalPresentationUrl) && !safeRefineFinishedDeck && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <button

@@ -1,12 +1,21 @@
 // Piece 062 (E01-4 / E06-11): Keep a restorable version before panel Refine — Studio 100% offline proof suite.
 // Verifies:
-//   1. PresentationViewer puts Version History V2 under Show instead of switching finished decks to Custom or Strawman,
-//      and removes the unreachable legacy VersionHistoryPanel mount.
-//   2. BOTH success panels (components/studio-add-slide-v2.tsx and components/slide-generation-panel/index.tsx) link
-//      to this same Version History V2 dialog via versionHistoryBridge with exact label "Restore previous deck"
-//      (NO one-slide undo promise) and preserve the full-deck confirmation and createBackup: true restore flow.
-//   3. Requires NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2 === 'true' (default OFF); exact CA2-2427 OFF parity.
-//   4. Preserves app/builder/page.tsx untouched and preserves exact 060/055/054/Join3 strip compatibility.
+//   1. CA2-2565 switch gating: NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED === 'true' (default OFF), effective ONLY
+//      together with STUDIO_VERSION_HISTORY_V2_ENABLED (NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2 === 'true').
+//      Gates ALL three 062 behaviors (Show -> Version history, both switcher removals on finished decks, and
+//      "Restore previous deck" links + versionHistoryBridge subscriptions in BOTH panels).
+//      V2 ON + SAFE_REFINE OFF (or nonliteral "1"/"TRUE"/"yes"/" true "), both OFF, and SAFE_REFINE ON without V2
+//      ALL match 7ef141be in all three places while keeping the profile menu & history bridge on V2 alone.
+//   2. Returning stage-6 sessions (REPAIR-GEMINI-C): with 3 DISTINCT URLs/IDs restored under Custom ('blank')
+//      and Strawman ('strawman') via the real useDecksterWebSocketV2 hook, BOTH toolbars (Studio shell &
+//      outside-Studio shell) render ONLY a single existing "Final" action beside "Version history" in Show
+//      (no old three-way menu, no automatic navigation, no new words, no automatic restore). Selecting "Final"
+//      triggers exactly 1 onVersionSwitch('final'), 0 restore requests, hides "Final" once 'final' is active,
+//      and binds VersionHistoryPanelV2 to the finished deck (keeping full-deck warning & createBackup: true).
+//   3. Removing the unreachable legacy VersionHistoryPanel mount stays ungated; VersionHistoryPanelV2 + 054
+//      build-guard props remain intact.
+//   4. Preserves app/builder/page.tsx and lib/studio-version-history-v2.ts untouched, plus exact 48103823
+//      strip recovery and drift/duplication detection.
 // Zero Chrome, zero Playwright, zero next build, zero live network calls.
 process.env.NODE_ENV = 'production'
 import assert from 'node:assert/strict'
@@ -18,7 +27,8 @@ import dns from 'node:dns'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { installHostNetworkGuard } from './studio-chat-harness/fake-env.mjs'
+import { createEnvironment, installHostNetworkGuard } from './studio-chat-harness/fake-env.mjs'
+import { esmPackages, lucideStub } from './studio-chat-harness/esm-packages.mjs'
 
 const cleanGitEnv = () => Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')),
@@ -32,14 +42,34 @@ const { createModuleLoader } = await import('./studio-chat-harness/module-loader
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const readFile = (rel) => fs.readFileSync(path.join(repo, rel), 'utf8')
+const gitShow = (rev, rel) => execFileSync('git', ['show', `${rev}:${rel}`], {
+  cwd: repo,
+  env: cleanGitEnv(),
+  encoding: 'utf8',
+  maxBuffer: 1 << 26,
+})
 const releaseNetwork = installHostNetworkGuard(net, dns)
 
 const BASE_COMMIT = '48103823180a71a4e2b4afdc4d36905eb262e0b3'
+const UAT_BASELINE_COMMIT = '7ef141be02870c413b59741cc9b38240e73528fd'
 const VIEWER_PATH = 'components/presentation-viewer.tsx'
 const ADD_SLIDE_V2_PATH = 'components/studio-add-slide-v2.tsx'
 const SLIDE_GEN_PANEL_PATH = 'components/slide-generation-panel/index.tsx'
+const VH_LIB_PATH = 'lib/studio-version-history-v2.ts'
+const WS_HOOK_PATH = 'hooks/use-deckster-websocket-v2.ts'
 const PAGE_PATH = 'app/builder/page.tsx'
 const VIEWER_ORIGIN = 'https://layout.example.test'
+
+const NONLITERAL_FLAG_VALUES = [undefined, '', 'false', '1', 'TRUE', 'yes', ' true ']
+
+// Load the real URL policy module once so toolbar checks use Studio's real allowlist validator.
+const urlPolicyLoader = createModuleLoader({
+  root: repo,
+  globals: { URL, console: { log() {}, info() {}, warn() {}, error() {} }, process: { env: {} } },
+  stubs: {},
+})
+const { createLayoutViewerUrlPolicy, evaluateLayoutViewerUrl } = urlPolicyLoader.load('lib/layout-viewer-url-policy.ts')
+const TEST_URL_POLICY = createLayoutViewerUrlPolicy(VIEWER_ORIGIN)
 
 let passed = 0
 let failed = 0
@@ -97,6 +127,39 @@ function treeText(node) {
   return treeText(node.children)
 }
 
+function findShowDropdown(tree) {
+  // Works for both studioShell=true (data-studio-authoring-menu="show") and studioShell=false (DropdownMenu whose trigger has text "Show")
+  const byAttr = findAllNodes(tree, (n) => n.props?.['data-studio-authoring-menu'] === 'show')[0]
+  if (byAttr) return byAttr
+  const menus = findAllNodes(tree, (n) => n.type === 'DropdownMenu')
+  for (const menu of menus) {
+    const trigger = findAllNodes(menu, (n) => n.type === 'DropdownMenuTrigger')[0]
+    if (trigger && treeText(trigger).trim() === 'Show') {
+      return findAllNodes(menu, (n) => n.type === 'DropdownMenuContent')[0] ?? menu
+    }
+  }
+  return null
+}
+
+function summarizeToolbarVersionControls(tree) {
+  const showMenu = findShowDropdown(tree)
+  assert.ok(showMenu, 'Show dropdown menu must render')
+  const showItems = findAllNodes(showMenu, (n) => n.type === 'DropdownMenuItem').map((n) => treeText(n).trim())
+  const showLabels = findAllNodes(showMenu, (n) => n.type === 'DropdownMenuLabel').map((n) => treeText(n).trim())
+  const switchButtons = findAllNodes(tree, (n) => n.type === 'button' && n.props?.title === 'Switch version').map((n) => treeText(n).trim())
+  return {
+    showItems,
+    showLabels,
+    switchButtons,
+    hasShowVersionHistory: showItems.includes('Version history'),
+    hasShowFinalAction: showItems.includes('Final'),
+    hasCustom: showItems.includes('Custom') || findAllNodes(tree, (n) => n.type === 'DropdownMenuItem' && treeText(n).trim() === 'Custom').length > 0,
+    hasStrawman: showItems.includes('Strawman') || findAllNodes(tree, (n) => n.type === 'DropdownMenuItem' && treeText(n).trim() === 'Strawman').length > 0,
+    hasVersionLabel: showLabels.includes('Version'),
+    hasClassicSwitchButton: switchButtons.length > 0,
+  }
+}
+
 function compileViewerToolbar(sourceText = readFile(VIEWER_PATH)) {
   const ast = ts.createSourceFile(VIEWER_PATH, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
   const authoringDecl = findNode(ast, (n) => ts.isVariableDeclaration(n) && n.name.getText(ast) === 'authoringControls')
@@ -114,10 +177,14 @@ function compileViewerToolbar(sourceText = readFile(VIEWER_PATH)) {
     let vhV2Open = false
     let bridgeOpens = 0
     const record = (name) => (...args) => { calls.push([name, ...args]); return undefined }
+    const env = { ...(overrides.env ?? {}) }
+    const derivedV2 = overrides.STUDIO_VERSION_HISTORY_V2_ENABLED !== undefined
+      ? overrides.STUDIO_VERSION_HISTORY_V2_ENABLED
+      : env.NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2 === 'true'
     const scope = {
       __jsx: jsx,
       [FRAGMENT]: FRAGMENT,
-      process: { env: overrides.env ?? {} },
+      process: { env },
       studioShell: true,
       isFullscreen: false,
       viewerIsReady: true,
@@ -130,9 +197,11 @@ function compileViewerToolbar(sourceText = readFile(VIEWER_PATH)) {
       isFullscreenRef: { current: false },
       studioBuildGuardEnabled: false,
       BUILD_MUTATING_REASON: 'Available when the build ends.',
-      STUDIO_VERSION_HISTORY_V2_ENABLED: false,
+      STUDIO_VERSION_HISTORY_V2_ENABLED: derivedV2,
       VIEWER_ORIGIN,
       LAYOUT_URL_CONFIG_ERROR: null,
+      LAYOUT_VIEWER_URL_POLICY: TEST_URL_POLICY,
+      evaluateLayoutViewerUrl,
       approvedIframeNavigationUrl: `${VIEWER_ORIGIN}/p/deck-final`,
       versionHistoryBridge: {
         open: () => { bridgeOpens += 1; vhV2Open = true; return true },
@@ -211,6 +280,8 @@ function compileViewerToolbar(sourceText = readFile(VIEWER_PATH)) {
       createPortal: (child, target) => ({ type: 'Portal', props: { target }, children: [child] }),
       cn: (...parts) => parts.flat(Infinity).filter((p) => typeof p === 'string' && p).join(' '),
       ...overrides,
+      process: { env },
+      STUDIO_VERSION_HISTORY_V2_ENABLED: derivedV2,
     }
     const proxy = new Proxy(scope, {
       has: (target, key) => typeof key === 'string' && (key in target || (/^[A-Z]/.test(key) && !(key in globalThis))),
@@ -229,7 +300,7 @@ function compileViewerToolbar(sourceText = readFile(VIEWER_PATH)) {
 // ---------------------------------------------------------------------------
 // Shared interactive VersionHistoryPanelV2 + mock Layout iframe world
 // ---------------------------------------------------------------------------
-function createInteractiveVersionHistoryWorld({ env = {}, fetchImpl } = {}) {
+function createInteractiveVersionHistoryWorld({ env = {}, fetchImpl, versionsByUrl = null, initialIframeSrc = `${VIEWER_ORIGIN}/p/deck-062` } = {}) {
   const messageListeners = new Set()
   const keydownListeners = new Set()
   const posted = []
@@ -254,7 +325,7 @@ function createInteractiveVersionHistoryWorld({ env = {}, fetchImpl } = {}) {
   }
   const fakeDocument = { activeElement: null }
 
-  const versions = [
+  const defaultVersions = [
     {
       version_id: 'v_after_refine',
       created_at: '2027-01-02T10:30:00.000Z',
@@ -271,9 +342,13 @@ function createInteractiveVersionHistoryWorld({ env = {}, fetchImpl } = {}) {
 
   const contentWindow = {
     postMessage(msg, targetOrigin) {
-      posted.push({ msg, targetOrigin })
+      const srcAtPost = iframe.src
+      posted.push({ msg, targetOrigin, iframeSrc: srcAtPost })
       queueMicrotask(() => {
         if (msg.action === 'getVersionHistory') {
+          const entry = versionsByUrl?.[srcAtPost]
+          const versions = entry ? entry.versions : defaultVersions
+          const currentVersionId = entry ? entry.currentVersionId : 'v_after_refine'
           fakeWindow.dispatchMessage({
             origin: VIEWER_ORIGIN,
             source: contentWindow,
@@ -281,7 +356,7 @@ function createInteractiveVersionHistoryWorld({ env = {}, fetchImpl } = {}) {
               success: true,
               action: 'getVersionHistory',
               requestId: msg.requestId,
-              currentVersionId: 'v_after_refine',
+              currentVersionId,
               versions,
             },
           })
@@ -307,7 +382,7 @@ function createInteractiveVersionHistoryWorld({ env = {}, fetchImpl } = {}) {
     },
   }
   const iframe = {
-    src: `${VIEWER_ORIGIN}/p/deck-062`,
+    src: initialIframeSrc,
     contentWindow,
     addEventListener(type, fn) { if (type === 'load') iframeLoadListeners.add(fn) },
     removeEventListener(type, fn) { if (type === 'load') iframeLoadListeners.delete(fn) },
@@ -390,7 +465,7 @@ function createInteractiveVersionHistoryWorld({ env = {}, fetchImpl } = {}) {
     },
   })
 
-  const vhLib = loader.load('lib/studio-version-history-v2.ts')
+  const vhLib = loader.load(VH_LIB_PATH)
   const { VersionHistoryPanelV2 } = loader.load('components/version-history-panel-v2.tsx')
 
   return {
@@ -403,128 +478,463 @@ function createInteractiveVersionHistoryWorld({ env = {}, fetchImpl } = {}) {
   }
 }
 
-console.log('Piece 062 Studio offline proof suite')
+// Mount the REAL hooks/use-deckster-websocket-v2.ts offline (autoConnect: false) for returning stage-6 session tests.
+async function mountRealWsHook({ sessionId = 'sess-062-return', extraEnv = {} } = {}) {
+  const processEnv = {
+    NEXT_PUBLIC_STUDIO_V4_SHELL: 'true',
+    NEXT_PUBLIC_LAYOUT_SERVICE_URL: VIEWER_ORIGIN,
+    NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2: 'true',
+    NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED: 'true',
+    ...extraEnv,
+  }
+  const env = createEnvironment({ processEnv })
+  const authUser = { id: 'user-062', email: 'user-062@example.invalid' }
+  const loader = createModuleLoader({
+    root: repo,
+    globals: env.globals,
+    stubs: { ...(await esmPackages(repo)), react: React, 'lucide-react': lucideStub(React) },
+    fileStubs: {
+      'hooks/use-auth': { useAuth: () => ({ user: authUser, isLoading: false }) },
+      'hooks/use-toast': { toast() {}, useToast: () => ({ toast() {} }) },
+    },
+  })
+  const wsMod = loader.load(WS_HOOK_PATH)
+  let latest = null
+  function HookHost() {
+    latest = wsMod.useDecksterWebSocketV2({
+      autoConnect: false,
+      existingSessionId: sessionId,
+      reconnectOnError: false,
+    })
+    return React.createElement('div')
+  }
+  const root = new Root()
+  root.setElement(React.createElement(HookHost))
+  root.flush()
+  await settle(4)
+  return {
+    get state() { return latest },
+    flush: async () => { root.flush(); await settle(4); root.flush() },
+    unmount: () => root.unmount(),
+  }
+}
+
+console.log('Piece 062 Studio offline proof suite (CA2-2565 + returning stage-6 sessions)')
 
 // ============================================================================
-// 1. PresentationViewer: Version History V2 under Show & no legacy mount
+// 1. PresentationViewer: both switches ON, clean finished menu, & legacy mount
 // ============================================================================
-console.log('1. PresentationViewer Show menu & unreachable legacy mount removal')
+console.log('1. PresentationViewer Show menu, switch matrix (vs 7ef141be), & legacy mount removal')
 
-await check('flag ON: finished deck puts Version History V2 under Show and NEVER offers Custom or Strawman switcher', () => {
+await check('both switches ON: finished deck (activeVersion=final) puts ONLY Version history under Show and suppresses Custom/Strawman/Switch version in BOTH shells', () => {
   const renderToolbar = compileViewerToolbar()
+  const bothOnEnv = {
+    NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2: 'true',
+    NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED: 'true',
+  }
 
-  // Studio shell finished deck with BOTH strawmanPreviewUrl and finalPresentationUrl
-  const studioFinished = renderToolbar({
-    STUDIO_VERSION_HISTORY_V2_ENABLED: true,
-    studioShell: true,
-    activeVersion: 'final',
-    strawmanPreviewUrl: `${VIEWER_ORIGIN}/p/deck-strawman`,
-    finalPresentationUrl: `${VIEWER_ORIGIN}/p/deck-final`,
-    approvedIframeNavigationUrl: `${VIEWER_ORIGIN}/p/deck-final`,
-  })
-  const showMenu = findAllNodes(studioFinished.tree, (n) => n.props?.['data-studio-authoring-menu'] === 'show')[0]
-  assert.ok(showMenu, 'Show dropdown menu must render')
-  const showText = treeText(showMenu)
-  assert.ok(showText.includes('Version history'), `Show menu on finished deck must offer "Version history", got: ${showText}`)
-  assert.equal(showText.includes('Custom'), false, `Show menu on finished deck must NOT offer Custom, got: ${showText}`)
-  assert.equal(showText.includes('Strawman'), false, `Show menu on finished deck must NOT offer Strawman, got: ${showText}`)
+  for (const studioShell of [true, false]) {
+    const res = renderToolbar({
+      env: bothOnEnv,
+      studioShell,
+      activeVersion: 'final',
+      strawmanPreviewUrl: `${VIEWER_ORIGIN}/p/deck-strawman`,
+      finalPresentationUrl: `${VIEWER_ORIGIN}/p/deck-final`,
+      approvedIframeNavigationUrl: `${VIEWER_ORIGIN}/p/deck-final`,
+    })
+    const summary = summarizeToolbarVersionControls(res.tree)
+    assert.equal(summary.hasShowVersionHistory, true, `studioShell=${studioShell}: Show menu on finished deck must offer "Version history"`)
+    assert.equal(summary.hasShowFinalAction, false, `studioShell=${studioShell}: ordinary final view must NOT render returning "Final" action`)
+    assert.equal(summary.hasCustom, false, `studioShell=${studioShell}: finished deck must NOT offer Custom`)
+    assert.equal(summary.hasStrawman, false, `studioShell=${studioShell}: finished deck must NOT offer Strawman`)
+    assert.equal(summary.hasVersionLabel, false, `studioShell=${studioShell}: finished deck must NOT render Version label`)
+    assert.equal(summary.hasClassicSwitchButton, false, `studioShell=${studioShell}: finished deck must NOT render Switch version button`)
 
-  const vhItem = findAllNodes(showMenu, (n) => n.type === 'DropdownMenuItem' && treeText(n).includes('Version history'))[0]
-  assert.ok(vhItem, 'Version history DropdownMenuItem must exist under Show')
-  assert.equal(typeof vhItem.props.onSelect, 'function', 'Version history item must wire onSelect')
-  vhItem.props.onSelect()
-  assert.equal(studioFinished.versionHistoryV2Open, true, 'clicking Show -> Version history must open Version History V2')
-  assert.equal(studioFinished.calls.some(([name]) => name === 'onVersionSwitch'), false, 'must NEVER call onVersionSwitch')
+    const showMenu = findShowDropdown(res.tree)
+    const vhItem = findAllNodes(showMenu, (n) => n.type === 'DropdownMenuItem' && treeText(n).trim() === 'Version history')[0]
+    assert.ok(vhItem && typeof vhItem.props.onSelect === 'function', 'Version history item must wire onSelect')
+    vhItem.props.onSelect()
+    assert.equal(res.versionHistoryV2Open, true, 'clicking Show -> Version history must open Version History V2')
+    assert.equal(res.calls.some(([name]) => name === 'onVersionSwitch'), false, 'must NEVER call onVersionSwitch')
+  }
 
-  // Non-studioShell finished deck must also offer Version history under Show and suppress Custom/Strawman switcher
-  const classicFinished = renderToolbar({
-    STUDIO_VERSION_HISTORY_V2_ENABLED: true,
-    studioShell: false,
-    activeVersion: 'final',
-    strawmanPreviewUrl: `${VIEWER_ORIGIN}/p/deck-strawman`,
-    finalPresentationUrl: `${VIEWER_ORIGIN}/p/deck-final`,
-    approvedIframeNavigationUrl: `${VIEWER_ORIGIN}/p/deck-final`,
-  })
-  const classicText = treeText(classicFinished.tree)
-  assert.ok(classicText.includes('Version history'), 'classic Show menu must offer Version history when flag ON')
-  assert.equal(classicText.includes('Strawman'), false, 'classic finished deck must NOT show Strawman switcher when flag ON')
-  assert.equal(classicText.includes('Custom'), false, 'classic finished deck must NOT show Custom switcher when flag ON')
-
-  // Loaded manual/blank deck (no finalPresentationUrl) also gets Version history under Show when flag ON
+  // Loaded manual/blank deck (no finalPresentationUrl) exposes Version history under Show and NO returning Final action
   const manualDeck = renderToolbar({
-    STUDIO_VERSION_HISTORY_V2_ENABLED: true,
+    env: bothOnEnv,
     studioShell: true,
     activeVersion: 'blank',
     strawmanPreviewUrl: null,
     finalPresentationUrl: null,
     approvedIframeNavigationUrl: `${VIEWER_ORIGIN}/p/deck-blank`,
   })
-  const manualShow = findAllNodes(manualDeck.tree, (n) => n.props?.['data-studio-authoring-menu'] === 'show')[0]
-  assert.ok(treeText(manualShow).includes('Version history'), 'loaded manual deck must also expose Version history under Show')
+  const manualSummary = summarizeToolbarVersionControls(manualDeck.tree)
+  assert.equal(manualSummary.hasShowVersionHistory, true, 'loaded manual deck exposes Version history under Show')
+  assert.equal(manualSummary.hasShowFinalAction, false, 'manual deck without finalPresentationUrl must NOT show Final action')
 
-  // Pre-final strawman preview (finalPresentationUrl null) still allows Version history without breaking strawman view
-  const preFinal = renderToolbar({
-    STUDIO_VERSION_HISTORY_V2_ENABLED: true,
+  // Pre-final strawman preview (finalPresentationUrl null) leaves pre-final switcher untouched and NO returning Final action
+  for (const studioShell of [true, false]) {
+    const preFinal = renderToolbar({
+      env: bothOnEnv,
+      studioShell,
+      activeVersion: 'strawman',
+      strawmanPreviewUrl: `${VIEWER_ORIGIN}/p/deck-strawman`,
+      finalPresentationUrl: null,
+      approvedIframeNavigationUrl: `${VIEWER_ORIGIN}/p/deck-strawman`,
+    })
+    const preSummary = summarizeToolbarVersionControls(preFinal.tree)
+    assert.equal(preSummary.hasShowVersionHistory, true, `studioShell=${studioShell}: pre-final loaded deck exposes Version history`)
+    assert.equal(preSummary.hasStrawman, true, `studioShell=${studioShell}: pre-final strawman keeps Strawman switcher until final exists`)
+    assert.equal(preSummary.hasShowFinalAction, false, `studioShell=${studioShell}: pre-final deck must NOT render Final action`)
+    if (!studioShell) assert.equal(preSummary.hasClassicSwitchButton, true, 'classic pre-final keeps Switch version button')
+  }
+
+  // Partial artifact leaves partial switcher untouched and NO returning Final action
+  for (const studioShell of [true, false]) {
+    const partial = renderToolbar({
+      env: bothOnEnv,
+      studioShell,
+      studioPartialArtifact: true,
+      activeVersion: 'strawman',
+      strawmanPreviewUrl: `${VIEWER_ORIGIN}/p/deck-strawman`,
+      finalPresentationUrl: `${VIEWER_ORIGIN}/p/deck-final`,
+      approvedIframeNavigationUrl: `${VIEWER_ORIGIN}/p/deck-strawman`,
+    })
+    const partialSummary = summarizeToolbarVersionControls(partial.tree)
+    assert.equal(partialSummary.hasShowFinalAction, studioShell, `studioShell=${studioShell}: partial keeps existing switcher untouched`)
+    assert.equal(partialSummary.hasCustom && partialSummary.hasStrawman, true, `studioShell=${studioShell}: partial keeps Custom/Strawman switcher untouched`)
+    assert.equal(
+      findAllNodes(findShowDropdown(partial.tree), (n) => n.props?.['data-studio-show-final-version'] === 'true').length,
+      0,
+      'partial artifact must NEVER render returning Final shortcut',
+    )
+  }
+
+  // Invalid / unapproved finalPresentationUrl or LAYOUT_URL_CONFIG_ERROR or !viewerIsReady must NEVER render returning Final action
+  for (const badFinal of [null, '', '   ', 'javascript:alert(1)', 'https://unapproved.example.invalid/p/deck-final']) {
+    const badRes = renderToolbar({
+      env: bothOnEnv,
+      studioShell: true,
+      activeVersion: 'blank',
+      strawmanPreviewUrl: `${VIEWER_ORIGIN}/p/deck-strawman`,
+      finalPresentationUrl: badFinal,
+      approvedIframeNavigationUrl: `${VIEWER_ORIGIN}/p/deck-blank`,
+    })
+    assert.equal(
+      findAllNodes(findShowDropdown(badRes.tree), (n) => n.props?.['data-studio-show-final-version'] === 'true').length,
+      0,
+      `invalid finalPresentationUrl (${String(badFinal)}) must NOT render returning Final action`,
+    )
+  }
+  const notReady = renderToolbar({
+    env: bothOnEnv,
     studioShell: true,
-    activeVersion: 'strawman',
+    viewerIsReady: false,
+    activeVersion: 'blank',
     strawmanPreviewUrl: `${VIEWER_ORIGIN}/p/deck-strawman`,
-    finalPresentationUrl: null,
-    approvedIframeNavigationUrl: `${VIEWER_ORIGIN}/p/deck-strawman`,
+    finalPresentationUrl: `${VIEWER_ORIGIN}/p/deck-final`,
+    approvedIframeNavigationUrl: `${VIEWER_ORIGIN}/p/deck-blank`,
   })
-  const preFinalShow = findAllNodes(preFinal.tree, (n) => n.props?.['data-studio-authoring-menu'] === 'show')[0]
-  assert.ok(treeText(preFinalShow).includes('Version history'), 'pre-final loaded deck exposes Version history under Show')
-  assert.ok(treeText(preFinalShow).includes('Strawman'), 'pre-final strawman keeps Strawman option until final deck exists')
+  assert.equal(summarizeToolbarVersionControls(notReady.tree).hasShowVersionHistory, false, 'viewerIsReady=false hides Show Version history')
+  assert.equal(
+    findAllNodes(findShowDropdown(notReady.tree), (n) => n.props?.['data-studio-show-final-version'] === 'true').length,
+    0,
+    'viewerIsReady=false hides returning Final action',
+  )
 })
 
-await check('unreachable legacy VersionHistoryPanel mount and import are removed from PresentationViewer while VersionHistoryPanelV2 stays intact', () => {
+await check('CA2-2565 PresentationViewer switch matrix vs 7ef141be: V2 ON + SAFE_REFINE OFF/nonliteral, both OFF, and SAFE_REFINE ON without V2 ALL match 7ef141be in both shells', () => {
+  const renderCur = compileViewerToolbar(readFile(VIEWER_PATH))
+  const renderUat = compileViewerToolbar(gitShow(UAT_BASELINE_COMMIT, VIEWER_PATH))
+
+  const offEnvs = [
+    // V2 ON + SAFE_REFINE OFF & nonliteral values (CA2-2565 #1 & #3: must match 7ef141be!)
+    ...NONLITERAL_FLAG_VALUES.map((sr) => ({
+      label: `V2=true, SAFE_REFINE=${String(sr)}`,
+      env: { NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2: 'true', ...(sr !== undefined ? { NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED: sr } : {}) },
+    })),
+    // Both OFF
+    { label: 'both unset', env: {} },
+    { label: 'both false', env: { NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2: 'false', NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED: 'false' } },
+    // SAFE_REFINE ON without V2 (unset / false / nonliteral V2)
+    ...NONLITERAL_FLAG_VALUES.map((v2) => ({
+      label: `V2=${String(v2)}, SAFE_REFINE=true`,
+      env: { ...(v2 !== undefined ? { NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2: v2 } : {}), NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED: 'true' },
+    })),
+  ]
+
+  for (const { label, env } of offEnvs) {
+    for (const studioShell of [true, false]) {
+      for (const activeVersion of ['final', 'blank', 'strawman']) {
+        const props = {
+          env,
+          studioShell,
+          activeVersion,
+          strawmanPreviewUrl: `${VIEWER_ORIGIN}/p/deck-strawman`,
+          finalPresentationUrl: `${VIEWER_ORIGIN}/p/deck-final`,
+          approvedIframeNavigationUrl: `${VIEWER_ORIGIN}/p/deck-${activeVersion}`,
+        }
+        const curSummary = summarizeToolbarVersionControls(renderCur(props).tree)
+        const uatSummary = summarizeToolbarVersionControls(renderUat(props).tree)
+        assert.deepEqual(
+          curSummary,
+          uatSummary,
+          `CA2-2565 parity mismatch vs 7ef141be (${label}, studioShell=${studioShell}, activeVersion=${activeVersion})`,
+        )
+        assert.equal(curSummary.hasShowVersionHistory, false, `${label}: Show -> Version history must be absent`)
+        assert.equal(curSummary.hasCustom && curSummary.hasStrawman, true, `${label}: old switcher must stay present`)
+        if (studioShell) assert.equal(curSummary.hasVersionLabel, true, `${label}: Studio shell keeps Version label`)
+        else assert.equal(curSummary.hasClassicSwitchButton, true, `${label}: classic shell keeps Switch version button`)
+      }
+    }
+  }
+})
+
+await check('unreachable legacy VersionHistoryPanel mount and import are removed (ungated per CA2-2565 #2) while VersionHistoryPanelV2 & V2 bridge stay intact on V2 alone', () => {
   const viewerSrc = readFile(VIEWER_PATH)
   assert.equal(/<VersionHistoryPanel(?![A-Za-z0-9_])/.test(viewerSrc), false, 'unreachable legacy <VersionHistoryPanel> mount must be removed')
   assert.equal(viewerSrc.includes("from './version-history-panel'"), false, 'unused legacy VersionHistoryPanel import must be removed')
   assert.ok(viewerSrc.includes('<VersionHistoryPanelV2 '), 'VersionHistoryPanelV2 mount must remain intact')
   assert.ok(
+    viewerSrc.includes('if (!STUDIO_VERSION_HISTORY_V2_ENABLED || !VIEWER_ORIGIN || LAYOUT_URL_CONFIG_ERROR) return // VERSION-HISTORY-V2'),
+    'versionHistoryBridge registration must remain gated on V2 alone',
+  )
+  assert.ok(
     viewerSrc.includes('building={studioBuildGuardEnabled ? buildMutating : Boolean(isGenerating)} buildingReason={studioBuildGuardEnabled ? BUILD_MUTATING_REASON : undefined} canRestore={studioBuildGuardEnabled ? () => !isBuildMutatingRef.current : undefined}'),
     '054 build-guard props on VersionHistoryPanelV2 must remain intact',
   )
   assert.ok(fs.existsSync(path.join(repo, 'components/version-history-panel.tsx')), 'legacy component file itself stays untouched')
+
+  // Profile menu Version history stays on V2 alone even with SAFE_REFINE OFF
+  const profileMenuSrc = readFile('components/user-profile-menu.tsx')
+  assert.equal(profileMenuSrc.includes('NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED'), false, 'profile menu must stay on V2 alone')
 })
 
-await check('CA2-2427 OFF parity on PresentationViewer: flag OFF preserves exact Show menu Version switcher and renders zero Show Version history item', () => {
+// ============================================================================
+// 2. Returning stage-6 sessions (REPAIR-GEMINI-C L29-32)
+// ============================================================================
+console.log('2. Returning stage-6 sessions (3 distinct URLs/IDs, Custom & Strawman, both shells)')
+
+await check('REPAIR-GEMINI-C: returning stage-6 session saved under Custom (blank) and Strawman exposes ONLY Final beside Version history in BOTH shells, switches once with 0 restores, hides Final once active, and binds history to finished deck', async () => {
+  const CUSTOM_ID = 'deck-custom-062-distinct'
+  const STRAWMAN_ID = 'deck-strawman-062-distinct'
+  const FINAL_ID = 'deck-final-062-distinct'
+  const CUSTOM_URL = `${VIEWER_ORIGIN}/p/${CUSTOM_ID}`
+  const STRAWMAN_URL = `${VIEWER_ORIGIN}/p/${STRAWMAN_ID}`
+  const FINAL_URL = `${VIEWER_ORIGIN}/p/${FINAL_ID}`
+
+  const versionsByUrl = {
+    [CUSTOM_URL]: {
+      currentVersionId: 'v_custom_cur',
+      versions: [{ version_id: 'v_custom_cur', created_at: '2027-01-02T09:00:00.000Z', created_by: 'user', change_summary: 'Custom blank deck draft' }],
+    },
+    [STRAWMAN_URL]: {
+      currentVersionId: 'v_strawman_cur',
+      versions: [{ version_id: 'v_strawman_cur', created_at: '2027-01-02T09:30:00.000Z', created_by: 'user', change_summary: 'Strawman preview draft' }],
+    },
+    [FINAL_URL]: {
+      currentVersionId: 'v_final_after',
+      versions: [
+        { version_id: 'v_final_after', created_at: '2027-01-02T10:30:00.000Z', created_by: 'user', change_summary: 'Finished deck refined slide 2' },
+        { version_id: 'v_final_before', created_at: '2027-01-02T10:29:15.000Z', created_by: 'user', change_summary: 'Before Refine · slide 2 · final062' },
+      ],
+    },
+  }
+
   const renderToolbar = compileViewerToolbar()
-  const offFinished = renderToolbar({
-    STUDIO_VERSION_HISTORY_V2_ENABLED: false,
-    studioShell: true,
-    activeVersion: 'final',
-    strawmanPreviewUrl: `${VIEWER_ORIGIN}/p/deck-strawman`,
-    finalPresentationUrl: `${VIEWER_ORIGIN}/p/deck-final`,
-    approvedIframeNavigationUrl: `${VIEWER_ORIGIN}/p/deck-final`,
-  })
-  const showMenu = findAllNodes(offFinished.tree, (n) => n.props?.['data-studio-authoring-menu'] === 'show')[0]
-  const showText = treeText(showMenu)
-  assert.equal(showText.includes('Version history'), false, 'flag OFF must NOT render Version history under Show')
-  assert.ok(showText.includes('Custom') && showText.includes('Strawman') && showText.includes('Final'), 'flag OFF must keep exact pre-062 Show Version switcher')
+  const bothOnEnv = {
+    NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2: 'true',
+    NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED: 'true',
+  }
 
-  const classicOff = renderToolbar({
-    STUDIO_VERSION_HISTORY_V2_ENABLED: false,
-    studioShell: false,
-    activeVersion: 'final',
-    strawmanPreviewUrl: `${VIEWER_ORIGIN}/p/deck-strawman`,
-    finalPresentationUrl: `${VIEWER_ORIGIN}/p/deck-final`,
-    approvedIframeNavigationUrl: `${VIEWER_ORIGIN}/p/deck-final`,
-  })
-  const classicOffText = treeText(classicOff.tree)
-  assert.equal(classicOffText.includes('Version history'), false, 'classic flag OFF must NOT render Version history')
-  assert.ok(classicOffText.includes('Strawman') && classicOffText.includes('Custom'), 'classic flag OFF must preserve switcher')
+  for (const savedVersion of ['blank', 'strawman']) {
+    for (const studioShell of [true, false]) {
+      const hook = await mountRealWsHook({ sessionId: `sess-062-${savedVersion}-${studioShell ? 'studio' : 'classic'}` })
+      const expectedInitialUrl = savedVersion === 'blank' ? CUSTOM_URL : STRAWMAN_URL
+      const expectedInitialId = savedVersion === 'blank' ? CUSTOM_ID : STRAWMAN_ID
+
+      // Restore stage-6 session with 3 DISTINCT URLs/IDs saved under Custom ('blank') or Strawman ('strawman')
+      hook.state.restoreMessages([], {
+        deckOwnerSessionId: `sess-062-${savedVersion}-${studioShell ? 'studio' : 'classic'}`,
+        currentStage: 6,
+        activeVersion: savedVersion,
+        presentationUrl: expectedInitialUrl,
+        presentationId: expectedInitialId,
+        blankPresentationUrl: CUSTOM_URL,
+        blankPresentationId: CUSTOM_ID,
+        strawmanPreviewUrl: STRAWMAN_URL,
+        strawmanPresentationId: STRAWMAN_ID,
+        finalPresentationUrl: FINAL_URL,
+        finalPresentationId: FINAL_ID,
+        isBlankPresentation: savedVersion === 'blank',
+        slideCount: 6,
+        slideStructure: null,
+      })
+      await hook.flush()
+
+      // Hook deliberately preserves the returning user's saved choice (no automatic navigation!)
+      assert.equal(hook.state.activeVersion, savedVersion, `hook must preserve returning stage-6 activeVersion=${savedVersion}`)
+      assert.equal(hook.state.presentationUrl, expectedInitialUrl, `hook must display saved ${savedVersion} deck URL`)
+      assert.equal(hook.state.presentationId, expectedInitialId, `hook must display saved ${savedVersion} deck ID`)
+      assert.equal(hook.state.finalPresentationUrl, FINAL_URL, 'hook must retain distinct finalPresentationUrl')
+      assert.equal(hook.state.finalPresentationId, FINAL_ID, 'hook must retain distinct finalPresentationId')
+
+      const world = createInteractiveVersionHistoryWorld({
+        env: bothOnEnv,
+        versionsByUrl,
+        initialIframeSrc: hook.state.presentationUrl,
+      })
+      const switchCalls = []
+      const onVersionSwitch = (v) => {
+        switchCalls.push(v)
+        hook.state.switchVersion(v)
+      }
+
+      // Render toolbar BEFORE selecting Final
+      const before = renderToolbar({
+        env: bothOnEnv,
+        studioShell,
+        activeVersion: hook.state.activeVersion,
+        strawmanPreviewUrl: hook.state.strawmanPreviewUrl,
+        finalPresentationUrl: hook.state.finalPresentationUrl,
+        approvedIframeNavigationUrl: hook.state.presentationUrl,
+        onVersionSwitch,
+      })
+      const beforeSummary = summarizeToolbarVersionControls(before.tree)
+      assert.equal(beforeSummary.hasShowVersionHistory, true, `[${savedVersion}/${studioShell}] Show must include Version history`)
+      assert.equal(beforeSummary.hasCustom, false, `[${savedVersion}/${studioShell}] must NOT render old Custom option`)
+      assert.equal(beforeSummary.hasStrawman, false, `[${savedVersion}/${studioShell}] must NOT render old Strawman option`)
+      assert.equal(beforeSummary.hasVersionLabel, false, `[${savedVersion}/${studioShell}] must NOT render old Version section label`)
+      assert.equal(beforeSummary.hasClassicSwitchButton, false, `[${savedVersion}/${studioShell}] must NOT render old Switch version button`)
+
+      const showMenuBefore = findShowDropdown(before.tree)
+      const finalItems = findAllNodes(showMenuBefore, (n) => n.type === 'DropdownMenuItem' && treeText(n).trim() === 'Final')
+      assert.equal(finalItems.length, 1, `[${savedVersion}/${studioShell}] Show menu must expose EXACTLY ONE "Final" action, got items=${JSON.stringify(beforeSummary.showItems)}`)
+      const finalItem = finalItems[0]
+      assert.equal(treeText(finalItem).trim(), 'Final', 'no new words — exact existing label "Final"')
+      const triggerFinal = finalItem.props.onSelect ?? finalItem.props.onClick
+      assert.equal(typeof triggerFinal, 'function', 'Final action must wire onSelect/onClick')
+      assert.equal(switchCalls.length, 0, 'no automatic switch before selecting Final')
+      assert.equal(world.posted.length, 0, 'no automatic viewer commands before selecting Final')
+
+      // Select "Final" -> exactly 1 switch, 0 restore requests
+      triggerFinal()
+      await hook.flush()
+
+      assert.deepEqual(switchCalls, ['final'], `[${savedVersion}/${studioShell}] selecting Final must call onVersionSwitch('final') exactly once`)
+      assert.equal(hook.state.activeVersion, 'final', `[${savedVersion}/${studioShell}] activeVersion must become 'final'`)
+      assert.equal(hook.state.presentationUrl, FINAL_URL, `[${savedVersion}/${studioShell}] viewer must switch to distinct finished deck URL`)
+      assert.equal(hook.state.presentationId, FINAL_ID, `[${savedVersion}/${studioShell}] viewer must switch to distinct finished deck ID`)
+      assert.equal(
+        world.posted.filter((p) => p.msg.action === 'restoreVersion' || p.msg.action === 'forceSave').length,
+        0,
+        'switching to Final must send ZERO restore or forceSave requests',
+      )
+
+      // Once 'final' is active, hide the Final action and keep ONLY Version history in Show
+      const after = renderToolbar({
+        env: bothOnEnv,
+        studioShell,
+        activeVersion: hook.state.activeVersion,
+        strawmanPreviewUrl: hook.state.strawmanPreviewUrl,
+        finalPresentationUrl: hook.state.finalPresentationUrl,
+        approvedIframeNavigationUrl: hook.state.presentationUrl,
+        onVersionSwitch,
+      })
+      const afterSummary = summarizeToolbarVersionControls(after.tree)
+      assert.equal(afterSummary.hasShowVersionHistory, true, `[${savedVersion}/${studioShell}] after switch, Show keeps Version history`)
+      assert.equal(afterSummary.hasShowFinalAction, false, `[${savedVersion}/${studioShell}] once final is active, Final action MUST be hidden`)
+      assert.equal(afterSummary.hasCustom || afterSummary.hasStrawman || afterSummary.hasVersionLabel || afterSummary.hasClassicSwitchButton, false, 'no three-way menu after switch')
+
+      // Update iframe src as PresentationViewer does on presentationUrl change, then open VersionHistoryPanelV2
+      world.iframe.src = hook.state.presentationUrl
+      let vhOpen = false
+      const vhRoot = new Root()
+      function VhHost({ isOpen, deckKey }) {
+        const iframeRef = React.useRef(world.iframe)
+        return React.createElement(world.VersionHistoryPanelV2, {
+          isOpen,
+          onClose: () => { vhOpen = false },
+          iframeRef,
+          viewerOrigin: VIEWER_ORIGIN,
+          deckKey,
+          studio: studioShell,
+        })
+      }
+      vhRoot.setElement(React.createElement(VhHost, { isOpen: false, deckKey: expectedInitialUrl }))
+      vhRoot.flush()
+      // Viewer switches to finished deck URL, then user opens Version history
+      vhOpen = true
+      vhRoot.setElement(React.createElement(VhHost, { isOpen: vhOpen, deckKey: hook.state.presentationUrl }))
+      vhRoot.flush()
+      await settle(8)
+      vhRoot.flush()
+
+      const listPosts = world.posted.filter((p) => p.msg.action === 'getVersionHistory')
+      assert.equal(listPosts.length, 1, 'opening Version history after switch queries getVersionHistory once')
+      assert.equal(listPosts[0].iframeSrc, FINAL_URL, 'history must be bound to the finished deck URL')
+      const dialog = hostNodes(vhRoot.tree).find((n) => n.props?.role === 'dialog' && n.props?.['aria-label'] === 'Version history')
+      assert.ok(dialog, 'VersionHistoryPanelV2 dialog must open for finished deck')
+      const dialogText = textOf(dialog)
+      assert.ok(dialogText.includes('Before Refine · slide 2 · final062'), 'history must show finished deck versions')
+      assert.equal(dialogText.includes('Custom blank deck draft'), false, 'history must NOT show Custom deck versions')
+      assert.equal(dialogText.includes('Strawman preview draft'), false, 'history must NOT show Strawman deck versions')
+      assert.equal(world.posted.filter((p) => p.msg.action === 'restoreVersion').length, 0, 'opening history sends 0 restoreVersion requests')
+
+      // Confirm full-deck warning & createBackup: true still intact on the finished deck
+      const rowRestore = hostNodes(dialog).find((n) => n.type === 'button' && textOf(n).trim() === 'Restore')
+      assert.ok(rowRestore, 'Restore button on previous finished-deck version must exist')
+      rowRestore.props.onClick()
+      vhRoot.flush()
+      assert.ok(
+        textOf(hostNodes(vhRoot.tree).find((n) => n.props?.role === 'dialog')).includes(
+          'Restore this version? Your current deck is saved as a new version first, so you can come back to it.',
+        ),
+        'full-deck warning must stay intact after switching to finished deck',
+      )
+      const confirmBtn = hostNodes(vhRoot.tree).find((n) => n.type === 'button' && textOf(n).trim() === 'Restore this version')
+      await confirmBtn.props.onClick()
+      await settle(8)
+      const restoreMsg = world.posted.find((p) => p.msg.action === 'restoreVersion')?.msg
+      assert.ok(restoreMsg, 'confirmed restore must dispatch restoreVersion')
+      assert.deepEqual(
+        JSON.parse(JSON.stringify(restoreMsg.params)),
+        { versionId: 'v_final_before', createBackup: true, reload: true },
+        'finished-deck restore must keep createBackup: true and reload: true',
+      )
+
+      vhRoot.unmount()
+      hook.unmount()
+    }
+  }
+
+  // Runtime blank activeVersion values ("" and null) also expose the single Final action in both shells
+  for (const blankVal of ['', null]) {
+    for (const studioShell of [true, false]) {
+      const res = renderToolbar({
+        env: bothOnEnv,
+        studioShell,
+        activeVersion: blankVal,
+        strawmanPreviewUrl: STRAWMAN_URL,
+        finalPresentationUrl: FINAL_URL,
+        approvedIframeNavigationUrl: CUSTOM_URL,
+      })
+      const summary = summarizeToolbarVersionControls(res.tree)
+      assert.equal(summary.hasShowFinalAction, true, `activeVersion=${String(blankVal)} studioShell=${studioShell}: Final action must render`)
+      assert.equal(summary.hasCustom || summary.hasStrawman || summary.hasVersionLabel || summary.hasClassicSwitchButton, false, 'no old switcher')
+    }
+  }
 })
 
 // ============================================================================
-// 2. AddSlideV2Panel success panels -> versionHistoryBridge -> VersionHistoryPanelV2
+// 3. AddSlideV2Panel success panels -> versionHistoryBridge -> VersionHistoryPanelV2
 // ============================================================================
-console.log('2. AddSlideV2Panel success panels wired via versionHistoryBridge')
+console.log('3. AddSlideV2Panel success panels wired via versionHistoryBridge & CA2-2565 flag gate')
 
-await check('AddSlideV2Panel flag ON: Regenerate & Add-Slide success panels render "Restore previous deck" opening VersionHistoryPanelV2 with full-deck confirm & createBackup:true', async () => {
+await check('AddSlideV2Panel both switches ON: Regenerate & Add-Slide success panels render "Restore previous deck" opening VersionHistoryPanelV2 with full-deck confirm & createBackup:true', async () => {
   const world = createInteractiveVersionHistoryWorld({
     env: {
       NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2: 'true',
+      NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED: 'true',
       NEXT_PUBLIC_STUDIO_ADD_SLIDE_V2_ENABLED_OPTIONS: 'all,regenerate',
     },
   })
@@ -611,9 +1021,9 @@ await check('AddSlideV2Panel flag ON: Regenerate & Add-Slide success panels rend
   const regenBanner = hostNodes(root.tree).find((n) => String(n.props?.className || '').includes('asv2-regenerated'))
   assert.ok(regenBanner, 'Regenerated success banner must render')
   const restoreBtn = hostNodes(regenBanner).find((n) => n.type === 'button' && textOf(n).trim() === 'Restore previous deck')
-  assert.ok(restoreBtn, 'Regenerated success banner must render exact "Restore previous deck" link when flag ON')
+  assert.ok(restoreBtn, 'Regenerated success banner must render exact "Restore previous deck" link when both switches ON')
 
-  // Clicking opens VersionHistoryPanelV2 dialog via versionHistoryBridge!
+  // Clicking opens VersionHistoryPanelV2 dialog via versionHistoryBridge
   restoreBtn.props.onClick()
   root.flush()
   await settle(8)
@@ -635,7 +1045,6 @@ await check('AddSlideV2Panel flag ON: Regenerate & Add-Slide success panels rend
   )
   const confirmBtn = hostNodes(root.tree).find((n) => n.type === 'button' && textOf(n).trim() === 'Restore this version')
   assert.ok(confirmBtn, 'Restore this version confirm button must exist')
-  // Simulate pending canvas edit so flushViewerBeforeRestore exercises forceSave before restoreVersion
   world.fakeWindow.dispatchMessage({
     origin: VIEWER_ORIGIN,
     source: world.iframe.contentWindow,
@@ -672,7 +1081,7 @@ await check('AddSlideV2Panel flag ON: Regenerate & Add-Slide success panels rend
   const addedBanner = hostNodes(root.tree).find((n) => n.props?.['data-add-slide-status'] === 'added')
   assert.ok(addedBanner, 'Add-Slide success banner must render')
   const addRestoreBtn = hostNodes(addedBanner).find((n) => n.type === 'button' && textOf(n).trim() === 'Restore previous deck')
-  assert.ok(addRestoreBtn, 'Add-Slide success banner must render "Restore previous deck" when flag ON')
+  assert.ok(addRestoreBtn, 'Add-Slide success banner must render "Restore previous deck" when both switches ON')
   addRestoreBtn.props.onClick()
   root.flush()
   await settle(6)
@@ -694,11 +1103,24 @@ await check('AddSlideV2Panel flag ON: Regenerate & Add-Slide success panels rend
   root.unmount()
 })
 
-await check('AddSlideV2Panel CA2-2427 OFF parity (unset / false / 1 / TRUE): renders ZERO "Restore previous deck" link', async () => {
-  for (const val of [undefined, 'false', '1', 'TRUE']) {
+await check('AddSlideV2Panel CA2-2565 & CA2-2427 OFF matrix (V2 ON + SAFE_REFINE OFF/nonliteral, both OFF, SAFE_REFINE ON without V2): ZERO links AND ZERO bridge subscriptions', async () => {
+  const cases = [
+    ...NONLITERAL_FLAG_VALUES.map((sr) => ({ label: `V2=true, SR=${String(sr)}`, v2: 'true', sr })),
+    { label: 'both unset', v2: undefined, sr: undefined },
+    { label: 'both false', v2: 'false', sr: 'false' },
+    ...NONLITERAL_FLAG_VALUES.map((v2) => ({ label: `V2=${String(v2)}, SR=true`, v2, sr: 'true' })),
+  ]
+  for (const { label, v2, sr } of cases) {
     const env = { NEXT_PUBLIC_STUDIO_ADD_SLIDE_V2_ENABLED_OPTIONS: 'all,regenerate' }
-    if (val !== undefined) env.NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2 = val
+    if (v2 !== undefined) env.NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2 = v2
+    if (sr !== undefined) env.NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED = sr
     const world = createInteractiveVersionHistoryWorld({ env })
+    let subscribeCalls = 0
+    const origSubscribe = world.vhLib.versionHistoryBridge.subscribe
+    world.vhLib.versionHistoryBridge.subscribe = (listener) => {
+      subscribeCalls += 1
+      return origSubscribe(listener)
+    }
     const { AddSlideV2Panel } = world.loader.load(ADD_SLIDE_V2_PATH)
     const addLib = world.loader.load('lib/studio-add-slide-v2.ts')
     const unregister = world.vhLib.versionHistoryBridge.register(() => {})
@@ -742,13 +1164,15 @@ await check('AddSlideV2Panel CA2-2427 OFF parity (unset / false / 1 / TRUE): ren
     const root = new Root()
     root.setElement(React.createElement(Host, { tickN: 0 }))
     root.flush()
+    assert.equal(subscribeCalls, 0, `AddSlideV2Panel (${label}) must register ZERO versionHistoryBridge subscriptions`)
+
     const textarea = hostNodes(root.tree).find((n) => n.type === 'textarea')
     textarea.props.onChange({ target: { value: 'New slide' } })
     root.flush()
     await hostNodes(root.tree).find((n) => n.type === 'button' && String(n.props?.className || '').includes('asv2-generate')).props.onClick()
     root.flush()
     await settle(4)
-    assert.equal(textOf(root.tree).includes('Restore previous deck'), false, `Add-Slide OFF (${String(val)}) must NOT render link`)
+    assert.equal(textOf(root.tree).includes('Restore previous deck'), false, `Add-Slide OFF (${label}) must NOT render link`)
 
     hostNodes(root.tree).find((n) => n.type === 'button' && textOf(n).trim() === 'Regenerate this slide').props.onClick()
     root.flush()
@@ -758,22 +1182,24 @@ await check('AddSlideV2Panel CA2-2427 OFF parity (unset / false / 1 / TRUE): ren
     root.setElement(React.createElement(Host, { tickN: 1 }))
     root.flush()
     await settle(4)
-    assert.equal(textOf(root.tree).includes('Restore previous deck'), false, `Regenerate OFF (${String(val)}) must NOT render link`)
+    assert.equal(textOf(root.tree).includes('Restore previous deck'), false, `Regenerate OFF (${label}) must NOT render link`)
+    assert.equal(subscribeCalls, 0, `AddSlideV2Panel (${label}) must keep ZERO versionHistoryBridge subscriptions`)
     unregister()
     root.unmount()
   }
 })
 
 // ============================================================================
-// 3. SlideGenerationPanel success panel -> versionHistoryBridge -> VersionHistoryPanelV2
+// 4. SlideGenerationPanel success panel -> versionHistoryBridge -> VersionHistoryPanelV2
 // ============================================================================
-console.log('3. SlideGenerationPanel Refine/Compose success panel wired via versionHistoryBridge')
+console.log('4. SlideGenerationPanel Refine/Compose success panel wired via versionHistoryBridge & CA2-2565 flag gate')
 
-await check('SlideGenerationPanel flag ON: sync Refine, async Refine built, and sync Compose render "Restore previous deck" opening VersionHistoryPanelV2 with full-deck confirm & backup', async () => {
-  // 3a) Sync Refine mode
+await check('SlideGenerationPanel both switches ON: sync Refine, async Refine built, and sync Compose render "Restore previous deck" opening VersionHistoryPanelV2 with full-deck confirm & backup', async () => {
+  // 4a) Sync Refine mode
   const syncWorld = createInteractiveVersionHistoryWorld({
     env: {
       NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2: 'true',
+      NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED: 'true',
       NEXT_PUBLIC_STUDIO_V4_SHELL: 'true',
     },
     fetchImpl: async () => ({
@@ -844,10 +1270,11 @@ await check('SlideGenerationPanel flag ON: sync Refine, async Refine built, and 
   assert.ok(textOf(dialog).includes('Before Refine · slide 2 · ab12cd34'))
   syncRoot.unmount()
 
-  // 3b) Async Refine mode: hidden while in-flight, shown once jobEvent.status === 'built'
+  // 4b) Async Refine mode: hidden while in-flight, shown once jobEvent.status === 'built'
   const asyncWorld = createInteractiveVersionHistoryWorld({
     env: {
       NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2: 'true',
+      NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED: 'true',
       NEXT_PUBLIC_STUDIO_V4_SHELL: 'true',
       __ASYNC_SLIDE_COMPOSE__: 'true',
     },
@@ -934,10 +1361,17 @@ await check('SlideGenerationPanel flag ON: sync Refine, async Refine built, and 
   asyncRoot.unmount()
 })
 
-await check('SlideGenerationPanel CA2-2427 OFF parity (unset / false / 1): renders ZERO "Restore previous deck" link', async () => {
-  for (const val of [undefined, 'false', '1']) {
+await check('SlideGenerationPanel CA2-2565 & CA2-2427 OFF matrix (V2 ON + SAFE_REFINE OFF/nonliteral, both OFF, SAFE_REFINE ON without V2): ZERO links AND ZERO bridge subscriptions', async () => {
+  const cases = [
+    ...NONLITERAL_FLAG_VALUES.map((sr) => ({ label: `V2=true, SR=${String(sr)}`, v2: 'true', sr })),
+    { label: 'both unset', v2: undefined, sr: undefined },
+    { label: 'both false', v2: 'false', sr: 'false' },
+    ...NONLITERAL_FLAG_VALUES.map((v2) => ({ label: `V2=${String(v2)}, SR=true`, v2, sr: 'true' })),
+  ]
+  for (const { label, v2, sr } of cases) {
     const env = { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true' }
-    if (val !== undefined) env.NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2 = val
+    if (v2 !== undefined) env.NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2 = v2
+    if (sr !== undefined) env.NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED = sr
     const world = createInteractiveVersionHistoryWorld({
       env,
       fetchImpl: async () => ({
@@ -951,6 +1385,12 @@ await check('SlideGenerationPanel CA2-2427 OFF parity (unset / false / 1): rende
         }),
       }),
     })
+    let subscribeCalls = 0
+    const origSubscribe = world.vhLib.versionHistoryBridge.subscribe
+    world.vhLib.versionHistoryBridge.subscribe = (listener) => {
+      subscribeCalls += 1
+      return origSubscribe(listener)
+    }
     const { SlideGenerationPanel } = world.loader.load(SLIDE_GEN_PANEL_PATH)
     const unregister = world.vhLib.versionHistoryBridge.register(() => {})
     const root = new Root()
@@ -968,6 +1408,8 @@ await check('SlideGenerationPanel CA2-2427 OFF parity (unset / false / 1): rende
       onBuilt() {},
     }))
     root.flush()
+    assert.equal(subscribeCalls, 0, `SlideGenerationPanel (${label}) must register ZERO versionHistoryBridge subscriptions`)
+
     hostNodes(root.tree).find((n) => n.type === 'textarea').props.onChange({ target: { value: 'Refine copy' } })
     root.flush()
     await hostNodes(root.tree).find((n) => n.props?.['data-gen-submit'] === 'true').props.onClick()
@@ -975,18 +1417,19 @@ await check('SlideGenerationPanel CA2-2427 OFF parity (unset / false / 1): rende
     root.flush()
     const resultBox = hostNodes(root.tree).find((n) => n.props?.['data-studio-slide-generation-part'] === 'result')
     assert.ok(resultBox && textOf(resultBox).includes('Updated slide 2.'))
-    assert.equal(textOf(resultBox).includes('Restore previous deck'), false, `SlideGenerationPanel OFF (${String(val)}) must NOT render link`)
+    assert.equal(textOf(resultBox).includes('Restore previous deck'), false, `SlideGenerationPanel OFF (${label}) must NOT render link`)
+    assert.equal(subscribeCalls, 0, `SlideGenerationPanel (${label}) must keep ZERO versionHistoryBridge subscriptions`)
     unregister()
     root.unmount()
   }
 })
 
 // ============================================================================
-// 4. Copy honesty, flag hygiene, scope & strip compatibility
+// 5. Copy honesty, flag hygiene, scope & strip compatibility
 // ============================================================================
-console.log('4. Copy honesty, flag hygiene, scope & strip compatibility')
+console.log('5. Copy honesty, flag hygiene, scope & strip compatibility')
 
-await check('exact wording "Restore previous deck" in both panels, NO one-slide undo promise, flag read only through lib, page.tsx untouched', () => {
+await check('exact wording "Restore previous deck", strict NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED === "true" gate, V2 lib & page.tsx untouched', () => {
   const viewer = readFile(VIEWER_PATH)
   const addV2 = readFile(ADD_SLIDE_V2_PATH)
   const genPanel = readFile(SLIDE_GEN_PANEL_PATH)
@@ -1000,6 +1443,11 @@ await check('exact wording "Restore previous deck" in both panels, NO one-slide 
       false,
       `${rel} must read NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2 via lib/studio-version-history-v2.ts only`,
     )
+    assert.ok(
+      src.includes("process.env.NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED === 'true'") ||
+      src.includes('process.env.NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED === "true"'),
+      `${rel} must gate 062 behavior on strict NEXT_PUBLIC_STUDIO_SAFE_REFINE_ENABLED === 'true'`,
+    )
     assert.equal(
       /\b(undo|revert|restore)\s+(this\s+)?(single\s+|one[- ]?)?slide\b/i.test(src),
       false,
@@ -1007,14 +1455,9 @@ await check('exact wording "Restore previous deck" in both panels, NO one-slide 
     )
   }
 
-  // app/builder/page.tsx MUST stay byte-identical to base 48103823
-  const basePage = execFileSync('git', ['show', `${BASE_COMMIT}:${PAGE_PATH}`], {
-    cwd: repo,
-    env: cleanGitEnv(),
-    encoding: 'utf8',
-    maxBuffer: 1 << 26,
-  })
-  assert.equal(readFile(PAGE_PATH), basePage, 'app/builder/page.tsx must NOT be touched by Piece 062 Studio half')
+  // app/builder/page.tsx and lib/studio-version-history-v2.ts MUST stay byte-identical to base 48103823
+  assert.equal(readFile(PAGE_PATH), gitShow(BASE_COMMIT, PAGE_PATH), 'app/builder/page.tsx must NOT be touched by Piece 062 Studio half')
+  assert.equal(readFile(VH_LIB_PATH), gitShow(BASE_COMMIT, VH_LIB_PATH), 'lib/studio-version-history-v2.ts must remain untouched (V2 left alone)')
 })
 
 await check('studio-062-safe-refine-strip.mjs recovers 48103823 byte-for-byte for all 3 files and catches drift/duplication', async () => {
@@ -1023,12 +1466,7 @@ await check('studio-062-safe-refine-strip.mjs recovers 48103823 byte-for-byte fo
   assert.equal(typeof strip062.stripSafeRefine062Later, 'function')
 
   for (const rel of [VIEWER_PATH, ADD_SLIDE_V2_PATH, SLIDE_GEN_PANEL_PATH]) {
-    const baseText = execFileSync('git', ['show', `${BASE_COMMIT}:${rel}`], {
-      cwd: repo,
-      env: cleanGitEnv(),
-      encoding: 'utf8',
-      maxBuffer: 1 << 26,
-    })
+    const baseText = gitShow(BASE_COMMIT, rel)
     const cur = readFile(rel)
     const peeled = strip062.stripSafeRefine062(rel, cur)
     assert.equal(peeled, baseText, `stripSafeRefine062(${rel}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
