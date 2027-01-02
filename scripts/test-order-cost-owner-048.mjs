@@ -175,6 +175,13 @@ function loadTs(rel, shims = {}, envOverride = null) {
       clearTimeout,
       crypto: globalThis.crypto,
     }
+    if ('__getWindow' in shims) {
+      Object.defineProperty(sandbox, 'window', {
+        get: () => shims.__getWindow(),
+        enumerable: true,
+        configurable: true,
+      })
+    }
     vm.runInNewContext(code, sandbox, { filename: norm })
     cache.set(norm, mod.exports)
     return mod.exports
@@ -1165,11 +1172,197 @@ await check('3. Both voice transports ON attach owned session & available deck, 
     assert.ok(!stripped.includes('STUDIO_COST_OWNER_ENABLED'), 'stripCostOwner048 removes all 048 flag code')
   }
 
-  // Browser wiring check: browserVoicePort forwards context provider & useStudioVoiceCall binds sessionKey (excluding 'new')
+  // Browser wiring check: browserVoicePort forwards context provider & useStudioVoiceCall resolves unsaved vs saved sessions
   const browserSrc = fs.readFileSync(path.join(root, 'lib/studio-voice-call-browser.ts'), 'utf8')
   const hookSrc = fs.readFileSync(path.join(root, 'hooks/use-studio-voice-call.ts'), 'utf8')
   assert.ok(browserSrc.includes('export function browserVoicePort(getContext?: VoiceRouterContextProvider)'), 'browserVoicePort accepts optional context provider')
-  assert.ok(hookSrc.includes("browser.browserVoicePort(() => ({ sessionId: live.current.sessionKey && live.current.sessionKey !== 'new' ? live.current.sessionKey : null, presentationId: live.current.presentationId ?? null }))"), 'useStudioVoiceCall forwards active sessionKey (skipping new) and optional presentationId')
+  assert.ok(hookSrc.includes('browser.browserVoicePort(() => resolveVoiceCallContext(live.current))'), 'useStudioVoiceCall forwards resolved session/deck context via resolveVoiceCallContext')
+
+  // Unsaved local session regression (CA2-2529 §C.1 Defect 1): brand-new / unsaved presentation voice calls
+  // omit sessionId (charging signed-in userId alone -> 200), send verified sessionId once saved & marker cleared,
+  // and keep server-side 403 strict for forged/foreign/unknown/deleted/closing/mismatched IDs.
+  const noop = () => {}
+  let fakeWin = undefined
+  const hookMod = loadTs('hooks/use-studio-voice-call.ts', {
+    __getWindow: () => fakeWin,
+    react: { createElement: noop, useEffect: noop, useRef: (v) => ({ current: v }), useState: (v) => [typeof v === 'function' ? v() : v, noop], useSyncExternalStore: () => null },
+    '@/lib/studio-voice-call-ui': {
+      STUDIO_VOICE_CALL_BUTTONS: 'c', STUDIO_VOICE_CALL_UI_ENABLED: false, STUDIO_VOICE_COMPANION: 'felix',
+      companionChoices: () => ['felix'], isTalkKey: () => false, nextCompanion: () => 'felix',
+      readCompanionChoice: () => 'felix', spaceBelongsToTarget: () => false, voiceCallBus: {},
+      disarmVoiceTurn: noop, writeCompanionChoice: noop, COMPANION_STORAGE_KEY: 'k', companionChoicesWithMine: () => ['felix'],
+    },
+    '@/lib/studio-my-companions': { STUDIO_MY_COMPANIONS_ENABLED: false, myCompanionNames: () => ({}), reachableCompanions: async () => [], rememberMyCompanion: noop },
+    '@/lib/studio-voice-presenter-profile': {
+      STUDIO_VOICE_PRESENTER_PROFILE_ENABLED: false, VOICE_PROFILE_CHOICES: [], isValidStockVoiceId: () => false,
+      readCompanionPresenterProfile: () => null, readStoredCompanionVoice: () => null, resolveCompanionVoiceId: () => undefined,
+      setVoiceStageProfileBinding: noop, writeStoredCompanionVoice: noop,
+    },
+    '@/lib/studio-voice-timing': { STUDIO_VOICE_TIMING_SIGNAL_ENABLED: false },
+    '@/lib/studio-voice-call-cc': { STUDIO_VOICE_CALL_CC_ENABLED: false, getVoiceCallAnswerSubmitter: () => null, readVoiceCallRoom: () => 'studio', writeVoiceCallRoom: noop },
+    '@/hooks/use-studio-companion': { useStudioCompanionSession: () => null },
+    '@/lib/avatar-pilot-call': { checkMayaCallAvailability: async () => 'disabled', isMayaVideoCallTarget: () => false },
+    '@/lib/studio-human-call': { checkHumanCallAvailability: async () => 'disabled', HUMAN_CALL_CAST: {}, isHumanCallClientHost: () => false, isHumanCallId: () => false },
+    '@/lib/studio-companion': { isLockableSession: () => false, studioCompanionStore: { hasCurrentLock: () => false } },
+  })
+  const makeSessionStorage = (initial = {}) => {
+    const map = new Map(Object.entries(initial))
+    return {
+      get length() { return map.size },
+      key(i) { return Array.from(map.keys())[i] ?? null },
+      getItem(k) { return map.has(k) ? map.get(k) : null },
+      setItem(k, v) { map.set(k, String(v)) },
+      removeItem(k) { map.delete(k) },
+    }
+  }
+  const newUuid = '11111111-2222-4333-8444-555555555555'
+  const wsUuid = '66666666-7777-4888-8999-aaaaaaaaaaaa'
+  const v2MarkerKey = `deckster_unsaved_v2_${encodeURIComponent('user-alice')}_${newUuid}`
+  const ss = makeSessionStorage({ [v2MarkerKey]: 'true' })
+  let currentSearch = `?session_id=${newUuid}`
+
+  // Unit branch checks for resolveVoiceCallSessionId / resolveVoiceCallContext
+  assert.equal(hookMod.resolveVoiceCallSessionId(null, { sessionStorage: ss, search: currentSearch }), null)
+  assert.equal(hookMod.resolveVoiceCallSessionId('new', { sessionStorage: ss, search: currentSearch }), null)
+  assert.equal(hookMod.resolveVoiceCallSessionId(newUuid, { sessionStorage: ss, search: currentSearch }), null, 'v2 unsaved marker omits sessionId')
+  assert.deepEqual(
+    { ...hookMod.resolveVoiceCallContext({ sessionKey: newUuid, presentationId: 'blank-deck-1' }, { sessionStorage: ss, search: currentSearch }) },
+    { sessionId: null, presentationId: null },
+    'unsaved session omits both sessionId and unsaved blank presentationId',
+  )
+  assert.equal(
+    hookMod.resolveVoiceCallSessionId('sess-legacy', { sessionStorage: makeSessionStorage({ deckster_unsaved_sess_legacy: 'true', 'deckster_unsaved_sess-legacy': 'true' }), search: '?session_id=sess-legacy' }),
+    null,
+    'legacy deckster_unsaved_<id> marker omits sessionId',
+  )
+  assert.equal(hookMod.resolveVoiceCallSessionId(wsUuid, { sessionStorage: makeSessionStorage(), search: '' }), null, 'immediateConnection=false bare /builder omits unsaved wsSessionId')
+  assert.equal(hookMod.resolveVoiceCallSessionId(wsUuid, { sessionStorage: makeSessionStorage(), search: '?session_id=new' }), null, 'immediateConnection=false ?session_id=new omits unsaved wsSessionId')
+  assert.equal(hookMod.resolveVoiceCallSessionId(wsUuid, { sessionStorage: makeSessionStorage(), search: '?session_id=other-sess' }), null, 'URL/sessionKey mismatch omits unconfirmed local wsSessionId')
+  assert.equal(hookMod.resolveVoiceCallSessionId('sess-no-loc', { sessionStorage: null, search: null }), 'sess-no-loc', 'headless env without window.location keeps saved sessionKey')
+  assert.deepEqual(
+    { ...hookMod.resolveVoiceCallContext({ sessionKey: null, presentationId: 'deck-standalone' }, { sessionStorage: ss, search: '' }) },
+    { sessionId: null, presentationId: 'deck-standalone' },
+    'standalone presentationId without sessionKey is preserved',
+  )
+  const throwingStorage = { getItem() { throw new Error('SecurityError') }, key() { throw new Error('SecurityError') }, get length() { throw new Error('SecurityError') } }
+  assert.equal(hookMod.resolveVoiceCallSessionId(newUuid, { sessionStorage: throwingStorage, search: currentSearch }), null, 'throwing sessionStorage fails safe to user-alone')
+
+  // Full end-to-end flow: resolveVoiceCallContext -> createVoiceRouterPort -> handleTranscribe/handleSpeak -> Prisma verifyOwnedVoiceContext
+  const e2eUpstreamCalls = []
+  let activeSessionKey = newUuid
+  let activeDeckId = 'blank-deck-1'
+  const e2eFetch = async (url, init) => {
+    const req = new Request(`http://localhost${url}`, init)
+    const handler = url.endsWith('/speak') ? voiceRouterPrisma.handleSpeak : voiceRouterPrisma.handleTranscribe
+    const res = await handler(req, {
+      env: prismaEnv,
+      fetch: async (upstreamUrl, upstreamInit) => {
+        e2eUpstreamCalls.push({ url: upstreamUrl, headers: upstreamInit.headers })
+        return upstreamUrl.endsWith('/speech')
+          ? new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'audio/mpeg' } })
+          : Response.json({ choices: [{ message: { content: 'build a sales deck' } }] })
+      },
+      userId: async () => 'user-alice',
+    })
+    return {
+      ok: res.ok,
+      status: res.status,
+      headers: { get: (k) => res.headers.get(k) },
+      json: () => res.json(),
+      blob: () => res.blob(),
+    }
+  }
+  try {
+    fakeWin = { sessionStorage: ss, location: { get search() { return currentSearch } } }
+    const livePort = clientRouter.createVoiceRouterPort(
+      e2eFetch,
+      FormData,
+      () => hookMod.resolveVoiceCallContext({ sessionKey: activeSessionKey, presentationId: activeDeckId }),
+    )
+
+    // Turn 1 on brand-new unsaved session (immediateConnection=true, marker='true', NO DB row): 200 user-alone (0 DB lookups)
+    const queriesBeforeTurn1 = prismaQueryCount
+    const t1Stt = await livePort.transcribe(new Blob([makeWav()], { type: 'audio/wav' }))
+    const t1Tts = await livePort.speak('Got it, creating your sales deck.')
+    assert.equal(t1Stt.text, 'build a sales deck', 'Unsaved brand-new session turn-1 transcribe succeeds (no 403 deadlock)')
+    assert.ok(t1Tts.audio && t1Tts.audio.size > 0, 'Unsaved brand-new session turn-1 speak succeeds (no 403 deadlock)')
+    assert.equal(prismaQueryCount, queriesBeforeTurn1, 'Unsaved turn 1 triggers 0 DB lookups')
+    assert.equal(e2eUpstreamCalls.length, 2)
+    for (const c of e2eUpstreamCalls) {
+      assert.equal(c.headers['X-MR-User-ID'], 'user-alice')
+      assert.equal('X-MR-Session-ID' in c.headers, false, 'Unsaved turn 1 omits X-MR-Session-ID')
+      assert.equal('X-MR-Presentation-ID' in c.headers, false, 'Unsaved turn 1 omits unsaved blank presentationId')
+    }
+
+    // Turn 1 on immediateConnection=false (bare /builder & ?session_id=new, no sessionStorage marker, NO DB row): 200 user-alone
+    activeSessionKey = wsUuid
+    activeDeckId = null
+    for (const unsavedSearch of ['', '?session_id=new']) {
+      currentSearch = unsavedSearch
+      const qBefore = prismaQueryCount
+      const sttRes = await livePort.transcribe(new Blob([makeWav()], { type: 'audio/wav' }))
+      const ttsRes = await livePort.speak('Hello.')
+      assert.equal(sttRes.text, 'build a sales deck', `immediateConnection=false (${unsavedSearch || 'bare'}) transcribe succeeds`)
+      assert.ok(ttsRes.audio && ttsRes.audio.size > 0, `immediateConnection=false (${unsavedSearch || 'bare'}) speak succeeds`)
+      assert.equal(prismaQueryCount, qBefore, `immediateConnection=false (${unsavedSearch || 'bare'}) triggers 0 DB lookups`)
+      const lastCall = e2eUpstreamCalls[e2eUpstreamCalls.length - 1]
+      assert.equal(lastCall.headers['X-MR-User-ID'], 'user-alice')
+      assert.equal('X-MR-Session-ID' in lastCall.headers, false)
+    }
+
+    // After createSession persists the DB row & clears unsaved marker -> turn 2 sends verified sessionId -> 200 with X-MR-Session-ID
+    prismaRows[newUuid] = { id: newUuid, userId: 'user-alice', status: 'active', finalPresentationId: 'deck-new-1', strawmanPresentationId: null, blankPresentationId: null }
+    ss.removeItem(v2MarkerKey)
+    activeSessionKey = newUuid
+    activeDeckId = 'deck-new-1'
+    currentSearch = `?session_id=${newUuid}`
+    const t2Stt = await livePort.transcribe(new Blob([makeWav()], { type: 'audio/wav' }))
+    const t2Tts = await livePort.speak('Updated slide 2.')
+    assert.equal(t2Stt.text, 'build a sales deck', 'Saved session turn-2 transcribe succeeds')
+    assert.ok(t2Tts.audio && t2Tts.audio.size > 0, 'Saved session turn-2 speak succeeds')
+    for (const c of e2eUpstreamCalls.slice(-2)) {
+      assert.equal(c.headers['X-MR-User-ID'], 'user-alice')
+      assert.equal(c.headers['X-MR-Session-ID'], newUuid, 'Saved session attaches verified X-MR-Session-ID')
+      assert.equal(c.headers['X-MR-Presentation-ID'], 'deck-new-1', 'Saved session attaches verified X-MR-Presentation-ID')
+    }
+
+    // immediateConnection=false after createSession + router.push('/builder?session_id=' + wsUuid) -> sends verified sessionId
+    prismaRows[wsUuid] = { id: wsUuid, userId: 'user-alice', status: 'active', finalPresentationId: null, strawmanPresentationId: null, blankPresentationId: null }
+    activeSessionKey = wsUuid
+    activeDeckId = null
+    currentSearch = `?session_id=${wsUuid}`
+    const wsSavedStt = await livePort.transcribe(new Blob([makeWav()], { type: 'audio/wav' }))
+    assert.equal(wsSavedStt.text, 'build a sales deck', 'immediateConnection=false saved session transcribe succeeds')
+    assert.equal(e2eUpstreamCalls[e2eUpstreamCalls.length - 1].headers['X-MR-Session-ID'], wsUuid)
+
+    // Blocked window.sessionStorage getter on live window -> fails safe to user-alone (200), never throws or 403
+    Object.defineProperty(fakeWin, 'sessionStorage', { get() { throw new Error('SecurityError') }, configurable: true })
+    const blockedRes = await livePort.speak('Storage blocked.')
+    assert.ok(blockedRes.audio && blockedRes.audio.size > 0, 'Blocked window.sessionStorage getter fails safe to user-alone (200)')
+    assert.equal('X-MR-Session-ID' in e2eUpstreamCalls[e2eUpstreamCalls.length - 1].headers, false)
+  } finally {
+    fakeWin = undefined
+  }
+
+  // Direct forged / unknown / foreign / deleted / closing / mismatched session IDs bypassing client guard STILL return 403 (0 upstream calls)
+  for (const [label, sttExtra, ttsBody] of [
+    ['forged-unsaved-uuid', { sessionId: '99999999-9999-4999-8999-999999999999' }, { text: 'No.', sessionId: '99999999-9999-4999-8999-999999999999' }],
+    ['foreign-session', { sessionId: 'sess-other' }, { text: 'No.', sessionId: 'sess-other' }],
+    ['deleted-session', { sessionId: 'sess-deleted' }, { text: 'No.', sessionId: 'sess-deleted' }],
+    ['closing-session', { sessionId: 'sess-closing' }, { text: 'No.', sessionId: 'sess-closing' }],
+    ['mismatched-deck', { sessionId: newUuid, presentationId: 'deck-bob-1' }, { text: 'No.', sessionId: newUuid, presentationId: 'deck-bob-1' }],
+  ]) {
+    const forgedCalls = []
+    const badStt = await voiceRouterPrisma.handleTranscribe(sttRequest(sttExtra), {
+      env: prismaEnv, fetch: prismaFetch(forgedCalls), userId: async () => 'user-alice',
+    })
+    const badTts = await voiceRouterPrisma.handleSpeak(ttsRequest(ttsBody), {
+      env: prismaEnv, fetch: prismaFetch(forgedCalls), userId: async () => 'user-alice',
+    })
+    assert.equal(badStt.status, 403, `Direct transcribe ${label} still refuses 403`)
+    assert.equal(badTts.status, 403, `Direct speak ${label} still refuses 403`)
+    assert.equal(forgedCalls.length, 0, `Direct ${label} makes 0 upstream fetches`)
+  }
 
   // Verify client router supports per-call opts override & deckId alias cleanly
   const seenBrowserCalls = []
