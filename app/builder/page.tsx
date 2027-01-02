@@ -222,7 +222,14 @@ import {
   COMPOSE_JOB_FAILSAFE_TOAST_TITLE,
   STUDIO_COMPOSE_JOB_FAILSAFE_ENABLED,
 } from '@/lib/studio-compose-job-failsafe'
-import { resolveSlideComposeErrorToast } from '@/lib/studio-safe-slide-error-toast'
+import {
+  intakeSlideComposeFailure,
+  normalizeRestoredSlideComposeErrors,
+  resolveSlideComposeErrorToast,
+  sanitizeSlideComposeFailsafeMessage,
+  sanitizeSlideComposeJobsRecord,
+  sanitizeSlideComposeRetryFailure,
+} from '@/lib/studio-safe-slide-error-toast'
 import { STUDIO_COMPOSER_DRAFT_ENABLED } from '@/lib/studio-composer-draft'
 
 // Extracted hooks
@@ -387,6 +394,7 @@ interface SlideComposeJobState {
   expected_slide_count?: number | null
   lastProgressText?: string
   errors?: string[]
+  submitRefusal?: boolean
 }
 
 interface BuilderSessionOptions {
@@ -1670,12 +1678,20 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
               if (recovered.status === 'error' || recovered.status === 'cancelled') {
                 clearSlideComposePoller(jobId)
                 clearSlideComposeWatchdog(jobId)
-                const errors = recovered.errors.length > 0
-                  ? recovered.errors
-                  : [`Slide Composer ${recovered.status}.`]
                 const recoveredKind: SlideComposeJobKind = recovered.kind
+                const isCancelled = recovered.status === 'cancelled'
+                const hasLiveCard = recoveredKind !== 'refine' && Boolean(slideComposeJobsRef.current[jobId]) && !isCancelled
+                const intake = intakeSlideComposeFailure({
+                  kind: recoveredKind,
+                  rawErrors: recovered.errors,
+                  source: 'recovery',
+                  jobId,
+                  cancelled: isCancelled,
+                  hasLiveCard,
+                })
+                const errors = intake.displayErrors
                 if (recoveredKind === 'refine') {
-                  if (process.env.NEXT_PUBLIC_STUDIO_SLIDE_REGENERATE_ENABLED === 'true') rememberAddSlideV2Failed(addSlideV2Generated, jobId, errors[0])
+                  if (process.env.NEXT_PUBLIC_STUDIO_SLIDE_REGENERATE_ENABLED === 'true') rememberAddSlideV2Failed(addSlideV2Generated, jobId, intake.addSlideMessage)
                   void composeViewerApiRef.current?.refineOverlayClear(jobId).catch(error => {
                     console.warn('[Slide Composer] Failed to clear recovered refine overlay.', error)
                   })
@@ -1686,9 +1702,11 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                   toast({
                     ...resolveSlideComposeErrorToast({
                       kind: 'refine',
-                      rawError: errors[0],
+                      rawError: intake.toast.description,
                       source: 'recovery',
                       jobId,
+                      cancelled: isCancelled,
+                      alreadyLogged: true,
                     }),
                     variant: 'destructive',
                   })
@@ -1708,9 +1726,12 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                 toast({
                   ...resolveSlideComposeErrorToast({
                     kind: 'slide',
-                    rawError: errors[0],
+                    rawError: intake.toast.description,
                     source: 'recovery',
                     jobId,
+                    cancelled: isCancelled,
+                    hasRetry: hasLiveCard,
+                    alreadyLogged: true,
                   }),
                   variant: 'destructive',
                 })
@@ -3719,16 +3740,26 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         return
       }
       const failedKind: SlideComposeJobKind = payload.kind ?? failedJob?.kind ?? 'compose'
+      const isCancelled = (payload as { status?: unknown }).status === 'cancelled'
+      const hasLiveCard = failedKind !== 'refine' && Boolean(failedJob) && !isCancelled
+      const intake = intakeSlideComposeFailure({
+        kind: failedKind,
+        rawErrors: errors,
+        stage: payload.stage,
+        source: 'ws',
+        jobId: payload.job_id,
+        cancelled: isCancelled,
+        hasLiveCard,
+      })
       setSlideComposePanelEvent({
         jobId: payload.job_id,
         status: 'error',
-        message: errors[0]
-          ?? (payload.stage ? `Failed during ${payload.stage}.` : 'Slide generation failed.'),
+        message: intake.panelMessage,
       })
       clearSlideComposeWatchdog(payload.job_id)
       clearSlideComposePoller(payload.job_id)
       if (failedKind === 'refine') {
-        if (process.env.NEXT_PUBLIC_STUDIO_SLIDE_REGENERATE_ENABLED === 'true') rememberAddSlideV2Failed(addSlideV2Generated, payload.job_id, errors[0] ?? (payload.stage ? `Failed during ${payload.stage}.` : undefined))
+        if (process.env.NEXT_PUBLIC_STUDIO_SLIDE_REGENERATE_ENABLED === 'true') rememberAddSlideV2Failed(addSlideV2Generated, payload.job_id, intake.addSlideMessage)
         void composeViewerApiRef.current?.refineOverlayClear(payload.job_id).catch(error => {
           console.warn('[Slide Composer] Failed to clear refine overlay after error.', error)
         })
@@ -3743,6 +3774,8 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
             stage: payload.stage,
             source: 'ws',
             jobId: payload.job_id,
+            cancelled: isCancelled,
+            alreadyLogged: true,
           }),
           variant: 'destructive',
         })
@@ -3759,7 +3792,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
           [payload.job_id]: {
             ...existing,
             status: 'error',
-            errors: errors.length > 0 ? errors : [`Slide Composer failed${payload.stage ? ` during ${payload.stage}` : ''}.`],
+            errors: intake.displayErrors,
           },
         }
       })
@@ -3770,6 +3803,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
           stage: payload.stage,
           source: 'ws',
           jobId: payload.job_id,
+          cancelled: isCancelled,
+          hasRetry: hasLiveCard,
+          alreadyLogged: true,
         }),
         variant: 'destructive',
       })
@@ -5104,6 +5140,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
           job_id: nextJobId,
           status: 'building',
           errors: undefined,
+          submitRefusal: undefined,
           request: retryRequest,
         },
       }
@@ -5139,7 +5176,12 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         const message = Array.isArray(data?.errors) && data.errors.length > 0
           ? data.errors.join('; ')
           : data?.error ?? 'Slide Composer retry failed.'
-        throw new Error(message)
+        const retryError = new Error(message) as Error & { httpStatus?: number; stage?: string }
+        retryError.httpStatus = response.status
+        if (typeof (data as { stage?: unknown } | null)?.stage === 'string') {
+          retryError.stage = (data as { stage: string }).stage
+        }
+        throw retryError
       }
 
       setSlideComposeJobs(prev => {
@@ -5182,7 +5224,15 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       if (!isCurrentSession()) return
       clearSlideComposeWatchdog(nextJobId)
       clearSlideComposePoller(nextJobId)
-      const message = err instanceof Error ? err.message : 'Slide Composer retry failed.'
+      const rawMessage = err instanceof Error ? err.message : 'Slide Composer retry failed.'
+      const retryErrMeta = err as { httpStatus?: number; stage?: string } | null
+      const retrySafe = sanitizeSlideComposeRetryFailure({
+        jobId: nextJobId,
+        stage: retryErrMeta?.stage ?? null,
+        httpStatus: retryErrMeta?.httpStatus ?? null,
+        rawError: rawMessage,
+      })
+      const message = retrySafe.message
       setSlideComposeJobs(prev => {
         const current = prev[nextJobId]
         if (!current) return prev
@@ -5192,6 +5242,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
             ...current,
             status: 'error',
             errors: [message],
+            ...(retrySafe.submitRefusal ? { submitRefusal: true } : {}),
           },
         }
       })
@@ -5243,14 +5294,19 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     presentationId: effectivePresentationId,
     ownerKey: studioSlideComposeOwnerKey,
     jobs: slideComposeJobs,
-    setJobs: setSlideComposeJobs,
+    setJobs: update => setSlideComposeJobs(prev => sanitizeSlideComposeJobsRecord(typeof update === 'function' ? update(prev) : update)),
     getViewerApi: () => composeViewerApiRef.current,
     captureOwner: captureStudioSlideComposeOwner,
     armJob: job => startSlideComposePoller(job.job_id),
     disarmJob: jobId => { clearSlideComposeWatchdog(jobId); clearSlideComposePoller(jobId) },
     onFailed: (job, message) => {
-      setSlideComposePanelEvent({ jobId: job.job_id, status: 'error', message })
-      toast({ title: COMPOSE_JOB_FAILSAFE_TOAST_TITLE, description: message, variant: 'destructive' })
+      const safeMessage = sanitizeSlideComposeFailsafeMessage({
+        jobId: job.job_id,
+        kind: job.kind ?? 'compose',
+        rawMessage: message,
+      })
+      setSlideComposePanelEvent({ jobId: job.job_id, status: 'error', message: safeMessage })
+      toast({ title: COMPOSE_JOB_FAILSAFE_TOAST_TITLE, description: safeMessage, variant: 'destructive' })
     },
     // The viewer still draws the dismissed job's placeholder and has no command to remove it: reload it, back on the same slide.
     onDismissed: (_job, visualIndex) => {
@@ -5272,7 +5328,11 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         status: job.status,
         title: job.title,
         lastProgressText: job.lastProgressText,
-        errors: job.errors,
+        errors: job.status === 'error'
+          ? normalizeRestoredSlideComposeErrors(job.kind ?? 'compose', job.errors, {
+              submitRefusal: Boolean((job as { submitRefusal?: boolean }).submitRefusal),
+            })
+          : job.errors,
         onRetry: handleRetrySlideCompose,
         onSelect: handleSelectPendingSlideCompose,
       }, job)),

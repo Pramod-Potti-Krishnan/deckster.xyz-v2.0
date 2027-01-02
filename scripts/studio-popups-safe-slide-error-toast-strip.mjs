@@ -33,29 +33,94 @@ export const SAFE_SLIDE_ERROR_TOAST_SIGS = {
 export const SAFE_SLIDE_ERROR_TOAST_PAIRS = {
   "app/builder/page.tsx": [
     [
-      "} from '@/lib/studio-compose-job-failsafe'\nimport { resolveSlideComposeErrorToast } from '@/lib/studio-safe-slide-error-toast'\nimport { STUDIO_COMPOSER_DRAFT_ENABLED } from '@/lib/studio-composer-draft'",
+      "} from '@/lib/studio-compose-job-failsafe'\nimport {\n  intakeSlideComposeFailure,\n  normalizeRestoredSlideComposeErrors,\n  resolveSlideComposeErrorToast,\n  sanitizeSlideComposeFailsafeMessage,\n  sanitizeSlideComposeJobsRecord,\n  sanitizeSlideComposeRetryFailure,\n} from '@/lib/studio-safe-slide-error-toast'\nimport { STUDIO_COMPOSER_DRAFT_ENABLED } from '@/lib/studio-composer-draft'",
       "} from '@/lib/studio-compose-job-failsafe'\nimport { STUDIO_COMPOSER_DRAFT_ENABLED } from '@/lib/studio-composer-draft'",
       "page.tsx:popups-hunk-1"
     ],
     [
-      "                  toast({\n                    ...resolveSlideComposeErrorToast({\n                      kind: 'refine',\n                      rawError: errors[0],\n                      source: 'recovery',\n                      jobId,\n                    }),\n                    variant: 'destructive',",
-      "                  toast({\n                    title: 'Refine failed',\n                    description: errors[0],\n                    variant: 'destructive',",
+      "  errors?: string[]\n  submitRefusal?: boolean\n}",
+      "  errors?: string[]\n}",
       "page.tsx:popups-hunk-2"
     ],
     [
-      "                toast({\n                  ...resolveSlideComposeErrorToast({\n                    kind: 'slide',\n                    rawError: errors[0],\n                    source: 'recovery',\n                    jobId,\n                  }),\n                  variant: 'destructive',",
-      "                toast({\n                  title: 'Slide failed',\n                  description: errors[0],\n                  variant: 'destructive',",
+      "                clearSlideComposeWatchdog(jobId)\n                const recoveredKind: SlideComposeJobKind = recovered.kind\n                const isCancelled = recovered.status === 'cancelled'\n                const hasLiveCard = recoveredKind !== 'refine' && Boolean(slideComposeJobsRef.current[jobId]) && !isCancelled\n                const intake = intakeSlideComposeFailure({\n                  kind: recoveredKind,\n                  rawErrors: recovered.errors,\n                  source: 'recovery',\n                  jobId,\n                  cancelled: isCancelled,\n                  hasLiveCard,\n                })\n                const errors = intake.displayErrors\n                if (recoveredKind === 'refine') {\n                  if (process.env.NEXT_PUBLIC_STUDIO_SLIDE_REGENERATE_ENABLED === 'true') rememberAddSlideV2Failed(addSlideV2Generated, jobId, intake.addSlideMessage)\n                  void composeViewerApiRef.current?.refineOverlayClear(jobId).catch(error => {",
+      "                clearSlideComposeWatchdog(jobId)\n                const errors = recovered.errors.length > 0\n                  ? recovered.errors\n                  : [`Slide Composer ${recovered.status}.`]\n                const recoveredKind: SlideComposeJobKind = recovered.kind\n                if (recoveredKind === 'refine') {\n                  if (process.env.NEXT_PUBLIC_STUDIO_SLIDE_REGENERATE_ENABLED === 'true') rememberAddSlideV2Failed(addSlideV2Generated, jobId, errors[0])\n                  void composeViewerApiRef.current?.refineOverlayClear(jobId).catch(error => {",
       "page.tsx:popups-hunk-3"
     ],
     [
-      "        toast({\n          ...resolveSlideComposeErrorToast({\n            kind: 'refine',\n            rawError: errors[0],\n            stage: payload.stage,\n            source: 'ws',\n            jobId: payload.job_id,\n          }),\n          variant: 'destructive',",
-      "        toast({\n          title: 'Refine failed',\n          description: errors[0] ?? (payload.stage ? `Failed during ${payload.stage}.` : 'Slide refinement failed.'),\n          variant: 'destructive',",
+      "                  toast({\n                    ...resolveSlideComposeErrorToast({\n                      kind: 'refine',\n                      rawError: intake.toast.description,\n                      source: 'recovery',\n                      jobId,\n                      cancelled: isCancelled,\n                      alreadyLogged: true,\n                    }),\n                    variant: 'destructive',",
+      "                  toast({\n                    title: 'Refine failed',\n                    description: errors[0],\n                    variant: 'destructive',",
       "page.tsx:popups-hunk-4"
     ],
     [
-      "      toast({\n        ...resolveSlideComposeErrorToast({\n          kind: 'slide',\n          rawError: errors[0],\n          stage: payload.stage,\n          source: 'ws',\n          jobId: payload.job_id,\n        }),\n        variant: 'destructive',",
-      "      toast({\n        title: 'Slide failed',\n        description: errors[0] ?? (payload.stage ? `Failed during ${payload.stage}.` : 'Slide Composer failed.'),\n        variant: 'destructive',",
+      "                toast({\n                  ...resolveSlideComposeErrorToast({\n                    kind: 'slide',\n                    rawError: intake.toast.description,\n                    source: 'recovery',\n                    jobId,\n                    cancelled: isCancelled,\n                    hasRetry: hasLiveCard,\n                    alreadyLogged: true,\n                  }),\n                  variant: 'destructive',",
+      "                toast({\n                  title: 'Slide failed',\n                  description: errors[0],\n                  variant: 'destructive',",
       "page.tsx:popups-hunk-5"
+    ],
+    [
+      "      const failedKind: SlideComposeJobKind = payload.kind ?? failedJob?.kind ?? 'compose'\n      const isCancelled = (payload as { status?: unknown }).status === 'cancelled'\n      const hasLiveCard = failedKind !== 'refine' && Boolean(failedJob) && !isCancelled\n      const intake = intakeSlideComposeFailure({\n        kind: failedKind,\n        rawErrors: errors,\n        stage: payload.stage,\n        source: 'ws',\n        jobId: payload.job_id,\n        cancelled: isCancelled,\n        hasLiveCard,\n      })\n      setSlideComposePanelEvent({",
+      "      const failedKind: SlideComposeJobKind = payload.kind ?? failedJob?.kind ?? 'compose'\n      setSlideComposePanelEvent({",
+      "page.tsx:popups-hunk-6"
+    ],
+    [
+      "        status: 'error',\n        message: intake.panelMessage,\n      })",
+      "        status: 'error',\n        message: errors[0]\n          ?? (payload.stage ? `Failed during ${payload.stage}.` : 'Slide generation failed.'),\n      })",
+      "page.tsx:popups-hunk-7"
+    ],
+    [
+      "      if (failedKind === 'refine') {\n        if (process.env.NEXT_PUBLIC_STUDIO_SLIDE_REGENERATE_ENABLED === 'true') rememberAddSlideV2Failed(addSlideV2Generated, payload.job_id, intake.addSlideMessage)\n        void composeViewerApiRef.current?.refineOverlayClear(payload.job_id).catch(error => {",
+      "      if (failedKind === 'refine') {\n        if (process.env.NEXT_PUBLIC_STUDIO_SLIDE_REGENERATE_ENABLED === 'true') rememberAddSlideV2Failed(addSlideV2Generated, payload.job_id, errors[0] ?? (payload.stage ? `Failed during ${payload.stage}.` : undefined))\n        void composeViewerApiRef.current?.refineOverlayClear(payload.job_id).catch(error => {",
+      "page.tsx:popups-hunk-8"
+    ],
+    [
+      "        toast({\n          ...resolveSlideComposeErrorToast({\n            kind: 'refine',\n            rawError: errors[0],\n            stage: payload.stage,\n            source: 'ws',\n            jobId: payload.job_id,\n            cancelled: isCancelled,\n            alreadyLogged: true,\n          }),\n          variant: 'destructive',",
+      "        toast({\n          title: 'Refine failed',\n          description: errors[0] ?? (payload.stage ? `Failed during ${payload.stage}.` : 'Slide refinement failed.'),\n          variant: 'destructive',",
+      "page.tsx:popups-hunk-9"
+    ],
+    [
+      "            status: 'error',\n            errors: intake.displayErrors,\n          },",
+      "            status: 'error',\n            errors: errors.length > 0 ? errors : [`Slide Composer failed${payload.stage ? ` during ${payload.stage}` : ''}.`],\n          },",
+      "page.tsx:popups-hunk-10"
+    ],
+    [
+      "      toast({\n        ...resolveSlideComposeErrorToast({\n          kind: 'slide',\n          rawError: errors[0],\n          stage: payload.stage,\n          source: 'ws',\n          jobId: payload.job_id,\n          cancelled: isCancelled,\n          hasRetry: hasLiveCard,\n          alreadyLogged: true,\n        }),\n        variant: 'destructive',",
+      "      toast({\n        title: 'Slide failed',\n        description: errors[0] ?? (payload.stage ? `Failed during ${payload.stage}.` : 'Slide Composer failed.'),\n        variant: 'destructive',",
+      "page.tsx:popups-hunk-11"
+    ],
+    [
+      "          errors: undefined,\n          submitRefusal: undefined,\n          request: retryRequest,",
+      "          errors: undefined,\n          request: retryRequest,",
+      "page.tsx:popups-hunk-12"
+    ],
+    [
+      "          : data?.error ?? 'Slide Composer retry failed.'\n        const retryError = new Error(message) as Error & { httpStatus?: number; stage?: string }\n        retryError.httpStatus = response.status\n        if (typeof (data as { stage?: unknown } | null)?.stage === 'string') {\n          retryError.stage = (data as { stage: string }).stage\n        }\n        throw retryError\n      }",
+      "          : data?.error ?? 'Slide Composer retry failed.'\n        throw new Error(message)\n      }",
+      "page.tsx:popups-hunk-13"
+    ],
+    [
+      "      clearSlideComposePoller(nextJobId)\n      const rawMessage = err instanceof Error ? err.message : 'Slide Composer retry failed.'\n      const retryErrMeta = err as { httpStatus?: number; stage?: string } | null\n      const retrySafe = sanitizeSlideComposeRetryFailure({\n        jobId: nextJobId,\n        stage: retryErrMeta?.stage ?? null,\n        httpStatus: retryErrMeta?.httpStatus ?? null,\n        rawError: rawMessage,\n      })\n      const message = retrySafe.message\n      setSlideComposeJobs(prev => {",
+      "      clearSlideComposePoller(nextJobId)\n      const message = err instanceof Error ? err.message : 'Slide Composer retry failed.'\n      setSlideComposeJobs(prev => {",
+      "page.tsx:popups-hunk-14"
+    ],
+    [
+      "            errors: [message],\n            ...(retrySafe.submitRefusal ? { submitRefusal: true } : {}),\n          },",
+      "            errors: [message],\n          },",
+      "page.tsx:popups-hunk-15"
+    ],
+    [
+      "    jobs: slideComposeJobs,\n    setJobs: update => setSlideComposeJobs(prev => sanitizeSlideComposeJobsRecord(typeof update === 'function' ? update(prev) : update)),\n    getViewerApi: () => composeViewerApiRef.current,",
+      "    jobs: slideComposeJobs,\n    setJobs: setSlideComposeJobs,\n    getViewerApi: () => composeViewerApiRef.current,",
+      "page.tsx:popups-hunk-16"
+    ],
+    [
+      "    onFailed: (job, message) => {\n      const safeMessage = sanitizeSlideComposeFailsafeMessage({\n        jobId: job.job_id,\n        kind: job.kind ?? 'compose',\n        rawMessage: message,\n      })\n      setSlideComposePanelEvent({ jobId: job.job_id, status: 'error', message: safeMessage })\n      toast({ title: COMPOSE_JOB_FAILSAFE_TOAST_TITLE, description: safeMessage, variant: 'destructive' })\n    },",
+      "    onFailed: (job, message) => {\n      setSlideComposePanelEvent({ jobId: job.job_id, status: 'error', message })\n      toast({ title: COMPOSE_JOB_FAILSAFE_TOAST_TITLE, description: message, variant: 'destructive' })\n    },",
+      "page.tsx:popups-hunk-17"
+    ],
+    [
+      "        lastProgressText: job.lastProgressText,\n        errors: job.status === 'error'\n          ? normalizeRestoredSlideComposeErrors(job.kind ?? 'compose', job.errors, {\n              submitRefusal: Boolean((job as { submitRefusal?: boolean }).submitRefusal),\n            })\n          : job.errors,\n        onRetry: handleRetrySlideCompose,",
+      "        lastProgressText: job.lastProgressText,\n        errors: job.errors,\n        onRetry: handleRetrySlideCompose,",
+      "page.tsx:popups-hunk-18"
     ]
   ]
 }
