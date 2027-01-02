@@ -2230,9 +2230,13 @@ await check('P8: UI Reload deck Confirm awaits in-flight PATCH settlement BEFORE
   await h.clock.advance(800)
   assert.ok(resolveWrite, 'PATCH is in flight')
 
-  // Click UI Reload deck -> Confirm while PATCH is still in flight
+  // CA2-2542 §A.1: during ordinary saving (<=10s), Reload deck MUST stay hidden; after >10s (11s) it appears while still in flight!
+  assert.equal(h.reloadTriggerButton(), null, 'Reload deck stays hidden during ordinary saving (0s waiting)')
+  await h.clock.advance(11_000)
+
+  // Click UI Reload deck -> Confirm while PATCH is still in flight (11s < 15s request timeout)
   const triggerBtn = h.reloadTriggerButton()
-  assert.ok(triggerBtn, 'Reload deck trigger visible while in-flight')
+  assert.ok(triggerBtn, 'Reload deck trigger visible after saving waited >10s while still in flight')
   triggerBtn.props.onClick()
   h.root.flush()
   const confirmBtn = h.reloadConfirmButton()
@@ -3246,6 +3250,222 @@ await check('CHIEF CA2-2488 §B.2 (first_read_500_once): failed first read auto-
   }
 })
 
+await check('CHIEF CA2-2542 §A (showReloadAction & 3-conflict scroll): ordinary type->save->answer NEVER shows Reload deck; conflict, failed save, and >10s (11s) waiting DO show Reload deck with confirmation; hides cleanly on settle/unmount/slide-switch; conflict view scrolls and keeps >=2-line textarea', async () => {
+  // 1. Ordinary type -> debounce -> saving -> 200 answer -> Saved -> idle: Reload deck NEVER appears (0 times)!
+  {
+    let release = null
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      customFetch: (c, { stored, nextVersion }) => {
+        if (c.method === 'PATCH') {
+          return new Promise((res) => {
+            release = () => {
+              slideById(stored, 'slide_a').speaker_notes = c.body.speaker_notes
+              const after = nextVersion()
+              stored.updated_at = after
+              res(jsonResponse(200, { ok: true, slide_id: 'slide_a', updated_at: after }))
+            }
+          })
+        }
+      },
+    })
+    h.render(); await settle()
+    assert.equal(h.reloadTriggerButton(), null, 'idle: Reload deck hidden')
+    assert.ok(!h.statusText().includes('Reload deck'))
+
+    // Typing & debouncing
+    assert.equal(h.typeIn('Speaker notes', 'Normal edit'), true)
+    assert.equal(h.reloadTriggerButton(), null, 'immediately after typing: Reload deck hidden')
+    assert.ok(!h.statusText().includes('Reload deck'))
+    await h.clock.advance(400)
+    assert.equal(h.reloadTriggerButton(), null, 'mid-debounce: Reload deck hidden')
+
+    // PATCH starts -> ordinary saving ("Saving…" ONLY, NO "Reload deck")
+    await h.clock.advance(400)
+    assert.ok(release, 'PATCH in flight')
+    assert.equal(h.snapshot.saveState, 'saving')
+    assert.ok(h.statusText().includes('Saving…'), 'shows Saving… while saving')
+    assert.equal(h.reloadTriggerButton(), null, 'during ordinary saving: Reload deck MUST NOT appear')
+    assert.ok(!h.statusText().includes('Reload deck'), 'status bar shows only Saving…, never Reload deck')
+
+    // Still ordinary after 2s -> answer arrives -> Saved -> idle
+    await h.clock.advance(2000)
+    assert.equal(h.reloadTriggerButton(), null, 'at 2s saving: Reload deck still hidden')
+    release(); await settle()
+    assert.equal(h.snapshot.saveState, 'saved')
+    assert.ok(h.statusText().includes('Saved'))
+    assert.equal(h.reloadTriggerButton(), null, 'after save answer: Reload deck hidden')
+    assert.ok(!h.statusText().includes('Reload deck'))
+
+    await h.clock.advance(2500)
+    assert.equal(h.reloadTriggerButton(), null, 'after Saved clears to idle: Reload deck hidden')
+    assert.equal(h.clock.count(), 0, 'zero timers left after normal fast save settles')
+    h.unmount()
+  }
+
+  // 2. Conflict: Reload deck appears immediately with confirmation question, AND conflict panel scrolls & keeps >=2-line textarea (CA2-2542 §A.3)!
+  {
+    const h = createMountedNotesV2Harness({ slides: threeSimpleSlides() })
+    h.render(); await settle()
+    h.stored.slides[0].speaker_notes = 'Other tab note'
+    h.stored.updated_at = '2027-01-01T12:30:00.000Z'
+    h.typeIn('Speaker notes', 'My conflicting note')
+    await h.clock.advance(800)
+    assert.ok(h.fieldConflictNode('notes'), 'conflict card rendered')
+    const trigger = h.reloadTriggerButton()
+    assert.ok(trigger, 'conflict: Reload deck appears')
+    trigger.props.onClick(); h.root.flush()
+    assert.ok(h.reloadConfirmButton(), 'confirmation question shown on click')
+    assert.ok(h.reloadCancelButton(), 'cancel button shown on click')
+    h.reloadCancelButton().props.onClick(); h.root.flush()
+    assert.ok(h.reloadTriggerButton(), 'Cancel returns to Reload deck trigger while conflict persists')
+
+    // CA2-2542 §A.3: scrollable body + non-shrinking TabsContent + >=2-line textarea min-height!
+    const body = h.notesBodyNode()
+    assert.ok(body, 'scrollable notes body wrapper present')
+    assert.ok(String(body.props.className || '').includes('overflow-y-auto'), `notes body scrolls vertically (got "${body.props.className}")`)
+    for (const [tab, label] of [['script', 'Slide script'], ['notes', 'Speaker notes'], ['references', 'Slide references']]) {
+      const tc = h.tabContentNode(tab)
+      assert.ok(tc, `${tab} tab content present`)
+      assert.ok(String(tc.props.className || '').includes('shrink-0'), `${tab} tab content does not squash below content height`)
+      const ta = h.textareaByLabel(label)
+      const taClass = String(ta.props.className || '')
+      assert.ok(!/\bmin-h-0\b/.test(taClass), `${label} textarea must NOT pass min-h-0 (clips below 2 lines)`)
+      assert.ok(taClass.includes('min-h-[80px]'), `${label} textarea keeps min-h-[80px] (>=2 visible lines, got "${taClass}")`)
+    }
+    h.unmount()
+  }
+
+  // 3. Failed save (error / Not saved): Reload deck appears, confirmation stays, and hides again once recovered!
+  {
+    let fail = true
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      customFetch: (c) => (c.method === 'PATCH' && fail ? jsonResponse(422, { detail: 'Refused save' }) : undefined),
+    })
+    h.render(); await settle()
+    h.typeIn('Speaker notes', 'Failed save draft')
+    await h.clock.advance(800)
+    assert.equal(h.snapshot.saveState, 'error')
+    assert.ok(h.statusText().includes('Not saved'))
+    assert.ok(h.reloadTriggerButton(), 'failed save: Reload deck appears')
+    h.reloadTriggerButton().props.onClick(); h.root.flush()
+    assert.ok(h.reloadConfirmButton(), 'failed save: clicking Reload deck shows confirmation question')
+    h.reloadCancelButton().props.onClick(); h.root.flush()
+
+    // Retry succeeds -> Reload deck hides cleanly!
+    fail = false
+    h.syncRetryButton().props.onClick()
+    await settle()
+    assert.equal(h.snapshot.saveState, 'saved')
+    assert.equal(h.reloadTriggerButton(), null, 'after recovery: Reload deck hides cleanly')
+    h.unmount()
+  }
+
+  // 3b. Failed first read when nobody typed -> shows Loading notes… + Retry, NEVER Reload deck!
+  {
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      customFetch: (c) => (c.method === 'GET' ? jsonResponse(500, { detail: 'Read failed' }) : undefined),
+    })
+    h.render(); await settle()
+    assert.equal(h.snapshot.saveState, 'error')
+    assert.equal(h.snapshot.hasUnsavedOrInFlightCurrentDeck, false)
+    assert.equal(h.reloadTriggerButton(), null, 'failed first read without user words: Reload deck stays hidden')
+    h.unmount()
+  }
+
+  // 4. Saving waiting >10s (fake clock): hidden at 9.9s AND 10.0s, appears at 11s, hides again cleanly once save settles (and clears stale confirm)!
+  {
+    let release = null
+    let patchNum = 0
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      customFetch: (c, { stored, nextVersion }) => {
+        if (c.method === 'PATCH') {
+          patchNum += 1
+          if (patchNum === 1) {
+            return new Promise((res) => {
+              release = () => {
+                slideById(stored, 'slide_a').speaker_notes = c.body.speaker_notes
+                const after = nextVersion()
+                stored.updated_at = after
+                res(jsonResponse(200, { ok: true, slide_id: 'slide_a', updated_at: after }))
+              }
+            })
+          }
+        }
+      },
+    })
+    h.render(); await settle()
+    h.typeIn('Speaker notes', 'Slow save draft')
+    await h.clock.advance(800) // PATCH #1 starts at t=800ms
+    assert.ok(release)
+    assert.equal(h.snapshot.saveState, 'saving')
+    assert.equal(h.reloadTriggerButton(), null, 'at 0.0s waiting: hidden')
+
+    await h.clock.advance(9_900) // 9.9s waiting
+    assert.equal(h.snapshot.saveState, 'saving')
+    assert.equal(h.reloadTriggerButton(), null, 'at 9.9s waiting: STILL hidden')
+
+    await h.clock.advance(100) // exactly 10.0s (10,000ms) waiting — NOT yet > 10s!
+    assert.equal(h.snapshot.saveState, 'saving')
+    assert.equal(h.reloadTriggerButton(), null, 'at 10.0s (10000ms) waiting: STILL hidden')
+
+    await h.clock.advance(1_000) // 11.0s waiting (>10s, <15s request timeout)
+    assert.equal(h.snapshot.saveState, 'saving')
+    assert.ok(h.statusText().includes('Saving…'), 'still Saving… at 11s')
+    assert.ok(h.reloadTriggerButton(), 'at 11.0s waiting: Reload deck appears!')
+
+    // Open confirmation, then let the slow save succeed -> confirmation AND trigger hide cleanly!
+    h.reloadTriggerButton().props.onClick(); h.root.flush()
+    assert.ok(h.reloadConfirmButton(), 'confirmation opens at 11s')
+    release(); await settle()
+    assert.equal(h.snapshot.saveState, 'saved')
+    assert.equal(h.reloadTriggerButton(), null, 'after slow save settles: Reload deck hides cleanly')
+    assert.equal(h.reloadConfirmButton(), null, 'after slow save settles: open confirmation closes cleanly')
+
+    // Subsequent ordinary fast save must NOT remember old slowSaveWaiting state!
+    h.typeIn('Speaker notes', 'Fast follow-up edit')
+    assert.equal(h.reloadTriggerButton(), null, 'fast follow-up typing: hidden')
+    await h.clock.advance(800)
+    assert.equal(h.reloadTriggerButton(), null, 'fast follow-up settled: hidden')
+    assert.equal(slideById(h.stored, 'slide_a').speaker_notes, 'Fast follow-up edit')
+    h.unmount()
+  }
+
+  // 5. Timer cleanup on slide switch & unmount/exit (zero leaked timers)!
+  {
+    let release = null
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      customFetch: (c) => {
+        if (c.method === 'PATCH') return new Promise((res) => { release = res })
+      },
+    })
+    h.render(); await settle()
+    h.typeIn('Speaker notes', 'Switch-slide slow save')
+    await h.clock.advance(800)
+    await h.clock.advance(6_000) // 6s waiting on slide A
+    assert.equal(h.reloadTriggerButton(), null)
+
+    // Switch to slide B -> timer resets cleanly on slide switch
+    h.frame.idx = 1; h.render({ currentSlideIndex: 1 }); await settle()
+    await h.clock.advance(5_000) // 5s on slide B (11s total, 5s since switch) -> timer was cleared & restarted!
+    assert.equal(h.reloadTriggerButton(), null, 'slide switch cleared previous 10s timer cleanly')
+
+    // Unmount while saving in flight -> panel slow-save timer cleared immediately (leaves only in-flight PATCH timeout until release)
+    const timersBeforeUnmount = h.clock.count()
+    assert.equal(timersBeforeUnmount, 2, 'in-flight PATCH timeout + panel slow-save timer active before unmount')
+    h.unmount()
+    assert.equal(h.clock.count(), 1, 'unmount immediately clears panel slow-save timer cleanly')
+    release(jsonResponse(200, { ok: true, slide_id: 'slide_a', updated_at: h.nextVersion() }))
+    await settle()
+    await h.clock.advance(15_000)
+    assert.equal(h.clock.count(), 0, 'zero timers after unmount & settle')
+  }
+})
+
 // ============================================================================
 // 9. CA2-2427 OFF Parity vs e3b918cf, Byte-Identical Panel, Strip & Mutants
 // ============================================================================
@@ -3343,7 +3563,7 @@ await check('studio-055-notes-save-v2-strip.mjs restores presentation-viewer.tsx
   }
 })
 
-await check('11 load-bearing behavioral negative-control mutants caught RED (legacy empty note, stale GET saveSeq, Row 2 unanswered, refused-stamp 409, 60 KB keepalive, strict PATCH ack, incomplete-read missing slide_id, StrictMode remembered deck, late-422 snapshot check, 404 still-there backoff, first-read 500 auto-retry)', async () => {
+await check('12 load-bearing behavioral negative-control mutants caught RED (legacy empty note, stale GET saveSeq, Row 2 unanswered, refused-stamp 409, 60 KB keepalive, strict PATCH ack, incomplete-read missing slide_id, StrictMode remembered deck, late-422 snapshot check, 404 still-there backoff, first-read 500 auto-retry, CA2-2542 showReloadAction)', async () => {
   const coreSrc = readRepoFile('lib/studio-notes-save-v2.ts')
   const clientSrc = readRepoFile('lib/layout-service-client.ts')
   const hookSrc = readRepoFile('hooks/use-slide-notes-v2.ts')
@@ -3567,6 +3787,24 @@ await check('11 load-bearing behavioral negative-control mutants caught RED (leg
   await h11.clock.advance(60_000)
   assert.equal(T(h11), 'Loading notes…', 'mutant 11 leaves panel stuck at Loading notes… after 60 s and is caught')
   h11.unmount()
+
+  // Mutant 12: revert CA2-2542 §A showReloadAction to old (hasConflicts || hasUnsavedOrInFlightCurrentDeck) -> Reload deck wrongly flashes during ordinary saving!
+  const panelSrc = readRepoFile('components/slide-notes-panel-v2.tsx')
+  const m12 = panelSrc.replace(
+    'Boolean(presentationId) && (hasConflicts || hasFailedSave || (isSavingWaiting && slowSaveWaiting))',
+    'Boolean(presentationId) && (hasConflicts || snapshot.hasUnsavedOrInFlightCurrentDeck)',
+  )
+  assert.notEqual(m12, panelSrc)
+  const h12 = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    sourceOverrides: { 'components/slide-notes-panel-v2.tsx': m12 },
+    customFetch: (c) => (c.method === 'PATCH' ? new Promise(() => {}) : undefined),
+  })
+  h12.render(); await settle()
+  h12.typeIn('Speaker notes', 'Ordinary typing')
+  await h12.clock.advance(800)
+  assert.ok(h12.reloadTriggerButton() !== null, 'mutant 12 flashes Reload deck immediately during ordinary saving and is caught')
+  h12.unmount()
 })
 
 releaseNetwork()

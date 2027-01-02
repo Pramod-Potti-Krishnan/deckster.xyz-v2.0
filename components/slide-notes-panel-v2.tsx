@@ -21,6 +21,8 @@ import './studio-slide-notes.css'
 const COLLAPSED_STORAGE_KEY = 'deckster.notesPanel.collapsed'
 const TAB_STORAGE_KEY = 'deckster.notesPanel.tab'
 const NOTES_TABS: NotesTabKey[] = ['script', 'notes', 'references', 'qa']
+// CA2-2542 §A.1: show "Reload deck" during saving ONLY after waiting strictly more than 10 seconds (> 10,000 ms).
+const NOTES_V2_SLOW_SAVE_RELOAD_MS = 10_001
 
 export interface SlideNotesPanelV2Props {
   controller: NotesSaveV2Controller
@@ -56,6 +58,7 @@ export function SlideNotesPanelV2({
   })
   const [unansweredQuestions, setUnansweredQuestions] = useState(0)
   const [confirmingReload, setConfirmingReload] = useState(false)
+  const [slowSaveWaiting, setSlowSaveWaiting] = useState(false)
 
   // Reset inline reload confirmation prompt if user switches decks.
   useEffect(() => {
@@ -166,8 +169,28 @@ export function SlideNotesPanelV2({
     (c) => !c.isOnActiveSlide || c.tab !== activeTab,
   )
   const hasConflicts = snapshot.allConflicts.length > 0
+  const hasFailedSave = snapshot.saveState === 'error' && snapshot.hasUnsavedOrInFlightCurrentDeck
+  const isSavingWaiting =
+    Boolean(presentationId)
+    && snapshot.hasUnsavedOrInFlightCurrentDeck
+    && (snapshot.saveState === 'saving' || snapshot.saveState === 'syncing')
+
+  // CA2-2542 §A.1: wait strictly >10s before offering Reload deck during saving; clear cleanly on settle/slide-switch/deck-switch/unmount.
+  useEffect(() => {
+    setSlowSaveWaiting(false)
+    if (!isSavingWaiting) return
+    const timer = setTimeout(() => {
+      setSlowSaveWaiting(true)
+    }, NOTES_V2_SLOW_SAVE_RELOAD_MS)
+    return () => clearTimeout(timer)
+  }, [isSavingWaiting, presentationId, snapshot.activeSlideId])
+
   const showReloadAction =
-    Boolean(presentationId) && (hasConflicts || snapshot.hasUnsavedOrInFlightCurrentDeck)
+    Boolean(presentationId) && (hasConflicts || hasFailedSave || (isSavingWaiting && slowSaveWaiting))
+
+  useEffect(() => {
+    if (!showReloadAction) setConfirmingReload(false)
+  }, [showReloadAction])
 
   const saveHelp =
     snapshot.selectionStatus === 'error'
@@ -193,7 +216,7 @@ export function SlideNotesPanelV2({
       data-studio-notes-field-conflict={inStatusArea ? undefined : conflict.tab}
       data-studio-notes-status-conflict={inStatusArea ? conflict.slideId : undefined}
       role="alert"
-      className="mb-2 rounded-md border border-amber-300 bg-amber-50/90 p-2 text-xs text-slate-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-slate-100"
+      className="shrink-0 mb-2 rounded-md border border-amber-300 bg-amber-50/90 p-2 text-xs text-slate-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-slate-100"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
         <span>{conflict.title}</span>
@@ -392,11 +415,18 @@ export function SlideNotesPanelV2({
               </div>
             </div>
 
+            <div
+              data-studio-notes-body={studioShell ? 'true' : undefined}
+              className={cn(
+                'flex-1 min-h-0 flex flex-col',
+                activeTab !== 'qa' && 'overflow-y-auto',
+              )}
+            >
             {confirmingReload && (
               <div
                 data-studio-notes-reload-confirmation="true"
                 role="alert"
-                className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-slate-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-slate-100"
+                className="shrink-0 mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-slate-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-slate-100"
               >
                 <span>Reload deck? This clears unsaved notes and conflicts for this deck.</span>
                 <div className="flex items-center gap-2">
@@ -432,7 +462,7 @@ export function SlideNotesPanelV2({
 
             {/* Rule 4: Conflicts on other slides (Go to slide by ID, or full choices in status area if absent from frame). */}
             {activeTab !== 'qa' && otherSlideConflicts.length > 0 && (
-              <div data-studio-notes-other-conflicts="true" className="mt-1.5 space-y-1.5">
+              <div data-studio-notes-other-conflicts="true" className="shrink-0 mt-1.5 space-y-1.5">
                 {otherSlideConflicts.map((conflict) =>
                   conflict.frameVisualIndex !== null ? (
                     <div
@@ -458,7 +488,7 @@ export function SlideNotesPanelV2({
 
             {/* Rule 4: Confirmed slide removal notices (selectable unsaved text until dismissed). */}
             {activeTab !== 'qa' && snapshot.removedNotices.length > 0 && (
-              <div className="mt-1.5 space-y-1.5">
+              <div className="shrink-0 mt-1.5 space-y-1.5">
                 {snapshot.removedNotices.map((notice) => (
                   <div
                     key={notice.slideId}
@@ -502,7 +532,7 @@ export function SlideNotesPanelV2({
               <div
                 data-studio-notes-deck-missing="true"
                 role="alert"
-                className="mt-1.5 rounded border border-amber-300 bg-amber-50 p-2 text-xs text-slate-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-slate-100"
+                className="shrink-0 mt-1.5 rounded border border-amber-300 bg-amber-50 p-2 text-xs text-slate-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-slate-100"
               >
                 <div className="flex items-center justify-between gap-2 font-medium">
                   <span>This deck could not be found. Copy your unsaved text or retry.</span>
@@ -540,7 +570,7 @@ export function SlideNotesPanelV2({
             <TabsContent
               value="script"
               data-studio-notes-editor={studioShell ? 'true' : undefined}
-              className="flex-1 min-h-0 mt-2 flex flex-col"
+              className="grow shrink-0 mt-2 flex flex-col"
             >
               {studioShell && (
                 <p id={`${fieldHelpId}-script`} data-studio-notes-field-help="true">
@@ -572,7 +602,7 @@ export function SlideNotesPanelV2({
                     : 'Write the spoken narration for this slide…'
                 }
                 className={cn(
-                  'flex-1 min-h-0 resize-none text-sm',
+                  'flex-1 min-h-[80px] resize-none text-sm',
                   isPlaceholderSlide && 'bg-slate-50 text-slate-500 dark:bg-slate-800/50 dark:text-slate-400',
                 )}
               />
@@ -581,7 +611,7 @@ export function SlideNotesPanelV2({
             <TabsContent
               value="notes"
               data-studio-notes-editor={studioShell ? 'true' : undefined}
-              className="flex-1 min-h-0 mt-2 flex flex-col"
+              className="grow shrink-0 mt-2 flex flex-col"
             >
               {studioShell && (
                 <p id={`${fieldHelpId}-notes`} data-studio-notes-field-help="true">
@@ -608,7 +638,7 @@ export function SlideNotesPanelV2({
                     : 'Speaker notes for this slide…'
                 }
                 className={cn(
-                  'h-full min-h-0 resize-none text-sm',
+                  'flex-1 min-h-[80px] resize-none text-sm',
                   isPlaceholderSlide && 'bg-slate-50 text-slate-500 dark:bg-slate-800/50 dark:text-slate-400',
                 )}
               />
@@ -617,7 +647,7 @@ export function SlideNotesPanelV2({
             <TabsContent
               value="references"
               data-studio-notes-editor={studioShell ? 'true' : undefined}
-              className="flex-1 min-h-0 mt-2 flex flex-col"
+              className="grow shrink-0 mt-2 flex flex-col"
             >
               {studioShell && (
                 <p id={`${fieldHelpId}-references`} data-studio-notes-field-help="true">
@@ -645,7 +675,7 @@ export function SlideNotesPanelV2({
                     : 'Sources and citations for this slide — one per line…'
                 }
                 className={cn(
-                  'h-full min-h-0 resize-none text-sm',
+                  'flex-1 min-h-[80px] resize-none text-sm',
                   isPlaceholderSlide && 'bg-slate-50 text-slate-500 dark:bg-slate-800/50 dark:text-slate-400',
                 )}
               />
@@ -658,6 +688,7 @@ export function SlideNotesPanelV2({
             >
               <DeckQaInbox sessionId={sessionId} onUnansweredChange={setUnansweredQuestions} />
             </TabsContent>
+            </div>
           </Tabs>
         </div>
       )}
