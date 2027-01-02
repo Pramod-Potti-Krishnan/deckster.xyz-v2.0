@@ -39,12 +39,12 @@ type Env = Record<string, string | undefined>
 type FetchLike = (url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }) => Promise<Response>
 
 export interface VoiceOwnerContext {
-  sessionId: string
+  sessionId?: string | null
   presentationId?: string | null
 }
 
 export type VoiceContextResolution =
-  | { ok: true; sessionId: string; presentationId?: string | null }
+  | { ok: true; sessionId?: string | null; presentationId?: string | null }
   | { ok: false; reason: 'missing' | 'unbound' | 'unavailable' }
 
 export interface SpeechDeps {
@@ -248,13 +248,13 @@ export async function handleTranscribe(request: Request, deps: SpeechDeps): Prom
   if (!isCallWav(readWavHeader(wav))) return json(415, 'The recording must be a 16 kHz mono 16-bit WAV')
   let ownedContext: VoiceOwnerContext | null = null
   if (voiceCostOwnerOn(deps.env)) {
-    const resolved = await resolveOwnedVoiceContext(request, deps, gated.userId, form.get('sessionId'), form.get('presentationId'))
+    const resolved = await resolveOwnedVoiceContext(request, deps, gated.userId, form.get('sessionId'), form.get('presentationId'), form.get('deckId'))
     if ('error' in resolved) return resolved.error
     ownedContext = resolved.context
   }
   if ('viaAdapter' in gated) {
     const adapter = await adapterFor(deps)
-    return adapter.transcribe(ownedContext ? { wav, userId: gated.userId, traceId: deps.traceId?.() ?? null, sessionId: ownedContext.sessionId, presentationId: ownedContext.presentationId ?? null } : { wav, userId: gated.userId, traceId: deps.traceId?.() ?? null }, lifetime ? { env: deps.env, fetch: deps.fetch, log: deps.log, timeoutMs: deps.timeoutMs, signal: request.signal } : { env: deps.env, fetch: deps.fetch, log: deps.log, timeoutMs: deps.timeoutMs })
+    return adapter.transcribe(ownedContext ? { wav, userId: gated.userId, traceId: deps.traceId?.() ?? null, sessionId: ownedContext.sessionId ?? null, presentationId: ownedContext.presentationId ?? null } : { wav, userId: gated.userId, traceId: deps.traceId?.() ?? null }, lifetime ? { env: deps.env, fetch: deps.fetch, log: deps.log, timeoutMs: deps.timeoutMs, signal: request.signal } : { env: deps.env, fetch: deps.fetch, log: deps.log, timeoutMs: deps.timeoutMs })
   }
   if (lifetime) return handleTranscribeWithLifetime(request, deps, gated.address, gated.userId, wav, ownedContext)
   const routed = await callRouter(deps, gated.address, '/v1/chat/completions', VOICE_TASKS.stt, buildTranscribeBody(wav), gated.userId, ownedContext)
@@ -275,7 +275,7 @@ export async function handleSpeak(request: Request, deps: SpeechDeps): Promise<R
   const lifetime = voiceCallLifetimeOn(deps.env)
   if (lifetime && request.signal?.aborted) return json(499, 'The request was cancelled')
   if (!(request.headers.get('content-type') ?? '').toLowerCase().startsWith('application/json')) return json(415, 'Send JSON')
-  let body: { text?: unknown; voice?: unknown; sessionId?: unknown; presentationId?: unknown }
+  let body: { text?: unknown; voice?: unknown; sessionId?: unknown; presentationId?: unknown; deckId?: unknown }
   try { body = await request.json() } catch { return lifetime && request.signal?.aborted ? json(499, 'The request was cancelled') : json(400, 'Invalid request body') }
   if (lifetime && request.signal?.aborted) return json(499, 'The request was cancelled')
   const text = typeof body?.text === 'string' ? body.text.trim() : ''
@@ -285,13 +285,13 @@ export async function handleSpeak(request: Request, deps: SpeechDeps): Promise<R
   if (typeof voice !== 'string' || !Object.prototype.hasOwnProperty.call(VOICE_TTS_VOICES, voice)) return json(400, 'Unknown voice')
   let ownedContext: VoiceOwnerContext | null = null
   if (voiceCostOwnerOn(deps.env)) {
-    const resolved = await resolveOwnedVoiceContext(request, deps, gated.userId, body.sessionId, body.presentationId)
+    const resolved = await resolveOwnedVoiceContext(request, deps, gated.userId, body.sessionId, body.presentationId, body.deckId)
     if ('error' in resolved) return resolved.error
     ownedContext = resolved.context
   }
   if ('viaAdapter' in gated) {
     const adapter = await adapterFor(deps)
-    return adapter.speak(ownedContext ? { text, voiceId: voice, userId: gated.userId, traceId: deps.traceId?.() ?? null, sessionId: ownedContext.sessionId, presentationId: ownedContext.presentationId ?? null } : { text, voiceId: voice, userId: gated.userId, traceId: deps.traceId?.() ?? null }, lifetime ? { env: deps.env, fetch: deps.fetch, log: deps.log, timeoutMs: deps.timeoutMs, signal: request.signal } : { env: deps.env, fetch: deps.fetch, log: deps.log, timeoutMs: deps.timeoutMs })
+    return adapter.speak(ownedContext ? { text, voiceId: voice, userId: gated.userId, traceId: deps.traceId?.() ?? null, sessionId: ownedContext.sessionId ?? null, presentationId: ownedContext.presentationId ?? null } : { text, voiceId: voice, userId: gated.userId, traceId: deps.traceId?.() ?? null }, lifetime ? { env: deps.env, fetch: deps.fetch, log: deps.log, timeoutMs: deps.timeoutMs, signal: request.signal } : { env: deps.env, fetch: deps.fetch, log: deps.log, timeoutMs: deps.timeoutMs })
   }
   if (lifetime) return handleSpeakWithLifetime(request, deps, gated.address, gated.userId, text, voice, ownedContext)
   const routed = await callRouter(deps, gated.address, '/v1/audio/speech', VOICE_TASKS.tts, buildSpeakBody(text, voice, deps.env), gated.userId, ownedContext) // MAI-VOICE-21
@@ -488,9 +488,88 @@ async function handleSpeakWithLifetime(request: Request, deps: SpeechDeps, addre
   }
 }
 
-function rawCandidateId(primary: unknown, fallbackHeader: string | null): string | null {
-  const raw = typeof primary === 'string' && primary.trim() ? primary.trim() : (fallbackHeader ?? '').trim()
-  return raw || null
+type ParsedCandidate = { ok: true; value: string | null } | { ok: false }
+
+function parseCandidateId(primary: unknown, fallbackHeader: string | null): ParsedCandidate {
+  if (primary !== undefined && primary !== null) {
+    if (typeof primary !== 'string') return { ok: false }
+    const trimmed = primary.trim()
+    if (trimmed) return ID_SHAPE.test(trimmed) ? { ok: true, value: trimmed } : { ok: false }
+  }
+  const hdr = (fallbackHeader ?? '').trim()
+  if (!hdr) return { ok: true, value: null }
+  return ID_SHAPE.test(hdr) ? { ok: true, value: hdr } : { ok: false }
+}
+
+function parseDeckCandidate(
+  rawPresentationId: unknown,
+  rawDeckId: unknown,
+  headerPresentationId: string | null,
+  headerDeckId: string | null,
+): ParsedCandidate {
+  const pres = parseCandidateId(rawPresentationId, headerPresentationId)
+  if (!pres.ok) return pres
+  const deck = parseCandidateId(rawDeckId, headerDeckId)
+  if (!deck.ok) return deck
+  if (pres.value && deck.value && pres.value !== deck.value) return { ok: false }
+  return { ok: true, value: pres.value ?? deck.value }
+}
+
+export async function verifyOwnedVoiceContext(input: {
+  userId: string
+  sessionId: string | null
+  presentationId: string | null
+}): Promise<VoiceContextResolution> {
+  const { userId, sessionId, presentationId } = input
+  if (!userId || !ID_SHAPE.test(userId)) return { ok: false, reason: 'unavailable' }
+  if (!sessionId && !presentationId) return { ok: true, sessionId: null, presentationId: null }
+  if (sessionId && !ID_SHAPE.test(sessionId)) return { ok: false, reason: 'unbound' }
+  if (presentationId && !ID_SHAPE.test(presentationId)) return { ok: false, reason: 'unbound' }
+  try {
+    const { prisma } = await import('@/lib/prisma')
+    if (sessionId) {
+      const row = await prisma.chatSession.findUnique({
+        where: { id: sessionId },
+        select: { id: true, userId: true, status: true, finalPresentationId: true, strawmanPresentationId: true, blankPresentationId: true },
+      })
+      if (!row || row.userId !== userId || row.status === 'deleted' || row.status === 'closing') {
+        return { ok: false, reason: 'unbound' }
+      }
+      const ownedDecks = [row.finalPresentationId, row.strawmanPresentationId, row.blankPresentationId].filter(
+        (v): v is string => typeof v === 'string' && ID_SHAPE.test(v),
+      )
+      if (presentationId) {
+        return ownedDecks.includes(presentationId)
+          ? { ok: true, sessionId: row.id, presentationId }
+          : { ok: false, reason: 'unbound' }
+      }
+      return { ok: true, sessionId: row.id, presentationId: ownedDecks[0] ?? null }
+    }
+    const row = await prisma.chatSession.findFirst({
+      where: {
+        userId,
+        status: { notIn: ['deleted', 'closing'] },
+        OR: [
+          { finalPresentationId: presentationId! },
+          { strawmanPresentationId: presentationId! },
+          { blankPresentationId: presentationId! },
+        ],
+      },
+      select: { id: true, userId: true, status: true, finalPresentationId: true, strawmanPresentationId: true, blankPresentationId: true },
+    })
+    if (!row || row.userId !== userId || row.status === 'deleted' || row.status === 'closing') {
+      return { ok: false, reason: 'unbound' }
+    }
+    const ownedDecks = [row.finalPresentationId, row.strawmanPresentationId, row.blankPresentationId].filter(
+      (v): v is string => typeof v === 'string' && ID_SHAPE.test(v),
+    )
+    if (!ownedDecks.includes(presentationId!)) {
+      return { ok: false, reason: 'unbound' }
+    }
+    return { ok: true, sessionId: row.id, presentationId }
+  } catch {
+    return { ok: false, reason: 'unavailable' }
+  }
 }
 
 async function resolveOwnedVoiceContext(
@@ -499,51 +578,38 @@ async function resolveOwnedVoiceContext(
   userId: string,
   rawSessionId: unknown,
   rawPresentationId: unknown,
+  rawDeckId?: unknown,
 ): Promise<{ context: VoiceOwnerContext } | { error: Response }> {
   if (!ID_SHAPE.test(userId)) return { error: json(503, 'Speech context is not available') }
-  const candidateSessionId = rawCandidateId(rawSessionId, request.headers.get('x-studio-session-id'))
-  const candidatePresentationId = rawCandidateId(rawPresentationId, request.headers.get('x-studio-presentation-id'))
-  if (candidateSessionId && !ID_SHAPE.test(candidateSessionId)) return { error: json(403, 'Voice session is not bound to this deck') }
-  if (candidatePresentationId && !ID_SHAPE.test(candidatePresentationId)) return { error: json(403, 'Voice session is not bound to this deck') }
+  const parsedSession = parseCandidateId(rawSessionId, request.headers.get('x-studio-session-id'))
+  if (!parsedSession.ok) return { error: json(403, 'Voice session is not bound to this deck') }
+  const parsedPres = parseDeckCandidate(
+    rawPresentationId,
+    rawDeckId,
+    request.headers.get('x-studio-presentation-id'),
+    request.headers.get('x-studio-deck-id'),
+  )
+  if (!parsedPres.ok) return { error: json(403, 'Voice session is not bound to this deck') }
+  const candidateSessionId = parsedSession.value
+  const candidatePresentationId = parsedPres.value
+  if (!candidateSessionId && !candidatePresentationId) {
+    return { context: { sessionId: null, presentationId: null } }
+  }
   let verdict: VoiceContextResolution
-  if (deps.voiceContext) {
-    try {
-      verdict = await deps.voiceContext({ userId, sessionId: candidateSessionId, presentationId: candidatePresentationId })
-    } catch {
-      return { error: json(503, 'Speech context is not available') }
-    }
-  } else {
-    if (!candidateSessionId) return { error: json(503, 'Speech context is not available') }
-    try {
-      const { prisma } = await import('@/lib/prisma')
-      const row = await prisma.chatSession.findUnique({
-        where: { id: candidateSessionId },
-        select: { id: true, userId: true, status: true, finalPresentationId: true, strawmanPresentationId: true, blankPresentationId: true },
-      })
-      if (!row || row.userId !== userId || row.status === 'deleted' || row.status === 'closing') {
-        verdict = { ok: false, reason: 'unbound' }
-      } else {
-        const ownedDecks = [row.finalPresentationId, row.strawmanPresentationId, row.blankPresentationId].filter(
-          (v): v is string => typeof v === 'string' && ID_SHAPE.test(v),
-        )
-        if (candidatePresentationId) {
-          verdict = ownedDecks.includes(candidatePresentationId)
-            ? { ok: true, sessionId: row.id, presentationId: candidatePresentationId }
-            : { ok: false, reason: 'unbound' }
-        } else {
-          verdict = { ok: true, sessionId: row.id, presentationId: ownedDecks[0] ?? null }
-        }
-      }
-    } catch {
-      return { error: json(503, 'Speech context is not available') }
-    }
+  const resolver = deps.voiceContext ?? verifyOwnedVoiceContext
+  try {
+    verdict = await resolver({ userId, sessionId: candidateSessionId, presentationId: candidatePresentationId })
+  } catch {
+    return { error: json(503, 'Speech context is not available') }
   }
   if (!verdict.ok) {
     return { error: verdict.reason === 'unbound' ? json(403, 'Voice session is not bound to this deck') : json(503, 'Speech context is not available') }
   }
-  if (!ID_SHAPE.test(verdict.sessionId)) return { error: json(503, 'Speech context is not available') }
+  const sid = verdict.sessionId ?? null
+  if (sid !== null && !ID_SHAPE.test(sid)) return { error: json(503, 'Speech context is not available') }
+  if (candidateSessionId && sid !== candidateSessionId) return { error: json(403, 'Voice session is not bound to this deck') }
   const pres = verdict.presentationId ?? null
   if (pres !== null && !ID_SHAPE.test(pres)) return { error: json(403, 'Voice session is not bound to this deck') }
   if (candidatePresentationId && pres !== candidatePresentationId) return { error: json(403, 'Voice session is not bound to this deck') }
-  return { context: { sessionId: verdict.sessionId, presentationId: pres } }
+  return { context: { sessionId: sid, presentationId: pres } }
 }

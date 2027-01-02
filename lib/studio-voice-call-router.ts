@@ -29,11 +29,25 @@ export class VoiceRouterError extends Error {
   }
 }
 
+export interface VoiceRouterContext {
+  sessionId?: string | null
+  presentationId?: string | null
+  deckId?: string | null
+}
+
+export type VoiceRouterContextProvider = () => VoiceRouterContext | null | undefined
+
 export interface VoiceRouterPort {
   /** Words in a recording (a WAV). An empty text is an answer ("no words"), not an error. `costUsd` is null when the answer did not say. */
-  transcribe(audio: Blob, opts?: { signal?: AbortSignal }): Promise<{ text: string; costUsd: number | null }>
+  transcribe(audio: Blob, opts?: { signal?: AbortSignal; sessionId?: string | null; presentationId?: string | null; deckId?: string | null }): Promise<{ text: string; costUsd: number | null }>
   /** One sentence as audio. */
-  speak(text: string, opts?: { signal?: AbortSignal; voice?: string }): Promise<{ audio: Blob; costUsd: number | null }> // VOICE-PRESENTER-PROFILE
+  speak(text: string, opts?: { signal?: AbortSignal; voice?: string; sessionId?: string | null; presentationId?: string | null; deckId?: string | null }): Promise<{ audio: Blob; costUsd: number | null }> // VOICE-PRESENTER-PROFILE
+}
+
+function cleanContextId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed || null
 }
 
 type FetchLike = (input: string, init?: { method?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal; credentials?: string }) => Promise<{ ok: boolean; status: number; headers?: { get(name: string): string | null }; json(): Promise<unknown>; blob(): Promise<Blob> }>
@@ -58,13 +72,30 @@ function asRouterError(error: unknown, signal?: AbortSignal): VoiceRouterError {
 }
 
 /** The same-origin port. `fetchImpl` is the browser's fetch (a test passes a fake: nothing in this file reaches the network on its own). */
-export function createVoiceRouterPort(fetchImpl: FetchLike, FormDataCtor: new () => { append(name: string, value: unknown, filename?: string): void }): VoiceRouterPort {
+export function createVoiceRouterPort(
+  fetchImpl: FetchLike,
+  FormDataCtor: new () => { append(name: string, value: unknown, filename?: string): void },
+  getContext?: VoiceRouterContextProvider,
+): VoiceRouterPort {
+  const readContext = (opts?: VoiceRouterContext) => {
+    const supplied = typeof getContext === 'function' ? getContext() : null
+    const sessionId = cleanContextId(opts?.sessionId) ?? cleanContextId(supplied?.sessionId)
+    const presentationId =
+      cleanContextId(opts?.presentationId)
+      ?? cleanContextId(opts?.deckId)
+      ?? cleanContextId(supplied?.presentationId)
+      ?? cleanContextId(supplied?.deckId)
+    return { sessionId, presentationId }
+  }
   return {
     async transcribe(audio, opts) {
       try {
         const form = new FormDataCtor()
         form.append('audio', audio, 'turn.wav')
         form.append('label', VOICE_ROUTER_LABELS.stt)
+        const ctx = readContext(opts)
+        if (ctx.sessionId) form.append('sessionId', ctx.sessionId)
+        if (ctx.presentationId) form.append('presentationId', ctx.presentationId)
         const response = await fetchImpl(VOICE_ROUTER_ENDPOINTS.transcribe, { method: 'POST', body: form, signal: opts?.signal, credentials: 'same-origin' })
         if (!response.ok) throw new VoiceRouterError(routerErrorKind(response.status), `Transcription answered ${response.status}`)
         const body = await response.json()
@@ -76,9 +107,17 @@ export function createVoiceRouterPort(fetchImpl: FetchLike, FormDataCtor: new ()
     },
     async speak(text, opts) {
       try {
-        const response = await fetchImpl(VOICE_ROUTER_ENDPOINTS.speak, {
+        const ctx = readContext(opts)
+        const init = {
           method: 'POST', body: JSON.stringify(typeof opts?.voice === 'string' && opts.voice ? { text, label: VOICE_ROUTER_LABELS.tts, voice: opts.voice } : { text, label: VOICE_ROUTER_LABELS.tts }), headers: { 'Content-Type': 'application/json' }, signal: opts?.signal, credentials: 'same-origin', // VOICE-PRESENTER-PROFILE
-        })
+        }
+        if (ctx.sessionId || ctx.presentationId) {
+          const parsed = JSON.parse(init.body) as Record<string, unknown>
+          if (ctx.sessionId) parsed.sessionId = ctx.sessionId
+          if (ctx.presentationId) parsed.presentationId = ctx.presentationId
+          init.body = JSON.stringify(parsed)
+        }
+        const response = await fetchImpl(VOICE_ROUTER_ENDPOINTS.speak, init)
         if (!response.ok) throw new VoiceRouterError(routerErrorKind(response.status), `Speech answered ${response.status}`)
         return { audio: await response.blob(), costUsd: costFromHeader(response.headers?.get(VOICE_COST_HEADER)) }
       } catch (error) {

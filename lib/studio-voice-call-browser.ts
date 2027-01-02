@@ -1,7 +1,7 @@
 // W6 P4-20 voice call: the browser's side of the controller's environment (lib/studio-voice-call-controller.ts): the microphone, the recorder, the speaker, the clock. Loaded only with the flag on, and only
 // when a call starts does anything here touch the microphone: openMic is called by the call button and nothing else. No provider is contacted from here; speech in and out is the same-origin router port.
 import { pickRecorderMime, rmsByteTimeDomain } from '@/lib/studio/voice'
-import { createVoiceRouterPort, type VoiceRouterPort } from '@/lib/studio-voice-call-router'
+import { createVoiceRouterPort, type VoiceRouterContextProvider, type VoiceRouterPort } from '@/lib/studio-voice-call-router'
 import { VOICE_WAV_RATE, encodeWavPcm16, mixToMono, resampleLinear } from '@/lib/studio-voice-call-ui'
 import type { VoiceCallEnv, VoiceMic, VoicePlayer, VoiceRecording } from '@/lib/studio-voice-call-controller'
 import type { ArticulationPlanV2 } from './avatar-speech-shapes'
@@ -35,8 +35,8 @@ async function toWav(recorded: Blob, context: AudioContext | null): Promise<Blob
 }
 
 /** The same-origin router port, over the page's own fetch. */
-export function browserVoicePort(): VoiceRouterPort {
-  return createVoiceRouterPort((input, init) => fetch(input, init as RequestInit), FormData as unknown as new () => { append(name: string, value: unknown, filename?: string): void })
+export function browserVoicePort(getContext?: VoiceRouterContextProvider): VoiceRouterPort {
+  return createVoiceRouterPort((input, init) => fetch(input, init as RequestInit), FormData as unknown as new () => { append(name: string, value: unknown, filename?: string): void }, getContext)
 }
 
 function openMic(): Promise<VoiceMic> {

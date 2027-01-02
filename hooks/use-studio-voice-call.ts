@@ -26,6 +26,8 @@ export interface UseStudioVoiceCallOptions {
   sendAction: (action: VoiceAction, messageId: string, answerKey: string) => Promise<unknown> | unknown
   /** The session on screen: a call ends when it changes. */
   sessionKey: string | null
+  /** Optional active deck id on screen for voice cost attribution when available. */
+  presentationId?: string | null
   /** The Director socket is open. */
   connected: boolean
 }
@@ -113,7 +115,7 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
     let made: VoiceCallController | null = null
     void Promise.all([import('@/lib/studio-voice-call-controller'), import('@/lib/studio-voice-call-browser'), import('@/components/builder/voice-call/voice-call-stage')]).then(([core, browser, stage]) => {
       if (cancelled) return
-      made = new core.VoiceCallController({ env: browser.browserVoiceEnv(), port: browser.browserVoicePort(), sendTurn: text => live.current.sendTurn(text), sendAction: (action, messageId, answerKey) => live.current.sendAction(action, messageId, answerKey), isConnected: () => live.current.connected, ...(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED || humanBehaviorOn ? { getVoiceId: () => voiceIdRef.current } : {}), ...(humanBehaviorOn ? { getHumanBehaviorSession: () => humanBehaviorSessionRef.current, isHumanBehaviorEnabled: () => humanBehaviorEnabledRef.current } : {}) }) // VOICE-PRESENTER-PROFILE
+      made = new core.VoiceCallController({ env: browser.browserVoiceEnv(), port: browser.browserVoicePort(() => ({ sessionId: live.current.sessionKey && live.current.sessionKey !== 'new' ? live.current.sessionKey : null, presentationId: live.current.presentationId ?? null })), sendTurn: text => live.current.sendTurn(text), sendAction: (action, messageId, answerKey) => live.current.sendAction(action, messageId, answerKey), isConnected: () => live.current.connected, ...(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED || humanBehaviorOn ? { getVoiceId: () => voiceIdRef.current } : {}), ...(humanBehaviorOn ? { getHumanBehaviorSession: () => humanBehaviorSessionRef.current, isHumanBehaviorEnabled: () => humanBehaviorEnabledRef.current } : {}) }) // VOICE-PRESENTER-PROFILE
       if (STUDIO_VOICE_CALL_CC_ENABLED && !STUDIO_VOICE_PRESENTER_PROFILE_ENABLED) made.setVoiceIdProvider?.(() => voiceIdRef.current) // VOICE-CALL-CC
       voiceCallBus.frame = made.onFrame
       voiceCallBus.sent = made.onSent

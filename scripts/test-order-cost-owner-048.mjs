@@ -782,10 +782,12 @@ await check('2. Brand extract ON forwards approved opaque user ID under token tr
 await check('3. Both voice transports ON attach owned session & available deck, isolate two interleaved users, refuse unbound deck work, and preserve 086 abort & import-free', async () => {
   const routerSrc = fs.readFileSync(path.join(root, 'lib/server/studio-voice-router.ts'), 'utf8')
   const adapterSrc = fs.readFileSync(path.join(root, 'lib/server/studio-voice-provider-adapter.ts'), 'utf8')
-  assert.ok(!/^import /m.test(routerSrc) && !/^import /m.test(adapterSrc), 'both voice server modules stay import-free')
+  const clientRouterSrc = fs.readFileSync(path.join(root, 'lib/studio-voice-call-router.ts'), 'utf8')
+  assert.ok(!/^import /m.test(routerSrc) && !/^import /m.test(adapterSrc) && !/^import /m.test(clientRouterSrc), 'voice server & client router modules stay import-free')
 
   const voiceRouter = loadTs('lib/server/studio-voice-router.ts')
   const voiceAdapterMod = loadTs('lib/server/studio-voice-provider-adapter.ts')
+  const clientRouter = loadTs('lib/studio-voice-call-router.ts')
   const adapter = voiceAdapterMod.getVoiceSpeechProviderAdapter()
 
   const ownedDb = {
@@ -794,14 +796,19 @@ await check('3. Both voice transports ON attach owned session & available deck, 
     'sess-nodeck': { userId: 'user-alice', decks: [] },
   }
   const resolveVoice = async ({ userId, sessionId, presentationId }) => {
-    if (!sessionId) return { ok: false, reason: 'missing' }
-    const row = ownedDb[sessionId]
-    if (!row || row.userId !== userId) return { ok: false, reason: 'unbound' }
-    if (presentationId) {
-      if (!row.decks.includes(presentationId)) return { ok: false, reason: 'unbound' }
-      return { ok: true, sessionId, presentationId }
+    if (!sessionId && !presentationId) return { ok: true, sessionId: null, presentationId: null }
+    if (sessionId) {
+      const row = ownedDb[sessionId]
+      if (!row || row.userId !== userId) return { ok: false, reason: 'unbound' }
+      if (presentationId) {
+        if (!row.decks.includes(presentationId)) return { ok: false, reason: 'unbound' }
+        return { ok: true, sessionId, presentationId }
+      }
+      return { ok: true, sessionId, presentationId: row.decks[0] ?? null }
     }
-    return { ok: true, sessionId, presentationId: row.decks[0] ?? null }
+    const found = Object.entries(ownedDb).find(([, row]) => row.userId === userId && row.decks.includes(presentationId))
+    if (!found) return { ok: false, reason: 'unbound' }
+    return { ok: true, sessionId: found[0], presentationId }
   }
 
   for (const [modeLabel, envExtra] of [
@@ -889,25 +896,115 @@ await check('3. Both voice transports ON attach owned session & available deck, 
       assert.equal(blocked.length, 0, `${modeLabel} ${badLabel}: 0 router fetches`)
     }
 
-    // Missing session context -> 503 unavailable, 0 fetches!
-    const missingCalls = []
-    const missRes = await voiceRouter.handleSpeak(ttsRequest({ text: 'Hi.' }), {
-      env: baseEnv, fetch: mkFetch(missingCalls, 'tts'), userId: async () => 'user-alice',
+    // CA2-2529 §C.1: missing session/deck (older tabs or no-session call) charges signed-in person alone (200, 1 fetch, NO X-MR-Session-ID / X-MR-Presentation-ID)!
+    const noCtxCalls = []
+    const noCtxSpeak = await voiceRouter.handleSpeak(ttsRequest({ text: 'Hi.' }), {
+      env: baseEnv, fetch: mkFetch(noCtxCalls, 'tts'), userId: async () => 'user-alice',
+      provider: envExtra.STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED === 'true' ? adapter : undefined,
+    })
+    const noCtxHear = await voiceRouter.handleTranscribe(sttRequest({}), {
+      env: baseEnv, fetch: mkFetch(noCtxCalls, 'stt'), userId: async () => 'user-alice',
+      provider: envExtra.STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED === 'true' ? adapter : undefined,
+    })
+    assert.deepEqual([noCtxSpeak.status, noCtxHear.status], [200, 200], `${modeLabel}: missing session/deck succeeds (charges user alone)`)
+    assert.equal(noCtxCalls.length, 2, `${modeLabel}: missing session/deck reaches speech service on both speak & transcribe`)
+    for (const c of noCtxCalls) {
+      assert.equal(c.headers['X-MR-User-ID'], 'user-alice', `${modeLabel}: user-alone X-MR-User-ID`)
+      assert.equal('X-MR-Session-ID' in c.headers, false, `${modeLabel}: user-alone omits X-MR-Session-ID`)
+      assert.equal('X-MR-Presentation-ID' in c.headers, false, `${modeLabel}: user-alone omits X-MR-Presentation-ID`)
+    }
+
+    // Browser client seam (createVoiceRouterPort) -> server routes end-to-end:
+    // (a) WITHOUT context (CHIEF chief-048-call.mjs pattern) -> works on both transcribe & speak
+    const probeNoCtxUpstream = []
+    const probeNoCtxDeps = {
+      env: baseEnv, fetch: async (u, init) => { probeNoCtxUpstream.push({ url: u, headers: init.headers }); return u.endsWith('/speech') ? new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'audio/mpeg' } }) : Response.json({ choices: [{ message: { content: 'hello' } }] }) },
+      userId: async () => 'user-alice', approveUser: async () => null, log: () => {},
+      provider: envExtra.STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED === 'true' ? adapter : undefined,
+    }
+    const probeNoCtxPort = clientRouter.createVoiceRouterPort((url, init) => {
+      const r = new Request('https://studio.test' + url, { method: 'POST', body: init.body, headers: init.headers })
+      return url.endsWith('/speak') ? voiceRouter.handleSpeak(r, probeNoCtxDeps) : voiceRouter.handleTranscribe(r, probeNoCtxDeps)
+    }, FormData)
+    assert.equal((await probeNoCtxPort.transcribe(new Blob([makeWav()], { type: 'audio/wav' }))).text, 'hello', `${modeLabel}: browser port without session transcribes`)
+    assert.ok((await probeNoCtxPort.speak('Hello there.')).audio.size > 0, `${modeLabel}: browser port without session speaks`)
+    assert.equal(probeNoCtxUpstream.length, 2, `${modeLabel}: browser port without session reaches speech service twice`)
+
+    // (b) WITH owned session & deck via getContext -> both transcribe (form) and speak (JSON) carry verified headers
+    const probeWithCtxUpstream = []
+    const probeWithCtxDeps = {
+      env: baseEnv, fetch: async (u, init) => { probeWithCtxUpstream.push({ url: u, headers: init.headers }); return u.endsWith('/speech') ? new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'audio/mpeg' } }) : Response.json({ choices: [{ message: { content: 'hello' } }] }) },
+      userId: async () => 'user-alice', approveUser: async () => null, log: () => {},
       provider: envExtra.STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED === 'true' ? adapter : undefined,
       voiceContext: resolveVoice,
-    })
-    assert.equal(missRes.status, 503, `${modeLabel}: missing session returns 503 unavailable`)
-    assert.equal(missingCalls.length, 0, `${modeLabel}: missing session makes 0 fetches`)
+    }
+    const probeWithCtxPort = clientRouter.createVoiceRouterPort(
+      (url, init) => {
+        const r = new Request('https://studio.test' + url, { method: 'POST', body: init.body, headers: init.headers })
+        return url.endsWith('/speak') ? voiceRouter.handleSpeak(r, probeWithCtxDeps) : voiceRouter.handleTranscribe(r, probeWithCtxDeps)
+      },
+      FormData,
+      () => ({ sessionId: 'sess-alice', presentationId: 'deck-alice-1' }),
+    )
+    assert.equal((await probeWithCtxPort.transcribe(new Blob([makeWav()], { type: 'audio/wav' }))).text, 'hello', `${modeLabel}: browser port WITH owned session+deck transcribes`)
+    assert.ok((await probeWithCtxPort.speak('Hello there.')).audio.size > 0, `${modeLabel}: browser port WITH owned session+deck speaks`)
+    assert.equal(probeWithCtxUpstream.length, 2)
+    for (const c of probeWithCtxUpstream) {
+      assert.equal(c.headers['X-MR-User-ID'], 'user-alice')
+      assert.equal(c.headers['X-MR-Session-ID'], 'sess-alice')
+      assert.equal(c.headers['X-MR-Presentation-ID'], 'deck-alice-1')
+    }
 
-    // Direct call to ModelRouterVoiceSpeechAdapter without sessionId when ON -> 503, 0 fetches!
+    // (c) WITH foreign session OR mismatched deck via browser port -> 403 refused, 0 upstream calls!
+    for (const [badPortLabel, badCtx] of [
+      ['foreign session', { sessionId: 'sess-bob', presentationId: 'deck-bob-1' }],
+      ['mismatched deck', { sessionId: 'sess-alice', presentationId: 'deck-bob-1' }],
+      ['foreign deck only', { sessionId: null, presentationId: 'deck-bob-1' }],
+    ]) {
+      const badUpstream = []
+      const badDeps = { ...probeWithCtxDeps, fetch: async (u, init) => { badUpstream.push({ u, init }); return new Response('nope', { status: 500 }) } }
+      const badPort = clientRouter.createVoiceRouterPort(
+        (url, init) => {
+          const r = new Request('https://studio.test' + url, { method: 'POST', body: init.body, headers: init.headers })
+          return url.endsWith('/speak') ? voiceRouter.handleSpeak(r, badDeps) : voiceRouter.handleTranscribe(r, badDeps)
+        },
+        FormData,
+        () => badCtx,
+      )
+      await assert.rejects(() => badPort.transcribe(new Blob([makeWav()], { type: 'audio/wav' })), /403/, `${modeLabel} ${badPortLabel}: transcribe refused 403`)
+      await assert.rejects(() => badPort.speak('Hello.'), /403/, `${modeLabel} ${badPortLabel}: speak refused 403`)
+      assert.equal(badUpstream.length, 0, `${modeLabel} ${badPortLabel}: 0 upstream fetches`)
+    }
+
+    // (d) Failed lookup (DB error / unavailable) when session or deck IS supplied -> 503, NEVER falls back to user alone!
+    const failedLookupCalls = []
+    const failedLookupRes = await voiceRouter.handleSpeak(ttsRequest({ text: 'Hi.', sessionId: 'sess-alice' }), {
+      env: baseEnv, fetch: mkFetch(failedLookupCalls, 'tts'), userId: async () => 'user-alice',
+      provider: envExtra.STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED === 'true' ? adapter : undefined,
+      voiceContext: async () => { throw new Error('db timeout') },
+    })
+    assert.equal(failedLookupRes.status, 503, `${modeLabel}: failed lookup returns 503 (never falls back to user alone)`)
+    assert.equal(failedLookupCalls.length, 0, `${modeLabel}: failed lookup makes 0 upstream fetches`)
+
+    // Direct call to ModelRouterVoiceSpeechAdapter: valid userId without sessionId succeeds (charges user alone); invalid userId or malformed sessionId refused!
     if (envExtra.STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED === 'true') {
-      const directMissing = []
+      const directUserOnly = []
       const directRes = await adapter.speak(
         { text: 'Hi.', voiceId: 'ava', userId: 'user-alice', traceId: 'trc_111111111111' },
-        { env: baseEnv, fetch: mkFetch(directMissing, 'tts') }
+        { env: baseEnv, fetch: mkFetch(directUserOnly, 'tts') }
       )
-      assert.equal(directRes.status, 503, `${modeLabel}: direct adapter without sessionId returns 503`)
-      assert.equal(directMissing.length, 0, `${modeLabel}: direct adapter without sessionId makes 0 fetches`)
+      assert.equal(directRes.status, 200, `${modeLabel}: direct adapter without sessionId charges user alone`)
+      assert.equal(directUserOnly.length, 1)
+      assert.equal(directUserOnly[0].headers['X-MR-User-ID'], 'user-alice')
+      assert.equal('X-MR-Session-ID' in directUserOnly[0].headers, false)
+
+      const directBadUser = []
+      const badUserRes = await adapter.speak(
+        { text: 'Hi.', voiceId: 'ava', userId: 'alice@example.test', traceId: 'trc_111111111111' },
+        { env: baseEnv, fetch: mkFetch(directBadUser, 'tts') }
+      )
+      assert.equal(badUserRes.status, 503, `${modeLabel}: direct adapter refuses non-opaque userId with 503`)
+      assert.equal(directBadUser.length, 0)
     }
 
     // 086 caller abort preserved while 048 is ON (499, 0 fetches when already aborted)
@@ -928,25 +1025,41 @@ await check('3. Both voice transports ON attach owned session & available deck, 
     }
   }
 
-  // Production Prisma fallback (no deps.voiceContext): active session succeeds, deleted/closing sessions rejected 403 (0 fetches)
+  // Production Prisma verification (via verifyOwnedVoiceContext & wired routes):
+  // active owned session/deck succeeds, unnamed session+deck charges user alone without DB query,
+  // owned deck-only verifies via findFirst, deleted/closing/foreign/mismatched rejected 403, DB throw -> 503 (never falls back)
   const prismaRows = {
     'sess-active': { id: 'sess-active', userId: 'user-alice', status: 'active', finalPresentationId: 'deck-active-1', strawmanPresentationId: null, blankPresentationId: null },
     'sess-deleted': { id: 'sess-deleted', userId: 'user-alice', status: 'deleted', finalPresentationId: 'deck-del-1', strawmanPresentationId: null, blankPresentationId: null },
     'sess-closing': { id: 'sess-closing', userId: 'user-alice', status: 'closing', finalPresentationId: 'deck-cls-1', strawmanPresentationId: null, blankPresentationId: null },
+    'sess-other': { id: 'sess-other', userId: 'user-bob', status: 'active', finalPresentationId: 'deck-bob-1', strawmanPresentationId: null, blankPresentationId: null },
   }
   const seenSelects = []
-  const voiceRouterPrisma = loadTs('lib/server/studio-voice-router.ts', {
-    '@/lib/prisma': {
-      prisma: {
-        chatSession: {
-          findUnique: async (q) => {
-            seenSelects.push(q.select)
-            return prismaRows[q.where.id] ?? null
-          },
+  let prismaThrows = false
+  let prismaQueryCount = 0
+  const prismaStub = {
+    prisma: {
+      chatSession: {
+        findUnique: async (q) => {
+          prismaQueryCount++
+          if (prismaThrows) throw new Error('db down')
+          seenSelects.push(q.select)
+          return prismaRows[q.where.id] ?? null
+        },
+        findFirst: async (q) => {
+          prismaQueryCount++
+          if (prismaThrows) throw new Error('db down')
+          seenSelects.push(q.select)
+          const pid = q.where?.OR?.[0]?.finalPresentationId
+          const notIn = q.where?.status?.notIn ?? []
+          return Object.values(prismaRows).find(
+            (r) => r.userId === q.where.userId && !notIn.includes(r.status) && [r.finalPresentationId, r.strawmanPresentationId, r.blankPresentationId].includes(pid),
+          ) ?? null
         },
       },
     },
-  })
+  }
+  const voiceRouterPrisma = loadTs('lib/server/studio-voice-router.ts', { '@/lib/prisma': prismaStub })
   const prismaEnv = {
     NEXT_PUBLIC_STUDIO_VOICE_CALL: 'true',
     MODEL_ROUTER_URL: ROUTER_URL,
@@ -957,6 +1070,18 @@ await check('3. Both voice transports ON attach owned session & available deck, 
     bucket.push({ headers: init.headers })
     return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'audio/mpeg' } })
   }
+
+  // Unnamed session & deck: charges user alone with 0 DB queries
+  const userAloneCalls = []
+  const userAloneRes = await voiceRouterPrisma.handleSpeak(ttsRequest({ text: 'Alone.' }), {
+    env: prismaEnv, fetch: prismaFetch(userAloneCalls), userId: async () => 'user-alice',
+  })
+  assert.equal(userAloneRes.status, 200, 'Prisma path allows missing session/deck (charges user alone)')
+  assert.equal(prismaQueryCount, 0, 'Missing session/deck needs 0 DB lookups')
+  assert.equal(userAloneCalls[0].headers['X-MR-User-ID'], 'user-alice')
+  assert.equal('X-MR-Session-ID' in userAloneCalls[0].headers, false)
+
+  // Owned active session -> 200 with session + resolved deck
   const activeCalls = []
   const activeRes = await voiceRouterPrisma.handleSpeak(ttsRequest({ text: 'Active.', sessionId: 'sess-active' }), {
     env: prismaEnv, fetch: prismaFetch(activeCalls), userId: async () => 'user-alice',
@@ -966,13 +1091,69 @@ await check('3. Both voice transports ON attach owned session & available deck, 
   assert.equal(activeCalls[0].headers['X-MR-Session-ID'], 'sess-active')
   assert.equal(activeCalls[0].headers['X-MR-Presentation-ID'], 'deck-active-1')
 
-  for (const sid of ['sess-deleted', 'sess-closing']) {
+  // Owned presentationId alone (no sessionId) -> 200 via findFirst, attaches verified session + deck
+  const deckOnlyCalls = []
+  const deckOnlyRes = await voiceRouterPrisma.handleSpeak(ttsRequest({ text: 'Deck only.', presentationId: 'deck-active-1' }), {
+    env: prismaEnv, fetch: prismaFetch(deckOnlyCalls), userId: async () => 'user-alice',
+  })
+  assert.equal(deckOnlyRes.status, 200, 'Prisma verifies owned deckId alone')
+  assert.equal(deckOnlyCalls[0].headers['X-MR-Session-ID'], 'sess-active')
+  assert.equal(deckOnlyCalls[0].headers['X-MR-Presentation-ID'], 'deck-active-1')
+
+  // Deleted, closing, foreign, unknown sessions + foreign/deleted deck-only -> 403 (0 fetches)
+  for (const [label, body] of [
+    ['sess-deleted', { text: 'Blocked.', sessionId: 'sess-deleted' }],
+    ['sess-closing', { text: 'Blocked.', sessionId: 'sess-closing' }],
+    ['sess-other', { text: 'Blocked.', sessionId: 'sess-other' }],
+    ['sess-unknown', { text: 'Blocked.', sessionId: 'sess-unknown' }],
+    ['foreign-deck-only', { text: 'Blocked.', presentationId: 'deck-bob-1' }],
+    ['deleted-deck-only', { text: 'Blocked.', presentationId: 'deck-del-1' }],
+    ['mismatched-pair', { text: 'Blocked.', sessionId: 'sess-active', presentationId: 'deck-bob-1' }],
+  ]) {
     const blockedCalls = []
-    const badRes = await voiceRouterPrisma.handleSpeak(ttsRequest({ text: 'Blocked.', sessionId: sid }), {
+    const badRes = await voiceRouterPrisma.handleSpeak(ttsRequest(body), {
       env: prismaEnv, fetch: prismaFetch(blockedCalls), userId: async () => 'user-alice',
     })
-    assert.equal(badRes.status, 403, `Prisma fallback rejects ${sid} with 403`)
-    assert.equal(blockedCalls.length, 0, `Prisma fallback makes 0 fetches for ${sid}`)
+    assert.equal(badRes.status, 403, `Prisma rejects ${label} with 403`)
+    assert.equal(blockedCalls.length, 0, `Prisma makes 0 fetches for ${label}`)
+  }
+
+  // DB outage when sessionId IS named -> 503 (0 fetches, NEVER falls back to user alone)
+  prismaThrows = true
+  const outageCalls = []
+  const outageRes = await voiceRouterPrisma.handleSpeak(ttsRequest({ text: 'Outage.', sessionId: 'sess-active' }), {
+    env: prismaEnv, fetch: prismaFetch(outageCalls), userId: async () => 'user-alice',
+  })
+  prismaThrows = false
+  assert.equal(outageRes.status, 503, 'Prisma outage with named session returns 503 (never falls back to user alone)')
+  assert.equal(outageCalls.length, 0, 'Prisma outage makes 0 upstream fetches')
+
+  // Real route files wire voiceContext: verifyOwnedVoiceContext on BOTH speak & transcribe
+  for (const rel of ['app/api/studio/voice/speak/route.ts', 'app/api/studio/voice/transcribe/route.ts']) {
+    const routeSrc = fs.readFileSync(path.join(root, rel), 'utf8')
+    assert.ok(routeSrc.includes('voiceContext: verifyOwnedVoiceContext'), `${rel} wires verifyOwnedVoiceContext`)
+    const routeCalls = []
+    const routeMod = loadTs(rel, {
+      __fetch: async (u, init) => {
+        routeCalls.push({ url: u, headers: init.headers })
+        return u.endsWith('/speech')
+          ? new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'audio/mpeg' } })
+          : Response.json({ choices: [{ message: { content: 'ok' } }] })
+      },
+      'next-auth': { getServerSession: async () => ({ user: { id: 'user-alice', email: 'a@example.test' } }) },
+      '@/lib/auth-options': { authOptions: {} },
+      '@/lib/api-hardening': { requireApprovedUser: async () => null },
+      '@/lib/server/studio-voice-router': voiceRouterPrisma,
+    }, prismaEnv)
+    const okRoute = await routeMod.POST(rel.includes('speak') ? ttsRequest({ text: 'Route ok.', sessionId: 'sess-active', presentationId: 'deck-active-1' }) : sttRequest({ sessionId: 'sess-active', presentationId: 'deck-active-1' }))
+    assert.equal(okRoute.status, 200, `${rel} ON owned session+deck returns 200`)
+    assert.equal(routeCalls[0].headers['X-MR-Session-ID'], 'sess-active')
+    assert.equal(routeCalls[0].headers['X-MR-Presentation-ID'], 'deck-active-1')
+    const noCtxRoute = await routeMod.POST(rel.includes('speak') ? ttsRequest({ text: 'No ctx.' }) : sttRequest({}))
+    assert.equal(noCtxRoute.status, 200, `${rel} ON without context charges user alone`)
+    const badRoute = await routeMod.POST(rel.includes('speak') ? ttsRequest({ text: 'Foreign.', sessionId: 'sess-other' }) : sttRequest({ sessionId: 'sess-other' }))
+    assert.equal(badRoute.status, 403, `${rel} ON foreign session returns 403`)
+    assert.equal(routeCalls.length, 2, `${rel} foreign session made 0 upstream fetches`)
   }
 
   // Strip helper byte-identity & idempotency check
@@ -983,6 +1164,39 @@ await check('3. Both voice transports ON attach owned session & available deck, 
     assert.equal(stripCostOwner048('lib/server/studio-voice-router.ts', stripped), stripped, 'stripCostOwner048 is idempotent')
     assert.ok(!stripped.includes('STUDIO_COST_OWNER_ENABLED'), 'stripCostOwner048 removes all 048 flag code')
   }
+
+  // Browser wiring check: browserVoicePort forwards context provider & useStudioVoiceCall binds sessionKey (excluding 'new')
+  const browserSrc = fs.readFileSync(path.join(root, 'lib/studio-voice-call-browser.ts'), 'utf8')
+  const hookSrc = fs.readFileSync(path.join(root, 'hooks/use-studio-voice-call.ts'), 'utf8')
+  assert.ok(browserSrc.includes('export function browserVoicePort(getContext?: VoiceRouterContextProvider)'), 'browserVoicePort accepts optional context provider')
+  assert.ok(hookSrc.includes("browser.browserVoicePort(() => ({ sessionId: live.current.sessionKey && live.current.sessionKey !== 'new' ? live.current.sessionKey : null, presentationId: live.current.presentationId ?? null }))"), 'useStudioVoiceCall forwards active sessionKey (skipping new) and optional presentationId')
+
+  // Verify client router supports per-call opts override & deckId alias cleanly
+  const seenBrowserCalls = []
+  const portWithCtx = clientRouter.createVoiceRouterPort(
+    async (url, init) => {
+      seenBrowserCalls.push({ url, init })
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({ text: 'ok' }),
+        blob: async () => new Blob(['audio']),
+      }
+    },
+    FormData,
+    () => ({ sessionId: 'sess-default', deckId: 'deck-default' }),
+  )
+  await portWithCtx.transcribe(new Blob([makeWav()], { type: 'audio/wav' }))
+  await portWithCtx.speak('Hello.')
+  assert.equal(seenBrowserCalls[0].init.body.get('sessionId'), 'sess-default')
+  assert.equal(seenBrowserCalls[0].init.body.get('presentationId'), 'deck-default')
+  assert.deepEqual(JSON.parse(seenBrowserCalls[1].init.body), {
+    text: 'Hello.',
+    label: 'studio.voice_tts',
+    sessionId: 'sess-default',
+    presentationId: 'deck-default',
+  })
 })
 
 // =========================================================================
@@ -1187,13 +1401,19 @@ await check('5. CA2-2427 OFF parity across all non-"true" values & bare-VM safet
 
 await check('6. stripCostOwner048 restores exact base text and is idempotent (and clean when GIT_* poisoned)', async () => {
   const { stripCostOwner048 } = await import('./studio-048-cost-owner-strip.mjs')
-  for (const rel of ['lib/server/studio-voice-router.ts', 'app/api/narration/voice/sample/[voiceId]/route.ts']) {
+  for (const rel of [
+    'lib/server/studio-voice-router.ts',
+    'app/api/studio/voice/speak/route.ts',
+    'app/api/studio/voice/transcribe/route.ts',
+    'app/api/narration/voice/sample/[voiceId]/route.ts',
+  ]) {
     const cur = fs.readFileSync(path.join(root, rel), 'utf8')
     const once = stripCostOwner048(rel, cur)
     const twice = stripCostOwner048(rel, once)
     assert.equal(once, twice, `${rel}: stripCostOwner048 must be idempotent`)
     assert.notEqual(once, cur, `${rel}: stripCostOwner048 must strip 048 hunks from modified file`)
     assert.equal(once.includes('STUDIO_COST_OWNER_ENABLED'), false, `${rel}: stripped file must not mention 048 flag`)
+    assert.equal(once.includes('verifyOwnedVoiceContext'), false, `${rel}: stripped file must not mention verifyOwnedVoiceContext`)
   }
   assert.equal(stripCostOwner048('lib/publish/qa.ts', 'unchanged'), 'unchanged')
 })

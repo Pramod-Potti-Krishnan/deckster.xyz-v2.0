@@ -43,7 +43,9 @@ const voiceCostOwnerOn = (env: Env): boolean => env.STUDIO_COST_OWNER_ENABLED ==
 
 function validateCostOwnerInput(input: { userId: string; sessionId?: string | null; presentationId?: string | null }): Response | null {
   if (!input.userId || !ID_SHAPE.test(input.userId)) return json(503, 'Speech context is not available')
-  if (!input.sessionId || !ID_SHAPE.test(input.sessionId)) return json(503, 'Speech context is not available')
+  if (input.sessionId !== undefined && input.sessionId !== null && input.sessionId !== '' && !ID_SHAPE.test(input.sessionId)) {
+    return json(403, 'Voice session is not bound to this deck')
+  }
   if (input.presentationId !== undefined && input.presentationId !== null && input.presentationId !== '' && !ID_SHAPE.test(input.presentationId)) {
     return json(403, 'Voice session is not bound to this deck')
   }
