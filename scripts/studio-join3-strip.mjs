@@ -656,14 +656,24 @@ const PIN_TEST_JOIN3_PAIRS = {
       'rail-add-slide:blocka-import',
     ],
     [
+      "import { stripDialogFocus114Diff, stripDialogFocus114Later } from './studio-114-dialog-focus-strip.mjs' // LATER-CHANGES: registry read (PIECE-114-DIALOG-FOCUS): exact Piece 114 strip & CSS hunks come out of the historical diff\n",
+      '',
+      'rail-add-slide:114-import',
+    ],
+    [
       "const gitBeforeRailBlockA = git // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n",
       '',
       'rail-add-slide:blocka-git-alias',
     ],
     [
-      "  const git = args => { // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    const output = gitBeforeRailBlockA(args) // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    if (args[0] !== 'diff' || !args.includes('-U0') || args.at(-1) !== VIEWER) return output // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    const raw = fs.readFileSync(path.join(repoRoot, VIEWER), 'utf8') // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    return stripBlockAViewerDiff(VIEWER, raw, output.split('\\n')).join('\\n') // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n  } // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n",
+      "  const git = args => { // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    const output = gitBeforeRailBlockA(args) // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    if (args[0] === 'diff' && args.includes('-U0') && args.at(-1) === STRIP) { const raw = fs.readFileSync(path.join(repoRoot, STRIP), 'utf8'); return stripDialogFocus114Diff(STRIP, raw, output.split('\\n')).join('\\n') } // LATER-CHANGES: registry read (PIECE-114-DIALOG-FOCUS): project Piece 114 strip hunks out of historical diff\n    if (args[0] === 'diff' && !args.includes('-U0') && args.at(-1) === THUMB_CSS) { const raw = fs.readFileSync(path.join(repoRoot, THUMB_CSS), 'utf8'); return stripDialogFocus114Later(THUMB_CSS, raw) === baseSource(THUMB_CSS) ? '' : output } // LATER-CHANGES: registry read (PIECE-114-DIALOG-FOCUS): project Piece 114 studio-thumbnails.css hunks out of historical diff\n    if (args[0] !== 'diff' || !args.includes('-U0') || args.at(-1) !== VIEWER) return output // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    const raw = fs.readFileSync(path.join(repoRoot, VIEWER), 'utf8') // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    return stripBlockAViewerDiff(VIEWER, raw, output.split('\\n')).join('\\n') // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n  } // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n",
       '',
       'rail-add-slide:blocka-git-wrapper',
+    ],
+    [
+      "    { const rawStrip = fs.readFileSync(path.join(repoRoot, STRIP), 'utf8'), rawThumbCss = fs.readFileSync(path.join(repoRoot, THUMB_CSS), 'utf8'), baseThumbCss = baseSource(THUMB_CSS); assert.throws(() => stripDialogFocus114Later(STRIP, rawStrip.replace(\"role={STUDIO_THUMBNAILS || STUDIO_DIALOG_FOCUS_ENABLED ? 'region' : undefined}\", \"role={STUDIO_THUMBNAILS || STUDIO_DIALOG_FOCUS_ENABLED ? 'navigation' : undefined}\")), { code: 'ERR_ASSERTION' }, '114 negative control: changed role must fail'); assert.notEqual(stripDialogFocus114Later(THUMB_CSS, `${rawThumbCss}\\n.unrelated-rail-rule { color: red; }\\n`), baseThumbCss, '114 negative control: unrelated CSS line must fail'); assert.throws(() => stripDialogFocus114Later(THUMB_CSS, `${rawThumbCss}\\n[data-studio-thumbnail-strip][data-studio-dialog-focus=\"true\"]:focus-visible { outline: 2px solid var(--st-accent, #6a4fc0); outline-offset: -2px; }\\n`), { code: 'ERR_ASSERTION' }, '114 negative control: duplicate focus rule must fail') } // LATER-CHANGES: registry read (PIECE-114-DIALOG-FOCUS): 3 negative controls (changed role, unrelated CSS line, duplicate focus rule)\n",
+      '',
+      'rail-add-slide:114-neg-controls',
     ],
   ],
   'scripts/test-studio-element-free-spot.mjs': [
@@ -772,7 +782,7 @@ const SIGS_PIN_TESTS = {
   [CHAT_ELEMENT_REFINE_TEST]: ["import('./studio-join3-strip.mjs')"],
   [JOB_LEDGER_TEST]: ["from './studio-join3-strip.mjs'"],
   [ARRANGE_TEST]: ["from './studio-join3-strip.mjs'"],
-  [RAIL_ADD_SLIDE_TEST]: ["from './studio-056-submit-once-strip.mjs'", 'stripBlockAViewerDiff'],
+  [RAIL_ADD_SLIDE_TEST]: ["from './studio-056-submit-once-strip.mjs'", 'stripBlockAViewerDiff', 'stripDialogFocus114Diff'],
   'scripts/test-studio-element-free-spot.mjs': ["from './studio-join3-strip.mjs'"],
   'scripts/test-studio-element-placeholder-fix.mjs': ['undo070ElementWaitHook'],
   'scripts/test-studio-image-pending-write.mjs': ['undo070ElementWaitHook'],
