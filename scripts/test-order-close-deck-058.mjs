@@ -335,6 +335,7 @@ function makeServerWorld({
           allowPdf: true,
           allowPptx: true,
           ...data,
+          staleSnapshotIds: [...(data.staleSnapshotIds ?? [])],
         }
         deckMap.set(row.id, row)
         events.push(['publishedDeck.create', row.sessionId, row.snapshotPresentationId])
@@ -801,11 +802,24 @@ await check('5. delete_race: stale publish commit rejected & orphan snapshot rea
   assert.equal(delRes.status, 200)
   assert.equal(w.sessionMap.get('sess-race').status, 'deleted')
 
-  // Resume stale publish commit -> MUST be refused with 409 under the same row lock AND orphan snapshot MUST be reaped!
+  // Resume stale publish commit -> MUST be refused with 409 under the same row lock, commit revoked parked row BEFORE Layout DELETE, reap orphan snapshot, and clear its ID!
   releasePublishAfterSnapshot()
   const pubRes = await publishPromise
   assert.equal(pubRes.status, 409, 'stale publish commit must be rejected with 409')
-  assert.equal(w.deckMap.size, 0, 'stale publish must NOT create a PublishedDeck')
+  assert.equal(pubRes.body.deck, undefined, 'stale publish must NOT hand out a link')
+  assert.equal(w.deckMap.size, 1, 'stale publish commits revoked parked PublishedDeck before external removal')
+  const parkedRaceDeck = w.deckMap.values().next().value
+  assert.ok(parkedRaceDeck.revokedAt, 'parked row must be revoked immediately')
+  assert.equal(parkedRaceDeck.visibility, 'unlisted')
+  assert.equal(parkedRaceDeck.passcodeHash, null)
+  assert.equal(parkedRaceDeck.allowPdf, false)
+  assert.equal(parkedRaceDeck.allowPptx, false)
+  assert.equal(parkedRaceDeck.qaEnabled, false)
+  assert.equal(parkedRaceDeck.qaAutoAnswer, false)
+  assert.equal(parkedRaceDeck.qaCorpusStatus, 'none')
+  assert.equal(parkedRaceDeck.qaCorpusVersion, null)
+  assert.deepEqual(parkedRaceDeck.staleSnapshotIds, [], 'confirmed Layout removal clears parked ID')
+  assert.equal(w.sessionMap.get('sess-race').status, 'deleted', 'confirmed removal leaves deleted session deleted')
   assert.equal(w.snapshots.size, 0, 'orphan snapshot from lost publish race must be reaped (404)')
   // Confirm BOTH routes used the SAME fe_chat_sessions FOR UPDATE row lock!
   assert.ok(w.events.filter((e) => e[0] === 'rowLock.acquire' && e[1] === 'sess-race').length >= 2)
@@ -1658,6 +1672,414 @@ await check('13. S7: Dashboard inline Retry deletion surfaces 503 visibly (toast
   const cardRendered2 = cardEl2.type(cardEl2.props)
   const errSpan = nodes(cardRendered2).find((n) => n.props?.['data-studio-deck-closing-error'] === 'true')
   assert.ok(errSpan && textOf(errSpan).includes('Could not verify deck status'), 'inline Retry 503 MUST also render visibly on the card')
+})
+
+// ===========================================================================
+// 14. CA2-2539 §D.2: First publish races Delete (both lock orders, failed removal -> closing -> retry,
+//     second tab, healthy first publish, late failure report after successful retry must NOT resurrect)
+// ===========================================================================
+await check('14. CA2-2539 §D.2: first publish racing Delete parks revoked row, restores closing on failed removal, handles second tab, both lock orders, and never resurrects after late failure', async () => {
+  const loadPublishWithFetch = (w, fetchFn, slugFn) =>
+    loadModule('app/api/publish/route.ts', {
+      env: w.fullEnv,
+      deps: {
+        'next/server': { NextResponse: { json: (body, init = {}) => ({ status: init.status ?? 200, body }) }, after: (fn) => w.afterQueue.push(fn) },
+        'next-auth': { getServerSession: async () => ({ user: { id: OWNER_A, email: OWNER_EMAIL } }) },
+        '@/lib/auth-options': { authOptions: {} },
+        '@/lib/api-hardening': { requireApprovedUser: async () => null, passcodeLengthPlausible: () => true },
+        '@/lib/prisma': { prisma: w.prisma },
+        '@/lib/publish/slug': { generateSlug: slugFn ?? (() => `slug-d2-${Math.random().toString(36).slice(2, 8)}`) },
+        '@/lib/studio-p2-publish': { linkOriginOf: () => 'https://studio.example.test', publicBaseUrl: () => 'https://studio.example.test', STUDIO_P2_PUBLISH_ORIGIN_ENABLED: false },
+        '@/lib/studio-deck-bindings': { resolveAuthoritativeSlotPresentationId: async (_p, a) => a.legacyPresentationId },
+        '@/lib/publish/service-urls': { getLayoutServiceBaseUrl: () => LAYOUT_URL, getResearcherBaseUrl: () => RESEARCHER_URL },
+      },
+      globals: { fetch: fetchFn },
+    })
+
+  // --- 14a. Lock order 1a: DELETE finishes (200 deleted) while first publish pauses after snapshot,
+  //          Layout removal fails -> parked row created (unlisted/revoked/no passcode/no downloads/no Q&A),
+  //          session restored to closing, repeat DELETE returns 503 while failing then 200 on recovery! ---
+  {
+    const layoutFail = new Set()
+    let releasePub
+    const pubPaused = new Promise((r) => { releasePub = r })
+    let notifySnap
+    const snapTaken = new Promise((r) => { notifySnap = r })
+    let firstSnapId = null
+    let slugSeq = 0
+
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true' },
+      sessions: [{ id: 'sess-d2-a', userId: OWNER_A, title: 'First Publish Race', status: 'active', currentStage: 6, finalPresentationId: 'author-d2-a' }],
+      authorDecks: { 'author-d2-a': { id: 'author-d2-a', slides: [{}, {}], updated_at: '2027-01-01T00:00:00Z' } },
+      layoutDeleteFailIds: layoutFail,
+    })
+    const origFetch = w.fetchImpl
+    const raceFetch = async (url, init = {}) => {
+      const res = await origFetch(url, init)
+      if (String(url).endsWith('/snapshot') && (init.method || '').toUpperCase() === 'POST') {
+        const data = await res.json()
+        firstSnapId = data.snapshot_id
+        layoutFail.add(firstSnapId)
+        notifySnap()
+        await pubPaused
+        return { ok: true, status: 200, json: async () => data, text: async () => '' }
+      }
+      return res
+    }
+    const pubRoute = loadPublishWithFetch(w, raceFetch, () => `slug-d2-a-${++slugSeq}`)
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+    const listRoute = w.loadRoute('app/api/sessions/route.ts')
+
+    const pubPromise = pubRoute.POST({
+      headers: new Headers(),
+      json: async () => ({ sessionId: 'sess-d2-a', visibility: 'restricted', passcode: 'my-secret-pass', allowPdf: true, allowPptx: true }),
+    })
+    await snapTaken
+    assert.ok(firstSnapId)
+
+    // DELETE finishes first -> 200 deleted
+    const del1 = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-d2-a' }) })
+    assert.equal(del1.status, 200)
+    assert.equal(del1.body.deleted, true)
+    assert.equal(w.sessionMap.get('sess-d2-a').status, 'deleted')
+
+    // Resume first publish -> Layout removal fails -> must commit parked row BEFORE Layout DELETE, return 409 with NO link, and restore session to closing!
+    releasePub()
+    const pubRes = await pubPromise
+    assert.equal(pubRes.status, 409)
+    assert.equal(pubRes.body.code, 'SESSION_CLOSING')
+    assert.equal(pubRes.body.deck, undefined, 'refused publish must give out NO link')
+    assert.equal(pubRes.body.publicUrl, undefined)
+    assert.equal(pubRes.body.url, undefined)
+    assert.equal(pubRes.body.slug, undefined)
+
+    const createIdx = w.events.findIndex((e) => e[0] === 'publishedDeck.create' && e[1] === 'sess-d2-a')
+    const delSnapIdx = w.events.findIndex((e) => e[0] === 'fetch' && e[1] === 'DELETE' && e[2].includes(`/${firstSnapId}`))
+    assert.ok(createIdx >= 0 && delSnapIdx > createIdx, 'must commit parked row BEFORE attempting external Layout removal')
+
+    assert.equal(w.deckMap.size, 1, 'parked PublishedDeck row must exist')
+    const parked = w.deckMap.values().next().value
+    assert.equal(parked.sessionId, 'sess-d2-a')
+    assert.equal(parked.userId, OWNER_A)
+    assert.equal(parked.sourcePresentationId, 'author-d2-a')
+    assert.equal(parked.snapshotPresentationId, firstSnapId)
+    assert.equal(parked.title, 'First Publish Race')
+    assert.equal(parked.slideCount, 2)
+    assert.ok(
+      Object.prototype.toString.call(parked.revokedAt) === '[object Date]' && !Number.isNaN(parked.revokedAt.getTime()),
+      'parked row must have revokedAt set now',
+    )
+    assert.ok(typeof parked.slug === 'string' && parked.slug.startsWith('slug-d2-a-'), 'parked row must have fresh slug')
+    assert.equal(parked.visibility, 'unlisted', 'parked row must force visibility unlisted')
+    assert.equal(parked.passcodeHash, null, 'parked row must have no passcode')
+    assert.equal(parked.allowPdf, false, 'parked row must disable PDF download')
+    assert.equal(parked.allowPptx, false, 'parked row must disable PPTX download')
+    assert.equal(parked.qaEnabled, false, 'parked row must disable Q&A')
+    assert.equal(parked.qaAutoAnswer, false, 'parked row must disable Q&A auto-answer')
+    assert.equal(parked.qaCorpusStatus, 'none', 'parked row must have no corpus')
+    assert.equal(parked.qaCorpusVersion, null)
+    assert.deepEqual(parked.staleSnapshotIds, [firstSnapId], 'parked row must hold failed snapshot ID')
+    assert.equal(w.sessionMap.get('sess-d2-a').status, 'closing', 'failed removal must restore deleted session to closing for Retry deletion')
+
+    // Owner list now shows the closing row for Retry deletion (redacted)
+    const listRes = await listRoute.GET({ url: 'https://studio.example.test/api/sessions?status=active' })
+    assert.equal(listRes.body.sessions.length, 1)
+    assert.equal(listRes.body.sessions[0].status, 'closing')
+
+    // Repeat DELETE while Layout is still down -> 503 CLEANUP_INCOMPLETE, stays closing!
+    const del2 = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-d2-a' }) })
+    assert.equal(del2.status, 503)
+    assert.equal(del2.body.code, 'CLEANUP_INCOMPLETE')
+    assert.equal(w.sessionMap.get('sess-d2-a').status, 'closing')
+    assert.equal(w.snapshots.has(firstSnapId), true)
+
+    // Layout recovers -> repeat DELETE reaps snapshot and marks deleted!
+    layoutFail.clear()
+    const del3 = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-d2-a' }) })
+    assert.equal(del3.status, 200)
+    assert.equal(del3.body.deleted, true)
+    assert.equal(w.sessionMap.get('sess-d2-a').status, 'deleted')
+    assert.equal(w.snapshots.has(firstSnapId), false)
+    assert.deepEqual(parked.staleSnapshotIds, [])
+    assert.equal(w.authors.has('author-d2-a'), true, 'author deck preserved')
+  }
+
+  // --- 14b. Lock order 1b: DELETE marks closing & pauses before Step 4 -> publish parks & fails removal ->
+  //          leaves closing as is -> DELETE Step 4 refuses 503 -> retry succeeds ---
+  {
+    const layoutFail = new Set()
+    let releasePub
+    const pubPaused = new Promise((r) => { releasePub = r })
+    let notifySnap
+    const snapTaken = new Promise((r) => { notifySnap = r })
+    let snapId = null
+    let releaseDelStep4
+    const delPausedBeforeStep4 = new Promise((r) => { releaseDelStep4 = r })
+    let notifyDelClosing
+    const delMarkedClosing = new Promise((r) => { notifyDelClosing = r })
+
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true' },
+      sessions: [{ id: 'sess-d2-b', userId: OWNER_A, title: 'Closing Midflight', status: 'active', currentStage: 6, finalPresentationId: 'author-d2-b' }],
+      authorDecks: { 'author-d2-b': { id: 'author-d2-b', slides: [{}, {}], updated_at: '2027-01-01T00:00:00Z' } },
+      layoutDeleteFailIds: layoutFail,
+    })
+    // Intercept publishedDeck.findUnique in DELETE Step 3 (outside tx) to pause DELETE between Step 2 (closing) and Step 4!
+    const origFindDeck = w.prisma.publishedDeck.findUnique
+    let pausedOnce = false
+    w.prisma.publishedDeck.findUnique = async (args) => {
+      const res = await origFindDeck(args)
+      if (!pausedOnce && args?.where?.sessionId === 'sess-d2-b' && w.sessionMap.get('sess-d2-b')?.status === 'closing') {
+        pausedOnce = true
+        notifyDelClosing()
+        await delPausedBeforeStep4
+      }
+      return res
+    }
+    const origFetch = w.fetchImpl
+    const raceFetch = async (url, init = {}) => {
+      const res = await origFetch(url, init)
+      if (String(url).endsWith('/snapshot') && (init.method || '').toUpperCase() === 'POST') {
+        const data = await res.json()
+        snapId = data.snapshot_id
+        layoutFail.add(snapId)
+        notifySnap()
+        await pubPaused
+        return { ok: true, status: 200, json: async () => data, text: async () => '' }
+      }
+      return res
+    }
+    const pubRoute = loadPublishWithFetch(w, raceFetch)
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+
+    const pubPromise = pubRoute.POST({ headers: new Headers(), json: async () => ({ sessionId: 'sess-d2-b', visibility: 'public' }) })
+    await snapTaken
+    const delPromise = sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-d2-b' }) })
+    await delMarkedClosing
+
+    // Publish hits status === 'closing', parks row, fails removal -> leaves closing as is (no redundant status write)!
+    const updatesBeforePubResume = w.events.filter((e) => e[0] === 'chatSession.update' && e[1] === 'sess-d2-b').length
+    releasePub()
+    const pubRes = await pubPromise
+    assert.equal(pubRes.status, 409)
+    assert.equal(w.sessionMap.get('sess-d2-b').status, 'closing')
+    const updatesAfterPubResume = w.events.filter((e) => e[0] === 'chatSession.update' && e[1] === 'sess-d2-b').length
+    assert.equal(updatesAfterPubResume, updatesBeforePubResume, 'must leave closing as it is without unnecessary session write')
+
+    // Resume DELETE Step 4 -> sees parked pending ID -> refuses 503 CLEANUP_INCOMPLETE!
+    releaseDelStep4()
+    const delRes1 = await delPromise
+    assert.equal(delRes1.status, 503)
+    assert.equal(delRes1.body.code, 'CLEANUP_INCOMPLETE')
+    assert.equal(w.sessionMap.get('sess-d2-b').status, 'closing')
+
+    // Layout recovers -> retry DELETE succeeds!
+    layoutFail.clear()
+    const delRes2 = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-d2-b' }) })
+    assert.equal(delRes2.status, 200)
+    assert.equal(delRes2.body.deleted, true)
+    assert.equal(w.sessionMap.get('sess-d2-b').status, 'deleted')
+    assert.equal(w.snapshots.has(snapId), false)
+  }
+
+  // --- 14c. Lock order 2 & Healthy first publish control ---
+  {
+    const layoutFail = new Set()
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true' },
+      sessions: [{ id: 'sess-d2-c', userId: OWNER_A, title: 'Healthy First', status: 'active', currentStage: 6, finalPresentationId: 'author-d2-c' }],
+      authorDecks: { 'author-d2-c': { id: 'author-d2-c', slides: [{}, {}], updated_at: '2027-01-01T00:00:00Z' } },
+      layoutDeleteFailIds: layoutFail,
+    })
+    const pubRoute = w.loadRoute('app/api/publish/route.ts')
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+    // Publish locks first -> healthy live publish!
+    const pubRes = await pubRoute.POST({ headers: new Headers(), json: async () => ({ sessionId: 'sess-d2-c', visibility: 'public', allowPdf: true, allowPptx: true }) })
+    assert.equal(pubRes.status, 200)
+    assert.ok(pubRes.body.deck?.publicUrl, 'healthy first publish returns public link')
+    assert.equal(w.sessionMap.get('sess-d2-c').status, 'active')
+    const liveSnap = pubRes.body.deck.snapshotPresentationId
+    assert.equal(w.deckMap.values().next().value.revokedAt, null)
+    assert.equal(w.snapshots.has(liveSnap), true)
+
+    // Delete locks second -> fails Layout -> stays closing -> retry succeeds!
+    layoutFail.add(liveSnap)
+    const del1 = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-d2-c' }) })
+    assert.equal(del1.status, 503)
+    assert.equal(w.sessionMap.get('sess-d2-c').status, 'closing')
+    assert.ok(w.deckMap.values().next().value.revokedAt)
+    layoutFail.clear()
+    const del2 = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-d2-c' }) })
+    assert.equal(del2.status, 200)
+    assert.equal(del2.body.deleted, true)
+    assert.equal(w.sessionMap.get('sess-d2-c').status, 'deleted')
+    assert.equal(w.snapshots.has(liveSnap), false)
+  }
+
+  // --- 14d. Second tab racing Delete: Tab 1 creates parked row, Tab 2 keeps Tab 1's contents and appends its ID ONCE under version check,
+  //          Tab 1 removal succeeds clearing ONLY Tab 1's ID, Tab 2 removal fails restoring closing -> retry cleans up Tab 2's ID! ---
+  {
+    const layoutFail = new Set()
+    const snaps = []
+    let releaseTab1Snap, releaseTab2Snap, releaseTab1Delete
+    const tab1SnapPaused = new Promise((r) => { releaseTab1Snap = r })
+    const tab2SnapPaused = new Promise((r) => { releaseTab2Snap = r })
+    const tab1DeletePaused = new Promise((r) => { releaseTab1Delete = r })
+    let notifyBothSnaps, notifyTab1DeleteStarted
+    const bothSnapsTaken = new Promise((r) => { notifyBothSnaps = r })
+    const tab1DeleteStarted = new Promise((r) => { notifyTab1DeleteStarted = r })
+    let slugSeq = 0
+
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true' },
+      sessions: [{ id: 'sess-d2-2tab', userId: OWNER_A, title: 'Two Tab Deck', status: 'active', currentStage: 6, finalPresentationId: 'author-2tab' }],
+      authorDecks: { 'author-2tab': { id: 'author-2tab', slides: [{}, {}], updated_at: '2027-01-01T00:00:00Z' } },
+      layoutDeleteFailIds: layoutFail,
+    })
+    const origFetch = w.fetchImpl
+    const twoTabFetch = async (url, init = {}) => {
+      const u = String(url)
+      const method = (init.method || 'GET').toUpperCase()
+      if (u.endsWith('/snapshot') && method === 'POST') {
+        const res = await origFetch(url, init)
+        const data = await res.json()
+        const idx = snaps.push(data.snapshot_id)
+        if (idx === 2) notifyBothSnaps()
+        if (idx === 1) await tab1SnapPaused
+        else await tab2SnapPaused
+        return { ok: true, status: 200, json: async () => data, text: async () => '' }
+      }
+      if (method === 'DELETE' && snaps[0] && u.endsWith(`/${snaps[0]}`)) {
+        notifyTab1DeleteStarted()
+        await tab1DeletePaused
+      }
+      return origFetch(url, init)
+    }
+    const pubRoute = loadPublishWithFetch(w, twoTabFetch, () => `slug-2tab-${++slugSeq}`)
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+
+    const p1 = pubRoute.POST({ headers: new Headers(), json: async () => ({ sessionId: 'sess-d2-2tab', visibility: 'public' }) })
+    const p2 = pubRoute.POST({ headers: new Headers(), json: async () => ({ sessionId: 'sess-d2-2tab', visibility: 'public' }) })
+    await bothSnapsTaken
+    const [snap1, snap2] = snaps
+    layoutFail.add(snap2)
+
+    // DELETE completes first (200 deleted)
+    const del1 = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-d2-2tab' }) })
+    assert.equal(del1.status, 200)
+    assert.equal(w.sessionMap.get('sess-d2-2tab').status, 'deleted')
+
+    // Tab 1 commits parked row with [snap1] and starts its Layout DELETE (held)
+    releaseTab1Snap()
+    await tab1DeleteStarted
+    assert.equal(w.deckMap.size, 1)
+    const parked = w.deckMap.values().next().value
+    const tab1Slug = parked.slug
+    const tab1RevokedAt = parked.revokedAt
+    const tab1VersionBeforeTab2 = parked.version
+    assert.deepEqual(parked.staleSnapshotIds, [snap1])
+
+    // Tab 2 resumes -> sees existing parked row -> keeps Tab 1's contents & appends snap2 ONCE under version check!
+    releaseTab2Snap()
+    const res2 = await p2
+    assert.equal(res2.status, 409)
+    assert.equal(parked.slug, tab1Slug, 'Tab 2 must preserve existing row slug')
+    assert.equal(parked.revokedAt, tab1RevokedAt, 'Tab 2 must preserve existing revokedAt')
+    assert.equal(parked.snapshotPresentationId, snap1, 'Tab 2 must preserve existing snapshotPresentationId')
+    assert.ok(parked.version > tab1VersionBeforeTab2, 'Tab 2 must append under version check')
+    assert.deepEqual(parked.staleSnapshotIds, [snap1, snap2])
+    assert.equal(w.sessionMap.get('sess-d2-2tab').status, 'closing', 'Tab 2 failed removal restores closing')
+
+    // Now release Tab 1's confirmed removal -> clears ONLY snap1 under version check, keeping snap2!
+    releaseTab1Delete()
+    const res1 = await p1
+    assert.equal(res1.status, 409)
+    assert.equal(w.snapshots.has(snap1), false)
+    assert.equal(w.snapshots.has(snap2), true)
+    assert.deepEqual(parked.staleSnapshotIds, [snap2], 'confirmed removal of snap1 must clear ONLY snap1')
+    assert.equal(w.sessionMap.get('sess-d2-2tab').status, 'closing')
+
+    // Retry DELETE after Layout recovers -> reaps snap2 and marks deleted!
+    layoutFail.clear()
+    const del2 = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-d2-2tab' }) })
+    assert.equal(del2.status, 200)
+    assert.equal(del2.body.deleted, true)
+    assert.equal(w.sessionMap.get('sess-d2-2tab').status, 'deleted')
+    assert.equal(w.snapshots.has(snap2), false)
+    assert.deepEqual(parked.staleSnapshotIds, [])
+  }
+
+  // --- 14e. Late failure report after successful retry MUST NOT resurrect the card! ---
+  {
+    let releaseSnap, releaseLateFail
+    const snapPaused = new Promise((r) => { releaseSnap = r })
+    const lateFailPaused = new Promise((r) => { releaseLateFail = r })
+    let notifySnap, notifyLateDeleteStarted
+    const snapTaken = new Promise((r) => { notifySnap = r })
+    const lateDeleteStarted = new Promise((r) => { notifyLateDeleteStarted = r })
+    let snapId = null
+    let deleteCallCount = 0
+
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true' },
+      sessions: [{ id: 'sess-d2-late', userId: OWNER_A, title: 'Late Failure Deck', status: 'active', currentStage: 6, finalPresentationId: 'author-late' }],
+      authorDecks: { 'author-late': { id: 'author-late', slides: [{}, {}], updated_at: '2027-01-01T00:00:00Z' } },
+    })
+    const origFetch = w.fetchImpl
+    const lateFetch = async (url, init = {}) => {
+      const u = String(url)
+      const method = (init.method || 'GET').toUpperCase()
+      if (u.endsWith('/snapshot') && method === 'POST') {
+        const res = await origFetch(url, init)
+        const data = await res.json()
+        snapId = data.snapshot_id
+        notifySnap()
+        await snapPaused
+        return { ok: true, status: 200, json: async () => data, text: async () => '' }
+      }
+      if (method === 'DELETE' && snapId && u.endsWith(`/${snapId}`)) {
+        deleteCallCount += 1
+        if (deleteCallCount === 1) {
+          // Publisher's Layout DELETE hangs and will report failure AFTER retry succeeds!
+          notifyLateDeleteStarted()
+          await lateFailPaused
+          return { ok: false, status: 500, json: async () => ({ error: 'late timeout' }), text: async () => 'late timeout' }
+        }
+      }
+      return origFetch(url, init)
+    }
+    const pubRoute = loadPublishWithFetch(w, lateFetch)
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+
+    const pubPromise = pubRoute.POST({ headers: new Headers(), json: async () => ({ sessionId: 'sess-d2-late', visibility: 'public' }) })
+    await snapTaken
+
+    // DELETE #1 completes -> 200 deleted
+    const del1 = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-d2-late' }) })
+    assert.equal(del1.status, 200)
+    assert.equal(w.sessionMap.get('sess-d2-late').status, 'deleted')
+
+    // Publisher parks snapId and enters hanging Layout DELETE
+    releaseSnap()
+    await lateDeleteStarted
+    const parked = w.deckMap.values().next().value
+    assert.deepEqual(parked.staleSnapshotIds, [snapId])
+
+    // Meanwhile a retry DELETE #2 succeeds, reaps snapId, clears staleSnapshotIds, and marks deleted!
+    const del2 = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-d2-late' }) })
+    assert.equal(del2.status, 200)
+    assert.equal(del2.body.deleted, true)
+    assert.equal(w.snapshots.has(snapId), false)
+    assert.deepEqual(parked.staleSnapshotIds, [])
+    assert.equal(w.sessionMap.get('sess-d2-late').status, 'deleted')
+
+    // NOW publisher's hanging Layout DELETE resolves as a late failure -> MUST NOT resurrect card to closing!
+    releaseLateFail()
+    const pubRes = await pubPromise
+    assert.equal(pubRes.status, 409)
+    assert.equal(w.sessionMap.get('sess-d2-late').status, 'deleted', 'late failure report after successful retry must NOT resurrect closing card')
+  }
 })
 
 console.log(`\nALL ${passed} PIECE 058 STUDIO CHECKS PASSED!`)
