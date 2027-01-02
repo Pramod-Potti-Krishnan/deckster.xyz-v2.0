@@ -225,14 +225,12 @@ export async function settleClosingOrphanSnapshot(
 
 export function hasPendingQaCorpus(deck: {
   qaEnabled?: boolean | null;
-  qaAutoAnswer?: boolean | null;
   qaCorpusStatus?: string | null;
   qaCorpusVersion?: number | null;
 }): boolean {
   const status = typeof deck.qaCorpusStatus === 'string' ? deck.qaCorpusStatus.trim() : '';
   return Boolean(
     deck.qaEnabled === true ||
-    deck.qaAutoAnswer === true ||
     (status && status !== 'none') ||
     (deck.qaCorpusVersion !== null && deck.qaCorpusVersion !== undefined),
   );

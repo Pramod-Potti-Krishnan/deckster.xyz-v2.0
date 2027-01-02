@@ -2935,4 +2935,63 @@ await check('17. CA2-2552 §B: close path requires deleted === true (rejects 200
   }
 })
 
+// ===========================================================================
+// 18. D1 regression: legacy PublishedDeck with PostgreSQL @default(true)
+//     qaAutoAnswer:true and no real Q&A signs (qaEnabled:false, status:'none',
+//     version:null) accepts 404 -> 200 deleted, still fails closed on 500/false
+// ===========================================================================
+await check('18. D1 regression: legacy PublishedDeck {qaEnabled:false, qaAutoAnswer:true, qaCorpusStatus:"none", qaCorpusVersion:null} treats 404 as nothing there (200 deleted) while 500 and 200 {deleted:false} fail closed (503 CLEANUP_INCOMPLETE)', async () => {
+  const QA_RETRY_COPY = "We couldn't remove the saved questions yet. Try again."
+
+  for (const [label, status, body] of [
+    ['404 (service without Q&A route)', 404, { detail: 'Not Found' }],
+    ['200 {deleted: true}', 200, { deleted: true }],
+  ]) {
+    let qaCalls = 0
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false' },
+      sessions: [{ id: 'sess-d1-ok', userId: OWNER_A, title: 'Legacy AutoAnswer Default', status: 'active', currentStage: 6, finalPresentationId: 'author-d1ok' }],
+      decks: [{ id: 'pub-d1ok', slug: 'slug-d1ok', userId: OWNER_A, sessionId: 'sess-d1-ok', sourcePresentationId: 'author-d1ok', snapshotPresentationId: 'snap-d1ok', title: 'Legacy AutoAnswer Default', slideCount: 2, visibility: 'public', version: 1, revokedAt: null, staleSnapshotIds: [], qaEnabled: false, qaAutoAnswer: true, qaCorpusStatus: 'none', qaCorpusVersion: null }],
+      layoutSnapshots: { 'snap-d1ok': { id: 'snap-d1ok', slides: [{}, {}] } },
+      qaDeleteHandler: async () => {
+        qaCalls += 1
+        return { ok: status === 200, status, json: async () => body, text: async () => JSON.stringify(body) }
+      },
+    })
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+    const res = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-d1-ok' }) })
+    assert.equal(res.status, 200, `legacy qaAutoAnswer:true + ${label} must succeed with 200`)
+    assert.equal(res.body.deleted, true)
+    assert.equal(res.body.qaTornDown, true)
+    assert.equal(qaCalls, 1, `legacy qaAutoAnswer:true + ${label} still makes 1 Q&A removal call`)
+    assert.equal(w.sessionMap.get('sess-d1-ok').status, 'deleted')
+  }
+
+  for (const [label, responder] of [
+    ['500 error', () => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }), text: async () => 'boom' })],
+    ['200 {deleted: false}', () => ({ ok: true, status: 200, json: async () => ({ deleted: false }), text: async () => '{"deleted":false}' })],
+  ]) {
+    let qaCalls = 0
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false' },
+      sessions: [{ id: 'sess-d1-fail', userId: OWNER_A, title: 'Legacy AutoAnswer Fail', status: 'active', currentStage: 6, finalPresentationId: 'author-d1f' }],
+      decks: [{ id: 'pub-d1f', slug: 'slug-d1f', userId: OWNER_A, sessionId: 'sess-d1-fail', sourcePresentationId: 'author-d1f', snapshotPresentationId: 'snap-d1f', title: 'Legacy AutoAnswer Fail', slideCount: 2, visibility: 'public', version: 1, revokedAt: null, staleSnapshotIds: [], qaEnabled: false, qaAutoAnswer: true, qaCorpusStatus: 'none', qaCorpusVersion: null }],
+      layoutSnapshots: { 'snap-d1f': { id: 'snap-d1f', slides: [{}, {}] } },
+      qaDeleteHandler: async () => {
+        qaCalls += 1
+        return responder()
+      },
+    })
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+    const res = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-d1-fail' }) })
+    assert.equal(res.status, 503, `legacy qaAutoAnswer:true + ${label} must fail closed with 503`)
+    assert.equal(res.body.code, 'CLEANUP_INCOMPLETE')
+    assert.equal(res.body.qaTornDown, false)
+    assert.equal(res.body.retryCleanup, true)
+    assert.equal(res.body.error, QA_RETRY_COPY)
+    assert.equal(qaCalls, 1)
+    assert.equal(w.sessionMap.get('sess-d1-fail').status, 'closing')
+  }
+})
+
 console.log(`\nALL ${passed} PIECE 058 STUDIO CHECKS PASSED!`)
