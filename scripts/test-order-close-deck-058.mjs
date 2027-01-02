@@ -906,8 +906,12 @@ await check('6. retry_cleanup: failed cleanup stays closing in owner list withou
   const res2 = await sessionsIdRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-retry' }) })
   assert.equal(res2.status, 503)
   assert.equal(res2.body.code, 'CLEANUP_INCOMPLETE')
+  assert.equal(res2.body.qaTornDown, false)
+  assert.equal(res2.body.error, "We couldn't remove the saved questions yet. Try again.")
   assert.equal(w.snapshots.has('snap-retry'), false, 'snapshot is now 404')
   assert.deepEqual(w.deckMap.get('pub-retry').staleSnapshotIds, [])
+  assert.equal(w.deckMap.get('pub-retry').qaCorpusStatus, 'consent_ready', 'pending corpus evidence must be retained until teardown succeeds')
+  assert.equal(w.deckMap.get('pub-retry').qaCorpusVersion, 1)
   assert.equal(w.sessionMap.get('sess-retry').status, 'closing', 'must NOT mark deleted until Q&A teardown succeeds')
 
   // Attempt 3: Q&A teardown succeeds -> NOW marks deleted!
@@ -2079,6 +2083,374 @@ await check('14. CA2-2539 §D.2: first publish racing Delete parks revoked row, 
     const pubRes = await pubPromise
     assert.equal(pubRes.status, 409)
     assert.equal(w.sessionMap.get('sess-d2-late').status, 'deleted', 'late failure report after successful retry must NOT resurrect closing card')
+  }
+})
+
+// ===========================================================================
+// 15. CA2-2539 §D.3 & CA2-2538 §C.4: Q&A Off still tears down old corpus, retains pending evidence
+//     until confirmed, uses CHIEF's plainer copy on route & UI retry card, 0 calls for never-indexed
+// ===========================================================================
+await check('15. CA2-2539 §D.3 & CA2-2538 §C.4: Q&A teardown ignores PUBLIC_QA_ENABLED, retains pending corpus evidence, fails closed on missing config/save failure, 0 calls for never-indexed, and shows exact CHIEF copy', async () => {
+  const QA_RETRY_COPY = "We couldn't remove the saved questions yet. Try again."
+
+  // Old wording must not appear anywhere in product code
+  for (const rel of [
+    'app/api/sessions/[id]/route.ts',
+    'hooks/use-chat-sessions.ts',
+    'app/(app)/dashboard/page.tsx',
+    'components/chat-history-sidebar.tsx',
+    'lib/publish/revoke.ts',
+  ]) {
+    assert.equal(read(rel).includes('Could not finish tearing down deck Q&A'), false, `${rel} must not contain old Q&A copy`)
+  }
+  assert.equal(read('lib/publish/revoke.ts').includes('isQaBackendConfigured'), false, 'lib/publish/revoke.ts must not use isQaBackendConfigured')
+
+  // --- 15a. Case 6 with PUBLIC_QA_ENABLED='false', stored consent_ready corpus, healthy Layout -> deletes corpus & marks deleted ---
+  {
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false' },
+      sessions: [{ id: 'sess-qa-off', userId: OWNER_A, title: 'QA Off Deck', status: 'active', currentStage: 6, finalPresentationId: 'author-qa-off' }],
+      decks: [{ id: 'pub-qa-off', slug: 'slug-qa-off', userId: OWNER_A, sessionId: 'sess-qa-off', sourcePresentationId: 'author-qa-off', snapshotPresentationId: 'snap-qa-off', title: 'QA Off Deck', slideCount: 2, visibility: 'public', version: 1, revokedAt: null, staleSnapshotIds: [], qaEnabled: false, qaCorpusStatus: 'consent_ready', qaCorpusVersion: 1 }],
+      layoutSnapshots: { 'snap-qa-off': { id: 'snap-qa-off', slides: [{}, {}] } },
+      authorDecks: { 'author-qa-off': { id: 'author-qa-off', slides: [{}, {}] } },
+      qaCorpora: { 'pub-qa-off': { ready: true } },
+    })
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+    const res = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-qa-off' }) })
+    assert.equal(res.status, 200)
+    assert.equal(res.body.deleted, true)
+    assert.equal(res.body.qaTornDown, true)
+    assert.equal(w.sessionMap.get('sess-qa-off').status, 'deleted')
+    assert.equal(w.snapshots.has('snap-qa-off'), false)
+    assert.equal(w.corpora.has('pub-qa-off'), false, 'corpus MUST be deleted even when PUBLIC_QA_ENABLED=false')
+    const deck = w.deckMap.get('pub-qa-off')
+    assert.equal(deck.qaCorpusStatus, 'none')
+    assert.equal(deck.qaCorpusVersion, null)
+    assert.equal(deck.qaEnabled, false)
+    // Only DELETE /api/v1/qa/corpus/... called — zero answer/freeze/rebuild calls!
+    const researcherCalls = w.events.filter((e) => e[0] === 'fetch' && e[2].startsWith(RESEARCHER_URL))
+    assert.equal(researcherCalls.length, 1)
+    assert.equal(researcherCalls[0][1], 'DELETE')
+  }
+
+  // --- 15b. PUBLIC_QA_ENABLED='false', failed Q&A teardown -> 503 CLEANUP_INCOMPLETE, exact CHIEF copy, pending evidence retained -> retry succeeds ---
+  {
+    const qaFail = new Set(['pub-qa-fail'])
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false' },
+      sessions: [{ id: 'sess-qa-fail', userId: OWNER_A, title: 'QA Fail Deck', status: 'active', currentStage: 6, finalPresentationId: 'author-qa-fail' }],
+      decks: [{ id: 'pub-qa-fail', slug: 'slug-qa-fail', userId: OWNER_A, sessionId: 'sess-qa-fail', sourcePresentationId: 'author-qa-fail', snapshotPresentationId: 'snap-qa-fail', title: 'QA Fail Deck', slideCount: 2, visibility: 'public', version: 2, revokedAt: null, staleSnapshotIds: [], qaEnabled: true, qaCorpusStatus: 'consent_ready', qaCorpusVersion: 2 }],
+      layoutSnapshots: { 'snap-qa-fail': { id: 'snap-qa-fail', slides: [{}, {}] } },
+      authorDecks: { 'author-qa-fail': { id: 'author-qa-fail', slides: [{}, {}] } },
+      qaCorpora: { 'pub-qa-fail': { ready: true } },
+      qaDeleteFailIds: qaFail,
+    })
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+    const res1 = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-qa-fail' }) })
+    assert.equal(res1.status, 503)
+    assert.equal(res1.body.code, 'CLEANUP_INCOMPLETE')
+    assert.equal(res1.body.qaTornDown, false)
+    assert.equal(res1.body.snapshotDeleted, true)
+    assert.equal(res1.body.status, 'closing')
+    assert.equal(res1.body.error, QA_RETRY_COPY, 'route response must use CHIEF exact plainer copy')
+    assert.equal(w.sessionMap.get('sess-qa-fail').status, 'closing')
+    assert.equal(w.snapshots.has('snap-qa-fail'), false, 'snapshot is already reaped')
+    assert.equal(w.corpora.has('pub-qa-fail'), true, 'corpus still exists on Researcher')
+    const deckAfterFail = w.deckMap.get('pub-qa-fail')
+    assert.ok(deckAfterFail.revokedAt, 'deck must be revoked immediately')
+    assert.equal(deckAfterFail.qaCorpusStatus, 'consent_ready', 'must retain pending corpus status until cleanup succeeds')
+    assert.equal(deckAfterFail.qaCorpusVersion, 2, 'must retain pending corpus version until cleanup succeeds')
+
+    // Retry while PUBLIC_QA_ENABLED is STILL false -> now Researcher succeeds -> clears status/version & marks deleted!
+    qaFail.clear()
+    const res2 = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-qa-fail' }) })
+    assert.equal(res2.status, 200)
+    assert.equal(res2.body.deleted, true)
+    assert.equal(res2.body.qaTornDown, true)
+    assert.equal(w.sessionMap.get('sess-qa-fail').status, 'deleted')
+    assert.equal(w.corpora.has('pub-qa-fail'), false)
+    assert.equal(w.deckMap.get('pub-qa-fail').qaCorpusStatus, 'none')
+    assert.equal(w.deckMap.get('pub-qa-fail').qaCorpusVersion, null)
+    assert.equal(w.deckMap.get('pub-qa-fail').qaEnabled, false)
+  }
+
+  // --- 15c. Missing Researcher service config -> qaTornDown=false, 503 CLEANUP_INCOMPLETE, keeps retry card ---
+  {
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false', RESEARCHER_SERVICE_URL: '', KNOWLEDGE_SERVICE_URL: '' },
+      sessions: [{ id: 'sess-qa-nocfg', userId: OWNER_A, title: 'QA NoCfg', status: 'active', currentStage: 6, finalPresentationId: 'author-qa-nocfg' }],
+      decks: [{ id: 'pub-qa-nocfg', slug: 'slug-qa-nocfg', userId: OWNER_A, sessionId: 'sess-qa-nocfg', sourcePresentationId: 'author-qa-nocfg', snapshotPresentationId: 'snap-qa-nocfg', title: 'QA NoCfg', slideCount: 2, visibility: 'public', version: 1, revokedAt: null, staleSnapshotIds: [], qaEnabled: false, qaCorpusStatus: 'consent_ready', qaCorpusVersion: 1 }],
+      layoutSnapshots: { 'snap-qa-nocfg': { id: 'snap-qa-nocfg', slides: [{}, {}] } },
+      qaCorpora: { 'pub-qa-nocfg': { ready: true } },
+    })
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts', {
+      '@/lib/publish/service-urls': {
+        getLayoutServiceBaseUrl: () => LAYOUT_URL,
+        getPublicLayoutBaseUrl: () => LAYOUT_URL,
+        getDownloadServiceUrl: () => 'https://downloads.example.test',
+        getResearcherBaseUrl: () => { throw new Error('RESEARCHER_SERVICE_URL missing') },
+      },
+    })
+    const res = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-qa-nocfg' }) })
+    assert.equal(res.status, 503)
+    assert.equal(res.body.code, 'CLEANUP_INCOMPLETE')
+    assert.equal(res.body.qaTornDown, false)
+    assert.equal(res.body.error, QA_RETRY_COPY)
+    assert.equal(w.sessionMap.get('sess-qa-nocfg').status, 'closing')
+    assert.equal(w.deckMap.get('pub-qa-nocfg').qaCorpusStatus, 'consent_ready')
+    assert.equal(w.deckMap.get('pub-qa-nocfg').qaCorpusVersion, 1)
+  }
+
+  // --- 15d. Failure to save completion after deleteQaCorpus succeeds -> qaTornDown=false, 503 CLEANUP_INCOMPLETE ---
+  {
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false' },
+      sessions: [{ id: 'sess-qa-savefail', userId: OWNER_A, title: 'QA SaveFail', status: 'active', currentStage: 6, finalPresentationId: 'author-qa-sf' }],
+      decks: [{ id: 'pub-qa-sf', slug: 'slug-qa-sf', userId: OWNER_A, sessionId: 'sess-qa-savefail', sourcePresentationId: 'author-qa-sf', snapshotPresentationId: 'snap-qa-sf', title: 'QA SaveFail', slideCount: 2, visibility: 'public', version: 1, revokedAt: null, staleSnapshotIds: [], qaEnabled: true, qaCorpusStatus: 'consent_ready', qaCorpusVersion: 1 }],
+      layoutSnapshots: { 'snap-qa-sf': { id: 'snap-qa-sf', slides: [{}, {}] } },
+      qaCorpora: { 'pub-qa-sf': { ready: true } },
+    })
+    const origUpdateMany = w.prisma.publishedDeck.updateMany
+    w.prisma.publishedDeck.updateMany = async (args) => {
+      if (args?.data?.qaCorpusStatus === 'none') {
+        throw new Error('simulated DB failure saving Q&A teardown completion')
+      }
+      return origUpdateMany(args)
+    }
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+    const res = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-qa-savefail' }) })
+    assert.equal(res.status, 503)
+    assert.equal(res.body.code, 'CLEANUP_INCOMPLETE')
+    assert.equal(res.body.qaTornDown, false)
+    assert.equal(res.body.error, QA_RETRY_COPY)
+    assert.equal(w.sessionMap.get('sess-qa-savefail').status, 'closing')
+    assert.equal(w.deckMap.get('pub-qa-sf').qaCorpusStatus, 'consent_ready')
+    assert.equal(w.deckMap.get('pub-qa-sf').qaCorpusVersion, 1)
+  }
+
+  // --- 15e. Healthy never-indexed control (no Q&A work, PUBLIC_QA_ENABLED='false', no Researcher config) -> 0 Q&A calls, 200 deleted ---
+  {
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false' },
+      sessions: [{ id: 'sess-qa-never', userId: OWNER_A, title: 'Never QA', status: 'active', currentStage: 6, finalPresentationId: 'author-qa-never' }],
+      decks: [{ id: 'pub-qa-never', slug: 'slug-qa-never', userId: OWNER_A, sessionId: 'sess-qa-never', sourcePresentationId: 'author-qa-never', snapshotPresentationId: 'snap-qa-never', title: 'Never QA', slideCount: 2, visibility: 'public', version: 0, revokedAt: null, staleSnapshotIds: [], qaEnabled: false, qaCorpusStatus: 'none', qaCorpusVersion: null }],
+      layoutSnapshots: { 'snap-qa-never': { id: 'snap-qa-never', slides: [{}, {}] } },
+    })
+    let researcherConfigRead = 0
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts', {
+      '@/lib/publish/service-urls': {
+        getLayoutServiceBaseUrl: () => LAYOUT_URL,
+        getPublicLayoutBaseUrl: () => LAYOUT_URL,
+        getDownloadServiceUrl: () => 'https://downloads.example.test',
+        getResearcherBaseUrl: () => { researcherConfigRead += 1; throw new Error('must not be called') },
+      },
+    })
+    const res = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-qa-never' }) })
+    assert.equal(res.status, 200)
+    assert.equal(res.body.deleted, true)
+    assert.equal(res.body.qaTornDown, true)
+    assert.equal(w.sessionMap.get('sess-qa-never').status, 'deleted')
+    assert.equal(researcherConfigRead, 0, 'never-indexed deck must make 0 Q&A calls')
+    assert.equal(w.events.filter((e) => e[0] === 'fetch' && e[2].includes('/qa/corpus/')).length, 0)
+  }
+
+  // --- 15f. Displayed retry message in hook, Dashboard, AND Sidebar keeps the card with exact CHIEF copy ---
+  {
+    const hookMod = loadModule('hooks/use-chat-sessions.ts', {
+      env: { NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED: 'true' },
+      deps: {
+        react: { useState: (v) => [typeof v === 'function' ? v() : v, () => {}], useCallback: (fn) => fn },
+        '@/lib/studio-session-hygiene': { sessionLoadKindForStatus: () => 'error' },
+        '@/lib/studio-blank-start-new-session': { STUDIO_BLANK_START_NEW_SESSION_ENABLED: false, browserBlankStartStorage: () => null, forgetBlankStartEverywhere: () => {} },
+      },
+      globals: {
+        fetch: async () => ({
+          ok: false,
+          status: 503,
+          statusText: 'Service Unavailable',
+          json: async () => ({ error: QA_RETRY_COPY, code: 'CLEANUP_INCOMPLETE', status: 'closing', snapshotDeleted: true, qaTornDown: false, pendingCleanupCount: 0, retryCleanup: true }),
+          text: async () => '',
+        }),
+      },
+    })
+    const outcome = await hookMod.useChatSessions().closeSession('sess-qa-ui')
+    assert.equal(outcome.kind, 'cleanup_incomplete')
+    assert.equal(outcome.message, QA_RETRY_COPY)
+
+    // Sidebar displays exact CHIEF copy on the kept closing row!
+    const jsx = (type, props, key) => ({ type, props: props ?? {}, key })
+    const nodes = (v) => (Array.isArray(v) ? v.flatMap(nodes) : !v || typeof v !== 'object' ? [] : [v, ...nodes(v.props?.children)])
+    const textOf = (v) => (Array.isArray(v) ? v.map(textOf).join('') : v === null || v === undefined || typeof v === 'boolean' ? '' : typeof v === 'object' ? textOf(v.props?.children) : String(v))
+    const sbSrc = read('components/chat-history-sidebar.tsx')
+    const sbNames = [...sbSrc.matchAll(/const \[(\w+),\s*\w+\]\s*=\s*useState/g)].map((m) => m[1])
+    const sState = {}
+    let sCur = 0
+    const sbToasts = []
+    const sbMod = loadModule('components/chat-history-sidebar.tsx', {
+      env: { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED: 'true' },
+      deps: {
+        react: {
+          useState(initial) {
+            const name = sbNames[sCur++]
+            if (!(name in sState)) sState[name] = typeof initial === 'function' ? initial() : initial
+            return [sState[name], (v) => { sState[name] = typeof v === 'function' ? v(sState[name]) : v }]
+          },
+          useEffect() {},
+        },
+        'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+        'lucide-react': Object.fromEntries(['X', 'Plus', 'Search', 'CheckSquare', 'Trash2', 'Check', 'Loader2', 'MessageSquare'].map((n) => [n, n])),
+        '@/hooks/use-chat-sessions': {
+          CLOSE_DECK_CONFIRM_COPY: CONFIRM_COPY,
+          useChatSessions: () => ({
+            loading: false,
+            loadSessions: async () => null,
+            deleteSession: async () => false,
+            closeSession: async () => ({ kind: 'cleanup_incomplete', status: 'closing', pendingCleanupCount: 0, message: QA_RETRY_COPY }),
+            stopAndCloseSession: async () => ({ kind: 'deleted' }),
+          }),
+        },
+        '@/hooks/use-auth': { useAuth: () => ({ user: { id: OWNER_A } }) },
+        '@/hooks/use-toast': { useToast: () => ({ toast: (t) => sbToasts.push(t) }) },
+        '@/hooks/use-session-cache': { sessionCacheKey: (o, i) => `${o}:${i}`, sessionMetadataCacheKey: (o, i) => `${o}:m:${i}` },
+        './session-list-item': { SessionListItem: 'SessionListItem' },
+        './ui/button': { Button: 'Button' },
+        './ui/input': { Input: 'Input' },
+        './ui/checkbox': { Checkbox: 'Checkbox' },
+        './delete-confirm-modal': { DeleteConfirmModal: 'DeleteConfirmModal' },
+        '@/lib/studio-create-word': { studioCreateLabel: (_u, o) => o },
+        './ui/alert-dialog': Object.fromEntries(['AlertDialog', 'AlertDialogAction', 'AlertDialogContent', 'AlertDialogDescription', 'AlertDialogFooter', 'AlertDialogHeader', 'AlertDialogTitle'].map((n) => [n, n])),
+        './studio-session-history.css': {},
+      },
+      globals: { sessionStorage: { removeItem() {} } },
+    })
+    const renderSb = (ov) => {
+      if (ov) Object.assign(sState, ov)
+      sCur = 0
+      return sbMod.ChatHistorySidebar({ isOpen: true, currentSessionId: 'other', onClose() {}, onSessionSelect() {}, onNewChat() {} })
+    }
+    let sTree = renderSb({
+      sessions: [{ id: 'sb-qa', title: 'QA Deck', createdAt: '2027-01-01T00:00:00Z', updatedAt: '2027-01-01T00:00:00Z', lastMessageAt: null, currentStage: 6, status: 'active', isFavorite: false, messages: [] }],
+      totalSessionCount: 1,
+    })
+    nodes(sTree).find((n) => n.props?.['data-studio-close-deck-trigger'] === 'true').props.onClick({ stopPropagation() {} })
+    sTree = renderSb()
+    await nodes(sTree).find((n) => n.props?.['data-studio-close-deck-confirm'] === 'true').props.onClick({ preventDefault() {} })
+    sTree = renderSb()
+    assert.equal(sState.sessions.length, 1, 'Sidebar must keep card on Q&A cleanup failure')
+    assert.equal(sState.sessions[0].status, 'closing')
+    const sbErr = nodes(sTree).find((n) => n.props?.['data-studio-session-closing-error'] === 'true')
+    assert.ok(sbErr && textOf(sbErr) === QA_RETRY_COPY, 'Sidebar must display exact CHIEF copy on closing retry row')
+    assert.ok(sbToasts.some((t) => t.description === QA_RETRY_COPY), 'Sidebar toast must include exact CHIEF copy')
+
+    // Dashboard displays exact CHIEF copy on the kept closing card!
+    const dashSrc = read('app/(app)/dashboard/page.tsx')
+    const dNames = [...dashSrc.matchAll(/const \[(\w+),\s*\w+\]\s*=\s*useState/g)].map((m) => m[1])
+    const dState = {}
+    const dRefs = {}
+    let dCur = 0
+    let drCur = 0
+    const dToasts = []
+    const stubComp = (name) => name
+    const dashMod = loadModule('app/(app)/dashboard/page.tsx', {
+      env: { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED: 'true' },
+      deps: {
+        react: {
+          useState(initial) {
+            const name = dNames[dCur++]
+            if (!(name in dState)) dState[name] = typeof initial === 'function' ? initial() : initial
+            return [dState[name], (v) => { dState[name] = typeof v === 'function' ? v(dState[name]) : v }]
+          },
+          useEffect() {},
+          useCallback: (fn) => fn,
+          useRef(initial) {
+            const idx = drCur++
+            if (!(idx in dRefs)) dRefs[idx] = { current: initial }
+            return dRefs[idx]
+          },
+        },
+        'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+        '@/hooks/use-auth': { useAuth: () => ({ user: { id: OWNER_A, email: OWNER_EMAIL, name: 'Alpha', tier: 'pro' }, isLoading: false }) },
+        '@/hooks/use-chat-sessions': {
+          CLOSE_DECK_CONFIRM_COPY: CONFIRM_COPY,
+          useChatSessions: () => ({
+            loadSessions: async () => null,
+            deleteSession: async () => false,
+            closeSession: async () => ({ kind: 'cleanup_incomplete', status: 'closing', pendingCleanupCount: 0, message: QA_RETRY_COPY }),
+            stopAndCloseSession: async () => ({ kind: 'deleted' }),
+          }),
+        },
+        '@/hooks/use-session-cache': { sessionCacheKey: (o, i) => `${o}:${i}`, sessionMetadataCacheKey: (o, i) => `${o}:m:${i}` },
+        '@/lib/last-builder-session': { lastBuilderSessionKey: (o) => `last:${o}` },
+        '@/components/ui/alert-dialog': Object.fromEntries(['AlertDialog', 'AlertDialogAction', 'AlertDialogCancel', 'AlertDialogContent', 'AlertDialogDescription', 'AlertDialogFooter', 'AlertDialogHeader', 'AlertDialogTitle'].map((n) => [n, stubComp(n)])),
+        '@/components/ui/button': { Button: 'Button' },
+        '@/components/ui/card': Object.fromEntries(['Card', 'CardContent', 'CardDescription', 'CardHeader', 'CardTitle'].map((n) => [n, stubComp(n)])),
+        '@/components/ui/badge': { Badge: 'Badge' },
+        '@/components/ui/input': { Input: 'Input' },
+        '@/components/ui/dropdown-menu': Object.fromEntries(['DropdownMenu', 'DropdownMenuContent', 'DropdownMenuItem', 'DropdownMenuTrigger'].map((n) => [n, stubComp(n)])),
+        '@/components/ui/tabs': Object.fromEntries(['Tabs', 'TabsList', 'TabsTrigger', 'TabsContent'].map((n) => [n, stubComp(n)])),
+        'lucide-react': Object.fromEntries(['Plus', 'Search', 'Filter', 'MoreVertical', 'Sparkles', 'Calendar', 'Users', 'Crown', 'Folder', 'Tag', 'X', 'ChevronDown', 'LayoutGrid', 'List', 'Loader2', 'RefreshCw'].map((n) => [n, stubComp(n)])),
+        'next/link': { default: 'Link' },
+        '@/components/studio-intro-replay': { StudioIntroReplay: 'StudioIntroReplay' },
+        'next/navigation': { useRouter: () => ({ push() {} }) },
+        '@/lib/layout-service-client': { LAYOUT_VIEWER_URL_POLICY: {}, getLayoutServiceUrl: () => LAYOUT_URL },
+        '@/lib/layout-viewer-url-policy': { evaluateLayoutViewerUrl: () => ({ status: 'allowed', url: `${LAYOUT_URL}/p/x` }) },
+        '@/lib/present-view-only': { viewOnlyIfEnabled: (u) => u },
+        '@/lib/studio-deck-cards': { deckCardDescription: (_t, d) => d, deckCardStatusLabel: (p) => p.status },
+        '@/lib/studio-deck-card-count': { studioDeckCardCountLabel: (c) => `${c} slides`, studioDeckCardPreviewUrl: (p) => p.finalPresentationUrl },
+        '@/lib/studio-create-word': { studioCreateLabel: (_u, o) => o },
+        '@/lib/studio-deck-title': { studioDeckShownTitle: (t) => t, studioDeckTitleProps: () => ({}) },
+        '@/lib/studio-template-display-name': { studioTemplateDisplayName: (t) => t },
+        '@/hooks/use-toast': { toast: (t) => dToasts.push(t) },
+        '@/lib/studio-duplicate-deck': { duplicateTargetFor: () => ({ ok: false, reason: 'off' }), runDuplicateDeck: async () => null },
+        '@/lib/studio-layout-viewer-ticket': { isStudioLayoutTicketEnabled: () => false },
+        '@/hooks/use-studio-deck-card-thumbnail': { useStudioDeckCardThumbnail: () => null },
+        '@/lib/studio-deck-tabs-honest': { STUDIO_DECK_TABS_HONEST_ENABLED: false, deckBuiltTabLabel: () => 'Completed' },
+        '@/hooks/use-studio-deck-card-rehome': { useStudioDeckCardRehome: () => ({ url: null, pending: false, boxRef: null }), useStudioDeckRehomeVersion: () => 0, studioDeckRehomeDecision: () => ({ status: 'allowed' }) },
+      },
+      globals: { sessionStorage: { removeItem() {} }, localStorage: { getItem: () => null, removeItem() {} } },
+    })
+    const renderDash = (ov) => {
+      if (ov) Object.assign(dState, ov)
+      dCur = 0
+      drCur = 0
+      const rootEl = dashMod.default()
+      return rootEl.type(rootEl.props)
+    }
+    const qaDeck = {
+      id: 'deck-qa-ui',
+      title: 'QA UI Deck',
+      description: 'Has saved questions',
+      createdAt: '2027-01-01T00:00:00Z',
+      updatedAt: '2027-01-01T00:00:00Z',
+      slideCount: 3,
+      status: 'completed',
+      thumbnail: '/placeholder.svg',
+      folder: 'general',
+      tags: [],
+      strawmanPreviewUrl: null,
+      finalPresentationUrl: `${LAYOUT_URL}/p/final-qa`,
+      currentStage: 6,
+      sessionStatus: 'active',
+    }
+    let dTree = renderDash({
+      presentations: [qaDeck],
+      isLoadingSessions: false,
+      loadedOwner: OWNER_A,
+      activeTab: 'completed',
+      deleteTarget: { presentation: qaDeck, owner: OWNER_A },
+    })
+    await nodes(dTree).find((n) => n.props?.['data-studio-deck-delete-confirm'] === 'true').props.onClick({ preventDefault() {} })
+    await new Promise((r) => setTimeout(r, 10))
+    dTree = renderDash({ activeTab: 'completed' })
+    assert.equal(dState.presentations.length, 1, 'Dashboard must keep card on Q&A cleanup failure')
+    assert.equal(dState.presentations[0].sessionStatus, 'closing')
+    const cardEl = nodes(dTree).find((n) => typeof n.type === 'function' && n.props?.presentation?.id === 'deck-qa-ui')
+    assert.ok(cardEl)
+    const cardRendered = cardEl.type(cardEl.props)
+    const dashErr = nodes(cardRendered).find((n) => n.props?.['data-studio-deck-closing-error'] === 'true')
+    assert.ok(dashErr && textOf(dashErr) === QA_RETRY_COPY, 'Dashboard must display exact CHIEF copy on kept retry card')
+    assert.ok(nodes(cardRendered).find((n) => n.props?.['data-studio-deck-retry-delete'] === 'true'), 'Dashboard keeps Retry deletion button')
+    assert.ok(dToasts.some((t) => t.description === QA_RETRY_COPY), 'Dashboard toast must include exact CHIEF copy')
   }
 })
 

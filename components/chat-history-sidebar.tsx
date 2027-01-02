@@ -79,6 +79,7 @@ export function ChatHistorySidebar({
   const [isClosingConfirm, setIsClosingConfirm] = useState(false);
   const [liveBuildById, setLiveBuildById] = useState<Record<string, { buildId: string | null; stopping: boolean; error?: string }>>({});
   const [retryingClosingIds, setRetryingClosingIds] = useState<Record<string, boolean>>({});
+  const [closingErrorById, setClosingErrorById] = useState<Record<string, string>>({});
 
   const clearSessionCache = (sessionId: string) => {
     const cacheOwner = user?.id ?? user?.email ?? '';
@@ -120,6 +121,12 @@ export function ChatHistorySidebar({
         delete next[sessionId];
         return next;
       });
+      setClosingErrorById(prev => {
+        if (!(sessionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
       return true;
     }
     if (outcome.kind === 'active_build') {
@@ -137,6 +144,7 @@ export function ChatHistorySidebar({
         delete next[sessionId];
         return next;
       });
+      setClosingErrorById(prev => ({ ...prev, [sessionId]: outcome.message }));
       return false;
     }
     return false;
@@ -156,6 +164,12 @@ export function ChatHistorySidebar({
         if (applyCloseOutcome(sessionId, outcome)) {
           confirmedIds.add(sessionId);
           unresolvedIds.delete(sessionId);
+        } else if (outcome.kind === 'cleanup_incomplete' && ids.length === 1) {
+          toast({
+            title: 'Cleanup pending',
+            description: outcome.message,
+            variant: 'destructive',
+          });
         } else if (outcome.kind === 'error' && ids.length === 1) {
           toast({
             title: 'Delete failed',
@@ -233,6 +247,9 @@ export function ChatHistorySidebar({
           description: 'The session has been successfully deleted.',
         });
       } else if (outcome.kind === 'error' || outcome.kind === 'cleanup_incomplete') {
+        if (outcome.kind === 'error') {
+          setClosingErrorById(prev => ({ ...prev, [sessionId]: outcome.message }));
+        }
         toast({
           title: 'Cleanup pending',
           description: outcome.message,
@@ -643,7 +660,9 @@ export function ChatHistorySidebar({
                         role="status"
                         className="mt-1 flex items-center justify-between gap-2 rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-900"
                       >
-                        <span>Deletion pending</span>
+                        <span data-studio-session-closing-error={closingErrorById[session.id] ? 'true' : undefined}>
+                          {closingErrorById[session.id] || 'Deletion pending'}
+                        </span>
                         <Button
                           type="button"
                           size="sm"

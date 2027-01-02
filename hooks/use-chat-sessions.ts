@@ -677,7 +677,9 @@ export function useChatSessions() {
           message:
             typeof data?.error === 'string'
               ? data.error
-              : 'Could not finish removing the published link. Retry deletion.',
+              : data?.qaTornDown === false && data?.snapshotDeleted !== false
+                ? "We couldn't remove the saved questions yet. Try again."
+                : 'Could not finish removing the published link. Retry deletion.',
         };
       }
 
