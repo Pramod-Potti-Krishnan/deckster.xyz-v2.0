@@ -172,6 +172,8 @@ function createViewerWorld(envOverrides = {}, {
   const clock = createFakeClock()
   const envObj = createEnvironment({ processEnv: { ...env } })
   const messageListeners = new Set()
+  const keydownListeners = new Set()
+  let latestStripProps = null
   const fakeWindow = {
     ...envObj.globals.window,
     innerWidth: 1280,
@@ -179,12 +181,19 @@ function createViewerWorld(envOverrides = {}, {
     location: { origin: 'https://studio.example.test', href: 'https://studio.example.test/builder' },
     addEventListener(type, fn) {
       if (type === 'message') messageListeners.add(fn)
+      if (type === 'keydown') keydownListeners.add(fn)
     },
     removeEventListener(type, fn) {
       if (type === 'message') messageListeners.delete(fn)
+      if (type === 'keydown') keydownListeners.delete(fn)
     },
     dispatchMessage(event) {
       for (const fn of Array.from(messageListeners)) {
+        fn(event)
+      }
+    },
+    dispatchKeydown(event) {
+      for (const fn of Array.from(keydownListeners)) {
         fn(event)
       }
     },
@@ -278,6 +287,8 @@ function createViewerWorld(envOverrides = {}, {
     clearInterval: clock.clearInterval,
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     MutationObserver: class { observe() {} disconnect() {} },
+    HTMLInputElement: class {},
+    HTMLTextAreaElement: class {},
     console: { log() {}, info() {}, warn() {}, error() {} },
   }
 
@@ -304,7 +315,12 @@ function createViewerWorld(envOverrides = {}, {
       '@/components/ui/dropdown-menu': makeDropdownStub(),
       './present-view-only-frame': { PresentViewOnlyFrame: NoopComp },
       '@/components/builder/studio-slide-delete-refresh-veil': { StudioSlideDeleteRefreshVeil: NoopComp },
-      './slide-thumbnail-strip': { SlideThumbnailStrip: NoopComp },
+      './slide-thumbnail-strip': {
+        SlideThumbnailStrip: (props) => {
+          latestStripProps = props
+          return React.createElement('div', { 'data-stub': 'SlideThumbnailStrip' })
+        },
+      },
       './slide-notes-panel': { SlideNotesPanel: NoopComp },
       './slide-notes-panel-v2': { SlideNotesPanelV2: NoopComp },
       '@/hooks/use-slide-notes-v2': {
@@ -315,7 +331,7 @@ function createViewerWorld(envOverrides = {}, {
             onFrameLoaded() {},
             beginSelectionChange() { return 0 },
             confirmSelectionChange() {},
-            beginStructuralOp() { return () => {} },
+            beginStructuralChange() { return { succeeded() {}, failed() {} } },
             flushPendingBeforeUnload() {},
           },
         }),
@@ -415,6 +431,7 @@ function createViewerWorld(envOverrides = {}, {
     mountRoot,
     setNotesUnsaved,
     getActiveIframe: () => activeIframeObj,
+    getLatestStripProps: () => latestStripProps,
   }
 }
 
@@ -838,6 +855,171 @@ await check('dirty-frame protection: Retry NEVER remounts a frame with unsaved V
   await root2.flush()
   assert.equal(world2.ticketFetches.length, 1, 'unsaved canvas frame must NEVER be remounted by Retry')
   root2.unmount()
+})
+
+await check('073-D1 regression: clean saved slide CRUD (duplicateSlide) must NOT permanently disable Retry on a subsequent iframe error', async () => {
+  const world = createViewerWorld({
+    [FLAG]: 'true',
+    NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED: 'true',
+  })
+  const root = world.mountRoot()
+  const twoSlideStructure = {
+    slides: [
+      { slide_id: 's1', title: 'Slide 1', layout: 'L01' },
+      { slide_id: 's2', title: 'Slide 2', layout: 'L02' },
+    ],
+  }
+  root.render(React.createElement(world.PresentationViewer, baseViewerProps({
+    slideCount: 2,
+    slideStructure: twoSlideStructure,
+  })))
+  await root.flush()
+  const firstMount = root.getIframe()
+  assert.equal(world.ticketFetches.length, 1)
+
+  // Unlock frame via trusted slide-info reply
+  firstMount.iframeNode.props.onLoad({ currentTarget: firstMount.frameObj })
+  await root.flush()
+  await root.advanceBy(3_000)
+  respondToLatestPoll(world, firstMount.frameObj, { success: true, data: { index: 0, total: 2 } })
+  await root.flush()
+
+  // Perform clean saved duplicateSlide via SlideThumbnailStrip (sets nativeSnapshotStructureEditedRef = true, saveStatus stays 'saved')
+  const stripBefore = world.getLatestStripProps()
+  assert.equal(typeof stripBefore?.onDuplicateSlide, 'function', 'unlocked frame exposes onDuplicateSlide')
+  const dupPromise = stripBefore.onDuplicateSlide(0)
+  await root.flush()
+  const dupPost = world.postedMessages.filter((m) => m.msg?.action === 'duplicateSlide').slice(-1)[0]
+  assert.ok(dupPost, 'duplicateSlide command posted')
+  world.fakeWindow.dispatchMessage({
+    origin: LAYOUT_ORIGIN,
+    source: firstMount.frameObj.contentWindow,
+    data: { action: 'duplicateSlide', requestId: dupPost.msg.requestId, success: true, new_slide_index: 1, total_slides: 3 },
+  })
+  await dupPromise
+  await root.flush()
+
+  // Subsequent iframe error on this 100% clean saved frame MUST keep Retry enabled and remount with fresh ticket!
+  firstMount.iframeNode.props.onError({ currentTarget: firstMount.frameObj })
+  await root.flush()
+  assert.equal(textOf(root.tree).includes(EXACT_ERROR_TEXT), true, 'error banner shown after post-CRUD iframe error')
+  const retryBtn = findButtonByText(root.tree, /^retry$/i)[0]
+  assert.ok(retryBtn, 'Retry button rendered')
+  assert.equal(Boolean(retryBtn.props.disabled), false, '073-D1: Retry MUST stay enabled after clean saved slide CRUD')
+  retryBtn.props.onClick()
+  await root.flush()
+  assert.equal(world.ticketFetches.length, 2, '073-D1: Retry after clean CRUD must mint fresh ticket #2')
+  assert.notEqual(root.getIframe().frameObj, firstMount.frameObj, '073-D1: Retry must remount iframe')
+  root.unmount()
+})
+
+await check('073-D2 regression: keyboard shortcuts (E/G/B/Ctrl+S) and SlideThumbnailStrip CRUD/DnD/Refine stay DISABLED on loaded error page / timeout (and unlock on recovery)', async () => {
+  const world = createViewerWorld({ [FLAG]: 'true' })
+  const refineCalls = []
+  const twoSlideStructure = {
+    slides: [
+      { slide_id: 's1', title: 'Slide 1', layout: 'L01' },
+      { slide_id: 's2', title: 'Slide 2', layout: 'L02' },
+    ],
+  }
+  const root = world.mountRoot()
+  root.render(React.createElement(world.PresentationViewer, baseViewerProps({
+    slideCount: 2,
+    slideStructure: twoSlideStructure,
+    onRefineSlide: (target) => refineCalls.push(target),
+  })))
+  await root.flush()
+  const firstMount = root.getIframe()
+
+  // Error page loads -> viewerHasLoaded = true, then times out at 20s -> viewerReadyFailed = true, viewerIsReady = false
+  firstMount.iframeNode.props.onLoad({ currentTarget: firstMount.frameObj })
+  await root.flush()
+  await root.advanceBy(20_000)
+  assert.equal(textOf(root.tree).includes(EXACT_ERROR_TEXT), true, 'error page timed out at 20s')
+
+  // SlideThumbnailStrip editing props MUST ALL be disabled while !viewerIsReady
+  const stripFailed = world.getLatestStripProps()
+  assert.ok(stripFailed, 'SlideThumbnailStrip mounted')
+  assert.equal(stripFailed.onDuplicateSlide, undefined, '073-D2: onDuplicateSlide disabled on failed frame')
+  assert.equal(stripFailed.onDeleteSlide, undefined, '073-D2: onDeleteSlide disabled on failed frame')
+  assert.equal(stripFailed.onDeleteSlides, undefined, '073-D2: onDeleteSlides disabled on failed frame')
+  assert.equal(stripFailed.onChangeLayout, undefined, '073-D2: onChangeLayout disabled on failed frame')
+  assert.equal(stripFailed.onReorderSlides, undefined, '073-D2: onReorderSlides disabled on failed frame')
+  assert.equal(stripFailed.enableDragDrop, false, '073-D2: enableDragDrop false on failed frame')
+  assert.equal(stripFailed.onRefineSlide, undefined, '073-D2: onRefineSlide disabled on failed frame')
+  assert.equal(stripFailed.onSelectionChange, undefined, '073-D2: onSelectionChange disabled on failed frame')
+
+  // Keyboard editing shortcuts E / G / B / Ctrl+S MUST send 0 editing commands to the failed iframe
+  const postedBeforeKeys = world.postedMessages.length
+  const makeKey = (key, extra = {}) => ({
+    key,
+    ctrlKey: false,
+    metaKey: false,
+    altKey: false,
+    target: { tagName: 'DIV', closest: () => null },
+    preventDefaultCalled: false,
+    preventDefault() { this.preventDefaultCalled = true },
+    ...extra,
+  })
+  const evE = makeKey('e')
+  const evG = makeKey('g')
+  const evB = makeKey('b')
+  const evS = makeKey('s', { ctrlKey: true })
+  world.fakeWindow.dispatchKeydown(evE)
+  world.fakeWindow.dispatchKeydown(evG)
+  world.fakeWindow.dispatchKeydown(evB)
+  world.fakeWindow.dispatchKeydown(evS)
+  await root.flush()
+
+  const editingPosted = world.postedMessages.slice(postedBeforeKeys).map((m) => m.msg?.action)
+  assert.deepEqual(editingPosted, [], `073-D2: E/G/B/Ctrl+S must send 0 editing commands while unready (got ${JSON.stringify(editingPosted)})`)
+  assert.equal(evE.preventDefaultCalled, true)
+  assert.equal(evG.preventDefaultCalled, true)
+  assert.equal(evB.preventDefaultCalled, true)
+  assert.equal(evS.preventDefaultCalled, true)
+  assert.equal(refineCalls.length, 0)
+
+  // Retry -> new frame loads & answers -> SlideThumbnailStrip CRUD/DnD/Refine and E shortcut unlock cleanly!
+  findButtonByText(root.tree, /^retry$/i)[0].props.onClick()
+  await root.flush()
+  const secondMount = root.getIframe()
+  secondMount.iframeNode.props.onLoad({ currentTarget: secondMount.frameObj })
+  await root.flush()
+  await root.advanceBy(3_000)
+  respondToLatestPoll(world, secondMount.frameObj, { success: true, data: { index: 0, total: 2 } })
+  await root.flush()
+
+  const stripReady = world.getLatestStripProps()
+  assert.equal(typeof stripReady.onDuplicateSlide, 'function', 'onDuplicateSlide re-enabled after Retry recovery')
+  assert.equal(typeof stripReady.onDeleteSlide, 'function', 'onDeleteSlide re-enabled after Retry recovery')
+  assert.equal(typeof stripReady.onReorderSlides, 'function', 'onReorderSlides re-enabled after Retry recovery')
+  assert.equal(stripReady.enableDragDrop, true, 'enableDragDrop re-enabled after Retry recovery')
+  assert.equal(typeof stripReady.onRefineSlide, 'function', 'onRefineSlide re-enabled after Retry recovery')
+  const postedBeforeUnlockedKey = world.postedMessages.length
+  world.fakeWindow.dispatchKeydown(makeKey('g'))
+  await root.flush()
+  assert.ok(
+    world.postedMessages.slice(postedBeforeUnlockedKey).some((m) => m.msg?.action === 'showGridOverlay'),
+    'G shortcut works again once frame is verified ready',
+  )
+  root.unmount()
+
+  // OFF parity: when 073 is OFF, onLoad unlocks SlideThumbnailStrip CRUD/DnD/Refine immediately
+  const offWorld = createViewerWorld({})
+  const offRoot = offWorld.mountRoot()
+  offRoot.render(React.createElement(offWorld.PresentationViewer, baseViewerProps({
+    slideCount: 2,
+    slideStructure: twoSlideStructure,
+    onRefineSlide: () => {},
+  })))
+  await offRoot.flush()
+  const offMount = offRoot.getIframe()
+  offMount.iframeNode.props.onLoad({ currentTarget: offMount.frameObj })
+  await offRoot.flush()
+  const offStrip = offWorld.getLatestStripProps()
+  assert.equal(typeof offStrip?.onDuplicateSlide, 'function', '073-D2 OFF parity: SlideThumbnailStrip CRUD active onLoad')
+  assert.equal(offStrip?.enableDragDrop, true, '073-D2 OFF parity: enableDragDrop true onLoad')
+  offRoot.unmount()
 })
 
 await check('timer cleanup: URL change cancels old 20s timer and starts a fresh one; unmount cancels active timer cleanly', async () => {
