@@ -18,7 +18,7 @@ const React = require('react')
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const FLAG = 'NEXT_PUBLIC_STUDIO_RECOVERABLE_ERROR_PAGE_ENABLED'
-const BASE_COMMIT = 'b87eda9f4aa930124d663e5c49fbc7b09ed8e384'
+const BASE_COMMIT = '6e7ea5f0cef0757321c997b83524d4bcb9850d7d'
 const EXACT_MESSAGE = 'Something went wrong. Reload this page.'
 const EXACT_BUTTON = 'Reload'
 
@@ -567,6 +567,11 @@ async function main() {
     }
     const registry = await import('./studio-later-changes.mjs')
     assert.ok(registry.LATER_STRIPS.includes(stripMod.stripErrorPage079Later), 'registered in studio-later-changes.mjs')
+    for (const scopeFile of stripMod.ERROR_PAGE_079_SCOPE_FILES) {
+      assert.ok(registry.LATER_CHANGE_FILES.has(scopeFile), `${scopeFile} registered in LATER_CHANGE_FILES`)
+    }
+    const strippedReg = stripMod.stripErrorPage079Later('scripts/studio-later-changes.mjs', readRel('scripts/studio-later-changes.mjs'))
+    assert.equal(strippedReg.includes('studio-079-error-page-strip.mjs'), false, 'stripErrorPage079Later strips both LATER_CHANGE_FILES and LATER_STRIPS lines')
   })
 
   console.log(`Piece 079 summary: ${passed} passed, ${failed} failed`)

@@ -3,7 +3,7 @@
 // b87eda9f4aa930124d663e5c49fbc7b09ed8e384 in memory for historical base-commit / saved-baseline comparisons.
 import assert from 'node:assert/strict'
 
-export const ERROR_PAGE_079_BASE_COMMIT = 'b87eda9f4aa930124d663e5c49fbc7b09ed8e384'
+export const ERROR_PAGE_079_BASE_COMMIT = '6e7ea5f0cef0757321c997b83524d4bcb9850d7d'
 const REGISTRY = 'scripts/studio-later-changes.mjs'
 
 export const ERROR_PAGE_079_MODIFIED_FILES = [
@@ -93,7 +93,7 @@ function countOccurrences(haystack, needle) {
 
 export function stripErrorPage079(rel, text) {
   if (rel === REGISTRY) {
-    return text.replace(/^\s*\(await import\('\.\/studio-079-error-page-strip\.mjs'\)\)\.stripErrorPage079Later,[^\n]*\n/m, '')
+    return text.replace(/^.*import\('\.\/studio-079-error-page-strip\.mjs'\).*\/\/ LATER-CHANGE:.*\n/gm, '')
   }
   const pairs = ERROR_PAGE_079_PAIRS[rel]
   if (!pairs) return text
@@ -108,7 +108,7 @@ export function stripErrorPage079(rel, text) {
 
 export function stripErrorPage079Later(rel, text) {
   if (rel === REGISTRY) {
-    return text.replace(/^\s*\(await import\('\.\/studio-079-error-page-strip\.mjs'\)\)\.stripErrorPage079Later,[^\n]*\n/m, '')
+    return text.replace(/^.*import\('\.\/studio-079-error-page-strip\.mjs'\).*\/\/ LATER-CHANGE:.*\n/gm, '')
   }
   const pairs = ERROR_PAGE_079_PAIRS[rel]
   if (!pairs) return text

@@ -216,6 +216,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-072-outline-detail-strip.mjs')).OUTLINE_DETAIL_072_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 072 show what the person is approving (NEXT_PUBLIC_STUDIO_OUTLINE_DETAIL_ENABLED)
   ...(await import('./studio-077-no-checkout-strip.mjs')).NO_CHECKOUT_077_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 077 invite-only access and no checkout (NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED)
   ...(await import('./studio-078-draft-while-busy-strip.mjs')).DRAFT_WHILE_BUSY_078_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 078 keep second message as unsent draft (NEXT_PUBLIC_STUDIO_BUSY_DRAFT)
+  ...(await import('./studio-079-error-page-strip.mjs')).ERROR_PAGE_079_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 079 recoverable error page (NEXT_PUBLIC_STUDIO_RECOVERABLE_ERROR_PAGE_ENABLED)
   // one line per later change, above this comment
 ])
 
