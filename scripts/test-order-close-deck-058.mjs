@@ -215,6 +215,45 @@ function makeServerWorld({
     return null
   }
 
+  const matchesSessionWhere = (row, where) => {
+    if (!where || typeof where !== 'object') return true
+    for (const [k, cond] of Object.entries(where)) {
+      if (k === 'AND') {
+        const list = Array.isArray(cond) ? cond : [cond]
+        if (!list.every((sub) => matchesSessionWhere(row, sub))) return false
+        continue
+      }
+      if (k === 'OR') {
+        const list = Array.isArray(cond) ? cond : [cond]
+        if (!list.some((sub) => matchesSessionWhere(row, sub))) return false
+        continue
+      }
+      if (k === 'NOT') {
+        const list = Array.isArray(cond) ? cond : [cond]
+        if (list.some((sub) => matchesSessionWhere(row, sub))) return false
+        continue
+      }
+      const val = row[k]
+      if (cond === null) {
+        if (val !== null && val !== undefined) return false
+        continue
+      }
+      if (cond && typeof cond === 'object' && Object.prototype.toString.call(cond) !== '[object Date]') {
+        if (Array.isArray(cond.in) && !cond.in.includes(val)) return false
+        if (Array.isArray(cond.notIn) && cond.notIn.includes(val)) return false
+        if (Object.prototype.hasOwnProperty.call(cond, 'not') && val === cond.not) return false
+        if (Object.prototype.hasOwnProperty.call(cond, 'lt')) {
+          const leftMs = val ? new Date(val).getTime() : Number.NaN
+          const rightMs = new Date(cond.lt).getTime()
+          if (!(leftMs < rightMs)) return false
+        }
+        continue
+      }
+      if (val !== cond) return false
+    }
+    return true
+  }
+
   const makeClient = (heldLocks) => ({
     user: {
       findUnique: async ({ where }) =>
@@ -239,11 +278,7 @@ function makeServerWorld({
       findMany: async ({ where }) => {
         const out = []
         for (const s of sessionMap.values()) {
-          if (where?.userId && s.userId !== where.userId) continue
-          if (where?.status) {
-            if (typeof where.status === 'string' && s.status !== where.status) continue
-            if (Array.isArray(where.status?.in) && !where.status.in.includes(s.status)) continue
-          }
+          if (!matchesSessionWhere(s, where)) continue
           out.push({ ...s, messages: [...(s.messages ?? [])] })
         }
         return out
@@ -2451,6 +2486,233 @@ await check('15. CA2-2539 §D.3 & CA2-2538 §C.4: Q&A teardown ignores PUBLIC_QA
     assert.ok(dashErr && textOf(dashErr) === QA_RETRY_COPY, 'Dashboard must display exact CHIEF copy on kept retry card')
     assert.ok(nodes(cardRendered).find((n) => n.props?.['data-studio-deck-retry-delete'] === 'true'), 'Dashboard keeps Retry deletion button')
     assert.ok(dToasts.some((t) => t.description === QA_RETRY_COPY), 'Dashboard toast must include exact CHIEF copy')
+  }
+})
+
+// ===========================================================================
+// 16. CA2-2539 §D.4: Mixed versions (X-Studio-Close-Deck: 1 header, explicit deleted:true,
+//     OFF refuses marked & preserves unmarked legacy, ON guards both, >7d empty closing retained,
+//     explicit ?status=closing redacted identically to default list)
+// ===========================================================================
+await check('16. CA2-2539 §D.4: mixed versions header & deleted:true contract, OFF refusal of marked requests, ON guards both, >7d empty closing retained, explicit closing list redacted identically', async () => {
+  // --- 16a & 16b. Server OFF: marked request refused BEFORE legacy deletion; unmarked legacy unchanged ---
+  for (const raw of [undefined, '', 'false', '1', 'TRUE', ' true ']) {
+    const w = makeServerWorld({
+      env: raw !== undefined ? { STUDIO_CLOSE_DECK_ENABLED: raw } : {},
+      sessions: [
+        { id: 'sess-mv-marked', userId: OWNER_A, title: 'Marked Off', status: 'active', currentStage: 6, finalPresentationId: 'author-m' },
+        { id: 'sess-mv-legacy', userId: OWNER_A, title: 'Legacy Off', status: 'active', currentStage: 6, finalPresentationId: 'author-l' },
+      ],
+      decks: [
+        { id: 'pub-mv-m', slug: 'slug-mv-m', userId: OWNER_A, sessionId: 'sess-mv-marked', sourcePresentationId: 'author-m', snapshotPresentationId: 'snap-mv-m', title: 'Marked Off', slideCount: 2, visibility: 'public', version: 0, revokedAt: null, staleSnapshotIds: [], qaEnabled: false, qaCorpusStatus: 'none', qaCorpusVersion: null },
+      ],
+      layoutSnapshots: { 'snap-mv-m': { id: 'snap-mv-m', slides: [{}, {}] } },
+    })
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+
+    // Marked request (both canonical & lowercase header) refused BEFORE legacy deletion!
+    for (const hdrName of ['X-Studio-Close-Deck', 'x-studio-close-deck']) {
+      const markedRes = await sidRoute.DELETE(
+        { headers: new Headers({ [hdrName]: '1' }) },
+        { params: Promise.resolve({ id: 'sess-mv-marked' }) },
+      )
+      assert.equal(markedRes.status, 503, `OFF (${raw}, ${hdrName}) must refuse marked close-deck request`)
+      assert.equal(markedRes.body.code, 'CLOSE_DECK_UNAVAILABLE')
+      assert.equal(w.sessionMap.get('sess-mv-marked').status, 'active', 'marked refusal must NOT legacy-delete session')
+      assert.equal(w.deckMap.get('pub-mv-m').revokedAt, null)
+      assert.equal(w.snapshots.has('snap-mv-m'), true)
+      assert.equal(w.events.filter((e) => e[0] === 'chatSession.update' && e[1] === 'sess-mv-marked').length, 0)
+      assert.equal(w.events.filter((e) => e[0] === 'fetch').length, 0)
+    }
+
+    // Unmarked legacy request against OFF server stays 100% unchanged!
+    const legacyRes = await sidRoute.DELETE(
+      { headers: new Headers() },
+      { params: Promise.resolve({ id: 'sess-mv-legacy' }) },
+    )
+    assert.equal(legacyRes.status, 200)
+    assert.equal(legacyRes.body.session.status, 'deleted')
+    assert.equal(legacyRes.body.deleted, undefined, 'OFF unmarked legacy response must not change shape')
+    assert.equal(w.sessionMap.get('sess-mv-legacy').status, 'deleted')
+    assert.equal(w.events.filter((e) => e[0] === 'fetch').length, 0)
+  }
+
+  // --- 16c. Server ON: BOTH unmarked (old client) and marked (new client) use guarded deletion ---
+  {
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true' },
+      sessions: [
+        { id: 'sess-on-old', userId: OWNER_A, title: 'Old Client', status: 'active', currentStage: 6, finalPresentationId: 'author-oo' },
+        { id: 'sess-on-new', userId: OWNER_A, title: 'New Client', status: 'active', currentStage: 6, finalPresentationId: 'author-on' },
+      ],
+      decks: [
+        { id: 'pub-oo', slug: 'slug-oo', userId: OWNER_A, sessionId: 'sess-on-old', sourcePresentationId: 'author-oo', snapshotPresentationId: 'snap-oo', title: 'Old Client', slideCount: 2, visibility: 'public', version: 0, revokedAt: null, staleSnapshotIds: [], qaEnabled: false, qaCorpusStatus: 'none', qaCorpusVersion: null },
+        { id: 'pub-on', slug: 'slug-on', userId: OWNER_A, sessionId: 'sess-on-new', sourcePresentationId: 'author-on', snapshotPresentationId: 'snap-on', title: 'New Client', slideCount: 2, visibility: 'public', version: 0, revokedAt: null, staleSnapshotIds: [], qaEnabled: false, qaCorpusStatus: 'none', qaCorpusVersion: null },
+      ],
+      layoutSnapshots: {
+        'snap-oo': { id: 'snap-oo', slides: [{}, {}] },
+        'snap-on': { id: 'snap-on', slides: [{}, {}] },
+      },
+    })
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+
+    const resOld = await sidRoute.DELETE({ headers: new Headers() }, { params: Promise.resolve({ id: 'sess-on-old' }) })
+    assert.equal(resOld.status, 200)
+    assert.equal(resOld.body.deleted, true)
+    assert.equal(w.sessionMap.get('sess-on-old').status, 'deleted')
+    assert.ok(w.deckMap.get('pub-oo').revokedAt, 'ON server must guard unmarked old client')
+    assert.equal(w.snapshots.has('snap-oo'), false)
+
+    const resNew = await sidRoute.DELETE({ headers: new Headers({ 'X-Studio-Close-Deck': '1' }) }, { params: Promise.resolve({ id: 'sess-on-new' }) })
+    assert.equal(resNew.status, 200)
+    assert.equal(resNew.body.deleted, true)
+    assert.equal(w.sessionMap.get('sess-on-new').status, 'deleted')
+    assert.ok(w.deckMap.get('pub-on').revokedAt, 'ON server must guard marked new client')
+    assert.equal(w.snapshots.has('snap-on'), false)
+  }
+
+  // --- 16d. closeSession sends X-Studio-Close-Deck: 1 & requires explicit deleted:true (rejects legacy 200); deleteSession stays unmarked ---
+  {
+    const seenRequests = []
+    const responses = [
+      { ok: true, status: 200, statusText: 'OK', json: async () => ({ session: { id: 's-mv', status: 'deleted' } }) }, // old server missing deleted:true
+      { ok: true, status: 200, statusText: 'OK', json: async () => ({ deleted: 'true', session: { id: 's-mv', status: 'deleted' } }) }, // non-boolean deleted
+      { ok: true, status: 200, statusText: 'OK', json: async () => ({}) }, // empty 200
+      { ok: true, status: 200, statusText: 'OK', json: async () => ({ deleted: true, session: { id: 's-mv', status: 'deleted' } }) }, // paired server
+      { ok: false, status: 503, statusText: 'Service Unavailable', json: async () => ({ error: 'Deck deletion requires an updated server. Please try again later.', code: 'CLOSE_DECK_UNAVAILABLE' }) }, // OFF server refusal
+      { ok: true, status: 200, statusText: 'OK', json: async () => ({ session: { id: 's-leg', status: 'deleted' } }) }, // legacy deleteSession
+    ]
+    const makeHook = (uiEnabled) =>
+      loadModule('hooks/use-chat-sessions.ts', {
+        env: uiEnabled ? { NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED: 'true' } : {},
+        deps: {
+          react: { useState: (v) => [typeof v === 'function' ? v() : v, () => {}], useCallback: (fn) => fn },
+          '@/lib/studio-session-hygiene': { sessionLoadKindForStatus: () => 'error' },
+          '@/lib/studio-blank-start-new-session': { STUDIO_BLANK_START_NEW_SESSION_ENABLED: false, browserBlankStartStorage: () => null, forgetBlankStartEverywhere: () => {} },
+        },
+        globals: {
+          fetch: async (url, init = {}) => {
+            seenRequests.push({ url, init })
+            return responses.shift()
+          },
+        },
+      }).useChatSessions()
+
+    // Even when NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED is unset, closeSession MUST still require deleted:true and send header!
+    const hookOff = makeHook(false)
+    const rMissingDeleted = await hookOff.closeSession('s-mv')
+    assert.equal(rMissingDeleted.kind, 'error', 'closeSession must reject 200 missing deleted:true even if UI flag is unset')
+    assert.equal(seenRequests[0].init?.headers?.['X-Studio-Close-Deck'], '1', 'closeSession must send X-Studio-Close-Deck: 1')
+
+    const hookOn = makeHook(true)
+    const rStringDeleted = await hookOn.closeSession('s-mv')
+    assert.equal(rStringDeleted.kind, 'error', 'closeSession must reject non-boolean deleted: "true"')
+    const rEmpty = await hookOn.closeSession('s-mv')
+    assert.equal(rEmpty.kind, 'error', 'closeSession must reject empty 200')
+    const rConfirmed = await hookOn.closeSession('s-mv')
+    assert.equal(rConfirmed.kind, 'deleted', 'closeSession accepts explicit deleted:true')
+    const rOffRefused = await hookOn.closeSession('s-mv')
+    assert.equal(rOffRefused.kind, 'error')
+    assert.equal(rOffRefused.status, 503)
+
+    // Legacy deleteSession must remain unmarked (no X-Studio-Close-Deck header)
+    const legOk = await hookOff.deleteSession('s-leg')
+    assert.equal(legOk, true)
+    const legReq = seenRequests[seenRequests.length - 1]
+    assert.equal(legReq.init?.headers?.['X-Studio-Close-Deck'], undefined, 'legacy deleteSession must stay unmarked')
+  }
+
+  // --- 16e & 16f. >7-day empty closing row retained outside 7-day ghost filter, AND explicit ?status=closing
+  //                redacted identically to default list (with zero DeckBinding hydration on closing rows)! ---
+  {
+    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000)
+    const nowDate = new Date()
+    const bindingInputIds = []
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true' },
+      sessions: [
+        {
+          id: 'sess-old-closing',
+          userId: OWNER_A,
+          title: 'Old Empty Closing',
+          status: 'closing',
+          currentStage: 6,
+          createdAt: thirtyDaysAgo,
+          updatedAt: thirtyDaysAgo,
+          lastMessageAt: null,
+          blankPresentationUrl: `${LAYOUT_URL}/p/blank-old`,
+          strawmanPreviewUrl: `${LAYOUT_URL}/p/straw-old`,
+          finalPresentationUrl: `${LAYOUT_URL}/p/final-old`,
+          blankPresentationId: 'blank-old',
+          strawmanPresentationId: 'straw-old',
+          finalPresentationId: 'final-old',
+          messages: [{ id: 'm-secret', userText: 'private brief text' }],
+        },
+        {
+          id: 'sess-old-ghost',
+          userId: OWNER_A,
+          title: 'Old Empty Ghost',
+          status: 'active',
+          currentStage: 1,
+          createdAt: thirtyDaysAgo,
+          updatedAt: thirtyDaysAgo,
+          lastMessageAt: null,
+          messages: [],
+        },
+        {
+          id: 'sess-live-active',
+          userId: OWNER_A,
+          title: 'Recent Active',
+          status: 'active',
+          currentStage: 6,
+          createdAt: nowDate,
+          updatedAt: nowDate,
+          lastMessageAt: nowDate,
+          finalPresentationUrl: `${LAYOUT_URL}/p/final-live`,
+          messages: [{ id: 'm-live', userText: 'hello' }],
+        },
+      ],
+    })
+    const sessionsListRoute = w.loadRoute('app/api/sessions/route.ts', {
+      '@/lib/studio-deck-bindings': {
+        isStudioDeckBindingsWriteEnabled: () => true,
+        applyDeckBindingsToSessionList: async (_p, _u, rows) => {
+          bindingInputIds.push(rows.map((r) => r.id))
+          // Simulate DeckBinding injecting viewer URLs on anything passed to it!
+          return rows.map((r) => ({ ...r, finalPresentationUrl: `${LAYOUT_URL}/p/bound-${r.id}` }))
+        },
+        resolveAuthoritativeSlotPresentationId: async (_p, a) => a.legacyPresentationId,
+        resolveDeckBindings: async () => ({}),
+        deriveViewerUrlsFromBindings: () => ({}),
+      },
+    })
+
+    // Default list (no status param -> active + closing)
+    const defaultRes = await sessionsListRoute.GET({ url: 'https://studio.example.test/api/sessions' })
+    assert.equal(defaultRes.status, 200)
+    const defaultIds = defaultRes.body.sessions.map((s) => s.id)
+    assert.ok(defaultIds.includes('sess-old-closing'), '>7d empty closing row must be retained outside 7-day ghost filter in default list')
+    assert.ok(defaultIds.includes('sess-live-active'), 'recent active session stays in default list')
+    assert.equal(defaultIds.includes('sess-old-ghost'), false, '>7d empty active ghost session must still be filtered out')
+    const closingFromDefault = defaultRes.body.sessions.find((s) => s.id === 'sess-old-closing')
+
+    // Explicit closing list (?status=closing)
+    const explicitClosingRes = await sessionsListRoute.GET({ url: 'https://studio.example.test/api/sessions?status=closing' })
+    assert.equal(explicitClosingRes.status, 200)
+    assert.deepEqual(explicitClosingRes.body.sessions.map((s) => s.id), ['sess-old-closing'], '>7d empty closing row must be retained in explicit ?status=closing list')
+    const closingFromExplicit = explicitClosingRes.body.sessions[0]
+
+    // Exact same redaction between default list and explicit closing list!
+    assert.deepEqual(plain(closingFromExplicit), plain(closingFromDefault), 'explicit closing list must redact identically to default list')
+    assert.equal(closingFromExplicit.blankPresentationUrl, null)
+    assert.equal(closingFromExplicit.strawmanPreviewUrl, null)
+    assert.equal(closingFromExplicit.finalPresentationUrl, null)
+    assert.equal(closingFromExplicit.blankPresentationId, null)
+    assert.equal(closingFromExplicit.strawmanPresentationId, null)
+    assert.equal(closingFromExplicit.finalPresentationId, null)
+    assert.deepEqual(plain(closingFromExplicit.messages), [])
+    // Neither call passed any closing row into applyDeckBindingsToSessionList!
+    assert.deepEqual(plain(bindingInputIds), [['sess-live-active'], []])
   }
 })
 

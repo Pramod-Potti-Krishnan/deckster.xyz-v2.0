@@ -4,6 +4,7 @@ import { STUDIO_BLANK_START_NEW_SESSION_ENABLED, browserBlankStartStorage, forge
 
 export const CLOSE_DECK_CONFIRM_COPY =
   'Delete this deck and end its public link? Stop any active build first.';
+export const STUDIO_CLOSE_DECK_HEADER = 'X-Studio-Close-Deck';
 
 /** Piece 058 UI switch (strictly exact "true", default OFF, bare-VM safe). */
 export function isCloseDeckUiEnabled(): boolean {
@@ -640,13 +641,14 @@ export function useChatSessions() {
     try {
       const response = await fetch(`/api/sessions/${sessionId}`, {
         method: 'DELETE',
+        headers: {
+          [STUDIO_CLOSE_DECK_HEADER]: '1',
+        },
       });
       const data = await response.json().catch(() => null);
 
       if (response.ok) {
-        const confirmedDeleted =
-          !isCloseDeckUiEnabled() || data?.deleted === true || data?.session?.status === 'deleted';
-        if (confirmedDeleted) {
+        if (data?.deleted === true) {
           if (STUDIO_BLANK_START_NEW_SESSION_ENABLED) {
             forgetBlankStartEverywhere(browserBlankStartStorage(), sessionId);
           }
