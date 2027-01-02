@@ -416,26 +416,27 @@ await check('unknownJob: 404 missing, 502 unreachable, and mismatched owner set 
   const lib = loadLib({ [FAILSAFE_FLAG]: 'true', [FLAG]: 'true' })
 
   // Pure durable status classifier checks
+  const plain = (v) => JSON.parse(JSON.stringify(v))
   assert.deepEqual(
-    lib.classifyRefineJobDurableStatus(404, { detail: 'not found' }, { jobId: 'ref-u', sessionId: SESSION, presentationId: DECK }),
+    plain(lib.classifyRefineJobDurableStatus(404, { detail: 'not found' }, { jobId: 'ref-u', sessionId: SESSION, presentationId: DECK })),
     { kind: 'missing' },
   )
   assert.deepEqual(
-    lib.classifyRefineJobDurableStatus(502, null, { jobId: 'ref-u', sessionId: SESSION, presentationId: DECK }),
+    plain(lib.classifyRefineJobDurableStatus(502, null, { jobId: 'ref-u', sessionId: SESSION, presentationId: DECK })),
     { kind: 'unknown' },
   )
   assert.deepEqual(
-    lib.classifyRefineJobDurableStatus(200, statusBody('ref-u', 'error', { session_id: 'other-sess', errors: ['x'] }), { jobId: 'ref-u', sessionId: SESSION, presentationId: DECK }),
+    plain(lib.classifyRefineJobDurableStatus(200, statusBody('ref-u', 'error', { session_id: 'other-sess', errors: ['x'] }), { jobId: 'ref-u', sessionId: SESSION, presentationId: DECK })),
     { kind: 'unknown' },
     'mismatched session_id must classify as unknown',
   )
   assert.deepEqual(
-    lib.classifyRefineJobDurableStatus(200, statusBody('ref-u', 'error', { presentation_id: 'other-deck', errors: ['x'] }), { jobId: 'ref-u', sessionId: SESSION, presentationId: DECK }),
+    plain(lib.classifyRefineJobDurableStatus(200, statusBody('ref-u', 'error', { presentation_id: 'other-deck', errors: ['x'] }), { jobId: 'ref-u', sessionId: SESSION, presentationId: DECK })),
     { kind: 'unknown' },
     'mismatched presentation_id must classify as unknown',
   )
   assert.deepEqual(
-    lib.classifyRefineJobDurableStatus(200, statusBody('ref-u', 'error', { errors: ['Diagnostic rejected'] }), { jobId: 'ref-u', sessionId: SESSION, presentationId: DECK }),
+    plain(lib.classifyRefineJobDurableStatus(200, statusBody('ref-u', 'error', { errors: ['Diagnostic rejected'] }), { jobId: 'ref-u', sessionId: SESSION, presentationId: DECK })),
     { kind: 'confirmed_failure', errors: ['Diagnostic rejected'] },
   )
 
@@ -495,7 +496,7 @@ await check('retryTarget & LT-09: handleRetrySlideCompose rechecks durable statu
   assert.ok(checkDecl?.initializer, 'handleCheckRefineJobStatus must exist in page.tsx')
 
   const lib = loadLib({ [FAILSAFE_FLAG]: 'true', [FLAG]: 'true' })
-  const recoveryLib = createModuleLoader({ root: repo, globals: { process: { env: {} } }, stubs: {} }).load('lib/slide-compose-job-recovery.ts')
+  const recoveryLib = createModuleLoader({ root: repo, globals: { process: { env: {} }, URLSearchParams }, stubs: {} }).load('lib/slide-compose-job-recovery.ts')
 
   const compileHookFn = (decl) => ts.transpileModule(
     `const useCallback = (fn) => fn; module.exports = ${decl.initializer.getText(ast)};`,
@@ -851,7 +852,7 @@ await check('CA2-2427 OFF parity across all nonliteral flag values (even with FA
       { v: 1, job_id: 'c-cached', status: 'error', title: 'C', accepted_at: 2, target_layout_index: 0, target_visual_index: 0, target_presentation_id: DECK, request: { session_id: SESSION } },
     ]))
     const recs = lib.readComposeJobRecords(storage, key)
-    assert.deepEqual(recs.map((r) => r.job_id), ['c-cached'], `OFF (${String(val)}): cached refine records discarded, compose retained`)
+    assert.deepEqual(Array.from(recs, (r) => r.job_id), ['c-cached'], `OFF (${String(val)}): cached refine records discarded, compose retained`)
 
     // SlideThumbnailStrip renders ZERO refine recovery bars when OFF
     const Strip = loadStrip(env)

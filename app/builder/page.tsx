@@ -221,6 +221,15 @@ import {
   COMPOSE_JOB_FAILSAFE_TOAST_TITLE,
   STUDIO_COMPOSE_JOB_FAILSAFE_ENABLED,
 } from '@/lib/studio-compose-job-failsafe'
+import {
+  COMPOSE_JOB_LOST_MESSAGE,
+  COMPOSE_JOB_TIMEOUT_MESSAGE,
+  STUDIO_REFINE_RECOVERY_ENABLED,
+  buildRefineRetryPayload,
+  classifyRefineJobDurableStatus,
+  isStableRefineJobTarget,
+  type RefineRecoveryState,
+} from '@/lib/studio-compose-job-failsafe'
 import { STUDIO_COMPOSER_DRAFT_ENABLED } from '@/lib/studio-composer-draft'
 
 // Extracted hooks
@@ -385,6 +394,7 @@ interface SlideComposeJobState {
   expected_slide_count?: number | null
   lastProgressText?: string
   errors?: string[]
+  recovery_state?: RefineRecoveryState
 }
 
 interface BuilderSessionOptions {
@@ -1341,6 +1351,8 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     refreshToken: number
   } | null>(null)
   const [slideComposeJobs, setSlideComposeJobs] = useState<Record<string, SlideComposeJobState>>({})
+  const refineRecoveryActive = STUDIO_COMPOSE_JOB_FAILSAFE_ENABLED && STUDIO_REFINE_RECOVERY_ENABLED
+  const refineRecoveryActionInFlightRef = useRef<Set<string>>(new Set())
   const [slideComposePanelEvent, setSlideComposePanelEvent] = useState<SlideComposePanelEvent | null>(null)
   const slideComposerPresentationRef = useRef<{
     presentationUrl: string | null
@@ -1637,10 +1649,25 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                   void composeViewerApiRef.current?.refineOverlayClear(jobId).catch(error => {
                     console.warn('[Slide Composer] Failed to clear recovered refine overlay.', error)
                   })
-                  setSlideComposeJobs(prev => {
-                    const { [jobId]: _failed, ...rest } = prev
-                    return rest
-                  })
+                  if (refineRecoveryActive) {
+                    setSlideComposeJobs(prev => {
+                      const existing = prev[jobId]
+                      if (!existing) return prev
+                      if (!isStableRefineJobTarget(existing, snapshot.presentationId)) {
+                        const { [jobId]: _ambiguous, ...rest } = prev
+                        return rest
+                      }
+                      return {
+                        ...prev,
+                        [jobId]: { ...existing, status: 'error', recovery_state: 'confirmed_failure', errors },
+                      }
+                    })
+                  } else {
+                    setSlideComposeJobs(prev => {
+                      const { [jobId]: _failed, ...rest } = prev
+                      return rest
+                    })
+                  }
                   toast({
                     title: 'Refine failed',
                     description: errors[0],
@@ -1747,6 +1774,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     clearSlideComposePoller,
     confirmSlideComposeJobAfterRefresh,
     fetchSlideComposePresentationSnapshot,
+    refineRecoveryActive,
     toast,
     triggerCoalescedSlideComposeReload,
   ])
@@ -3479,10 +3507,28 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         void composeViewerApiRef.current?.refineOverlayClear(payload.job_id).catch(error => {
           console.warn('[Slide Composer] Failed to clear refine overlay after error.', error)
         })
-        setSlideComposeJobs(prev => {
-          const { [payload.job_id]: _failed, ...rest } = prev
-          return rest
-        })
+        if (refineRecoveryActive) {
+          const failureErrors = errors.length > 0
+            ? errors
+            : [payload.stage ? `Failed during ${payload.stage}.` : 'Slide refinement failed.']
+          setSlideComposeJobs(prev => {
+            const existing = prev[payload.job_id]
+            if (!existing) return prev
+            if (!isStableRefineJobTarget(existing, presentationId ?? slideComposerPresentationRef.current.presentationId)) {
+              const { [payload.job_id]: _ambiguous, ...rest } = prev
+              return rest
+            }
+            return {
+              ...prev,
+              [payload.job_id]: { ...existing, status: 'error', recovery_state: 'confirmed_failure', errors: failureErrors },
+            }
+          })
+        } else {
+          setSlideComposeJobs(prev => {
+            const { [payload.job_id]: _failed, ...rest } = prev
+            return rest
+          })
+        }
         toast({
           title: 'Refine failed',
           description: errors[0] ?? (payload.stage ? `Failed during ${payload.stage}.` : 'Slide refinement failed.'),
@@ -4795,6 +4841,112 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     triggerCoalescedSlideComposeReload,
   ])
 
+  const handleCheckRefineJobStatus = useCallback(async (jobId: string) => {
+    if (!refineRecoveryActive || isBuildMutatingRef.current) return
+    const existing = slideComposeJobsRef.current[jobId] ?? slideComposeJobs[jobId]
+    if (!existing || existing.kind !== 'refine') return
+    const isCurrentSession = captureStudioSlideComposeSessionOwner()
+    const expectedSessionId = typeof existing.request.session_id === 'string' ? existing.request.session_id : ''
+    if (studioShell && (!isCurrentSession() || expectedSessionId !== questionSubmissionScopeRef.current.sessionId)) return
+    const isCurrentOwner = captureStudioSlideComposeOwner()
+    const expectedPresId = effectivePresentationId ?? slideComposerPresentationRef.current.presentationId
+    if (!isStableRefineJobTarget(existing, expectedPresId, expectedSessionId)) {
+      setSlideComposeJobs(prev => {
+        if (!prev[jobId]) return prev
+        const { [jobId]: _ambiguous, ...rest } = prev
+        return rest
+      })
+      return
+    }
+    if (refineRecoveryActionInFlightRef.current.has(jobId)) return
+    refineRecoveryActionInFlightRef.current.add(jobId)
+    try {
+      const response = await fetch(buildSlideComposeJobStatusPath({
+        jobId,
+        sessionId: expectedSessionId,
+        presentationId: existing.target_presentation_id ?? expectedPresId,
+      }), { cache: 'no-store' })
+      if (!isCurrentSession() || (studioShell && !isCurrentOwner())) return
+      const body = response.status === 404 || !response.ok ? null : await response.json().catch(() => null)
+      if (!isCurrentSession() || (studioShell && !isCurrentOwner())) return
+      const checked = classifyRefineJobDurableStatus(response.status, body, {
+        jobId,
+        sessionId: expectedSessionId,
+        presentationId: existing.target_presentation_id ?? expectedPresId ?? null,
+      })
+      if (checked.kind === 'built') {
+        clearSlideComposeWatchdog(jobId)
+        clearSlideComposePoller(jobId)
+        void composeViewerApiRef.current?.refineOverlayClear(jobId).catch(() => undefined)
+        setSlideComposeJobs(prev => {
+          if (!prev[jobId]) return prev
+          const { [jobId]: _done, ...rest } = prev
+          return rest
+        })
+        triggerCoalescedSlideComposeReload(`refine job ${jobId} confirmed built on status recheck`, { force: true })
+        return
+      }
+      if (checked.kind === 'building') {
+        setSlideComposeJobs(prev => {
+          const cur = prev[jobId]
+          if (!cur) return prev
+          return { ...prev, [jobId]: { ...cur, status: 'building', errors: undefined, recovery_state: undefined } }
+        })
+        startSlideComposePoller(jobId)
+        return
+      }
+      if (checked.kind === 'confirmed_failure') {
+        setSlideComposeJobs(prev => {
+          const cur = prev[jobId]
+          if (!cur) return prev
+          return { ...prev, [jobId]: { ...cur, status: 'error', recovery_state: 'confirmed_failure', errors: checked.errors } }
+        })
+        return
+      }
+      setSlideComposeJobs(prev => {
+        const cur = prev[jobId]
+        if (!cur) return prev
+        return {
+          ...prev,
+          [jobId]: {
+            ...cur,
+            status: 'error',
+            recovery_state: 'unknown',
+            errors: checked.kind === 'missing'
+              ? [COMPOSE_JOB_LOST_MESSAGE]
+              : (cur.errors?.length ? cur.errors : [COMPOSE_JOB_TIMEOUT_MESSAGE]),
+          },
+        }
+      })
+    } catch {
+      if (!isCurrentSession() || (studioShell && !isCurrentOwner())) return
+      setSlideComposeJobs(prev => {
+        const cur = prev[jobId]
+        if (!cur) return prev
+        return {
+          ...prev,
+          [jobId]: {
+            ...cur,
+            status: 'error',
+            recovery_state: 'unknown',
+            errors: cur.errors?.length ? cur.errors : [COMPOSE_JOB_TIMEOUT_MESSAGE],
+          },
+        }
+      })
+    } finally {
+      refineRecoveryActionInFlightRef.current.delete(jobId)
+    }
+  }, [
+    clearSlideComposePoller,
+    clearSlideComposeWatchdog,
+    effectivePresentationId,
+    refineRecoveryActive,
+    slideComposeJobs,
+    startSlideComposePoller,
+    studioShell,
+    triggerCoalescedSlideComposeReload,
+  ])
+
   const handleRetrySlideCompose = useCallback(async (jobId: string) => {
     if (isBuildMutatingRef.current) return
     const existing = slideComposeJobs[jobId]
@@ -4803,6 +4955,194 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     if (studioShell && (!isCurrentSession() || existing.request.session_id !== questionSubmissionScopeRef.current.sessionId)) return
     const isCurrentOwner = captureStudioSlideComposeOwner()
     const canApplyToViewer = () => !studioShell || (isCurrentOwner() && (!studioSlideComposeOwnerRef.current.presentationId || existing.target_presentation_id === studioSlideComposeOwnerRef.current.presentationId))
+
+    if (refineRecoveryActive && existing.kind === 'refine') {
+      const expectedSessionId = typeof existing.request.session_id === 'string' ? existing.request.session_id : ''
+      const expectedPresId = effectivePresentationId ?? slideComposerPresentationRef.current.presentationId
+      if (!isStableRefineJobTarget(existing, expectedPresId, expectedSessionId)) {
+        clearSlideComposeWatchdog(jobId)
+        clearSlideComposePoller(jobId)
+        setSlideComposeJobs(prev => {
+          if (!prev[jobId]) return prev
+          const { [jobId]: _ambiguous, ...rest } = prev
+          return rest
+        })
+        return
+      }
+      if (refineRecoveryActionInFlightRef.current.has(jobId)) return
+      refineRecoveryActionInFlightRef.current.add(jobId)
+      let mintedJobId: string | null = null
+      let postAttempted = false
+      let postRejectedByServer = false
+      try {
+        const statusResp = await fetch(buildSlideComposeJobStatusPath({
+          jobId,
+          sessionId: expectedSessionId,
+          presentationId: existing.target_presentation_id ?? expectedPresId,
+        }), { cache: 'no-store' })
+        if (!isCurrentSession() || (studioShell && !isCurrentOwner())) return
+        const statusBody = statusResp.status === 404 || !statusResp.ok ? null : await statusResp.json().catch(() => null)
+        if (!isCurrentSession() || (studioShell && !isCurrentOwner())) return
+        const checked = classifyRefineJobDurableStatus(statusResp.status, statusBody, {
+          jobId,
+          sessionId: expectedSessionId,
+          presentationId: existing.target_presentation_id ?? expectedPresId ?? null,
+        })
+        if (checked.kind === 'built') {
+          clearSlideComposeWatchdog(jobId)
+          clearSlideComposePoller(jobId)
+          void composeViewerApiRef.current?.refineOverlayClear(jobId).catch(() => undefined)
+          setSlideComposeJobs(prev => {
+            if (!prev[jobId]) return prev
+            const { [jobId]: _done, ...rest } = prev
+            return rest
+          })
+          triggerCoalescedSlideComposeReload(`refine job ${jobId} already built before retry`, { force: true })
+          return
+        }
+        if (checked.kind === 'building') {
+          setSlideComposeJobs(prev => {
+            const cur = prev[jobId]
+            if (!cur) return prev
+            return { ...prev, [jobId]: { ...cur, status: 'building', errors: undefined, recovery_state: undefined } }
+          })
+          if (canApplyToViewer()) startSlideComposePoller(jobId)
+          return
+        }
+        if (checked.kind !== 'confirmed_failure') {
+          setSlideComposeJobs(prev => {
+            const cur = prev[jobId]
+            if (!cur) return prev
+            return {
+              ...prev,
+              [jobId]: {
+                ...cur,
+                status: 'error',
+                recovery_state: 'unknown',
+                errors: checked.kind === 'missing'
+                  ? [COMPOSE_JOB_LOST_MESSAGE]
+                  : (cur.errors?.length ? cur.errors : [COMPOSE_JOB_TIMEOUT_MESSAGE]),
+              },
+            }
+          })
+          return
+        }
+
+        const nextJobId = crypto.randomUUID()
+        const payload = buildRefineRetryPayload(existing, nextJobId, expectedPresId, expectedSessionId)
+        if (!payload) return
+        mintedJobId = nextJobId
+        clearSlideComposeWatchdog(jobId)
+        clearSlideComposePoller(jobId)
+        setSlideComposeJobs(prev => {
+          const { [jobId]: _failed, ...rest } = prev
+          return {
+            ...rest,
+            [nextJobId]: {
+              ...existing,
+              job_id: nextJobId,
+              kind: 'refine',
+              target_slide_id: payload.targetSlideId,
+              target_visual_index: existing.target_layout_index,
+              status: 'building',
+              errors: undefined,
+              recovery_state: undefined,
+              request: payload.request,
+            },
+          }
+        })
+        if (studioShell) startStudioSlideComposeWatchdog(nextJobId, `refine retry ${nextJobId} exceeded watchdog`, undefined, existing.target_presentation_id ?? null)
+        else slideComposeWatchdogsRef.current[nextJobId] = setTimeout(() => {
+          if (slideComposeJobsRef.current[nextJobId]?.status === 'building') {
+            triggerCoalescedSlideComposeReload(`refine retry ${nextJobId} exceeded watchdog`)
+            void confirmSlideComposeJobAfterRefresh(nextJobId)
+          }
+        }, SLIDE_COMPOSE_WATCHDOG_MS)
+        if (canApplyToViewer()) startSlideComposePoller(nextJobId)
+
+        postAttempted = true
+        const response = await fetch(payload.endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload.request),
+        })
+        if (!isCurrentSession()) return
+        const data = await response.json().catch(() => null) as {
+          status?: string
+          job_id?: string
+          target_index?: number
+          error?: string
+          errors?: string[]
+        } | null
+        if (!isCurrentSession()) return
+
+        if (!response.ok || data?.status !== 'accepted') {
+          postRejectedByServer = true
+          const message = Array.isArray(data?.errors) && data.errors.length > 0
+            ? data.errors.join('; ')
+            : data?.error ?? 'Slide refinement retry failed.'
+          throw new Error(message)
+        }
+
+        setSlideComposeJobs(prev => {
+          const current = prev[nextJobId]
+          if (!current) return prev
+          const nextLayoutIndex = typeof data.target_index === 'number' ? Math.max(0, data.target_index) : current.target_layout_index
+          return {
+            ...prev,
+            [nextJobId]: {
+              ...current,
+              target_slide_id: payload.targetSlideId,
+              target_layout_index: nextLayoutIndex,
+              target_visual_index: nextLayoutIndex,
+            },
+          }
+        })
+        if (!canApplyToViewer()) return
+        const composeApi = composeViewerApiRef.current
+        if (composeApi) {
+          void composeApi.refineOverlayMark(nextJobId, payload.targetSlideId).catch(() => undefined)
+        }
+      } catch (err) {
+        if (!isCurrentSession()) return
+        if (!postAttempted || !mintedJobId) {
+          setSlideComposeJobs(prev => {
+            const cur = prev[jobId]
+            if (!cur) return prev
+            return {
+              ...prev,
+              [jobId]: { ...cur, status: 'error', recovery_state: 'unknown', errors: cur.errors?.length ? cur.errors : [COMPOSE_JOB_TIMEOUT_MESSAGE] },
+            }
+          })
+          return
+        }
+        clearSlideComposeWatchdog(mintedJobId)
+        clearSlideComposePoller(mintedJobId)
+        void composeViewerApiRef.current?.refineOverlayClear(mintedJobId).catch(() => undefined)
+        const message = err instanceof Error ? err.message : 'Slide refinement retry failed.'
+        setSlideComposeJobs(prev => {
+          const current = prev[mintedJobId!]
+          if (!current) return prev
+          return {
+            ...prev,
+            [mintedJobId!]: {
+              ...current,
+              status: 'error',
+              recovery_state: postRejectedByServer ? 'confirmed_failure' : 'unknown',
+              errors: [message],
+            },
+          }
+        })
+        if (canApplyToViewer()) toast({
+          title: 'Retry failed',
+          description: message,
+          variant: 'destructive',
+        })
+      } finally {
+        refineRecoveryActionInFlightRef.current.delete(jobId)
+      }
+      return
+    }
 
     const nextJobId = crypto.randomUUID()
     const retryRequest = {
@@ -4919,8 +5259,11 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       })
     }
   }, [
+    clearSlideComposePoller,
     clearSlideComposeWatchdog,
     confirmSlideComposeJobAfterRefresh,
+    effectivePresentationId,
+    refineRecoveryActive,
     slideComposeJobs,
     startSlideComposePoller,
     startStudioSlideComposeWatchdog,
@@ -4992,8 +5335,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         errors: job.errors,
         onRetry: handleRetrySlideCompose,
         onSelect: handleSelectPendingSlideCompose,
+        ...(refineRecoveryActive && job.kind === 'refine' ? { onCheckAgain: handleCheckRefineJobStatus } : {}),
       }, job)),
-    [composeFailsafe.decorate, handleRetrySlideCompose, handleSelectPendingSlideCompose, slideComposeJobs],
+    [composeFailsafe.decorate, handleRetrySlideCompose, handleSelectPendingSlideCompose, handleCheckRefineJobStatus, refineRecoveryActive, slideComposeJobs],
   )
 
   // Retire pending answers as soon as navigation/account intent changes; an

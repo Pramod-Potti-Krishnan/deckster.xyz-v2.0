@@ -20,6 +20,10 @@ import { buildSlideComposeJobStatusPath, normalizeSlideComposeJobRecoveryResult 
 
 // Literal property access so Next inlines the value into the client bundle.
 export const STUDIO_COMPOSE_JOB_FAILSAFE_ENABLED = process.env.NEXT_PUBLIC_STUDIO_COMPOSE_JOB_FAILSAFE_ENABLED === 'true'
+// Piece 068 (NEXT_PUBLIC_STUDIO_REFINE_RECOVERY_ENABLED, default off): extends compose job recovery to single-slide refine jobs when ON alongside STUDIO_COMPOSE_JOB_FAILSAFE_ENABLED.
+export const STUDIO_REFINE_RECOVERY_ENABLED = process.env.NEXT_PUBLIC_STUDIO_REFINE_RECOVERY_ENABLED === 'true'
+
+export type RefineRecoveryState = 'confirmed_failure' | 'unknown'
 
 // Bounded time. The Director runs same-deck composes one after another and a Slide Builder pass takes 1 to 2 minutes
 // (longer with research), so a job waiting its turn gets 3 extra minutes per pending job ahead of it. Any new
@@ -64,6 +68,7 @@ export interface ComposeFailsafeJob {
   expected_slide_count?: number | null
   lastProgressText?: string
   errors?: string[]
+  recovery_state?: RefineRecoveryState
 }
 
 /** The short line for an error card: this module's own wording when it wrote the error, else a generic one. */
@@ -77,15 +82,30 @@ export interface ComposeFailsafeCard {
   kind?: 'compose' | 'refine'
   status: 'building' | 'error'
   failureCaption?: string
+  recoveryState?: RefineRecoveryState
+  onRetry?: (jobId: string) => void
+  onCheckAgain?: (jobId: string) => void
   onDismiss?: (jobId: string) => void
 }
 
 /** Adds the plain caption and Dismiss to an error compose card. Anything else is returned untouched (same object). */
 export function decorateComposeJobCard<TCard extends ComposeFailsafeCard>(
   card: TCard,
-  job: Pick<ComposeFailsafeJob, 'errors'> | undefined,
-  options: { enabled: boolean; onDismiss: (jobId: string) => void },
+  job: Pick<ComposeFailsafeJob, 'errors' | 'recovery_state'> | undefined,
+  options: { enabled: boolean; onDismiss: (jobId: string) => void; refineRecoveryEnabled?: boolean; onCheckAgain?: (jobId: string) => void },
 ): TCard {
+  if (options.enabled && card.kind === 'refine' && card.status === 'error' && (options.refineRecoveryEnabled ?? STUDIO_REFINE_RECOVERY_ENABLED)) {
+    const recoveryState: RefineRecoveryState = job?.recovery_state === 'confirmed_failure' ? 'confirmed_failure' : 'unknown'
+    return {
+      ...card,
+      failureCaption: composeJobFailureCaption(job ?? {}),
+      recoveryState,
+      onDismiss: options.onDismiss,
+      ...(recoveryState === 'confirmed_failure'
+        ? { onCheckAgain: undefined }
+        : { onRetry: undefined, ...(options.onCheckAgain ? { onCheckAgain: options.onCheckAgain } : {}) }),
+    }
+  }
   if (!options.enabled || card.kind === 'refine' || card.status !== 'error') return card
   return { ...card, failureCaption: composeJobFailureCaption(job ?? {}), onDismiss: options.onDismiss }
 }
@@ -109,6 +129,8 @@ export function composeJobFailsafeKey(sessionId: string | null, presentationId: 
 export interface ComposeJobRecord {
   v: 1
   job_id: string
+  kind?: 'compose' | 'refine'
+  target_slide_id?: string | null
   status: 'building' | 'error'
   title: string
   accepted_at: number
@@ -117,13 +139,18 @@ export interface ComposeJobRecord {
   target_presentation_id: string | null
   request: Record<string, unknown>
   errors?: string[]
+  recovery_state?: RefineRecoveryState
+}
+
+function nonEmptyTrimmed(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null
 }
 
 function finite(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value)
 }
 
-function parseRecord(value: unknown): ComposeJobRecord | null {
+function parseRecord(value: unknown, allowRefine = false): ComposeJobRecord | null {
   if (!value || typeof value !== 'object') return null
   const raw = value as Record<string, unknown>
   const request = raw.request
@@ -132,6 +159,37 @@ function parseRecord(value: unknown): ComposeJobRecord | null {
   if (!request || typeof request !== 'object' || Array.isArray(request)) return null
   if (typeof (request as Record<string, unknown>).session_id !== 'string') return null
   if (!finite(raw.accepted_at) || !finite(raw.target_layout_index) || !finite(raw.target_visual_index)) return null
+  const rawKind = raw.kind
+  if (rawKind !== undefined && rawKind !== 'compose' && rawKind !== 'refine') return null
+  const targetPresentationId = typeof raw.target_presentation_id === 'string' ? raw.target_presentation_id : null
+  if (rawKind === 'refine') {
+    if (!allowRefine) return null
+    const targetSlideId = nonEmptyTrimmed(raw.target_slide_id)
+    const reqObj = request as Record<string, unknown>
+    const reqSlideId = nonEmptyTrimmed(reqObj.slide_id)
+    const reqPresId = nonEmptyTrimmed(reqObj.presentation_id)
+    if (!targetSlideId || !nonEmptyTrimmed(targetPresentationId)) return null
+    if (reqSlideId !== targetSlideId) return null
+    if (reqPresId && reqPresId !== nonEmptyTrimmed(targetPresentationId)) return null
+    const recoveryState: RefineRecoveryState | undefined = raw.recovery_state === 'confirmed_failure' || raw.recovery_state === 'unknown'
+      ? raw.recovery_state
+      : undefined
+    return {
+      v: 1,
+      job_id: raw.job_id,
+      kind: 'refine',
+      target_slide_id: targetSlideId,
+      status: raw.status,
+      title: typeof raw.title === 'string' ? raw.title : 'Refining slide',
+      accepted_at: raw.accepted_at,
+      target_layout_index: Math.max(0, raw.target_layout_index),
+      target_visual_index: Math.max(0, raw.target_visual_index),
+      target_presentation_id: targetPresentationId,
+      request: reqObj,
+      ...(Array.isArray(raw.errors) ? { errors: raw.errors.map(String).filter(Boolean) } : {}),
+      ...(recoveryState ? { recovery_state: recoveryState } : {}),
+    }
+  }
   return {
     v: 1,
     job_id: raw.job_id,
@@ -140,22 +198,23 @@ function parseRecord(value: unknown): ComposeJobRecord | null {
     accepted_at: raw.accepted_at,
     target_layout_index: Math.max(0, raw.target_layout_index),
     target_visual_index: Math.max(0, raw.target_visual_index),
-    target_presentation_id: typeof raw.target_presentation_id === 'string' ? raw.target_presentation_id : null,
+    target_presentation_id: targetPresentationId,
     request: request as Record<string, unknown>,
     ...(Array.isArray(raw.errors) ? { errors: raw.errors.map(String).filter(Boolean) } : {}),
   }
 }
 
-export function readComposeJobRecords(storage: ComposeJobStorage | null, key: string): ComposeJobRecord[] {
+export function readComposeJobRecords(storage: ComposeJobStorage | null, key: string, options?: { allowRefine?: boolean }): ComposeJobRecord[] {
   try {
     const raw = storage?.getItem(key)
     if (!raw) return []
     const parsed: unknown = JSON.parse(raw)
     if (!Array.isArray(parsed)) return []
+    const allowRefine = options?.allowRefine ?? false
     const seen = new Set<string>()
     const records: ComposeJobRecord[] = []
     for (const item of parsed) {
-      const record = parseRecord(item)
+      const record = parseRecord(item, allowRefine)
       if (!record || seen.has(record.job_id)) continue
       seen.add(record.job_id)
       records.push(record)
@@ -223,12 +282,14 @@ export function composePlaceholderVisualIndexes(entries: Array<{ id: string; tar
 export interface ComposeFailsafeViewerApi {
   composePlaceholderAdd: (jobId: string, visualIndex: number) => Promise<unknown>
   composePlaceholderFail: (jobId: string) => Promise<unknown>
+  refineOverlayClear?: (jobId: string) => Promise<unknown>
 }
 
 export interface ComposeJobFailsafeDeps<TJob extends ComposeFailsafeJob> {
   sessionId: string
   presentationId: string
   storage: ComposeJobStorage | null
+  refineRecoveryEnabled?: boolean
   now: () => number
   setTimer: (callback: () => void, ms: number) => unknown
   clearTimer: (handle: unknown) => void
@@ -245,6 +306,8 @@ export interface ComposeJobFailsafeDeps<TJob extends ComposeFailsafeJob> {
   onFailed: (job: TJob, message: string) => void
   /** The viewer still shows the dismissed job's placeholder; the page reloads it. `visualIndex` is where it sat. */
   onDismissed: (job: TJob, visualIndex: number) => void
+  /** Piece 068: called when a restored refine job is confirmed built on the server so the viewer refreshes. */
+  onBuiltRecovered?: (job: TJob | ComposeJobRecord, info: { real_slide_id?: string | null }) => void
 }
 
 interface Tracked {
@@ -286,17 +349,25 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
   let apiDirty = false
   let apiRunning = false
   let apiAttempts = 0
+  const refineRecoveryEnabled = deps.refineRecoveryEnabled ?? STUDIO_REFINE_RECOVERY_ENABLED
+  const readRecords = () => readComposeJobRecords(deps.storage, key, { allowRefine: refineRecoveryEnabled })
 
-  // This deck's compose jobs. The session is not compared: the Slide panel may name the deck owner's session in the request.
-  const inScope = (job: TJob) =>
-    (job.kind ?? 'compose') !== 'refine'
-    && (job.status === 'building' || job.status === 'error')
-    && (job.target_presentation_id == null || job.target_presentation_id === deps.presentationId)
+  // This deck's compose jobs (and refine jobs when NEXT_PUBLIC_STUDIO_REFINE_RECOVERY_ENABLED is ON).
+  // The session is not compared for compose: the Slide panel may name the deck owner's session in the request.
+  const inScope = (job: TJob) => (
+    (refineRecoveryEnabled && job.kind === 'refine' && (job.status === 'building' || job.status === 'error') && isStableRefineJobTarget(job, deps.presentationId))
+    || (
+      (job.kind ?? 'compose') !== 'refine'
+      && (job.status === 'building' || job.status === 'error')
+      && (job.target_presentation_id == null || job.target_presentation_id === deps.presentationId)
+    )
+  )
 
   const liveJobs = (jobs: Record<string, TJob>) => Object.values(jobs).filter(inScope)
+  const composeOnlyJobs = (jobs: TJob[]) => jobs.filter(job => (job.kind ?? 'compose') !== 'refine')
 
   function removeRecord(jobId: string) {
-    const records = readComposeJobRecords(deps.storage, key)
+    const records = readRecords()
     const next = records.filter(record => record.job_id !== jobId)
     if (next.length !== records.length) writeComposeJobRecords(deps.storage, key, next)
   }
@@ -312,7 +383,7 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
   }
 
   function visualIndexes(jobs: TJob[]): Map<string, number> {
-    return composePlaceholderVisualIndexes(jobs.map((job, position) => ({
+    return composePlaceholderVisualIndexes(composeOnlyJobs(jobs).map((job, position) => ({
       id: job.job_id,
       target: job.target_layout_index,
       order: tracked.get(job.job_id)?.acceptedAt ?? restoredAcceptedAt.get(job.job_id) ?? position,
@@ -320,9 +391,11 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
   }
 
   function recordOf(job: TJob, acceptedAt: number): ComposeJobRecord {
+    const isRefine = refineRecoveryEnabled && (job.kind ?? 'compose') === 'refine'
     return {
       v: 1,
       job_id: job.job_id,
+      ...(isRefine ? { kind: 'refine' as const, target_slide_id: nonEmptyTrimmed(job.target_slide_id) } : {}),
       status: job.status,
       title: job.title,
       accepted_at: acceptedAt,
@@ -331,6 +404,7 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
       target_presentation_id: job.target_presentation_id ?? null,
       request: job.request,
       ...(job.status === 'error' && job.errors?.length ? { errors: job.errors } : {}),
+      ...(isRefine && job.status === 'error' && job.recovery_state ? { recovery_state: job.recovery_state } : {}),
     }
   }
 
@@ -364,6 +438,18 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
     deps.onFailed(job, errors[0])
   }
 
+  function failRefine(job: TJob, errors: string[], recoveryState: RefineRecoveryState) {
+    deps.disarmJob(job.job_id)
+    deps.setJobs(previous => {
+      const current = previous[job.job_id]
+      if (!current || current.status !== 'building') return previous
+      return { ...previous, [job.job_id]: { ...current, status: 'error', errors, recovery_state: recoveryState } }
+    })
+    const api = deps.getViewerApi()
+    if (api?.refineOverlayClear) void Promise.resolve(api.refineOverlayClear(job.job_id)).catch(() => undefined)
+    deps.onFailed(job, errors[0])
+  }
+
   async function onDeadline(jobId: string) {
     const entry = tracked.get(jobId)
     const job = deps.getJobs()[jobId]
@@ -381,6 +467,10 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
     // News arrived while we asked: the clock restarted, so this is not the deadline any more.
     if (entry.lastLifeAt !== lifeAtStart) { schedule(jobId); return }
     const decision = decideComposeJobDeadline(outcome, entry.acceptedAt, deps.now())
+    if (refineRecoveryEnabled && (latest.kind ?? 'compose') === 'refine') {
+      handleRefineDeadline(jobId, latest, entry, outcome, decision)
+      return
+    }
     if (decision.action === 'built') {
       if (!entry.builtGraceUsed) {
         entry.builtGraceUsed = true
@@ -405,7 +495,7 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
     if (disposed) return
     const now = deps.now()
     const live = liveJobs(jobs)
-    const stored = new Map(readComposeJobRecords(deps.storage, key).map(record => [record.job_id, record]))
+    const stored = new Map(readRecords().map(record => [record.job_id, record]))
     // A job this controller did not accept (restored, or accepted before a new owner started this controller) keeps its stored acceptance time.
     const acceptedAtOf = (jobId: string) => restoredAcceptedAt.get(jobId) ?? stored.get(jobId)?.accepted_at ?? now
     const fresh = live.filter(job => !tracked.has(job.job_id))
@@ -445,7 +535,7 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
       if (!jobs[jobId]) forget(jobId)
     }
     // Keep the record of every live job current. Records of jobs not on screen yet (a restore in flight) stay as they are.
-    const persisted = new Map(readComposeJobRecords(deps.storage, key).map(record => [record.job_id, record]))
+    const persisted = new Map(readRecords().map(record => [record.job_id, record]))
     let changed = false
     for (const job of live) {
       const entry = tracked.get(job.job_id)
@@ -460,7 +550,7 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
     if (disposed || !deps.storage) return
     const isOwner = deps.captureOwner()
     const onScreen = deps.getJobs()
-    const records = readComposeJobRecords(deps.storage, key).filter(record => !onScreen[record.job_id])
+    const records = readRecords().filter(record => !onScreen[record.job_id])
     if (records.length === 0) return
     const outcomes = new Map<string, ComposeJobRecheck>()
     for (let start = 0; start < records.length; start += RESTORE_CONCURRENCY) {
@@ -473,6 +563,11 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
     const restored: TJob[] = []
     for (const record of [...records].sort((a, b) => a.accepted_at - b.accepted_at || a.job_id.localeCompare(b.job_id))) {
       const outcome = outcomes.get(record.job_id) ?? { kind: 'unreachable' as const }
+      if (refineRecoveryEnabled && record.kind === 'refine') {
+        const refined = restoreRefineRecord(record, outcome, now)
+        if (refined) restored.push(refined)
+        continue
+      }
       if (outcome.kind === 'built') { removeRecord(record.job_id); continue } // the slide landed while the page was away
       let status: 'building' | 'error' = record.status
       let errors: string[] | undefined = record.errors
@@ -508,7 +603,9 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
       return next
     })
     for (const job of restored) {
-      debt.add(job.job_id)
+      if ((job.kind ?? 'compose') !== 'refine') {
+        debt.add(job.job_id)
+      }
       if (job.status === 'building') deps.armJob(job)
     }
     apiDirty = true
@@ -518,7 +615,7 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
     const isOwner = deps.captureOwner()
     const jobs = deps.getJobs()
     const ranks = visualIndexes(liveJobs(jobs))
-    const ids = [...debt].filter(id => jobs[id] && inScope(jobs[id])).sort((a, b) => (ranks.get(a) ?? 0) - (ranks.get(b) ?? 0))
+    const ids = [...debt].filter(id => jobs[id] && inScope(jobs[id]) && (jobs[id].kind ?? 'compose') !== 'refine').sort((a, b) => (ranks.get(a) ?? 0) - (ranks.get(b) ?? 0))
     let ok = true
     for (const id of ids) {
       if (disposed || !isOwner() || deps.getViewerApi() !== api) return false
@@ -547,6 +644,18 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
   function dismiss(jobId: string) {
     const job = deps.getJobs()[jobId]
     if (disposed || !job || job.status !== 'error') return
+    if (refineRecoveryEnabled && (job.kind ?? 'compose') === 'refine') {
+      deps.disarmJob(jobId)
+      deps.setJobs(previous => {
+        if (!previous[jobId]) return previous
+        const { [jobId]: _dismissed, ...rest } = previous
+        return rest as Record<string, TJob>
+      })
+      forget(jobId)
+      const api = deps.getViewerApi()
+      if (api?.refineOverlayClear) void Promise.resolve(api.refineOverlayClear(jobId)).catch(() => undefined)
+      return
+    }
     const scoped = inScope(job)
     const visualIndex = visualIndexes(liveJobs(deps.getJobs())).get(jobId) ?? job.target_visual_index
     deps.disarmJob(jobId)
@@ -562,6 +671,75 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
     deps.onDismissed(job, visualIndex)
   }
 
+  function handleRefineDeadline(jobId: string, latest: TJob, entry: Tracked, outcome: ComposeJobRecheck, decision: ComposeJobDeadlineDecision) {
+    if (decision.action === 'built') {
+      if (!entry.builtGraceUsed) {
+        entry.builtGraceUsed = true
+        entry.lastLifeAt = deps.now()
+        entry.windowMs = COMPOSE_JOB_FAILSAFE_BUILT_GRACE_MS
+        deps.armJob(latest)
+        schedule(jobId)
+        return
+      }
+      failRefine(latest, [COMPOSE_JOB_NOT_SHOWN_MESSAGE], 'unknown')
+      return
+    }
+    if (decision.action === 'reschedule') {
+      entry.lastLifeAt = deps.now()
+      schedule(jobId)
+      return
+    }
+    failRefine(latest, decision.errors, outcome.kind === 'error' ? 'confirmed_failure' : 'unknown')
+  }
+
+  function restoreRefineRecord(record: ComposeJobRecord, outcome: ComposeJobRecheck, now: number): TJob | null {
+    if (!record.target_slide_id || record.target_presentation_id !== deps.presentationId) {
+      removeRecord(record.job_id)
+      return null
+    }
+    if (outcome.kind === 'built') {
+      removeRecord(record.job_id)
+      deps.onBuiltRecovered?.(record, {})
+      return null
+    }
+    let nextStatus: 'building' | 'error' = record.status
+    let nextErrors: string[] | undefined = record.errors
+    let recoveryState: RefineRecoveryState = record.recovery_state ?? 'unknown'
+    if (outcome.kind === 'error') {
+      nextStatus = 'error'
+      nextErrors = outcome.errors
+      recoveryState = 'confirmed_failure'
+    } else if (outcome.kind === 'missing') {
+      nextStatus = 'error'
+      nextErrors = [COMPOSE_JOB_LOST_MESSAGE]
+      recoveryState = 'unknown'
+    } else if (outcome.kind === 'unreachable') {
+      nextStatus = 'error'
+      nextErrors = record.errors?.length ? record.errors : [COMPOSE_JOB_TIMEOUT_MESSAGE]
+      recoveryState = 'unknown'
+    } else if (outcome.kind === 'building') {
+      nextStatus = 'building'
+      nextErrors = undefined
+    }
+    if (nextStatus === 'error' && !nextErrors?.length) nextErrors = [COMPOSE_JOB_GENERIC_MESSAGE]
+    restoredAcceptedAt.set(record.job_id, record.accepted_at)
+    if (nextStatus === 'building') knownOutcomes.set(record.job_id, { outcome, at: now })
+    return {
+      job_id: record.job_id,
+      kind: 'refine',
+      target_visual_index: record.target_visual_index,
+      target_layout_index: record.target_layout_index,
+      target_slide_id: record.target_slide_id,
+      status: nextStatus,
+      title: record.title,
+      request: record.request,
+      target_presentation_id: record.target_presentation_id ?? deps.presentationId,
+      expected_slide_count: Number.MAX_SAFE_INTEGER,
+      ...(nextErrors ? { errors: nextErrors } : {}),
+      ...(nextStatus === 'error' ? { recovery_state: recoveryState } : {}),
+    } as TJob
+  }
+
   function dispose() {
     disposed = true
     for (const entry of tracked.values()) if (entry.timer != null) deps.clearTimer(entry.timer)
@@ -570,4 +748,90 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
   }
 
   return { sync, restore, onViewerApi, dismiss, dispose }
+}
+
+/** Piece 068: refine recovery requires matching deck ownership and a single stable target slide ID. */
+export function isStableRefineJobTarget(
+  job: Pick<ComposeFailsafeJob, 'kind' | 'target_slide_id' | 'target_presentation_id' | 'request'> | null | undefined,
+  expectedPresentationId: string | null | undefined,
+  expectedSessionId?: string | null,
+): boolean {
+  if (!job || job.kind !== 'refine') return false
+  const presId = nonEmptyTrimmed(expectedPresentationId)
+  const jobPresId = nonEmptyTrimmed(job.target_presentation_id)
+  if (!presId || !jobPresId || jobPresId !== presId) return false
+  const req = job.request
+  if (!req || typeof req !== 'object' || Array.isArray(req)) return false
+  const reqSessionId = nonEmptyTrimmed(req.session_id)
+  if (!reqSessionId) return false
+  if (expectedSessionId && nonEmptyTrimmed(expectedSessionId) !== reqSessionId) return false
+  const reqPresId = nonEmptyTrimmed(req.presentation_id)
+  if (reqPresId && reqPresId !== presId) return false
+  const targetSlideId = nonEmptyTrimmed(job.target_slide_id)
+  if (!targetSlideId) return false
+  const reqSlideId = nonEmptyTrimmed(req.slide_id)
+  if (reqSlideId && reqSlideId !== targetSlideId) return false
+  return true
+}
+
+export type RefineJobDurableStatus =
+  | { kind: 'built'; realSlideId: string | null; slideIndex: number | null; presentationUrl: string | null }
+  | { kind: 'building' }
+  | { kind: 'confirmed_failure'; errors: string[] }
+  | { kind: 'missing' }
+  | { kind: 'unknown' }
+
+export function classifyRefineJobDurableStatus(
+  status: number,
+  body: unknown,
+  expected: { jobId: string; sessionId: string; presentationId: string | null },
+): RefineJobDurableStatus {
+  if (status === 404) return { kind: 'missing' }
+  if (status < 200 || status >= 300) return { kind: 'unknown' }
+  const result = normalizeSlideComposeJobRecoveryResult(body)
+  if (!result || result.job_id !== expected.jobId || result.session_id !== expected.sessionId) {
+    return { kind: 'unknown' }
+  }
+  if (expected.presentationId && result.presentation_id && result.presentation_id !== expected.presentationId) {
+    return { kind: 'unknown' }
+  }
+  if (result.status === 'built') {
+    return {
+      kind: 'built',
+      realSlideId: result.real_slide_id,
+      slideIndex: result.slide_index,
+      presentationUrl: result.presentation_url,
+    }
+  }
+  if (result.status === 'building') return { kind: 'building' }
+  return {
+    kind: 'confirmed_failure',
+    errors: result.errors.length > 0 ? result.errors : [COMPOSE_JOB_GENERIC_MESSAGE],
+  }
+}
+
+export function buildRefineRetryPayload(
+  existing: Pick<ComposeFailsafeJob, 'kind' | 'target_slide_id' | 'target_presentation_id' | 'target_layout_index' | 'request'>,
+  nextJobId: string,
+  expectedPresentationId: string | null | undefined,
+  expectedSessionId?: string | null,
+): { endpoint: '/api/slides/refine'; targetSlideId: string; request: Record<string, unknown> } | null {
+  if (!isStableRefineJobTarget(existing, expectedPresentationId, expectedSessionId)) return null
+  const targetSlideId = nonEmptyTrimmed(existing.target_slide_id)!
+  const presId = nonEmptyTrimmed(existing.target_presentation_id)!
+  return {
+    endpoint: '/api/slides/refine',
+    targetSlideId,
+    request: {
+      ...existing.request,
+      presentation_id: presId,
+      slide_id: targetSlideId,
+      slide_index: typeof existing.request.slide_index === 'number' && Number.isFinite(existing.request.slide_index)
+        ? Math.max(0, existing.request.slide_index)
+        : Math.max(0, existing.target_layout_index),
+      job_id: nextJobId,
+      async: true,
+      assume_on_missing: true,
+    },
+  }
 }

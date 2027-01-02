@@ -1102,17 +1102,21 @@ await check('strict NEXT_PUBLIC_STUDIO_VIEWER_READY_CHECK === "true" gate & exac
   )
 
   const strip073 = await import('./studio-073-viewer-ready-strip.mjs')
+  const { stripStopExport065Later } = await import('./studio-065-stop-export-strip.mjs')
   assert.equal(typeof strip073.stripViewerReady073, 'function')
   assert.equal(typeof strip073.stripViewerReady073Later, 'function')
 
-  const baseText = gitShow(BASE_COMMIT, VIEWER_PATH)
   const peeled = strip073.stripViewerReady073(VIEWER_PATH, src)
-  assert.equal(peeled, baseText, `stripViewerReady073(${VIEWER_PATH}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
+  assert.equal(
+    stripStopExport065Later(VIEWER_PATH, peeled),
+    gitShow('49e79b99abfecd64a9a66b32adf8c7c2617e5de4', VIEWER_PATH),
+    `stripStopExport065Later(stripViewerReady073(${VIEWER_PATH})) must recover 49e79b99 byte-for-byte`,
+  )
   assert.throws(() => strip073.stripViewerReady073(VIEWER_PATH, peeled), { code: 'ERR_ASSERTION' }, 'strict 2nd pass must throw')
-  assert.equal(strip073.stripViewerReady073Later(VIEWER_PATH, src), baseText, 'Later strip recovers base byte-for-byte')
-  assert.equal(strip073.stripViewerReady073Later(VIEWER_PATH, baseText), baseText, 'Later strip idempotent on base')
+  assert.equal(strip073.stripViewerReady073Later(VIEWER_PATH, src), peeled, 'Later strip recovers pre-073 byte-for-byte')
+  assert.equal(strip073.stripViewerReady073Later(VIEWER_PATH, peeled), peeled, 'Later strip idempotent on pre-073')
   const sentinel = '\n// unrelated-073-sentinel\n'
-  assert.equal(strip073.stripViewerReady073Later(VIEWER_PATH, src + sentinel), baseText + sentinel, 'Later strip preserves unrelated edits')
+  assert.equal(strip073.stripViewerReady073Later(VIEWER_PATH, src + sentinel), peeled + sentinel, 'Later strip preserves unrelated edits')
 
   const [firstAfter] = strip073.VIEWER_READY_073_PAIRS[VIEWER_PATH][0]
   const mid = Math.max(1, Math.floor(firstAfter.length / 2))

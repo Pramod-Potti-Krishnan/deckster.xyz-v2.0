@@ -131,6 +131,9 @@ export interface SlideComposeThumbnailJob {
   /** J2-SILENT-FAIL (flag NEXT_PUBLIC_STUDIO_COMPOSE_JOB_FAILSAFE_ENABLED): plain words under an error card, and Dismiss. Absent = today's card. */
   failureCaption?: string
   onDismiss?: (jobId: string) => void
+  /** Piece 068 (NEXT_PUBLIC_STUDIO_REFINE_RECOVERY_ENABLED): recovery state & Check again action for failed refine jobs. */
+  recoveryState?: 'confirmed_failure' | 'unknown'
+  onCheckAgain?: (jobId: string) => void
 }
 
 export interface SlideThumbnailStripProps {
@@ -293,6 +296,8 @@ export function SlideThumbnailStrip({
   }
 
   const safeSlideMenuEnabled = process.env.NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED === 'true'
+  const refineRecoveryEnabled = process.env.NEXT_PUBLIC_STUDIO_COMPOSE_JOB_FAILSAFE_ENABLED === 'true'
+    && process.env.NEXT_PUBLIC_STUDIO_REFINE_RECOVERY_ENABLED === 'true'
   const isVertical = orientation === 'vertical'
   const hasCrudActions = onDuplicateSlide || onDeleteSlide || onChangeLayout || onReorderSlides || (safeSlideMenuEnabled && Boolean(onRefineSlide))
 
@@ -312,6 +317,10 @@ export function SlideThumbnailStrip({
   const findRefineJob = (slide: SlideThumbnail, slideIndex: number) => {
     return composeJobs.find(job => {
       if (job.kind !== 'refine') return false
+      if (refineRecoveryEnabled) {
+        if (!slide.slideId || !job.targetSlideId) return false
+        return slide.slideId === job.targetSlideId
+      }
       if (slide.slideId && job.targetSlideId) return slide.slideId === job.targetSlideId
       return job.targetLayoutIndex === slideIndex || job.targetIndex === slideIndex
     })
@@ -805,8 +814,49 @@ export function SlideThumbnailStrip({
             </DropdownMenu>
           )}
         </div>
-        {STUDIO_THUMBNAILS && refineJob?.status === 'error' && (
-          <ThumbnailFailureDetails slideNumber={visualNumber} kind="refine" reason={refineJob.errors?.filter(Boolean).join('; ') || 'Refinement failed'} />
+        {refineRecoveryEnabled && refineJob?.status === 'error' ? (
+          <div data-refine-recovery-bar="true" className="flex flex-wrap items-center gap-1 px-1.5 pb-1.5 text-[10px] font-medium">
+            {STUDIO_THUMBNAILS
+              ? <ThumbnailFailureDetails slideNumber={visualNumber} kind="refine" reason={refineJob.errors?.filter(Boolean).join('; ') || 'Refinement failed'} />
+              : <span className="text-red-700">Refine failed</span>}
+            {refineJob.recoveryState === 'confirmed_failure' && refineJob.onRetry && (
+              <button
+                type="button"
+                data-refine-recovery-action="retry"
+                aria-label={`Try again refining slide ${visualNumber}`}
+                onClick={(e) => { e.stopPropagation(); refineJob.onRetry?.(refineJob.jobId) }}
+                className="rounded px-1.5 py-0.5 text-red-700 hover:bg-red-100 focus:outline-none focus:ring-2 focus:ring-purple-500"
+              >
+                Try again
+              </button>
+            )}
+            {refineJob.recoveryState !== 'confirmed_failure' && refineJob.onCheckAgain && (
+              <button
+                type="button"
+                data-refine-recovery-action="check-again"
+                aria-label={`Check status for slide ${visualNumber}`}
+                onClick={(e) => { e.stopPropagation(); refineJob.onCheckAgain?.(refineJob.jobId) }}
+                className="rounded px-1.5 py-0.5 text-indigo-700 hover:bg-indigo-100 focus:outline-none focus:ring-2 focus:ring-purple-500"
+              >
+                Check again
+              </button>
+            )}
+            {refineJob.onDismiss && (
+              <button
+                type="button"
+                data-refine-recovery-action="dismiss"
+                aria-label={`Dismiss failed refinement for slide ${visualNumber}`}
+                onClick={(e) => { e.stopPropagation(); refineJob.onDismiss?.(refineJob.jobId) }}
+                className="rounded px-1.5 py-0.5 text-gray-600 hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-purple-500"
+              >
+                Dismiss
+              </button>
+            )}
+          </div>
+        ) : (
+          STUDIO_THUMBNAILS && refineJob?.status === 'error' && (
+            <ThumbnailFailureDetails slideNumber={visualNumber} kind="refine" reason={refineJob.errors?.filter(Boolean).join('; ') || 'Refinement failed'} />
+          )
         )}
         {STUDIO_THUMBNAILS && slide.thumbnailLag && thumbnailUrl && !isRefining && <StudioThumbnailLagCue reason={slide.thumbnailLag} />}{/* NEXT_PUBLIC_STUDIO_THUMBNAIL_LAST_GOOD (default off): "May lag" over a preview that is the slide's last good one; a sibling of the button, over the preview's corner, no pointer events */}
         {/* F9-A: live mini-preview for a card that will never get a thumbnail. The last child of the card, so no existing

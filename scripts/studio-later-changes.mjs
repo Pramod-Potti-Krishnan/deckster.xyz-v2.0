@@ -515,6 +515,7 @@ export const LATER_STRIPS = [
   (await import('./studio-047-director-locks-strip.mjs')).undo047DirectorLocks, // LATER-CHANGE: BUILD-LEAD, Piece 047 Director locks after Studio signs (STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED)
   (await import('./studio-046-brand-owner-strip.mjs')).undo046BrandOwner, // LATER-CHANGE: BUILD-LEAD, Piece 046 chosen theme brand owner (DIRECTOR_SELECTED_BRAND_ENABLED)
   (await import('./studio-118-upload-formats-strip.mjs')).undo118UploadFormats, // LATER-CHANGE: BUILD-LEAD, Piece 118 upload formats (NEXT_PUBLIC_STUDIO_UPLOAD_FORMATS_NARROW)
+  (await import('./studio-068-refine-status-strip.mjs')).stripRefineStatus068Later, // LATER-CHANGE: BUILD-LEAD, Piece 068 recover from failed single-slide edits (NEXT_PUBLIC_STUDIO_REFINE_RECOVERY_ENABLED)
   (await import('./studio-073-viewer-ready-strip.mjs')).stripViewerReady073Later, // LATER-CHANGE: BUILD-LEAD, Piece 073 wait for real reply from slide viewer (NEXT_PUBLIC_STUDIO_VIEWER_READY_CHECK)
   (await import('./studio-065-stop-export-strip.mjs')).stripStopExport065Later, // LATER-CHANGE: BUILD-LEAD, Piece 065 stop from deck and keep finished slides (NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED)
   (await import('./studio-063-safe-slide-menu-strip.mjs')).stripSafeSlideMenu063Later, // LATER-CHANGE: BUILD-LEAD, Piece 063 safe slide menu Studio half (NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED)
