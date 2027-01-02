@@ -29,6 +29,7 @@ const CONTROLLER = 'lib/studio-voice-call-controller.ts'
 const UI = 'lib/studio-voice-call-ui.ts'
 const CLIENT_ROUTER = 'lib/studio-voice-call-router.ts'
 const STAGE = 'components/builder/voice-call/voice-call-stage.tsx'
+const STAGE_CSS = 'components/builder/voice-call/voice-call.css'
 const PRODUCT_FILES = [SERVER_ROUTER, SERVER_ADAPTER, CONTROLLER, UI, CLIENT_ROUTER, STAGE]
 
 // CA2-2460 §F: clean git env stripping ALL GIT_* variables so poisoned env vars never leak.
@@ -1151,6 +1152,9 @@ await test('3a. 413 refusal maps to exact "Please speak for under 30 seconds." a
   assert.equal(w.log.sentTurns.length, 0, '413 sends 0 turns')
   const html = renderStageHtml(w.snap(), ON_ENV)
   assert.ok(html.includes('Please speak for under 30 seconds.'), 'VoiceCallStage renders exact 413 message')
+  assert.ok(html.includes('Hold the button and try a shorter message.'), 'VoiceCallStage renders exact 413 step wording')
+  assert.ok(html.includes('role="alert"'), '413 over-30s rejection keeps red error box role="alert"')
+  assert.equal(html.includes('data-studio-voice-notice-tone="neutral"'), false, '413 over-30s rejection is NOT neutral')
   w.ctl.dispose()
 })
 
@@ -1291,6 +1295,96 @@ await test('4. 5-minute inactivity ends call & releases mic; incoming audio does
   assert.equal(w2.snap().active, false, 'ends 5 min after last user input')
   assert.equal(w2.log.micClosed, 1)
   w.ctl.dispose(); w2.ctl.dispose()
+})
+
+await test('4b. Normal inactivity end renders neutral info box while real errors keep red error box (CHIEF CA2-2547 §C.3)', async () => {
+  // 1) Normal inactivity end (ON): neutral tone, role="status", aria-live="polite", exact unchanged wording, NO role="alert" or red styling
+  const w = makeCallWorld({ env: ON_ENV })
+  await w.start()
+  await w.clock.advance(300_000)
+  assert.equal(w.snap().active, false)
+  assert.deepEqual(w.snap().notice, {
+    kind: 'turn',
+    title: 'Call ended after 5 minutes of inactivity',
+    steps: ['The microphone has been released. You can start a new call anytime.'],
+    retry: true,
+    tone: 'neutral',
+  }, 'inactivity end sets neutral tone with exact existing wording')
+  const neutralHtml = renderStageHtml(w.snap(), ON_ENV)
+  assert.ok(neutralHtml.includes('data-studio-voice-call="notice"'), 'inactivity notice docks above composer')
+  assert.ok(neutralHtml.includes('data-studio-voice-notice-tone="neutral"'), 'inactivity notice carries neutral tone marker')
+  assert.ok(neutralHtml.includes('role="status"'), 'inactivity notice uses role="status"')
+  assert.ok(neutralHtml.includes('aria-live="polite"'), 'inactivity notice uses aria-live="polite"')
+  assert.equal(neutralHtml.includes('role="alert"'), false, 'inactivity notice must NOT use role="alert"')
+  assert.equal(/(?:bg|text|border)-red-|destructive/.test(neutralHtml), false, 'inactivity notice must NOT carry red/destructive utility classes')
+  assert.ok(neutralHtml.includes('Call ended after 5 minutes of inactivity'), 'exact title preserved')
+  assert.ok(neutralHtml.includes('The microphone has been released. You can start a new call anytime.'), 'exact step preserved')
+  w.ctl.dispose()
+
+  // 2) CSS check: neutral tone overrides red #b3261e border & background using neutral --ss-* surface/line tokens while keeping default error box red
+  const css = fs.readFileSync(path.join(root, STAGE_CSS), 'utf8')
+  const neutralCssLines = css.split('\n').filter(line => line.includes('[data-studio-voice-notice-tone="neutral"]'))
+  assert.ok(neutralCssLines.length >= 1, 'voice-call.css defines neutral notice override rule')
+  const neutralBoxRule = neutralCssLines.find(line => line.includes('border-color:') && line.includes('background:'))
+  assert.ok(neutralBoxRule, 'neutral notice rule overrides both border-color and background')
+  assert.ok(neutralBoxRule.includes('[data-studio-voice-call="notice"] .studio-voice-notice[data-studio-voice-notice-tone="neutral"]'), 'neutral CSS styles docked notice')
+  assert.ok(neutralBoxRule.includes('[data-studio-voice-call="stage"] .studio-voice-notice[data-studio-voice-notice-tone="neutral"]'), 'neutral CSS styles stage notice')
+  assert.ok(neutralBoxRule.includes('var(--ss-line') && neutralBoxRule.includes('var(--ss-surface'), 'neutral CSS uses neutral Studio tokens')
+  assert.equal(/#b3261e|red/i.test(neutralBoxRule), false, 'neutral CSS rule must contain zero red styling')
+  assert.ok(css.includes('border: 1px solid color-mix(in srgb, #b3261e 35%, var(--ss-line))'), 'default error notice keeps red border')
+  assert.ok(css.includes('background: color-mix(in srgb, #b3261e 7%, var(--ss-panel))'), 'default error notice keeps red-tinted background')
+  const endCallFitIdx = css.indexOf('/* VOICE-BAR-END-CALL-FIT:')
+  if (endCallFitIdx >= 0) {
+    assert.ok(css.indexOf('[data-studio-voice-notice-tone="neutral"]') < endCallFitIdx, 'neutral CSS rule stays before VOICE-BAR-END-CALL-FIT block')
+  }
+
+  // 3) Real errors when ON ALL keep the red error box (role="alert", NO neutral tone, NO role="status", NO aria-live="polite")
+  const uiMod = makeHost({ env: ON_ENV }).load(UI)
+  const ctlMod = makeHost({ env: ON_ENV }).load(CONTROLLER)
+
+  // (a) Mic denied error (docked, active=false)
+  const micDenied = makeCallWorld({ env: ON_ENV })
+  const deniedCtl = new ctlMod.VoiceCallController({
+    env: {
+      secureContext: () => true,
+      hasMic: () => true,
+      openMic: async () => { const e = new Error('denied'); e.name = 'NotAllowedError'; throw e },
+      createPlayer: () => ({ play: () => {}, stop: () => {}, level: () => 0, prime: () => {} }),
+      now: () => 1000,
+      setTimer: () => 1,
+      clearTimer: () => {},
+      reducedMotion: () => false,
+      macApp: () => false,
+      mac: () => false,
+    },
+    port: { transcribe: async () => ({ text: '', costUsd: 0 }), speak: async () => ({ audio: new Blob(), costUsd: 0 }) },
+    sendTurn: () => {},
+    sendAction: () => {},
+    isConnected: () => true,
+  })
+  await deniedCtl.startCall('audio')
+  await settle()
+  assert.equal(deniedCtl.getSnapshot().notice?.kind, 'mic')
+  assert.equal(deniedCtl.getSnapshot().notice?.tone, undefined, 'mic denied has no neutral tone')
+  const micDeniedHtml = renderStageHtml(deniedCtl.getSnapshot(), ON_ENV)
+  assert.ok(micDeniedHtml.includes('role="alert"'), 'mic denied keeps role="alert"')
+  assert.equal(micDeniedHtml.includes('data-studio-voice-notice-tone="neutral"'), false, 'mic denied is NOT neutral')
+  assert.equal(micDeniedHtml.includes('role="status"'), false, 'mic denied does NOT use role="status"')
+  assert.equal(micDeniedHtml.includes('aria-live="polite"'), false, 'mic denied does NOT use aria-live="polite"')
+  deniedCtl.dispose()
+  micDenied.ctl.dispose()
+
+  // (b) Every real SpeechProblem error (too_long, not_sent, failed, not_connected, limit, too_short, no_words, no_answer) keeps red alert box
+  const baseSnap = makeCallWorld({ env: ON_ENV }).snap()
+  for (const problem of ['too_long', 'not_sent', 'failed', 'not_connected', 'limit', 'too_short', 'no_words', 'no_answer']) {
+    const words = uiMod.describeSpeechProblem(problem)
+    assert.equal(words.tone, undefined, `real error ${problem} must not have neutral tone`)
+    const errHtml = renderStageHtml({ ...baseSnap, active: false, notice: { kind: 'turn', ...words, retry: false } }, ON_ENV)
+    assert.ok(errHtml.includes('role="alert"'), `real error ${problem} keeps role="alert"`)
+    assert.equal(errHtml.includes('data-studio-voice-notice-tone="neutral"'), false, `real error ${problem} is NOT neutral`)
+    assert.equal(errHtml.includes('role="status"'), false, `real error ${problem} does NOT use role="status"`)
+    assert.equal(errHtml.includes('aria-live="polite"'), false, `real error ${problem} does NOT use aria-live="polite"`)
+  }
 })
 
 function raceTimeout(promise, ms, label) {
@@ -1589,6 +1683,19 @@ await test('6. Switch strictness & CA2-2427 OFF parity vs exact base e3b918cf wi
     const headTrace = await runCtlTrace({})
     const baseTrace = await runCtlTrace(baseSources)
     assert.deepEqual(headTrace, baseTrace, `OFF (${label}): controller & stage trace matches exact e3b918cf base`)
+
+    // 2b) Stage notice rendering OFF parity: even with a notice carrying tone:'neutral', OFF renders exact base role="alert" markup
+    const sampleNoticeSnap = {
+      active: false, starting: false, phase: 'idle', scene: 'idle', chip: 'Your turn', dance: false,
+      caption: null, progress: null, mode: 'audio', muted: false, reducedMotion: false, holding: false, latched: false,
+      transcript: [], controls: { talk: false, stop: false, mute: false, end: false },
+      notice: { kind: 'turn', title: 'Call ended after 5 minutes of inactivity', steps: ['The microphone has been released. You can start a new call anytime.'], retry: true, tone: 'neutral' },
+    }
+    const headNoticeHtml = renderStageHtml(sampleNoticeSnap, offEnv, {})
+    const baseNoticeHtml = renderStageHtml(sampleNoticeSnap, offEnv, baseSources)
+    assert.equal(headNoticeHtml, baseNoticeHtml, `OFF (${label}): VoiceCallStage notice markup matches exact e3b918cf base`)
+    assert.ok(headNoticeHtml.includes('role="alert"'), `OFF (${label}): keeps role="alert"`)
+    assert.equal(headNoticeHtml.includes('data-studio-voice-notice-tone'), false, `OFF (${label}): emits no neutral tone attribute`)
     assert.equal(headTrace.eagerSpeaks, 3, `OFF (${label}): keeps eager 3-sentence dispatch`)
     assert.equal(headTrace.activeAt6Min, true, `OFF (${label}): no 5-min auto-end`)
     assert.equal(headTrace.latchedAt31s, true, `OFF (${label}): keeps 60s latch`)

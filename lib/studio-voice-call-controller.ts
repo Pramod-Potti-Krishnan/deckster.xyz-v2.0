@@ -422,7 +422,7 @@ export class VoiceCallController {
   private endCallForInactivity(): void {
     this.endCall()
     const words = describeSpeechProblem('inactive')
-    this.notice = { kind: 'turn', title: words.title, steps: words.steps, retry: true }
+    this.notice = { kind: 'turn', title: words.title, steps: words.steps, retry: true, ...(words.tone ? { tone: words.tone } : {}) }
     this.emit()
   }
 

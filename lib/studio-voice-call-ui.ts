@@ -923,13 +923,13 @@ export const sceneUrl = (pack: string, file: string): string => `${packRoot(pack
 
 /** Words for a speech (not microphone) problem. The microphone's own come from the core's describeMicError. */
 export type SpeechProblem = 'not_connected' | 'limit' | 'too_long' | 'inactive' | 'failed' | 'too_short' | 'no_words' | 'not_sent' | 'no_answer'
-export interface CallNotice { title: string; steps: string[] }
+export interface CallNotice { title: string; steps: string[]; tone?: 'neutral' }
 export function describeSpeechProblem(problem: SpeechProblem): CallNotice {
   switch (problem) {
     case 'not_connected': return { title: "Speech isn't connected yet", steps: ['You can still type to the Director as usual.'] }
     case 'limit': return { title: 'Voice is paused for now', steps: ['The voice limit has been reached. You can keep typing to the Director.'] }
     case 'too_long': return { title: 'Please speak for under 30 seconds.', steps: ['Hold the button and try a shorter message.'] }
-    case 'inactive': return { title: 'Call ended after 5 minutes of inactivity', steps: ['The microphone has been released. You can start a new call anytime.'] }
+    case 'inactive': return { title: 'Call ended after 5 minutes of inactivity', steps: ['The microphone has been released. You can start a new call anytime.'], tone: 'neutral' }
     case 'failed': return { title: "Couldn't hear that", steps: ['Hold the button and try again.'] }
     case 'too_short': return { title: 'That was too short', steps: ['Hold the button the whole time you speak.'] }
     case 'no_words': return { title: "I didn't catch any words", steps: ['Hold the button and try again, a little closer to the microphone.'] }

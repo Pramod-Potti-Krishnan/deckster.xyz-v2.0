@@ -238,8 +238,10 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
     if (!live) setMenuOpen(false) // VOICE-CALL-CC
   }, [live]) // VOICE-CALL-CC
 
+  const lifetime = callLifetimeOn()
+  const neutralNotice = lifetime && notice?.tone === 'neutral'
   const noticeBlock = notice ? (
-    <div className="studio-voice-notice" role="alert" data-studio-voice-notice={notice.kind}>
+    <div className="studio-voice-notice" role={neutralNotice ? 'status' : 'alert'} {...(neutralNotice ? { 'aria-live': 'polite', 'data-studio-voice-notice-tone': 'neutral' } : {})} data-studio-voice-notice={notice.kind}>
       <div>
         <strong>{notice.title}</strong>
         <ol>{notice.steps.map(step => <li key={step}>{step}</li>)}</ol>
@@ -256,7 +258,6 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
 
   const companionName = (choice: string): string => myCompanionName(names, choice) ?? castCompanionName(choice) // MY-COMPANIONS: one of the owner's own goes by its display name (here and in the switch below); every other character by the cast's words, as before
   const name = companionName(pack)
-  const lifetime = callLifetimeOn()
   const disconnected = lifetime && snapshot.disconnected === true
   const countdown = lifetime && !disconnected ? snapshot.recordingSecondsLeft ?? null : null
   const countdownText = countdown !== null ? recordingCountdownLabel(countdown) : null
