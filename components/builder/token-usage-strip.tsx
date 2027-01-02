@@ -168,12 +168,14 @@ export function TokenUsageStrip({ tokenUsage, quota, onTopUp, displayMode = "all
 
   if (usagePageOn) {
     const effectiveStatus = quota !== undefined ? quota.status : fetchedQuota
-    const effectiveLoading = quota !== undefined ? quota.isLoading : fetchedLoading
+    const effectiveLoading =
+      quota !== undefined ? quota.isLoading : fetchedLoading || (!fetchedQuota && !fetchedFailed)
     const missingReceipt = Boolean(quota?.missingReceipt)
     const creditView = !effectiveLoading && !(quota === undefined && fetchedFailed)
       ? spendableCreditsView(effectiveStatus, { missingReceipt })
       : null
     const isUnavailable = !effectiveLoading && (!creditView || missingReceipt)
+    if (effectiveLoading) return null
     const handleRetry = () => {
       if (quota !== undefined) {
         void quota.refetch()
@@ -187,7 +189,6 @@ export function TokenUsageStrip({ tokenUsage, quota, onTopUp, displayMode = "all
     )
 
     if (studioShell && displayMode === "warning") {
-      if (effectiveLoading) return null
       if (!isUnavailable && !showCreditWarning) return null
     }
 
