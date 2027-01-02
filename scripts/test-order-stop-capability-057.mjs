@@ -383,12 +383,14 @@ function loadWsHookBehavior(wsSrc, { env = {}, bareVm = false } = {}) {
         if (isStudioStopCapabilityEnabled()) {
           const bp = message.payload;
           newState.canResume = Boolean(bp && bp.phase === 'stopped' && bp.canResume === true);
+          newState._stopCapPhase = bp && typeof bp.phase === 'string' ? bp.phase : null;
         }` : ''}
       } else if (message.type === 'presentation_url') {
-        ${wsSrc.includes("stopCapabilityRef.current = { phase: 'complete', canResume: false };") ? `
-        if (message.ingress?.status === 'allowed' && isStudioStopCapabilityEnabled()) {
+        ${wsSrc.includes("if (isStudioStopCapabilityEnabled() && stopCapabilityRef.current.phase !== 'stopped')") ? `
+        if (message.ingress?.status === 'allowed' && isStudioStopCapabilityEnabled() && prevState._stopCapPhase !== 'stopped') {
           newState.canResume = false;
           newState._stopCapRef = { phase: 'complete', canResume: false };
+          newState._stopCapPhase = 'complete';
         }` : ''}
       }
       ${callbackSlice}
@@ -1201,17 +1203,30 @@ check('4g. S3: non-stopped transitions (final_url, accepted, sync_no_active_buil
   const afterNoActive = h.narrationReducer(stoppedTrue, { type: 'sync_no_active_build', ts: 202 })
   assert.equal(afterNoActive.canResume, false, 'sync_no_active_build must clear stale canResume')
 
-  // Socket hook: allowed presentation_url clears stopCapabilityRef and newState.canResume
+  // S4 + S3: partial-stop presentation_url while phase==='stopped' preserves wsCanResume=true
+  // (so UAT BUILD_RESUME_FIX keeps Continue on verified partial Fast stops), whereas allowed
+  // presentation_url from non-stopped phase ('building'/'finalizing') clears canResume=false!
   let st = ws.reduceMessage(
     ws.initialState(),
     { type: 'build_phase', payload: { build_id: 'b_s3', phase: 'stopped', canResume: true } },
     {},
   )
   assert.equal(st.canResume, true)
-  const stBlocked = ws.reduceMessage(st, { type: 'presentation_url', ingress: { status: 'blocked' }, payload: { url: 'https://layout.invalid/p/x' } }, {})
+  const stPartialStopUrl = ws.reduceMessage(st, { type: 'presentation_url', ingress: { status: 'allowed' }, payload: { url: 'https://layout.invalid/p/partial' } }, {})
+  assert.equal(stPartialStopUrl.canResume, true, 'S4: partial-stop presentation_url while phase===stopped must preserve wsCanResume=true')
+
+  // With BUILD_RESUME_FIX OFF, narration final_url (no keepStopped) still clears narration.canResume -> effectiveStopCanResume=false;
+  // with BUILD_RESUME_FIX ON (keepStopped=true), BOTH narration.canResume and wsCanResume stay true!
+  const afterPartialKeepStopped = h.narrationReducer(stoppedTrue, { type: 'final_url', keepStopped: true, ts: 205 })
+  assert.equal(afterPartialKeepStopped.phase, 'stopped')
+  assert.equal(afterPartialKeepStopped.canResume, true, 'S4: keepStopped final_url preserves narration.canResume=true')
+
+  // Normal completion (phase !== 'stopped', e.g. building/finalizing): allowed presentation_url clears canResume=false
+  const stBuilding = { ...st, _stopCapPhase: 'building', canResume: true }
+  const stBlocked = ws.reduceMessage(stBuilding, { type: 'presentation_url', ingress: { status: 'blocked' }, payload: { url: 'https://layout.invalid/p/x' } }, {})
   assert.equal(stBlocked.canResume, true, 'blocked presentation_url leaves canResume untouched')
-  const stAllowed = ws.reduceMessage(st, { type: 'presentation_url', ingress: { status: 'allowed' }, payload: { url: 'https://layout.invalid/p/x' } }, {})
-  assert.equal(stAllowed.canResume, false, 'allowed presentation_url clears newState.canResume')
+  const stAllowed = ws.reduceMessage(stBuilding, { type: 'presentation_url', ingress: { status: 'allowed' }, payload: { url: 'https://layout.invalid/p/x' } }, {})
+  assert.equal(stAllowed.canResume, false, 'allowed presentation_url from non-stopped phase clears newState.canResume')
   assert.deepEqual(plain(stAllowed._stopCapRef), { phase: 'complete', canResume: false })
 })
 

@@ -2504,7 +2504,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
                     newState.currentStatus = null;
                     break;
                   }
-                  if (isStudioStopCapabilityEnabled()) {
+                  if (isStudioStopCapabilityEnabled() && stopCapabilityRef.current.phase !== 'stopped') {
                     stopCapabilityRef.current = { phase: 'complete', canResume: false };
                     newState.canResume = false;
                   }
