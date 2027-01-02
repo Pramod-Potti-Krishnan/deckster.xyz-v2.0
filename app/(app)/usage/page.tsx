@@ -95,7 +95,8 @@ function UsageBody() {
   }
 
   const inviteOnly = isStudioInviteOnlyAccessOn()
-  const out = (isStudioQuotaScreensOn() || inviteOnly) && view.blocked && view.refusalKind ? refusalCopy(view.refusalKind, view.tier) : null
+  const out = isStudioQuotaScreensOn() && view.blocked && view.refusalKind ? refusalCopy(view.refusalKind, view.tier) : null
+  const refusalOut = out ?? (inviteOnly && view.blocked && view.refusalKind ? refusalCopy(view.refusalKind, view.tier) : null)
   const usedPct = Math.round((view.allowanceUsedFraction ?? 0) * 100)
 
   return (
@@ -144,17 +145,17 @@ function UsageBody() {
           <span data-testid="usage-topup">{formatCreditsWithUnit(view.walletCents)}</span>
         </div>
       </section>
-      {out ? (
+      {refusalOut ? (
         <section className="mt-6 rounded-lg border p-5" data-testid="quota-refusal" data-refusal-reason={view.refusalReason ?? undefined}>
-          <h2 className="font-semibold">{out.title}</h2>
-          <p className="mt-2 text-sm text-muted-foreground">{out.body}</p>
+          <h2 className="font-semibold">{refusalOut.title}</h2>
+          <p className="mt-2 text-sm text-muted-foreground">{refusalOut.body}</p>
           <div className="mt-4 flex flex-wrap gap-2">
-            <Link href={out.primary.href} className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground">
-              {out.primary.label}
+            <Link href={refusalOut.primary.href} className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground">
+              {refusalOut.primary.label}
             </Link>
-            {out.secondary && (
-              <Link href={out.secondary.href} className="rounded-md border px-3 py-2 text-sm font-medium">
-                {out.secondary.label}
+            {refusalOut.secondary && (
+              <Link href={refusalOut.secondary.href} className="rounded-md border px-3 py-2 text-sm font-medium">
+                {refusalOut.secondary.label}
               </Link>
             )}
           </div>

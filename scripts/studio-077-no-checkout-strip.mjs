@@ -139,14 +139,19 @@ export const NO_CHECKOUT_077_PAIRS = {
       "page.tsx:077-hunk-1"
     ],
     [
-      "    )\n  }\n\n  const inviteOnly = isStudioInviteOnlyAccessOn()\n  const out = (isStudioQuotaScreensOn() || inviteOnly) && view.blocked && view.refusalKind ? refusalCopy(view.refusalKind, view.tier) : null\n  const usedPct = Math.round((view.allowanceUsedFraction ?? 0) * 100)\n\n  return (",
+      "    )\n  }\n\n  const inviteOnly = isStudioInviteOnlyAccessOn()\n  const out = isStudioQuotaScreensOn() && view.blocked && view.refusalKind ? refusalCopy(view.refusalKind, view.tier) : null\n  const refusalOut = out ?? (inviteOnly && view.blocked && view.refusalKind ? refusalCopy(view.refusalKind, view.tier) : null)\n  const usedPct = Math.round((view.allowanceUsedFraction ?? 0) * 100)\n\n  return (",
       "    )\n  }\n\n  const out = isStudioQuotaScreensOn() && view.blocked && view.refusalKind ? refusalCopy(view.refusalKind, view.tier) : null\n  const usedPct = Math.round((view.allowanceUsedFraction ?? 0) * 100)\n\n  return (",
       "page.tsx:077-hunk-2"
     ],
     [
+      "          <span data-testid=\"usage-topup\">{formatCreditsWithUnit(view.walletCents)}</span>\n        </div>\n      </section>\n      {refusalOut ? (\n        <section className=\"mt-6 rounded-lg border p-5\" data-testid=\"quota-refusal\" data-refusal-reason={view.refusalReason ?? undefined}>\n          <h2 className=\"font-semibold\">{refusalOut.title}</h2>\n          <p className=\"mt-2 text-sm text-muted-foreground\">{refusalOut.body}</p>\n          <div className=\"mt-4 flex flex-wrap gap-2\">\n            <Link href={refusalOut.primary.href} className=\"rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground\">\n              {refusalOut.primary.label}\n            </Link>\n            {refusalOut.secondary && (\n              <Link href={refusalOut.secondary.href} className=\"rounded-md border px-3 py-2 text-sm font-medium\">\n                {refusalOut.secondary.label}\n              </Link>\n            )}\n          </div>",
+      "          <span data-testid=\"usage-topup\">{formatCreditsWithUnit(view.walletCents)}</span>\n        </div>\n      </section>\n      {out ? (\n        <section className=\"mt-6 rounded-lg border p-5\" data-testid=\"quota-refusal\" data-refusal-reason={view.refusalReason ?? undefined}>\n          <h2 className=\"font-semibold\">{out.title}</h2>\n          <p className=\"mt-2 text-sm text-muted-foreground\">{out.body}</p>\n          <div className=\"mt-4 flex flex-wrap gap-2\">\n            <Link href={out.primary.href} className=\"rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground\">\n              {out.primary.label}\n            </Link>\n            {out.secondary && (\n              <Link href={out.secondary.href} className=\"rounded-md border px-3 py-2 text-sm font-medium\">\n                {out.secondary.label}\n              </Link>\n            )}\n          </div>",
+      "page.tsx:077-hunk-3"
+    ],
+    [
       "        <p className=\"mt-4 text-sm text-muted-foreground\" data-testid=\"usage-running-on-wallet\">\n          Using top-up credits{view.resetLabel ? ` · ${view.resetLabel}` : \"\"}.\n        </p>\n      ) : (isStudioQuotaScreensOn() || inviteOnly) && view.state === \"low\" ? (\n        inviteOnly ? (\n          <p className=\"mt-4 text-sm\">\n            You&apos;re running low on plan credits. <Link href=\"/help\" className=\"underline\">Contact support</Link>.\n          </p>\n        ) : (\n          <p className=\"mt-4 text-sm\">\n            You&apos;re running low on plan credits. <Link href=\"/billing#top-up\" className=\"underline\">Top up</Link> or{\" \"}\n            <Link href=\"/billing\" className=\"underline\">upgrade</Link>.\n          </p>\n        )\n      ) : null}\n    </main>\n  )",
       "        <p className=\"mt-4 text-sm text-muted-foreground\" data-testid=\"usage-running-on-wallet\">\n          Using top-up credits{view.resetLabel ? ` · ${view.resetLabel}` : \"\"}.\n        </p>\n      ) : isStudioQuotaScreensOn() && view.state === \"low\" ? (\n        <p className=\"mt-4 text-sm\">\n          You&apos;re running low on plan credits. <Link href=\"/billing#top-up\" className=\"underline\">Top up</Link> or{\" \"}\n          <Link href=\"/billing\" className=\"underline\">upgrade</Link>.\n        </p>\n      ) : null}\n    </main>\n  )",
-      "page.tsx:077-hunk-3"
+      "page.tsx:077-hunk-4"
     ]
   ],
   "app/(marketing-v3)/pricing/page.tsx": [
@@ -376,3 +381,4 @@ export function stripNoCheckout077Later(rel, text) {
   )
   return text
 }
+stripNoCheckout077Later.stripFirst = true

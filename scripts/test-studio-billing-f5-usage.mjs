@@ -2290,8 +2290,11 @@ async function creditParity() {
     const mod051 = fs.existsSync(path.join(ROOT, 'scripts/studio-051-real-limit-strip.mjs'))
       ? await import('./studio-051-real-limit-strip.mjs')
       : null
+    const mod077 = fs.existsSync(path.join(ROOT, 'scripts/studio-077-no-checkout-strip.mjs'))
+      ? await import('./studio-077-no-checkout-strip.mjs')
+      : null
     for (const rel of mod076.SPENDABLE_CREDITS_076_PRODUCT_FILES) {
-      const head = headSource(rel)
+      const head = mod077 ? mod077.stripNoCheckout077Later(rel, headSource(rel)) : headSource(rel)
       const base = baseSource(rel)
       assert.notEqual(head, base, `L3: ${rel} is modified`)
       const stripped = mod076.stripSpendableCredits076(rel, head)
