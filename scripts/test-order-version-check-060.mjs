@@ -15,15 +15,23 @@ import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { installHostNetworkGuard } from './studio-chat-harness/fake-env.mjs'
-import {
+import * as strip060Mod from './studio-060-version-check-strip.mjs'
+const {
   VERSION_CHECK_060_BASE_COMMIT,
   VERSION_CHECK_060_FILES,
   VERSION_CHECK_060_PAIRS,
   VERSION_CHECK_060_VIEWER,
   stripVersionCheck060,
-} from './studio-060-version-check-strip.mjs'
+} = strip060Mod
 import { stripNotesSaveV2055 } from './studio-055-notes-save-v2-strip.mjs'
-import { stripBuildGuard054 } from './studio-054-build-guard-strip.mjs'
+import { BUILD_GUARD_054_PAIRS, stripBuildGuard054, stripBuildGuard054Later } from './studio-054-build-guard-strip.mjs'
+import { stripJoinStudio3 } from './studio-join3-strip.mjs'
+
+const cleanGitEnv = () => Object.fromEntries(
+  Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')),
+)
+const CHIEF_CONFLICT_NOTICE =
+  "Another change updated this deck. Your last change isn't saved yet. Copy your text, then reload the deck."
 
 const require = createRequire(import.meta.url)
 const ts = require('typescript')
@@ -486,9 +494,10 @@ await check('staleReorder: failed reorderSlides surfaces reload warning, sets er
   assert.equal(h.noticeStack.reloads, 0, 'clicking Reload deck with unsaved drafts must ask first')
   assert.match(h.noticeStack.text(), /This tab has changes that are not saved yet\. Reloading drops them\./)
 
-  // Conflict toast shown (not generic error toast)
+  // Conflict toast shown with CHIEF's exact wording (not generic error toast)
   assert.equal(h.toasts.length, 1)
   assert.equal(h.toasts[0].title, 'This deck was updated')
+  assert.equal(h.toasts[0].description, CHIEF_CONFLICT_NOTICE)
   h.cleanup()
 })
 
@@ -855,6 +864,7 @@ await check('stripVersionCheck060 peels 060 cleanly to 2315f098 and composes wit
   for (const rel of VERSION_CHECK_060_FILES) {
     const base054 = execFileSync('git', ['show', `${repaired054}:${rel}`], {
       cwd: repo,
+      env: cleanGitEnv(),
       encoding: 'utf8',
       maxBuffer: 1 << 26,
     })
@@ -871,6 +881,7 @@ await check('stripVersionCheck060 peels 060 cleanly to 2315f098 and composes wit
   const baseViewer = execFileSync('git', ['show', `${ecdeff44}:${VERSION_CHECK_060_VIEWER}`], {
     cwd: repo,
     encoding: 'utf8',
+    env: cleanGitEnv(),
     maxBuffer: 1 << 26,
   })
   const composed = stripBuildGuard054(
@@ -893,6 +904,672 @@ await check('every hunk in VERSION_CHECK_060_PAIRS throws ERR_ASSERTION on 0-mat
       assert.throws(() => stripVersionCheck060(rel, duplicated), { code: 'ERR_ASSERTION' }, `${rel} :: ${label} duplicate must fail`)
     }
   }
+})
+
+// ============================================================================
+// 6. Repair #2 (CA2-2444.C): Same-tab write serialization via use-slide-notes-v2.ts
+// ============================================================================
+console.log('6. Same-tab write serialization across use-slide-notes-v2.ts & Layout turn queue')
+
+function makeGate() {
+  let release
+  const promise = new Promise((resolve) => { release = resolve })
+  return { promise, release }
+}
+
+function createNotesTurnHarness({
+  deckId = 'deck-060',
+  capabilityOn = true,
+  initialVersion = '2027-01-01T10:00:00.000Z',
+  onNarrationPatch = null,
+  onAcquireCommand = null,
+  onReleaseCommand = null,
+} = {}) {
+  let versionSeq = 0
+  const nextVersion = () => {
+    versionSeq += 1
+    return `2027-01-01T10:00:${String(versionSeq).padStart(2, '0')}.000Z`
+  }
+
+  const serverDeck = {
+    id: deckId,
+    updated_at: initialVersion,
+    derivative_elements: { footer: { template: 'Initial {page}', values: { title: 'Init' } }, logo: null },
+    slides: [
+      { slide_id: 'slide_0', speaker_notes: 'Original note 0', script: 'Script 0', references: [] },
+      { slide_id: 'slide_1', speaker_notes: 'Original note 1', script: 'Script 1', references: [] },
+    ],
+  }
+
+  // Simulated Layout iframe state (queue + local version + freshReadRequired)
+  const frameState = {
+    version: initialVersion,
+    freshReadRequired: false,
+    queueTail: Promise.resolve(),
+    activeTurn: null,
+  }
+
+  let inFlightWrites = 0
+  let maxConcurrentWrites = 0
+  const patchCalls = []
+  const structuralCalls = []
+  const sentCommands = []
+  const postedCommands = []
+  const toasts = []
+
+  const fakeWinListeners = new Map()
+  const fakeDocListeners = new Map()
+  const fakeWindow = {
+    addEventListener(type, fn) {
+      if (!fakeWinListeners.has(type)) fakeWinListeners.set(type, new Set())
+      fakeWinListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) {
+      fakeWinListeners.get(type)?.delete(fn)
+    },
+    setTimeout,
+    clearTimeout,
+  }
+  const fakeDoc = {
+    visibilityState: 'visible',
+    addEventListener(type, fn) {
+      if (!fakeDocListeners.has(type)) fakeDocListeners.set(type, new Set())
+      fakeDocListeners.get(type).add(fn)
+    },
+    removeEventListener(type, fn) {
+      fakeDocListeners.get(type)?.delete(fn)
+    },
+  }
+
+  function enqueueFrameWrite(fn) {
+    const run = frameState.queueTail.then(fn, fn)
+    frameState.queueTail = run.then(() => undefined, () => undefined)
+    return run
+  }
+
+  const clientHelperLoader = createModuleLoader({
+    root: repo,
+    globals: {
+      console: { log() {}, warn() {}, error() {} },
+      URL,
+      TextEncoder,
+      process: { env: {} },
+    },
+    stubs: { react: React },
+  })
+  const realClientHelpers = clientHelperLoader.load('lib/layout-service-client.ts')
+
+  const loader = createModuleLoader({
+    root: repo,
+    globals: {
+      window: fakeWindow,
+      document: fakeDoc,
+      console: { log() {}, warn() {}, error() {} },
+      setTimeout,
+      clearTimeout,
+      URL,
+      TextEncoder,
+      crypto: globalThis.crypto,
+      process: { env: { NEXT_PUBLIC_STUDIO_NOTES_SAVE_V2_ENABLED: 'true' } },
+    },
+    stubs: {
+      react: React,
+      '@/lib/chat-element-edit-wire': { CHAT_ELEMENT_EDIT_ENABLED: false, NOTES_UPDATED_EVENT: 'deckster:notes-updated' },
+      '@/lib/layout-service-client': {
+        NARRATION_KEEPALIVE_MAX_BYTES: realClientHelpers.NARRATION_KEEPALIVE_MAX_BYTES,
+        NOTES_V2_REQUEST_TIMEOUT_MS: realClientHelpers.NOTES_V2_REQUEST_TIMEOUT_MS,
+        narrationPayloadByteLength: realClientHelpers.narrationPayloadByteLength,
+        validatePresentationPayloadForNotesV2: realClientHelpers.validatePresentationPayloadForNotesV2,
+        getPresentationForNotesV2: async (id) => {
+          if (id !== deckId) return { kind: 'not_found', status: 404 }
+          return {
+            kind: 'ok',
+            status: 200,
+            presentation: {
+              id: serverDeck.id,
+              updated_at: serverDeck.updated_at,
+              slides: serverDeck.slides.map((s) => ({
+                slide_id: s.slide_id,
+                speaker_notes: s.speaker_notes,
+                script: s.script,
+                references: [...s.references],
+              })),
+            },
+          }
+        },
+        updateSlideNarrationV2: async (id, slideId, fields, expectedUpdatedAt, opts) => {
+          inFlightWrites += 1
+          if (inFlightWrites > maxConcurrentWrites) maxConcurrentWrites = inFlightWrites
+          const callRec = { deckId: id, slideId, fields: JSON.parse(JSON.stringify(fields)), expectedUpdatedAt, opts }
+          patchCalls.push(callRec)
+          try {
+            if (typeof onNarrationPatch === 'function') {
+              const custom = await onNarrationPatch(callRec, { serverDeck, nextVersion })
+              if (custom !== undefined) return custom
+            }
+            if (expectedUpdatedAt !== serverDeck.updated_at) {
+              return { kind: 'conflict', status: 409, currentUpdatedAt: serverDeck.updated_at }
+            }
+            const slide = serverDeck.slides.find((s) => s.slide_id === slideId)
+            if (!slide) return { kind: 'not_found', status: 404, message: 'Missing slide' }
+            if (fields.speaker_notes !== undefined) slide.speaker_notes = fields.speaker_notes
+            if (fields.script !== undefined) slide.script = fields.script
+            if (fields.references !== undefined) slide.references = [...fields.references]
+            serverDeck.updated_at = nextVersion()
+            return { kind: 'ok', status: 200, slideId, updatedAt: serverDeck.updated_at }
+          } finally {
+            inFlightWrites -= 1
+          }
+        },
+      },
+    },
+  })
+
+  const { useSlideNotesV2 } = loader.load('hooks/use-slide-notes-v2.ts')
+
+  let currentIframe = { id: 'iframe-1', src: `${VIEWER_ORIGIN}/p/${deckId}`, contentWindow: { id: 'cw-1' } }
+  const iframeRef = { current: currentIframe }
+  let latestV2 = null
+
+  const sendCommand = async (iframe, action, params = {}, options = {}) => {
+    const rec = { iframeId: iframe?.id ?? null, action, params: JSON.parse(JSON.stringify(params)), options }
+    sentCommands.push(rec)
+    if (action === 'composeGetState') {
+      return {
+        success: true,
+        action: 'composeGetState',
+        current_visual_index: 0,
+        real_slide_count: serverDeck.slides.length,
+        visual_section_count: serverDeck.slides.length,
+        placeholders: [],
+        slides: serverDeck.slides.map((s, i) => ({ slide_id: s.slide_id, visual_index: i, layout_index: i })),
+        ...(capabilityOn ? { deck_write_serialization: true } : {}),
+      }
+    }
+    if (action === 'acquireDeckWriteTurn') {
+      if (typeof onAcquireCommand === 'function') {
+        const custom = await onAcquireCommand(rec, { frameState, serverDeck })
+        if (custom !== undefined) return custom
+      }
+      assert.equal(options?.requireRequestId, true, 'acquireDeckWriteTurn must pass requireRequestId: true')
+      return new Promise((resolve, reject) => {
+        enqueueFrameWrite(() => {
+          if (frameState.freshReadRequired) {
+            reject(new Error('Fresh read required before further writes'))
+            return Promise.resolve()
+          }
+          let releaseTurn
+          const turnDone = new Promise((r) => { releaseTurn = r })
+          frameState.activeTurn = {
+            deckId: params.deckId,
+            turnId: params.turnId,
+            frameGen: params.frameGen,
+            release: releaseTurn,
+          }
+          resolve({
+            success: true,
+            action: 'acquireDeckWriteTurn',
+            deckId: params.deckId,
+            turnId: params.turnId,
+            frameGen: params.frameGen,
+            currentVersion: frameState.version,
+          })
+          return turnDone
+        })
+      })
+    }
+    if (action === 'releaseDeckWriteTurn') {
+      if (typeof onReleaseCommand === 'function') {
+        const custom = await onReleaseCommand(rec, { frameState, serverDeck })
+        if (custom !== undefined) return custom
+      }
+      assert.equal(options?.requireRequestId, true, 'releaseDeckWriteTurn must pass requireRequestId: true')
+      const active = frameState.activeTurn
+      let recorded = false
+      if (active && active.turnId === params.turnId && active.deckId === params.deckId && active.frameGen === params.frameGen) {
+        if (params.outcome === 'success' && params.before === frameState.version && params.after && params.after !== params.before) {
+          frameState.version = params.after
+          recorded = true
+        } else if (params.outcome === 'uncertain') {
+          frameState.freshReadRequired = true
+        }
+        frameState.activeTurn = null
+        active.release()
+      }
+      return {
+        success: true,
+        action: 'releaseDeckWriteTurn',
+        deckId: params.deckId,
+        turnId: params.turnId,
+        frameGen: params.frameGen,
+        recorded,
+        currentVersion: frameState.version,
+      }
+    }
+    throw new Error(`unexpected command ${action}`)
+  }
+
+  const postCommand = (iframe, action, params = {}) => {
+    postedCommands.push({ iframeId: iframe?.id ?? null, action, params: JSON.parse(JSON.stringify(params)) })
+    if (action === 'recordDeckVersionStep') {
+      if (params.deckId === deckId && params.before === frameState.version && params.after && params.after !== params.before) {
+        frameState.version = params.after
+      }
+    } else if (action === 'releaseDeckWriteTurn') {
+      const active = frameState.activeTurn
+      if (active && active.turnId === params.turnId && active.deckId === params.deckId && active.frameGen === params.frameGen) {
+        if (params.outcome === 'uncertain') frameState.freshReadRequired = true
+        frameState.activeTurn = null
+        active.release()
+      }
+    }
+  }
+
+  function runLayoutQueuedWrite(kind, fn, delayGate = null) {
+    return enqueueFrameWrite(async () => {
+      if (frameState.freshReadRequired) {
+        return { ok: false, status: 409, reason: 'fresh_read_required' }
+      }
+      inFlightWrites += 1
+      if (inFlightWrites > maxConcurrentWrites) maxConcurrentWrites = inFlightWrites
+      const sentVersion = frameState.version
+      structuralCalls.push({ kind, sentVersion })
+      try {
+        if (delayGate) await delayGate.promise
+        if (sentVersion !== serverDeck.updated_at) {
+          return { ok: false, status: 409, code: 'DECK_CHANGED' }
+        }
+        fn()
+        serverDeck.updated_at = nextVersion()
+        frameState.version = serverDeck.updated_at
+        return { ok: true, status: 200, updatedAt: serverDeck.updated_at }
+      } finally {
+        inFlightWrites -= 1
+      }
+    })
+  }
+
+  let hostProps = {
+    presentationId: deckId,
+    approvedIframeNavigationUrl: `${VIEWER_ORIGIN}/p/${deckId}`,
+    viewerIsReady: true,
+    currentSlideIndex: 0,
+  }
+
+  function Host(props) {
+    latestV2 = useSlideNotesV2({
+      enabled: true,
+      presentationId: props.presentationId,
+      approvedIframeNavigationUrl: props.approvedIframeNavigationUrl,
+      iframeRef,
+      viewerIsReady: props.viewerIsReady,
+      currentSlideIndex: props.currentSlideIndex,
+      canvasDirtyOrInFlight: false,
+      viewerOrigin: VIEWER_ORIGIN,
+      layoutUrlConfigError: null,
+      sendCommand,
+      postCommand,
+      onGoToSlide: () => {},
+      toast: (t) => toasts.push(t),
+    })
+    return null
+  }
+
+  const root = new Root()
+  root.setElement(React.createElement(Host, hostProps))
+  root.flush()
+
+  return {
+    root,
+    serverDeck,
+    frameState,
+    patchCalls,
+    structuralCalls,
+    sentCommands,
+    postedCommands,
+    toasts,
+    iframeRef,
+    get v2() { return latestV2 },
+    get maxConcurrentWrites() { return maxConcurrentWrites },
+    nextVersion,
+    runLayoutQueuedWrite,
+    replaceIframe(nextId = 'iframe-2') {
+      currentIframe = { id: nextId, src: `${VIEWER_ORIGIN}/p/${deckId}?r=${nextId}`, contentWindow: { id: `cw-${nextId}` } }
+      iframeRef.current = currentIframe
+      latestV2.bridge.onFrameLoaded()
+      root.flush()
+    },
+    cleanup() {
+      root.unmount()
+    },
+  }
+}
+
+await check('missing capability keeps today exact 055 path (0 acquire/release turn messages, recordDeckVersionStep relayed once)', async () => {
+  const h = createNotesTurnHarness({ capabilityOn: false })
+  try {
+    await settle(10)
+    h.v2.controller.editField('deck-060', 'slide_0', 'speaker_notes', 'Note without capability')
+    await h.v2.controller.drainDeck('deck-060')
+    await settle(10)
+
+    assert.equal(h.sentCommands.filter((c) => c.action === 'acquireDeckWriteTurn').length, 0,
+      'missing capability must send ZERO acquireDeckWriteTurn')
+    assert.equal(h.sentCommands.filter((c) => c.action === 'releaseDeckWriteTurn').length, 0,
+      'missing capability must send ZERO releaseDeckWriteTurn')
+    const steps = h.postedCommands.filter((c) => c.action === 'recordDeckVersionStep')
+    assert.equal(steps.length, 1, 'legacy 055 path must relay recordDeckVersionStep once')
+    assert.equal(h.serverDeck.slides[0].speaker_notes, 'Note without capability')
+  } finally {
+    h.cleanup()
+  }
+})
+
+await check('trusted capability ON (controlled delay): note then duplicate serializes 1 at a time, records step ONCE before release (0 duplicate recordDeckVersionStep), 0 self-409', async () => {
+  const patchGate = makeGate()
+  const h = createNotesTurnHarness({
+    capabilityOn: true,
+    onNarrationPatch: async () => {
+      await patchGate.promise
+      return undefined
+    },
+  })
+  try {
+    await settle(10)
+    const v0 = h.serverDeck.updated_at
+
+    // Start note save -> acquires turn -> PATCH stalls at patchGate
+    h.v2.controller.editField('deck-060', 'slide_0', 'speaker_notes', 'Note Before Duplicate')
+    const flushPromise = h.v2.controller.drainDeck('deck-060')
+    await settle(10)
+
+    assert.equal(h.sentCommands.filter((c) => c.action === 'acquireDeckWriteTurn').length, 1,
+      'must request a write turn before sending note PATCH')
+    assert.equal(h.patchCalls.length, 1)
+
+    // While note PATCH holds the turn, duplicateSlide is queued on Layout!
+    const dupPromise = h.runLayoutQueuedWrite('duplicateSlide', () => {
+      const copy = JSON.parse(JSON.stringify(h.serverDeck.slides[0]))
+      copy.slide_id = 'slide_dup_0'
+      h.serverDeck.slides.splice(1, 0, copy)
+    })
+    await settle(10)
+    assert.equal(h.structuralCalls.length, 0, 'duplicateSlide must wait until note PATCH releases turn')
+
+    // Finish note PATCH -> releaseDeckWriteTurn records v0 -> v1 ONCE before releasing -> duplicateSlide runs with v1!
+    patchGate.release()
+    await flushPromise
+    const dupResult = await dupPromise
+    await settle(10)
+
+    assert.equal(dupResult.ok, true, `duplicateSlide must succeed with 0 self-409, got ${JSON.stringify(dupResult)}`)
+    assert.equal(h.maxConcurrentWrites, 1, 'strictly 1 write in flight at a time')
+    const releases = h.sentCommands.filter((c) => c.action === 'releaseDeckWriteTurn')
+    assert.equal(releases.length, 1)
+    assert.equal(releases[0].params.outcome, 'success')
+    assert.equal(releases[0].params.before, v0)
+    assert.equal(releases[0].params.after, h.structuralCalls[0].sentVersion)
+    assert.equal(h.postedCommands.filter((c) => c.action === 'recordDeckVersionStep').length, 0,
+      'must NOT send duplicate recordDeckVersionStep after recording step in releaseDeckWriteTurn')
+    assert.equal(h.serverDeck.slides[0].speaker_notes, 'Note Before Duplicate')
+    assert.equal(h.serverDeck.slides[1].speaker_notes, 'Note Before Duplicate')
+  } finally {
+    h.cleanup()
+  }
+})
+
+await check('trusted capability ON (controlled delay): footer then note waits for footer, runs 055 GET+compare without stale PATCH, 0 server 409s', async () => {
+  const footerGate = makeGate()
+  const h = createNotesTurnHarness({ capabilityOn: true })
+  try {
+    await settle(10)
+
+    // Footer write starts and stalls in flight at front of Layout queue
+    const footerPromise = h.runLayoutQueuedWrite('updateDerivativeElements', () => {
+      h.serverDeck.derivative_elements.footer.values.title = 'New Footer'
+    }, footerGate)
+    await settle(8)
+    assert.equal(h.structuralCalls.length, 1)
+
+    // User edits note while footer is in flight -> requests turn -> waits behind footer!
+    h.v2.controller.editField('deck-060', 'slide_0', 'speaker_notes', 'Note After Footer')
+    const notePromise = h.v2.controller.drainDeck('deck-060')
+    await settle(10)
+    assert.equal(h.sentCommands.filter((c) => c.action === 'acquireDeckWriteTurn').length, 1)
+    assert.equal(h.patchCalls.length, 0, 'note PATCH must NOT send while footer holds queue slot')
+
+    // Release footer (v0 -> v1) -> note turn granted with v1 !== v0 -> cancels turn cleanly, does 055 GET+compare, retries once with v1 -> 200 OK!
+    footerGate.release()
+    const footerRes = await footerPromise
+    await notePromise
+    await settle(10)
+
+    assert.equal(footerRes.ok, true)
+    assert.equal(h.maxConcurrentWrites, 1)
+    assert.equal(h.patchCalls.length, 1, '0 stale PATCHes sent; exactly 1 fresh PATCH sent after 055 compare')
+    assert.equal(h.patchCalls[0].expectedUpdatedAt, footerRes.updatedAt)
+    assert.equal(h.serverDeck.derivative_elements.footer.values.title, 'New Footer')
+    assert.equal(h.serverDeck.slides[0].speaker_notes, 'Note After Footer')
+  } finally {
+    h.cleanup()
+  }
+})
+
+await check('trusted capability ON: confirmed failure (409 from other tab) releases without advancing; uncertain keeps draft & requires fresh read; frame replacement invalidates turn', async () => {
+  // 1. Two-tab race: Tab 1 modifies slide 0's note -> Tab 2 PATCH gets 409 -> releases with outcome='failure', does NOT advance frame version, keeps draft!
+  const h1 = createNotesTurnHarness({ capabilityOn: true })
+  try {
+    await settle(10)
+    const v0 = h1.serverDeck.updated_at
+    const vTab1 = h1.nextVersion()
+    h1.serverDeck.slides[0].speaker_notes = 'Tab 1 Note Winner'
+    h1.serverDeck.updated_at = vTab1
+
+    h1.v2.controller.editField('deck-060', 'slide_0', 'speaker_notes', 'Tab 2 Conflicting Note')
+    await h1.v2.controller.drainDeck('deck-060')
+    await settle(10)
+
+    const releases = h1.sentCommands.filter((c) => c.action === 'releaseDeckWriteTurn')
+    assert.equal(releases.length, 1)
+    assert.equal(releases[0].params.outcome, 'failure', 'confirmed 409 must release with outcome=failure')
+    assert.equal(h1.frameState.version, v0, 'confirmed failure must NOT advance Layout version to Tab 1 stamp')
+    assert.equal(h1.serverDeck.slides[0].speaker_notes, 'Tab 1 Note Winner', 'Tab 1 note must NOT be overwritten')
+    const snap = h1.v2.controller.getSnapshot()
+    assert.equal(snap.fields.speaker_notes.draftText, 'Tab 2 Conflicting Note', 'Tab 2 draft kept')
+    assert.ok(snap.fields.speaker_notes.conflict !== null, '055 stale-note conflict surfaced')
+  } finally {
+    h1.cleanup()
+  }
+
+  // 2. Uncertain / timeout completion: releases with outcome='uncertain', keeps draft, requires fresh read in BOTH Studio & Layout!
+  const h2 = createNotesTurnHarness({
+    capabilityOn: true,
+    onNarrationPatch: async () => ({ kind: 'uncertain', status: undefined, code: 'TIMEOUT', message: 'Network timeout', timedOut: true }),
+  })
+  try {
+    await settle(10)
+    h2.v2.controller.editField('deck-060', 'slide_0', 'speaker_notes', 'Uncertain Draft')
+    await h2.v2.controller.drainDeck('deck-060')
+    await settle(10)
+
+    const releases = h2.sentCommands.filter((c) => c.action === 'releaseDeckWriteTurn')
+    assert.equal(releases.length, 1)
+    assert.equal(releases[0].params.outcome, 'uncertain')
+    assert.equal(h2.frameState.freshReadRequired, true, 'Layout frame must require fresh read after uncertain turn')
+    assert.equal(h2.v2.controller.getSnapshot().fields.speaker_notes.draftText, 'Uncertain Draft')
+    assert.equal(h2.v2.controller.getSnapshot().hasUnsavedOrInFlightCurrentDeck, true)
+  } finally {
+    h2.cleanup()
+  }
+
+  // 3. Frame replacement while waiting for turn invalidates outstanding turn (0 PATCH, 0 release to new frame!)
+  const stuckAcquire = makeGate()
+  const h3 = createNotesTurnHarness({
+    capabilityOn: true,
+    onAcquireCommand: async () => {
+      await stuckAcquire.promise
+      return { success: true, action: 'acquireDeckWriteTurn', deckId: 'deck-060', turnId: 'late', frameGen: 1, currentVersion: '2027-01-01T10:00:00.000Z' }
+    },
+  })
+  try {
+    await settle(10)
+    h3.v2.controller.editField('deck-060', 'slide_0', 'speaker_notes', 'Draft Across Frame Replace')
+    const flushP = h3.v2.controller.drainDeck('deck-060')
+    await settle(8)
+    assert.equal(h3.sentCommands.filter((c) => c.action === 'acquireDeckWriteTurn').length, 1)
+
+    // Replace iframe BEFORE acquire resolves!
+    h3.replaceIframe('iframe-2')
+    stuckAcquire.release()
+    await flushP
+    await settle(10)
+
+    assert.equal(h3.patchCalls.length, 0, 'invalidated turn must NOT send stale PATCH')
+    assert.equal(
+      h3.sentCommands.filter((c) => c.action === 'releaseDeckWriteTurn' && c.iframeId === 'iframe-2').length,
+      0,
+      'must NEVER send releaseDeckWriteTurn to replacement iframe',
+    )
+    assert.equal(
+      h3.postedCommands.filter((c) => c.action === 'releaseDeckWriteTurn' && c.iframeId === 'iframe-2').length,
+      0,
+    )
+  } finally {
+    h3.cleanup()
+  }
+
+  // 4. Mismatched deckId/turnId/frameGen in acquire reply is rejected cleanly (0 PATCH!)
+  const h4 = createNotesTurnHarness({
+    capabilityOn: true,
+    onAcquireCommand: async (rec) => ({
+      success: true,
+      action: 'acquireDeckWriteTurn',
+      deckId: 'wrong-deck',
+      turnId: rec.params.turnId,
+      frameGen: rec.params.frameGen,
+      currentVersion: '2027-01-01T10:00:00.000Z',
+    }),
+  })
+  try {
+    await settle(10)
+    h4.v2.controller.editField('deck-060', 'slide_0', 'speaker_notes', 'Mismatch Draft')
+    await h4.v2.controller.drainDeck('deck-060')
+    await settle(10)
+    assert.equal(h4.patchCalls.length, 0, 'deckId mismatch on turn grant must reject without sending PATCH')
+  } finally {
+    h4.cleanup()
+  }
+})
+
+await check('Studio conflict notice: dismissal does NOT release conflict; repeated unsaved errors re-raise notice with Reload confirmation', async () => {
+  const h = createViewer060Harness()
+  try {
+    const p = h.api.handleReorderSlides(0, 2)
+    await settle(4)
+    h.dispatchIframeMessage({
+      action: 'reorderSlides',
+      requestId: h.postedMessages[0].payload.requestId,
+      success: false,
+      code: 'DECK_CHANGED',
+      deckChanged: true,
+      status: 409,
+      error: 'This deck was updated (DECK_CHANGED)',
+    })
+    await p
+    await settle(4)
+    assert.ok(h.noticeStack.hook.notice, 'notice visible after 409')
+    assert.equal(h.toasts[0].description, CHIEF_CONFLICT_NOTICE)
+
+    // User clicks Dismiss -> notice hides, 0 reloads, conflict NOT released
+    h.noticeStack.findPart('dismiss').props.onClick()
+    h.noticeStack.root.flush()
+    assert.equal(h.noticeStack.hook.notice, null, 'dismiss hides banner temporarily')
+    assert.equal(h.noticeStack.reloads, 0)
+
+    // Next edit while blocked emits saveStatusChanged { status: 'error', deckChanged: true } -> re-raises notice!
+    h.noticeStack.refusedLib.reportDeckSaveRefused()
+    h.noticeStack.root.flush()
+    assert.ok(h.noticeStack.hook.notice, 'repeated unsaved error after dismissal must re-raise notice')
+    assert.equal(h.noticeStack.reloads, 0)
+  } finally {
+    h.cleanup()
+  }
+})
+
+// ============================================================================
+// 7. REPAIR-GEMINI-C L11-18: All 12 order-independent strip permutations
+// ============================================================================
+console.log('7. Order-independent strip 12-permutation regression (054 / 060 / Join 3)')
+
+await check('all 12 permutations of stripBuildGuard054Later, stripVersionCheck060Later, stripJoinStudio3 recover ecdeff44 byte-for-byte + retain unrelated line + fail on altered/doubled hunks', () => {
+  const stripVersionCheck060Later = strip060Mod.stripVersionCheck060Later
+  assert.equal(typeof stripVersionCheck060Later, 'function', 'stripVersionCheck060Later must be exported')
+
+  const ecdeff44 = 'ecdeff44103504eb1c487b54081c88dfd20357c8'
+  const expectedBase = execFileSync('git', ['show', `${ecdeff44}:${VERSION_CHECK_060_VIEWER}`], {
+    cwd: repo,
+    env: cleanGitEnv(),
+    encoding: 'utf8',
+    maxBuffer: 1 << 26,
+  })
+  const joinedViewer = readFile(VERSION_CHECK_060_VIEWER)
+  const without055Viewer = stripNotesSaveV2055(VERSION_CHECK_060_VIEWER, joinedViewer)
+
+  const fns = [
+    ['054Later', stripBuildGuard054Later],
+    ['060Later', stripVersionCheck060Later],
+    ['Join3', stripJoinStudio3],
+  ]
+  const perms = [
+    [0, 1, 2],
+    [0, 2, 1],
+    [1, 0, 2],
+    [1, 2, 0],
+    [2, 0, 1],
+    [2, 1, 0],
+  ]
+  const inputs = [
+    ['joined', joinedViewer],
+    ['no055', without055Viewer],
+  ]
+  const sentinel = '\n// unrelated-edit-sentinel-060-r2\n'
+
+  for (const [inputName, startText] of inputs) {
+    for (const order of perms) {
+      const label = `${inputName}: ${order.map((i) => fns[i][0]).join(' -> ')}`
+      let out = startText
+      for (const idx of order) {
+        out = fns[idx][1](VERSION_CHECK_060_VIEWER, out)
+      }
+      assert.equal(out, expectedBase, `${label} must recover ecdeff44 byte-for-byte`)
+
+      // Repeat with an appended unrelated line and retain it!
+      let outWithSentinel = startText + sentinel
+      for (const idx of order) {
+        outWithSentinel = fns[idx][1](VERSION_CHECK_060_VIEWER, outWithSentinel)
+      }
+      assert.equal(outWithSentinel, expectedBase + sentinel, `${label} must retain unrelated line verbatim`)
+    }
+  }
+
+  // Altered and doubled hunk per piece MUST still fail!
+  // 1) 060 altered & doubled on stripVersionCheck060Later
+  const [after060] = VERSION_CHECK_060_PAIRS[VERSION_CHECK_060_VIEWER][0]
+  const mid060 = Math.max(1, Math.floor(after060.length / 2))
+  const altered060 = joinedViewer.replace(after060, () => `${after060.slice(0, mid060)}/*DRIFT060*/${after060.slice(mid060)}`)
+  assert.throws(() => stripVersionCheck060Later(VERSION_CHECK_060_VIEWER, altered060), '060 altered hunk must throw')
+  assert.throws(() => stripVersionCheck060Later(VERSION_CHECK_060_VIEWER, `${joinedViewer}\n${after060}`), '060 doubled hunk must throw')
+
+  // 2) 054 altered & doubled on stripBuildGuard054Later
+  const [after054] = BUILD_GUARD_054_PAIRS[VERSION_CHECK_060_VIEWER][0]
+  const mid054 = Math.max(1, Math.floor(after054.length / 2))
+  const altered054 = joinedViewer.replace(after054, () => `${after054.slice(0, mid054)}/*DRIFT054*/${after054.slice(mid054)}`)
+  assert.throws(() => stripBuildGuard054Later(VERSION_CHECK_060_VIEWER, altered054), '054 altered hunk must throw')
+  assert.throws(() => stripBuildGuard054Later(VERSION_CHECK_060_VIEWER, `${joinedViewer}\n${after054}`), '054 doubled hunk must throw')
+
+  // 3) Join3 altered & doubled (via 060 hunk drift on joined viewer)
+  assert.throws(() => stripJoinStudio3(VERSION_CHECK_060_VIEWER, altered060), 'Join3 altered hunk must throw')
+  assert.throws(() => stripJoinStudio3(VERSION_CHECK_060_VIEWER, `${joinedViewer}\n${after060}`), 'Join3 doubled hunk must throw')
 })
 
 releaseNetwork()
