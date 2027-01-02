@@ -40,6 +40,8 @@ export interface BuilderHeaderProps {
   /** The Builder's unsaved-session flag (no history row yet). Read only by the top bar's "Saved" status, and only with
    *  NEXT_PUBLIC_STUDIO_SESSION_HYGIENE on (see studioTopBarSavedLabel). */
   isUnsavedSession?: boolean
+  /** Piece 078 (NEXT_PUBLIC_STUDIO_BUSY_DRAFT): reconnect callback instead of page reload on connection exhaustion. */
+  onReconnect?: () => void
 }
 
 export function BuilderHeader({
@@ -51,6 +53,7 @@ export function BuilderHeader({
   toolbarSlotRef,
   onToolbarInteract,
   isUnsavedSession = false,
+  onReconnect,
 }: BuilderHeaderProps) {
   // Theme is owned by next-themes; the in-toolbar light/dark toggle lives
   // in the Mode dropdown (inside presentation-viewer.tsx). We still read
@@ -232,7 +235,10 @@ export function BuilderHeader({
       {/* Connection Error Alert */}
       {wsError && (
         <div className="px-4 py-2 bg-white border-b dark:bg-slate-900 dark:border-slate-800">
-          <ConnectionError message={typeof wsError?.message === "string" ? wsError.message : undefined} onRetry={() => window.location.reload()} />
+          <ConnectionError
+            message={typeof wsError?.message === "string" ? wsError.message : undefined}
+            onRetry={process.env.NEXT_PUBLIC_STUDIO_BUSY_DRAFT === 'true' && onReconnect ? onReconnect : () => window.location.reload()}
+          />
         </div>
       )}
       <BuildVersionGuard />

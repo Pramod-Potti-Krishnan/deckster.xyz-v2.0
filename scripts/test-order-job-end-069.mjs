@@ -927,6 +927,7 @@ await check('strict NEXT_PUBLIC_STUDIO_JOB_HEARTBEAT_RECOVERY_ENABLED === "true"
   )
 
   const strip069 = await import('./studio-069-job-end-strip.mjs')
+  const { stripDraftWhileBusy078Later } = await import('./studio-078-draft-while-busy-strip.mjs')
   const { stripNoCheckout077Later } = await import('./studio-077-no-checkout-strip.mjs')
   const { stripOutlineDetail072Later } = await import('./studio-072-outline-detail-strip.mjs')
   assert.equal(typeof strip069.stripJobEnd069, 'function')
@@ -934,7 +935,7 @@ await check('strict NEXT_PUBLIC_STUDIO_JOB_HEARTBEAT_RECOVERY_ENABLED === "true"
 
   for (const rel of [LIB_PATH, HOOK_PATH, PAGE_PATH, STRIP_PATH]) {
     const baseText = gitShow(BASE_COMMIT, rel)
-    const cur = stripOutlineDetail072Later(rel, stripNoCheckout077Later(rel, readFile(rel)))
+    const cur = stripOutlineDetail072Later(rel, stripNoCheckout077Later(rel, stripDraftWhileBusy078Later(rel, readFile(rel))))
     const peeled = strip069.stripJobEnd069(rel, cur)
     assert.equal(peeled, baseText, `stripJobEnd069(${rel}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
     assert.throws(() => strip069.stripJobEnd069(rel, peeled), { code: 'ERR_ASSERTION' }, `strict 2nd pass on ${rel} must fail`)

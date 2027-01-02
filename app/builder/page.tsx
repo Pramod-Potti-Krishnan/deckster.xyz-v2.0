@@ -730,6 +730,14 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
 
   // UI state
   const [inputMessage, setInputMessage] = useState("")
+  const studioBusyDraftOn = isStudioBusyDraftOn()
+  const busyDraftStoreRef = useRef<BusyDraftStore | null>(null)
+  if (studioBusyDraftOn && !busyDraftStoreRef.current) {
+    busyDraftStoreRef.current = new BusyDraftStore()
+  }
+  const busyDraftAccountId = user?.id ?? user?.email ?? null
+  const busyDraftPrevAccountRef = useRef<string | null>(busyDraftAccountId)
+  const busyDraftPrevSessionRef = useRef<string | null>(null)
   const [buildMode, setBuildMode] = useState<BuildMode>('standard') // AGENT-MODE-WIRE: the build mode the picker holds; nothing is sent until a build request carries it (buildModeWire below)
   const [buildModeFrom, setBuildModeFrom] = useState<BuildMode | undefined>(undefined) // AGENT-MODE-WIRE: set once the person picked Author or Agent, so that going back to Standard is sent as an explicit reset
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>('auto') // THINKING-LEVELS: the level the picker was moved to (Auto until then, and after a reload or another session); it drives buildMode above and is never saved
@@ -2800,6 +2808,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     sessionId: wsSessionId,
     updateCacheUserMessages,
     awaitingDirectorReply,
+    replySilenceNotice,
     stopAwaitingReply,
     canResume: wsCanResume,
     stopCapabilityBuildId: wsStopBuildId,
@@ -2835,8 +2844,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     autoConnect: features.immediateConnection && !currentSessionId,
     existingSessionId: currentSessionId || undefined,
     reconnectOnError: true,
-    maxReconnectAttempts: 4,
-    reconnectDelay: 1500,
+    ...(studioBusyDraftOn ? {} : { maxReconnectAttempts: 4, reconnectDelay: 1500 }),
     onSessionStateChange: (state) => {
       console.log('CALLBACK INVOKED!', {
         currentSessionId: currentSessionIdRef.current,
@@ -6933,6 +6941,40 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   // only the matching UI. `hasStrawman` is the Director's own signal, latched.
   const researchSettingsLocked = hasStrawman
 
+  const studioBusyDraftRunningBuild = studioBusyDraftOn && Boolean(
+    isGeneratingFinal ||
+    isGeneratingStrawman ||
+    (activeTemplate && isGeneratingFinal) ||
+    (buildNarration.active &&
+      !['complete', 'error', 'idle', 'awaiting_user', 'stopped', 'paused'].includes(buildNarration.phase) &&
+      buildNarration.control !== 'stopped' &&
+      buildNarration.control !== 'paused'),
+  )
+  const busyDraftSessionKey = currentSessionId || wsSessionId || null
+  useEffect(() => {
+    if (!studioBusyDraftOn) return
+    const store = busyDraftStoreRef.current
+    if (!store) return
+    if (busyDraftPrevAccountRef.current !== busyDraftAccountId) {
+      busyDraftPrevAccountRef.current = busyDraftAccountId
+      busyDraftPrevSessionRef.current = busyDraftSessionKey
+      store.setAccount(busyDraftAccountId)
+      setInputMessage("")
+      return
+    }
+    if (busyDraftPrevSessionRef.current !== busyDraftSessionKey) {
+      busyDraftPrevSessionRef.current = busyDraftSessionKey
+      store.setAccount(busyDraftAccountId)
+      setInputMessage(store.get(busyDraftAccountId, busyDraftSessionKey))
+    }
+  }, [studioBusyDraftOn, busyDraftAccountId, busyDraftSessionKey])
+  const handleBusyDraftInputChange = useCallback((next: string) => {
+    setInputMessage(next)
+    if (studioBusyDraftOn) {
+      busyDraftStoreRef.current?.set(busyDraftAccountId, busyDraftSessionKey, next)
+    }
+  }, [studioBusyDraftOn, busyDraftAccountId, busyDraftSessionKey])
+
   // Typed messages and structured answers share synchronous readiness gates.
   // Reconnection itself remains the transport's job; disconnected is not a blocker.
   const preflightDirectorTurn = useCallback((source: BlockedSendSource = 'typed', options?: { receiptVerified?: boolean }) => {
@@ -6946,6 +6988,17 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     // draft stays in the box; "Use here" takes the session back.
     if (oneLiveTabSuperseded) {
       toast({ title: SUPERSEDED_NOTICE_TITLE, description: SUPERSEDED_NOTICE_DETAIL })
+      return false
+    }
+
+    const studioBusyDraftPreflightOn = (() => {
+      try { return process.env.NEXT_PUBLIC_STUDIO_BUSY_DRAFT === 'true' } catch { return false }
+    })()
+    if (studioBusyDraftPreflightOn && source === 'typed' && isBusyDraftSendBlocked({
+      activeTurn: awaitingDirectorReply,
+      runningBuild: studioBusyDraftRunningBuild,
+      connected,
+    })) {
       return false
     }
 
@@ -7017,7 +7070,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
             hour: 'numeric',
             minute: '2-digit',
           })
-      if (studioInviteOnlyAccessOn) {
+      const studioInviteOnlyPreflightOn = (() => {
+        try { return process.env.NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED === 'true' } catch { return false }
+      })()
+      if (studioInviteOnlyPreflightOn) {
         announceQuotaRefusal(isMonthly ? 'credits_exhausted' : 'QUOTA_EXCEEDED')
       } else {
         setTopUpReason(`You've reached your ${which} limit.`)
@@ -7025,7 +7081,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       }
       toast({
         title: `${isMonthly ? 'Monthly' : isDaily ? 'Daily' : 'Weekly'} limit reached`,
-        description: studioInviteOnlyAccessOn
+        description: studioInviteOnlyPreflightOn
           ? `Your ${which} budget resets ${resetLabel}.`
           : `Your ${which} budget resets ${resetLabel}. Top up reserve credits to keep generating now.`,
         variant: 'destructive',
@@ -7051,7 +7107,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
 
     if (STUDIO_BLOCKED_SEND_FEEDBACK_ENABLED) setBlockedSendNotice(null)
     return true
-  }, [user, oneLiveTabSuperseded, session.isLoadingSession, awaitingDirectorReply, activeTemplate,
+  }, [user, oneLiveTabSuperseded, studioBusyDraftOn, studioBusyDraftRunningBuild, connected, session.isLoadingSession, awaitingDirectorReply, activeTemplate,
     isGeneratingFinal, uploadedFiles, quota.status, quota.missingReceipt, toast])
 
   const chatV2MidC = useChatV2MidC({ scopeKey: currentSessionId || wsSessionId, draft: inputMessage, ready: isReady, socketSessionId: wsSessionId, readSessionId: () => session.currentSessionIdRef.current }) // CHAT-V2-MID-C: state only; its three handlers are reached only with the switch on
@@ -7271,6 +7327,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         // A completed send consumes its snapshot, not edits made while waiting.
         if (submittedDraft.trim() === messageText) {
           setInputMessage(current => current === submittedDraft ? '' : current)
+          if ((() => { try { return process.env.NEXT_PUBLIC_STUDIO_BUSY_DRAFT === 'true' } catch { return false } })()) {
+            busyDraftStoreRef.current?.clearSession(busyDraftAccountId, busyDraftSessionKey)
+          }
         }
         if (submittedAction && isCurrentActionIntent()) setPendingActionInput(null)
         for (const file of attachedFiles) removeFile(file.id)
@@ -8562,6 +8621,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
           toolbarSlotRef={setToolbarPortalTarget}
           onToolbarInteract={studioOverlayWorkspace ? revealStudioStage : undefined}
           isUnsavedSession={isUnsavedSession}
+          {...(studioBusyDraftOn ? { onReconnect: connect } : {})}
         />
 
         {/* Main Content Area */}
@@ -8955,7 +9015,25 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                   {studioShell && <StudioDirectorHeader connectionState={connectionState} isLoadingSession={session.isLoadingSession} reconnectStatus={reconnectStatus}
                     onReconnect={process.env.NEXT_PUBLIC_STUDIO_CHAT_RECONNECT === 'true' ? connect : undefined}
                     actions={STUDIO_VOICE_INTERACTIVE_ENABLED ? <DirectorCallEntry call={studioDirectorCall.call} disabled={!studioDirectorCall.eligible} /> : undefined} />}
-                  {studioShell && studioChatV2On() && <StudioChatV2Header connectionState={connectionState} isLoadingSession={session.isLoadingSession} reconnectStatus={reconnectStatus} onReconnect={process.env.NEXT_PUBLIC_STUDIO_CHAT_RECONNECT === 'true' ? connect : undefined} hasDeck={Boolean(effectivePresentationUrl && (!isBlankPresentation || (slideStructure?.slides ?? []).length > 0))} deckName={slideStructure?.metadata?.main_title ?? null} slideCount={effectiveSlideCount} sessionUnsaved={STUDIO_SESSION_HYGIENE_ENABLED && isUnsavedSession} voiceCall={voiceCall.composerProps} onHistory={() => setShowChatHistory(prev => !prev)} historyOpen={showChatHistory} onNewChat={handleNewChatWrapped} actions={STUDIO_VOICE_INTERACTIVE_ENABLED ? <DirectorCallEntry call={studioDirectorCall.call} disabled={!studioDirectorCall.eligible} /> : undefined} />}{/* CHAT-V2 (NEXT_PUBLIC_STUDIO_CHAT_V2, default off; PK-2012-K): the panel's new top bar; the header above stays mounted and the stylesheet hides it */}
+                  {studioShell && studioChatV2On() && <StudioChatV2Header connectionState={connectionState} isLoadingSession={session.isLoadingSession} reconnectStatus={reconnectStatus} onReconnect={(process.env.NEXT_PUBLIC_STUDIO_CHAT_RECONNECT === 'true' || studioBusyDraftOn) ? connect : undefined} hasDeck={Boolean(effectivePresentationUrl && (!isBlankPresentation || (slideStructure?.slides ?? []).length > 0))} deckName={slideStructure?.metadata?.main_title ?? null} slideCount={effectiveSlideCount} sessionUnsaved={STUDIO_SESSION_HYGIENE_ENABLED && isUnsavedSession} voiceCall={voiceCall.composerProps} onHistory={() => setShowChatHistory(prev => !prev)} historyOpen={showChatHistory} onNewChat={handleNewChatWrapped} actions={STUDIO_VOICE_INTERACTIVE_ENABLED ? <DirectorCallEntry call={studioDirectorCall.call} disabled={!studioDirectorCall.eligible} /> : undefined} />}{/* CHAT-V2 (NEXT_PUBLIC_STUDIO_CHAT_V2, default off; PK-2012-K): the panel's new top bar; the header above stays mounted and the stylesheet hides it */}
+                  {studioBusyDraftOn && replySilenceNotice && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      data-studio-busy-draft-silence="true"
+                      className="mx-3 mt-2 flex items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200"
+                    >
+                      <span>{replySilenceNotice}</span>
+                      <button
+                        type="button"
+                        data-studio-busy-draft-reconnect="true"
+                        onClick={() => connect()}
+                        className="shrink-0 rounded border border-current px-2 py-0.5 text-xs font-medium hover:opacity-80"
+                      >
+                        Reconnect
+                      </button>
+                    </div>
+                  )}
                   {studioShell && <StudioDirectorNotice
                     className="mx-3 mt-2"
                     notice={staleErrorNotice ? null : transportNotice?.sessionId === (currentSessionId || wsSessionId) ? transportNotice : null}
@@ -9198,7 +9276,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                     composerTextareaRef={studioShell ? textareaRef : undefined}
                     studioSavedThemeRequest={savedThemeWorkflowId ? { id: savedThemeWorkflowId, key: workflowKey } : undefined}
                     inputMessage={inputMessage}
-                    onInputChange={setInputMessage}
+                    onInputChange={studioBusyDraftOn ? handleBusyDraftInputChange : setInputMessage}
                     mentionSlides={
                       // MDC P6: @slide picker source (flag-gated inside ChatInput)
                       (slideStructure?.slides || []).map((sl: { title?: string; slide_id?: string }, i: number) => ({
@@ -9210,9 +9288,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                     deckOpen={studioComposerDeckOpen}
                     {...((chatCommandsOn ? { mentionSlides: undefined, studioChatCommands: chatCommandsPage } : {}) as { mentionSlides?: undefined; studioChatCommands?: ChatCommandsPageProps }) /* CHAT-COMMANDS: the "@" menu takes over the K1 slide picker (Slides is its first section); the prop carries the page's part. Off, nothing is added */}
                     awaitingReply={awaitingDirectorReply}
+                    {...(studioBusyDraftOn ? { isBuildRunning: studioBusyDraftRunningBuild } : {})}
                     onStopAwaiting={stopAwaitingReply}
                     onSubmit={handleSendMessage}
-                    {...((process.env.NEXT_PUBLIC_STUDIO_SPEED_PERCEIVED === 'true' ? { onSubmit: speedPerceivedEcho.wrapSubmit(handleSendMessage) } : {}) as { onSubmit?: typeof handleSendMessage })} // SPEED-PERCEIVED: the same handler, wrapped to start and settle the echo; off, nothing is added
+                    {...((process.env.NEXT_PUBLIC_STUDIO_SPEED_PERCEIVED === 'true' ? { onSubmit: studioBusyDraftOn ? ((e?: React.FormEvent) => { if (isBusyDraftSendBlocked({ activeTurn: awaitingDirectorReply, runningBuild: studioBusyDraftRunningBuild, connected })) { e?.preventDefault(); return } return speedPerceivedEcho.wrapSubmit(handleSendMessage)(e) }) : speedPerceivedEcho.wrapSubmit(handleSendMessage) } : {}) as { onSubmit?: typeof handleSendMessage })} // SPEED-PERCEIVED: the same handler, wrapped to start and settle the echo; off, nothing is added
                     uploadedFiles={uploadedFiles}
                     onFilesSelected={handleFilesSelected}
                     onRemoveFile={removeFile}
@@ -9814,6 +9893,7 @@ import { useStudioVoiceCall } from '@/hooks/use-studio-voice-call' // VOICE-CALL
 import { StudioCallTileProvider } from '@/components/builder/voice-call/studio-call-tile' // STUDIO-COMP3-CALL-TILE
 import { STUDIO_VOICE_CALL_CC_ENABLED, setVoiceCallAnswerSubmitter } from '@/lib/studio-voice-call-cc' // VOICE-CALL-CC
 import { CHAT_CLEAN_WORDS, STUDIO_CHAT_CLEAN_ENABLED, chatCleanComposerState, chatCleanInstructions, chatCleanRootAttributes } from '@/lib/studio-chat-clean' // CHAT-CLEAN: placed here with the flow import, after the Builder's runners, for the same older proof
+import { BusyDraftStore, isBusyDraftSendBlocked, isStudioBusyDraftOn } from '@/lib/studio-chat-clean'
 import { flowBus } from '@/lib/studio-flow-control' // CHAT-CLEAN: the one-request hand-over of the resume's instructions (taken by sendBuildControl, whatever the flow flags)
 import { StudioChatCleanBar, useStudioChatCleanNotes } from '@/components/builder/chat/studio-chat-clean' // CHAT-CLEAN
 import { STUDIO_STRAWMAN_STAGE_ENABLED, strawmanStageBuildStarted, strawmanStagePhase } from '@/lib/studio-strawman-stage' // STRAWMAN-STAGE: placed here with the flow and chat imports, after the Builder, for the same older proofs

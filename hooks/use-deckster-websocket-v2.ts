@@ -850,6 +850,23 @@ function isStudioStopCapabilityEnabled(): boolean {
   }
 }
 
+function isStudioBusyDraftEnabled(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_BUSY_DRAFT === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function isBusyDraftCompletionFrame(parsedMessage: { type?: unknown; payload?: unknown }): boolean {
+  if (typeof parsedMessage.type !== 'string') return false;
+  if (parsedMessage.type === 'presentation_init') return false;
+  if (parsedMessage.type === 'chat_message' && (parsedMessage.payload as { ephemeral?: unknown } | null)?.ephemeral === true) {
+    return false;
+  }
+  return REPLY_FRAME_TYPES.has(parsedMessage.type);
+}
+
 type StopCapabilityCanResume = boolean | null;
 
 interface StopCapabilityTracker {
@@ -1502,16 +1519,22 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
   // the user's explicit unlock (Esc) — a slow decision must not let a second
   // turn queue behind it and produce two competing answers.
   const [awaitingDirectorReply, setAwaitingDirectorReply] = useState(false);
+  const [replySilenceNotice, setReplySilenceNotice] = useState<string | null>(null);
   const awaitReplyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const clearAwaitReply = useCallback(() => {
     if (awaitReplyTimerRef.current) { clearTimeout(awaitReplyTimerRef.current); awaitReplyTimerRef.current = null; }
     setAwaitingDirectorReply(false);
+    setReplySilenceNotice(null);
   }, []);
   const beginAwaitReply = useCallback(() => {
     setAwaitingDirectorReply(true);
+    setReplySilenceNotice(null);
     if (awaitReplyTimerRef.current) clearTimeout(awaitReplyTimerRef.current);
     awaitReplyTimerRef.current = setTimeout(() => {
       awaitReplyTimerRef.current = null;
+      if (isStudioBusyDraftEnabled()) {
+        setReplySilenceNotice('No reply yet. Reconnect to check.');
+      }
       setAwaitingDirectorReply(false);
     }, 60_000);
   }, []);
@@ -2447,7 +2470,9 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
             }
 
             // Turn gate: any reply-bearing frame unlocks the input.
-            if (REPLY_FRAME_TYPES.has(parsedMessage.type as string)) {
+            if (isStudioBusyDraftEnabled()
+              ? isBusyDraftCompletionFrame(parsedMessage)
+              : REPLY_FRAME_TYPES.has(parsedMessage.type as string)) {
               clearAwaitReply();
             }
 
@@ -5158,6 +5183,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     updateCacheUserMessages,
 
     awaitingDirectorReply,
+    replySilenceNotice: isStudioBusyDraftEnabled() ? replySilenceNotice : null,
     stopAwaitingReply: clearAwaitReply,
     trackHandoffRequest,
 

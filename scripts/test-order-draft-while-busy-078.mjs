@@ -304,7 +304,7 @@ function createWsHookHarness({ env = {}, source = readFile(FILES.hook), hookOpti
     '@/lib/service-url': { requireServiceUrl: () => 'wss://director.example.invalid/ws', ServiceUrlConfigError: class ServiceUrlConfigError extends Error {} },
     '@/lib/layout-viewer-url-policy': { evaluateLayoutViewerUrl: () => ({ allowed: true }), sanitizeRestoredLayoutViewerUrls: (s) => s },
     '@/lib/director-reconnect-policy': reconnectPolicyMod,
-    '@/lib/studio-one-live-tab': { STUDIO_ONE_LIVE_TAB_ENABLED: true, isDirectorSupersededClose: (code, reason) => code === 4000 && /New connection/i.test(String(reason ?? '')) },
+    '@/lib/studio-one-live-tab': { STUDIO_ONE_LIVE_TAB_ENABLED: true, isDirectorSupersededClose: (event) => event?.code === 4000 && /New connection/i.test(String(event?.reason ?? '')) },
     '@/lib/studio-agent-mode': { STUDIO_AGENT_MODE_ENABLED: false, agentAnswerFrame: noop, agentAnswerSendable: noopFalse, isAgentFrameType: noopFalse },
     '@/lib/studio-thinking-levels': { STUDIO_THINKING_LEVELS_ENABLED: false },
     '@/lib/studio-research-switch': { STUDIO_RESEARCH_SWITCH_ENABLED: false, researchOnWire: () => undefined },

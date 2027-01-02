@@ -28,6 +28,7 @@ import { createEnvironment, installHostNetworkGuard } from './studio-chat-harnes
 import { esmPackages, lucideStub } from './studio-chat-harness/esm-packages.mjs'
 import { stripViewerReady073Later } from './studio-073-viewer-ready-strip.mjs'
 import { stripRefineStatus068Later } from './studio-068-refine-status-strip.mjs'
+import { stripDraftWhileBusy078Later } from './studio-078-draft-while-busy-strip.mjs'
 import { stripNoCheckout077Later } from './studio-077-no-checkout-strip.mjs'
 import { stripOutlineDetail072Later } from './studio-072-outline-detail-strip.mjs'
 import { stripJobEnd069Later } from './studio-069-job-end-strip.mjs'
@@ -1126,7 +1127,7 @@ await check('strict NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED === "true" gate & e
 
   for (const rel of [PAGE_PATH, RIBBON_PATH, CONTROL_PATH, AREA_PATH, DOWNLOAD_PATH, VIEWER_PATH, CSS_PATH]) {
     const baseText = gitShow(BASE_COMMIT, rel)
-    const cur = stripViewerReady073Later(rel, stripRefineStatus068Later(rel, stripJobEnd069Later(rel, stripOutlineDetail072Later(rel, stripNoCheckout077Later(rel, readFile(rel))))))
+    const cur = stripViewerReady073Later(rel, stripRefineStatus068Later(rel, stripJobEnd069Later(rel, stripOutlineDetail072Later(rel, stripNoCheckout077Later(rel, stripDraftWhileBusy078Later(rel, readFile(rel)))))))
     const peeled = strip065.stripStopExport065(rel, cur)
     assert.equal(peeled, baseText, `stripStopExport065(${rel}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
     assert.throws(() => strip065.stripStopExport065(rel, peeled), { code: 'ERR_ASSERTION' }, `strict stripStopExport065(${rel}) must throw on 2nd pass`)

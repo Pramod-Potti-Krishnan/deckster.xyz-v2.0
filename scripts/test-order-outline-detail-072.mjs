@@ -494,10 +494,11 @@ await check('6. Strict === "true" gate + strip helper exact recovery to 29309eda
   assert.equal(typeof stripMod.stripOutlineDetail072, 'function', 'stripOutlineDetail072 exported')
   assert.equal(typeof stripMod.stripOutlineDetail072Later, 'function', 'stripOutlineDetail072Later exported')
 
+  const { stripDraftWhileBusy078Later } = await import('./studio-078-draft-while-busy-strip.mjs')
   const { stripNoCheckout077Later } = await import('./studio-077-no-checkout-strip.mjs')
   for (const rel of [CANVAS_PATH, CSS_PATH, PAGE_PATH]) {
     const baseText = gitShow(BASE_COMMIT, rel)
-    const cur = stripNoCheckout077Later(rel, readFile(rel))
+    const cur = stripNoCheckout077Later(rel, stripDraftWhileBusy078Later(rel, readFile(rel)))
     const peeled = stripMod.stripOutlineDetail072(rel, cur)
     assert.equal(peeled, baseText, `stripOutlineDetail072(${rel}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
     assert.throws(() => stripMod.stripOutlineDetail072(rel, peeled), { code: 'ERR_ASSERTION' }, `strict 2nd pass on ${rel} must fail`)

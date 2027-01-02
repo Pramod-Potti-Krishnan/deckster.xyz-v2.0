@@ -1501,8 +1501,29 @@ async function checkStripAndMutants() {
   const mod076 = fs.existsSync(path.join(ROOT, 'scripts/studio-076-spendable-credits-strip.mjs'))
     ? await import('./studio-076-spendable-credits-strip.mjs')
     : null
+  const mod058 = fs.existsSync(path.join(ROOT, 'scripts/studio-058-close-deck-strip.mjs'))
+    ? await import('./studio-058-close-deck-strip.mjs')
+    : null
+  const mod063 = fs.existsSync(path.join(ROOT, 'scripts/studio-063-safe-slide-menu-strip.mjs'))
+    ? await import('./studio-063-safe-slide-menu-strip.mjs')
+    : null
+  const mod065 = fs.existsSync(path.join(ROOT, 'scripts/studio-065-stop-export-strip.mjs'))
+    ? await import('./studio-065-stop-export-strip.mjs')
+    : null
+  const mod068 = fs.existsSync(path.join(ROOT, 'scripts/studio-068-refine-status-strip.mjs'))
+    ? await import('./studio-068-refine-status-strip.mjs')
+    : null
+  const mod069 = fs.existsSync(path.join(ROOT, 'scripts/studio-069-job-end-strip.mjs'))
+    ? await import('./studio-069-job-end-strip.mjs')
+    : null
+  const mod072 = fs.existsSync(path.join(ROOT, 'scripts/studio-072-outline-detail-strip.mjs'))
+    ? await import('./studio-072-outline-detail-strip.mjs')
+    : null
   const mod077 = fs.existsSync(path.join(ROOT, 'scripts/studio-077-no-checkout-strip.mjs'))
     ? await import('./studio-077-no-checkout-strip.mjs')
+    : null
+  const mod078 = fs.existsSync(path.join(ROOT, 'scripts/studio-078-draft-while-busy-strip.mjs'))
+    ? await import('./studio-078-draft-while-busy-strip.mjs')
     : null
 
   assert.equal(mod.REAL_LIMIT_051_BASE_COMMIT, BASE_COMMIT)
@@ -1511,9 +1532,17 @@ async function checkStripAndMutants() {
 
   const { stripStopCapability057, STOP_CAPABILITY_057_BASE_COMMIT } = await import('./studio-057-stop-capability-strip.mjs')
   for (const rel of mod.REAL_LIMIT_051_PRODUCT_FILES) {
-    const headRaw0 = mod077 ? mod077.stripNoCheckout077Later(rel, readHead(rel)) : readHead(rel)
-    const headRaw = stripManualGeometry111R2Later(rel, headRaw0)
-    const head = mod076 ? mod076.stripSpendableCredits076Later(rel, headRaw) : headRaw
+    let head = readHead(rel)
+    if (mod078) head = mod078.stripDraftWhileBusy078Later(rel, head)
+    if (mod077) head = mod077.stripNoCheckout077Later(rel, head)
+    if (mod072) head = mod072.stripOutlineDetail072Later(rel, head)
+    if (mod069) head = mod069.stripJobEnd069Later(rel, head)
+    if (mod068) head = mod068.stripRefineStatus068Later(rel, head)
+    if (mod065) head = mod065.stripStopExport065Later(rel, head)
+    if (mod063) head = mod063.stripSafeSlideMenu063Later(rel, head)
+    if (mod058) head = mod058.stripCloseDeck058Later(rel, head)
+    if (mod076) head = mod076.stripSpendableCredits076Later(rel, head)
+    head = stripManualGeometry111R2Later(rel, head)
     const base = readBase(rel)
     assert.notEqual(head, base, `${rel} is actually modified`)
     const restored = mod.stripRealLimit051(rel, head)

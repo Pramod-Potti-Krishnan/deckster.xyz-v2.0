@@ -600,3 +600,96 @@ export interface ChatCleanThreadProps {
   notes: readonly ChatCleanNote[]
   composer: ChatCleanComposerState
 }
+
+// ---------------------------------------------------------------------------
+// Piece 078 (NEXT_PUBLIC_STUDIO_BUSY_DRAFT, exact "true", default off):
+// Keep a second message as an unsent draft while busy or disconnected.
+// ---------------------------------------------------------------------------
+
+export const STUDIO_BUSY_DRAFT_FLAG = 'NEXT_PUBLIC_STUDIO_BUSY_DRAFT'
+export const BUSY_DRAFT_HINT = 'Draft only. Send when ready.'
+export const BUSY_DRAFT_SILENCE_NOTICE = 'No reply yet. Reconnect to check.'
+
+export function isStudioBusyDraftOn(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_BUSY_DRAFT === 'true'
+  } catch {
+    return false
+  }
+}
+
+export interface BusyDraftGateInput {
+  activeTurn: boolean
+  runningBuild: boolean
+  connected: boolean
+}
+
+/** Shared send gate used by both chat-input.tsx and preflightDirectorTurn in app/builder/page.tsx. */
+export function isBusyDraftSendBlocked(input: BusyDraftGateInput): boolean {
+  return Boolean(input.activeTurn || input.runningBuild || !input.connected)
+}
+
+const BUSY_DRAFT_COMPLETION_FRAME_TYPES = new Set<string>([
+  'chat_message',
+  'action_request',
+  'presentation_url',
+  'sync_response',
+  'session_directive',
+  'element_directive',
+])
+
+/** Piece 078: ignore ephemeral chat_messages and presentation_init as turn completion. */
+export function isBusyDraftReplyCompletion(message: { type?: unknown; payload?: unknown } | null | undefined): boolean {
+  if (!message || typeof message.type !== 'string') return false
+  if (message.type === 'presentation_init') return false
+  if (message.type === 'chat_message') {
+    const payload = message.payload as { ephemeral?: unknown } | null | undefined
+    if (payload?.ephemeral === true) return false
+  }
+  return BUSY_DRAFT_COMPLETION_FRAME_TYPES.has(message.type)
+}
+
+export function busyDraftScopeKey(accountId: string | null | undefined, sessionId: string | null | undefined): string | null {
+  const account = typeof accountId === 'string' ? accountId.trim() : ''
+  const session = typeof sessionId === 'string' ? sessionId.trim() : ''
+  if (!account || !session) return null
+  return `${account}\0${session}`
+}
+
+/** In-memory draft store keyed to (account, session) through reconnect; clears all drafts on account change. */
+export class BusyDraftStore {
+  private drafts = new Map<string, string>()
+  private activeAccount: string | null = null
+
+  setAccount(accountId: string | null | undefined): void {
+    const next = typeof accountId === 'string' && accountId.trim() ? accountId.trim() : null
+    if (this.activeAccount !== next) {
+      this.drafts.clear()
+      this.activeAccount = next
+    }
+  }
+
+  get(accountId: string | null | undefined, sessionId: string | null | undefined): string {
+    const account = typeof accountId === 'string' && accountId.trim() ? accountId.trim() : null
+    if (!account || this.activeAccount !== account) return ''
+    const key = busyDraftScopeKey(account, sessionId)
+    return key ? (this.drafts.get(key) ?? '') : ''
+  }
+
+  set(accountId: string | null | undefined, sessionId: string | null | undefined, draft: string): void {
+    this.setAccount(accountId)
+    const key = busyDraftScopeKey(accountId, sessionId)
+    if (!key) return
+    if (draft) this.drafts.set(key, draft)
+    else this.drafts.delete(key)
+  }
+
+  clearSession(accountId: string | null | undefined, sessionId: string | null | undefined): void {
+    const key = busyDraftScopeKey(accountId, sessionId)
+    if (key) this.drafts.delete(key)
+  }
+
+  clearAll(): void {
+    this.drafts.clear()
+  }
+}

@@ -55,6 +55,7 @@ import { StudioThemeMenu, type StudioThemeView, type StudioThemeMutationKind, ty
 import { keepPopupOpenForDropdownList, nextComposerPopup, type ComposerPopupId } from '@/lib/studio-composer-popups'
 import type { ComposerLibraryRequest } from '@/lib/studio-composer-popups'
 import { STUDIO_CHAT_CLEAN_ENABLED, CHAT_CLEAN_TEXTAREA_MIN_HEIGHT, type ChatCleanComposerProps } from '@/lib/studio-chat-clean' // CHAT-CLEAN (NEXT_PUBLIC_STUDIO_CHAT_CLEAN, default off)
+import { BUSY_DRAFT_HINT, isBusyDraftSendBlocked, isStudioBusyDraftOn } from '@/lib/studio-chat-clean'
 import { StudioChatCleanSendSide } from '@/components/builder/chat/studio-chat-clean' // CHAT-CLEAN
 import type { LevelPickerProps } from '@/components/builder/thinking-levels/level-picker' // THINKING-LEVELS
 import { useStudioChatCommands } from '@/components/builder/chat/studio-chat-commands' // CHAT-COMMANDS (NEXT_PUBLIC_STUDIO_CHAT_COMMANDS, default off)
@@ -91,6 +92,8 @@ export interface ChatInputProps {
   mentionSlides?: MentionSlide[]
   /** Turn gate: a user turn is awaiting the Director's reply. */
   awaitingReply?: boolean
+  /** Piece 078 (NEXT_PUBLIC_STUDIO_BUSY_DRAFT): a deck build is currently running. */
+  isBuildRunning?: boolean
   /** PASS2 composer copy: the session has a deck open (a presentation with slides). Read only for the placeholder wording. */
   deckOpen?: boolean
   /** Deliberate unlock (Esc) while awaiting a reply. */
@@ -170,6 +173,7 @@ export function ChatInput({
   onInputChange,
   mentionSlides,
   awaitingReply = false,
+  isBuildRunning = false,
   deckOpen = false,
   onStopAwaiting,
   onSubmit,
@@ -259,7 +263,19 @@ export function ChatInput({
     : failedUpload
       ? `${failedUpload.name} couldn't be uploaded — remove it or try again`
       : null
-  const isSendBlocked = Boolean(uploadBlockReason) || awaitingReply
+  const busyDraftOn = isStudioBusyDraftOn()
+  const busyDraftRunningBuild = Boolean(
+    isBuildRunning ||
+    isTemplateReuseRunning ||
+    chatClean?.composer.mode === 'running' ||
+    chatClean?.composer.mode === 'stopping',
+  )
+  const busyDraftBlocked = busyDraftOn && isBusyDraftSendBlocked({
+    activeTurn: awaitingReply,
+    runningBuild: busyDraftRunningBuild,
+    connected,
+  })
+  const isSendBlocked = Boolean(uploadBlockReason) || awaitingReply || busyDraftBlocked
   const isSubmitDisabled = (studio ? !user || isLoadingSession : !isReady) || !inputMessage.trim() || isSendBlocked
   const mentionMatch = studio && CHAT_MENTIONS && mentionSlides?.length ? /@([\w ]{0,30})$/.exec(inputMessage) : null
   const mentionSelecting = Boolean(mentionMatch && mentionSlides && filterMentionSlides(mentionSlides, mentionMatch[1] || '').length)
@@ -267,18 +283,24 @@ export function ChatInput({
     ? 'Authenticating…'
     : isLoadingSession
       ? 'Loading your conversation…'
-      : isTemplateReuseRunning
-        ? 'Director is working from your template'
-        : mentionSelecting
-          ? 'Enter or Tab selects a slide · Shift+Enter for a new line'
-          : awaitingReply
-            ? 'Director is replying · Esc to continue'
-            : uploadBlockReason
-              ? 'Send waits for attachments · Shift+Enter for a new line'
-              : 'Enter sends · Shift+Enter for a new line'
+      : busyDraftBlocked
+        ? BUSY_DRAFT_HINT
+        : isTemplateReuseRunning
+          ? 'Director is working from your template'
+          : mentionSelecting
+            ? 'Enter or Tab selects a slide · Shift+Enter for a new line'
+            : awaitingReply
+              ? 'Director is replying · Esc to continue'
+              : uploadBlockReason
+                ? 'Send waits for attachments · Shift+Enter for a new line'
+                : 'Enter sends · Shift+Enter for a new line'
   const composerConnection = isLoadingSession ? 'Loading session…' : connected ? 'Connected' : connecting ? 'Connecting…' : 'Disconnected'
 
   const guardedSubmit = (e?: React.FormEvent) => {
+    if (process.env.NEXT_PUBLIC_STUDIO_BUSY_DRAFT === 'true' && isSendBlocked) {
+      e?.preventDefault()
+      return
+    }
     if (stopCapabilityOn) {
       if (chatClean && chatClean.composer.sendMode === 'wait') { e?.preventDefault(); return }
     } else if (chatClean && chatClean.composer.sendMode !== 'message') { e?.preventDefault(); if (chatClean.composer.sendMode !== 'wait' && inputMessage.trim()) chatClean.onSendDirections(); return } // CHAT-CLEAN: while the build is held, Enter / Send carry the draft as new directions (resume with instructions, or the rebuild path); while rebuilding or resuming they wait
@@ -919,7 +941,7 @@ export function ChatInput({
       if (plain && key === 'Enter') { e.preventDefault(); guardedSubmit(); return } // CHAT-V2
       if (key === 'Escape') { if (awaitingReply) { e.preventDefault(); onStopAwaiting?.() } else if (pendingActionInput) { e.preventDefault(); onCancelAction() } } // CHAT-V2
     } // CHAT-V2
-    const v2Placeholder = chatCleanPlaceholder.placeholder ?? (!user ? "Authenticating..." : isLoadingSession ? "Loading..." : pausedInOtherTab ? "Open in another tab" : !connected && !connecting ? "Disconnected - send to reconnect" : connecting ? "Connecting..." : isTemplateReuseRunning ? "Director is working..." : awaitingReply ? "Director is replying… (Esc to type anyway)" : pendingActionInput ? "Type your changes... (ESC to cancel)" : CHAT_V2_WORDS.placeholder) // CHAT-V2: the base's words for each state; idle, the design's line
+    const v2Placeholder = busyDraftBlocked ? BUSY_DRAFT_HINT : (chatCleanPlaceholder.placeholder ?? (!user ? "Authenticating..." : isLoadingSession ? "Loading..." : pausedInOtherTab ? "Open in another tab" : !connected && !connecting ? "Disconnected - send to reconnect" : connecting ? "Connecting..." : isTemplateReuseRunning ? "Director is working..." : awaitingReply ? "Director is replying… (Esc to type anyway)" : pendingActionInput ? "Type your changes... (ESC to cancel)" : CHAT_V2_WORDS.placeholder)) // CHAT-V2: the base's words for each state; idle, the design's line
     const v2Themes = <>{themePresetsConfigurationError && <p role="status" data-studio-theme-config-error="true" className="studio-theme-note">{themePresetsConfigurationError}</p>}<StudioThemeMenu view={studioThemeView} onView={setStudioThemeView} onClose={() => setThemeOpen(false)} selection={buildTheme} presets={themePresets} presetsLoading={themePresetsLoading} presetsError={!!themePresetsError} themes={visibleSavedThemes} selectedId={selectedSavedThemeId} currentProfile={activeBuildThemeProfile} activeTheme={activeSavedTheme} standardTheme={standardTheme} onPreset={handlePresetChange} onSaved={handleSavedThemeChange} hex={brandHexDraft} onHex={handleBrandHexChange} locked={!user || isLoadingSession || templateSelectionLocked} lockReason={!user ? 'Sign in to choose a build theme.' : isLoadingSession ? 'Loading your conversation…' : templateSelectionLocked ? 'Build theme selection is locked for this deck.' : null} readBusy={studioThemeReadBusy} readFailed={!!studioThemeReadFailed} readEmpty={!!studioThemeReadOwned && studioThemeRead?.phase === 'loaded' && visibleSavedThemes.length === 0} onRefresh={() => void handleStudioThemeRefresh()} requestedTheme={requestedSavedTheme} name={saveThemeName} onName={(name) => { studioThemeDraft.current = { ...studioThemeDraft.current, name, epoch: studioThemeDraft.current.epoch + 1 }; setSaveThemeName(name) }} asStandard={saveAsStandard} onAsStandard={(asStandard) => { studioThemeDraft.current = { ...studioThemeDraft.current, asStandard, epoch: studioThemeDraft.current.epoch + 1 }; setSaveAsStandard(asStandard) }} mutation={ownedStudioThemeMutation} onSave={() => void handleSaveCurrentTheme()} onSetStandard={() => void handleSetStandardTheme()} onClearStandard={() => void handleClearStandardTheme()} onDelete={(id?: unknown) => void (typeof id === 'string' ? runStudioThemeMutation('delete', id) : handleDeleteSavedTheme())} {...(popupsV2 ? { dropdowns: true } : {})} simple /></> // CHAT-V2: the theme menu's own body, with the props the theme dropdown below gives it; CHAT-V2-FIX-M (PK-2012-P F7/F8): and `simple`, the short body (Deckster themes and My themes only)
     const v2ThemeMenuProps = { onKeyDownCapture: (event: React.KeyboardEvent) => { if (event.key === 'Tab') event.stopPropagation() }, 'data-studio-composer-menu': 'theme', 'data-studio-v4-chrome': process.env.NEXT_PUBLIC_STUDIO_V4_TOKENS === 'true' ? 'true' : undefined, 'data-studio-v4-type': process.env.NEXT_PUBLIC_STUDIO_V4_TYPE === 'true' ? 'true' : undefined, 'data-studio-v4-menu': 'theme', className: 'studio-theme-popover', ...(popupsV2 ? { 'data-studio-composer-dd': 'true', onEscapeKeyDown: keepPopupOpenForDropdownList } : {}) } // CHAT-V2: the theme dropdown's own attributes, as below
     const v2HasTemplates = Boolean((templateBuilderEnabled && onSelectTemplate) || onOpenComposerLibrary) // CHAT-V2: the template picker is offered when the toolbar offers it
@@ -927,9 +949,9 @@ export function ChatInput({
     const v2Drop = (files: File[]) => { handleDroppedFiles(files) } // CHAT-V2: a drop, as the base's drop handler takes it
     return <StudioChatV2Box rootProps={{ 'data-studio-v4-chrome': process.env.NEXT_PUBLIC_STUDIO_V4_TOKENS === 'true' ? 'true' : undefined, 'data-studio-v4-composer': 'true', 'data-studio-v4-type': process.env.NEXT_PUBLIC_STUDIO_V4_TYPE === 'true' ? 'true' : undefined, ...(popupsV2 ? { 'data-studio-composer-popups-v2': 'true' } : {}), ...(chatClean ? { 'data-studio-chat-clean-composer': chatClean.composer.mode, 'data-studio-chat-clean-research-on': researchEnabled || webSearchEnabled || knowledgeGraphEnabled ? 'true' : 'false' } : {}) }} // CHAT-V2
       above={<>{savedThemeRequestNotice && activeSavedThemeRequest ? <div data-studio-v4-saved-theme-notice={templateSelectionLocked ? "locked" : "unavailable"} role="status"><p>{savedThemeRequestNotice}</p><button type="button" aria-label="Dismiss saved theme notice" onClick={() => { setDismissedSavedThemeRequestKey(activeSavedThemeRequest.key); openedSavedThemeRequestRef.current = activeSavedThemeRequest.key; setRequestedSavedThemeId(null); setUnavailableSavedThemeRequest(null) }}>Dismiss</button></div> : null}{chatClean?.composer.context ? <div data-studio-chat-context="true" data-studio-chat-clean-context="true"><span>{chatClean.composer.context}</span></div> : null}{chatContextLabel ? <div data-studio-chat-context="true"><span aria-hidden="true" data-studio-chat-context-dot="true" /><span>{chatContextLabel}</span></div> : null}{pendingActionInput ? <div data-studio-composer-pending-action="true" className="mb-2 p-2 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg flex items-center justify-between"><div data-studio-v4-type-role="action-content" tabIndex={0} role="region" aria-label="Pending Director action" className="flex items-center gap-2"><span data-studio-v4-type-role="action-label" className="text-gray-700 dark:text-slate-200 font-medium text-xs">{pendingActionInput.action.label}</span><span data-studio-v4-type-role="action-helper" className="text-gray-500 dark:text-slate-400 text-[11px]">Type your input and press Enter</span></div><Button size="sm" variant="ghost" data-studio-v4-type-role="action-cancel" onClick={onCancelAction} className="h-5 text-[11px] text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 dark:bg-slate-700 px-1.5">Cancel</Button></div> : null}{isTemplateReuseRunning ? <div data-studio-v4-type-role="working-status" className="mb-2 inline-flex items-center gap-2 rounded-full border border-purple-200 bg-purple-50 px-2.5 py-1 text-[11px] font-medium text-purple-700 dark:border-purple-800 dark:bg-purple-950/30 dark:text-purple-300"><Loader2 className="h-3 w-3 animate-spin" />Director is working from your template</div> : null}{uploadBlockReason ? <div data-studio-v4-type-role="upload-status" role="status" aria-live="polite" className="mb-2 inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-[11px] font-medium">{pendingUpload ? <Loader2 className="h-3 w-3 animate-spin" /> : <AlertCircle className="h-3 w-3" />}{uploadBlockReason}</div> : null}{dropRefusalNotice}{StudioKnowledgeSearch ? <StudioKnowledgeSearch /> : null}{gdrive ? <GdriveChipsBar gdrive={gdrive} /> : null}</>} // CHAT-V2: what sits above the box today (the notices, the context lines, the pending action, the template and upload status, the search moment, the Drive chips)
-      text={inputMessage} onText={onInputChange} textareaRef={studio && composerTextareaRef ? attachStudioTextarea : (element) => { textareaRef.current = element }} placeholder={v2Placeholder} textareaDisabled={!user || isLoadingSession || isTemplateReuseRunning} textareaProps={chatCommands.textareaProps} onKeyDown={v2KeyDown} // CHAT-V2
+      text={inputMessage} onText={onInputChange} textareaRef={studio && composerTextareaRef ? attachStudioTextarea : (element) => { textareaRef.current = element }} placeholder={v2Placeholder} textareaDisabled={busyDraftOn ? (!user || isLoadingSession) : (!user || isLoadingSession || isTemplateReuseRunning)} textareaProps={chatCommands.textareaProps} onKeyDown={v2KeyDown} // CHAT-V2
       promptMenus={<>{v2Mention && mentionSlides ? <SlideMentionPopover slides={mentionSlides} query={v2Mention[1] || ''} onKeyboardSelect={() => textareaRef.current?.focus({ preventScroll: true })} onSelect={(slide) => onInputChange(`${inputMessage.slice(0, v2Mention.index)}${mentionToken(slide)} `)} /> : null}{chatCommands.menu}</>} // CHAT-V2
-      onSubmit={guardedSubmit} sendDisabled={isSubmitDisabled} sendGate={chatCleanSendGate} sendTitle={uploadBlockReason} loading={isLoadingSession} hint={chatClean?.composer.hint ?? null} // CHAT-V2
+      onSubmit={guardedSubmit} sendDisabled={isSubmitDisabled} sendGate={busyDraftBlocked ? {} : chatCleanSendGate} sendTitle={busyDraftBlocked ? BUSY_DRAFT_HINT : uploadBlockReason} loading={isLoadingSession} hint={busyDraftBlocked ? BUSY_DRAFT_HINT : (chatClean?.composer.hint ?? null)} // CHAT-V2
       stop={isTemplateReuseRunning ? { label: CHAT_V2_WORDS.stopTemplate, enabled: true, onStop: () => onCancelTemplateReuse?.() } : chatClean?.composer.showStop ? { label: CHAT_V2_WORDS.stop, enabled: chatClean.composer.stopEnabled, onStop: chatClean.onStop } : null} // CHAT-V2: Stop in Send's place while Maya builds (chat clean's stop) or while a template is reused
       theme={buildTheme.mode !== 'auto' ? { label: activeThemeLabel, color: chatV2ThemeColor(buildTheme, activeSavedTheme?.theme_payload), locked: templateSelectionLocked, sync: themeSyncStatus ?? 'idle', syncError: themeSyncError, onClear: () => { onActiveBuildThemeProfileChange?.(null); onBuildThemeChange({ mode: 'auto' }) } } : null} // CHAT-V2
       template={activeTemplate ? { name: activeTemplate.name, ready: activeTemplateReady, reason: activeTemplateReady ? null : templateGenerationUnavailableReason(activeTemplate), locked: templateSelectionLocked, onClear: () => onClearTemplate?.() } : null} // CHAT-V2
@@ -1242,6 +1264,8 @@ export function ChatInput({
                 ? "Loading..."
                 : pausedInOtherTab
                   ? "Open in another tab" // = SUPERSEDED_STATUS_TEXT (lib/studio-one-live-tab.ts), pinned by test-studio-one-live-tab
+                : busyDraftBlocked
+                  ? BUSY_DRAFT_HINT
                 : !connected && !connecting
                   ? "Disconnected - send to reconnect"
                   : connecting
@@ -1258,10 +1282,10 @@ export function ChatInput({
                         ? (deckOpen ? "Ask for a change, or describe a new deck…" : "What would you like to present?")
                         : "Message Director..."
             }
-            disabled={!user || isLoadingSession || isTemplateReuseRunning}
+            disabled={busyDraftOn ? (!user || isLoadingSession) : (!user || isLoadingSession || isTemplateReuseRunning)}
             className="w-full resize-none border-0 bg-transparent focus:ring-0 focus-visible:ring-0 focus-visible:ring-offset-0 px-3 pt-3 pb-14 min-h-[96px] max-h-[220px] text-xs placeholder:text-gray-400 dark:text-slate-500 overflow-y-auto dark:text-slate-100 dark:placeholder:text-slate-500"
             rows={1}
-            {...chatCleanPlaceholder /* CHAT-CLEAN */}
+            {...(busyDraftBlocked ? {} : chatCleanPlaceholder) /* CHAT-CLEAN */}
             {...chatCommands.textareaProps /* CHAT-COMMANDS: aria-controls / aria-activedescendant while a menu is open */}
           />
           </PromptRegion>
@@ -1638,15 +1662,15 @@ export function ChatInput({
               </button>
               </StudioComposerHint>
             ) : (
-              <StudioComposerHint enabled={studio} label={uploadBlockReason ?? "Send · Enter"}>
+              <StudioComposerHint enabled={studio} label={busyDraftBlocked ? BUSY_DRAFT_HINT : (uploadBlockReason ?? "Send · Enter")}>
               <button
                 data-studio-v4-send="true"
                 aria-label={studio ? "Send message" : undefined}
                 type="submit"
                 disabled={isSubmitDisabled}
-                title={uploadBlockReason ?? undefined}
+                title={busyDraftBlocked ? BUSY_DRAFT_HINT : (uploadBlockReason ?? undefined)}
                 aria-disabled={isSubmitDisabled}
-                {...chatCleanSendGate /* CHAT-CLEAN: while the build is held a typed draft can always go as directions (the reply gate does not apply to a resume) */}
+                {...(busyDraftBlocked ? {} : chatCleanSendGate) /* CHAT-CLEAN: while the build is held a typed draft can always go as directions (the reply gate does not apply to a resume) */}
                 className={`h-7 w-7 rounded-lg flex items-center justify-center transition-all ${
                   inputMessage.trim()
                     ? 'bg-purple-600 hover:bg-purple-700 text-white'
@@ -1670,7 +1694,7 @@ export function ChatInput({
       {voiceCall ? <VoiceCallButtons {...voiceCall} studio={studio} place="under" /> : null}{/* VOICE-CALL (NEXT_PUBLIC_STUDIO_VOICE_CALL_BUTTONS "b" / "c", the default): the Call and Video pills on their own row under the box ("c" right-aligned under Send); "a": null */}
       {studio && (
         <div data-studio-composer-part="footer">
-          {chatClean?.composer.hint ? <span data-studio-chat-clean-hint="true">{chatClean.composer.hint}</span> : null}{/* CHAT-CLEAN: the v3 hint while a build runs or is held; the stylesheet hides the base's hint beside it */}
+          {busyDraftBlocked ? <span data-studio-busy-draft-hint="true">{BUSY_DRAFT_HINT}</span> : chatClean?.composer.hint ? <span data-studio-chat-clean-hint="true">{chatClean.composer.hint}</span> : null}{/* CHAT-CLEAN: the v3 hint while a build runs or is held; the stylesheet hides the base's hint beside it */}
           <span>{composerHint}</span>
           {showConnectionStatus && <span data-studio-composer-part="connection" role="status">{composerConnection}</span>}
         </div>
