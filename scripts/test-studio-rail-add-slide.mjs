@@ -46,6 +46,7 @@ import { REPLACE_PICTURE_MARKER_RE } from './studio-replace-picture-strip.mjs' /
 import { stripBlockAViewerDiff } from './studio-block-a-strip.mjs' // LATER-CHANGES: registry read (BLOCK-A-JOIN): exact Piece 009 viewer hunks come out of the historical diff
 import { stripDialogFocus114Diff, stripDialogFocus114Later } from './studio-114-dialog-focus-strip.mjs' // LATER-CHANGES: registry read (PIECE-114-DIALOG-FOCUS): exact Piece 114 strip & CSS hunks come out of the historical diff
 import { stripSafeSlideMenu063Diff, stripSafeSlideMenu063Later } from './studio-063-safe-slide-menu-strip.mjs' // LATER-CHANGES: registry read (PIECE-063-SAFE-SLIDE-MENU): exact Piece 063 viewer & strip hunks come out of the historical diff
+import { stripTemplateGuard090Diff, stripTemplateGuard090Later } from './studio-090-template-guard-strip.mjs' // LATER-CHANGES: registry read (PIECE-090-TEMPLATE-GUARD): exact Piece 090 viewer hunks come out of the historical diff
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
 const nodeRequire = createRequire(path.join(repoRoot, 'package.json'))
@@ -392,7 +393,9 @@ function wiringChecks() {
     if (args[0] === 'diff' && !args.includes('-U0') && args.at(-1) === THUMB_CSS) { const raw = fs.readFileSync(path.join(repoRoot, THUMB_CSS), 'utf8'); return stripDialogFocus114Later(THUMB_CSS, raw) === baseSource(THUMB_CSS) ? '' : output } // LATER-CHANGES: registry read (PIECE-114-DIALOG-FOCUS): project Piece 114 studio-thumbnails.css hunks out of historical diff
     if (args[0] !== 'diff' || !args.includes('-U0') || args.at(-1) !== VIEWER) return output // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff
     const raw = fs.readFileSync(path.join(repoRoot, VIEWER), 'utf8') // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff
-    return stripBlockAViewerDiff(VIEWER, stripSafeSlideMenu063Later(VIEWER, raw), stripSafeSlideMenu063Diff(VIEWER, raw, output.split('\n'))).join('\n') // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Piece 063 & Block A Piece 009 viewer hunks out of historical diff
+    const rawNo090 = stripTemplateGuard090Later(VIEWER, raw) // LATER-CHANGES: registry read (PIECE-090-TEMPLATE-GUARD): project Piece 090 viewer hunks first
+    const linesNo090 = stripTemplateGuard090Diff(VIEWER, raw, output.split('\n')) // LATER-CHANGES: registry read (PIECE-090-TEMPLATE-GUARD): project Piece 090 viewer hunks first
+    return stripBlockAViewerDiff(VIEWER, stripSafeSlideMenu063Later(VIEWER, rawNo090), stripSafeSlideMenu063Diff(VIEWER, rawNo090, linesNo090)).join('\n') // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Piece 090, Piece 063 & Block A Piece 009 viewer hunks out of historical diff
   } // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff
   const gitBeforeRailCallTile = git // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
   if (baseViewer && baseStripText) {

@@ -28,6 +28,7 @@ import { SlideView, uploadedAgo, useTemplateWorkspaceRecords, useTemplateWorkspa
 import { STUDIO_TEMPLATE_MATCH_ENABLED } from '@/lib/studio-template-match' // STUDIO-TEMPLATE-MATCH
 import { useStudioTemplateGroupShown, useStudioTemplatePickerRequest } from '@/hooks/use-studio-template-match' // STUDIO-TEMPLATE-MATCH
 import { StudioTemplateMatchGroup } from '@/components/builder/studio-template-match-group' // STUDIO-TEMPLATE-MATCH
+import { isStudioTemplateGuardEnabled, TEMPLATE_GUARD_BLOCKED_GENERATION } from '@/lib/studio-template-guard'
 
 export interface StudioTemplatePickerProps {
   disabled?: boolean
@@ -103,6 +104,7 @@ function useComposerTemplates(listing: boolean) {
 }
 
 export function StudioTemplatePicker({ disabled, triggerClassName, labelClassName, portalContainer, onUploadTemplate, onSaveTemplate, saveTemplateDisabled, templateMode, onComposerTemplateAction, onOpenComposerLibrary }: StudioTemplatePickerProps) {
+  const templateGuardEnabled = isStudioTemplateGuardEnabled()
   const uid = useId()
   const userKey = useTemplateWorkspaceUserKey()
   const records = useTemplateWorkspaceRecords(userKey)
@@ -135,8 +137,8 @@ export function StudioTemplatePicker({ disabled, triggerClassName, labelClassNam
   const selectedKey = selectedComposer?.key ?? selected?.record.session_id
   const highlightedKey = visibleKeys.find(key => key === highlightId) ?? (query.trim() ? visibleKeys[0] : undefined)
   const caps = selected ? templateCapabilities(selected.snapshot.state) : { reuseAsIs: false, newTopic: false }
-  const effectiveMode = mode === 'new_topic' && !caps.newTopic && caps.reuseAsIs ? 'as_is' : mode
-  const canStart = Boolean(selected?.start) && (effectiveMode === 'new_topic' ? caps.newTopic : caps.reuseAsIs)
+  const effectiveMode = templateGuardEnabled ? 'as_is' : (mode === 'new_topic' && !caps.newTopic && caps.reuseAsIs ? 'as_is' : mode)
+  const canStart = Boolean(selected?.start) && (effectiveMode === 'new_topic' ? !templateGuardEnabled && caps.newTopic : caps.reuseAsIs)
   const composerActions = composerTemplateActions({ ditto: COMPOSER_DITTO_ENABLED, newTopic: COMPOSER_NEW_TOPIC_ENABLED })
   const library = templateLibraryTarget({ composerLibrary: Boolean(onOpenComposerLibrary), templatesPage: TEMPLATES_PAGE_ENABLED })
   const listedCount = composerRows.length + entries.length
@@ -162,6 +164,7 @@ export function StudioTemplatePicker({ disabled, triggerClassName, labelClassNam
   }
   const optionId = (id: string) => `${uid}-opt-${id}`
   const start = async () => {
+    if (templateGuardEnabled && effectiveMode !== 'as_is') { setMessage(TEMPLATE_GUARD_BLOCKED_GENERATION); return }
     if (!selected?.start || !canStart) return
     setMessage(await selected.start(effectiveMode))
   }
@@ -180,7 +183,7 @@ export function StudioTemplatePicker({ disabled, triggerClassName, labelClassNam
       <PopoverContent portalContainer={portalContainer ?? undefined} align="center" sideOffset={8} data-studio-v4-shell="true" data-studio-template-picker="true" className="stw-picker stw-tokens"
         onOpenAutoFocus={event => { event.preventDefault(); document.getElementById(`${uid}-search`)?.focus() }}>
         <div className="stw-picker-main">
-          {STUDIO_TEMPLATE_MATCH_ENABLED && <StudioTemplateMatchGroup onDone={() => setOpen(false)} />}{/* STUDIO-TEMPLATE-MATCH: "Use with this deck" on top of today's list; off, or with no match, never drawn */}
+          {STUDIO_TEMPLATE_MATCH_ENABLED && !templateGuardEnabled && <StudioTemplateMatchGroup onDone={() => setOpen(false)} />}{/* STUDIO-TEMPLATE-MATCH: "Use with this deck" on top of today's list; off, or with no match, never drawn */}
           <div className="stw-picker-head">
             <div>
               <h3>{studioTemplateGroupShown ? 'Start a new presentation ' : 'Start from a template '}<span>{listedCount}</span></h3>{/* STUDIO-TEMPLATE-MATCH: with the group above, today's list is headed "Start a new presentation" (its line below, "Creates a new presentation.", is today's) */}
@@ -263,7 +266,7 @@ export function StudioTemplatePicker({ disabled, triggerClassName, labelClassNam
               {library === 'page' && <Link href="/studio/templates" prefetch={false}><LayoutTemplate />Template library</Link>}
               {onUploadTemplate && <button type="button" onClick={() => { setOpen(false); onUploadTemplate() }}><Upload />Upload a template (.pptx)</button>}
             </div>
-            {(onSaveTemplate !== undefined || templateMode) && (
+            {!templateGuardEnabled && (onSaveTemplate !== undefined || templateMode) && (
               <div className="stw-picker-links">
                 {onSaveTemplate !== undefined && <button type="button" disabled={!onSaveTemplate || saveTemplateDisabled} onClick={() => { setOpen(false); onSaveTemplate?.() }}><Save />Save this deck as a template</button>}
                 {templateMode && <button type="button" disabled={!templateMode.available && !templateMode.on} onClick={() => { setOpen(false); templateMode.toggle() }}><Sparkles />{templateMode.on ? 'Exit Template Mode' : 'Template Mode'}</button>}
@@ -292,6 +295,7 @@ function ComposerPreview({ row }: { row: ComposerRow }) {
 }
 
 function Preview({ entry, mode, onMode }: { entry: Entry; mode: 'new_topic' | 'as_is'; onMode: (mode: 'new_topic' | 'as_is') => void }) {
+  const templateGuardEnabled = isStudioTemplateGuardEnabled()
   const { state, fixture } = entry.snapshot
   const counts = templateWorkspaceCounts(state)
   const caps = templateCapabilities(state)
@@ -299,7 +303,7 @@ function Preview({ entry, mode, onMode }: { entry: Entry; mode: 'new_topic' | 'a
   const minis = (state.ready?.representatives.map(rep => rep.slide_index) ?? [1, 2, 3, 4]).filter(i => i > 0 && i < total).slice(0, 4)
   const description = state.status === 'ready'
     ? `Your uploaded deck, locked into ${state.ready?.layoutCount ?? 0} layouts. Fonts, colours and logo stay exactly as designed.${counts.kept ? ` ${counts.kept} slide${counts.kept === 1 ? ' is' : 's are'} kept as-is.` : ''}`
-    : state.deck ? `Locking ${counts.done} of ${counts.total} slides. Reuse as-is works now; New topic opens when every slide is locked.`
+    : state.deck ? (templateGuardEnabled ? `Locking ${counts.done} of ${counts.total} slides. Reuse as-is works now.` : `Locking ${counts.done} of ${counts.total} slides. Reuse as-is works now; New topic opens when every slide is locked.`)
       : 'Still converting. It appears here as soon as the as-is deck is ready.'
   return (
     <>
@@ -309,9 +313,9 @@ function Preview({ entry, mode, onMode }: { entry: Entry; mode: 'new_topic' | 'a
       <p>{description}</p>
       <span className="eyebrow" style={{ marginTop: 2 }}>How to use it</span>
       <div role="radiogroup" aria-label="How to use it" style={{ display: 'grid', gap: 6 }}>
-        <button type="button" role="radio" className="stw-radio" aria-checked={mode === 'new_topic' && caps.newTopic} disabled={!caps.newTopic} onClick={() => onMode('new_topic')}>
+        {!templateGuardEnabled && <button type="button" role="radio" className="stw-radio" aria-checked={mode === 'new_topic' && caps.newTopic} disabled={!caps.newTopic} onClick={() => onMode('new_topic')}>
           <span className="ring" /><span><b>New topic</b>{caps.newTopic ? 'Tell Director what the deck is about; it writes into these layouts.' : 'Opens when every slide is locked.'}</span>
-        </button>
+        </button>}
         <button type="button" role="radio" className="stw-radio" aria-checked={mode === 'as_is' && caps.reuseAsIs} disabled={!caps.reuseAsIs} onClick={() => onMode('as_is')}>
           <span className="ring" /><span><b>Reuse as-is</b>Copy the deck exactly, then edit it yourself.</span>
         </button>

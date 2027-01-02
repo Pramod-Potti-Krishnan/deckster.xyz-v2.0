@@ -142,6 +142,7 @@ import { TemplatePickerContent } from './builder/template-picker'
 import type { ComposerLibraryRequest } from '@/lib/studio-composer-popups'
 import type { TemplateBlueprint, TemplateSelection, TemplateSnapshot } from '@/hooks/use-templates'
 import { getTemplateSaveGate } from '@/lib/template-save-gate'
+import { isStudioTemplateGuardEnabled } from '@/lib/studio-template-guard'
 import {
   LAYOUT_SERVICE_COMMANDS,
   getCommandType,
@@ -1162,6 +1163,7 @@ export function PresentationViewer({
   const approvedPresentationUrl = !LAYOUT_URL_CONFIG_ERROR && viewerUrlDecision.status === 'allowed'
     ? viewerUrlDecision.url
     : null
+  const templateGuardEnabled = isStudioTemplateGuardEnabled()
   const templateSaveGate = getTemplateSaveGate({
     templateBuilderEnabled,
     sessionId,
@@ -4980,6 +4982,7 @@ export function PresentationViewer({
         )
 
         const safeSlideMenuToolbarEnabled = process.env.NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED === 'true'
+        const templateGuardToolbarEnabled = process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_GUARD_V1 === 'true'
         // PASS2 #5: with the flag on (normal Studio viewer) Present closes the authoring strip instead of sitting in the slide footer.
         const presentInStrip = studioToolbarCleanup && !isFullscreen
         const presentBlocked = buildMutating && !isFullscreen
@@ -5102,7 +5105,7 @@ export function PresentationViewer({
               {/* Template — "Save as Template" (Template Builder). Enabled once a
                   deck exists and we know the WS session to snapshot. */}
               {/* PASS2-PK-FOUR item 4 (NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE, default off): Template ▾ moves next to Theme, below. */}
-              {studioShell && process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE === 'true' ? null : templateBuilderEnabled ? (
+              {studioShell && process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE === 'true' ? null : templateBuilderEnabled && (!templateGuardToolbarEnabled || templateIngestEnabled) ? (
                 reasonWrap(<DropdownMenu
                   open={toolbarTemplateMenuOpen && !buildMutating}
                   onOpenChange={(open) => {
@@ -5124,19 +5127,19 @@ export function PresentationViewer({
                   </DropdownMenuTrigger>
                   <DropdownMenuPortal container={toolbarDropdownPortalContainer}>
                     <DropdownMenuContent data-studio-authoring-menu={studioShell && !isFullscreen ? "template" : undefined} data-studio-v4-shell={studioShell && isFullscreen ? "true" : undefined} data-studio-presentation-popup={studioShell && isFullscreen ? "true" : undefined} align="center" sideOffset={8} className="w-56 p-1">
-                      {studioShell && studioWorkflowRequest?.action === 'templates' && studioWorkflowRequest.itemId && templateSelectionLocked && <p className="px-2 py-2 text-xs leading-relaxed text-muted-foreground" role="status">The library selection has not been applied. Template selection is locked for this deck.</p>}
-                      <DropdownMenuItem
+                      {!templateGuardToolbarEnabled && studioShell && studioWorkflowRequest?.action === 'templates' && studioWorkflowRequest.itemId && templateSelectionLocked && <p className="px-2 py-2 text-xs leading-relaxed text-muted-foreground" role="status">The library selection has not been applied. Template selection is locked for this deck.</p>}
+                      {!templateGuardToolbarEnabled && <DropdownMenuItem
                         disabled={!canSaveTemplate}
                         title={buildMutating ? BUILD_MUTATING_REASON
                           : studioPartialArtifact ? 'Available when this deck is complete'
                           : !canSaveTemplate && templateSaveGate.disabledReason ? templateSaveGate.disabledReason.replace(/_/g, ' ') : undefined}
                         className="cursor-pointer gap-2"
-                        onClick={() => { if (isBuildMutatingRef.current) return; setShowTemplateSave(true) }}
+                        onClick={() => { if (isBuildMutatingRef.current || templateGuardToolbarEnabled) return; setShowTemplateSave(true) }}
                       >
                         <Save className="h-4 w-4 text-gray-600" />
                         <span>Save Template</span>
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
+                      </DropdownMenuItem>}
+                      {!templateGuardToolbarEnabled && <DropdownMenuItem
                         disabled={(!templateModeAvailable && !templateModeOn) || (buildMutating && !templateModeOn)}
                         className="cursor-pointer gap-2"
                         onClick={() => {
@@ -5153,9 +5156,9 @@ export function PresentationViewer({
                         {!templateModeAvailable && !templateModeOn && (
                           <span className="text-xs text-muted-foreground">Select template</span>
                         )}
-                      </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuSub
+                      </DropdownMenuItem>}
+                      {!templateGuardToolbarEnabled && <DropdownMenuSeparator />}
+                      {!templateGuardToolbarEnabled && <DropdownMenuSub
                         open={toolbarTemplatePickerOpen && !buildMutating}
                         onOpenChange={(open) => { if (open && isBuildMutatingRef.current) return; setToolbarTemplatePickerOpen(open) }}
                       >
@@ -5183,10 +5186,10 @@ export function PresentationViewer({
                             }}
                           />
                         </DropdownMenuSubContent>
-                      </DropdownMenuSub>
+                      </DropdownMenuSub>}
                       {templateIngestEnabled && (
                         <>
-                          <DropdownMenuSeparator />
+                          {!templateGuardToolbarEnabled && <DropdownMenuSeparator />}
                           {/* Template Ingest (C-7): convert an uploaded deck into a template */}
                           <DropdownMenuItem
                             disabled={buildMutating}
@@ -5205,7 +5208,7 @@ export function PresentationViewer({
                     </DropdownMenuContent>
                   </DropdownMenuPortal>
                 </DropdownMenu>, 'template', 'Template')
-              ) : studioToolbarCleanup ? null : (
+              ) : templateGuardToolbarEnabled || studioToolbarCleanup ? null : (
                 <button
                   disabled
                   className={cn(toolbarButtonClass, "text-slate-400 dark:text-slate-500 cursor-not-allowed")}
@@ -5241,8 +5244,8 @@ export function PresentationViewer({
                   labelClassName={toolbarLabelClass}
                   portalContainer={toolbarDropdownPortalContainer}
                   onUploadTemplate={templateIngestEnabled ? () => { if (isBuildMutatingRef.current) return; setShowTemplateIngest(true) } : undefined}
-                  onSaveTemplate={templateBuilderEnabled ? (canSaveTemplate ? () => { if (isBuildMutatingRef.current) return; setShowTemplateSave(true) } : null) : undefined}
-                  templateMode={templateBuilderEnabled ? { on: templateModeOn, available: templateModeAvailable, toggle: () => { if (!templateModeOn && isBuildMutatingRef.current) return; viewerInteractionIntentRef.current += 1; onTemplateModeChange?.(!templateModeOn) } } : null}
+                  onSaveTemplate={!templateGuardToolbarEnabled && templateBuilderEnabled ? (canSaveTemplate ? () => { if (isBuildMutatingRef.current) return; setShowTemplateSave(true) } : null) : undefined}
+                  templateMode={!templateGuardToolbarEnabled && templateBuilderEnabled ? { on: templateModeOn, available: templateModeAvailable, toggle: () => { if (!templateModeOn && isBuildMutatingRef.current) return; viewerInteractionIntentRef.current += 1; onTemplateModeChange?.(!templateModeOn) } } : null}
                   onComposerTemplateAction={onComposerTemplateAction ? (request) => { if (isBuildMutatingRef.current) return; onComposerTemplateAction(request) } : undefined}
                   onOpenComposerLibrary={onOpenComposerLibrary ? () => { if (isBuildMutatingRef.current) return; onOpenComposerLibrary() } : undefined}
                 />, 'template', 'Template')}
@@ -5840,7 +5843,7 @@ export function PresentationViewer({
       />
 
       {/* Save as Template (Template Builder) */}
-      <TemplateSaveDialog
+      {!templateGuardEnabled && <TemplateSaveDialog
         open={showTemplateSave && !buildMutating}
         onOpenChange={(open) => { if (open && isBuildMutatingRef.current) return; setShowTemplateSave(open) }}
         sessionId={sessionId ?? null}
@@ -5848,7 +5851,7 @@ export function PresentationViewer({
         sourcePresentationId={templateModeOn ? null : resolvedTemplateSavePresentationId}
         onSavedTemplate={onSelectTemplate}
         onTemplateOptimizationFailed={onTemplateOptimizationFailed}
-      />
+      />}
 
       {/* Upload presentation → template (Template Ingest, C-7) */}
       {templateIngestEnabled && (

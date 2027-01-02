@@ -35,6 +35,7 @@ import {
 } from '@/hooks/use-templates'
 import { STUDIO_TEMPLATE_MATCH_ENABLED } from '@/lib/studio-template-match' // STUDIO-TEMPLATE-MATCH
 import { StudioTemplateAutoApplyCheck } from '@/components/builder/studio-template-auto-apply-check' // STUDIO-TEMPLATE-MATCH
+import { isStudioTemplateGuardEnabled, TEMPLATE_GUARD_BLOCKED_GENERATION, TEMPLATE_GUARD_EMPTY_SAVED } from '@/lib/studio-template-guard'
 
 type TemplatePickerMode = 'generation' | 'review'
 const STUDIO_SHELL = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
@@ -129,6 +130,7 @@ export function TemplatePickerContent({
   dropdowns,
 }: TemplatePickerContentProps) {
   const { toast } = useToast()
+  const templateGuardEnabled = isStudioTemplateGuardEnabled()
   const { listTemplates, loading, reoptimizeTemplate, watchTemplateStatus } = useTemplates()
   const [templates, setTemplates] = useState<SavedTemplate[] | null>(null)
   const [query, setQuery] = useState('')
@@ -309,6 +311,13 @@ export function TemplatePickerContent({
   })
 
   const handleTemplateClick = (template: SavedTemplate) => {
+    if (templateGuardEnabled && mode === 'generation') {
+      toast({
+        title: 'Template unavailable',
+        description: TEMPLATE_GUARD_BLOCKED_GENERATION,
+      })
+      return
+    }
     const ready = isTemplateGenerationReady(template)
     if (mode === 'generation' && !ready) {
       const status = templateGenerationStatus(template)
@@ -417,18 +426,19 @@ export function TemplatePickerContent({
     const composerOptions: ThemeDropdownOption[] = (composer?.templates ?? []).map(template => ({ id: `${COMPOSER_OPTION}${template.id}`, name: displayName(template.name), hint: template.name,
       swatches: [], current: false, sub: `${composerTemplateSlideCount(template)} slides`, search: template.name }))
     // A locked deck still offers the composer templates (each one opens a new deck, as in the library dialog), but no saved ones.
-    const savedOptions = dropdowns.savedTemplates && !(composer && dropdowns.locked) ? mine : []
-    const myOptions = composer ? [...composerOptions, ...savedOptions] : mine
+    const savedOptions = !templateGuardEnabled && dropdowns.savedTemplates && !(composer && dropdowns.locked) ? mine : []
+    const myOptions = composer ? [...composerOptions, ...savedOptions] : savedOptions
     const chosen = composer?.templates?.find(template => template.id === composer.chosenId) ?? null
     const chooseMine = (id: string) => {
       if (composer && composerOptions.some(option => option.id === id)) composer.onChoose(id.slice(COMPOSER_OPTION.length))
       else { composer?.onChoose(null); choose(id) }
     }
     // Why "My templates" is empty, if it is. With the composer library: signed out, failed, still loading, or nothing uploaded yet.
-    const savedPending = dropdowns.savedTemplates && !dropdowns.locked && templates === null && !listError
+    const savedPending = !templateGuardEnabled && dropdowns.savedTemplates && !dropdowns.locked && templates === null && !listError
     const composerState = !composer || myOptions.length > 0 ? null : !composer.userId ? 'signed-out' as const
       : composer.templates === null && composer.error ? 'failed' as const : composer.templates === null || savedPending ? 'loading' as const : 'empty' as const
-    const myEmpty = !composer ? (dropdowns.savedTemplates && templates !== null && templates.length === 0 && !listError ? SAVED_TEMPLATES_EMPTY : null)
+    const emptySavedMessage = templateGuardEnabled ? TEMPLATE_GUARD_EMPTY_SAVED : SAVED_TEMPLATES_EMPTY
+    const myEmpty = !composer ? (dropdowns.savedTemplates && templates !== null && templates.length === 0 && !listError ? emptySavedMessage : null)
       : composerState === 'signed-out' ? 'Sign in to see your templates.'
         : composerState === 'failed' ? `Your templates could not be loaded: ${composer.error} Use Refresh to try again.`
           : composerState === 'loading' ? 'Loading your templates…'
@@ -466,7 +476,7 @@ export function TemplatePickerContent({
         {refreshButton}
         <button type="button" className="stcd-icon-button" data-studio-template-action="close" aria-label="Close template options" onClick={dropdowns.onClose}><X size={14} aria-hidden="true" /></button>
       </div>
-      {STUDIO_TEMPLATE_MATCH_ENABLED && <StudioTemplateAutoApplyCheck />}{/* STUDIO-TEMPLATE-MATCH (NEXT_PUBLIC_STUDIO_TEMPLATE_MATCH, default off): the one check at the top of the pop-up, "Use my best-matching template", ticked by default; off, never drawn */}
+      {STUDIO_TEMPLATE_MATCH_ENABLED && !templateGuardEnabled && <StudioTemplateAutoApplyCheck />}{/* STUDIO-TEMPLATE-MATCH (NEXT_PUBLIC_STUDIO_TEMPLATE_MATCH, default off): the one check at the top of the pop-up, "Use my best-matching template", ticked by default; off, never drawn */}
       {!composer && dropdowns.savedTemplates && <>
       {dropdowns.locked && <p className="stcd-note">Template selection is locked for this deck.</p>}
       {decksterField}
@@ -508,7 +518,7 @@ export function TemplatePickerContent({
           </div>
         })}
       </div>}
-      {dropdowns.savedTemplates && <p className="stcd-hint">{mode === 'review' ? 'Review does not start generation.' : 'Readiness and build locks still apply.'}</p>}
+      {dropdowns.savedTemplates && !templateGuardEnabled && <p className="stcd-hint">{mode === 'review' ? 'Review does not start generation.' : 'Readiness and build locks still apply.'}</p>}
       <div className="stcd-footer">
         {library === 'dialog' && <button type="button" data-studio-template-action="library" onClick={dropdowns.onLibrary}>Template library <ArrowRight size={12} aria-hidden="true" /></button>}
         {library === 'page' && <Link href="/studio/templates" data-studio-template-action="library" onClick={dropdowns.onClose}>Template library <ArrowRight size={12} aria-hidden="true" /></Link>}
@@ -541,8 +551,8 @@ export function TemplatePickerContent({
         const content = standalone ? <button type="button" className="stp-main" aria-disabled={mode === 'generation' && !ready} onClick={() => handleTemplateClick(template)}>{row(template)}</button> : <DropdownMenuItem className="stp-main" aria-disabled={mode === 'generation' && !ready} onSelect={event => { if (mode === 'generation' && !ready) event.preventDefault() }} onClick={() => handleTemplateClick(template)}>{row(template)}</DropdownMenuItem>
         const retry = <><RotateCw size={12} />{retryingId === template.id ? 'Requesting…' : 'Retry optimization'}</>
         return <div key={template.id} className="stp-card" data-preferred={template.id === preferredTemplateId ? 'true' : undefined}>{content}{(status === 'failed' || status === 'needs_cleanup') && <div className="stp-recovery">{standalone ? <button type="button" className="stp-retry" disabled={Boolean(retryingId)} onClick={() => void retryNative(template)}>{retry}</button> : <DropdownMenuItem className="stp-retry" disabled={Boolean(retryingId)} onSelect={event => { event.preventDefault(); void retryNative(template) }}>{retry}</DropdownMenuItem>}</div>}</div>
-      }) : <div className="stp-empty"><LayoutTemplate size={22} /><strong>{query ? 'No matching templates' : 'Your best stories belong here.'}</strong><p>{query ? 'Try another name or description, or clear the search above.' : 'Build a deck and use Save as Template to create a reusable story.'}</p></div>}</div>
-      <div className="stp-footer"><span>{mode === 'review' ? 'Review does not start generation.' : 'Readiness and build locks still apply.'}</span><Link href="/studio/templates">Open full library</Link></div>
+      }) : <div className="stp-empty"><LayoutTemplate size={22} /><strong>{query ? 'No matching templates' : templateGuardEnabled ? TEMPLATE_GUARD_EMPTY_SAVED : 'Your best stories belong here.'}</strong>{query ? <p>Try another name or description, or clear the search above.</p> : templateGuardEnabled ? null : <p>Build a deck and use Save as Template to create a reusable story.</p>}</div>}</div>
+      <div className="stp-footer">{!templateGuardEnabled && <span>{mode === 'review' ? 'Review does not start generation.' : 'Readiness and build locks still apply.'}</span>}<Link href="/studio/templates">Open full library</Link></div>
     </section>
   }
 
@@ -556,7 +566,7 @@ export function TemplatePickerContent({
         </div>
       ) : !templates || templates.length === 0 ? (
         <div className="px-2 py-3 text-sm text-gray-500">
-          No saved templates yet. Build a deck and use “Save as Template”.
+          {templateGuardEnabled ? TEMPLATE_GUARD_EMPTY_SAVED : 'No saved templates yet. Build a deck and use “Save as Template”.'}
         </div>
       ) : (
         templates.map((t) => {
@@ -709,6 +719,9 @@ export function TemplatePicker({ onSelect, disabled, selectionLocked = false, mo
   // Without the composer's V2 flag nothing is passed in: the open-state is the picker's own, as before.
   const open = controlledOpen ?? ownOpen
   const setOpen = controlledOpen === undefined ? setOwnOpen : (next: boolean) => onOpenChange?.(next)
+  const templateGuardEnabled = isStudioTemplateGuardEnabled()
+  if (templateGuardEnabled && !onOpenLibrary && !onComposerAction) return null
+  const effectiveShowSavedTemplates = templateGuardEnabled ? false : showSavedTemplates
 
   return (
     <DropdownMenu open={open} onOpenChange={setOpen}>
@@ -732,7 +745,7 @@ export function TemplatePicker({ onSelect, disabled, selectionLocked = false, mo
             // Native Tab traversal inside the form-like popup must run before Radix menu key handling (as in the theme popup).
             if (event.key === 'Tab') event.stopPropagation()
           }}>
-          <ComposerTemplatePopupBody onSelect={onSelect} open={open} mode={mode} showSavedTemplates={showSavedTemplates} selectionLocked={selectionLocked}
+          <ComposerTemplatePopupBody onSelect={onSelect} open={open} mode={mode} showSavedTemplates={effectiveShowSavedTemplates} selectionLocked={selectionLocked}
             selectedTemplateId={selectedTemplateId} onClose={() => setOpen(false)} onOpenLibrary={onOpenLibrary} onComposerAction={onComposerAction} composerUserId={composerUserId} />
         </DropdownMenuContent>
       ) : (
@@ -740,8 +753,8 @@ export function TemplatePicker({ onSelect, disabled, selectionLocked = false, mo
         {onOpenLibrary && <DropdownMenuItem onSelect={() => { setOpen(false); onOpenLibrary() }}>
           <LayoutTemplate className="mr-2 h-4 w-4" /> Template library
         </DropdownMenuItem>}
-        {onOpenLibrary && showSavedTemplates && <DropdownMenuSeparator />}
-        {showSavedTemplates && (selectionLocked && onOpenLibrary
+        {onOpenLibrary && effectiveShowSavedTemplates && <DropdownMenuSeparator />}
+        {effectiveShowSavedTemplates && (selectionLocked && onOpenLibrary
           ? <DropdownMenuItem disabled>Template selection is locked for this deck</DropdownMenuItem>
           : <TemplatePickerContent onSelect={onSelect} isOpen={open} mode={mode} />)}
       </DropdownMenuContent>

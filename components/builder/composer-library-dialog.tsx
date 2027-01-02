@@ -57,9 +57,11 @@ export function ComposerLibraryDialog({ open, onOpenChange, request = null, onRe
   const [file, setFile] = useState<File | null>(null)
   const [newBrief, setNewBrief] = useState('')
   const [newTopicTemplateId, setNewTopicTemplateId] = useState<string | null>(null)
+  const templateGuardEnabled = process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_GUARD_V1 === 'true'
+  const templateGuardBlockedMsg = "You can't start a new deck from this template."
   const longBriefEnabled = process.env.NEXT_PUBLIC_COMPOSER_LONG_BRIEF_ENABLED === 'true'
-  const newTopicEnabled = process.env.NEXT_PUBLIC_COMPOSER_STAGE1B_NEW_TOPIC_ENABLED === 'true'
-  const dittoEnabled = process.env.NEXT_PUBLIC_COMPOSER_STAGE1B_DITTO_ENABLED === 'true'
+  const newTopicEnabled = !templateGuardEnabled && process.env.NEXT_PUBLIC_COMPOSER_STAGE1B_NEW_TOPIC_ENABLED === 'true'
+  const dittoEnabled = !templateGuardEnabled && process.env.NEXT_PUBLIC_COMPOSER_STAGE1B_DITTO_ENABLED === 'true'
   // NEXT_PUBLIC_STUDIO_COMPOSER_JOB_RECOVERY (exact "true", default off). Off: `recovery` stays null, no record gains `retry`, nothing below runs.
   const jobRecoveryEnabled = process.env.NEXT_PUBLIC_STUDIO_COMPOSER_JOB_RECOVERY === 'true'
   const [recovery, setRecovery] = useState<ComposerJobRecovery | null>(null)
@@ -189,6 +191,10 @@ export function ComposerLibraryDialog({ open, onOpenChange, request = null, onRe
   }
 
   const useTemplate = (template: ComposerTemplate, brief?: string) => {
+    if (templateGuardEnabled && brief !== undefined) {
+      setError(templateGuardBlockedMsg)
+      return
+    }
     if (!userId || busy) return
     if (brief !== undefined && !composerBriefLengthValid(brief, longBriefEnabled)) {
       setError(composerBriefLimitMessage(longBriefEnabled))
@@ -211,6 +217,10 @@ export function ComposerLibraryDialog({ open, onOpenChange, request = null, onRe
 
   // Stage 1B G3: rebuild the deck from the template's own content (zero model calls on the backend).
   const rebuildTemplate = (template: ComposerTemplate) => {
+    if (templateGuardEnabled) {
+      setError(templateGuardBlockedMsg)
+      return
+    }
     if (!userId || busy) return
     void run(async signal => {
       setProgress('Preparing a new deck…')
@@ -240,6 +250,10 @@ export function ComposerLibraryDialog({ open, onOpenChange, request = null, onRe
     if (!pickedRequest) return
     setPickedRequest(null)
     const { action, template } = pickedRequest
+    if (templateGuardEnabled && action !== 'use') {
+      setError(templateGuardBlockedMsg)
+      return
+    }
     if (action === 'use') useTemplate(template)
     else if (action === 'ditto' && dittoEnabled) rebuildTemplate(template)
     else if (action === 'new-topic' && newTopicEnabled && !busy && userId) { setNewTopicTemplateId(template.id); setNewBrief(''); setError(null) }
@@ -252,6 +266,10 @@ export function ComposerLibraryDialog({ open, onOpenChange, request = null, onRe
   const retryable = (retry: ComposerRetryAction | null) => retry?.action === 'upload' ? !!file && file === uploadRetryFile.current
     : retry?.action === 'ditto' ? dittoEnabled : retry?.action === 'new-topic' ? newTopicEnabled : retry?.action === 'use'
   const retryJob = (retry: ComposerRetryAction) => {
+    if (templateGuardEnabled && (retry.action === 'ditto' || retry.action === 'new-topic')) {
+      setError(templateGuardBlockedMsg)
+      return
+    }
     if (retry.action === 'upload') upload()
     else if (retry.action === 'ditto') rebuildTemplate(retry.template)
     else useTemplate(retry.template, retry.action === 'new-topic' ? retry.brief : undefined)

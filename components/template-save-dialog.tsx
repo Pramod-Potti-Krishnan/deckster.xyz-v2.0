@@ -20,6 +20,11 @@ import { useToast } from '@/hooks/use-toast'
 import { mergeTemplateRetryAcknowledgement } from '@/lib/template-retry-acknowledgement'
 import { templateSaveReason } from '@/lib/studio-template-save-reasons'
 import {
+  isStudioTemplateGuardEnabled,
+  TEMPLATE_GUARD_SAVE_CLOSED_CODE,
+  TEMPLATE_GUARD_SAVE_UNAVAILABLE,
+} from '@/lib/studio-template-guard'
+import {
   isTemplateGenerationReady,
   templateGenerationStatus,
   useTemplates,
@@ -81,7 +86,8 @@ export function TemplateSaveDialog({
   onTemplateOptimizationFailed,
 }: TemplateSaveDialogProps) {
   const { toast } = useToast()
-  const { reoptimizeTemplate, saveTemplate, getTemplate, loading, watchTemplateStatus } = useTemplates()
+  const { reoptimizeTemplate, saveTemplate, getTemplate, loading, watchTemplateStatus, lastErrorRef } = useTemplates()
+  const templateGuardEnabled = isStudioTemplateGuardEnabled()
   const [name, setName] = useState('')
   const [trackedTemplate, setTrackedTemplate] = useState<SaveTemplateResult | null>(null)
   const stopStatusPollingRef = useRef<(() => void) | null>(null)
@@ -344,6 +350,7 @@ export function TemplateSaveDialog({
   }
 
   const handleSave = async () => {
+    if (isStudioTemplateGuardEnabled()) return
     if (STUDIO_TEMPLATE_FLOW && (!studioMountedRef.current || studioOwnerRef.current !== studioOwner)) return
     const trimmed = name.trim()
     if (!trimmed) {
@@ -394,9 +401,15 @@ export function TemplateSaveDialog({
       if (STUDIO_TEMPLATE_FLOW) studioCallbacksRef.current.onOpenChange(false)
       else onOpenChange(false)
     } else {
+      const lastErr = lastErrorRef?.current
+      const isSaveClosed =
+        lastErr?.code === TEMPLATE_GUARD_SAVE_CLOSED_CODE ||
+        lastErr?.message === TEMPLATE_GUARD_SAVE_UNAVAILABLE
       ;(STUDIO_TEMPLATE_FLOW ? studioCallbacksRef.current.toast : toast)({
         title: 'Could not save template',
-        description: 'The deck may not be finished yet, or the service is unreachable.',
+        description: isSaveClosed
+          ? TEMPLATE_GUARD_SAVE_UNAVAILABLE
+          : 'The deck may not be finished yet, or the service is unreachable.',
         variant: 'destructive',
       })
     }
@@ -404,6 +417,8 @@ export function TemplateSaveDialog({
 
   // PASS2B J5-09 (flag off: always null): the first unmet reason Save is disabled for.
   const saveReason = templateSaveReason({ name, sessionId, sourcePresentationId, loading })
+
+  if (templateGuardEnabled) return null
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

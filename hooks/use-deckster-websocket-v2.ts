@@ -20,6 +20,7 @@ import { STUDIO_BULK_EDIT_UNDO_ENABLED, STUDIO_CHAT_UNDO_ENABLED, BULK_EDIT_UNDO
 import { bulkEditUndoContext, routeStudioBulkEditUndoFrame } from '@/lib/studio-bulk-edit-store'; // BULK-EDIT-UNDO
 import { STUDIO_CHAT_COMMANDS_ENABLED, addChatCommandsFields, chatCommandsSent } from '@/lib/studio-chat-commands-wire'; // CHAT-COMMANDS (NEXT_PUBLIC_STUDIO_CHAT_COMMANDS, default off): the picked @ references, the / command hint and the mentions2 / commands1 caps
 import { STUDIO_TEMPLATE_MATCH_ENABLED, isTemplateMatchMessage } from '@/lib/studio-template-match'; // STUDIO-TEMPLATE-MATCH (NEXT_PUBLIC_STUDIO_TEMPLATE_MATCH, default off): the matched template's capability, the two sends and Director's template_match frame
+import { isStudioTemplateGuardEnabled } from '@/lib/studio-template-guard';
 import { addTemplateMatchCap, templateMatchBaseCaps } from '@/lib/studio-template-match-wire'; // STUDIO-TEMPLATE-MATCH
 import { templateMatchFrameReceived, templateMatchSocketOpened } from '@/hooks/use-studio-template-match'; // STUDIO-TEMPLATE-MATCH
 import { STUDIO_FLOW_AMEND_ENABLED, STUDIO_FLOW_FOCUS_ENABLED, flowBus, isFlowFocusFrameType, isFlowSettledPhase, takeFlowInstructions } from '@/lib/studio-flow-control'; // FLOW-CONTROL (NEXT_PUBLIC_STUDIO_FLOW_FOCUS / _FLOW_AMEND, default off)
@@ -621,7 +622,8 @@ export interface UserMessage {
     // Template Builder (reuse): when a saved template is locked in, these tell
     // Director to run the reuse path (skip strawman workflow → Fire #2 → Stage E).
     template_mode?: boolean;
-    template_id?: string;
+    template_id?: string | null;
+    template_clear_expected_id?: string | null;
     element_overrides?: TemplateOverrides;
     action_value?: string;
     action_label?: string;
@@ -664,6 +666,7 @@ export interface SendUserMessageOptions {
   // Template Builder (reuse): set when a saved template is locked in.
   templateMode?: boolean;
   templateId?: string | null;
+  templateClearExpectedId?: string | null;
   elementOverrides?: TemplateOverrides;
   actionValue?: string;
   actionLabel?: string;
@@ -2192,7 +2195,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
 
           // Start heartbeat to keep connection alive
           startHeartbeat(ws);
-          if (STUDIO_TEMPLATE_MATCH_ENABLED) templateMatchSocketOpened({ sessionId: socketSessionId, userId: userIdRef.current || null, socket: { send: message => { if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return false; try { ws.send(JSON.stringify(message)); return true } catch { return false } }, caps: templateMatchBaseCaps } }); // STUDIO-TEMPLATE-MATCH: the user's auto-apply preference goes out on every connect, here, before any user_message can be sent on this socket. Off: nothing.
+          if (STUDIO_TEMPLATE_MATCH_ENABLED && !isStudioTemplateGuardEnabled()) templateMatchSocketOpened({ sessionId: socketSessionId, userId: userIdRef.current || null, socket: { send: message => { if (wsRef.current !== ws || ws.readyState !== WebSocket.OPEN) return false; try { ws.send(JSON.stringify(message)); return true } catch { return false } }, caps: templateMatchBaseCaps } }); // STUDIO-TEMPLATE-MATCH: the user's auto-apply preference goes out on every connect, here, before any user_message can be sent on this socket. Off: nothing.
 
           setState(prev => ({
             ...prev,
@@ -2357,7 +2360,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
             // CHAT-ELEMENT-EDIT (NEXT_PUBLIC_STUDIO_CHAT_ELEMENT_EDIT, default off): Director's element_edit unlocks the turn and goes to the page's runner, here, ahead of the allowlist, so it
             // CHAT-ELEMENT-EDIT: never reaches the reducer, the transcript or the cache (lib/chat-element-edit-wire.ts). Flag off: unknown, dropped below as before.
             if (CHAT_ELEMENT_EDIT_ENABLED && routeElementEditFrame(parsedMessage, { sessionId: socketSessionId, isCurrent: isCurrentSocket, unlockTurn: clearAwaitReply, onDirective: transportCallbacksRef.current.onElementEditDirective })) return; // CHAT-ELEMENT-EDIT
-            if (STUDIO_TEMPLATE_MATCH_ENABLED && isTemplateMatchMessage(parsedMessage)) { if (parsedMessage.session_id === socketSessionId) templateMatchFrameReceived(parsedMessage, socketSessionId); return } // STUDIO-TEMPLATE-MATCH: Director's template_match is a state tick (it does not unlock the turn): it goes to the store, here, ahead of the allowlist, never to the reducer, the transcript or the cache. Off: unknown, dropped below as before.
+            if (STUDIO_TEMPLATE_MATCH_ENABLED && !isStudioTemplateGuardEnabled() && isTemplateMatchMessage(parsedMessage)) { if (parsedMessage.session_id === socketSessionId) templateMatchFrameReceived(parsedMessage, socketSessionId); return } // STUDIO-TEMPLATE-MATCH: Director's template_match is a state tick (it does not unlock the turn): it goes to the store, here, ahead of the allowlist, never to the reducer, the transcript or the cache. Off: unknown, dropped below as before.
             if (STUDIO_KNOWLEDGE_SEARCH_ON && (parsedMessage.type as unknown) === 'knowledge_search') { if (isCurrentSocket()) knowledgeSearchFrame(parsedMessage, socketSessionId); return } // KNOWLEDGE-SEARCH: Director's search frames go to this tab's store, here, ahead of the allowlist, so they never reach the reducer, the transcript or the cache; they do not unlock the turn. Off: unknown, dropped below as before.
             // CHAT-PARITY (any NEXT_PUBLIC_STUDIO_CHAT_PARITY_* flag on): Director's studio_action unlocks the turn and goes to the page's runner, here, ahead of the allowlist,
             // CHAT-PARITY: so it never reaches the reducer, the transcript or the cache; a frame with no request id is dropped unanswered. Every flag off: unknown, dropped below as before.
@@ -3961,8 +3964,16 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
           ...linkedItemIdsField(options?.linkedItemIds),
           ...(STUDIO_KNOWLEDGE_SEARCH_ON ? knowledgeMessageFields(options, sessionIdRef.current) : {}), // KNOWLEDGE-SEARCH: local_docs on a typed message, knowledge.leave_out / keep_older on the plan's accept. Off: nothing.
           ...(options?.theme && { theme: options.theme }),
-          ...(options?.templateMode && { template_mode: true }),
-          ...(options?.templateId && { template_id: options.templateId }),
+          ...(isStudioTemplateGuardEnabled() && options?.templateClearExpectedId !== undefined
+            ? {
+                template_mode: false,
+                template_id: null,
+                template_clear_expected_id: options.templateClearExpectedId,
+              }
+            : {
+                ...(options?.templateMode && { template_mode: true }),
+                ...(options?.templateId && { template_id: options.templateId }),
+              }),
           ...(options?.elementOverrides && { element_overrides: options.elementOverrides }),
           ...(options?.actionValue && { action_value: options.actionValue }),
           ...(options?.actionLabel && { action_label: options.actionLabel }),
@@ -4011,7 +4022,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
 
     try {
       const message = buildUserMessage();
-      if (STUDIO_TEMPLATE_MATCH_ENABLED) addTemplateMatchCap(message.data as unknown as Record<string, unknown>); // STUDIO-TEMPLATE-MATCH: template_match1, LAST in client_caps (after every other cap, on the built message). Off: nothing.
+      if (STUDIO_TEMPLATE_MATCH_ENABLED && !isStudioTemplateGuardEnabled()) addTemplateMatchCap(message.data as unknown as Record<string, unknown>); // STUDIO-TEMPLATE-MATCH: template_match1, LAST in client_caps (after every other cap, on the built message). Off: nothing.
       const effectiveStoreName = message.data.store_name;
 
       debugLog(

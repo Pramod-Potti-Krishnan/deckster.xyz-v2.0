@@ -70,6 +70,16 @@ async function proxy(req: NextRequest, context: RouteContext) {
         chunks.push(chunk.value)
       }
       const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      if (use && process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_GUARD_V1 === 'true' && payload && typeof payload === 'object' && !Array.isArray(payload) && (payload.brief !== undefined || payload.mode !== undefined)) {
+        return NextResponse.json(
+          {
+            error: "You can't start a new deck from this template.",
+            code: 'TEMPLATE_REUSE_CLOSED',
+            detail: { code: 'TEMPLATE_REUSE_CLOSED', message: "You can't start a new deck from this template." },
+          },
+          { status: 403, headers: { 'Cache-Control': 'no-store' } },
+        )
+      }
       const dittoEnabled = process.env.NEXT_PUBLIC_COMPOSER_STAGE1B_DITTO_ENABLED === 'true'
       const keys = upload ? ['session_id', 'researcher_session_id', 'storage_path', 'file_name', 'kind'] : composerUseKeys(dittoEnabled)
       const required = upload ? keys : ['session_id']

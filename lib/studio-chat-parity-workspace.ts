@@ -20,6 +20,7 @@
  */
 import { PARITY_WAIT, PARITY_WORDS, looseScore } from '@/lib/studio-chat-parity-viewer'
 import type { ParityDeps, ParityResult, ParityRow, ParityRun } from '@/lib/studio-chat-parity-viewer'
+import { isStudioTemplateGuardEnabled, TEMPLATE_GUARD_BLOCKED_GENERATION } from '@/lib/studio-template-guard'
 
 // ---- the words (one place) ------------------------------------------------------------------------------------------------------------------
 
@@ -215,10 +216,12 @@ export function workspaceBlocked(run: WorkspaceRun, state: WorkspaceState): stri
       if (held || !template) return held ?? W.noPage
       if (run.op === 'stop') return template.running ? null : W.reuseNotRunning
       if (run.op === 'clear') return !template.active ? W.noTemplateChosen : template.locked ? W.templateLocked : null
+      if (isStudioTemplateGuardEnabled()) return TEMPLATE_GUARD_BLOCKED_GENERATION
       if (template.locked) return W.templateLocked
       return template.active?.id === run.pick.id ? W.templateAlready : null
     }
     case 'template-mode': {
+      if (isStudioTemplateGuardEnabled() && run.on) return TEMPLATE_GUARD_BLOCKED_GENERATION
       const held = modeGeneral(state)
       if (held) return held
       const mode = state.mode!
@@ -381,13 +384,17 @@ function templateRows(arg: string, env: WorkspaceEnv): ParityRow[] {
  */
 export function workspaceRows(trigger: WorkspaceTrigger, env: WorkspaceEnv): ParityRow[] {
   const name = trigger.name.toLowerCase()
+  const guardOn = isStudioTemplateGuardEnabled()
+  const available = guardOn
+    ? WORKSPACE_COMMANDS.filter(def => def.name !== 'template-mode' && (def.name !== 'template' || Boolean(env.state.template?.active)))
+    : WORKSPACE_COMMANDS
   if (trigger.arg === null) {
-    const starts = WORKSPACE_COMMANDS.filter(def => def.name.startsWith(name))
-    const contains = name ? WORKSPACE_COMMANDS.filter(def => !def.name.startsWith(name) && def.name.includes(name)) : []
+    const starts = available.filter(def => def.name.startsWith(name))
+    const contains = name ? available.filter(def => !def.name.startsWith(name) && def.name.includes(name)) : []
     return [...starts, ...contains].map(def => firstLevel(def, env))
   }
   const arg = trigger.arg.trim()
-  const def = WORKSPACE_COMMANDS.find(item => item.name === name)
+  const def = available.find(item => item.name === name)
   if (!def) return []
   if (!def.takes) return arg ? [problem(def.name, `/${def.name}`, PARITY_WORDS.nothingAfter(def.name))] : [firstLevel(def, env)]
   switch (def.name) {

@@ -1,6 +1,7 @@
 export type TemplateDeckVersion = 'blank' | 'strawman' | 'final';
 
 export type TemplateSaveDisabledReason =
+  | 'template_save_closed'
   | 'template_builder_disabled'
   | 'missing_session'
   | 'template_mode'
@@ -45,6 +46,18 @@ export function extractPresentationIdFromViewerUrl(url?: string | null): string 
 export function getTemplateSaveGate(input: TemplateSaveGateInput): TemplateSaveGateResult {
   const activeVersion = input.activeVersion ?? 'final';
   const sourcePresentationId = resolveTemplateSourcePresentationId(input, activeVersion);
+
+  const templateGuardEnabled = (() => {
+    try {
+      return typeof process !== 'undefined' && process.env?.NEXT_PUBLIC_STUDIO_TEMPLATE_GUARD_V1 === 'true';
+    } catch {
+      return false;
+    }
+  })();
+
+  if (templateGuardEnabled) {
+    return { canSave: false, sourcePresentationId, disabledReason: 'template_save_closed' };
+  }
 
   if (!input.templateBuilderEnabled) {
     return { canSave: false, sourcePresentationId, disabledReason: 'template_builder_disabled' };

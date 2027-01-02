@@ -16,15 +16,15 @@ export function libraryDate(value?: string | null): string | undefined {
   return Number.isFinite(date.getTime()) ? date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }) : undefined
 }
 
-export function LibraryWorkspace({ title, description, mode, onModeChange, children, actions, workspaceId, introScreen, introAutoStart, introEnabled = true }: {
+export function LibraryWorkspace({ title, description, mode, onModeChange, children, actions, workspaceId, introScreen, introAutoStart, introEnabled = true, hideCreate = false }: {
   title: string; description: string; mode: LibraryMode
   onModeChange: (mode: LibraryMode) => void; children: ReactNode; actions?: ReactNode; workspaceId?: string
-  introScreen?: WorkspaceIntroScreen; introAutoStart?: boolean; introEnabled?: boolean
+  introScreen?: WorkspaceIntroScreen; introAutoStart?: boolean; introEnabled?: boolean; hideCreate?: boolean
 }) {
   return <main className="studio-library" data-studio-library={workspaceId ?? title.toLowerCase()} data-studio-intro-surface={introScreen}>
     <div className="sl-heading"><div><p className="sl-eyebrow">YOUR REUSABLE LIBRARY</p><h1>{title}</h1><p>{description}</p></div>
       <div className="sl-heading-actions">{!introScreen && <StudioIntroReplay />}{actions}<div className="sl-mode" aria-label={`${title} workspace`}>
-        <button type="button" aria-pressed={mode === 'create'} onClick={() => onModeChange('create')}><Plus size={15} />Create</button>
+        {!hideCreate && <button type="button" aria-pressed={mode === 'create'} onClick={() => onModeChange('create')}><Plus size={15} />Create</button>}
         <button type="button" aria-pressed={mode === 'library'} onClick={() => onModeChange('library')}><FolderOpen size={15} />Library</button>
       </div></div>
     </div>

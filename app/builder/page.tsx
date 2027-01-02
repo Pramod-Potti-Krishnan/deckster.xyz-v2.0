@@ -28,6 +28,7 @@ import { composerThemeSyncBlocked } from '@/lib/composer-theme-policy'
 import React, { useState, useEffect, useRef, useMemo, useCallback, Suspense } from "react"
 import { ThemePanel } from "@/components/theme-panel"
 import { TemplatePickerContent } from "@/components/builder/template-picker"
+import { applyAcknowledgedTemplateClear, buildTemplateGuardClearActionValue, extractTemplateGuardClearExpectedId, isStudioTemplateGuardEnabled, isTemplateGuardClearActionValue, parseTemplateGuardActionRequest, parseTemplateGuardClearConfirmed, TEMPLATE_GUARD_BLOCKED_GENERATION, TEMPLATE_GUARD_REMOVE_ACTION, type TemplateGuardHoldState } from "@/lib/studio-template-guard" // TEMPLATE-GUARD-090
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { draftKey, parseStudioWorkflowAction, parseStudioWorkflowDraft } from "@/lib/studio-workflow"
 import { useRouter, useSearchParams } from "next/navigation"
@@ -739,6 +740,16 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const blueprintEditorV2Enabled = templateBuilderEnabled && process.env.NEXT_PUBLIC_BLUEPRINT_EDITOR_V2 === 'true'
   // Template Builder (reuse): the locked-in template, carried on every send.
   const [activeTemplate, setActiveTemplate] = useState<BuilderTemplateSelection | null>(null)
+  const templateGuardEnabled = isStudioTemplateGuardEnabled() // TEMPLATE-GUARD-090
+  const [templateGuardHold, setTemplateGuardHold] = useState<TemplateGuardHoldState | null>(null) // TEMPLATE-GUARD-090
+  const [templateGuardClearing, setTemplateGuardClearing] = useState(false) // TEMPLATE-GUARD-090
+  const templateGuardPendingClearIdRef = useRef<string | null>(null) // TEMPLATE-GUARD-090
+  const activeTemplateRef = useRef<BuilderTemplateSelection | null>(null) // TEMPLATE-GUARD-090
+  activeTemplateRef.current = activeTemplate // TEMPLATE-GUARD-090
+  const lastSubmittedDraftRef = useRef<string>('') // TEMPLATE-GUARD-090
+  const removeGuardedTemplateRef = useRef<((expectedIdOverride?: string | null) => Promise<void>) | null>(null) // TEMPLATE-GUARD-090
+  const builderCacheOwnerRef = useRef<string | null>(null) // TEMPLATE-GUARD-090
+  builderCacheOwnerRef.current = builderCacheOwner // TEMPLATE-GUARD-090
   // MDC P4: late-bound handle so the WS hook options (declared earlier) can
   // trigger the New Chat flow defined further down.
   const handleNewChatWrappedRef = useRef<(() => void) | null>(null)
@@ -769,9 +780,13 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const [templateBlueprintSaving, setTemplateBlueprintSaving] = useState(false)
   const [templateParamsCollapsed, setTemplateParamsCollapsed] = useState(false)
   const [templateOverrides, setTemplateOverrides] = useState<TemplateOverrides>({})
+  const templateOverridesRef = useRef<TemplateOverrides>({}) // TEMPLATE-GUARD-090
+  templateOverridesRef.current = templateOverrides // TEMPLATE-GUARD-090
   const [selectedTemplateElementId, setSelectedTemplateElementId] = useState<string | null>(null)
   const [buildThemeSelection, setBuildThemeSelection] = useState<BuildThemeSelection>({ mode: 'auto' })
   const [activeBuildThemeProfile, setActiveBuildThemeProfile] = useState<ActiveBuildThemeProfile | null>(null)
+  const activeBuildThemeProfileRef = useRef<ActiveBuildThemeProfile | null>(null) // TEMPLATE-GUARD-090
+  activeBuildThemeProfileRef.current = activeBuildThemeProfile // TEMPLATE-GUARD-090
   const [themeSync, setThemeSync] = useState<ThemeSyncState>(IDLE_THEME_SYNC)
   const themeSyncRef = useRef(themeSync)
   themeSyncRef.current = themeSync
@@ -1790,7 +1805,13 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   // Toolbar template picker fix-forward (flag NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE, Studio shell only, default off): its "Template ▾" lists the composer library's
   // templates and hands an action (Use original, Rebuild, New topic) to the same library dialog, through the same request as the composer's template popup.
   const studioTemplateWorkspace = studioShell && process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE === 'true'
-  const runComposerTemplateAction = (request: ComposerLibraryRequest) => { setComposerLibraryRequest(request); setShowComposerLibrary(true) }
+  const runComposerTemplateAction = (request: ComposerLibraryRequest) => {
+    if (templateGuardEnabled && request.action !== 'use') {
+      toast({ title: TEMPLATE_GUARD_BLOCKED_GENERATION })
+      return
+    }
+    setComposerLibraryRequest(request); setShowComposerLibrary(true)
+  }
   const workspaceRef = useRef<HTMLDivElement>(null)
   const [workspaceWidth, setWorkspaceWidth] = useState(1100)
   const [workspaceInnerWidth, setWorkspaceInnerWidth] = useState(1100)
@@ -2273,6 +2294,12 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     setTemplateOverrides({})
     setSelectedTemplateElementId(null)
     setTemplateSourceSlideIndex(0)
+    if (templateGuardEnabled) {
+      setTemplateGuardHold(null)
+      setTemplateGuardClearing(false)
+      templateGuardPendingClearIdRef.current = null
+      lastSubmittedDraftRef.current = ''
+    }
   }, [clearSlideComposerWork, currentSessionId])
 
   useEffect(() => {
@@ -2403,6 +2430,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const saveSessionOnFirstAction = useCallback(() => { void saveSessionOnFirstActionRef.current?.() }, [])
 
   const handleSelectTemplate = useCallback((template: BuilderTemplateSelection) => {
+    if (templateGuardEnabled) {
+      toast({ title: TEMPLATE_GUARD_BLOCKED_GENERATION })
+      return
+    }
     if (isBuildMutatingRef.current) {
       toast({
         title: 'Build in progress',
@@ -2483,6 +2514,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }, [toast, saveSessionOnFirstAction])
 
   const handleClearTemplate = useCallback(() => {
+    if (templateGuardEnabled && activeTemplateRef.current) {
+      void removeGuardedTemplateRef.current?.(activeTemplateRef.current.id)
+      return
+    }
     if (isBuildMutatingRef.current) {
       toast({
         title: 'Build in progress',
@@ -2614,6 +2649,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   }, [generationPanel, retireStudioVoiceOwner])
 
   const handleTemplateModeChange = useCallback(async (enabled: boolean) => {
+    if (enabled && templateGuardEnabled) {
+      toast({ title: TEMPLATE_GUARD_BLOCKED_GENERATION })
+      return
+    }
     if (enabled && isBuildMutatingRef.current) {
       toast({
         title: 'Build in progress',
@@ -2862,6 +2901,83 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         }
         if (next !== current) commitThemeSync(next)
         return
+      }
+
+      if (templateGuardEnabled) {
+        const guardAction = parseTemplateGuardActionRequest(message)
+        if (guardAction) {
+          setIsGeneratingFinal(false)
+          setIsGeneratingStrawman(false)
+          setTemplateReuseAwaitingInput(false)
+          setTemplateGuardClearing(false)
+          templateGuardPendingClearIdRef.current = null
+          setTemplateGuardHold({
+            expectedTemplateId: guardAction.expectedTemplateId ?? activeTemplateRef.current?.id ?? null,
+            failed: guardAction.failed,
+            source: 'server',
+          })
+          if (!guardAction.failed && lastSubmittedDraftRef.current) {
+            const restoredDraft = lastSubmittedDraftRef.current
+            setInputMessage((current) => current.trim() ? current : restoredDraft)
+          }
+          return
+        }
+        const guardCleared = parseTemplateGuardClearConfirmed(message)
+        if (guardCleared) {
+          const sid = currentSessionIdRef.current ?? ''
+          const pending =
+            pendingHandoffMemoryRef.current?.new_session_id === sid
+              ? pendingHandoffMemoryRef.current
+              : (typeof window !== 'undefined' && sid ? readPendingHandoff(window.sessionStorage, sid) : null)
+          const clearResult = applyAcknowledgedTemplateClear({
+            activeTemplate: activeTemplateRef.current,
+            templateOverrides: templateOverridesRef.current,
+            pendingHandoff: pending,
+            clearedTemplateId: guardCleared.clearedTemplateId ?? templateGuardPendingClearIdRef.current,
+          })
+          setTemplateGuardClearing(false)
+          templateGuardPendingClearIdRef.current = null
+          if (clearResult.cleared) {
+            setActiveTemplate(null)
+            setTemplateModeOn(false)
+            setTemplateSnapshot(null)
+            setTemplateSnapshotLoading(false)
+            setTemplateBlueprintDirty(false)
+            setTemplateBlueprintSaving(false)
+            setTemplateParamsCollapsed(false)
+            setTemplateOverrides({})
+            setSelectedTemplateElementId(null)
+            setTemplateSourceSlideIndex(0)
+            setTemplateReuseAwaitingInput(false)
+            if (pending && (pending.template_mode || pending.template_id)) {
+              if (pending.text) {
+                const preservedText = pending.text
+                setInputMessage((current) => current.trim() ? current : preservedText)
+              }
+              pendingHandoffMemoryRef.current = null
+              if (typeof window !== 'undefined' && sid) {
+                try { clearPendingHandoff(window.sessionStorage, sid) } catch {}
+              }
+            }
+            if (builderCacheOwnerRef.current && sid) {
+              writeBuilderSessionOptions(
+                builderCacheOwnerRef.current,
+                sid,
+                null,
+                buildThemeSelectionRef.current,
+                activeBuildThemeProfileRef.current,
+              )
+            }
+            setTemplateGuardHold(null)
+          } else {
+            setTemplateGuardHold({
+              expectedTemplateId: activeTemplateRef.current?.id ?? null,
+              failed: true,
+              source: 'server',
+            })
+          }
+          return
+        }
       }
 
       const isTemplateActionRequest = message.type === 'action_request'
@@ -6647,6 +6763,11 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       return false
     }
 
+    if (templateGuardEnabled && activeTemplate && !templateSelectionLockedRef.current) {
+      setTemplateGuardHold({ expectedTemplateId: activeTemplate.id, failed: false, source: 'local' })
+      return false
+    }
+
     if (activeTemplate && !isTemplateGenerationReady(activeTemplate)) {
       toast({
         title: 'Template generation locked',
@@ -6835,6 +6956,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       }
 
       const sendTypedTurn = async (options: Parameters<typeof sendMessageWhenConnected>[3]) => {
+        if (templateGuardEnabled) lastSubmittedDraftRef.current = submittedDraft.trim() === messageText ? submittedDraft : messageText
         if (gdriveLinkedIdsRef.current) options = { ...options, linkedItemIds: gdriveLinkedIdsRef.current } // GDRIVE-COMPOSER: linked_item_ids on handleSendMessage's three typed build sends, added here so their option literals stay the base's (#608 hook; dropped there with the session-links flag off)
         if (STUDIO_APP_TEXT_MARK_ENABLED) options = { ...options, appText: appTextForSend(messageText, submittedDraft.trim() === messageText) } // APP-TEXT-MARK: the box's own words carry everything Studio placed in the box; any message carries each string Studio placed that stands exactly in it (a voice turn, an undo, an amend restore)
         let success = false
@@ -7242,6 +7364,12 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     const sourceSessionId = currentSessionId || wsSessionId
     const userId = user?.id || user?.email
     if (!pending || !sourceSessionId || !userId || manualDeckHandoffBusy) return
+    if (templateGuardEnabled && activeTemplate && !templateSelectionLockedRef.current) {
+      if (pending.messageText) setInputMessage((current) => current.trim() ? current : pending.messageText)
+      setPendingManualDeckBuild(null)
+      setTemplateGuardHold({ expectedTemplateId: activeTemplate.id, failed: false, source: 'local' })
+      return
+    }
 
     const origin = { ...questionSubmissionScopeRef.current }
     const isCurrentOrigin = () => questionSubmissionScopeRef.current.active &&
@@ -7432,6 +7560,18 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         ? pendingHandoffMemoryRef.current
         : null)
     if (!pending) return
+    if (templateGuardEnabled && (pending.template_mode || pending.template_id)) {
+      if (pending.text) {
+        const preservedText = pending.text
+        setInputMessage((current) => current.trim() ? current : preservedText)
+      }
+      setTemplateGuardHold({
+        expectedTemplateId: pending.template_id ?? activeTemplateRef.current?.id ?? null,
+        failed: false,
+        source: 'local',
+      })
+      return
+    }
     if (studioShell && !canAutomaticallySubmitStudioHandoff(pending, {
       userId: authScopeUserId, sessionId: currentSessionId,
     })) return
@@ -7528,8 +7668,36 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     studioShell, authScopeUserId, readCurrentStudioHandoff, pendingHandoffRevision,
   ])
 
+  const handleRemoveGuardedTemplate = useCallback(async (expectedIdOverride?: string | null) => {
+    if (!templateGuardEnabled || templateGuardClearing) return
+    const expectedId = expectedIdOverride ?? templateGuardHold?.expectedTemplateId ?? activeTemplateRef.current?.id ?? null
+    const holdSource = templateGuardHold?.source ?? 'local'
+    setTemplateGuardClearing(true)
+    templateGuardPendingClearIdRef.current = expectedId
+    let sent = false
+    try {
+      sent = await sendMessageWhenConnected(TEMPLATE_GUARD_REMOVE_ACTION, undefined, undefined, {
+        actionValue: buildTemplateGuardClearActionValue(expectedId),
+        actionLabel: TEMPLATE_GUARD_REMOVE_ACTION,
+        templateClearExpectedId: expectedId,
+      })
+    } catch {
+      sent = false
+    }
+    if (!sent) {
+      setTemplateGuardClearing(false)
+      templateGuardPendingClearIdRef.current = null
+      setTemplateGuardHold({ expectedTemplateId: expectedId, failed: true, source: holdSource })
+    }
+  }, [sendMessageWhenConnected, templateGuardClearing, templateGuardEnabled, templateGuardHold])
+  removeGuardedTemplateRef.current = handleRemoveGuardedTemplate
+
   // Handle action button clicks
   const handleActionClick = useCallback(async (action: ActionRequest['payload']['actions'][0], actionRequestMessageId: string, answerKey: string = actionRequestMessageId) => {
+    if (templateGuardEnabled && isTemplateGuardClearActionValue(action.value)) {
+      void handleRemoveGuardedTemplate(extractTemplateGuardClearExpectedId(action.value))
+      return
+    }
     const agentModeRef = STUDIO_AGENT_MODE_ENABLED && voiceOriginatedSend(action.label) ? agentVoiceModeRef : agentBuildModeRef // AGENT-MODE-WIRE: the same for a card's button: a spoken "yes" is this click with the call's words armed, and it sends "standard", not the picker's Agent
     const origin = { ...questionSubmissionScopeRef.current }
     const isCurrentSubmission = () => (
@@ -8839,8 +9007,11 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                     activeTemplate={activeTemplate}
                     onSelectTemplate={handleSelectTemplate}
                     onOpenComposerLibrary={composerLibraryEnabled ? () => setShowComposerLibrary(true) : undefined}
-                    {...(studioPopupsV2 && composerLibraryEnabled ? { onComposerTemplateAction: (request: ComposerLibraryRequest) => { setComposerLibraryRequest(request); setShowComposerLibrary(true) } } : {})}
+                    {...(studioPopupsV2 && composerLibraryEnabled ? { onComposerTemplateAction: templateGuardEnabled ? runComposerTemplateAction : (request: ComposerLibraryRequest) => { setComposerLibraryRequest(request); setShowComposerLibrary(true) } } : {})}
                     onClearTemplate={handleClearTemplate}
+                    templateGuardHold={templateGuardEnabled ? templateGuardHold : null}
+                    templateGuardClearing={templateGuardEnabled ? templateGuardClearing : false}
+                    onRemoveGuardedTemplate={templateGuardEnabled ? () => { void handleRemoveGuardedTemplate() } : undefined}
                     templateSelectionLocked={generationSelectionsLocked}
                     isTemplateReuseRunning={Boolean(activeTemplate && isGeneratingFinal)}
                     onCancelTemplateReuse={handleCancelTemplateReuse}

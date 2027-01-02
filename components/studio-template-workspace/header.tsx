@@ -24,6 +24,7 @@ import {
 import { templateCapabilities, templateWorkspacePill } from '@/lib/studio-template-workspace/state'
 import { Ticks, useTemplateWorkspaceRecords } from './shared'
 import { StudioTemplateWorkspaceHost } from './workspace'
+import { isStudioTemplateGuardEnabled, TEMPLATE_GUARD_BLOCKED_GENERATION } from '@/lib/studio-template-guard'
 
 const none = () => null
 
@@ -56,13 +57,18 @@ export function StudioTemplateWorkspaceHeaderActions() {
 }
 
 function WorkspaceHeaderActions() {
+  const templateGuardEnabled = isStudioTemplateGuardEnabled()
   const { model, record, snapshot, store } = useActiveWorkspace()
   const [message, setMessage] = useState<string | null>(null)
   if (!model || !record) return null
   const pill = templateWorkspacePill(snapshot.state)
   const caps = templateCapabilities(snapshot.state)
   const startDeck = store?.commands.startDeck
-  const start = async (mode: 'new_topic' | 'as_is') => { if (startDeck) setMessage(await startDeck(mode)) }
+  const start = async (mode: 'new_topic' | 'as_is') => {
+    if (templateGuardEnabled && mode !== 'as_is') { setMessage(TEMPLATE_GUARD_BLOCKED_GENERATION); return }
+    if (startDeck) setMessage(await startDeck(mode))
+  }
+  const showUseMenu = !templateGuardEnabled || caps.reuseAsIs
   const icon = pill.tone === 'ok' ? <Lock aria-hidden="true" /> : pill.tone === 'warn' ? <AlertTriangle aria-hidden="true" /> : <LoaderCircle aria-hidden="true" className={pill.spinning ? 'stw-spin' : undefined} />
   return (
     <span className="stw-head-actions stw-tokens">
@@ -70,20 +76,20 @@ function WorkspaceHeaderActions() {
         {icon}<span>{pill.label}</span><Ticks ticks={pill.ticks} />{pill.eta && <small>{pill.eta}</small>}
       </span>
       <button type="button" className="stw-btn quiet stw-back" onClick={model.onLeave}><ArrowLeft /><span>Back to Studio</span></button>
-      <DropdownMenu onOpenChange={open => { if (!open) setMessage(null) }}>
+      {showUseMenu && <DropdownMenu onOpenChange={open => { if (!open) setMessage(null) }}>
         <DropdownMenuTrigger asChild>
           <button type="button" className="stw-btn ink stw-use" disabled={!caps.reuseAsIs}><LayoutTemplate />Use template<ChevronDown style={{ width: 12, height: 12 }} /></button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" sideOffset={6} data-studio-v4-shell="true" className="stw-menu stw-tokens">
-          <DropdownMenuItem disabled={!caps.newTopic || !startDeck} onSelect={event => { event.preventDefault(); void start('new_topic') }}>
+          {!templateGuardEnabled && <DropdownMenuItem disabled={!caps.newTopic || !startDeck} onSelect={event => { event.preventDefault(); void start('new_topic') }}>
             <Sparkles /><span><b>New topic</b><small>{caps.newTopic ? 'A new deck; Director writes into these layouts' : 'Opens when every slide is locked'}</small></span>
-          </DropdownMenuItem>
+          </DropdownMenuItem>}
           <DropdownMenuItem disabled={!caps.reuseAsIs || !startDeck} onSelect={event => { event.preventDefault(); void start('as_is') }}>
             <Copy /><span><b>Reuse as-is</b><small>A new deck, an exact copy of this one</small></span>
           </DropdownMenuItem>
           {message && <p className="stw-picker-note" role="status" style={{ padding: '6px 9px 4px', maxWidth: 260 }}>{message}</p>}
         </DropdownMenuContent>
-      </DropdownMenu>
+      </DropdownMenu>}
     </span>
   )
 }

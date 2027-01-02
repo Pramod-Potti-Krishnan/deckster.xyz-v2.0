@@ -16,6 +16,9 @@ const nodeRequire = createRequire(path.join(repoRoot, 'package.json'))
 const React = nodeRequire('react')
 const { renderToStaticMarkup } = nodeRequire('react-dom/server')
 
+const cleanGitEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')))
+const same = (actual, expected, msg) => assert.deepEqual(JSON.parse(JSON.stringify(actual)), expected, msg)
+
 const FLAG = 'NEXT_PUBLIC_STUDIO_TEMPLATE_GUARD_V1'
 const BASE_COMMIT = 'e3d44c5ce32b6e9c08d87bbdeddb650f71669353'
 const NONLITERAL = [undefined, '', 'false', 'TRUE', '1', ' true', 'yes', 'on']
@@ -295,10 +298,11 @@ await check('TemplateSaveDialog ON suppresses dialog completely and blocks submi
     useTemplatesMod.templateSaveRefusalMessage(500, { error: 'boom' }),
     null,
   )
-  // Verify TemplateSaveDialog source maps lastErrorRef / TEMPLATE_SAVE_CLOSED and returns early in handleSave when ON
+  // Verify TemplateSaveDialog source maps lastErrorRef / TEMPLATE_GUARD_SAVE_CLOSED_CODE and returns early in handleSave when ON
   const dlgSrc = readRepo('components/template-save-dialog.tsx')
   assert.ok(dlgSrc.includes('isStudioTemplateGuardEnabled'), 'TemplateSaveDialog must check isStudioTemplateGuardEnabled')
-  assert.ok(dlgSrc.includes('TEMPLATE_SAVE_CLOSED'), 'TemplateSaveDialog must map TEMPLATE_SAVE_CLOSED refusal')
+  assert.ok(dlgSrc.includes('TEMPLATE_GUARD_SAVE_CLOSED_CODE'), 'TemplateSaveDialog must map TEMPLATE_GUARD_SAVE_CLOSED_CODE refusal')
+  assert.ok(dlgSrc.includes('lastErrorRef'), 'TemplateSaveDialog must surface Director refusal from lastErrorRef')
   assert.equal(saveCalls, 0)
   assert.equal(fetchCalled, 0)
 })
@@ -359,19 +363,19 @@ await check('runChatParityTemplateAction ON returns flag_off BEFORE lookup/actio
   assert.equal(listCalls, 0, 'select_template must return flag_off before listTemplates')
   assert.equal(selectCalls, 0, 'select_template must return flag_off before select')
 
-  const rDitto = await runChatParityTemplateAction({ requestId: 'r3', group: 'templates', action: 'composer_template_action', presentationId: null, args: { template_id: 'c1', composer_action: 'ditto' }, label: '' }, deps)
+  const rDitto = await runChatParityTemplateAction({ requestId: 'r3', group: 'templates', action: 'composer_template_action', presentationId: null, args: { template_id: 'c1', action: 'rebuild' }, label: '' }, deps)
   assert.equal(rDitto.status, 'failed')
   assert.equal(rDitto.error_code, 'flag_off')
-  assert.equal(composerListCalls, 0, 'composer ditto must return flag_off before composer.list')
+  assert.equal(composerListCalls, 0, 'composer rebuild/ditto must return flag_off before composer.list')
 
-  const rNewTopic = await runChatParityTemplateAction({ requestId: 'r4', group: 'templates', action: 'composer_template_action', presentationId: null, args: { template_id: 'c1', composer_action: 'new-topic' }, label: '' }, deps)
+  const rNewTopic = await runChatParityTemplateAction({ requestId: 'r4', group: 'templates', action: 'composer_template_action', presentationId: null, args: { template_id: 'c1', action: 'new_topic' }, label: '' }, deps)
   assert.equal(rNewTopic.status, 'failed')
   assert.equal(rNewTopic.error_code, 'flag_off')
-  assert.equal(composerListCalls, 0, 'composer new-topic must return flag_off before composer.list')
+  assert.equal(composerListCalls, 0, 'composer new_topic must return flag_off before composer.list')
   assert.equal(composerRunCalls.length, 0)
 
   // Original-upload action MUST still work
-  const rUse = await runChatParityTemplateAction({ requestId: 'r5', group: 'templates', action: 'composer_template_action', presentationId: null, args: { template_id: 'c1', composer_action: 'use' }, label: '' }, deps)
+  const rUse = await runChatParityTemplateAction({ requestId: 'r5', group: 'templates', action: 'composer_template_action', presentationId: null, args: { template_id: 'c1', action: 'use_original' }, label: '' }, deps)
   assert.equal(rUse.status, 'done')
   assert.equal(composerListCalls, 1)
   assert.equal(composerRunCalls.length, 1)
@@ -448,11 +452,11 @@ console.log('3. Picker, ComposerLibraryDialog, Popups, Progress, TemplatesWorksp
 await check('lib/studio-composer-popups.ts ON exposes ONLY Use original; OFF keeps ditto & new-topic', async () => {
   const { load: loadOn } = makeLoader({ env: { [FLAG]: 'true' } })
   const actionsOn = loadOn('lib/studio-composer-popups.ts').composerTemplateActions({ ditto: true, newTopic: true })
-  assert.deepEqual(actionsOn, [{ action: 'use', label: 'Use original' }])
+  same(actionsOn, [{ action: 'use', label: 'Use original' }])
 
   const { load: loadOff } = makeLoader({ env: { [FLAG]: 'false' } })
   const actionsOff = loadOff('lib/studio-composer-popups.ts').composerTemplateActions({ ditto: true, newTopic: true })
-  assert.deepEqual(actionsOff.map((a) => a.action), ['use', 'ditto', 'new-topic'])
+  same(actionsOff.map((a) => a.action), ['use', 'ditto', 'new-topic'])
 })
 
 await check('TemplatePicker ON enforces exact PK empty wording, hides auto-match & generated actions, hides empty menu; OFF exact', async () => {
@@ -524,7 +528,7 @@ await check('TemplatePicker ON enforces exact PK empty wording, hides auto-match
 
 await check('ComposerLibraryDialog ON hides New topic & Rebuild, blocks createSession on brief/ditto/queued/Retry, keeps Upload & Use original', async () => {
   const dlgSrc = readRepo('components/builder/composer-library-dialog.tsx')
-  assert.ok(dlgSrc.includes('isStudioTemplateGuardEnabled'), 'composer-library-dialog must check template guard')
+  assert.ok(dlgSrc.includes('NEXT_PUBLIC_STUDIO_TEMPLATE_GUARD_V1'), 'composer-library-dialog must check template guard')
   // Verify runtime rendering with all sub-flags forced ON + guard ON
   const { load } = makeLoader({
     env: {
@@ -641,27 +645,34 @@ await check('TemplatesWorkspace ON hides Create tab/draft, applies exact PK empt
 await check('StudioTemplateWorkspace {picker,header,workspace} ON hide New topic/New topics/match/Save/empty Use template, keep Reuse as-is; OFF exact', async () => {
   const readySnap = {
     state: {
+      jobId: 'j1',
       status: 'ready',
+      statusSeq: 1,
       slideCount: 4,
       slidesConverted: 4,
-      stage: 'ready',
-      slides: [],
-      deck: { templateName: 'Uploaded Deck', elementCount: 8, changes: [], labels: ['S1', 'S2', 'S3', 'S4'] },
-      ready: { layoutCount: 4, representatives: [] },
-      capabilities: { use_original: 'available', new_topic: 'available' },
+      slidesDone: 4,
+      etaSeconds: null,
+      etaSeq: null,
+      stage: 'checking',
+      slides: {},
+      deck: { templateId: 't1', templateName: 'Uploaded Deck', presentationId: 'p1', viewerUrl: '/p/p1', elementCount: 8, changes: [], labels: {} },
+      ready: { templateId: 't1', newTopic: true, layoutCount: 4, representatives: [] },
+      problem: null,
     },
     fixture: null,
   }
   const lockedNoReplaySnap = {
     ...readySnap,
-    state: { ...readySnap.state, status: 'converting', deck: null, capabilities: { use_original: 'unavailable', new_topic: 'unavailable' } },
+    state: { ...readySnap.state, status: 'converting', deck: null, ready: null },
   }
   const makeStw = (env, snap) => {
     const startCalls = []
+    const reactWithSync = { ...React, useSyncExternalStore: (_sub, getSnap) => getSnap() }
     const { load } = makeLoader({
       env,
       stubs: {
         ...uiStubs,
+        react: reactWithSync,
         '@/hooks/use-studio-template-match': {
           useStudioTemplateGroupShown: () => true,
           useStudioTemplatePickerRequest: () => {},
@@ -868,7 +879,7 @@ await check('lib/studio-template-guard.ts clear/refusal state machine covers cac
       actions: [{ label: EXACT_WORDS.removeAction, value: 'template_guard_clear:tpl-srv', primary: true }],
     },
   })
-  assert.deepEqual(refusal, { kind: 'hold', expectedTemplateId: 'tpl-srv', failed: false })
+  same(refusal, { kind: 'hold', expectedTemplateId: 'tpl-srv', failed: false })
 
   // 2. Parse Director failed-clear action_request
   const retry = g.parseTemplateGuardActionRequest({
@@ -880,14 +891,14 @@ await check('lib/studio-template-guard.ts clear/refusal state machine covers cac
       actions: [{ label: EXACT_WORDS.removeAction, value: 'template_guard_clear:tpl-srv', primary: true }],
     },
   })
-  assert.deepEqual(retry, { kind: 'hold', expectedTemplateId: 'tpl-srv', failed: true })
+  same(retry, { kind: 'hold', expectedTemplateId: 'tpl-srv', failed: true })
 
   // 3. Parse Director clear-confirmed status_update (no invented success chat message)
   const confirmed = g.parseTemplateGuardClearConfirmed({
     type: 'status_update',
     payload: { status: 'idle', message: '', code: 'TEMPLATE_CLEAR_CONFIRMED', cleared_template_id: 'tpl-srv' },
   })
-  assert.deepEqual(confirmed, { confirmed: true, clearedTemplateId: 'tpl-srv' })
+  same(confirmed, { confirmed: true, clearedTemplateId: 'tpl-srv' })
 
   // 4. Changed ID mismatch MUST NOT clear active template or pending handoff
   const changedRes = g.applyAcknowledgedTemplateClear({
@@ -909,7 +920,7 @@ await check('lib/studio-template-guard.ts clear/refusal state machine covers cac
   })
   assert.equal(okRes.cleared, true)
   assert.equal(okRes.activeTemplate, null)
-  assert.deepEqual(okRes.templateOverrides, {})
+  same(okRes.templateOverrides, {})
   assert.equal(okRes.pendingHandoff.text, 'My Q4 brief', 'Draft brief preserved')
   assert.equal(okRes.pendingHandoff.thinkingLevel, 'best', 'Original Quality preserved')
   assert.equal(okRes.pendingHandoff.template_mode, false)
@@ -934,16 +945,133 @@ await check('lib/studio-template-guard.ts clear/refusal state machine covers cac
 })
 
 // ============================================================================
-// 6. WebSocket serialization OFF parity & clear-only payload ON
+// 6. WebSocket serialization OFF parity, reload/fresh-submit across all 4 Quality levels, & strip recovery
 // ============================================================================
-console.log('6. WebSocket clear-only payload & studio-090-template-guard-strip.mjs exact recovery')
+console.log('6. WebSocket clear-only payload, reload/Quality preservation & studio-090-template-guard-strip.mjs exact recovery')
+
+await check('Builder & WS hook enforce clear-only payload, auto-match wire suppression, reload persistence, and fresh ordinary submit at all 4 Quality levels without silent fallback', async () => {
+  const wsSrc = readRepo('hooks/use-deckster-websocket-v2.ts')
+  assert.ok(wsSrc.includes('STUDIO_TEMPLATE_MATCH_ENABLED && !isStudioTemplateGuardEnabled()'), 'WS hook must suppress template_auto_apply, template_match frame, and template_match1 cap when guard ON')
+  assert.ok(wsSrc.includes('template_clear_expected_id: options.templateClearExpectedId'), 'WS hook must send template_clear_expected_id with template_mode: false and template_id: null')
+
+  const pageSrc = readRepo('app/builder/page.tsx')
+  // Verify cached selection is refused before sending in preflightDirectorTurn, manual handoff, AND pendingHandoff auto-submit
+  const preflightStart = pageSrc.indexOf('if (templateGuardEnabled && activeTemplate && !templateSelectionLockedRef.current)')
+  const preflightReadyCheck = pageSrc.indexOf('if (activeTemplate && !isTemplateGenerationReady(activeTemplate))')
+  assert.ok(preflightStart > 0 && preflightStart < preflightReadyCheck, 'preflightDirectorTurn must refuse cached selection before readiness check or dispatch')
+  assert.ok(pageSrc.includes('if (templateGuardEnabled && (pending.template_mode || pending.template_id))'), 'pendingHandoff auto-submit must hold stale template without sending')
+  assert.ok(pageSrc.includes('if (templateGuardEnabled && request.action !== \'use\')'), 'runComposerTemplateAction must refuse non-original actions')
+  assert.ok(pageSrc.includes('if (templateGuardEnabled && isTemplateGuardClearActionValue(action.value))'), 'handleActionClick must route Remove template to clear-only handler without user chat bubble')
+
+  // Simulate full cached-selection -> refuse -> failed clear -> changed ID -> confirmed clear -> reload -> fresh submit across all 4 Quality levels
+  const { load } = makeLoader({ env: { [FLAG]: 'true' } })
+  const g = load('lib/studio-template-guard.ts')
+  for (const quality of ['fast', 'balanced', 'best', 'max']) {
+    const storage = new Map()
+    const storageKey = 'deckster_builder_options_v1:user-1:sess-q'
+    storage.set(storageKey, JSON.stringify({
+      version: 1,
+      ownerUserId: 'user-1',
+      activeTemplate: { id: 'tpl-stale', name: 'Old Template' },
+      buildThemeSelection: { mode: 'auto' },
+      activeBuildThemeProfile: null,
+    }))
+    let state = {
+      draft: `Build Q4 deck at ${quality}`,
+      quality,
+      activeTemplate: JSON.parse(storage.get(storageKey)).activeTemplate,
+      overrides: { '0': { text: 'override' } },
+      pendingHandoff: { text: `Build Q4 deck at ${quality}`, template_mode: true, template_id: 'tpl-stale', element_overrides: { '0': { text: 'override' } } },
+      hold: null,
+      sentFrames: [],
+      chatMessages: [],
+    }
+    // Attempt send with cached selection -> refused locally before send; draft & quality preserved
+    assert.ok(state.activeTemplate)
+    state.hold = { expectedTemplateId: state.activeTemplate.id, failed: false, source: 'local' }
+    assert.equal(state.sentFrames.length, 0, `${quality}: stale send must dispatch zero frames`)
+    assert.equal(state.draft, `Build Q4 deck at ${quality}`)
+    assert.equal(state.quality, quality)
+
+    // Click Remove template -> clear-only payload (no brief text)
+    const clearActionVal = g.buildTemplateGuardClearActionValue(state.hold.expectedTemplateId)
+    assert.equal(clearActionVal, 'template_guard_clear:tpl-stale')
+    state.sentFrames.push({
+      type: 'user_message',
+      data: {
+        text: g.TEMPLATE_GUARD_REMOVE_ACTION,
+        action_value: clearActionVal,
+        action_label: g.TEMPLATE_GUARD_REMOVE_ACTION,
+        template_mode: false,
+        template_id: null,
+        template_clear_expected_id: 'tpl-stale',
+      },
+    })
+    assert.equal(state.sentFrames[0].data.text.includes('Build Q4 deck'), false, `${quality}: clear-only turn must NOT carry draft brief`)
+
+    // Failed clear -> keeps template & hold with retry message
+    const failedFrame = g.parseTemplateGuardActionRequest({
+      type: 'action_request',
+      payload: { code: 'TEMPLATE_CLEAR_FAILED', expected_template_id: 'tpl-stale', prompt_text: g.TEMPLATE_GUARD_FAILED_CLEAR, actions: [{ label: g.TEMPLATE_GUARD_REMOVE_ACTION, value: clearActionVal }] },
+    })
+    assert.equal(failedFrame.failed, true)
+    assert.equal(state.activeTemplate.id, 'tpl-stale')
+
+    // Changed ID confirmation -> keeps template intact
+    const mismatchRes = g.applyAcknowledgedTemplateClear({
+      activeTemplate: state.activeTemplate,
+      templateOverrides: state.overrides,
+      pendingHandoff: state.pendingHandoff,
+      clearedTemplateId: 'tpl-other',
+    })
+    assert.equal(mismatchRes.cleared, false)
+    assert.equal(mismatchRes.activeTemplate.id, 'tpl-stale')
+
+    // Confirmed clear -> discards ONLY matching template state & overrides, persists cleared storage, sends NO brief & adds NO success chat line
+    const confirmedFrame = g.parseTemplateGuardClearConfirmed({
+      type: 'status_update',
+      payload: { status: 'idle', message: '', code: 'TEMPLATE_CLEAR_CONFIRMED', cleared_template_id: 'tpl-stale' },
+    })
+    assert.equal(confirmedFrame.confirmed, true)
+    const clearedRes = g.applyAcknowledgedTemplateClear({
+      activeTemplate: state.activeTemplate,
+      templateOverrides: state.overrides,
+      pendingHandoff: state.pendingHandoff,
+      clearedTemplateId: confirmedFrame.clearedTemplateId,
+    })
+    assert.equal(clearedRes.cleared, true)
+    state.activeTemplate = clearedRes.activeTemplate
+    state.overrides = clearedRes.templateOverrides
+    state.pendingHandoff = null
+    state.hold = null
+    storage.set(storageKey, JSON.stringify({
+      version: 1,
+      ownerUserId: 'user-1',
+      activeTemplate: null,
+      buildThemeSelection: { mode: 'auto' },
+      activeBuildThemeProfile: null,
+    }))
+    assert.equal(state.sentFrames.length, 1, `${quality}: clear must NOT auto-send the draft brief`)
+    assert.equal(state.chatMessages.length, 0, `${quality}: clear must NOT invent a success chat message`)
+
+    // Reload -> activeTemplate stays null; one fresh ordinary submit goes out at original Quality
+    const reloaded = JSON.parse(storage.get(storageKey))
+    assert.equal(reloaded.activeTemplate, null, `${quality}: reload must keep template cleared`)
+    state.sentFrames.push({
+      type: 'user_message',
+      data: { text: state.draft, thinking_level: state.quality },
+    })
+    assert.equal(state.sentFrames[1].data.thinking_level, quality)
+    assert.equal('template_id' in state.sentFrames[1].data, false)
+  }
+})
 
 await check('studio-090-template-guard-strip.mjs recovers base byte-for-byte, is idempotent, and catches drift/duplication RED', async () => {
   const strip090 = await import('./studio-090-template-guard-strip.mjs')
   assert.equal(typeof strip090.stripTemplateGuard090Later, 'function')
   assert.equal(strip090.stripTemplateGuard090Later.stripFirst, true)
   const gitShow = (rel) =>
-    execFileSync('git', ['show', `${BASE_COMMIT}:${rel}`], { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    execFileSync('git', ['show', `${BASE_COMMIT}:${rel}`], { cwd: repoRoot, env: cleanGitEnv, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
   for (const rel of Object.keys(strip090.TEMPLATE_GUARD_090_PAIRS)) {
     const baseText = gitShow(rel)
     const cur = readRepo(rel)

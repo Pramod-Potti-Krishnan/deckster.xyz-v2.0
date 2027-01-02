@@ -22,6 +22,7 @@ import {
   MORE_WORDS, moreRows, openPublish, runMore, setMoreLive, subscribeMoreModel, moreModelSnapshot, templateMentionRun,
   type MoreEnv, type MoreListStatus, type MoreTemplateChoice,
 } from '@/lib/studio-chat-parity-more'
+import { isStudioTemplateGuardEnabled, TEMPLATE_GUARD_BLOCKED_GENERATION } from '@/lib/studio-template-guard'
 
 registerParityRunner(runMore) // a row of this half runs through the viewer commands' own pickParity -> runParity; this is the runner that answers it (a Set: loading this file twice adds nothing)
 
@@ -149,6 +150,7 @@ export function useChatParityMore(input: ChatParityMoreInput): ChatParityMoreApi
     rows: trigger ? moreRows({ name: trigger.name, arg: trigger.arg }, env) : [],
     publish: () => openPublish(() => pressControl(document, CONTROL_SELECTORS.publish)),
     template: async id => {
+      if (isStudioTemplateGuardEnabled()) return { ok: false, note: TEMPLATE_GUARD_BLOCKED_GENERATION }
       const state = await loadWorkspaceTemplates(() => listRef.current(), MENTION_RULES) // the toolbar reads the list when its picker opens; the full record is what handleSelectTemplate takes
       const answer = templateMentionRun(state, id)
       if ('note' in answer) return { ok: false, note: answer.note }

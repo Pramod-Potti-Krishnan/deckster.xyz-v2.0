@@ -2,6 +2,7 @@
 // Pure helpers for the composer's popups. Nothing here reads the environment or touches a handler: the composer decides whether the flag is
 // on, and passes the answers in. The one request is `loadComposerTemplates`, the composer library's list (the library dialog's own request).
 import { composerRequest, type ComposerTemplate } from './composer-library'
+import { isStudioTemplateGuardEnabled } from './studio-template-guard'
 
 /** The composer popups that share one open-state. (Attach opens a file dialog, not a popup; it just closes whichever popup is open.) */
 export type ComposerPopupId = 'template' | 'theme' | 'research'
@@ -45,6 +46,9 @@ export interface ComposerLibraryRequest { action: ComposerTemplateAction; templa
 
 /** The actions the library dialog offers on a template, with its labels, in its order, behind the same flags (read by the caller). */
 export function composerTemplateActions(enabled: { ditto: boolean; newTopic: boolean }): { action: ComposerTemplateAction; label: string }[] {
+  if (isStudioTemplateGuardEnabled()) {
+    return [{ action: 'use', label: 'Use original' }]
+  }
   return [
     { action: 'use', label: 'Use original' },
     ...(enabled.ditto ? [{ action: 'ditto' as const, label: 'Rebuild from own content' }] : []),

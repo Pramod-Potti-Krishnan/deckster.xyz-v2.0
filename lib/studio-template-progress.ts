@@ -23,6 +23,7 @@
 // runs it on Director's own answers (scripts/fixtures/template-progress/director-template-progress-reads.json).
 
 import type { ComposerJob } from '@/lib/composer-library'
+import { isStudioTemplateGuardEnabled } from '@/lib/studio-template-guard'
 
 /** The three fields Director adds to the job read when COMPOSER_TEMPLATE_PROGRESS_ENABLED is on (all absent before / with the flag off). */
 export interface TemplateProgressSlide {
@@ -195,7 +196,8 @@ export function templateProgressView(job: TemplateProgressJob): TemplateProgress
   const lockFailed = detailed && locking?.state === 'failed'
   const retry = terminal && (failed || (lockFailed && newTopic === 'unavailable' && job.capabilities?.new_topic?.retryable === true))
   const dismissible = terminal ? failed || (detailed && newTopic !== null && newTopic !== 'available') : stalled
-  const newTopicLine = !detailed || newTopic === null || failed ? null
+  const guardOn = isStudioTemplateGuardEnabled()
+  const newTopicLine = guardOn || !detailed || newTopic === null || failed ? null
     : newTopic === 'processing' ? TEMPLATE_NEW_TOPIC_PROCESSING
       : newTopic === 'available' ? TEMPLATE_NEW_TOPIC_READY
         // Director's words for a paused or failed lock already say "Reuse as-is works now."; they are not repeated.
@@ -249,16 +251,17 @@ export interface TemplateToast { kind: TemplateToastKind; title: string; descrip
  * first seen (a finished job read after a return), only "Template ready for new topics" is shown and the as-is one is counted as shown.
  */
 export function templateToastsDue(shown: readonly string[], view: TemplateProgressView): { toasts: TemplateToast[]; shown: string[] } {
+  const guardOn = isStudioTemplateGuardEnabled()
   const next = [...shown]
   const toasts: TemplateToast[] = []
-  const newTopicDue = view.detailed && view.newTopic === 'available' && !next.includes('new_topic')
+  const newTopicDue = !guardOn && view.detailed && view.newTopic === 'available' && !next.includes('new_topic')
   const asIsDue = view.asIsReady && !next.includes('as_is') && !next.includes('new_topic')
   if (newTopicDue) {
     toasts.push({ kind: 'new_topic', title: 'Template ready for new topics', description: 'You can start a deck on a new topic from this template.' })
     next.push('new_topic')
     if (!next.includes('as_is')) next.push('as_is')
   } else if (asIsDue) {
-    toasts.push({ kind: 'as_is', title: 'Ready to use as-is', description: 'You can use the original now. Preparing for new topics continues.' })
+    toasts.push({ kind: 'as_is', title: 'Ready to use as-is', description: guardOn ? 'You can use the original now.' : 'You can use the original now. Preparing for new topics continues.' })
     next.push('as_is')
   }
   return { toasts, shown: next }

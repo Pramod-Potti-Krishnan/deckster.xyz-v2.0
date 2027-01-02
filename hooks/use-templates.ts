@@ -1,4 +1,9 @@
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useRef } from 'react';
+import { extractTemplateSaveRefusalMessage, TEMPLATE_GUARD_SAVE_CLOSED_CODE } from '@/lib/studio-template-guard';
+
+export function templateSaveRefusalMessage(status: number, body: unknown): string | null {
+  return extractTemplateSaveRefusalMessage(status, body);
+}
 
 /** A saved Template Builder template (picker list item from Director). */
 export interface SavedTemplate {
@@ -256,6 +261,7 @@ export function templateRenameFailure(status: number, body: unknown): { reason: 
 export function useTemplates() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
+  const lastErrorRef = useRef<(Error & { code?: string }) | null>(null);
 
   const listTemplates = useCallback(async (): Promise<TemplatesResponse | null> => {
     setLoading(true);
@@ -382,6 +388,7 @@ export function useTemplates() {
   }): Promise<SaveTemplateResult | null> => {
     setLoading(true);
     setError(null);
+    lastErrorRef.current = null;
     try {
       const res = await fetch('/api/templates', {
         method: 'POST',
@@ -395,11 +402,24 @@ export function useTemplates() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data?.detail || data?.error || `save failed: HTTP ${res.status}`);
+        const refusalMessage = templateSaveRefusalMessage(res.status, data);
+        if (refusalMessage) {
+          const err = new Error(refusalMessage) as Error & { code?: string };
+          err.code = TEMPLATE_GUARD_SAVE_CLOSED_CODE;
+          throw err;
+        }
+        const detailText = typeof data?.detail === 'string'
+          ? data.detail
+          : typeof data?.detail?.message === 'string'
+            ? data.detail.message
+            : data?.error;
+        throw new Error(detailText || `save failed: HTTP ${res.status}`);
       }
       return data as SaveTemplateResult;
     } catch (e) {
-      setError(e instanceof Error ? e : new Error(String(e)));
+      const err = (e instanceof Error ? e : new Error(String(e))) as Error & { code?: string };
+      lastErrorRef.current = err;
+      setError(err);
       return null;
     } finally {
       setLoading(false);
@@ -489,6 +509,7 @@ export function useTemplates() {
   return {
     loading,
     error,
+    lastErrorRef,
     listTemplates,
     getTemplate,
     watchTemplateStatus,

@@ -38,6 +38,7 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { DIALOG_ADDITIONS, stripTemplateProgress } from './studio-template-progress-strip.mjs'
+import { stripTemplateGuard090Later } from './studio-090-template-guard-strip.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const BASE = process.env.TEMPLATE_PROGRESS_BASE || '89b47f4'
@@ -48,7 +49,7 @@ const HOOK = 'components/builder/composer-template-progress.tsx'
 const LIB = 'lib/studio-template-progress.ts'
 const CSS = 'components/builder/studio-composer-library.css'
 const FIXTURE = 'scripts/fixtures/template-progress/director-template-progress-reads.json'
-const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
+const read = rel => stripTemplateGuard090Later(rel, fs.readFileSync(path.join(root, rel), 'utf8'))
 const sha = text => crypto.createHash('sha256').update(text).digest('hex')
 const ser = value => JSON.stringify(value, (key, item) => typeof item === 'function' ? '[fn]' : item === undefined ? '__undefined__' : item)
 const plain = value => JSON.parse(JSON.stringify(value))

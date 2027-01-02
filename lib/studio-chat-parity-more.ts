@@ -24,6 +24,7 @@ import { PARITY_WAIT, PARITY_WORDS, looseScore } from '@/lib/studio-chat-parity-
 import type { ParityResult, ParityRow, ViewerState } from '@/lib/studio-chat-parity-viewer'
 import type { TemplatesState, WorkspaceRun } from '@/lib/studio-chat-parity-workspace'
 import type { MoreHandoffKind, MoreHandoffRequest } from '@/lib/studio-chat-parity-more-handoff'
+import { isStudioTemplateGuardEnabled } from '@/lib/studio-template-guard'
 
 // ---- the words (one place) ------------------------------------------------------------------------------------------------------------------
 
@@ -336,12 +337,15 @@ function matchRows(arg: string, env: MoreEnv): ParityRow[] {
  */
 export function moreRows(trigger: MoreTrigger, env: MoreEnv): ParityRow[] {
   const name = trigger.name.toLowerCase()
+  const available = isStudioTemplateGuardEnabled()
+    ? MORE_COMMANDS.filter(def => def.name !== 'switch-template')
+    : MORE_COMMANDS
   if (trigger.arg === null) {
-    const starts = MORE_COMMANDS.filter(def => def.name.startsWith(name))
-    const contains = name ? MORE_COMMANDS.filter(def => !def.name.startsWith(name) && def.name.includes(name)) : []
+    const starts = available.filter(def => def.name.startsWith(name))
+    const contains = name ? available.filter(def => !def.name.startsWith(name) && def.name.includes(name)) : []
     return [...starts, ...contains].map(def => fillRow(def, moreGeneral(def.name, env)))
   }
-  const def = MORE_COMMANDS.find(item => item.name === name)
+  const def = available.find(item => item.name === name)
   if (!def) return []
   const arg = trigger.arg.trim()
   const held = moreGeneral(def.name, env)

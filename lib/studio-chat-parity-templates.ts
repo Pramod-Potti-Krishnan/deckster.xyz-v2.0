@@ -58,6 +58,15 @@ export async function runChatParityTemplateAction(request: ChatParityRequest, de
   const id = request.requestId
   const args = chatParityTemplateArgs(request.action, request.args)
   if (!args) return fail(id, 'invalid_args')
+  // Piece 090 (NEXT_PUBLIC_STUDIO_TEMPLATE_GUARD_V1): return flag_off before lookup or action for save_template, select_template, and generated composer_template_action.
+  if (process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_GUARD_V1 === 'true') {
+    if (args.action === 'save_template' || args.action === 'select_template') {
+      return fail(id, 'flag_off')
+    }
+    if (args.action === 'composer_template_action' && args.composer_action !== 'use') {
+      return fail(id, 'flag_off')
+    }
+  }
   // A paid action (save_template, optimize_template): the Director's cost card confirmed it before the frame was sent (DIRECTOR-2, 27 Oct 07:29Z); the sub-flags are kill switches.
   if (chatParityPaidBlocked(args.action)) return fail(id, 'flag_off')
   switch (args.action) {

@@ -30,6 +30,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createEnvironment, installHostNetworkGuard } from './studio-chat-harness/fake-env.mjs'
 import { lucideStub } from './studio-chat-harness/esm-packages.mjs'
+import { stripTemplateGuard090Later } from './studio-090-template-guard-strip.mjs'
 
 const cleanGitEnv = () => Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')),
@@ -42,7 +43,7 @@ const { Root, hostNodes, textOf } = await import('./studio-chat-harness/mini-rea
 const { createModuleLoader } = await import('./studio-chat-harness/module-loader.mjs')
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const readFile = (rel) => fs.readFileSync(path.join(repo, rel), 'utf8')
+const readFile = (rel) => stripTemplateGuard090Later(rel, fs.readFileSync(path.join(repo, rel), 'utf8'))
 const gitShow = (rev, rel) => execFileSync('git', ['show', `${rev}:${rel}`], {
   cwd: repo,
   env: cleanGitEnv(),

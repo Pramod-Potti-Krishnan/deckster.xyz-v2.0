@@ -27,6 +27,7 @@ import { parityRows, runParity, subscribeViewerState, viewerStateSnapshot, type 
 import { useStudioStageShowCanvas } from '@/lib/studio-stage-open-gate' // CHAT-PARITY-VIEWER
 import { useChatParityWorkspace } from '@/components/builder/chat/studio-chat-parity-workspace' // CHAT-PARITY-WORKSPACE
 import { useChatParityMore } from '@/components/builder/chat/studio-chat-parity-more' // CHAT-PARITY-MORE
+import { isStudioTemplateGuardEnabled } from '@/lib/studio-template-guard'
 import '../studio-chat-commands.css'
 
 // the model gauge is drawn only with this flag (components/model-choice/use-model-choice.ts STUDIO_MODEL_PICKER_ENABLED, the same literal read)
@@ -92,6 +93,7 @@ const optionId = (index: number) => `${LIST_ID}-option-${index}`
 /** The composer's hook. All state is here; with the flag off (or no page props) it returns INERT and its effects do nothing. */
 export function useStudioChatCommands(input: StudioChatCommandsInput): StudioChatCommandsApi {
   const enabled = STUDIO_CHAT_COMMANDS_ENABLED && input.page !== null && !input.disabled
+  const templateGuardOn = isStudioTemplateGuardEnabled()
   const parityOn = enabled && process.env.NEXT_PUBLIC_STUDIO_CHAT_PARITY_COMMANDS === 'true' // CHAT-PARITY-VIEWER (NEXT_PUBLIC_STUDIO_CHAT_PARITY_COMMANDS, default off): the chat parity commands (the viewer's, and those stacked on them) and their triggers act only with this flag on top of the commands flag; off, this hook is the commands flag's own
   const [dismissed, setDismissed] = useState<string | null>(null)
   const [cursor, setCursor] = useState<{ sig: string; index: number }>({ sig: '', index: 0 })
@@ -114,7 +116,7 @@ export function useStudioChatCommands(input: StudioChatCommandsInput): StudioCha
   const mentionOpen = enabled && trigger?.kind === 'mention' && dismissed !== key
   useEffect(() => {
     if (!mentionOpen) { templatesAsked.current = false; savedAsked.current = false; return }
-    if (input.template.saved && templates.status !== 'ready' && !templatesAsked.current) {
+    if (input.template.saved && !templateGuardOn && templates.status !== 'ready' && !templatesAsked.current) {
       templatesAsked.current = true
       setTemplates(current => ({ ...current, status: 'loading' }))
       void listTemplates().then(res => {
@@ -142,7 +144,7 @@ export function useStudioChatCommands(input: StudioChatCommandsInput): StudioCha
     slides: CHAT_MENTIONS ? page.slides : [],
     element: page.getElement(),
     files: input.files.filter(file => file.status !== 'uploading' && file.status !== 'error').map(file => ({ id: file.id, name: file.name, source: 'upload' as const })),
-    templates: { status: input.template.saved ? templates.status : 'off', items: templates.items },
+    templates: { status: input.template.saved && !templateGuardOn ? templates.status : 'off', items: templateGuardOn ? [] : templates.items },
     presets: input.presets,
     saved: input.saved,
     savedStatus: input.savedStatus,

@@ -14,6 +14,7 @@ import {
   elementToken, fileToken, templateToken, themeToken, mentionLabel,
   type ChatCommandWireName, type ElementMentionReference, type MentionReference,
 } from '@/lib/studio-chat-commands-wire'
+import { isStudioTemplateGuardEnabled } from '@/lib/studio-template-guard'
 
 // ---- the page's part ------------------------------------------------------------------------------------------------------------------------
 
@@ -179,8 +180,10 @@ export function commandRows(trigger: CommandTrigger): CommandRow[] {
     }))
   }
   const name = trigger.name.toLowerCase()
-  const starts = CHAT_COMMANDS.filter(command => command.id.startsWith(name))
-  const contains = name ? CHAT_COMMANDS.filter(command => !command.id.startsWith(name) && command.id.includes(name)) : []
+  const guardOn = isStudioTemplateGuardEnabled()
+  const available = guardOn ? CHAT_COMMANDS.filter(command => command.id !== 'template') : CHAT_COMMANDS
+  const starts = available.filter(command => command.id.startsWith(name))
+  const contains = name ? available.filter(command => !command.id.startsWith(name) && command.id.includes(name)) : []
   return [...starts, ...contains].map(command => ({ key: command.id, id: command.id, label: command.name, blurb: command.blurb, arg: null, fill: Boolean(command.args) }))
 }
 
@@ -361,7 +364,7 @@ export function buildMentionModel(source: MentionSource, query: string): Mention
         reference: { kind: 'file', file_id: file.id, name: mentionLabel(file.name) || 'file', source: file.source } })
     }
   }
-  if (want('template')) {
+  if (want('template') && !isStudioTemplateGuardEnabled()) {
     for (const template of source.templates.items.filter(item => contains(item.name, rest)).slice(0, limit('template'))) {
       items.push({ key: `template:${template.id}`, section: 'template', label: template.name, hint: 'Template', token: templateToken(template.name),
         reference: { kind: 'template', template_id: template.id, name: mentionLabel(template.name) || 'template' } })

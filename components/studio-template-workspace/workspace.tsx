@@ -30,6 +30,7 @@ import {
   templateWorkspaceCounts,
 } from '@/lib/studio-template-workspace/state'
 import { SlideStateLabel, SlideView, formatFileSize, useTemplateWorkspaceRecords, useTemplateWorkspaceUserKey } from './shared'
+import { isStudioTemplateGuardEnabled, TEMPLATE_GUARD_BLOCKED_GENERATION } from '@/lib/studio-template-guard'
 
 const LEAVE_HREF = '/builder'
 const LIBRARY_HREF = '/studio/templates'
@@ -155,6 +156,7 @@ export function TemplateWorkspace({ userKey, record }: { userKey: string; record
     void stageRef.current?.requestFullscreen?.().catch(() => {})
   }
   const startDeck = async (mode: 'new_topic' | 'as_is') => {
+    if (isStudioTemplateGuardEnabled() && mode !== 'as_is') { setToast(TEMPLATE_GUARD_BLOCKED_GENERATION); return }
     const run = store?.commands.startDeck
     if (!run) return
     setToast(await run(mode))
@@ -362,6 +364,7 @@ function ConvertingCard({ snapshot, record, onClose }: { snapshot: TemplateWorks
 }
 
 function ReadyCard({ snapshot, name, onStart, onDone }: { snapshot: TemplateWorkspaceSnapshot; name: string; onStart: (() => void) | null; onDone: () => void }) {
+  const templateGuardEnabled = isStudioTemplateGuardEnabled()
   const { state, fixture } = snapshot
   const reps = (state.ready?.representatives ?? []).slice(0, 10)
   const layoutCount = state.ready?.layoutCount ?? reps.length
@@ -383,10 +386,10 @@ function ReadyCard({ snapshot, name, onStart, onDone }: { snapshot: TemplateWork
       )}
       <div className="stw-caps">
         <div className="stw-cap"><Check /><span><b>Reuse as-is</b>Copy the deck exactly</span></div>
-        <div className={cn('stw-cap', !caps.newTopic && 'wait')}>{caps.newTopic ? <Check /> : <LoaderCircle />}<span><b>New topics</b>{caps.newTopic ? 'Director writes into these layouts' : 'Not available for this template yet'}</span></div>
+        {!templateGuardEnabled && <div className={cn('stw-cap', !caps.newTopic && 'wait')}>{caps.newTopic ? <Check /> : <LoaderCircle />}<span><b>New topics</b>{caps.newTopic ? 'Director writes into these layouts' : 'Not available for this template yet'}</span></div>}
       </div>
       <div className="stw-ready-acts">
-        <button type="button" className="stw-btn ink" disabled={!onStart || !caps.newTopic} onClick={onStart ?? undefined}><Plus />Start a deck with it</button>
+        {!templateGuardEnabled && <button type="button" className="stw-btn ink" disabled={!onStart || !caps.newTopic} onClick={onStart ?? undefined}><Plus />Start a deck with it</button>}
         <button type="button" className="stw-btn" onClick={onDone}>Done</button>
         <span className="stw-findit">In any deck:<span className="faux"><span><Palette />Theme</span><span className="hl"><LayoutTemplate />Template ▾</span></span></span>
       </div>
