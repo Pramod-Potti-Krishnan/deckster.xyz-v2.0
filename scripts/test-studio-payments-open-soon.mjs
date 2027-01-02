@@ -757,74 +757,133 @@ async function sourceChecks() {
   proveChange()
 }
 
-await sourceChecks()
-const flagOffHashes = { base: sha(digest.base.join('\n')), head: sha(digest.head.join('\n')) }
-eq(flagOffHashes.head, flagOffHashes.base, 'flag off: the hash of every output equals the base commit\'s')
-console.log(`flag off: ${digest.base.length} outputs (Billing pages for every plan and env, UpgradeButton, top-up modal, account layout, both checkout routes), sha256 base ${flagOffHashes.base.slice(0, 16)} = this tree ${flagOffHashes.head.slice(0, 16)}`)
-const total = checks
-
-// ---------------------------------------------------------------- 7. mutants: a wrong version of one source line must fail the suite above
-counting = false
-let caught = 0
-async function mutant(file, name, from, to, ...more) { // the first replacement as two strings, any further ones as [from, to]
-  const pairs = [[from, to], ...more]
-  const original = read(file)
-  let mutated = original
-  for (const [from, to] of pairs) { assert.ok(mutated.includes(from), `mutant "${name}" no longer applies; update MUTANTS`); mutated = mutated.replace(from, () => to) }
-  overrides = { [file]: mutated }
-  digest.base.length = 0; digest.head.length = 0
-  let failed = false
-  try { await sourceChecks() } catch { failed = true } finally { overrides = {} }
-  assert.ok(failed, `mutant survived: ${name}`)
-  caught++
+// Piece 077 (inviteOnly): extension covering NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED === 'true' across all tiers, stale checkout client, and /compare redirects.
+async function proveInviteOnly() {
+  const INVITE_FLAG = 'NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED'
+  const inviteOn = { [INVITE_FLAG]: 'true' }
+  const inviteAndSoon = { [INVITE_FLAG]: 'true', [FLAG]: 'true' }
+  const rawRead = rel => fs.readFileSync(path.join(root, rel), 'utf8')
+  const usageLibMod = load(rawRead('lib/studio-billing-usage.ts'), 'lib/studio-billing-usage.ts', {
+    env: inviteOn,
+    deps: { '@/lib/marketing/homepage-v2-pricing': pricingModule },
+  })
+  eq(usageLibMod.isStudioInviteOnlyAccessOn(), true, 'inviteOnly: dedicated flag is ON for exact "true"')
+  for (const tier of [undefined, null, 'free', 'starter', 'pro', 'premium', 'max']) {
+    eq(usageLibMod.nextPlanUp(tier), null, `inviteOnly: nextPlanUp(${JSON.stringify(tier)}) offers no lower/higher plan`)
+    for (const kind of ['credits_exhausted', 'image_cap_reached', 'plan_required', 'wallet_capped']) {
+      const copy = usageLibMod.refusalCopy(kind, tier)
+      deepEq(copy.primary, { label: 'View usage', href: '/usage' }, `inviteOnly: ${kind}/${String(tier)} links to /usage`)
+      deepEq(copy.secondary, { label: 'Contact support', href: '/help' }, `inviteOnly: ${kind}/${String(tier)} links to /help`)
+    }
+  }
+  // Stale checkout client refused with 503 and 0 Stripe calls
+  const env = { STRIPE_PRO_MONTHLY_PRICE_ID: 'price_test_monthly', STRIPE_PRO_YEARLY_PRICE_ID: 'price_test_yearly', NEXT_PUBLIC_APP_URL: 'https://app.example.invalid' }
+  for (const routeFile of [CHECKOUT, TOPUP_ROUTE]) {
+    for (const extra of [inviteOn, inviteAndSoon]) {
+      const calls = []
+      const mod = load(rawRead(routeFile), routeFile, {
+        env: { ...env, ...extra },
+        deps: {
+          'next/server': { NextResponse: { json: (payload, init) => ({ body: payload, status: init?.status ?? 200, headers: init?.headers ?? null }) } },
+          'next-auth': { getServerSession: async () => { calls.push('session'); return { user: { id: 'u1', email: 'a@b.test' } } } },
+          '@/lib/auth-options': { authOptions: {} },
+          '@/lib/stripe/stripe': { getStripe: () => { calls.push('stripe'); return {} } },
+          '@/lib/stripe/stripe-utils': { getOrCreateStripeCustomer: async () => { calls.push('customer'); return 'cus_1' } },
+          '@/lib/billing/security': { billingCycleForPrice: () => 'monthly' },
+          '@/lib/marketing/homepage-v2-pricing': pricingModule,
+          '@/lib/studio-payments-open-soon': load(rawRead(LIB), LIB, { env: { ...env, ...extra } }),
+        },
+      })
+      const res = await mod.POST({ json: async () => ({ priceId: 'price_test_monthly', packId: 'pack_10' }) })
+      eq(res.status, 503, `inviteOnly: stale client ${routeFile} refused with 503`)
+      deepEq(calls, [], `inviteOnly: stale client ${routeFile} makes 0 Stripe calls`)
+    }
+  }
+  // Old comparison URLs (/compare and all children) route to /pricing when ON
+  const cfgSrc = rawRead('next.config.mjs')
+    .replace(/^import\s+\{\s*execFileSync\s*\}\s+from\s+['"]node:child_process['"]\s*$/m, '')
+    .replace(/export\s+default\s+nextConfig\s*$/, 'module.exports = nextConfig')
+  const cfgMod = { exports: {} }
+  vm.runInNewContext(cfgSrc, { module: cfgMod, exports: cfgMod.exports, process: { env: inviteOn, cwd: () => root }, execFileSync: () => 'deadbeef' })
+  const redirs = await cfgMod.exports.redirects()
+  ok(redirs.some(r => r.source === '/compare' && r.destination === '/pricing'), 'inviteOnly: /compare redirects to /pricing')
+  ok(redirs.some(r => r.source === '/compare/:path*' && r.destination === '/pricing'), 'inviteOnly: /compare/:path* redirects to /pricing')
 }
-const RULE_UPGRADE_TO = "el.tagName === 'BUTTON' && /^Upgrade to\\b/.test(text)"
-const GATE_SITE = "el.setAttribute('aria-disabled', 'true')"
-await mutant(LIB, 'flag spelling: loose', "process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON === 'true'", "process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON !== 'false'")
-await mutant(LIB, 'flag spelling: truthy', "process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON === 'true'", 'Boolean(process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON)')
-await mutant(LIB, 'flag spelling: case-blind', "process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON === 'true'", "String(process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON).toLowerCase() === 'true'")
-await mutant(LIB, "a paid user's plan name is gated", "const CANDIDATES = 'button, [data-studio-v4-profile-role=\"upgrade\"]'", "const CANDIDATES = 'button, h3, [data-studio-v4-profile-role=\"upgrade\"]'", [RULE_UPGRADE_TO, "/Plan$|^Upgrade to\\b/.test(text)"])
-await mutant(LIB, "a subscriber's Manage Subscription is gated", RULE_UPGRADE_TO, "el.tagName === 'BUTTON' && /^(Upgrade to|Manage)\\b/.test(text)")
-await mutant(LIB, 'one entry missed: the credit packs', "/^\\$\\d+$/.test(text)", "/^\\$\\d+\\.00$/.test(text)")
-await mutant(LIB, 'one entry missed: View Plans', "text === 'View Plans'", "text === 'View plans'")
-await mutant(LIB, 'one entry missed: the account menu row', "el.getAttribute('data-studio-v4-profile-role') === 'upgrade'", "el.getAttribute('data-studio-v4-profile-role') === 'upgrad'")
-await mutant(LIB, 'the copy is missing', "export const PAYMENTS_OPEN_SOON_LINE = 'Payments open soon'", "export const PAYMENTS_OPEN_SOON_LINE = 'Coming soon'")
-await mutant(LIB, 'coupon path disabled: Redeem', RULE_UPGRADE_TO, "el.tagName === 'BUTTON' && /^(Upgrade to|Redeem)\\b/.test(text)")
-await mutant(LIB, 'coupon path disabled: any route', "path: '/billing', match: (el, text) => el.tagName === 'BUTTON' && text === 'View Plans'", "match: (el, text) => el.tagName === 'BUTTON' && /^(View Plans|Redeem|Apply)/.test(text)")
-await mutant(LIB, 'the real-tier flag is read', "export const STUDIO_PAYMENTS_OPEN_SOON_ENABLED = process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON === 'true'", "export const STUDIO_PAYMENTS_OPEN_SOON_ENABLED = process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON === 'true' && process.env.STRIPE_REAL_TIER_MAPPING_ENABLED !== 'true'")
-await mutant(LIB, 'the status is not a refusal', 'export const PAYMENTS_OPEN_SOON_STATUS = 503', 'export const PAYMENTS_OPEN_SOON_STATUS = 200')
-await mutant(LIB, 'pass mutates textContent', GATE_SITE, `${GATE_SITE}; el.textContent = PAYMENTS_OPEN_SOON_LINE`)
-await mutant(LIB, 'pass writes a text node', GATE_SITE, `${GATE_SITE}; if (el.firstChild) el.firstChild.nodeValue = PAYMENTS_OPEN_SOON_LINE`)
-await mutant(LIB, 'pass inserts a node', GATE_SITE, `${GATE_SITE}; el.after(el.ownerDocument.createElement('p'))`)
-await mutant(LIB, 'pass sets disabled on a React-owned element', GATE_SITE, `${GATE_SITE}; el.setAttribute('disabled', '')`)
-await mutant(LIB, 'a gated control is not aria-disabled', GATE_SITE, 'void 0')
-await mutant(LIB, 'a gated control keeps no accessible name', "el.setAttribute('aria-label', rule.kind === 'price' ? `${text}, ${PAYMENTS_OPEN_SOON_LINE}` : PAYMENTS_OPEN_SOON_LINE)", 'void text')
-await mutant(LIB, 'the pass does not follow the page', 'observer.observe(doc.body, { childList: true, subtree: true, characterData: true })', 'void observer')
-await mutant(LIB, 'listener missing: click', "doc.addEventListener('click', guard, true)", 'void guard')
-await mutant(LIB, 'listener missing: keydown', "doc.addEventListener('keydown', guard, true)", 'void guard')
-await mutant(LIB, 'the key guard lets Space through', "if (key !== 'Enter' && key !== ' ' && key !== 'Spacebar') return", "if (key !== 'Enter') return")
-await mutant(LIB, 'the guard stops every key', "if (key !== 'Enter' && key !== ' ' && key !== 'Spacebar') return", 'void key')
-await mutant(LIB, 'the listeners are left on the document', "doc.removeEventListener('keydown', guard, true)", 'void guard')
-await mutant(LIB, 'the scope is left on <html>', 'html.removeAttribute(PAYMENTS_OPEN_SOON_HTML_ATTR)', 'void html')
-await mutant(LIB, 'the attributes are left on the page', 'release(doc)', 'void doc')
-await mutant(LIB, 'the pass is not idempotent', "if (el.getAttribute(PAYMENTS_OPEN_SOON_GATE_ATTR) === '1') continue", 'void 0')
-await mutant(LIB, 'the packs have no group marker', "if (rule.kind === 'price' && el.parentElement) el.parentElement.setAttribute(PAYMENTS_OPEN_SOON_GROUP_ATTR, '1')", 'void 0')
-await mutant(UPGRADE, 'flag off changed: the button always says so', 'if (STUDIO_PAYMENTS_OPEN_SOON_ENABLED) {', 'if (true) {')
-await mutant(UPGRADE, 'the button still has its handler', '<Button disabled aria-disabled="true"', '<Button onClick={handleUpgrade} disabled aria-disabled="true"')
-await mutant(UPGRADE, 'the button is not disabled', '<Button disabled aria-disabled="true"', '<Button aria-disabled="true"')
-await mutant(HOOK, 'flag off changed: the hook ignores the flag', 'if (!STUDIO_PAYMENTS_OPEN_SOON_ENABLED) return', 'void 0')
-await mutant(TOPUP, 'one entry missed: the top-up packs', 'disabled={loadingPack !== null || STUDIO_PAYMENTS_OPEN_SOON_ENABLED}', 'disabled={loadingPack !== null}')
-await mutant(TOPUP, 'the top-up still asks the route', 'if (STUDIO_PAYMENTS_OPEN_SOON_ENABLED) return // NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON: no request is made (the route refuses too)\n', '')
-await mutant(TOPUP, 'flag off changed: the top-up line always shows', '{STUDIO_PAYMENTS_OPEN_SOON_ENABLED && <p className="pt-1 text-xs text-muted-foreground"', '{<p className="pt-1 text-xs text-muted-foreground"')
-await mutant(CHECKOUT, 'the checkout route does not refuse', 'if (STUDIO_PAYMENTS_OPEN_SOON_ENABLED) return', 'if (false) return')
-await mutant(TOPUP_ROUTE, 'the top-up route does not refuse', 'if (STUDIO_PAYMENTS_OPEN_SOON_ENABLED) return', 'if (false) return')
-await mutant(CHECKOUT, 'the checkout route refuses with the wrong status', 'status: PAYMENTS_OPEN_SOON_STATUS', 'status: 400')
-await mutant(TOPUP_ROUTE, 'the top-up route refuses only after the session', 'if (STUDIO_PAYMENTS_OPEN_SOON_ENABLED) return NextResponse.json({ ...PAYMENTS_OPEN_SOON_BODY }, { status: PAYMENTS_OPEN_SOON_STATUS, headers: { "Cache-Control": "no-store" } })\n  try {\n    const session = await getServerSession(authOptions)', '  try {\n    const session = await getServerSession(authOptions)\n    if (STUDIO_PAYMENTS_OPEN_SOON_ENABLED) return NextResponse.json({ ...PAYMENTS_OPEN_SOON_BODY }, { status: PAYMENTS_OPEN_SOON_STATUS })')
-await mutant(PORTAL, "the subscriber's portal link refuses", 'try {', "if (true) return NextResponse.json({ error: 'x' }, { status: 503 })\n  try {")
-await mutant(LAYOUT, 'flag off changed: the mount is always drawn', '{STUDIO_PAYMENTS_OPEN_SOON_ENABLED && <StudioPaymentsOpenSoonMount />}', '{<StudioPaymentsOpenSoonMount />}')
-await mutant(CSS, 'the stylesheet is not scoped', 'html[data-studio-payments-soon="true"] [data-studio-payments-soon-group="1"]::after', '[data-studio-payments-soon-group="1"]::after')
-await mutant(CSS, 'the stylesheet says something else', '::after { content: "Payments open soon"; font-size: 11px; line-height: 16px; font-weight: 500;', '::after { content: "Coming soon"; font-size: 11px; line-height: 16px; font-weight: 500;')
-await mutant(CSS, 'the stylesheet hides the label with a colour', '{ font-size: 0 !important; line-height: 0 !important; }', '{ font-size: 0 !important; line-height: 0 !important; color: transparent; }')
-await mutant(BILLING_PAGE, 'the plan display is edited', '<h3 className="text-lg font-semibold">', '<h3 className="text-lg font-bold">')
-await mutant('lib/stripe/subscription-plan.ts', 'the real-tier path is touched', 'export', 'export /* touched */')
-console.log(`payments-open-soon: ${total} checks, ${caught} mutants caught`)
+
+if (process.argv.includes('--invite-only')) {
+  await proveInviteOnly()
+  console.log(`payments-open-soon (inviteOnly): ${checks} checks passed`)
+} else {
+  await sourceChecks()
+  const flagOffHashes = { base: sha(digest.base.join('\n')), head: sha(digest.head.join('\n')) }
+  eq(flagOffHashes.head, flagOffHashes.base, 'flag off: the hash of every output equals the base commit\'s')
+  console.log(`flag off: ${digest.base.length} outputs (Billing pages for every plan and env, UpgradeButton, top-up modal, account layout, both checkout routes), sha256 base ${flagOffHashes.base.slice(0, 16)} = this tree ${flagOffHashes.head.slice(0, 16)}`)
+  await proveInviteOnly()
+  const total = checks
+
+  // ---------------------------------------------------------------- 7. mutants: a wrong version of one source line must fail the suite above
+  counting = false
+  let caught = 0
+  async function mutant(file, name, from, to, ...more) { // the first replacement as two strings, any further ones as [from, to]
+    const pairs = [[from, to], ...more]
+    const original = read(file)
+    let mutated = original
+    for (const [from, to] of pairs) { assert.ok(mutated.includes(from), `mutant "${name}" no longer applies; update MUTANTS`); mutated = mutated.replace(from, () => to) }
+    overrides = { [file]: mutated }
+    digest.base.length = 0; digest.head.length = 0
+    let failed = false
+    try { await sourceChecks() } catch { failed = true } finally { overrides = {} }
+    assert.ok(failed, `mutant survived: ${name}`)
+    caught++
+  }
+  const RULE_UPGRADE_TO = "el.tagName === 'BUTTON' && /^Upgrade to\\b/.test(text)"
+  const GATE_SITE = "el.setAttribute('aria-disabled', 'true')"
+  await mutant(LIB, 'flag spelling: loose', "process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON === 'true'", "process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON !== 'false'")
+  await mutant(LIB, 'flag spelling: truthy', "process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON === 'true'", 'Boolean(process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON)')
+  await mutant(LIB, 'flag spelling: case-blind', "process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON === 'true'", "String(process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON).toLowerCase() === 'true'")
+  await mutant(LIB, "a paid user's plan name is gated", "const CANDIDATES = 'button, [data-studio-v4-profile-role=\"upgrade\"]'", "const CANDIDATES = 'button, h3, [data-studio-v4-profile-role=\"upgrade\"]'", [RULE_UPGRADE_TO, "/Plan$|^Upgrade to\\b/.test(text)"])
+  await mutant(LIB, "a subscriber's Manage Subscription is gated", RULE_UPGRADE_TO, "el.tagName === 'BUTTON' && /^(Upgrade to|Manage)\\b/.test(text)")
+  await mutant(LIB, 'one entry missed: the credit packs', "/^\\$\\d+$/.test(text)", "/^\\$\\d+\\.00$/.test(text)")
+  await mutant(LIB, 'one entry missed: View Plans', "text === 'View Plans'", "text === 'View plans'")
+  await mutant(LIB, 'one entry missed: the account menu row', "el.getAttribute('data-studio-v4-profile-role') === 'upgrade'", "el.getAttribute('data-studio-v4-profile-role') === 'upgrad'")
+  await mutant(LIB, 'the copy is missing', "export const PAYMENTS_OPEN_SOON_LINE = 'Payments open soon'", "export const PAYMENTS_OPEN_SOON_LINE = 'Coming soon'")
+  await mutant(LIB, 'coupon path disabled: Redeem', RULE_UPGRADE_TO, "el.tagName === 'BUTTON' && /^(Upgrade to|Redeem)\\b/.test(text)")
+  await mutant(LIB, 'coupon path disabled: any route', "path: '/billing', match: (el, text) => el.tagName === 'BUTTON' && text === 'View Plans'", "match: (el, text) => el.tagName === 'BUTTON' && /^(View Plans|Redeem|Apply)/.test(text)")
+  await mutant(LIB, 'the real-tier flag is read', "export const STUDIO_PAYMENTS_OPEN_SOON_ENABLED = process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON === 'true'", "export const STUDIO_PAYMENTS_OPEN_SOON_ENABLED = process.env.NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON === 'true' && process.env.STRIPE_REAL_TIER_MAPPING_ENABLED !== 'true'")
+  await mutant(LIB, 'the status is not a refusal', 'export const PAYMENTS_OPEN_SOON_STATUS = 503', 'export const PAYMENTS_OPEN_SOON_STATUS = 200')
+  await mutant(LIB, 'pass mutates textContent', GATE_SITE, `${GATE_SITE}; el.textContent = PAYMENTS_OPEN_SOON_LINE`)
+  await mutant(LIB, 'pass writes a text node', GATE_SITE, `${GATE_SITE}; if (el.firstChild) el.firstChild.nodeValue = PAYMENTS_OPEN_SOON_LINE`)
+  await mutant(LIB, 'pass inserts a node', GATE_SITE, `${GATE_SITE}; el.after(el.ownerDocument.createElement('p'))`)
+  await mutant(LIB, 'pass sets disabled on a React-owned element', GATE_SITE, `${GATE_SITE}; el.setAttribute('disabled', '')`)
+  await mutant(LIB, 'a gated control is not aria-disabled', GATE_SITE, 'void 0')
+  await mutant(LIB, 'a gated control keeps no accessible name', "el.setAttribute('aria-label', rule.kind === 'price' ? `${text}, ${PAYMENTS_OPEN_SOON_LINE}` : PAYMENTS_OPEN_SOON_LINE)", 'void text')
+  await mutant(LIB, 'the pass does not follow the page', 'observer.observe(doc.body, { childList: true, subtree: true, characterData: true })', 'void observer')
+  await mutant(LIB, 'listener missing: click', "doc.addEventListener('click', guard, true)", 'void guard')
+  await mutant(LIB, 'listener missing: keydown', "doc.addEventListener('keydown', guard, true)", 'void guard')
+  await mutant(LIB, 'the key guard lets Space through', "if (key !== 'Enter' && key !== ' ' && key !== 'Spacebar') return", "if (key !== 'Enter') return")
+  await mutant(LIB, 'the guard stops every key', "if (key !== 'Enter' && key !== ' ' && key !== 'Spacebar') return", 'void key')
+  await mutant(LIB, 'the listeners are left on the document', "doc.removeEventListener('keydown', guard, true)", 'void guard')
+  await mutant(LIB, 'the scope is left on <html>', 'html.removeAttribute(PAYMENTS_OPEN_SOON_HTML_ATTR)', 'void html')
+  await mutant(LIB, 'the attributes are left on the page', 'release(doc)', 'void doc')
+  await mutant(LIB, 'the pass is not idempotent', "if (el.getAttribute(PAYMENTS_OPEN_SOON_GATE_ATTR) === '1') continue", 'void 0')
+  await mutant(LIB, 'the packs have no group marker', "if (rule.kind === 'price' && el.parentElement) el.parentElement.setAttribute(PAYMENTS_OPEN_SOON_GROUP_ATTR, '1')", 'void 0')
+  await mutant(UPGRADE, 'flag off changed: the button always says so', 'if (STUDIO_PAYMENTS_OPEN_SOON_ENABLED) {', 'if (true) {')
+  await mutant(UPGRADE, 'the button still has its handler', '<Button disabled aria-disabled="true"', '<Button onClick={handleUpgrade} disabled aria-disabled="true"')
+  await mutant(UPGRADE, 'the button is not disabled', '<Button disabled aria-disabled="true"', '<Button aria-disabled="true"')
+  await mutant(HOOK, 'flag off changed: the hook ignores the flag', 'if (!STUDIO_PAYMENTS_OPEN_SOON_ENABLED) return', 'void 0')
+  await mutant(TOPUP, 'one entry missed: the top-up packs', 'disabled={loadingPack !== null || STUDIO_PAYMENTS_OPEN_SOON_ENABLED}', 'disabled={loadingPack !== null}')
+  await mutant(TOPUP, 'the top-up still asks the route', 'if (STUDIO_PAYMENTS_OPEN_SOON_ENABLED) return // NEXT_PUBLIC_STUDIO_PAYMENTS_OPEN_SOON: no request is made (the route refuses too)\n', '')
+  await mutant(TOPUP, 'flag off changed: the top-up line always shows', '{STUDIO_PAYMENTS_OPEN_SOON_ENABLED && <p className="pt-1 text-xs text-muted-foreground"', '{<p className="pt-1 text-xs text-muted-foreground"')
+  await mutant(CHECKOUT, 'the checkout route does not refuse', 'if (STUDIO_PAYMENTS_OPEN_SOON_ENABLED) return', 'if (false) return')
+  await mutant(TOPUP_ROUTE, 'the top-up route does not refuse', 'if (STUDIO_PAYMENTS_OPEN_SOON_ENABLED) return', 'if (false) return')
+  await mutant(CHECKOUT, 'the checkout route refuses with the wrong status', 'status: PAYMENTS_OPEN_SOON_STATUS', 'status: 400')
+  await mutant(TOPUP_ROUTE, 'the top-up route refuses only after the session', 'if (STUDIO_PAYMENTS_OPEN_SOON_ENABLED) return NextResponse.json({ ...PAYMENTS_OPEN_SOON_BODY }, { status: PAYMENTS_OPEN_SOON_STATUS, headers: { "Cache-Control": "no-store" } })\n  try {\n    const session = await getServerSession(authOptions)', '  try {\n    const session = await getServerSession(authOptions)\n    if (STUDIO_PAYMENTS_OPEN_SOON_ENABLED) return NextResponse.json({ ...PAYMENTS_OPEN_SOON_BODY }, { status: PAYMENTS_OPEN_SOON_STATUS })')
+  await mutant(PORTAL, "the subscriber's portal link refuses", 'try {', "if (true) return NextResponse.json({ error: 'x' }, { status: 503 })\n  try {")
+  await mutant(LAYOUT, 'flag off changed: the mount is always drawn', '{STUDIO_PAYMENTS_OPEN_SOON_ENABLED && <StudioPaymentsOpenSoonMount />}', '{<StudioPaymentsOpenSoonMount />}')
+  await mutant(CSS, 'the stylesheet is not scoped', 'html[data-studio-payments-soon="true"] [data-studio-payments-soon-group="1"]::after', '[data-studio-payments-soon-group="1"]::after')
+  await mutant(CSS, 'the stylesheet says something else', '::after { content: "Payments open soon"; font-size: 11px; line-height: 16px; font-weight: 500;', '::after { content: "Coming soon"; font-size: 11px; line-height: 16px; font-weight: 500;')
+  await mutant(CSS, 'the stylesheet hides the label with a colour', '{ font-size: 0 !important; line-height: 0 !important; }', '{ font-size: 0 !important; line-height: 0 !important; color: transparent; }')
+  await mutant(BILLING_PAGE, 'the plan display is edited', '<h3 className="text-lg font-semibold">', '<h3 className="text-lg font-bold">')
+  await mutant('lib/stripe/subscription-plan.ts', 'the real-tier path is touched', 'export', 'export /* touched */')
+  console.log(`payments-open-soon: ${total} checks, ${caught} mutants caught`)
+}
