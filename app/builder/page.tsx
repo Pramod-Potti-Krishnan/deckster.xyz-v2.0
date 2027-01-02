@@ -222,6 +222,7 @@ import {
   COMPOSE_JOB_FAILSAFE_TOAST_TITLE,
   STUDIO_COMPOSE_JOB_FAILSAFE_ENABLED,
 } from '@/lib/studio-compose-job-failsafe'
+import { resolveSlideComposeErrorToast } from '@/lib/studio-safe-slide-error-toast'
 import { STUDIO_COMPOSER_DRAFT_ENABLED } from '@/lib/studio-composer-draft'
 
 // Extracted hooks
@@ -1657,8 +1658,12 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                     return rest
                   })
                   toast({
-                    title: 'Refine failed',
-                    description: errors[0],
+                    ...resolveSlideComposeErrorToast({
+                      kind: 'refine',
+                      rawError: errors[0],
+                      source: 'recovery',
+                      jobId,
+                    }),
                     variant: 'destructive',
                   })
                   return
@@ -1675,8 +1680,12 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                   }
                 })
                 toast({
-                  title: 'Slide failed',
-                  description: errors[0],
+                  ...resolveSlideComposeErrorToast({
+                    kind: 'slide',
+                    rawError: errors[0],
+                    source: 'recovery',
+                    jobId,
+                  }),
                   variant: 'destructive',
                 })
                 return
@@ -3600,8 +3609,13 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
           return rest
         })
         toast({
-          title: 'Refine failed',
-          description: errors[0] ?? (payload.stage ? `Failed during ${payload.stage}.` : 'Slide refinement failed.'),
+          ...resolveSlideComposeErrorToast({
+            kind: 'refine',
+            rawError: errors[0],
+            stage: payload.stage,
+            source: 'ws',
+            jobId: payload.job_id,
+          }),
           variant: 'destructive',
         })
         return
@@ -3622,8 +3636,13 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         }
       })
       toast({
-        title: 'Slide failed',
-        description: errors[0] ?? (payload.stage ? `Failed during ${payload.stage}.` : 'Slide Composer failed.'),
+        ...resolveSlideComposeErrorToast({
+          kind: 'slide',
+          rawError: errors[0],
+          stage: payload.stage,
+          source: 'ws',
+          jobId: payload.job_id,
+        }),
         variant: 'destructive',
       })
     },

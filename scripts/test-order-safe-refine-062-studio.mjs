@@ -32,6 +32,7 @@ import { esmPackages, lucideStub } from './studio-chat-harness/esm-packages.mjs'
 import { stripVersionCheck060D2Idempotent } from './studio-060-version-check-strip.mjs'
 import { stripSafeSlideMenu063Later } from './studio-063-safe-slide-menu-strip.mjs'
 import { stripTemplateGuard090Later } from './studio-090-template-guard-strip.mjs'
+import { stripSafeSlideErrorToastLater } from './studio-popups-safe-slide-error-toast-strip.mjs'
 
 const cleanGitEnv = () => Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')),
@@ -1459,8 +1460,8 @@ await check('exact wording "Restore previous deck", strict NEXT_PUBLIC_STUDIO_SA
     )
   }
 
-  // app/builder/page.tsx and lib/studio-version-history-v2.ts MUST stay byte-identical to join-studio-1b-mid base 87c12f57 (after peeling later 090 & 063)
-  assert.equal(stripSafeSlideMenu063Later(PAGE_PATH, stripTemplateGuard090Later(PAGE_PATH, readFile(PAGE_PATH))), gitShow(JOIN_1B_MID_COMMIT, PAGE_PATH), 'app/builder/page.tsx must NOT be touched by Piece 062 Studio half')
+  // app/builder/page.tsx and lib/studio-version-history-v2.ts MUST stay byte-identical to join-studio-1b-mid base 87c12f57 (after peeling later popups, 090 & 063)
+  assert.equal(stripSafeSlideMenu063Later(PAGE_PATH, stripTemplateGuard090Later(PAGE_PATH, stripSafeSlideErrorToastLater(PAGE_PATH, readFile(PAGE_PATH)))), gitShow(JOIN_1B_MID_COMMIT, PAGE_PATH), 'app/builder/page.tsx must NOT be touched by Piece 062 Studio half')
   assert.equal(readFile(VH_LIB_PATH), gitShow(JOIN_1B_MID_COMMIT, VH_LIB_PATH), 'lib/studio-version-history-v2.ts must remain untouched (V2 left alone)')
 })
 

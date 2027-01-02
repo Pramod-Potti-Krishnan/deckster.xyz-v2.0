@@ -1068,13 +1068,14 @@ await check('Builder & WS hook enforce clear-only payload, auto-match wire suppr
 
 await check('studio-090-template-guard-strip.mjs recovers base byte-for-byte, is idempotent, and catches drift/duplication RED', async () => {
   const strip090 = await import('./studio-090-template-guard-strip.mjs')
+  const { stripSafeSlideErrorToastLater } = await import('./studio-popups-safe-slide-error-toast-strip.mjs')
   assert.equal(typeof strip090.stripTemplateGuard090Later, 'function')
   assert.equal(strip090.stripTemplateGuard090Later.stripFirst, true)
   const gitShow = (rel) =>
     execFileSync('git', ['show', `${BASE_COMMIT}:${rel}`], { cwd: repoRoot, env: cleanGitEnv, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
   for (const rel of Object.keys(strip090.TEMPLATE_GUARD_090_PAIRS)) {
     const baseText = gitShow(rel)
-    const cur = readRepo(rel)
+    const cur = stripSafeSlideErrorToastLater(rel, readRepo(rel))
     const peeled = strip090.stripTemplateGuard090Later(rel, cur)
     assert.equal(peeled, baseText, `stripTemplateGuard090Later(${rel}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
     assert.equal(strip090.stripTemplateGuard090Later(rel, baseText), baseText, `idempotent on base for ${rel}`)
