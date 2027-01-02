@@ -28,7 +28,49 @@ import { prisma } from '@/lib/prisma'
 import { unlockCookieName, verifyUnlockCookie } from '@/lib/publish/passcode'
 import { getPresentationJson } from '@/lib/publish/layout'
 import { citationsForViewer } from '@/lib/publish/qa-citations'
-import { askResearcher, isQaBackendConfigured } from '@/lib/publish/qa'
+import {
+  askResearcher,
+  isQaBackendConfigured,
+  type QaCostOwnerContext,
+  type QaEmbeddingUsageRecord,
+} from '@/lib/publish/qa'
+
+const MR_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$/
+const INTERNAL_TOKEN_RE = /^[\x21-\x7e]{1,512}$/
+
+function isCostOwnerEnabled(): boolean {
+  return typeof process !== 'undefined' && process.env?.STUDIO_COST_OWNER_ENABLED === 'true'
+}
+
+function cleanMrId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return MR_ID_RE.test(trimmed) ? trimmed : null
+}
+
+function hasValidCostOwner(costOwner: QaCostOwnerContext | null | undefined): boolean {
+  if (!costOwner) return false
+  const tok = typeof process !== 'undefined' && typeof process.env?.STUDIO_ROUTER_INTERNAL_TOKEN === 'string'
+    ? process.env.STUDIO_ROUTER_INTERNAL_TOKEN
+    : ''
+  return (
+    cleanMrId(costOwner.publisherUserId) !== null &&
+    cleanMrId(costOwner.studioSessionId) !== null &&
+    cleanMrId(costOwner.snapshotPresentationId) !== null &&
+    INTERNAL_TOKEN_RE.test(tok)
+  )
+}
+
+function embeddingUsageKey(record: Partial<QaEmbeddingUsageRecord> | null | undefined): string | null {
+  if (!record || typeof record !== 'object') return null
+  const op = cleanMrId(record.operation)
+  const reqId = cleanMrId(record.request_id)
+  if (!op || !reqId) return null
+  if (!Number.isSafeInteger(record.version) || (record.version as number) <= 0) return null
+  if (!Number.isSafeInteger(record.batch) || (record.batch as number) < 0) return null
+  if (!Number.isSafeInteger(record.tokens) || (record.tokens as number) <= 0) return null
+  return `qa_embed:${op}:v${record.version}:b${record.batch}:${reqId}`
+}
 import {
   expandDeniedSlideRefs,
   isCanonicalDocumentRef,
@@ -211,11 +253,13 @@ export async function POST(
     }
 
     // 2 — the deck must exist and still be published.
+    const costOwnerOn = isCostOwnerEnabled()
     const deck = await prisma.publishedDeck.findUnique({
       where: { slug },
       select: {
         id: true,
         userId: true,
+        ...(costOwnerOn ? { sessionId: true as const } : {}),
         title: true,
         snapshotPresentationId: true,
         version: true,
@@ -555,6 +599,27 @@ export async function POST(
     }
 
     // 14 — single Researcher answer call (25s timeout, never retried).
+    const costOwner: QaCostOwnerContext | null = costOwnerOn
+      ? {
+          publisherUserId: deck.userId,
+          studioSessionId: (deck as { sessionId?: string | null }).sessionId ?? '',
+          snapshotPresentationId: deck.snapshotPresentationId,
+          traceId: recorded.id,
+        }
+      : null
+    if (costOwnerOn && !hasValidCostOwner(costOwner)) {
+      await updateQuestion(recorded.id, {
+        status: 'deferred',
+        gateReason: 'not_ready',
+      })
+      return deferResponse(
+        slug,
+        recorded,
+        `That isn't ready to answer automatically yet. I've passed it to ${ownerName}.`,
+        'not_ready'
+      )
+    }
+
     let result
     try {
       result = await askResearcher({
@@ -567,6 +632,7 @@ export async function POST(
         toneInstruction: deck.qaToneInstruction,
         allowedDocumentRefs,
         excludedSourceRefs: excludedSlideRefs,
+        ...(costOwner ? { costOwner } : {}),
       })
     } catch (error) {
       console.error('[Publish QA] Researcher call failed:', error)
@@ -603,6 +669,15 @@ export async function POST(
         tokensIn: result.tokens_in,
         tokensOut: result.tokens_out,
       })
+      if (costOwnerOn && Array.isArray(result.embedding_usage) && result.embedding_usage.length > 0) {
+        await meterEmbeddingUsage({
+          ownerId: deck.userId,
+          slug,
+          questionId: recorded.id,
+          quota,
+          records: result.embedding_usage,
+        })
+      }
       await meterQuestion({
         ownerId: deck.userId,
         questionId: recorded.id,
@@ -632,6 +707,16 @@ export async function POST(
       tokensIn: result.tokens_in,
       tokensOut: result.tokens_out,
     })
+
+    if (costOwnerOn && Array.isArray(result.embedding_usage) && result.embedding_usage.length > 0) {
+      await meterEmbeddingUsage({
+        ownerId: deck.userId,
+        slug,
+        questionId: recorded.id,
+        quota,
+        records: result.embedding_usage,
+      })
+    }
 
     await meterQuestion({
       ownerId: deck.userId,
@@ -744,6 +829,55 @@ async function updateQuestion(
   })
 }
 
+async function meterEmbeddingUsage(params: {
+  ownerId: string
+  slug: string
+  questionId: string
+  quota: Awaited<ReturnType<typeof getQuotaStatus>>
+  records: readonly QaEmbeddingUsageRecord[]
+}) {
+  if (typeof process !== 'undefined' && process.env?.WALLET_DEBIT_SOURCE === 'router') {
+    return
+  }
+  const seen = new Set<string>()
+  for (const record of params.records) {
+    if (record?.billed_by_router === true) continue
+    const sourceRef = embeddingUsageKey(record)
+    if (!sourceRef || seen.has(sourceRef)) continue
+    seen.add(sourceRef)
+    const costCents = tokensToUsdCents(record.tokens)
+    if (costCents <= 0) continue
+    const common = {
+      userId: params.ownerId,
+      amountCents: costCents,
+      tokens: record.tokens,
+      sourceRef,
+      metadata: {
+        kind: 'deck_qa_embed',
+        slug: params.slug,
+        questionId: params.questionId,
+        operation: record.operation,
+        version: record.version,
+        batch: record.batch,
+        requestId: record.request_id,
+      },
+    }
+    try {
+      if (fitsWithinCaps(params.quota.caps, params.quota.spent, costCents)) {
+        await recordPlanUsage(common)
+      } else {
+        await debitWallet({ ...common, reason: 'token_usage' })
+      }
+    } catch (error) {
+      if (error instanceof InsufficientFundsError) {
+        console.warn('[Publish QA] wallet exhausted metering embedding:', sourceRef)
+        continue
+      }
+      console.error('[Publish QA] embedding metering failed:', sourceRef, error)
+    }
+  }
+}
+
 async function meterQuestion(params: {
   ownerId: string
   questionId: string
@@ -751,6 +885,9 @@ async function meterQuestion(params: {
   quota: Awaited<ReturnType<typeof getQuotaStatus>>
   tokens: number
 }) {
+  if (isCostOwnerEnabled() && typeof process !== 'undefined' && process.env?.WALLET_DEBIT_SOURCE === 'router') {
+    return
+  }
   if (params.tokens <= 0) return
   const costCents = tokensToUsdCents(params.tokens)
   if (costCents <= 0) return

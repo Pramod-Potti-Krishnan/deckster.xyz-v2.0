@@ -30,8 +30,8 @@ export interface AdapterCallDeps {
 
 export interface VoiceSpeechProviderAdapter {
   isConfigured(env: Env): boolean
-  transcribe(input: { wav: Uint8Array; userId: string; traceId: string | null }, deps: AdapterCallDeps): Promise<Response>
-  speak(input: { text: string; voiceId: string; userId: string; traceId: string | null }, deps: AdapterCallDeps): Promise<Response>
+  transcribe(input: { wav: Uint8Array; userId: string; traceId: string | null; sessionId?: string | null; presentationId?: string | null }, deps: AdapterCallDeps): Promise<Response>
+  speak(input: { text: string; voiceId: string; userId: string; traceId: string | null; sessionId?: string | null; presentationId?: string | null }, deps: AdapterCallDeps): Promise<Response>
 }
 
 interface RouterAddress { baseUrl: string; key: string }
@@ -39,6 +39,18 @@ interface RouterAddress { baseUrl: string; key: string }
 const json = (status: number, error: string) => new Response(JSON.stringify({ error }), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } })
 const isAbort = (error: unknown) => typeof error === 'object' && error !== null && ((error as { name?: string }).name === 'AbortError' || (error as { name?: string }).name === 'TimeoutError')
 const voiceCallLifetimeOn = (env: Env): boolean => env.NEXT_PUBLIC_STUDIO_CALL_LIFETIME_ENABLED === 'true'
+const voiceCostOwnerOn = (env: Env): boolean => env.STUDIO_COST_OWNER_ENABLED === 'true'
+
+function validateCostOwnerInput(input: { userId: string; sessionId?: string | null; presentationId?: string | null }): Response | null {
+  if (!input.userId || !ID_SHAPE.test(input.userId)) return json(503, 'Speech context is not available')
+  if (input.sessionId !== undefined && input.sessionId !== null && input.sessionId !== '' && !ID_SHAPE.test(input.sessionId)) {
+    return json(403, 'Voice session is not bound to this deck')
+  }
+  if (input.presentationId !== undefined && input.presentationId !== null && input.presentationId !== '' && !ID_SHAPE.test(input.presentationId)) {
+    return json(403, 'Voice session is not bound to this deck')
+  }
+  return null
+}
 
 function makeAbortError(): Error {
   const err = new Error('The request was cancelled')
@@ -184,7 +196,7 @@ function traceFor(traceId: string | null): string {
   return mintTrace()
 }
 
-function routerHeaders(address: RouterAddress, task: string, userId: string, traceId: string | null): Record<string, string> {
+function routerHeaders(address: RouterAddress, task: string, userId: string, traceId: string | null, sessionId?: string | null, presentationId?: string | null): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${address.key}`,
@@ -193,6 +205,8 @@ function routerHeaders(address: RouterAddress, task: string, userId: string, tra
     'X-MR-Signal': 'headers',
   }
   if (userId && ID_SHAPE.test(userId)) headers['X-MR-User-ID'] = userId
+  if (sessionId && ID_SHAPE.test(sessionId)) headers['X-MR-Session-ID'] = sessionId
+  if (presentationId && ID_SHAPE.test(presentationId)) headers['X-MR-Presentation-ID'] = presentationId
   headers['X-MR-Trace-ID'] = traceFor(traceId)
   return headers
 }
@@ -208,13 +222,13 @@ function logSignal(deps: AdapterCallDeps, task: string, headers: Headers, body?:
   if (parts.length) (deps.log ?? (line => console.info(line)))(`[VoiceCall] ${task} ${parts.join(' ')}`)
 }
 
-async function callRouter(deps: AdapterCallDeps, address: RouterAddress, path: string, task: string, body: string, userId: string, traceId: string | null, timeoutMs: number): Promise<Response> {
+async function callRouter(deps: AdapterCallDeps, address: RouterAddress, path: string, task: string, body: string, userId: string, traceId: string | null, timeoutMs: number, sessionId?: string | null, presentationId?: string | null): Promise<Response> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? timeoutMs)
   try {
     const response = await deps.fetch(`${address.baseUrl}${path}`, {
       method: 'POST',
-      headers: routerHeaders(address, task, userId, traceId),
+      headers: routerHeaders(address, task, userId, traceId, sessionId, presentationId),
       body,
       signal: controller.signal,
     })
@@ -236,10 +250,17 @@ export class ModelRouterVoiceSpeechAdapter implements VoiceSpeechProviderAdapter
     return routerAddress(env) !== null && studioVoiceSttModel(env) !== null
   }
 
-  async transcribe(input: { wav: Uint8Array; userId: string; traceId: string | null }, deps: AdapterCallDeps): Promise<Response> {
+  async transcribe(input: { wav: Uint8Array; userId: string; traceId: string | null; sessionId?: string | null; presentationId?: string | null }, deps: AdapterCallDeps): Promise<Response> {
     const address = routerAddress(deps.env)
     const model = studioVoiceSttModel(deps.env)
     if (!address || !model) return json(503, 'Speech is not connected')
+    const costOwner = voiceCostOwnerOn(deps.env)
+    if (costOwner) {
+      const refused = validateCostOwnerInput(input)
+      if (refused) return refused
+    }
+    const sessionId = costOwner ? (input.sessionId ?? null) : null
+    const presentationId = costOwner ? (input.presentationId ?? null) : null
     const body = JSON.stringify({
       model,
       temperature: 0,
@@ -254,7 +275,7 @@ export class ModelRouterVoiceSpeechAdapter implements VoiceSpeechProviderAdapter
       try {
         const response = await fetchWithCombined(deps, `${address.baseUrl}/v1/chat/completions`, {
           method: 'POST',
-          headers: routerHeaders(address, TASKS.stt, input.userId, input.traceId),
+          headers: routerHeaders(address, TASKS.stt, input.userId, input.traceId, sessionId, presentationId),
           body,
           signal: combined.signal,
         })
@@ -289,7 +310,7 @@ export class ModelRouterVoiceSpeechAdapter implements VoiceSpeechProviderAdapter
         combined.cleanup()
       }
     }
-    const response = await callRouter(deps, address, '/v1/chat/completions', TASKS.stt, body, input.userId, input.traceId, STT_TIMEOUT_MS)
+    const response = await callRouter(deps, address, '/v1/chat/completions', TASKS.stt, body, input.userId, input.traceId, STT_TIMEOUT_MS, sessionId, presentationId)
     if (!response.ok) return response
     let parsed: unknown
     try { parsed = await response.json() } catch { return json(502, 'The speech service answered something unreadable') }
@@ -305,11 +326,18 @@ export class ModelRouterVoiceSpeechAdapter implements VoiceSpeechProviderAdapter
     return new Response(JSON.stringify({ text }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } })
   }
 
-  async speak(input: { text: string; voiceId: string; userId: string; traceId: string | null }, deps: AdapterCallDeps): Promise<Response> {
+  async speak(input: { text: string; voiceId: string; userId: string; traceId: string | null; sessionId?: string | null; presentationId?: string | null }, deps: AdapterCallDeps): Promise<Response> {
     const address = routerAddress(deps.env)
     const voice = VOICE_TTS_VOICES[input.voiceId]
     if (!address || studioVoiceSttModel(deps.env) === null) return json(503, 'Speech is not connected')
     if (!voice) return json(400, 'Unknown voice')
+    const costOwner = voiceCostOwnerOn(deps.env)
+    if (costOwner) {
+      const refused = validateCostOwnerInput(input)
+      if (refused) return refused
+    }
+    const sessionId = costOwner ? (input.sessionId ?? null) : null
+    const presentationId = costOwner ? (input.presentationId ?? null) : null
     const body = JSON.stringify({ model: servedSpeechModel(voice.model, deps.env), input: input.text, voice: voice.providerVoice, response_format: 'mp3' }) // MAI-VOICE-21
     if (voiceCallLifetimeOn(deps.env)) {
       if (deps.signal?.aborted) return json(499, 'The request was cancelled')
@@ -317,7 +345,7 @@ export class ModelRouterVoiceSpeechAdapter implements VoiceSpeechProviderAdapter
       try {
         const response = await fetchWithCombined(deps, `${address.baseUrl}/v1/audio/speech`, {
           method: 'POST',
-          headers: routerHeaders(address, TASKS.tts, input.userId, input.traceId),
+          headers: routerHeaders(address, TASKS.tts, input.userId, input.traceId, sessionId, presentationId),
           body,
           signal: combined.signal,
         })
@@ -345,7 +373,7 @@ export class ModelRouterVoiceSpeechAdapter implements VoiceSpeechProviderAdapter
         combined.cleanup()
       }
     }
-    const response = await callRouter(deps, address, '/v1/audio/speech', TASKS.tts, body, input.userId, input.traceId, TTS_TIMEOUT_MS)
+    const response = await callRouter(deps, address, '/v1/audio/speech', TASKS.tts, body, input.userId, input.traceId, TTS_TIMEOUT_MS, sessionId, presentationId)
     if (!response.ok) return response
     const contentType = response.headers.get('content-type') ?? ''
     if (!contentType.toLowerCase().startsWith('audio/')) return json(502, 'The speech service answered something that is not audio')

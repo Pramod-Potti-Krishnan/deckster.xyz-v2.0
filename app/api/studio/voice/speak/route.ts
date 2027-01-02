@@ -2,7 +2,7 @@
 // (NEXT_PUBLIC_STUDIO_VOICE_CALL off -> 404, validation, the model-router call, the error mapping). Server-only: the router key never reaches the browser.
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth-options'
-import { handleSpeak, voiceSpeechOn } from '@/lib/server/studio-voice-router'
+import { handleSpeak, verifyOwnedVoiceContext, voiceSpeechOn } from '@/lib/server/studio-voice-router'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -27,5 +27,6 @@ export async function POST(request: Request) {
     traceId: () => `trc_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`,
     // Approval already verified unconditionally above before reading the request or calling upstream.
     approveUser: async () => null,
+    voiceContext: verifyOwnedVoiceContext,
   })
 }

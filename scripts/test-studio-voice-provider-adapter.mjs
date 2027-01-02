@@ -12,6 +12,7 @@ import { stripLaterChanges } from './studio-later-changes.mjs'
 import { stripMaiVoice21 } from './studio-mai-voice-21-strip.mjs' // MAI-VOICE-21: a later change on two of these files; its lines come out before this pin reads them
 import { stripBlockA } from './studio-block-a-strip.mjs' // BLOCK-A-JOIN (CA2-2378 §B): exact Block A reverse-hunk strip innermost before older byte pins
 import { stripCallLifetime086 } from './studio-086-call-lifetime-strip.mjs' // PIECE-086: exact reverse-hunk strip for studio-voice-router.ts before older byte pins
+import { stripCostOwner048 } from './studio-048-cost-owner-strip.mjs' // PIECE-048: exact reverse-hunk strip for studio-voice-router.ts before older byte pins
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
@@ -236,7 +237,7 @@ for (const [rel, from, to, name] of MUTANTS) {
 }
 
 {
-  const read = rel => stripBlockA(rel, stripCallLifetime086(rel, fs.readFileSync(path.join(root, rel), 'utf8')))
+  const read = rel => stripBlockA(rel, stripCallLifetime086(rel, stripCostOwner048(rel, fs.readFileSync(path.join(root, rel), 'utf8'))))
 for (const rel of ['lib/server/studio-voice-router.ts', 'app/api/studio/voice/speak/route.ts', 'app/api/studio/voice/transcribe/route.ts']) {
   const base = execSync(`git show ${PIN}:${rel}`, { cwd: root, encoding: 'utf8' })
   eq(stripVoiceSpeechProvider(rel, stripMaiVoice21(rel, read(rel))), base, `strip restores ${rel}`) // MAI-VOICE-21

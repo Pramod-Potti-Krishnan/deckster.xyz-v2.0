@@ -1748,7 +1748,13 @@ await test('6. Switch strictness & CA2-2427 OFF parity vs exact base e3b918cf wi
   const stripPath = path.join(root, 'scripts/studio-086-call-lifetime-strip.mjs')
   if (fs.existsSync(stripPath)) {
     const { stripCallLifetime086 } = await import(pathToFileURL(stripPath).href)
-    const stripped = stripCallLifetime086(SERVER_ROUTER, fs.readFileSync(path.join(root, SERVER_ROUTER), 'utf8'))
+    let currentSrc = fs.readFileSync(path.join(root, SERVER_ROUTER), 'utf8')
+    const strip048Path = path.join(root, 'scripts/studio-048-cost-owner-strip.mjs')
+    if (fs.existsSync(strip048Path)) {
+      const { stripCostOwner048 } = await import(pathToFileURL(strip048Path).href)
+      currentSrc = stripCostOwner048(SERVER_ROUTER, currentSrc)
+    }
+    const stripped = stripCallLifetime086(SERVER_ROUTER, currentSrc)
     assert.equal(stripped, baseSources[SERVER_ROUTER], `stripCallLifetime086 restores exact e3b918cf ${SERVER_ROUTER}`)
     assert.equal(stripCallLifetime086(SERVER_ROUTER, stripped), stripped, `stripCallLifetime086 is idempotent on base ${SERVER_ROUTER}`)
   }

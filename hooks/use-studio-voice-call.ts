@@ -26,6 +26,8 @@ export interface UseStudioVoiceCallOptions {
   sendAction: (action: VoiceAction, messageId: string, answerKey: string) => Promise<unknown> | unknown
   /** The session on screen: a call ends when it changes. */
   sessionKey: string | null
+  /** Optional active deck id on screen for voice cost attribution when available. */
+  presentationId?: string | null
   /** The Director socket is open. */
   connected: boolean
 }
@@ -44,6 +46,126 @@ const NO_COMPANIONS: readonly MyCompanion[] = [] // MY-COMPANIONS: none of the o
 /** This device's storage, or nothing where it is blocked (the accessor itself can throw). */
 function deviceStorage(): Storage | null {
   try { return typeof window !== 'undefined' ? window.localStorage : null } catch { return null }
+}
+
+const UNSAVED_SESSION_V2_PREFIX = 'deckster_unsaved_v2_'
+const UNSAVED_SESSION_LEGACY_PREFIX = 'deckster_unsaved_'
+
+export interface VoiceCallSessionStorageLike {
+  readonly length?: number
+  key?: (index: number) => string | null
+  getItem?: (key: string) => string | null
+}
+
+export interface VoiceCallSessionContextEnv {
+  sessionStorage?: VoiceCallSessionStorageLike | null
+  search?: string | null
+}
+
+function readBrowserSessionStorage(): { storage: VoiceCallSessionStorageLike | null; blocked: boolean } {
+  try {
+    return { storage: typeof window !== 'undefined' ? window.sessionStorage ?? null : null, blocked: false }
+  } catch {
+    return { storage: null, blocked: true }
+  }
+}
+
+function readBrowserSearch(): string | null {
+  try {
+    return typeof window !== 'undefined' && typeof window.location?.search === 'string' ? window.location.search : null
+  } catch {
+    return null
+  }
+}
+
+function hasUnsavedSessionMarker(storage: VoiceCallSessionStorageLike, sessionId: string): boolean {
+  try {
+    const readItem = (key: string): unknown => (
+      typeof storage.getItem === 'function' ? storage.getItem(key) : (storage as Record<string, unknown>)[key]
+    )
+    if (readItem(`${UNSAVED_SESSION_LEGACY_PREFIX}${sessionId}`) === 'true') return true
+    const suffix = `_${sessionId}`
+    const minLen = UNSAVED_SESSION_V2_PREFIX.length + 1 + suffix.length
+    if (typeof storage.length === 'number' && typeof storage.key === 'function') {
+      for (let i = 0; i < storage.length; i++) {
+        const key = storage.key(i)
+        if (typeof key === 'string' && key.length >= minLen && key.startsWith(UNSAVED_SESSION_V2_PREFIX) && key.endsWith(suffix)) {
+          if (readItem(key) === 'true') return true
+        }
+      }
+      return false
+    }
+    for (const key of Object.keys(storage)) {
+      if (key.length >= minLen && key.startsWith(UNSAVED_SESSION_V2_PREFIX) && key.endsWith(suffix)) {
+        if (readItem(key) === 'true') return true
+      }
+    }
+    return false
+  } catch {
+    return true
+  }
+}
+
+function parseSessionIdFromSearch(search: string): string | null {
+  const query = search.startsWith('?') ? search.slice(1) : search
+  if (!query) return null
+  for (const part of query.split('&')) {
+    if (!part) continue
+    const eq = part.indexOf('=')
+    const rawKey = eq === -1 ? part : part.slice(0, eq)
+    if (rawKey !== 'session_id') continue
+    const rawVal = eq === -1 ? '' : part.slice(eq + 1)
+    try {
+      return decodeURIComponent(rawVal.replace(/\+/g, ' ')).trim() || null
+    } catch {
+      return rawVal.trim() || null
+    }
+  }
+  return null
+}
+
+/**
+ * Resolves the persisted session ID to send on voice speech requests, or null when the current
+ * Builder session is blank, `'new'`, or an unsaved local UUID that has no database row yet.
+ */
+export function resolveVoiceCallSessionId(
+  sessionKey: string | null | undefined,
+  env?: VoiceCallSessionContextEnv,
+): string | null {
+  const sid = typeof sessionKey === 'string' ? sessionKey.trim() : ''
+  if (!sid || sid === 'new') return null
+
+  const search = env && 'search' in env ? (env.search ?? null) : readBrowserSearch()
+  if (typeof search === 'string') {
+    const urlSessionId = parseSessionIdFromSearch(search)
+    if (!urlSessionId || urlSessionId === 'new' || urlSessionId !== sid) return null
+  }
+
+  let storage: VoiceCallSessionStorageLike | null = null
+  if (env && 'sessionStorage' in env) {
+    storage = env.sessionStorage ?? null
+  } else {
+    const browser = readBrowserSessionStorage()
+    if (browser.blocked) return null
+    storage = browser.storage
+  }
+  if (storage && hasUnsavedSessionMarker(storage, sid)) return null
+
+  return sid
+}
+
+export function resolveVoiceCallContext(
+  source: { sessionKey: string | null | undefined; presentationId?: string | null },
+  env?: VoiceCallSessionContextEnv,
+): { sessionId: string | null; presentationId: string | null } {
+  const rawSid = typeof source.sessionKey === 'string' ? source.sessionKey.trim() : ''
+  const sessionId = resolveVoiceCallSessionId(source.sessionKey, env)
+  const isUnsavedSession = Boolean(rawSid && rawSid !== 'new' && !sessionId)
+  const rawPid = typeof source.presentationId === 'string' ? source.presentationId.trim() : ''
+  return {
+    sessionId,
+    presentationId: isUnsavedSession ? null : (rawPid || null),
+  }
 }
 
 /**
@@ -113,7 +235,7 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
     let made: VoiceCallController | null = null
     void Promise.all([import('@/lib/studio-voice-call-controller'), import('@/lib/studio-voice-call-browser'), import('@/components/builder/voice-call/voice-call-stage')]).then(([core, browser, stage]) => {
       if (cancelled) return
-      made = new core.VoiceCallController({ env: browser.browserVoiceEnv(), port: browser.browserVoicePort(), sendTurn: text => live.current.sendTurn(text), sendAction: (action, messageId, answerKey) => live.current.sendAction(action, messageId, answerKey), isConnected: () => live.current.connected, ...(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED || humanBehaviorOn ? { getVoiceId: () => voiceIdRef.current } : {}), ...(humanBehaviorOn ? { getHumanBehaviorSession: () => humanBehaviorSessionRef.current, isHumanBehaviorEnabled: () => humanBehaviorEnabledRef.current } : {}) }) // VOICE-PRESENTER-PROFILE
+      made = new core.VoiceCallController({ env: browser.browserVoiceEnv(), port: browser.browserVoicePort(() => resolveVoiceCallContext(live.current)), sendTurn: text => live.current.sendTurn(text), sendAction: (action, messageId, answerKey) => live.current.sendAction(action, messageId, answerKey), isConnected: () => live.current.connected, ...(STUDIO_VOICE_PRESENTER_PROFILE_ENABLED || humanBehaviorOn ? { getVoiceId: () => voiceIdRef.current } : {}), ...(humanBehaviorOn ? { getHumanBehaviorSession: () => humanBehaviorSessionRef.current, isHumanBehaviorEnabled: () => humanBehaviorEnabledRef.current } : {}) }) // VOICE-PRESENTER-PROFILE
       if (STUDIO_VOICE_CALL_CC_ENABLED && !STUDIO_VOICE_PRESENTER_PROFILE_ENABLED) made.setVoiceIdProvider?.(() => voiceIdRef.current) // VOICE-CALL-CC
       voiceCallBus.frame = made.onFrame
       voiceCallBus.sent = made.onSent
