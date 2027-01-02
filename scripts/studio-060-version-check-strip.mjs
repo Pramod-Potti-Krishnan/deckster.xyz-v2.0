@@ -11,6 +11,7 @@
 //   - Kept standalone on pre/b-060-version-check; register in studio-later-changes.mjs at pre/join-studio-3.
 import assert from 'node:assert/strict'
 import { stripNotesSaveV2055Idempotent } from './studio-055-notes-save-v2-strip.mjs'
+import { stripViewerReady073Later } from './studio-073-viewer-ready-strip.mjs'
 import { stripStopExport065Later } from './studio-065-stop-export-strip.mjs'
 import { stripSafeSlideMenu063Later } from './studio-063-safe-slide-menu-strip.mjs'
 import { stripSafeRefine062Later } from './studio-062-safe-refine-strip.mjs'
@@ -260,7 +261,7 @@ export function stripVersionCheck060Later(relPath, text) {
   const pairs = VERSION_CHECK_060_PAIRS[relPath]
   if (!pairs) return preD2
   const out = relPath === VERSION_CHECK_060_VIEWER
-    ? stripNotesSaveV2055Idempotent(relPath, stripSafeRefine062Later(relPath, stripSafeSlideMenu063Later(relPath, stripStopExport065Later(relPath, preD2))))
+    ? stripNotesSaveV2055Idempotent(relPath, stripSafeRefine062Later(relPath, stripSafeSlideMenu063Later(relPath, stripStopExport065Later(relPath, stripViewerReady073Later(relPath, preD2)))))
     : preD2
   let matched = 0
   for (const [after, , label] of pairs) {

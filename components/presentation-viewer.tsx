@@ -298,6 +298,54 @@ export type StudioThumbnailMutationCapture = (presentationId: string, owner: { r
     fence?: (currentOwner: { readonly presentationId: string | null }) => boolean
   }
 
+// Piece 073 (NEXT_PUBLIC_STUDIO_VIEWER_READY_CHECK, default OFF): wait for a real slide-info reply from the viewer.
+const VIEWER_READY_TIMEOUT_MS = 20_000
+const VIEWER_READY_ERROR_MESSAGE = 'Slides did not load. Try again.'
+
+function buildViewerRetryNavigationUrl(approvedUrl: string | null, retryRevision: number): string | null {
+  if (!approvedUrl || retryRevision <= 0) return approvedUrl
+  try {
+    const url = new URL(approvedUrl)
+    url.searchParams.set('studio_viewer_retry', String(retryRevision))
+    return url.toString()
+  } catch {
+    return approvedUrl
+  }
+}
+
+function isUsableViewerReadyReply(result: unknown, hasComposeJobs: boolean): boolean {
+  if (!result || typeof result !== 'object') return false
+  const record = result as Record<string, unknown>
+  if (record.success !== true) return false
+  const expectedAction = hasComposeJobs ? 'composeGetState' : 'getCurrentSlideInfo'
+  if (typeof record.action === 'string' && record.action !== expectedAction) return false
+  return isUsableFirstPollAnswer(result) && Boolean(
+    resolveSlideViewerNavigationInfo(result) || (hasComposeJobs && parseStudioNativeSlideOrder(result)),
+  )
+}
+
+function isViewerFrameDirtyForRemount(state: {
+  nativeSnapshotDirty: boolean
+  nativeSnapshotStructureEdited: boolean
+  isEditMode: boolean
+  isSaving: boolean
+  saveStatus: SaveStatus
+  notesUnsaved: boolean
+  slideMutationPending: boolean
+  pendingDiagramStates: boolean
+}): boolean {
+  return Boolean(
+    state.nativeSnapshotDirty
+    || state.nativeSnapshotStructureEdited
+    || state.isEditMode
+    || state.isSaving
+    || state.saveStatus !== 'saved'
+    || state.notesUnsaved
+    || state.slideMutationPending
+    || state.pendingDiagramStates
+  )
+}
+
 interface PresentationViewerProps {
   onStudioFormatRequested?: (selection: StudioFormatSelectionHandle) => void
   studioFormatBusy?: boolean
@@ -1135,9 +1183,18 @@ export function PresentationViewer({
   // View mode toggles (grid, borders, edit) - only shown in non-fullscreen
   const [isGridActive, setIsGridActive] = useState(false)
   const [isBordersActive, setIsBordersActive] = useState(false)
+  const viewerReadyCheckEnabled = process.env.NEXT_PUBLIC_STUDIO_VIEWER_READY_CHECK === 'true'
+  const [viewerReadyRetryState, setViewerReadyRetryState] = useState<{ baseUrl: string | null; count: number }>({
+    baseUrl: null,
+    count: 0,
+  })
+  const viewerReadyRetryRevision = viewerReadyCheckEnabled && viewerReadyRetryState.baseUrl === approvedPresentationUrl
+    ? viewerReadyRetryState.count
+    : 0
   const approvedIframeNavigationUrl = useMemo(() => {
-    return buildSnapshotNavigationUrl(approvedPresentationUrl, studioShell ? buildSnapshotRevision : 0)
-  }, [approvedPresentationUrl, studioShell, buildSnapshotRevision])
+    const base = buildSnapshotNavigationUrl(approvedPresentationUrl, studioShell ? buildSnapshotRevision : 0)
+    return viewerReadyCheckEnabled ? buildViewerRetryNavigationUrl(base, viewerReadyRetryRevision) : base
+  }, [approvedPresentationUrl, studioShell, buildSnapshotRevision, viewerReadyCheckEnabled, viewerReadyRetryRevision])
   // LAYOUT-TICKET (NEXT_PUBLIC_STUDIO_LAYOUT_TICKET_ENABLED, default off): the editing frame loads with a minted viewer ticket, renewed in place by lib/studio-layout-viewer-ticket.ts. Off: exactly approvedIframeNavigationUrl.
   const ticketedIframeSrc = useLayoutViewerTicketSrc(approvedIframeNavigationUrl, presentationId)
   // VERSION-HISTORY-V2 (NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2, default off): the profile menu's "Version history" opens the panel of the deck on screen. The opener exists only while a deck is loaded.
@@ -1439,9 +1496,135 @@ export function PresentationViewer({
     approvedIframeNavigationUrl &&
     loadedApprovedNavigationUrl === approvedIframeNavigationUrl
   )
-  const viewerIsReady = viewerHasLoaded && (!studioShell
-    || snapshotSelectionRef.current?.source !== approvedIframeNavigationUrl
-    || nativeReadySource === approvedIframeNavigationUrl)
+  // Piece 073 (NEXT_PUBLIC_STUDIO_VIEWER_READY_CHECK, default OFF): track readiness separately per (frame, approved URL, navigation revision) with a 20s timeout.
+  const viewerReadyLastUrlRef = useRef<string | null>(approvedIframeNavigationUrl)
+  const viewerReadyNavRevisionRef = useRef(0)
+  const viewerReadyLoadedForNavRevRef = useRef(-1)
+  if (viewerReadyCheckEnabled && viewerReadyLastUrlRef.current !== approvedIframeNavigationUrl) {
+    viewerReadyLastUrlRef.current = approvedIframeNavigationUrl
+    viewerReadyNavRevisionRef.current += 1
+    viewerReadyLoadedForNavRevRef.current = -1
+  }
+  const [viewerReadyNavRevision, setViewerReadyNavRevision] = useState(0)
+  const effectiveViewerReadyNavRevision = viewerReadyCheckEnabled ? viewerReadyNavRevisionRef.current : 0
+  const [viewerReadyProof, setViewerReadyProof] = useState<{
+    frame: HTMLIFrameElement | null
+    approvedUrl: string
+    navigationRevision: number
+  } | null>(null)
+  const [viewerReadyFailure, setViewerReadyFailure] = useState<{
+    approvedUrl: string
+    navigationRevision: number
+    reason: 'error' | 'timeout'
+  } | null>(null)
+  const viewerReadyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const approvedIframeNavigationUrlRef = useRef(approvedIframeNavigationUrl)
+  approvedIframeNavigationUrlRef.current = approvedIframeNavigationUrl
+  const viewerReadyVerified = Boolean(
+    viewerReadyCheckEnabled
+    && viewerHasLoaded
+    && approvedIframeNavigationUrl
+    && iframeRef.current
+    && viewerReadyProof
+    && viewerReadyProof.frame === iframeRef.current
+    && viewerReadyProof.approvedUrl === approvedIframeNavigationUrl
+    && viewerReadyProof.navigationRevision === effectiveViewerReadyNavRevision
+    && !(viewerReadyFailure
+      && viewerReadyFailure.approvedUrl === approvedIframeNavigationUrl
+      && viewerReadyFailure.navigationRevision === effectiveViewerReadyNavRevision)
+  )
+  const viewerReadyFailed = Boolean(
+    viewerReadyCheckEnabled
+    && approvedIframeNavigationUrl
+    && !viewerReadyVerified
+    && viewerReadyFailure
+    && viewerReadyFailure.approvedUrl === approvedIframeNavigationUrl
+    && viewerReadyFailure.navigationRevision === effectiveViewerReadyNavRevision
+  )
+  const viewerReadyVerifiedRef = useRef(viewerReadyVerified)
+  viewerReadyVerifiedRef.current = viewerReadyVerified
+  const viewerReadyFailedRef = useRef(viewerReadyFailed)
+  viewerReadyFailedRef.current = viewerReadyFailed
+  const viewerIsReady = viewerHasLoaded
+    && (!viewerReadyCheckEnabled || viewerReadyVerified)
+    && (!studioShell
+      || snapshotSelectionRef.current?.source !== approvedIframeNavigationUrl
+      || nativeReadySource === approvedIframeNavigationUrl)
+  useLayoutEffect(() => {
+    if (!viewerReadyCheckEnabled) return
+    if (viewerReadyTimerRef.current) {
+      clearTimeout(viewerReadyTimerRef.current)
+      viewerReadyTimerRef.current = null
+    }
+    setViewerReadyNavRevision(viewerReadyNavRevisionRef.current)
+    setViewerReadyProof(null)
+    setViewerReadyFailure(null)
+  }, [viewerReadyCheckEnabled, approvedIframeNavigationUrl])
+  useEffect(() => {
+    if (!viewerReadyCheckEnabled || !approvedIframeNavigationUrl || viewerReadyVerified || viewerReadyFailed) {
+      if (viewerReadyTimerRef.current) {
+        clearTimeout(viewerReadyTimerRef.current)
+        viewerReadyTimerRef.current = null
+      }
+      return
+    }
+    const expectedUrl = approvedIframeNavigationUrl
+    const expectedRev = effectiveViewerReadyNavRevision
+    const timerId = setTimeout(() => {
+      viewerReadyTimerRef.current = null
+      if (approvedIframeNavigationUrlRef.current !== expectedUrl) return
+      if (viewerReadyNavRevisionRef.current !== expectedRev) return
+      if (viewerReadyVerifiedRef.current) return
+      setViewerReadyFailure({
+        approvedUrl: expectedUrl,
+        navigationRevision: expectedRev,
+        reason: 'timeout',
+      })
+    }, VIEWER_READY_TIMEOUT_MS)
+    viewerReadyTimerRef.current = timerId
+    return () => {
+      clearTimeout(timerId)
+      if (viewerReadyTimerRef.current === timerId) {
+        viewerReadyTimerRef.current = null
+      }
+    }
+  }, [viewerReadyCheckEnabled, approvedIframeNavigationUrl, effectiveViewerReadyNavRevision, viewerReadyVerified, viewerReadyFailed])
+  const onViewerReadyFrameLoadedRef = useRef<(frame: HTMLIFrameElement, loadedUrl: string) => void>(() => {})
+  onViewerReadyFrameLoadedRef.current = (frame, loadedUrl) => {
+    if (!viewerReadyCheckEnabled) return
+    if (frame !== iframeRef.current || loadedUrl !== approvedIframeNavigationUrlRef.current) return
+    const currentRev = viewerReadyNavRevisionRef.current
+    if (viewerReadyLoadedForNavRevRef.current === currentRev) {
+      if (viewerReadyTimerRef.current) {
+        clearTimeout(viewerReadyTimerRef.current)
+        viewerReadyTimerRef.current = null
+      }
+      const nextRev = currentRev + 1
+      viewerReadyNavRevisionRef.current = nextRev
+      viewerReadyLoadedForNavRevRef.current = nextRev
+      setViewerReadyNavRevision(nextRev)
+      setViewerReadyProof(null)
+      setViewerReadyFailure(null)
+      return
+    }
+    viewerReadyLoadedForNavRevRef.current = currentRev
+  }
+  const handleIframeError = useCallback((event: React.SyntheticEvent<HTMLIFrameElement>) => {
+    if (!viewerReadyCheckEnabled) return
+    if (event.currentTarget !== iframeRef.current) return
+    const expectedUrl = approvedIframeNavigationUrlRef.current
+    if (!expectedUrl) return
+    if (viewerReadyTimerRef.current) {
+      clearTimeout(viewerReadyTimerRef.current)
+      viewerReadyTimerRef.current = null
+    }
+    setViewerReadyProof(null)
+    setViewerReadyFailure({
+      approvedUrl: expectedUrl,
+      navigationRevision: viewerReadyNavRevisionRef.current,
+      reason: 'error',
+    })
+  }, [viewerReadyCheckEnabled])
   // STUDIO-COMP3-CALL-TILE: registration begins
   useLayoutEffect(() => {
     const iframe = iframeRef.current
@@ -1738,6 +1921,7 @@ export function PresentationViewer({
       retiredNativeRequest?.reportUnconfirmed?.()
     }
     setLoadedApprovedNavigationUrl(loadedUrl)
+    if (typeof onViewerReadyFrameLoadedRef !== 'undefined') onViewerReadyFrameLoadedRef.current?.(event.currentTarget, loadedUrl)
     setIframeReady(true)
     setPollingFailureCount(0) // Reset failure count on load
     lastSlideInfoRef.current = null
@@ -2093,7 +2277,7 @@ export function PresentationViewer({
   // Poll for slide info updates via postMessage (with exponential backoff)
   useEffect(() => {
     // Don't poll if iframe isn't ready
-    if (!viewerHasLoaded) {
+    if (!viewerHasLoaded || viewerReadyFailed) {
       debugLog('⏸️ Polling paused - iframe not ready yet')
       return
     }
@@ -2117,6 +2301,8 @@ export function PresentationViewer({
       const polledFrame = iframeRef.current
       const polledOwner = renderSlideMutationOwner
       const polledNavigationRevision = studioSlideNavigationRevisionRef.current
+      const polledApprovedUrl = approvedIframeNavigationUrl
+      const polledReadyNavRevision = viewerReadyNavRevisionRef.current
       const partialFrame = studioShell && studioPartialArtifact ? captureStudioNativeSlideFrame() : null
       // This receipt's read origin stays excluded after Add releases its busy
       // lease; it may already contain Add's self-selected native index.
@@ -2134,6 +2320,11 @@ export function PresentationViewer({
           ? await sendCommand(polledFrame, 'composeGetState')
           : await sendCommand(polledFrame, 'getCurrentSlideInfo')
         if (iframeRef.current !== polledFrame || slideMutationOwnerRef.current !== polledOwner) return
+        if (viewerReadyCheckEnabled && (
+          polledApprovedUrl !== approvedIframeNavigationUrlRef.current
+          || viewerReadyNavRevisionRef.current !== polledReadyNavRevision
+          || viewerReadyFailedRef.current
+        )) return
         if (firstTick && !isUsableFirstPollAnswer(result)) return false // STUDIO-FIRST-PAINT: a hollow answer from a viewer that has not drawn its slides yet is dropped (the interval ticks carry on); false = one retry
         if (partialFrame?.isCurrent() && selectionIsCurrent() && presentationId) {
           // Read only the existing native response. Do not use retained totals,
@@ -2155,6 +2346,31 @@ export function PresentationViewer({
           }
         }
         if (result.success && (result.data || hasComposeJobs)) {
+          if (
+            viewerReadyCheckEnabled
+            && isUsableViewerReadyReply(result, hasComposeJobs)
+            && polledApprovedUrl
+            && iframeRef.current === polledFrame
+            && approvedIframeNavigationUrlRef.current === polledApprovedUrl
+            && viewerReadyNavRevisionRef.current === polledReadyNavRevision
+            && !viewerReadyFailedRef.current
+          ) {
+            if (viewerReadyTimerRef.current) {
+              clearTimeout(viewerReadyTimerRef.current)
+              viewerReadyTimerRef.current = null
+            }
+            setViewerReadyFailure(null)
+            setViewerReadyProof(prev => (
+              prev
+              && prev.frame === polledFrame
+              && prev.approvedUrl === polledApprovedUrl
+              && prev.navigationRevision === polledReadyNavRevision
+            ) ? prev : {
+              frame: polledFrame,
+              approvedUrl: polledApprovedUrl,
+              navigationRevision: polledReadyNavRevision,
+            })
+          }
           const data = result.data ?? result
           const pendingSelection = snapshotSelectionRef.current
           if (pendingSelection && pendingSelection.source === approvedIframeNavigationUrl
@@ -2228,7 +2444,50 @@ export function PresentationViewer({
     return () => clearInterval(interval)
   }, [composeJobs.length, pollingFailureCount, slideCount, totalSlides, viewerHasLoaded,
     approvedIframeNavigationUrl, renderSlideMutationOwner, isGridActive, isBordersActive,
-    studioPartialArtifact, captureStudioNativeSlideFrame, presentationId, presentationUrl])
+    studioPartialArtifact, captureStudioNativeSlideFrame, presentationId, presentationUrl,
+    viewerReadyCheckEnabled, viewerReadyFailed, viewerReadyNavRevision])
+
+  const viewerFrameDirtyForRemount = viewerReadyCheckEnabled && isViewerFrameDirtyForRemount({
+    nativeSnapshotDirty: nativeSnapshotDirtyRef.current,
+    nativeSnapshotStructureEdited: nativeSnapshotStructureEditedRef.current,
+    isEditMode,
+    isSaving,
+    saveStatus,
+    notesUnsaved: Boolean(notesV2?.unsavedForCurrentDeck),
+    slideMutationPending: slideMutationPendingRef.current || Boolean(slideMutationRequestRef.current),
+    pendingDiagramStates: pendingDiagramStatesRef.current.size > 0,
+  })
+  const viewerFrameDirtyForRemountRef = useRef(viewerFrameDirtyForRemount)
+  viewerFrameDirtyForRemountRef.current = viewerFrameDirtyForRemount
+  const handleViewerReadyRetry = useCallback(() => {
+    if (!viewerReadyCheckEnabled || !approvedPresentationUrl) return
+    if (
+      viewerFrameDirtyForRemountRef.current
+      || isViewerFrameDirtyForRemount({
+        nativeSnapshotDirty: nativeSnapshotDirtyRef.current,
+        nativeSnapshotStructureEdited: nativeSnapshotStructureEditedRef.current,
+        isEditMode,
+        isSaving,
+        saveStatus,
+        notesUnsaved: Boolean(notesV2?.unsavedForCurrentDeck),
+        slideMutationPending: slideMutationPendingRef.current || Boolean(slideMutationRequestRef.current),
+        pendingDiagramStates: pendingDiagramStatesRef.current.size > 0,
+      })
+    ) {
+      return
+    }
+    if (viewerReadyTimerRef.current) {
+      clearTimeout(viewerReadyTimerRef.current)
+      viewerReadyTimerRef.current = null
+    }
+    setPollingFailureCount(0)
+    setViewerReadyProof(null)
+    setViewerReadyFailure(null)
+    setViewerReadyRetryState(prev => ({
+      baseUrl: approvedPresentationUrl,
+      count: prev.baseUrl === approvedPresentationUrl ? prev.count + 1 : 1,
+    }))
+  }, [viewerReadyCheckEnabled, approvedPresentationUrl, isEditMode, isSaving, saveStatus, notesV2?.unsavedForCurrentDeck])
 
   // Force save handler (for Ctrl+S and retry on error)
   // IMPORTANT: Must be declared BEFORE the keyboard shortcuts useEffect that references it
@@ -5496,6 +5755,7 @@ export function PresentationViewer({
                   src={approvedIframeNavigationUrl || undefined}
                   {...((/* LAYOUT-TICKET */ ticketedIframeSrc !== approvedIframeNavigationUrl ? { src: ticketedIframeSrc || undefined } : {}) as object)}
                   onLoad={handleIframeLoad}
+                  onError={viewerReadyCheckEnabled ? handleIframeError : undefined}
                   className={cn(
                     "w-full h-full border-0 transition duration-200",
                     isFullscreen ? 'shadow-2xl' : 'rounded-sm shadow-2xl',
@@ -5531,9 +5791,27 @@ export function PresentationViewer({
                     }}
                   />
                 )}
-                {studioShell && !viewerHasLoaded && <div className="absolute inset-0 z-20 pointer-events-none" data-studio-viewer-loading="true">
+                {studioShell && !viewerReadyFailed && (!viewerHasLoaded || (viewerReadyCheckEnabled && !viewerReadyVerified)) && <div className="absolute inset-0 z-20 pointer-events-none" data-studio-viewer-loading="true">
                   <StudioWaitingState scope="canvas" message="Loading your slides…" />
                 </div>}
+                {viewerReadyFailed && (
+                  <div
+                    role="alert"
+                    data-studio-viewer-ready-error="true"
+                    className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-background/95 p-6 text-center"
+                  >
+                    <p className="text-sm font-medium text-foreground">{VIEWER_READY_ERROR_MESSAGE}</p>
+                    <button
+                      type="button"
+                      data-studio-viewer-ready-retry="true"
+                      disabled={viewerFrameDirtyForRemount}
+                      onClick={handleViewerReadyRetry}
+                      className="rounded-md border border-border bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      Retry
+                    </button>
+                  </div>
+                )}
                 {studioShell && STUDIO_SLIDE_DELETE_CANVAS_REFRESH_ENABLED && <StudioSlideDeleteRefreshVeil />}{/* PASS2D B4 */}
                 {templateModeOn && templateBuilderEnabled && (
                   <TemplateModeOverlay

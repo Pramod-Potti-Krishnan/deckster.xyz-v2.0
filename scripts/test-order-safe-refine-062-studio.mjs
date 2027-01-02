@@ -32,6 +32,7 @@ import { esmPackages, lucideStub } from './studio-chat-harness/esm-packages.mjs'
 import { stripVersionCheck060D2Idempotent } from './studio-060-version-check-strip.mjs'
 import { stripSafeSlideMenu063Later } from './studio-063-safe-slide-menu-strip.mjs'
 import { stripStopExport065Later } from './studio-065-stop-export-strip.mjs'
+import { stripViewerReady073Later } from './studio-073-viewer-ready-strip.mjs'
 
 const cleanGitEnv = () => Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')),
@@ -1472,7 +1473,7 @@ await check('studio-062-safe-refine-strip.mjs recovers 87c12f57 (and 48103823 vi
   for (const rel of [VIEWER_PATH, ADD_SLIDE_V2_PATH, SLIDE_GEN_PANEL_PATH]) {
     const joinBaseText = gitShow(JOIN_1B_MID_COMMIT, rel)
     const baseText = gitShow(BASE_COMMIT, rel)
-    const cur = stripSafeSlideMenu063Later(rel, stripStopExport065Later(rel, readFile(rel)))
+    const cur = stripSafeSlideMenu063Later(rel, stripStopExport065Later(rel, stripViewerReady073Later(rel, readFile(rel))))
     const peeled = strip062.stripSafeRefine062(rel, cur)
     assert.equal(peeled, joinBaseText, `stripSafeRefine062(${rel}) must recover ${JOIN_1B_MID_COMMIT.slice(0, 8)} byte-for-byte`)
     assert.equal(stripVersionCheck060D2Idempotent(rel, peeled), baseText, `stripVersionCheck060D2Idempotent(stripSafeRefine062(${rel})) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)

@@ -212,6 +212,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-062-safe-refine-strip.mjs')).SAFE_REFINE_062_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 062 safe refine Studio half (NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2)
   ...(await import('./studio-063-safe-slide-menu-strip.mjs')).SAFE_SLIDE_MENU_063_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 063 safe slide menu Studio half (NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED)
   ...(await import('./studio-065-stop-export-strip.mjs')).STOP_EXPORT_065_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 065 stop from deck and keep finished slides (NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED)
+  ...(await import('./studio-073-viewer-ready-strip.mjs')).VIEWER_READY_073_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 073 wait for real reply from slide viewer (NEXT_PUBLIC_STUDIO_VIEWER_READY_CHECK)
   // one line per later change, above this comment
 ])
 
@@ -514,6 +515,7 @@ export const LATER_STRIPS = [
   (await import('./studio-047-director-locks-strip.mjs')).undo047DirectorLocks, // LATER-CHANGE: BUILD-LEAD, Piece 047 Director locks after Studio signs (STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED)
   (await import('./studio-046-brand-owner-strip.mjs')).undo046BrandOwner, // LATER-CHANGE: BUILD-LEAD, Piece 046 chosen theme brand owner (DIRECTOR_SELECTED_BRAND_ENABLED)
   (await import('./studio-118-upload-formats-strip.mjs')).undo118UploadFormats, // LATER-CHANGE: BUILD-LEAD, Piece 118 upload formats (NEXT_PUBLIC_STUDIO_UPLOAD_FORMATS_NARROW)
+  (await import('./studio-073-viewer-ready-strip.mjs')).stripViewerReady073Later, // LATER-CHANGE: BUILD-LEAD, Piece 073 wait for real reply from slide viewer (NEXT_PUBLIC_STUDIO_VIEWER_READY_CHECK)
   (await import('./studio-065-stop-export-strip.mjs')).stripStopExport065Later, // LATER-CHANGE: BUILD-LEAD, Piece 065 stop from deck and keep finished slides (NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED)
   (await import('./studio-063-safe-slide-menu-strip.mjs')).stripSafeSlideMenu063Later, // LATER-CHANGE: BUILD-LEAD, Piece 063 safe slide menu Studio half (NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED)
   (await import('./studio-062-safe-refine-strip.mjs')).stripSafeRefine062Later, // LATER-CHANGE: BUILD-LEAD, Piece 062 safe refine Studio half (NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2)
