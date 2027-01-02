@@ -9,7 +9,7 @@ import {
   retryDeleteStaleSnapshots,
 } from '@/lib/publish/layout';
 import { isLegacyCorpusStatus } from '@/lib/publish/qa-corpus';
-import { deleteQaCorpus, isQaBackendConfigured } from '@/lib/publish/qa';
+import { deleteQaCorpus } from '@/lib/publish/qa';
 
 export const STUDIO_CLOSE_DECK_FLAG = 'STUDIO_CLOSE_DECK_ENABLED';
 
@@ -223,6 +223,19 @@ export async function settleClosingOrphanSnapshot(
   return { removed: false };
 }
 
+export function hasPendingQaCorpus(deck: {
+  qaEnabled?: boolean | null;
+  qaCorpusStatus?: string | null;
+  qaCorpusVersion?: number | null;
+}): boolean {
+  const status = typeof deck.qaCorpusStatus === 'string' ? deck.qaCorpusStatus.trim() : '';
+  return Boolean(
+    deck.qaEnabled === true ||
+    (status && status !== 'none') ||
+    (deck.qaCorpusVersion !== null && deck.qaCorpusVersion !== undefined),
+  );
+}
+
 export interface RevokePublishedDeckInput {
   prismaClient?: any;
   deck: {
@@ -230,7 +243,9 @@ export interface RevokePublishedDeckInput {
     version: number;
     snapshotPresentationId: string;
     staleSnapshotIds: string[];
+    qaEnabled?: boolean;
     qaCorpusStatus: string;
+    qaCorpusVersion?: number | null;
     revokedAt?: Date | null;
   };
   ownerUserId: string;
@@ -289,8 +304,12 @@ export async function revokePublishedDeck({
       where: { id: current.id, version: current.version },
       data: {
         revokedAt: preserveRevokedAt && current.revokedAt ? current.revokedAt : new Date(),
-        qaCorpusStatus: 'none',
-        qaCorpusVersion: null,
+        ...(awaitQaTeardown
+          ? {}
+          : {
+              qaCorpusStatus: 'none',
+              qaCorpusVersion: null,
+            }),
         ...(isLegacyCorpusStatus(current.qaCorpusStatus) ? { qaAutoAnswer: false } : {}),
         staleSnapshotIds: stagedStale,
         version: { increment: 1 },
@@ -342,22 +361,51 @@ export async function revokePublishedDeck({
   if (remainingStale > 0) snapshotDeleted = false;
 
   let qaTornDown = true;
-  if (awaitQaTeardown && isQaBackendConfigured()) {
-    const deletedCorpus = await deleteQaCorpus(revoked.id);
-    qaTornDown = deletedCorpus === true;
-    if (qaTornDown) {
-      await prismaClient.publishedDeck
-        .update({
-          where: { id: revoked.id },
-          data: { qaCorpusStatus: 'none', qaCorpusVersion: null },
-        })
-        .catch(() => {});
+  let finalDeck = revoked;
+  if (awaitQaTeardown && hasPendingQaCorpus(revoked)) {
+    let deletedCorpus = false;
+    try {
+      deletedCorpus = (await deleteQaCorpus(revoked.id)) === true;
+    } catch {
+      deletedCorpus = false;
+    }
+    if (!deletedCorpus) {
+      qaTornDown = false;
+    } else {
+      let savedCompletion = false;
+      let qaCurrent = revoked;
+      try {
+        for (let attempt = 0; attempt < 2 && !savedCompletion; attempt++) {
+          const cleared = await prismaClient.publishedDeck.updateMany({
+            where: { id: qaCurrent.id, version: qaCurrent.version },
+            data: {
+              qaEnabled: false,
+              qaAutoAnswer: false,
+              qaCorpusStatus: 'none',
+              qaCorpusVersion: null,
+              version: { increment: 1 },
+            },
+          });
+          if (cleared.count > 0) {
+            savedCompletion = true;
+            const afterClear = await prismaClient.publishedDeck.findUnique({ where: { id: qaCurrent.id } });
+            if (afterClear) finalDeck = afterClear;
+            break;
+          }
+          const fresh = await prismaClient.publishedDeck.findUnique({ where: { id: qaCurrent.id } });
+          if (!fresh) break;
+          qaCurrent = fresh;
+        }
+      } catch {
+        savedCompletion = false;
+      }
+      qaTornDown = savedCompletion;
     }
   }
 
   return {
     ok: true,
-    deck: revoked,
+    deck: finalDeck,
     snapshotDeleted,
     remainingStale,
     qaTornDown,

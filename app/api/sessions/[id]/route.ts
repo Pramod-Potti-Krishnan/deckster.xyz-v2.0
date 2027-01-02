@@ -282,7 +282,7 @@ export async function DELETE(
       const [
         { mintRestEntitlement, REST_ENTITLEMENT_HEADER },
         { requireServiceUrl, ServiceUrlConfigError },
-        { revokePublishedDeck, withSessionRowLock },
+        { hasPendingQaCorpus, revokePublishedDeck, withSessionRowLock },
       ] = await Promise.all([
         import('@/lib/director-rest-entitlement'),
         import('@/lib/service-url'),
@@ -402,7 +402,7 @@ export async function DELETE(
             {
               error: !rev.snapshotDeleted
                 ? 'Old access may still work. Retry removal.'
-                : 'Could not finish tearing down deck Q&A. Retry deletion.',
+                : "We couldn't remove the saved questions yet. Try again.",
               code: 'CLEANUP_INCOMPLETE',
               status: 'closing',
               snapshotDeleted: rev.snapshotDeleted,
@@ -424,9 +424,12 @@ export async function DELETE(
           const freshStale = Array.isArray(freshDeck.staleSnapshotIds)
             ? freshDeck.staleSnapshotIds.length
             : 0;
-          if (!freshDeck.revokedAt || freshStale > 0) {
+          const pendingQa = hasPendingQaCorpus(freshDeck);
+          if (!freshDeck.revokedAt || freshStale > 0 || pendingQa) {
             return {
               kind: 'cleanup_incomplete' as const,
+              snapshotDeleted: Boolean(freshDeck.revokedAt && freshStale === 0),
+              qaTornDown: !pendingQa,
               pendingCleanupCount: freshStale,
             };
           }
@@ -443,11 +446,13 @@ export async function DELETE(
       if (finalLock.kind === 'cleanup_incomplete') {
         return NextResponse.json(
           {
-            error: 'Old access may still work. Retry removal.',
+            error: !finalLock.snapshotDeleted
+              ? 'Old access may still work. Retry removal.'
+              : "We couldn't remove the saved questions yet. Try again.",
             code: 'CLEANUP_INCOMPLETE',
             status: 'closing',
-            snapshotDeleted: false,
-            qaTornDown: true,
+            snapshotDeleted: finalLock.snapshotDeleted,
+            qaTornDown: finalLock.qaTornDown,
             pendingCleanupCount: finalLock.pendingCleanupCount,
             retryCleanup: true,
           },
