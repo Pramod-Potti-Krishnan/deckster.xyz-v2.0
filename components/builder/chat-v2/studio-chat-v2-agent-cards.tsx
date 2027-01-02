@@ -28,7 +28,7 @@ function runStatus(status: AgentRunStatus): React.ReactNode {
   return null
 }
 
-export function ChatV2AgentRunCards({ state, onAnswer, onControl }: { state: AgentRunState; onAnswer?: (answer: AgentAnswer) => void; onControl?: (action: AgentControl) => void }) {
+export function ChatV2AgentRunCards({ state, onAnswer, onControl, resumeDisabled }: { state: AgentRunState; onAnswer?: (answer: AgentAnswer) => void; onControl?: (action: AgentControl) => void; resumeDisabled?: boolean }) {
   const facts = useChatV2CardFacts()
   if (!STUDIO_AGENT_MODE_ENABLED || state.status === "idle" || state.runId === null) return null
   const runId = state.runId
@@ -55,7 +55,7 @@ export function ChatV2AgentRunCards({ state, onAnswer, onControl }: { state: Age
     const controls = !live ? [] : [
       state.status === "running"
         ? { key: "pause", label: AGENT_COPY.pause, icon: <Pause {...CV2_SMALL_ICON} />, attrs: { "data-agent-control": "pause" }, onSelect: () => onControl?.("pause") }
-        : { key: "resume", label: AGENT_COPY.resume, main: true, icon: <Play {...CV2_SMALL_ICON} />, attrs: { "data-agent-control": "resume" }, onSelect: () => onControl?.("resume") },
+        : { key: "resume", label: AGENT_COPY.resume, main: true, icon: <Play {...CV2_SMALL_ICON} />, disabled: resumeDisabled ? true : undefined, attrs: { "data-agent-control": "resume" }, onSelect: () => onControl?.("resume") },
       ...(state.status === "stopped" ? [] : [{ key: "stop", label: AGENT_COPY.stop, icon: <Square {...CV2_SMALL_ICON} />, attrs: { "data-agent-control": "stop" }, onSelect: () => onControl?.("stop") }]),
     ]
     cards.push(

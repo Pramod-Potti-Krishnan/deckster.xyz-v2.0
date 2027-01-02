@@ -62,7 +62,7 @@ export function AgentActionButton({ choice, primary = false, answered, disabled 
 }
 
 /** Pause / Resume / Stop on the run card: the same button, marked as a control (the existing build control answers it), not as a card answer. */
-export function AgentControlButton({ control, primary = false, onClick, children }: { control: "pause" | "resume" | "stop"; primary?: boolean; onClick?: () => void; children: React.ReactNode }) {
+export function AgentControlButton({ control, primary = false, disabled = false, onClick, children }: { control: "pause" | "resume" | "stop"; primary?: boolean; disabled?: boolean; onClick?: () => void; children: React.ReactNode }) {
   return (
     <Button
       size="sm"
@@ -71,6 +71,7 @@ export function AgentControlButton({ control, primary = false, onClick, children
       data-agent-control={control}
       data-primary={primary ? "true" : undefined}
       variant={primary ? "default" : "outline"}
+      {...(disabled ? { disabled: true } : {})}
       onClick={onClick}
       className={
         primary
