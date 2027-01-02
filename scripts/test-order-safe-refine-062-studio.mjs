@@ -635,6 +635,12 @@ await check('AddSlideV2Panel flag ON: Regenerate & Add-Slide success panels rend
   )
   const confirmBtn = hostNodes(root.tree).find((n) => n.type === 'button' && textOf(n).trim() === 'Restore this version')
   assert.ok(confirmBtn, 'Restore this version confirm button must exist')
+  // Simulate pending canvas edit so flushViewerBeforeRestore exercises forceSave before restoreVersion
+  world.fakeWindow.dispatchMessage({
+    origin: VIEWER_ORIGIN,
+    source: world.iframe.contentWindow,
+    data: { type: 'saveStatusChanged', status: 'unsaved', hasPendingChanges: true },
+  })
   await confirmBtn.props.onClick()
   await settle(10)
   root.flush()
@@ -642,7 +648,7 @@ await check('AddSlideV2Panel flag ON: Regenerate & Add-Slide success panels rend
   const actions = world.posted.map((p) => p.msg.action)
   assert.deepEqual(actions, ['getVersionHistory', 'forceSave', 'restoreVersion'], 'full-deck restore must save first then restore')
   const restoreMsg = world.posted.find((p) => p.msg.action === 'restoreVersion').msg
-  assert.deepEqual(restoreMsg.params, { versionId: 'v_before_refine', createBackup: true, reload: true }, 'restoreVersion must keep createBackup: true and reload: true')
+  assert.deepEqual(JSON.parse(JSON.stringify(restoreMsg.params)), { versionId: 'v_before_refine', createBackup: true, reload: true }, 'restoreVersion must keep createBackup: true and reload: true')
 
   // Close dialog, test Add-Slide success panel too
   const closeBtn = hostNodes(root.tree).find((n) => n.type === 'button' && n.props?.['aria-label'] === 'Close version history')
@@ -658,8 +664,10 @@ await check('AddSlideV2Panel flag ON: Regenerate & Add-Slide success panels rend
   const genBtn = hostNodes(root.tree).find((n) => n.type === 'button' && String(n.props?.className || '').includes('asv2-generate'))
   addStatusState = { kind: 'added', slideNumber: 3 }
   await genBtn.props.onClick()
-  root.flush()
   await settle(4)
+  root.flush()
+  await settle(2)
+  root.flush()
 
   const addedBanner = hostNodes(root.tree).find((n) => n.props?.['data-add-slide-status'] === 'added')
   assert.ok(addedBanner, 'Add-Slide success banner must render')

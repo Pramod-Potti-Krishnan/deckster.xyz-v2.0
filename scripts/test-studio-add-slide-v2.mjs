@@ -418,6 +418,7 @@ function panelModule(panelSource, lib) {
       // PASS2B G29 (NEXT_PUBLIC_STUDIO_PANEL_EYEBROW, default off): the band's two imports; never reached with the flag off.
       '@/lib/studio-panel-eyebrow': { slidePanelEyebrow: () => ({ label: '', detail: '' }) },
       '@/components/studio-panel-eyebrow': { StudioPanelEyebrow: () => null },
+      '@/lib/studio-version-history-v2': { STUDIO_VERSION_HISTORY_V2_ENABLED: false, versionHistoryBridge: { isAvailable: () => false, subscribe: () => () => {}, open: () => false } },
     },
   })
 }
@@ -807,6 +808,7 @@ function mountPanel(panelSource, lib, props, component = 'AddSlideV2Panel') {
     '@/lib/studio-add-slide-v2': lib, '@/lib/studio-add-slide-v2-regenerate': REGEN_LIB, '@/components/builder/studio-panels.css': {}, './studio-add-slide-v2.css': {},
     // PASS2B G29 (NEXT_PUBLIC_STUDIO_PANEL_EYEBROW, default off): the band's two imports; never reached with the flag off.
     '@/lib/studio-panel-eyebrow': { slidePanelEyebrow: () => ({ label: '', detail: '' }) }, '@/components/studio-panel-eyebrow': { StudioPanelEyebrow: () => null },
+    '@/lib/studio-version-history-v2': { STUDIO_VERSION_HISTORY_V2_ENABLED: false, versionHistoryBridge: { isAvailable: () => false, subscribe: () => () => {}, open: () => false } },
   } })
   let tree
   const focused = []

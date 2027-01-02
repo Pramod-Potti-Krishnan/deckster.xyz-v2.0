@@ -66,6 +66,7 @@ import {
 import { stripStopOnly028 } from './studio-028-stop-only-strip.mjs'
 import { stripNotesSaveV2055 } from './studio-055-notes-save-v2-strip.mjs'
 import { stripVersionCheck060 } from './studio-060-version-check-strip.mjs'
+import { stripSafeRefine062Later } from './studio-062-safe-refine-strip.mjs'
 import { undo046BrandOwner } from './studio-046-brand-owner-strip.mjs'
 import { stripFinishedDecks053 } from './studio-053-finished-decks-strip.mjs'
 import { stripBlockA } from './studio-block-a-strip.mjs'
@@ -3014,7 +3015,7 @@ console.log('7. studio-054-build-guard-strip.mjs exact recovery & drift/duplicat
 await check('stripBuildGuard054 recovers ecdeff44 byte-for-byte for all 8 modified files and composes with stripStopOnly028 to recover bd57f184', () => {
   for (const rel of BUILD_GUARD_054_FILES) {
     const baseText = execFileSync('git', ['show', `${BUILD_GUARD_054_BASE_COMMIT}:${rel}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
-    const after054 = stripVersionCheck060(rel, stripFinishedDecks053(rel, stripNotesSaveV2055(rel, undo046BrandOwner(rel, readFile(rel)))))
+    const after054 = stripVersionCheck060(rel, stripFinishedDecks053(rel, stripNotesSaveV2055(rel, undo046BrandOwner(rel, stripSafeRefine062Later(rel, readFile(rel))))))
     const peeled = stripBuildGuard054(rel, after054)
     assert.equal(peeled, baseText, `${rel} must recover ${BUILD_GUARD_054_BASE_COMMIT.slice(0, 8)} byte-for-byte`)
     // Unrelated edits preserved verbatim
@@ -3035,7 +3036,7 @@ await check('stripBuildGuard054 recovers ecdeff44 byte-for-byte for all 8 modifi
 
 await check('every hunk in BUILD_GUARD_054_PAIRS throws ERR_ASSERTION on 0-match drift and on 2-match duplication', () => {
   for (const [rel, pairs] of Object.entries(BUILD_GUARD_054_PAIRS)) {
-    const current = stripVersionCheck060(rel, stripFinishedDecks053(rel, stripNotesSaveV2055(rel, undo046BrandOwner(rel, readFile(rel)))))
+    const current = stripVersionCheck060(rel, stripFinishedDecks053(rel, stripNotesSaveV2055(rel, undo046BrandOwner(rel, stripSafeRefine062Later(rel, readFile(rel))))))
     for (const [after, _before, label] of pairs) {
       const mid = Math.max(1, Math.floor(after.length / 2))
       const broken = `${after.slice(0, mid)}/*DRIFT*/${after.slice(mid)}`
@@ -3080,7 +3081,7 @@ await check('join-registry readiness (#711): BUILD_GUARD_054_SCOPE_FILES, BUILD_
 
   // 3. Base-tolerant stripBuildGuard054Later: recovers ecdeff44 on current (after 060), no-op on 0/N (base & 2nd pass), throws on partial 1..N-1 & >1 duplicate
   for (const rel of BUILD_GUARD_054_FILES) {
-    const current = stripVersionCheck060(rel, stripFinishedDecks053(rel, stripNotesSaveV2055(rel, undo046BrandOwner(rel, readFile(rel)))))
+    const current = stripVersionCheck060(rel, stripFinishedDecks053(rel, stripNotesSaveV2055(rel, undo046BrandOwner(rel, stripSafeRefine062Later(rel, readFile(rel))))))
     const baseText = execFileSync('git', ['show', `${BUILD_GUARD_054_BASE_COMMIT}:${rel}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
     const peeled = stripBuildGuard054Later(rel, current)
     assert.equal(peeled, baseText, `stripBuildGuard054Later(${rel}, current) must recover ecdeff44 byte-for-byte`)
@@ -3098,7 +3099,7 @@ await check('join-registry readiness (#711): BUILD_GUARD_054_SCOPE_FILES, BUILD_
   const viewerBasePreBlockA = execFileSync('git', ['show', `b2f4f798ab0e168978a02cc2b5c0967971dd86d5:${BUILD_GUARD_054_VIEWER}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
   const viewerPeeled = stripBlockA(
     BUILD_GUARD_054_VIEWER,
-    stripBuildGuard054Later(BUILD_GUARD_054_VIEWER, stripVersionCheck060(BUILD_GUARD_054_VIEWER, stripNotesSaveV2055(BUILD_GUARD_054_VIEWER, readFile(BUILD_GUARD_054_VIEWER)))),
+    stripBuildGuard054Later(BUILD_GUARD_054_VIEWER, stripVersionCheck060(BUILD_GUARD_054_VIEWER, stripNotesSaveV2055(BUILD_GUARD_054_VIEWER, stripSafeRefine062Later(BUILD_GUARD_054_VIEWER, readFile(BUILD_GUARD_054_VIEWER))))),
   )
   assert.equal(viewerPeeled, viewerBasePreBlockA, 'stripBlockA(stripBuildGuard054Later(presentation-viewer.tsx)) must recover pre-Block-A cleanly')
   assert.equal(
