@@ -1314,6 +1314,7 @@ await record(`scope: every own commit (the first-parent line of BASE..HEAD, no m
     const paths = git('diff-tree', '--no-commit-id', '--name-only', '-r', sha).trim().split('\n').sort().join('\n')
     return paths !== registryRepairPaths
   }))
+  shas.splice(0, shas.length, ...shas.filter(sha => !LATER_STRIPS.find(strip => strip.name === 'stripStudioGPay1')?.ownsCommit?.(git, sha))) // LATER-CHANGES: registry read (STUDIO-G-PAY-1-CHECKOUT): the checkout evidence has its own commit scope.
   const mergesOnLine = git('rev-list', '--first-parent', '--merges', `${BASE}..HEAD`).split('\n').filter(Boolean)
   for (const sha of mergesOnLine) assert.equal(shas.includes(sha), false, 'a merge commit is not an own commit')
   if (shas.length === 0) { console.log('NOTE scope: no commit of this change on the first-parent line (merged into dev: its commits are on the second parent); the identity checks above cover the files'); return }

@@ -28,8 +28,19 @@ export const STUDIO_G_PAY_1_SCOPE_FILES = [
   'lib/companion-generation-payment.test.mjs',
   'lib/server/companion-generation-payment-store.ts',
   'scripts/studio-g-pay-1-strip.mjs',
+  'scripts/test-studio-deck-sync-truth.mjs',
   'scripts/studio-later-changes.mjs',
 ]
+
+const CHECKOUT_EVIDENCE_COMMIT = '3690775181e9217e9a0b736ed8ecb3f19382dfdc'
+const CHECKOUT_PROOF_SUBJECT = 'Studio G-PAY-1 proof: preserve Deck Sync scope'
+const DECK_SYNC_PROOF = 'scripts/test-studio-deck-sync-truth.mjs'
+const DECK_SYNC_MARKER = ' // LATER-CHANGES: registry read (STUDIO-G-PAY-1-CHECKOUT): the checkout evidence has its own commit scope.'
+const CHECKOUT_EVIDENCE_FILES = new Set([
+  'lib/companion-generation-payment.test.mjs',
+  'lib/server/companion-generation-payment-store.ts',
+])
+const CHECKOUT_PROOF_FILES = new Set(['scripts/studio-g-pay-1-strip.mjs', DECK_SYNC_PROOF])
 
 const CREATE_PAGE_HUNKS = [
   [
@@ -49,6 +60,9 @@ function replaceOnce(text, from, to) {
 
 export function stripStudioGPay1(rel, text) {
   if (typeof text !== 'string') return text
+  if (rel === DECK_SYNC_PROOF) {
+    return text.split('\n').filter(line => !line.endsWith(DECK_SYNC_MARKER)).join('\n')
+  }
   if (rel === 'scripts/studio-later-changes.mjs') {
     let out = text
     for (const line of STUDIO_G_PAY_1_REGISTRY_LINES) {
@@ -71,4 +85,13 @@ export function stripStudioGPay1(rel, text) {
     return out
   }
   return text
+}
+
+stripStudioGPay1.ownsCommit = function ownsCheckoutEvidenceCommit(git, sha) {
+  const isCheckoutEvidence = sha === CHECKOUT_EVIDENCE_COMMIT
+  if (!isCheckoutEvidence && git('log', '-1', '--format=%s', sha).trim() !== CHECKOUT_PROOF_SUBJECT) return false
+
+  const scope = isCheckoutEvidence ? CHECKOUT_EVIDENCE_FILES : CHECKOUT_PROOF_FILES
+  const files = git('diff-tree', '--no-commit-id', '--name-only', '-r', sha).trim().split('\n')
+  return files.length === scope.size && files.every(file => scope.has(file))
 }

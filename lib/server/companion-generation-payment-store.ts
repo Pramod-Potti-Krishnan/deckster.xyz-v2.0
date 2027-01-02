@@ -67,6 +67,7 @@ export interface CompanionStripeWebhookEvent {
   paymentIntentId?: string | null
   paymentStatus?: string | null
   amountTotalCents?: number | null
+  currency?: string | null
   metadata?: Record<string, string | undefined>
 }
 
@@ -235,9 +236,10 @@ export function createSafeStripeAdapter(
           id: event.id,
           type: event.type,
           sessionId: session.id,
-          paymentIntentId: typeof session.payment_intent === 'string' ? session.payment_intent : null,
+          paymentIntentId: typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id ?? null,
           paymentStatus: session.payment_status ?? null,
           amountTotalCents: typeof session.amount_total === 'number' ? session.amount_total : null,
+          currency: session.currency ?? null,
           metadata: (session.metadata ?? {}) as Record<string, string | undefined>,
         }
       }
@@ -521,6 +523,28 @@ export class CompanionGenerationPaymentService {
         throw new CompanionPaymentServiceError(404, 'unknown_intent', 'Payment intent not found.')
       }
 
+      if (event.paymentStatus !== 'paid') {
+        return { received: true, ignored: true, generationIntentId: record.intentId, status: record.status, generationAuthorized: false }
+      }
+      if (!record.stripeSessionId || event.sessionId !== record.stripeSessionId ||
+          meta.userId !== record.userId || meta.priceCents !== String(record.priceCents) ||
+          meta.plannedWalletDebitCents !== String(record.plannedWalletDebitCents) ||
+          meta.shortfallCents !== String(record.shortfallCents)) {
+        throw new CompanionPaymentServiceError(400, 'checkout_mismatch', 'Checkout does not match the saved generation quote.')
+      }
+      if (event.amountTotalCents !== record.shortfallCents) {
+        throw new CompanionPaymentServiceError(400, 'amount_mismatch', 'Paid shortfall amount does not match quoted shortfall.')
+      }
+      if (event.currency !== 'usd') {
+        throw new CompanionPaymentServiceError(400, 'currency_mismatch', 'Checkout currency does not match the quote.')
+      }
+
+      const paymentIntentId = event.paymentIntentId
+      if (typeof paymentIntentId !== 'string' || !paymentIntentId.trim() ||
+          (record.stripePaymentIntentId && record.stripePaymentIntentId !== paymentIntentId)) {
+        throw new CompanionPaymentServiceError(400, 'payment_intent_mismatch', 'Checkout payment does not match the saved generation.')
+      }
+
       // Case 4: Exact-once webhook idempotency — retried webhook event NEVER double-debits or re-authorizes.
       if (this.ledger.hasProcessedEvent(event.id) || record.processedWebhookEvents.includes(event.id) || record.status !== 'awaiting_checkout') {
         return {
@@ -535,14 +559,6 @@ export class CompanionGenerationPaymentService {
         }
       }
 
-      if (event.paymentStatus !== 'paid') {
-        return { received: true, ignored: true, generationIntentId: record.intentId, status: record.status, generationAuthorized: false }
-      }
-      if (typeof event.amountTotalCents === 'number' && event.amountTotalCents !== record.shortfallCents) {
-        throw new CompanionPaymentServiceError(400, 'amount_mismatch', 'Paid shortfall amount does not match quoted shortfall.')
-      }
-
-      const paymentIntentId = event.paymentIntentId ?? null
       let walletDebitTxId: string | null = null
       let walletDebitedCents = 0
 
@@ -560,36 +576,33 @@ export class CompanionGenerationPaymentService {
           })
           walletDebitTxId = debit.transactionId
           walletDebitedCents = record.plannedWalletDebitCents
-        } catch (err) {
-          // Wallet balance dropped while user was in Checkout: refund Stripe shortfall so zero money is stranded.
-          if (paymentIntentId) {
-            const refund = await this.stripe.refundPaymentIntent({
-              paymentIntentId,
-              amountCents: record.shortfallCents,
-              idempotencyKey: stripeRefundIdempotencyKey(record.intentId),
-              reason: 'generation_failed',
-            })
-            record.stripePaymentIntentId = paymentIntentId
-            record.stripePaidCents = record.shortfallCents
-            record.stripeRefundId = refund.refundId
-            record.stripeRefundedCents = refund.amountCents
-            record.status = 'refunded'
-            record.refundReason = 'generation_failed'
-            record.generationAuthorized = false
-            record.processedWebhookEvents = [...record.processedWebhookEvents, event.id]
-            this.ledger.markProcessedEvent(event.id)
-            this.ledger.set(record)
-            return {
-              received: true,
-              generationIntentId: record.intentId,
-              status: 'refunded',
-              generationAuthorized: false,
-              paymentReceiptId: null,
-              walletDebitedCents: 0,
-              stripePaidCents: record.stripePaidCents,
-            }
+        } catch {
+          // Refund the verified shortfall if the wallet debit can no longer land.
+          const refund = await this.stripe.refundPaymentIntent({
+            paymentIntentId,
+            amountCents: record.shortfallCents,
+            idempotencyKey: stripeRefundIdempotencyKey(record.intentId),
+            reason: 'generation_failed',
+          })
+          record.stripePaymentIntentId = paymentIntentId
+          record.stripePaidCents = record.shortfallCents
+          record.stripeRefundId = refund.refundId
+          record.stripeRefundedCents = refund.amountCents
+          record.status = 'refunded'
+          record.refundReason = 'generation_failed'
+          record.generationAuthorized = false
+          record.processedWebhookEvents = [...record.processedWebhookEvents, event.id]
+          this.ledger.markProcessedEvent(event.id)
+          this.ledger.set(record)
+          return {
+            received: true,
+            generationIntentId: record.intentId,
+            status: 'refunded',
+            generationAuthorized: false,
+            paymentReceiptId: null,
+            walletDebitedCents: 0,
+            stripePaidCents: record.stripePaidCents,
           }
-          throw err
         }
       }
 
