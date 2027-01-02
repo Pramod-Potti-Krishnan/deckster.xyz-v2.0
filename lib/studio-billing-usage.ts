@@ -7,6 +7,9 @@ export const STUDIO_USAGE_PAGE_FLAG = "NEXT_PUBLIC_STUDIO_USAGE_PAGE"
 /** PK ruling 4 Nov: the quota/refusal screens (QuotaRefusal, the Builder overlay, the hook lines, the precheck) have their own flag. */
 export const STUDIO_QUOTA_SCREENS_FLAG = "NEXT_PUBLIC_STUDIO_QUOTA_SCREENS"
 export const STUDIO_BUILD_QUOTA_STRICT_CLIENT_FLAG = "NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED"
+export const STUDIO_SERVER_TURN_RECEIPTS_CLIENT_FLAG = "NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED"
+export const USAGE_UNAVAILABLE_SENTENCE = "We could not read your usage just now."
+const WIDE_RECEIPT_MESSAGE_ID_RE = /^msg_[0-9a-f]{32}$/
 
 /** On only for the exact string "true". */
 export function isStudioUsagePageOn(value: unknown = (() => { try { return typeof process !== "undefined" ? process.env.NEXT_PUBLIC_STUDIO_USAGE_PAGE : undefined } catch { return undefined } })()): boolean {
@@ -20,6 +23,11 @@ export function isStudioQuotaScreensOn(value: unknown = (() => { try { return ty
 
 /** Piece 051 strict precheck & monthly quota enforcement (client): on only for the exact string "true". */
 export function isStudioBuildQuotaStrictOn(value: unknown = (() => { try { return typeof process !== "undefined" ? process.env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED : undefined } catch { return undefined } })()): boolean {
+  return value === "true"
+}
+
+/** Piece 051 server turn receipts (client): on only for the exact string "true". */
+export function isStudioServerTurnReceiptsOn(value: unknown = (() => { try { return typeof process !== "undefined" ? process.env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED : undefined } catch { return undefined } })()): boolean {
   return value === "true"
 }
 
@@ -69,7 +77,7 @@ export function usageView(quota: UsageQuotaInput | null | undefined, walletBalan
   return { planLabel: quota?.tierLabel || "Free", planCredits, usedCredits, leftCredits, topUpCredits, usedFraction, state }
 }
 
-export type RefusalKind = "credits_exhausted" | "image_cap_reached" | "plan_required" | "wallet_capped"
+export type RefusalKind = "credits_exhausted" | "image_cap_reached" | "plan_required" | "wallet_capped" | "usage_unavailable"
 
 export interface RefusalCopy {
   title: string
@@ -96,6 +104,8 @@ export function refusalKind(code: unknown): RefusalKind | null {
     case "image_cap_reached": return "image_cap_reached"
     case "model_not_in_plan": case "feature_not_in_plan": case "PLAN_REQUIRED": return "plan_required"
     case "wallet_capped": return "wallet_capped"
+    case "missing_turn_receipt": case "usage_unavailable":
+      return isStudioBuildQuotaStrictOn() || isStudioServerTurnReceiptsOn() ? "usage_unavailable" : null
     default: return null
   }
 }
@@ -114,6 +124,8 @@ export function refusalCopy(kind: RefusalKind, tier?: unknown): RefusalCopy {
       return { title: "This needs a higher plan", body: "This feature isn't included in your current plan. Upgrade to use it.", primary: upgrade ?? { label: "See plans", href: "/billing" } }
     case "wallet_capped":
       return { title: "Not enough credits to start", body: "You don't have enough credits left to start this. Top up to keep going now, or upgrade for more credits every month.", primary: topUp, ...(upgrade ? { secondary: upgrade } : {}) }
+    case "usage_unavailable":
+      return { title: "Usage unavailable", body: USAGE_UNAVAILABLE_SENTENCE, primary: { label: "See plans", href: "/billing" } }
   }
 }
 
@@ -122,7 +134,12 @@ export const QUOTA_REFUSAL_EVENT = "studio-quota-refusal"
 
 /** Flag on and a billing refusal code: tell the Builder (a window event; nothing else). Returns whether it announced. */
 export function announceQuotaRefusal(code: unknown): boolean {
-  if (!isStudioQuotaScreensOn() || !refusalKind(code) || typeof window === "undefined") return false
+  if (!isStudioQuotaScreensOn()) {
+    if ((!isStudioBuildQuotaStrictOn() && !isStudioServerTurnReceiptsOn()) || !refusalKind(code) || typeof window === "undefined") return false
+    window.dispatchEvent(new CustomEvent(QUOTA_REFUSAL_EVENT, { detail: { code } }))
+    return true
+  }
+  if (!refusalKind(code) || typeof window === "undefined") return false
   window.dispatchEvent(new CustomEvent(QUOTA_REFUSAL_EVENT, { detail: { code } }))
   return true
 }
@@ -151,25 +168,33 @@ export async function walletPrecheckAllows(
   fetcher: typeof fetch = fetch,
   options?: { receiptMessageId?: string | null },
 ): Promise<boolean> {
-  if (isStudioBuildQuotaStrictOn()) {
+  if (isStudioBuildQuotaStrictOn() || isStudioServerTurnReceiptsOn()) {
+    const strictOn = isStudioBuildQuotaStrictOn()
     try {
-      const receiptId =
-        typeof options?.receiptMessageId === "string" && options.receiptMessageId.trim()
-          ? options.receiptMessageId.trim()
-          : null
+      const rawId = typeof options?.receiptMessageId === "string" ? options.receiptMessageId.trim() : ""
+      const receiptId = WIDE_RECEIPT_MESSAGE_ID_RE.test(rawId) ? rawId : null
       const url = receiptId
         ? `/api/wallet/precheck?messageId=${encodeURIComponent(receiptId)}`
         : "/api/wallet/precheck"
       const res = await fetcher(url, { method: "GET", cache: "no-store" })
       const body = await res.json().catch(() => null)
-      const verdict = strictPrecheckAllows(res.status, body)
+      const verdict = strictOn
+        ? strictPrecheckAllows(res.status, body)
+        : (res.status === 409 && body && typeof body === "object" && (body as { code?: unknown }).code === "missing_turn_receipt"
+            ? { ok: false, code: "missing_turn_receipt" }
+            : precheckAllows(res.status, body))
       if (!verdict.ok) {
-        if (verdict.code) announceQuotaRefusal(verdict.code)
+        const announceCode = verdict.code && refusalKind(verdict.code) ? verdict.code : "usage_unavailable"
+        announceQuotaRefusal(announceCode)
         return false
       }
       return true
     } catch {
-      return false
+      if (strictOn) {
+        announceQuotaRefusal("usage_unavailable")
+        return false
+      }
+      return true
     }
   }
   if (!isStudioQuotaScreensOn()) return true

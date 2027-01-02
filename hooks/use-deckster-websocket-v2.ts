@@ -923,12 +923,24 @@ function isStudioBuildQuotaStrictClientOn(): boolean {
   }
 }
 
+const WIDE_TOKEN_USAGE_MESSAGE_ID_RE = /^msg_[0-9a-f]{32}$/;
+
 function isStudioServerTurnReceiptsClientOn(): boolean {
   try {
     return typeof process !== 'undefined' && process.env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED === 'true';
   } catch {
     return false;
   }
+}
+
+function trackedTurnReceiptMessageId(
+  messageId: unknown,
+  payload: { turn?: { total_tokens?: unknown } | null } | null | undefined,
+): string | null {
+  if (typeof messageId !== 'string' || !WIDE_TOKEN_USAGE_MESSAGE_ID_RE.test(messageId)) return null;
+  const turnTokens = payload?.turn?.total_tokens;
+  if (typeof turnTokens !== 'number' || !Number.isFinite(turnTokens) || turnTokens <= 0) return null;
+  return messageId;
 }
 
 // Resolve only at the transport/action boundary; absence never chooses a host.
@@ -2977,7 +2989,10 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
                   newState.tokenUsage = message.payload;
                   newState.tokenUsageMessageId = message.message_id;
                   if (isStudioServerTurnReceiptsClientOn()) {
-                    lastTokenUsageMessageIdRef.current = message.message_id;
+                    const trackedId = trackedTurnReceiptMessageId(message.message_id, message.payload);
+                    if (trackedId) {
+                      lastTokenUsageMessageIdRef.current = trackedId;
+                    }
                   }
                   debugLog('🧮 token_usage received:', {
                     action: message.payload.action_type,
@@ -3886,12 +3901,16 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     timeoutMs: number = SEND_RECONNECT_TIMEOUT_MS,
     isCurrentRequest?: () => boolean,
   ): Promise<boolean> => {
-    if (isStudioBuildQuotaStrictClientOn()) {
+    const precheckedStrict051 = (typeof isStudioBuildQuotaStrictClientOn === 'function' && isStudioBuildQuotaStrictClientOn()) || (typeof isStudioServerTurnReceiptsClientOn === 'function' && isStudioServerTurnReceiptsClientOn());
+    if (precheckedStrict051) {
       const receiptOpts = isStudioServerTurnReceiptsClientOn()
         ? { receiptMessageId: lastTokenUsageMessageIdRef.current }
         : undefined;
       if (!(await walletPrecheckAllows(fetch, receiptOpts))) return false;
-    } else if (isStudioQuotaScreensOn() && !(await walletPrecheckAllows())) return false; // BILLING-F5-USAGE: F4 pre-build check (404 = allowed)
+    }
+    if (!precheckedStrict051) {
+      if (isStudioQuotaScreensOn() && !(await walletPrecheckAllows())) return false; // BILLING-F5-USAGE: F4 pre-build check (404 = allowed)
+    }
     const origin = { ...turnSubmissionLifecycleRef.current };
     const isCurrentTurn = () => (
       turnSubmissionLifecycleRef.current.active &&
@@ -3916,11 +3935,17 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
           `/api/director/ws-token?session_id=${encodeURIComponent(origin.sessionId)}`,
           { cache: 'no-store', signal: abort.signal },
         );
-        if (!response.ok || !isCurrentSocket()) return false;
+        if (!response.ok || !isCurrentSocket()) {
+          if (isCurrentSocket()) announceQuotaRefusal('usage_unavailable');
+          return false;
+        }
         const tokenData = await response.json();
         if (!isCurrentSocket()) return false;
         if (tokenData?.auth_enabled !== false) {
-          if (typeof tokenData?.auth_token !== 'string' || !tokenData.auth_token) return false;
+          if (typeof tokenData?.auth_token !== 'string' || !tokenData.auth_token) {
+            announceQuotaRefusal('usage_unavailable');
+            return false;
+          }
           const proofExtra = STUDIO_RESEARCHER_OWNER_PROOF ? researcherProofField(tokenData) : {};
           socket.send(JSON.stringify({
             type: 'auth_refresh',
@@ -3928,6 +3953,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
           }));
         }
       } catch {
+        if (isCurrentSocket()) announceQuotaRefusal('usage_unavailable');
         return false;
       } finally {
         clearTimeout(timeout);
@@ -3965,7 +3991,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     }; // D16-OWNER-PROOF
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       if (socketSessionRef.current !== origin.sessionId) return false;
-      if (isStudioBuildQuotaStrictClientOn()) return sendTurnWithStrictBqRefresh(wsRef.current);
+      if (typeof isStudioBuildQuotaStrictClientOn === 'function' && isStudioBuildQuotaStrictClientOn()) return sendTurnWithStrictBqRefresh(wsRef.current);
       if (STUDIO_RESEARCHER_OWNER_PROOF) return sendTurnWithOwnerProof(wsRef.current); // D16-OWNER-PROOF
       return sendMessage(text, storeName, fileCount, options);
     }
@@ -3988,7 +4014,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
         await new Promise(resolve => setTimeout(resolve, 250));
         if (!isCurrentTurn() || wsRef.current !== readySocket ||
           readySocket.readyState !== WebSocket.OPEN || socketSessionRef.current !== origin.sessionId) return false;
-        if (isStudioBuildQuotaStrictClientOn()) return sendTurnWithStrictBqRefresh(readySocket);
+        if (typeof isStudioBuildQuotaStrictClientOn === 'function' && isStudioBuildQuotaStrictClientOn()) return sendTurnWithStrictBqRefresh(readySocket);
         if (STUDIO_RESEARCHER_OWNER_PROOF) return sendTurnWithOwnerProof(readySocket); // D16-OWNER-PROOF
         return sendMessage(text, storeName, fileCount, options);
       }
@@ -4654,7 +4680,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
         ephemeralFadeToken: 0,
         tokenUsage: (sessionState as any).tokenUsage || null,
         tokenUsageMessageId: (sessionState as any).tokenUsageMessageId || null,
-        ...(isStudioServerTurnReceiptsClientOn() ? ((lastTokenUsageMessageIdRef.current = (sessionState as any).tokenUsageMessageId || null), {}) : {}),
+        ...(isStudioServerTurnReceiptsClientOn() ? ((lastTokenUsageMessageIdRef.current = trackedTurnReceiptMessageId((sessionState as any).tokenUsageMessageId, (sessionState as any).tokenUsage)), {}) : {}),
         templateIngestResult: (sessionState as any).templateIngestResult || null,
         templateIngestError: null,
         templateIngestJobId: null,

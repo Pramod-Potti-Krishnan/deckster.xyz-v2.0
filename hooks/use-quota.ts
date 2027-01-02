@@ -11,6 +11,8 @@ function isStudioBuildQuotaStrictClientOn(): boolean {
   }
 }
 
+const WIDE_TOKEN_USAGE_MESSAGE_ID_RE = /^msg_[0-9a-f]{32}$/
+
 function isStudioServerTurnReceiptsClientOn(): boolean {
   try {
     return typeof process !== "undefined" && process.env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED === "true"
@@ -53,6 +55,8 @@ export interface QuotaState {
   capped: boolean
   /** Piece 051 (NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED): true when a turn receipt was missing on server refresh. */
   missingReceipt?: boolean
+  /** Piece 051 (CA2-2525 §D.2): re-ask precheck/quota on next send before blocking; clears missingReceipt if receipt arrived. */
+  recheckMissingReceipt?: () => Promise<{ ok: boolean; code?: string }>
   refetch: () => Promise<void>
 }
 
@@ -78,6 +82,8 @@ export function useQuota(
   const processedRef = useRef<Set<string>>(new Set())
   const lastPayloadRef = useRef<string | null>(null)
   const missingReceiptRef = useRef(false)
+  const missingReceiptMessageIdRef = useRef<string | null>(null)
+  const recheckInFlightRef = useRef<Promise<{ ok: boolean; code?: string }> | null>(null)
 
   const refetch = useCallback(async () => {
     if (!userId) {
@@ -120,6 +126,10 @@ export function useQuota(
       const receiptsOn = isStudioServerTurnReceiptsClientOn()
 
       if (receiptsOn) {
+        if (!WIDE_TOKEN_USAGE_MESSAGE_ID_RE.test(msgId)) {
+          await refetch()
+          return
+        }
         try {
           const res = await fetch("/api/wallet/debit", {
             method: "POST",
@@ -131,15 +141,19 @@ export function useQuota(
           if (data?.quota) {
             setStatus(data.quota as QuotaStatus)
           }
-          if (!res.ok || data?.receiptFound !== true || data?.blocked === true) {
+          const receiptResolved =
+            res.ok && data?.blocked !== true && (data?.receiptFound === true || data?.receiptRequired === false)
+          if (!receiptResolved) {
             processedRef.current.delete(msgId)
             missingReceiptRef.current = true
+            missingReceiptMessageIdRef.current = msgId
             setMissingReceipt(true)
             setCapped(true)
             if (!data?.quota) void refetch()
             return
           }
           missingReceiptRef.current = false
+          missingReceiptMessageIdRef.current = null
           setMissingReceipt(false)
           if (data.quota) {
             setCapped(
@@ -154,6 +168,7 @@ export function useQuota(
         } catch {
           processedRef.current.delete(msgId)
           missingReceiptRef.current = true
+          missingReceiptMessageIdRef.current = msgId
           setMissingReceipt(true)
           setCapped(true)
         }
@@ -202,13 +217,67 @@ export function useQuota(
     debit(messageId, turnTokens, tokenUsage.action_type)
   }, [tokenUsage, messageId, debit])
 
+  const recheckMissingReceipt = useCallback(async (): Promise<{ ok: boolean; code?: string }> => {
+    if (!isStudioServerTurnReceiptsClientOn() || !missingReceiptRef.current) return { ok: true }
+    if (recheckInFlightRef.current) return recheckInFlightRef.current
+    const run = (async (): Promise<{ ok: boolean; code?: string }> => {
+      const pendingId = missingReceiptMessageIdRef.current
+      const strictOn = isStudioBuildQuotaStrictClientOn()
+      try {
+        const url =
+          pendingId && WIDE_TOKEN_USAGE_MESSAGE_ID_RE.test(pendingId)
+            ? `/api/wallet/precheck?messageId=${encodeURIComponent(pendingId)}`
+            : "/api/wallet/precheck"
+        const res = await fetch(url, { method: "GET", cache: "no-store" })
+        const body = await res.json().catch(() => null)
+        const precheckOk = strictOn
+          ? res.status === 200 &&
+            Boolean(body && typeof body === "object" && (body as { checked?: unknown }).checked === true && (body as { ok?: unknown }).ok === true)
+          : res.status === 200 && Boolean(body && typeof body === "object" && (body as { ok?: unknown }).ok === true)
+        if (precheckOk) {
+          missingReceiptRef.current = false
+          missingReceiptMessageIdRef.current = null
+          setMissingReceipt(false)
+          setCapped(false)
+          await refetch()
+          return { ok: true }
+        }
+        const code =
+          body && typeof body === "object" && typeof (body as { code?: unknown }).code === "string"
+            ? ((body as { code: string }).code || undefined)
+            : undefined
+        if (res.status === 402 && body && typeof body === "object" && (body as { quota?: unknown }).quota) {
+          missingReceiptRef.current = false
+          missingReceiptMessageIdRef.current = null
+          setMissingReceipt(false)
+          setStatus((body as { quota: QuotaStatus }).quota)
+          setCapped(true)
+          return { ok: false, code: code ?? "wallet_capped" }
+        }
+        missingReceiptRef.current = true
+        setMissingReceipt(true)
+        setCapped(true)
+        return { ok: false, code: code ?? "usage_unavailable" }
+      } catch {
+        missingReceiptRef.current = true
+        setMissingReceipt(true)
+        setCapped(true)
+        return { ok: false, code: "usage_unavailable" }
+      } finally {
+        recheckInFlightRef.current = null
+      }
+    })()
+    recheckInFlightRef.current = run
+    return run
+  }, [refetch])
+
   return {
     status,
     isLoading,
     lastCostCents,
     overflow,
     capped: isStudioServerTurnReceiptsClientOn() ? capped || missingReceipt : capped,
-    ...(isStudioServerTurnReceiptsClientOn() ? { missingReceipt } : {}),
+    ...(isStudioServerTurnReceiptsClientOn() ? { missingReceipt, recheckMissingReceipt } : {}),
     refetch,
   }
 }

@@ -46,15 +46,13 @@ export async function GET(request?: NextRequest) {
   }
   if (isServerTurnReceiptsEnabled()) {
     const sp = readPrecheckSearchParams(request)
-    if (sp?.has("messageId")) {
+    const receiptMessageId = (sp?.get("messageId") ?? "").trim()
+    if (WIDE_TOKEN_USAGE_MESSAGE_ID_RE.test(receiptMessageId)) {
       try {
-        const receiptMessageId = (sp.get("messageId") ?? "").trim()
-        const receiptRow = WIDE_TOKEN_USAGE_MESSAGE_ID_RE.test(receiptMessageId)
-          ? await prisma.walletTransaction.findUnique({
-              where: { sourceRef: `token_usage:${receiptMessageId}` },
-              select: { userId: true },
-            })
-          : null
+        const receiptRow = await prisma.walletTransaction.findUnique({
+          where: { sourceRef: `token_usage:${receiptMessageId}` },
+          select: { userId: true },
+        })
         if (!receiptRow || receiptRow.userId !== session.user.id) {
           return NextResponse.json(
             {
