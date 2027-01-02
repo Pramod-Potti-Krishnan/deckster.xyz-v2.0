@@ -51,6 +51,7 @@ const FLAG = 'NEXT_PUBLIC_STUDIO_REFINE_RECOVERY_ENABLED'
 const NONLITERAL_FLAG_VALUES = [undefined, '', 'false', '1', 'TRUE', 'yes', ' true ']
 
 const LIB_PATH = 'lib/studio-compose-job-failsafe.ts'
+const HOOK_PATH = 'hooks/use-studio-compose-job-failsafe.ts'
 const PAGE_PATH = 'app/builder/page.tsx'
 const STRIP_PATH = 'components/slide-thumbnail-strip.tsx'
 
@@ -704,6 +705,179 @@ await check('retryTarget & LT-09: handleRetrySlideCompose rechecks durable statu
   assert.ok(pageSrc.includes("recovery_state: 'confirmed_failure'"), 'page.tsx must record confirmed_failure on terminal refine failures')
 })
 
+await check('068-D2 regression: POST /api/slides/refine 502/503/504 & corrupt 200 set recovery_state=unknown (NO Try again), while 4xx/domain error sets confirmed_failure', async () => {
+  const lib = loadLib({ [FAILSAFE_FLAG]: 'true', [FLAG]: 'true' })
+  const recoveryLib = createModuleLoader({ root: repo, globals: { process: { env: {} }, URLSearchParams }, stubs: {} }).load('lib/slide-compose-job-recovery.ts')
+  const pageSrc = readFile(PAGE_PATH)
+  const retryMatch = pageSrc.match(/const handleRetrySlideCompose = useCallback\(async \(jobId: string\) => \{([\s\S]*?)\n  \}, \[/)
+  assert.ok(retryMatch, 'handleRetrySlideCompose found')
+  const retryBody = ts.transpileModule(`async function handleRetry(jobId) {${retryMatch[1]}\n}`, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText
+
+  async function runPostCase(postResponse) {
+    let jobs = { 'ref-err': makeRefineJob('ref-err', { status: 'error', recovery_state: 'confirmed_failure', errors: ['Prior LT-09 failure'] }) }
+    let mintedSeq = 0
+    const env = {
+      isBuildMutatingRef: { current: false },
+      captureStudioSlideComposeSessionOwner: () => () => true,
+      captureStudioSlideComposeOwner: () => () => true,
+      slideComposeJobs: jobs,
+      slideComposeJobsRef: { current: jobs },
+      refineRecoveryActive: true,
+      refineRecoveryActionInFlightRef: { current: new Set() },
+      effectivePresentationId: DECK,
+      questionSubmissionScopeRef: { current: { sessionId: SESSION } },
+      studioSlideComposeOwnerRef: { current: { presentationId: DECK, sessionId: SESSION } },
+      slideComposerPresentationRef: { current: { presentationId: DECK, slideCount: 3 } },
+      slideComposeWatchdogsRef: { current: {} },
+      studioShell: true,
+      SLIDE_COMPOSE_WATCHDOG_MS: 600_000,
+      COMPOSE_JOB_LOST_MESSAGE: lib.COMPOSE_JOB_LOST_MESSAGE,
+      COMPOSE_JOB_TIMEOUT_MESSAGE: lib.COMPOSE_JOB_TIMEOUT_MESSAGE,
+      isStableRefineJobTarget: lib.isStableRefineJobTarget,
+      buildSlideComposeJobStatusPath: recoveryLib.buildSlideComposeJobStatusPath,
+      classifyRefineJobDurableStatus: lib.classifyRefineJobDurableStatus,
+      buildRefineRetryPayload: lib.buildRefineRetryPayload,
+      crypto: { randomUUID: () => `minted-d2-${++mintedSeq}` },
+      setSlideComposeJobs: (updater) => { jobs = typeof updater === 'function' ? updater(jobs) : updater; env.slideComposeJobs = jobs; env.slideComposeJobsRef.current = jobs },
+      clearSlideComposeWatchdog() {},
+      clearSlideComposePoller() {},
+      startStudioSlideComposeWatchdog() {},
+      startSlideComposePoller() {},
+      triggerCoalescedSlideComposeReload() {},
+      confirmSlideComposeJobAfterRefresh() {},
+      removeSlideComposeJob: (id) => { const { [id]: _, ...rest } = jobs; jobs = rest; env.slideComposeJobs = jobs; env.slideComposeJobsRef.current = jobs },
+      composeViewerApiRef: { current: { refineOverlayMark: async () => {}, refineOverlayClear: async () => {} } },
+      toast() {},
+      console: { log() {}, warn() {}, error() {} },
+      fetch: async (url) => {
+        if (String(url).startsWith('/api/slides/jobs/')) {
+          return answer(200, statusBody('ref-err', 'error', { errors: ['Prior LT-09 failure'] }))
+        }
+        return postResponse
+      },
+    }
+    const fn = vm.runInNewContext(`(function(){ ${retryBody}; return handleRetry })()`, env)
+    await fn('ref-err')
+    const minted = jobs['minted-d2-1']
+    assert.ok(minted, 'minted retry job recorded')
+    const card = lib.decorateComposeJobCard({
+      jobId: minted.job_id,
+      kind: 'refine',
+      targetIndex: minted.target_layout_index,
+      status: minted.status,
+      errors: minted.errors,
+      onRetry() {},
+      onCheckAgain() {},
+    }, minted, { enabled: true, refineRecoveryEnabled: true, onDismiss() {} })
+    return { minted, card }
+  }
+
+  for (const status of [500, 502, 503, 504]) {
+    const { minted, card } = await runPostCase(answer(status, { error: `HTTP ${status} gateway failure` }))
+    assert.equal(minted.status, 'error', `POST ${status} marks job error`)
+    assert.equal(minted.recovery_state, 'unknown', `POST ${status} MUST set recovery_state="unknown" (NOT confirmed_failure)`)
+    assert.equal(card.recoveryState, 'unknown', `POST ${status} card recoveryState="unknown"`)
+    assert.equal(card.onRetry, undefined, `POST ${status} MUST strip Try again`)
+    assert.equal(typeof card.onCheckAgain, 'function', `POST ${status} keeps Check again`)
+  }
+
+  // Corrupt 200 (unparseable JSON -> data === null) must ALSO be unknown
+  const corrupt = await runPostCase({ ok: true, status: 200, json: async () => { throw new Error('bad json') } })
+  assert.equal(corrupt.minted.recovery_state, 'unknown', 'corrupt 200 response sets recovery_state="unknown"')
+  assert.equal(corrupt.card.onRetry, undefined, 'corrupt 200 strips Try again')
+
+  // Definitive 422 refusal -> confirmed_failure (Try again allowed)
+  const rejected422 = await runPostCase(answer(422, { error: 'Invalid slide_id' }))
+  assert.equal(rejected422.minted.recovery_state, 'confirmed_failure', '422 refusal sets confirmed_failure')
+  assert.equal(typeof rejected422.card.onRetry, 'function', '422 refusal allows Try again')
+})
+
+await check('068-D1 regression: useStudioComposeJobFailsafe & page.tsx wire onBuiltRecovered to refresh viewer on built refine restore (and omit when OFF)', async () => {
+  const procEnv = { [FAILSAFE_FLAG]: 'true', [FLAG]: 'true' }
+  const storage = new MemStorage()
+  const lib = loadLib(procEnv)
+  const key = lib.composeJobFailsafeKey(SESSION, DECK)
+  const storedRecord = {
+    v: 1,
+    job_id: 'ref-restored-built',
+    kind: 'refine',
+    target_visual_index: 1,
+    target_layout_index: 1,
+    target_slide_id: SLIDE_ID,
+    target_presentation_id: DECK,
+    status: 'building',
+    title: 'Slide 2',
+    request: { session_id: SESSION, presentation_id: DECK, slide_id: SLIDE_ID, instruction: 'Refine slide 2' },
+    accepted_at: Date.now() - 15_000,
+    saved_at: Date.now() - 5_000,
+  }
+  lib.writeComposeJobRecords(storage, key, [storedRecord])
+
+  const fakeWin = {
+    sessionStorage: storage,
+    setTimeout: () => 1,
+    clearTimeout() {},
+    setInterval: () => 2,
+    clearInterval() {},
+  }
+  const envObj = createEnvironment({ processEnv: procEnv })
+  const loader = createModuleLoader({
+    root: repo,
+    globals: {
+      ...envObj.globals,
+      URLSearchParams,
+      window: fakeWin,
+      fetch: async () => answer(200, statusBody('ref-restored-built', 'built', { real_slide_id: 'slide-refreshed-2' })),
+      process: { env: procEnv },
+      console: { log() {}, info() {}, warn() {}, error() {} },
+    },
+    stubs: { react: React, 'react/jsx-runtime': require('react/jsx-runtime') },
+  })
+  const { useStudioComposeJobFailsafe } = loader.load(HOOK_PATH)
+  const recovered = []
+  let jobs = {}
+  function Harness() {
+    useStudioComposeJobFailsafe({
+      enabled: true,
+      sessionId: SESSION,
+      presentationId: DECK,
+      ownerKey: `${SESSION}:${DECK}`,
+      jobs,
+      setJobs: (u) => { jobs = typeof u === 'function' ? u(jobs) : u },
+      getViewerApi: () => null,
+      captureOwner: () => () => true,
+      armJob() {},
+      disarmJob() {},
+      onFailed() {},
+      onDismissed() {},
+      onBuiltRecovered: (job, info) => { recovered.push({ job, info }) },
+    })
+    return null
+  }
+  const root = new Root()
+  root.setElement(React.createElement(Harness))
+  root.flush()
+  await tick()
+  await tick()
+  root.unmount()
+
+  assert.equal(recovered.length, 1, 'useStudioComposeJobFailsafe MUST forward onBuiltRecovered when restore() finds built refine job')
+  assert.equal(recovered[0].job.job_id, 'ref-restored-built')
+  assert.equal(lib.readComposeJobRecords(storage, key, { allowRefine: true }).length, 0, 'restored built refine record removed from storage')
+
+  // Verify page.tsx wires onBuiltRecovered behind refineRecoveryActive calling triggerCoalescedSlideComposeReload(..., { force: true })
+  const pageSrc = readFile(PAGE_PATH)
+  const hookCallMatch = pageSrc.match(/const composeFailsafe = useStudioComposeJobFailsafe\(\{([\s\S]*?)\n  \}\)/)
+  assert.ok(hookCallMatch, 'useStudioComposeJobFailsafe call found in page.tsx')
+  assert.match(
+    hookCallMatch[1],
+    /refineRecoveryActive[\s\S]*onBuiltRecovered:[\s\S]*triggerCoalescedSlideComposeReload\([^)]*\{\s*force:\s*true\s*\}/,
+    'page.tsx must wire onBuiltRecovered behind refineRecoveryActive to triggerCoalescedSlideComposeReload(..., { force: true })',
+  )
+})
+
 // ============================================================================
 // 4. SlideThumbnailStrip — failed badge + Try again / Check again / Dismiss beside it
 // ============================================================================
@@ -886,7 +1060,7 @@ await check('strict NEXT_PUBLIC_STUDIO_REFINE_RECOVERY_ENABLED === "true" gate &
   assert.equal(typeof strip068.stripRefineStatus068, 'function')
   assert.equal(typeof strip068.stripRefineStatus068Later, 'function')
 
-  for (const rel of [LIB_PATH, PAGE_PATH, STRIP_PATH]) {
+  for (const rel of [LIB_PATH, HOOK_PATH, PAGE_PATH, STRIP_PATH]) {
     const baseText = gitShow(BASE_COMMIT, rel)
     const cur = stripJobEnd069Later(rel, stripOutlineDetail072Later(rel, readFile(rel)))
     const peeled = strip068.stripRefineStatus068(rel, cur)
