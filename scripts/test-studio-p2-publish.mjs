@@ -27,6 +27,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import { stripPl70StepBB3a } from './studio-pl70-stepb-b3a-strip.mjs' // LATER-CHANGES: registry read (PL-70-STEPB-B3A): this test reads the routes through the strip of the change registered after it
 import { stripStudioComp3Tile } from './studio-comp3-tile-strip.mjs' // LATER-CHANGES: registry read (COMP3-TILE): innermost strip for COMP-3 publish-dialog opt-in switches
+import { stripCloseDeck058Later } from './studio-058-delete-deck-strip.mjs' // LATER-CHANGES: registry read (PIECE-058)
 import path from 'node:path'
 import vm from 'node:vm'
 import { execFileSync } from 'node:child_process'
@@ -60,7 +61,7 @@ const CSS = 'components/studio-publish.css'
 const ROUTES_WITH_RECORD = ['app/api/publish/route.ts', 'app/api/publish/by-session/[sessionId]/route.ts', 'app/api/publish/[slug]/route.ts', 'app/api/publish/[slug]/rotate/route.ts']
 
 // the Pass 2 polish change (scripts/test-studio-p2-polish.mjs) is put back out first: this test holds the files as this page's change left them
-const read = rel => stripP2Polish(rel, stripVoiceCore(rel, stripPl70StepBB3a(rel, stripStudioComp3Tile(rel, stripBlockA(rel, stripJoinStudio3(rel, fs.readFileSync(path.join(root, rel), 'utf8'))))))) // LATER-CHANGES: registry read (JOIN3-STRIP + BLOCK-A-JOIN + PL-70-STEPB-B3A): innermost, so the older strips see the file as it was before Join-3 / Block A
+const read = rel => stripP2Polish(rel, stripVoiceCore(rel, stripPl70StepBB3a(rel, stripStudioComp3Tile(rel, stripBlockA(rel, stripJoinStudio3(rel, stripCloseDeck058Later(rel, fs.readFileSync(path.join(root, rel), 'utf8')))))))) // LATER-CHANGES: registry read (JOIN3-STRIP + BLOCK-A-JOIN + PL-70-STEPB-B3A): innermost, so the older strips see the file as it was before Join-3 / Block A
 const baseOf = rel => execFileSync('git', ['show', `${BASE}:${rel}`], { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28 })
 const sha = text => crypto.createHash('sha256').update(text).digest('hex')
 const ser = value => JSON.stringify(value, (key, item) => typeof item === 'function' ? '[fn]' : item === undefined ? '__undefined__' : item)

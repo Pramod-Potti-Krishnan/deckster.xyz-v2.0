@@ -2,6 +2,311 @@ import { useState, useCallback } from 'react';
 import { sessionLoadKindForStatus, type SessionLoadOutcome } from '@/lib/studio-session-hygiene';
 import { STUDIO_BLANK_START_NEW_SESSION_ENABLED, browserBlankStartStorage, forgetBlankStartEverywhere } from '@/lib/studio-blank-start-new-session';
 
+export const CLOSE_DECK_CONFIRM_COPY =
+  'Delete this deck and end its public link? Stop any active build first.';
+
+/** Piece 058 UI switch (strictly exact "true", default OFF, bare-VM safe). */
+export function isCloseDeckUiEnabled(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export type CloseSessionOutcome =
+  | { kind: 'deleted'; session?: ChatSession }
+  | { kind: 'active_build'; buildId: string | null; phase: string | null; draining?: boolean; message: string }
+  | { kind: 'cleanup_incomplete'; status: 'closing'; pendingCleanupCount: number; message: string }
+  | { kind: 'error'; status: number; message: string };
+
+export type StopBuildOutcome =
+  | { ok: true; terminalPhase: string }
+  | { ok: false; reason: string; message: string };
+
+function readDirectorWsUrlForStop(explicitUrl?: string): string | null {
+  if (typeof explicitUrl === 'string' && explicitUrl.trim()) return explicitUrl.trim();
+  try {
+    const raw = process.env.NEXT_PUBLIC_WS_URL;
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function buildControlHttpUrlFromWs(wsUrl: string): string | null {
+  try {
+    const url = new URL(wsUrl);
+    if (url.protocol !== 'ws:' && url.protocol !== 'wss:') return null;
+    url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
+    url.pathname = url.pathname.replace(/\/ws\/?$/, '');
+    url.search = '';
+    url.hash = '';
+    return `${url.toString().replace(/\/$/, '')}/api/v1/build-control`;
+  } catch {
+    return null;
+  }
+}
+
+function createStopControlRequestId(): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return crypto.randomUUID();
+    }
+  } catch {
+    // fallback below
+  }
+  return `bctl_${Date.now().toString(36)}_${Math.floor(Math.random() * Number.MAX_SAFE_INTEGER).toString(36)}`;
+}
+
+const TERMINAL_BUILD_PHASES = new Set(['stopped', 'complete', 'error']);
+
+/**
+ * Use the existing authenticated Stop control (ws-token + build_control_capability +
+ * POST /api/v1/build-control with WS fallback) and wait for terminal acknowledgement.
+ * Works from Dashboard, Sidebar, or another tab without treating disconnect as Stop.
+ */
+export async function stopActiveBuildAndAwaitTerminal(
+  sessionId: string,
+  options?: {
+    buildId?: string | null;
+    userId?: string | null;
+    directorWsUrl?: string;
+    timeoutMs?: number;
+  },
+): Promise<StopBuildOutcome> {
+  const wsBase = readDirectorWsUrlForStop(options?.directorWsUrl);
+  if (!wsBase) {
+    return {
+      ok: false,
+      reason: 'ws_url_missing',
+      message: 'Could not reach the build service. Open the deck to stop it.',
+    };
+  }
+  if (typeof WebSocket === 'undefined') {
+    return {
+      ok: false,
+      reason: 'ws_unavailable',
+      message: 'Live stop control is unavailable here. Open the deck to stop it.',
+    };
+  }
+
+  // 1. Mint the existing authenticated Director WS token (fail closed on errors).
+  let authEnabled = true;
+  let authToken: string | null = null;
+  try {
+    const tokenRes = await fetch(
+      `/api/director/ws-token?session_id=${encodeURIComponent(sessionId)}`,
+      { cache: 'no-store' },
+    );
+    if (!tokenRes.ok) {
+      return {
+        ok: false,
+        reason: `ws_token_${tokenRes.status}`,
+        message: 'Could not authenticate stop request. Please try again.',
+      };
+    }
+    const tokenBody = await tokenRes.json().catch(() => null);
+    if (tokenBody?.auth_enabled === false) {
+      authEnabled = false;
+    } else if (typeof tokenBody?.auth_token === 'string' && tokenBody.auth_token) {
+      authToken = tokenBody.auth_token;
+    } else {
+      return {
+        ok: false,
+        reason: 'ws_token_missing',
+        message: 'Could not authenticate stop request. Please try again.',
+      };
+    }
+  } catch {
+    return {
+      ok: false,
+      reason: 'ws_token_error',
+      message: 'Could not authenticate stop request. Please try again.',
+    };
+  }
+
+  let handshakeUrl: string;
+  try {
+    const u = new URL(wsBase);
+    u.searchParams.set('session_id', sessionId);
+    if (options?.userId) u.searchParams.set('user_id', options.userId);
+    u.searchParams.set('skip_history', 'true');
+    u.searchParams.set('build_control_capability', '1');
+    handshakeUrl = u.toString();
+  } catch {
+    return {
+      ok: false,
+      reason: 'ws_url_invalid',
+      message: 'Could not reach the build service. Open the deck to stop it.',
+    };
+  }
+
+  const httpEndpoint = buildControlHttpUrlFromWs(wsBase);
+  const timeoutMs = options?.timeoutMs ?? 15000;
+  const protocols = authEnabled && authToken ? ['deckster.v1', `deckster-auth.${authToken}`] : undefined;
+
+  return new Promise<StopBuildOutcome>((resolve) => {
+    let settled = false;
+    let stopSent = false;
+    let controlToken: string | null = null;
+    let targetBuildId: string | null = options?.buildId || null;
+    let requestId: string | null = null;
+    let ws: WebSocket | null = null;
+
+    const finish = (outcome: StopBuildOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        ws?.close();
+      } catch {
+        // ignore close errors
+      }
+      resolve(outcome);
+    };
+
+    const timer = setTimeout(() => {
+      finish({
+        ok: false,
+        reason: 'stop_timeout',
+        message: 'Stop was not confirmed in time. Open the deck to check its status.',
+      });
+    }, timeoutMs);
+
+    const dispatchStopIfReady = () => {
+      if (settled || stopSent) return;
+      if (!targetBuildId) return;
+      if (!controlToken) return;
+      stopSent = true;
+      requestId = createStopControlRequestId();
+      const payload = {
+        session_id: sessionId,
+        ...(options?.userId ? { user_id: options.userId } : {}),
+        action: 'stop',
+        build_id: targetBuildId,
+        request_id: requestId,
+        control_token: controlToken,
+      };
+      const sendWsFallback = () => {
+        try {
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'build_control', data: payload }));
+          }
+        } catch {
+          // timeout will fail closed if neither transport gets terminal ack
+        }
+      };
+      if (httpEndpoint && typeof fetch === 'function') {
+        fetch(httpEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        })
+          .then((res) => {
+            if (!res.ok) sendWsFallback();
+          })
+          .catch(() => {
+            sendWsFallback();
+          });
+      } else {
+        sendWsFallback();
+      }
+    };
+
+    try {
+      ws = protocols ? new WebSocket(handshakeUrl, protocols) : new WebSocket(handshakeUrl);
+    } catch {
+      finish({
+        ok: false,
+        reason: 'ws_open_error',
+        message: 'Could not connect to stop the active build. Open the deck to stop it.',
+      });
+      return;
+    }
+
+    const onMessage = (event: { data?: unknown }) => {
+      if (settled) return;
+      let msg: any = null;
+      try {
+        msg = typeof event.data === 'string' ? JSON.parse(event.data) : null;
+      } catch {
+        return;
+      }
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'build_control_capability') {
+        const tok = msg.payload?.control_token;
+        if (typeof tok === 'string' && tok) {
+          controlToken = tok;
+          dispatchStopIfReady();
+        }
+        return;
+      }
+      if (msg.type === 'sync_response') {
+        const bs = msg.payload?.build_state;
+        const ar = msg.payload?.agent_run;
+        const phase = typeof bs?.phase === 'string' ? bs.phase.toLowerCase() : '';
+        const agentStatus = typeof ar?.status === 'string' ? ar.status.toLowerCase() : '';
+        if (typeof bs?.build_id === 'string' && bs.build_id) {
+          targetBuildId = bs.build_id;
+        } else if (typeof ar?.run_id === 'string' && ar.run_id && !targetBuildId) {
+          targetBuildId = ar.run_id;
+        }
+        const buildTerminal = !bs || TERMINAL_BUILD_PHASES.has(phase);
+        const agentTerminal = !ar || TERMINAL_BUILD_PHASES.has(agentStatus);
+        if (buildTerminal && agentTerminal) {
+          finish({ ok: true, terminalPhase: phase || agentStatus || 'stopped' });
+          return;
+        }
+        dispatchStopIfReady();
+        return;
+      }
+      if (msg.type === 'build_phase') {
+        const phase = typeof msg.payload?.phase === 'string' ? msg.payload.phase.toLowerCase() : '';
+        const ackBid = typeof msg.payload?.build_id === 'string' ? msg.payload.build_id : null;
+        const ackReq = typeof msg.payload?.control_request_id === 'string' ? msg.payload.control_request_id : null;
+        if (!TERMINAL_BUILD_PHASES.has(phase)) return;
+        if (targetBuildId && ackBid && ackBid !== targetBuildId) return;
+        if (requestId && ackReq && ackReq !== requestId) return;
+        finish({ ok: true, terminalPhase: phase });
+        return;
+      }
+      if (msg.type === 'agent_run') {
+        const status = typeof msg.payload?.status === 'string' ? msg.payload.status.toLowerCase() : '';
+        if (TERMINAL_BUILD_PHASES.has(status)) {
+          finish({ ok: true, terminalPhase: status });
+          return;
+        }
+      }
+      if (msg.type === 'error' && msg.payload?.code === 'SESSION_CLOSING') {
+        finish({ ok: true, terminalPhase: 'stopped' });
+      }
+    };
+
+    const onError = () => {
+      finish({
+        ok: false,
+        reason: 'ws_error',
+        message: 'Connection interrupted before stop was confirmed. Open the deck to check its status.',
+      });
+    };
+
+    const onClose = () => {
+      if (!settled) {
+        finish({
+          ok: false,
+          reason: 'ws_closed',
+          message: 'Connection closed before stop was confirmed. Open the deck to check its status.',
+        });
+      }
+    };
+
+    ws.addEventListener('message', onMessage as any);
+    ws.addEventListener('error', onError);
+    ws.addEventListener('close', onClose);
+  });
+}
+
 export interface ChatSession {
   id: string;
   title: string | null;
@@ -308,6 +613,122 @@ export function useChatSessions() {
   }, []);
 
   /**
+   * Unified close-deck path (Piece 058): distinguishes confirmed deletion,
+   * live active build (409 -> leave card with Open deck & Stop), incomplete
+   * cleanup (503 -> stay closing for retry), and unknown lookup failures.
+   */
+  const closeSession = useCallback(async (sessionId: string): Promise<CloseSessionOutcome> => {
+    setLoading(true);
+    setError(null);
+
+    try {
+      const response = await fetch(`/api/sessions/${sessionId}`, {
+        method: 'DELETE',
+      });
+      const data = await response.json().catch(() => null);
+
+      if (response.ok) {
+        const confirmedDeleted =
+          !isCloseDeckUiEnabled() || data?.deleted === true || data?.session?.status === 'deleted';
+        if (confirmedDeleted) {
+          if (STUDIO_BLANK_START_NEW_SESSION_ENABLED) {
+            forgetBlankStartEverywhere(browserBlankStartStorage(), sessionId);
+          }
+          return { kind: 'deleted', session: data?.session };
+        }
+        return {
+          kind: 'error',
+          status: response.status,
+          message: 'Deletion was not confirmed. Please try again.',
+        };
+      }
+
+      if (response.status === 409 && (data?.code === 'ACTIVE_BUILD' || data?.busy === true)) {
+        return {
+          kind: 'active_build',
+          buildId: typeof data?.buildId === 'string' ? data.buildId : null,
+          phase: typeof data?.phase === 'string' ? data.phase : null,
+          draining: Boolean(data?.draining),
+          message: typeof data?.error === 'string' ? data.error : 'Stop any active build first.',
+        };
+      }
+
+      if (data?.code === 'CLEANUP_INCOMPLETE' || data?.status === 'closing') {
+        return {
+          kind: 'cleanup_incomplete',
+          status: 'closing',
+          pendingCleanupCount: Number(data?.pendingCleanupCount || 0),
+          message:
+            typeof data?.error === 'string'
+              ? data.error
+              : 'Could not finish removing the published link. Retry deletion.',
+        };
+      }
+
+      return {
+        kind: 'error',
+        status: response.status,
+        message:
+          typeof data?.error === 'string'
+            ? data.error
+            : `Failed to delete session: ${response.statusText}`,
+      };
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error('Unknown error');
+      setError(error);
+      console.error('Error closing session:', error);
+      return {
+        kind: 'error',
+        status: 0,
+        message: 'Could not confirm deletion. Please try again.',
+      };
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  /**
+   * Stop an active build via the existing authenticated Stop control, wait for
+   * terminal acknowledgement, and then complete closeSession (Piece 058).
+   */
+  const stopSessionBuild = useCallback(
+    async (
+      sessionId: string,
+      options?: { buildId?: string | null; userId?: string | null; directorWsUrl?: string; timeoutMs?: number },
+    ): Promise<StopBuildOutcome> => {
+      return stopActiveBuildAndAwaitTerminal(sessionId, options);
+    },
+    [],
+  );
+
+  const stopAndCloseSession = useCallback(
+    async (
+      sessionId: string,
+      options?: { buildId?: string | null; userId?: string | null; directorWsUrl?: string; timeoutMs?: number },
+    ): Promise<CloseSessionOutcome> => {
+      const stopped = await stopActiveBuildAndAwaitTerminal(sessionId, options);
+      if (!stopped.ok) {
+        return {
+          kind: 'active_build',
+          buildId: options?.buildId ?? null,
+          phase: 'building',
+          message: stopped.message,
+        };
+      }
+      // Retry briefly only if Director reports the stopped build is still draining an in-flight slide.
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const outcome = await closeSession(sessionId);
+        if (outcome.kind !== 'active_build' || !outcome.draining || attempt === 4) {
+          return outcome;
+        }
+        await new Promise((r) => setTimeout(r, 250));
+      }
+      return closeSession(sessionId);
+    },
+    [closeSession],
+  );
+
+  /**
    * Delete session (soft delete)
    */
   const deleteSession = useCallback(async (sessionId: string): Promise<boolean> => {
@@ -396,6 +817,9 @@ export function useChatSessions() {
     createSession,
     updateSession,
     deleteSession,
+    closeSession,
+    stopSessionBuild,
+    stopAndCloseSession,
     saveMessages,
   };
 }

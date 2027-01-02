@@ -24,6 +24,7 @@ import { refreshQaCorpus } from '@/lib/publish/qa-corpus';
 import { isLegacyCorpusStatus, type QaCorpusBuildClaim } from '@/lib/publish/qa-corpus';
 import { isQaBackendConfigured } from '@/lib/publish/qa';
 import { resolveAuthoritativeSlotPresentationId } from '@/lib/studio-deck-bindings'; // PL-70 B3a
+import { isStudioCloseDeckEnabled, withSessionRowLock } from '@/lib/publish/revoke';
 
 function isStudioSilentPublishEnabled(): boolean {
   try {
@@ -121,6 +122,14 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: 'Forbidden' },
         { status: 403 }
+      );
+    }
+
+    const closeDeckEnabled = isStudioCloseDeckEnabled();
+    if (closeDeckEnabled && (chatSession.status === 'closing' || chatSession.status === 'deleted')) {
+      return NextResponse.json(
+        { error: 'This deck is being deleted and cannot be published.', code: 'SESSION_CLOSING' },
+        { status: 409 }
       );
     }
 
@@ -250,32 +259,61 @@ export async function POST(req: NextRequest) {
       // if nobody else mutated this record since we read `existing`. Without it,
       // a concurrent lifecycle op would clobber the stale-id sweep (losing a
       // failed-delete id) or leave our brand-new snapshot untracked-but-live.
-      const swap = await prisma.publishedDeck.updateMany({
-        where: { id: existing.id, version: existing.version },
-        data: {
-          sourcePresentationId: finalPresentationId, // PL-70 B3a (republish)
-          snapshotPresentationId: snapshot.snapshotId,
-          title,
-          slideCount,
-          sourceUpdatedAt,
-          staleSnapshotIds: stagedStale,
-          version: { increment: 1 },
-          republishedAt: new Date(),
-          revokedAt: null,
-          qaCorpusStatus: shouldClaimRebuild
-            ? 'building'
-            : existing.qaEnabled
-              ? 'needs_rebuild'
-              : 'none',
-          qaCorpusVersion: shouldClaimRebuild ? nextVersion : null,
-          ...(wasLegacy ? { qaAutoAnswer: false } : {}),
-          ...(visibility !== undefined ? { visibility } : {}),
-          ...(passcodeHash !== undefined ? { passcodeHash } : {}),
-          ...(allowPdf !== undefined ? { allowPdf } : {}),
-          ...(allowPptx !== undefined ? { allowPptx } : {}),
-          ...(silentPublish ? { narrationEnabled: false } : {}),
-        },
-      });
+      const swapData = {
+        sourcePresentationId: finalPresentationId, // PL-70 B3a (republish)
+        snapshotPresentationId: snapshot.snapshotId,
+        title,
+        slideCount,
+        sourceUpdatedAt,
+        staleSnapshotIds: stagedStale,
+        version: { increment: 1 },
+        republishedAt: new Date(),
+        revokedAt: null,
+        qaCorpusStatus: shouldClaimRebuild
+          ? 'building'
+          : existing.qaEnabled
+            ? 'needs_rebuild'
+            : 'none',
+        qaCorpusVersion: shouldClaimRebuild ? nextVersion : null,
+        ...(wasLegacy ? { qaAutoAnswer: false } : {}),
+        ...(visibility !== undefined ? { visibility } : {}),
+        ...(passcodeHash !== undefined ? { passcodeHash } : {}),
+        ...(allowPdf !== undefined ? { allowPdf } : {}),
+        ...(allowPptx !== undefined ? { allowPptx } : {}),
+        ...(silentPublish ? { narrationEnabled: false } : {}),
+      };
+      let swap: { count: number };
+      if (closeDeckEnabled) {
+        const lockedSwap = await withSessionRowLock(prisma, sessionId, async (tx, locked) => {
+          if (!locked || locked.userId !== user.id || locked.status === 'closing' || locked.status === 'deleted') {
+            return { closingRefused: true as const, count: 0 };
+          }
+          const res = await tx.publishedDeck.updateMany({
+            where: { id: existing.id, version: existing.version },
+            data: swapData,
+          });
+          return { closingRefused: false as const, count: res.count };
+        });
+        if (lockedSwap.closingRefused) {
+          const { ok } = await deletePresentationSnapshot(snapshot.snapshotId, user.id);
+          if (!ok) {
+            await prisma.publishedDeck.update({
+              where: { id: existing.id },
+              data: { staleSnapshotIds: { push: snapshot.snapshotId }, version: { increment: 1 } },
+            }).catch(() => {});
+          }
+          return NextResponse.json(
+            { error: 'This deck is being deleted and cannot be published.', code: 'SESSION_CLOSING' },
+            { status: 409 }
+          );
+        }
+        swap = { count: lockedSwap.count };
+      } else {
+        swap = await prisma.publishedDeck.updateMany({
+          where: { id: existing.id, version: existing.version },
+          data: swapData,
+        });
+      }
       if (swap.count === 0) {
         // Lost the race — someone else mutated the record first. Our just-created
         // snapshot is referenced by nobody, so delete it (orphan cleanup) and ask
@@ -334,28 +372,45 @@ export async function POST(req: NextRequest) {
       // 500 — its just-created snapshot would then be referenced by nobody
       // (orphan). On P2002 (sessionId unique violation) the loser best-effort
       // deletes its own now-unreferenced snapshot and returns a clean 409.
+      const createData = {
+        slug: generateSlug(),
+        userId: user.id,
+        sessionId,
+        sourcePresentationId: finalPresentationId, // PL-70 B3a (first publish)
+        snapshotPresentationId: snapshot.snapshotId,
+        title,
+        slideCount,
+        sourceUpdatedAt,
+        visibility: visibility ?? 'unlisted',
+        passcodeHash: passcodeHash ?? null,
+        qaEnabled: false,
+        qaAutoAnswer: false,
+        qaCorpusStatus: 'none',
+        qaCorpusVersion: null,
+        ...(allowPdf !== undefined ? { allowPdf } : {}),
+        ...(allowPptx !== undefined ? { allowPptx } : {}),
+        ...(silentPublish ? { narrationEnabled: false } : {}),
+      };
       try {
-        record = await prisma.publishedDeck.create({
-          data: {
-            slug: generateSlug(),
-            userId: user.id,
-            sessionId,
-            sourcePresentationId: finalPresentationId, // PL-70 B3a (first publish)
-            snapshotPresentationId: snapshot.snapshotId,
-            title,
-            slideCount,
-            sourceUpdatedAt,
-            visibility: visibility ?? 'unlisted',
-            passcodeHash: passcodeHash ?? null,
-            qaEnabled: false,
-            qaAutoAnswer: false,
-            qaCorpusStatus: 'none',
-            qaCorpusVersion: null,
-            ...(allowPdf !== undefined ? { allowPdf } : {}),
-            ...(allowPptx !== undefined ? { allowPptx } : {}),
-            ...(silentPublish ? { narrationEnabled: false } : {}),
-          },
-        });
+        if (closeDeckEnabled) {
+          const lockedCreate = await withSessionRowLock(prisma, sessionId, async (tx, locked) => {
+            if (!locked || locked.userId !== user.id || locked.status === 'closing' || locked.status === 'deleted') {
+              return { closingRefused: true as const, record: null as PublishedDeck | null };
+            }
+            const created = await tx.publishedDeck.create({ data: createData });
+            return { closingRefused: false as const, record: created as PublishedDeck };
+          });
+          if (lockedCreate.closingRefused) {
+            await deletePresentationSnapshot(snapshot.snapshotId, user.id);
+            return NextResponse.json(
+              { error: 'This deck is being deleted and cannot be published.', code: 'SESSION_CLOSING' },
+              { status: 409 }
+            );
+          }
+          record = lockedCreate.record;
+        } else {
+          record = await prisma.publishedDeck.create({ data: createData });
+        }
       } catch (error: any) {
         if (error?.code === 'P2002') {
           await deletePresentationSnapshot(snapshot.snapshotId, user.id);

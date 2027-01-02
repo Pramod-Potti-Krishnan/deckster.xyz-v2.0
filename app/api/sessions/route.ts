@@ -4,6 +4,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth-options';
 import { prisma } from '@/lib/prisma';
 import { pickAllowedKeys } from '@/lib/api-hardening-core';
+import { isStudioCloseDeckEnabled } from '@/lib/publish/revoke';
 
 /**
  * GET /api/sessions
@@ -47,11 +48,13 @@ export async function GET(req: NextRequest) {
     const sevenDaysAgo = new Date();
     sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
 
-    // Fetch sessions
+    // Fetch sessions (when STUDIO_CLOSE_DECK_ENABLED is on, include `closing` rows in the owner list for retry without restoring access)
+    const includeClosing = isStudioCloseDeckEnabled() && status === 'active';
+    const statusWhere = includeClosing ? { in: ['active', 'closing'] } : (status as string);
     const sessions = await prisma.chatSession.findMany({
       where: {
         userId: user.id,
-        status: status as string,
+        status: statusWhere,
         // Exclude old empty sessions that clutter the UI
         NOT: {
           AND: [
@@ -99,12 +102,32 @@ export async function GET(req: NextRequest) {
     const totalCount = await prisma.chatSession.count({
       where: {
         userId: user.id,
-        status: status as string
+        status: statusWhere
       }
     });
 
     // PL-70 B3a: off (both flags unset) returns the same rows without a read; shadow compares and logs a closed reason only; enforce takes the pointer fields from DeckBinding only
-    const listedSessions = await applyDeckBindingsToSessionList(prisma, user.id, sessions, process.env.NEXT_PUBLIC_LAYOUT_SERVICE_URL ?? ''); // PL-70 B3a
+    const activeOnly = includeClosing ? sessions.filter((row) => row.status !== 'closing') : sessions;
+    const boundActive = await applyDeckBindingsToSessionList(prisma, user.id, activeOnly, process.env.NEXT_PUBLIC_LAYOUT_SERVICE_URL ?? ''); // PL-70 B3a
+    const listedSessions = includeClosing
+      ? (() => {
+          const boundById = new Map(boundActive.map((row) => [row.id, row]));
+          return sessions.map((row) =>
+            row.status === 'closing'
+              ? {
+                  ...row,
+                  blankPresentationUrl: null,
+                  strawmanPreviewUrl: null,
+                  finalPresentationUrl: null,
+                  blankPresentationId: null,
+                  strawmanPresentationId: null,
+                  finalPresentationId: null,
+                  messages: [],
+                }
+              : (boundById.get(row.id) ?? row)
+          );
+        })()
+      : boundActive;
 
     return NextResponse.json({
       sessions: listedSessions, // PL-70 B3a
@@ -244,6 +267,13 @@ export async function POST(req: NextRequest) {
         return NextResponse.json(
           { error: 'Session not found' },
           { status: 404 }
+        );
+      }
+
+      if (isStudioCloseDeckEnabled() && (existing.status === 'closing' || existing.status === 'deleted')) {
+        return NextResponse.json(
+          { error: 'Session is closing or deleted', code: 'SESSION_CLOSING' },
+          { status: 409 }
         );
       }
 

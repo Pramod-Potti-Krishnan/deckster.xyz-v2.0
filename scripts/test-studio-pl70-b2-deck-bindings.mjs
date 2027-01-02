@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import vm from 'node:vm'
 import { test } from 'node:test'
 import { PL70_B2_SCOPE_FILES, stripPl70B2 } from './studio-pl70-stepb-b2-strip.mjs'
+import { stripCloseDeck058Later } from './studio-058-delete-deck-strip.mjs' // LATER-CHANGES: registry read (PIECE-058)
 
 const require = createRequire(import.meta.url)
 const ts = require('typescript')
@@ -31,7 +32,7 @@ const stubs = {
 }
 
 function read(rel) {
-  return readFileSync(new URL('../' + rel, import.meta.url), 'utf8')
+  return stripCloseDeck058Later(rel, readFileSync(new URL('../' + rel, import.meta.url), 'utf8'))
 }
 
 function load(rel, override) {

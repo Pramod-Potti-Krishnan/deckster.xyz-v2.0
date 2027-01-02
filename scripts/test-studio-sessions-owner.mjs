@@ -21,9 +21,10 @@ import ts from 'typescript'
 import { LATER_CHANGE_FILES, LATER_STRIPS, stripLaterChanges } from './studio-later-changes.mjs'
 import * as strip from './studio-sessions-owner-strip.mjs'
 import { stripPl70StepBB3a } from './studio-pl70-stepb-b3a-strip.mjs' // LATER-CHANGES: registry read (PL-70-STEPB-B3A): this test reads the routes through the strip of the change registered after it
+import { stripCloseDeck058Later } from './studio-058-delete-deck-strip.mjs' // LATER-CHANGES: registry read (PIECE-058)
 
 const ROOT = new URL('../', import.meta.url)
-const read = rel => stripPl70StepBB3a(rel, fs.readFileSync(new URL(rel, ROOT), 'utf8')) // LATER-CHANGES: registry read (PL-70-STEPB-B3A): innermost, so the older strips see the file as it was before this change
+const read = rel => stripPl70StepBB3a(rel, stripCloseDeck058Later(rel, fs.readFileSync(new URL(rel, ROOT), 'utf8'))) // LATER-CHANGES: registry read (PL-70-STEPB-B3A): innermost, so the older strips see the file as it was before this change
 const plain = value => JSON.parse(JSON.stringify(value))
 const compile = (code, fileName) => ts.transpileModule(code, { fileName, reportDiagnostics: false, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText
 

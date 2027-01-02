@@ -5,6 +5,10 @@ import { prisma } from '@/lib/prisma';
 import { guardSessionPatch, sessionPatchRefusal } from '@/lib/studio-session-patch-guard';
 import { deriveViewerUrlsFromBindings, isStudioDeckBindingsWriteEnabled, resolveDeckBindings } from '@/lib/studio-deck-bindings'; // PL-70 STEP B2
 
+function isCloseDeckServerEnabled(): boolean {
+  return process.env.STUDIO_CLOSE_DECK_ENABLED === 'true';
+}
+
 /**
  * GET /api/sessions/[id]
  * Fetch a specific session with all messages
@@ -64,11 +68,17 @@ export async function GET(
       );
     }
 
-    // Reject deleted sessions
+    // Reject deleted sessions (and closing sessions when STUDIO_CLOSE_DECK_ENABLED is on)
     if (chatSession.status === 'deleted') {
       return NextResponse.json(
         { error: 'Session has been deleted' },
         { status: 410 } // 410 Gone - resource permanently deleted
+      );
+    }
+    if (isCloseDeckServerEnabled() && chatSession.status === 'closing') {
+      return NextResponse.json(
+        { error: 'Session is closing', code: 'SESSION_CLOSING' },
+        { status: 410 }
       );
     }
 
@@ -166,6 +176,39 @@ export async function PATCH(
 
     // Parse request body
     const body = await req.json();
+    if (isCloseDeckServerEnabled()) {
+      if (existing.status === 'closing' || existing.status === 'deleted') {
+        return NextResponse.json(
+          { error: 'Session is closing or deleted', code: 'SESSION_CLOSING' },
+          { status: 409 }
+        );
+      }
+      if (body && typeof body === 'object' && (body.status === 'closing' || body.status === 'deleted')) {
+        return NextResponse.json(
+          { error: 'Use DELETE to close a session', code: 'SESSION_CLOSING' },
+          { status: 409 }
+        );
+      }
+      const { withSessionRowLock } = await import('@/lib/publish/revoke');
+      const lockedPatch = await withSessionRowLock(prisma, id, async (tx, locked) => {
+        if (!locked || locked.userId !== user.id || locked.status === 'closing' || locked.status === 'deleted') {
+          return NextResponse.json(
+            { error: 'Session is closing or deleted', code: 'SESSION_CLOSING' },
+            { status: 409 }
+          );
+        }
+        const guarded = await guardSessionPatch({
+          mode: 'enforce',
+          prisma: tx as typeof prisma,
+          userId: user.id,
+          sessionId: id,
+          existing: { ...existing, status: locked.status },
+          body,
+        });
+        return guarded ?? sessionPatchRefusal();
+      });
+      return lockedPatch;
+    }
     const guarded = await guardSessionPatch({ mode: 'enforce', prisma, userId: user.id, sessionId: id, existing, body });
     return guarded ?? sessionPatchRefusal();
 
@@ -228,6 +271,167 @@ export async function DELETE(
         { error: 'Forbidden' },
         { status: 403 }
       );
+    }
+
+    if (isCloseDeckServerEnabled()) {
+      // Preserve Piece 047 stale-session verification before minting a signed Director REST entitlement.
+      const sessionUserId = (session.user as { id?: unknown }).id;
+      if (typeof sessionUserId === 'string' && sessionUserId && sessionUserId !== user.id) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      const [
+        { mintRestEntitlement, REST_ENTITLEMENT_HEADER },
+        { requireServiceUrl, ServiceUrlConfigError },
+        { revokePublishedDeck, withSessionRowLock },
+      ] = await Promise.all([
+        import('@/lib/director-rest-entitlement'),
+        import('@/lib/service-url'),
+        import('@/lib/publish/revoke'),
+      ]);
+      // 1. Signed owner-only Director deletion check (must succeed with closing: true).
+      const closePath = `/api/sessions/${encodeURIComponent(id)}/close`;
+      let baseUrl: string;
+      try {
+        baseUrl = requireServiceUrl('Director', [
+          { name: 'DIRECTOR_API_URL', value: process.env.DIRECTOR_API_URL },
+          { name: 'NEXT_PUBLIC_DIRECTOR_API_URL', value: process.env.NEXT_PUBLIC_DIRECTOR_API_URL },
+        ], { stripTrailingSlash: true });
+      } catch (err) {
+        if (err instanceof ServiceUrlConfigError) {
+          return NextResponse.json(
+            { error: 'Could not verify deck status. Please try again.', code: 'DIRECTOR_CHECK_UNAVAILABLE' },
+            { status: 503 }
+          );
+        }
+        throw err;
+      }
+      const entitlement = mintRestEntitlement({ sub: user.id, method: 'POST', path: closePath });
+      if (!entitlement) {
+        return NextResponse.json(
+          { error: 'Could not verify deck status. Please try again.', code: 'DIRECTOR_CHECK_UNAVAILABLE' },
+          { status: 503 }
+        );
+      }
+      let dirRes: Response;
+      try {
+        dirRes = await fetch(`${baseUrl}${closePath}`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            [REST_ENTITLEMENT_HEADER]: entitlement,
+          },
+          body: JSON.stringify({ user_id: user.id }),
+          cache: 'no-store',
+          signal: AbortSignal.timeout(15000),
+        });
+      } catch {
+        return NextResponse.json(
+          { error: 'Could not verify deck status. Please try again.', code: 'DIRECTOR_CHECK_UNAVAILABLE' },
+          { status: 503 }
+        );
+      }
+      let dirData: any = null;
+      try {
+        dirData = await dirRes.json();
+      } catch {
+        dirData = null;
+      }
+      if (dirRes.status === 409) {
+        return NextResponse.json(
+          {
+            error: 'Stop any active build first.',
+            code: 'ACTIVE_BUILD',
+            busy: true,
+            sessionId: id,
+            buildId: typeof dirData?.build_id === 'string' ? dirData.build_id : null,
+            phase: typeof dirData?.phase === 'string' ? dirData.phase : 'building',
+            draining: Boolean(dirData?.draining),
+          },
+          { status: 409 }
+        );
+      }
+      if (!dirRes.ok || dirData?.closing !== true) {
+        return NextResponse.json(
+          { error: 'Could not verify deck status. Please try again.', code: 'DIRECTOR_CHECK_UNAVAILABLE' },
+          { status: 503 }
+        );
+      }
+
+      // 2. Mark Studio status `closing` BEFORE revocation under the shared session row lock.
+      const closingLock = await withSessionRowLock(prisma, id, async (tx, locked) => {
+        if (!locked) return { kind: 'not_found' as const };
+        if (locked.userId !== user.id) return { kind: 'forbidden' as const };
+        if (locked.status !== 'closing' && locked.status !== 'deleted') {
+          await tx.chatSession.update({
+            where: { id },
+            data: { status: 'closing', updatedAt: new Date() },
+          });
+        }
+        return { kind: 'ok' as const, priorStatus: locked.status };
+      });
+      if (closingLock.kind === 'not_found') {
+        return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+      }
+      if (closingLock.kind === 'forbidden') {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+
+      // 3. Revoke PublishedDeck (under existing 052 version check), reap snapshots, tear down Q&A.
+      const published = await prisma.publishedDeck.findUnique({ where: { sessionId: id } });
+      if (published) {
+        const rev = await revokePublishedDeck({
+          prismaClient: prisma,
+          deck: published,
+          ownerUserId: user.id,
+          preserveRevokedAt: true,
+          awaitQaTeardown: true,
+        });
+        if (!rev.ok) {
+          return NextResponse.json(
+            {
+              error: rev.error,
+              code: 'CLEANUP_INCOMPLETE',
+              status: 'closing',
+              retryCleanup: true,
+            },
+            { status: rev.status === 409 ? 409 : 503 }
+          );
+        }
+        if (!rev.snapshotDeleted || rev.remainingStale > 0 || !rev.qaTornDown) {
+          return NextResponse.json(
+            {
+              error: !rev.snapshotDeleted
+                ? 'Old access may still work. Retry removal.'
+                : 'Could not finish tearing down deck Q&A. Retry deletion.',
+              code: 'CLEANUP_INCOMPLETE',
+              status: 'closing',
+              snapshotDeleted: rev.snapshotDeleted,
+              qaTornDown: rev.qaTornDown,
+              pendingCleanupCount: rev.remainingStale,
+              retryCleanup: true,
+            },
+            { status: 503 }
+          );
+        }
+      }
+
+      // 4. Mark the owned session `deleted` ONLY AFTER cleanup succeeds (under the shared row lock).
+      const deleted = await withSessionRowLock(prisma, id, async (tx, locked) => {
+        if (!locked || locked.userId !== user.id) return null;
+        return tx.chatSession.update({
+          where: { id },
+          data: { status: 'deleted', updatedAt: new Date() },
+        });
+      });
+      if (!deleted) {
+        return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+      }
+      return NextResponse.json({
+        session: deleted,
+        deleted: true,
+        snapshotDeleted: true,
+        qaTornDown: true,
+      });
     }
 
     // Soft delete by setting status to 'deleted'

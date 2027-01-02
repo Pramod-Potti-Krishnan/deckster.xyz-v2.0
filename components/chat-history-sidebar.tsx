@@ -2,7 +2,12 @@
 
 import React, { useState, useEffect } from 'react';
 import { X, Plus, Search, CheckSquare, Trash2, Check, Loader2, MessageSquare } from 'lucide-react';
-import { useChatSessions, SessionListItem as SessionType } from '@/hooks/use-chat-sessions';
+import {
+  CLOSE_DECK_CONFIRM_COPY,
+  useChatSessions,
+  SessionListItem as SessionType,
+  type CloseSessionOutcome,
+} from '@/hooks/use-chat-sessions';
 import { SessionListItem } from './session-list-item';
 import { Button } from './ui/button';
 import { Input } from './ui/input';
@@ -41,7 +46,16 @@ export function ChatHistorySidebar({
   const studio = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true';
   // PASS2B G56 (NEXT_PUBLIC_STUDIO_CREATE_WORD, default off, Studio shell only): the create button says "New deck".
   const createWord = studio && process.env.NEXT_PUBLIC_STUDIO_CREATE_WORD === 'true';
-  const { loadSessions, deleteSession, loading } = useChatSessions();
+  const closeDeckUi = (() => {
+    try {
+      return process.env.NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED === 'true';
+    } catch {
+      return false;
+    }
+  })();
+  const closeConfirmCopy =
+    CLOSE_DECK_CONFIRM_COPY || 'Delete this deck and end its public link? Stop any active build first.';
+  const { loadSessions, deleteSession, closeSession, stopAndCloseSession, loading } = useChatSessions();
   const { user } = useAuth();
   const { toast } = useToast();
   const [sessions, setSessions] = useState<SessionType[]>([]);
@@ -61,6 +75,10 @@ export function ChatHistorySidebar({
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [deletionSummary, setDeletionSummary] = useState({ count: 0 });
   const [studioBulkDeleteResult, setStudioBulkDeleteResult] = useState<{ confirmed: number; unresolved: number; total: number } | null>(null);
+  const [closeConfirmIds, setCloseConfirmIds] = useState<string[] | null>(null);
+  const [isClosingConfirm, setIsClosingConfirm] = useState(false);
+  const [liveBuildById, setLiveBuildById] = useState<Record<string, { buildId: string | null; stopping: boolean; error?: string }>>({});
+  const [retryingClosingIds, setRetryingClosingIds] = useState<Record<string, boolean>>({});
 
   const clearSessionCache = (sessionId: string) => {
     const cacheOwner = user?.id ?? user?.email ?? '';
@@ -86,6 +104,144 @@ export function ChatHistorySidebar({
     }
     setSessionsLoadFailed(!result);
     setSessionsLoading(false);
+  };
+
+  const applyCloseOutcome = (sessionId: string, outcome: CloseSessionOutcome): boolean => {
+    if (outcome.kind === 'deleted') {
+      try {
+        clearSessionCache(sessionId);
+      } catch (error) {
+        console.error('Failed to clear sessionStorage:', error);
+      }
+      setSessions(prev => prev.filter(s => s.id !== sessionId));
+      setLiveBuildById(prev => {
+        if (!(sessionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      return true;
+    }
+    if (outcome.kind === 'active_build') {
+      setLiveBuildById(prev => ({
+        ...prev,
+        [sessionId]: { buildId: outcome.buildId, stopping: false, error: outcome.message },
+      }));
+      return false;
+    }
+    if (outcome.kind === 'cleanup_incomplete') {
+      setSessions(prev => prev.map(s => (s.id === sessionId ? { ...s, status: 'closing' } : s)));
+      setLiveBuildById(prev => {
+        if (!(sessionId in prev)) return prev;
+        const next = { ...prev };
+        delete next[sessionId];
+        return next;
+      });
+      return false;
+    }
+    return false;
+  };
+
+  const runCloseForIds = async (ids: string[]) => {
+    if (!ids.length || !closeSession) return;
+    setIsClosingConfirm(true);
+    setDeletionProgress({ current: 0, total: ids.length });
+    const confirmedIds = new Set<string>();
+    const unresolvedIds = new Set(ids);
+    try {
+      for (let i = 0; i < ids.length; i++) {
+        const sessionId = ids[i];
+        setDeletionProgress({ current: i + 1, total: ids.length });
+        const outcome = await closeSession(sessionId);
+        if (applyCloseOutcome(sessionId, outcome)) {
+          confirmedIds.add(sessionId);
+          unresolvedIds.delete(sessionId);
+        } else if (outcome.kind === 'error' && ids.length === 1) {
+          toast({
+            title: 'Delete failed',
+            description: outcome.message,
+            variant: 'destructive',
+          });
+        }
+      }
+    } finally {
+      setCloseConfirmIds(null);
+      setIsClosingConfirm(false);
+      if (ids.length > 1) {
+        setSelectedIds(unresolvedIds);
+        setIsSelectionMode(unresolvedIds.size > 0);
+        if (unresolvedIds.size > 0) {
+          setStudioBulkDeleteResult({ confirmed: confirmedIds.size, unresolved: unresolvedIds.size, total: ids.length });
+        } else {
+          setDeletionSummary({ count: confirmedIds.size });
+          setShowSuccessModal(true);
+        }
+      } else if (confirmedIds.size === 1) {
+        toast({
+          title: 'Session deleted',
+          description: 'The session has been successfully deleted.',
+        });
+      }
+    }
+    if (currentSessionId && confirmedIds.has(currentSessionId)) {
+      onNewChat();
+    }
+  };
+
+  const handleStopAndCloseSidebarSession = async (sessionId: string) => {
+    if (!stopAndCloseSession) return;
+    const entry = liveBuildById[sessionId];
+    setLiveBuildById(prev => ({
+      ...prev,
+      [sessionId]: { buildId: entry?.buildId ?? null, stopping: true, error: undefined },
+    }));
+    const outcome = await stopAndCloseSession(sessionId, {
+      buildId: entry?.buildId ?? null,
+      userId: user?.id ?? null,
+    });
+    const removed = applyCloseOutcome(sessionId, outcome);
+    if (removed) {
+      setSelectedIds(prev => {
+        if (!prev.has(sessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(sessionId);
+        return next;
+      });
+      if (sessionId === currentSessionId) onNewChat();
+      toast({
+        title: 'Session deleted',
+        description: 'The session has been successfully deleted.',
+      });
+    } else if (outcome.kind === 'error') {
+      setLiveBuildById(prev => ({
+        ...prev,
+        [sessionId]: { buildId: entry?.buildId ?? null, stopping: false, error: outcome.message },
+      }));
+    }
+  };
+
+  const handleRetryClosingSidebarSession = async (sessionId: string) => {
+    if (!closeSession) return;
+    setRetryingClosingIds(prev => ({ ...prev, [sessionId]: true }));
+    try {
+      const outcome = await closeSession(sessionId);
+      const removed = applyCloseOutcome(sessionId, outcome);
+      if (removed) {
+        if (sessionId === currentSessionId) onNewChat();
+        toast({
+          title: 'Session deleted',
+          description: 'The session has been successfully deleted.',
+        });
+      } else if (outcome.kind === 'error' || outcome.kind === 'cleanup_incomplete') {
+        toast({
+          title: 'Cleanup pending',
+          description: outcome.message,
+          variant: 'destructive',
+        });
+      }
+    } finally {
+      setRetryingClosingIds(prev => ({ ...prev, [sessionId]: false }));
+    }
   };
 
   // Handle session deletion
@@ -408,21 +564,105 @@ export function ChatHistorySidebar({
             </div>
           ) : (
             <div className="space-y-0.5">
-              {filteredSessions.map(session => (
-                <SessionListItem
-                  key={session.id}
-                  session={session}
-                  isActive={session.id === currentSessionId}
-                  onClick={() => {
-                    onSessionSelect(session.id);
-                    onClose();
-                  }}
-                  onDelete={handleDeleteSession}
-                  isSelectionMode={isSelectionMode}
-                  isSelected={selectedIds.has(session.id)}
-                  onSelectionChange={handleSelectionChange}
-                />
-              ))}
+              {filteredSessions.map(session => {
+                const liveBuild = closeDeckUi ? liveBuildById[session.id] : undefined;
+                const isClosing = closeDeckUi && session.status === 'closing';
+                return (
+                  <div key={session.id} className="relative">
+                    <SessionListItem
+                      session={session}
+                      isActive={session.id === currentSessionId}
+                      onClick={() => {
+                        if (isClosing) return;
+                        onSessionSelect(session.id);
+                        onClose();
+                      }}
+                      onDelete={closeDeckUi ? undefined : handleDeleteSession}
+                      isSelectionMode={isSelectionMode}
+                      isSelected={selectedIds.has(session.id)}
+                      onSelectionChange={handleSelectionChange}
+                    />
+                    {closeDeckUi && !isSelectionMode && !isClosing && !liveBuild && (
+                      <button
+                        type="button"
+                        data-studio-session-part="row-delete"
+                        data-studio-close-deck-trigger="true"
+                        aria-label={`Delete ${session.title || 'Untitled Session'}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCloseConfirmIds([session.id]);
+                        }}
+                        className="absolute top-2 right-2 p-1.5 rounded-md bg-white dark:bg-gray-800 shadow-sm text-gray-400 hover:text-red-500 hover:bg-red-50 border border-gray-200 dark:border-gray-700"
+                        title="Delete session"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                    {liveBuild && (
+                      <div
+                        data-studio-session-live-build="true"
+                        role="status"
+                        className="mt-1 rounded border border-amber-200 bg-amber-50 px-2 py-1.5 text-[10px] text-amber-950"
+                      >
+                        <p className="mb-1 font-medium">{liveBuild.error || 'Stop any active build first.'}</p>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            data-studio-session-open="true"
+                            className="h-6 text-[10px] px-2"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSessionSelect(session.id);
+                              onClose();
+                            }}
+                          >
+                            Open deck
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="destructive"
+                            data-studio-session-stop="true"
+                            disabled={liveBuild.stopping}
+                            className="h-6 text-[10px] px-2"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              return handleStopAndCloseSidebarSession(session.id);
+                            }}
+                          >
+                            {liveBuild.stopping ? 'Stopping…' : 'Stop'}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                    {isClosing && (
+                      <div
+                        data-studio-session-closing="true"
+                        role="status"
+                        className="mt-1 flex items-center justify-between gap-2 rounded border border-red-200 bg-red-50 px-2 py-1 text-[10px] text-red-900"
+                      >
+                        <span>Deletion pending</span>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-studio-session-retry-delete="true"
+                          disabled={Boolean(retryingClosingIds[session.id])}
+                          className="h-6 text-[10px] px-2"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            return handleRetryClosingSidebarSession(session.id);
+                          }}
+                        >
+                          {retryingClosingIds[session.id] ? 'Retrying…' : 'Retry deletion'}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
@@ -435,7 +675,13 @@ export function ChatHistorySidebar({
                 {selectedIds.size} selected
               </p>
               <Button
-                onClick={() => setShowBulkDeleteModal(true)}
+                onClick={() => {
+                  if (closeDeckUi) {
+                    setCloseConfirmIds(Array.from(selectedIds));
+                  } else {
+                    setShowBulkDeleteModal(true);
+                  }
+                }}
                 variant="destructive"
                 size="sm"
                 className="h-7 text-[11px]"
@@ -460,18 +706,64 @@ export function ChatHistorySidebar({
       </div>
 
       {/* Bulk Delete Confirmation Modal */}
-      <DeleteConfirmModal
-        studioSurface={studio ? 'session-history' : undefined}
-        open={showBulkDeleteModal}
-        onOpenChange={setShowBulkDeleteModal}
-        onConfirm={handleBulkDelete}
-        sessionTitles={Array.from(selectedIds).map(id => {
-          const session = sessions.find(s => s.id === id);
-          return session?.title || 'Untitled Session';
-        })}
-        isDeleting={isDeletingBulk}
-        deletionProgress={deletionProgress}
-      />
+      {closeDeckUi ? (
+        <AlertDialog
+          open={Boolean(closeConfirmIds && closeConfirmIds.length > 0)}
+          onOpenChange={(open) => {
+            if (!open && !isClosingConfirm) setCloseConfirmIds(null);
+          }}
+        >
+          <AlertDialogContent data-studio-session-dialog={studio ? 'session-history' : undefined} className="max-w-md">
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                {closeConfirmIds && closeConfirmIds.length > 1
+                  ? `Delete ${closeConfirmIds.length} decks?`
+                  : 'Delete deck?'}
+              </AlertDialogTitle>
+              <AlertDialogDescription data-studio-close-deck-description="true" className="pt-2">
+                {closeConfirmCopy}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={isClosingConfirm}
+                onClick={() => setCloseConfirmIds(null)}
+              >
+                Cancel
+              </Button>
+              <AlertDialogAction
+                data-studio-close-deck-confirm="true"
+                disabled={isClosingConfirm}
+                onClick={(event) => {
+                  event.preventDefault();
+                  if (closeConfirmIds) return runCloseForIds(closeConfirmIds);
+                }}
+              >
+                {isClosingConfirm
+                  ? deletionProgress.total > 1
+                    ? `Deleting ${deletionProgress.current}/${deletionProgress.total}…`
+                    : 'Deleting…'
+                  : 'Delete'}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      ) : (
+        <DeleteConfirmModal
+          studioSurface={studio ? 'session-history' : undefined}
+          open={showBulkDeleteModal}
+          onOpenChange={setShowBulkDeleteModal}
+          onConfirm={handleBulkDelete}
+          sessionTitles={Array.from(selectedIds).map(id => {
+            const session = sessions.find(s => s.id === id);
+            return session?.title || 'Untitled Session';
+          })}
+          isDeleting={isDeletingBulk}
+          deletionProgress={deletionProgress}
+        />
+      )}
 
       {/* Success Modal */}
       <AlertDialog open={showSuccessModal} onOpenChange={setShowSuccessModal}>
