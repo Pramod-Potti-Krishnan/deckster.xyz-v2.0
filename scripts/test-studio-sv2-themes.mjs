@@ -1043,6 +1043,216 @@ await okAsync('135 ON (CA2-2509 §G): false answer with canStart false only whil
   assert.ok(w.toast() && textOf(w.toast()) === 'Deleted', 'Retry true announces exact "Deleted"')
 })
 
+// 6.5d ON (REPAIR-GEMINI-C): two concurrent pending deletes keep independent failure alerts & Retry buttons per saved ID
+await okAsync('135 ON (REPAIR-GEMINI-C): two concurrent failed deletions keep independent named alerts and Retry per ID (fail B then A, reversed, simultaneous, and owner switch)', async () => {
+  const confirmDelete = async (w, name) => {
+    w.cardByName(name).props.onClick(); await w.host.settle()
+    w.buttonByAria('More').props.onClick(); await w.host.settle()
+    w.buttonContaining('Delete').props.onClick(); await w.host.settle()
+    flat(w.dialog()).find(el => el.type === 'button' && textOf(el).trim() === 'Delete').props.onClick()
+    await w.host.settle()
+  }
+  const alertFor = (w, name) => w.alerts().find(a => textOf(a).includes(name))
+  const retryButtonIn = alertEl => flat(alertEl).find(el => el.type === 'button' && textOf(el).trim() === 'Retry')
+
+  // Case 1: Confirm A then B (both unresolved), fail B then A without advancing clock -> 2 cards, 2 named alerts, 0 success;
+  // click B's Retry twice in 1 tick -> calls A, B, B; B returns true -> only B & B's alert disappear; retry A -> succeeds.
+  {
+    const queues = { 'th-1': [], 'th-2': [] }
+    const w = createThemesWorld({
+      env: { [FLAG_135]: 'true' },
+      removeImpl: async id => {
+        const g = deferred()
+        queues[id].push(g)
+        const res = await g.promise
+        if (res === true) w.serverSaved = w.serverSaved.filter(x => x.id !== id)
+        return res
+      },
+    })
+    await w.mountScreen()
+    await confirmDelete(w, 'Northwind Brand')
+    await confirmDelete(w, 'Boardroom Slate')
+    assert.deepEqual(w.calls.remove, ['th-1', 'th-2'], 'Case 1: both A and B dispatched immediately')
+    assert.equal(w.clock.pendingEntries.length, 0, 'Case 1: no delete timer scheduled')
+
+    // Fail B then A without advancing the clock
+    queues['th-2'][0].resolve(false)
+    await w.host.settle()
+    queues['th-1'][0].resolve(false)
+    await w.host.settle()
+
+    assert.ok(w.cardByName('Northwind Brand'), 'Case 1: card A stays visible')
+    assert.ok(w.cardByName('Boardroom Slate'), 'Case 1: card B stays visible')
+    assert.equal(w.alerts().length, 2, 'Case 1: two distinct named failure alerts stay visible')
+    const alertA = alertFor(w, 'Northwind Brand')
+    const alertB = alertFor(w, 'Boardroom Slate')
+    assert.ok(alertA && retryButtonIn(alertA), 'Case 1: alert for A with Retry present')
+    assert.ok(alertB && retryButtonIn(alertB), 'Case 1: alert for B with Retry present')
+    assert.equal(w.toast(), undefined, 'Case 1: zero success toast after refusals')
+
+    // Click B's Retry twice in one tick -> synchronous duplicate guard keeps calls strictly [A, B, B]
+    const retryB = retryButtonIn(alertB)
+    retryB.props.onClick()
+    retryB.props.onClick()
+    await w.host.settle()
+    assert.deepEqual(w.calls.remove, ['th-1', 'th-2', 'th-2'], 'Case 1: double-clicking B Retry in 1 tick calls strictly A, B, B')
+    assert.ok(alertFor(w, 'Northwind Brand'), 'Case 1: dispatching B Retry keeps A alert intact')
+    assert.equal(alertFor(w, 'Boardroom Slate'), undefined, 'Case 1: dispatching B Retry clears only B alert while B is pending')
+
+    // Return true for B -> only B and its alert disappear; A and its alert stay
+    queues['th-2'][1].resolve(true)
+    await w.host.settle()
+    assert.equal(w.cardByName('Boardroom Slate'), undefined, 'Case 1: B card disappears on true')
+    assert.ok(w.cardByName('Northwind Brand'), 'Case 1: A card remains visible after B succeeds')
+    assert.equal(w.alerts().length, 1, 'Case 1: strictly 1 alert remains after B succeeds')
+    assert.ok(alertFor(w, 'Northwind Brand'), 'Case 1: A alert remains intact after B succeeds')
+    assert.equal(textOf(w.toast()), 'Deleted', 'Case 1: B success announces Deleted')
+
+    // Retry A -> succeeds cleanly
+    const retryA = retryButtonIn(alertFor(w, 'Northwind Brand'))
+    retryA.props.onClick()
+    await w.host.settle()
+    assert.deepEqual(w.calls.remove, ['th-1', 'th-2', 'th-2', 'th-1'], 'Case 1: Retry A dispatches A')
+    queues['th-1'][1].resolve(true)
+    await w.host.settle()
+    assert.equal(w.cardByName('Northwind Brand'), undefined, 'Case 1: A card disappears on Retry success')
+    assert.equal(w.alerts().length, 0, 'Case 1: all alerts cleared once A succeeds')
+    assert.equal(textOf(w.toast()), 'Deleted', 'Case 1: A success announces Deleted')
+  }
+
+  // Case 2: Reversed responses (fail A then B -> 2 alerts -> retry A twice in 1 tick -> calls A, B, A -> A succeeds, B stays -> retry B succeeds)
+  {
+    const queues = { 'th-1': [], 'th-2': [] }
+    const w = createThemesWorld({
+      env: { [FLAG_135]: 'true' },
+      removeImpl: async id => {
+        const g = deferred()
+        queues[id].push(g)
+        const res = await g.promise
+        if (res === true) w.serverSaved = w.serverSaved.filter(x => x.id !== id)
+        return res
+      },
+    })
+    await w.mountScreen()
+    await confirmDelete(w, 'Northwind Brand')
+    await confirmDelete(w, 'Boardroom Slate')
+
+    queues['th-1'][0].resolve(false)
+    await w.host.settle()
+    queues['th-2'][0].resolve(false)
+    await w.host.settle()
+
+    assert.ok(w.cardByName('Northwind Brand') && w.cardByName('Boardroom Slate'), 'Case 2: both cards visible')
+    assert.equal(w.alerts().length, 2, 'Case 2: reversed responses retain both named alerts')
+    assert.equal(w.toast(), undefined, 'Case 2: zero success toast')
+
+    const retryA = retryButtonIn(alertFor(w, 'Northwind Brand'))
+    retryA.props.onClick()
+    retryA.props.onClick()
+    await w.host.settle()
+    assert.deepEqual(w.calls.remove, ['th-1', 'th-2', 'th-1'], 'Case 2: double-clicking A Retry in 1 tick calls A, B, A')
+    queues['th-1'][1].resolve(true)
+    await w.host.settle()
+    assert.equal(w.cardByName('Northwind Brand'), undefined, 'Case 2: only A disappears')
+    assert.ok(w.cardByName('Boardroom Slate'), 'Case 2: B stays visible')
+    assert.equal(w.alerts().length, 1, 'Case 2: only B alert remains')
+    assert.ok(alertFor(w, 'Boardroom Slate'), 'Case 2: B alert remains intact')
+
+    retryButtonIn(alertFor(w, 'Boardroom Slate')).props.onClick()
+    await w.host.settle()
+    queues['th-2'][1].resolve(true)
+    await w.host.settle()
+    assert.equal(w.cardByName('Boardroom Slate'), undefined, 'Case 2: B disappears after Retry')
+    assert.equal(w.alerts().length, 0, 'Case 2: all alerts cleared')
+  }
+
+  // Case 3: Simultaneous failures in ONE turn (both settle before flush: one refusal, one exception) + unavailable API replaces only its ID
+  {
+    const queues = { 'th-1': [], 'th-2': [] }
+    let canStartNow = true
+    const w = createThemesWorld({
+      env: { [FLAG_135]: 'true' },
+      isReadyFn: () => canStartNow,
+      removeImpl: async id => {
+        const g = deferred()
+        queues[id].push(g)
+        const res = await g.promise
+        if (res === true) w.serverSaved = w.serverSaved.filter(x => x.id !== id)
+        return res
+      },
+    })
+    await w.mountScreen()
+    await confirmDelete(w, 'Northwind Brand')
+    await confirmDelete(w, 'Boardroom Slate')
+
+    // Fail BOTH in the same turn (no settle in between — exercises functional updates!)
+    queues['th-2'][0].reject(new Error('network fail'))
+    queues['th-1'][0].resolve(false)
+    await w.host.settle()
+
+    assert.ok(w.cardByName('Northwind Brand') && w.cardByName('Boardroom Slate'), 'Case 3: both cards remain after simultaneous failures')
+    assert.equal(w.alerts().length, 2, 'Case 3: simultaneous failures in 1 turn keep both alerts')
+    assert.ok(alertFor(w, 'Northwind Brand') && alertFor(w, 'Boardroom Slate'), 'Case 3: both A and B named alerts present')
+    assert.equal(w.toast(), undefined, 'Case 3: zero success toast')
+
+    // Retrying B while API unavailable (canStart=false) replaces ONLY B's alert without clearing A's or duplicating B's
+    canStartNow = false
+    retryButtonIn(alertFor(w, 'Boardroom Slate')).props.onClick()
+    await w.host.settle()
+    assert.deepEqual(w.calls.remove, ['th-1', 'th-2'], 'Case 3: unavailable API dispatches no remove call')
+    assert.equal(w.alerts().length, 2, 'Case 3: unavailable API keeps strictly 2 alerts (no duplicate, no wipe of A)')
+    assert.ok(alertFor(w, 'Northwind Brand') && alertFor(w, 'Boardroom Slate'), 'Case 3: both alerts intact after unavailable Retry')
+  }
+
+  // Case 4: Owner switch before answers settle -> resets errors & ignores stale answers from prior owner
+  {
+    const queues = { 'th-1': [], 'th-2': [] }
+    const twoThemes = [
+      { id: 'th-1', name: 'Northwind Brand', is_standard: true, theme_payload: { mode: 'preset', preset_id: 'modern' } },
+      { id: 'th-2', name: 'Boardroom Slate', is_standard: false, theme_payload: { mode: 'preset', preset_id: 'corporate_light' } },
+    ]
+    const w = createThemesWorld({
+      env: { [FLAG_135]: 'true' },
+      savedInitial: twoThemes,
+      removeImpl: async id => {
+        const g = deferred()
+        queues[id].push(g)
+        const res = await g.promise
+        if (res === true) w.serverSaved = w.serverSaved.filter(x => x.id !== id)
+        return res
+      },
+    })
+    await w.mountApp({ owner: 'user-a', fixture: { saved: twoThemes } })
+    await confirmDelete(w, 'Northwind Brand')
+    await confirmDelete(w, 'Boardroom Slate')
+    assert.deepEqual(w.calls.remove, ['th-1', 'th-2'], 'Case 4: user-a dispatched A and B')
+
+    // Switch owner BEFORE either answer arrives -> resets pending & errors
+    w.host.setProps({ owner: 'user-b' })
+    await w.host.settle()
+    assert.equal(w.alerts().length, 0, 'Case 4: owner switch resets delete errors')
+
+    // Late answers from user-a arrive -> ignored completely by user-b
+    queues['th-2'][0].resolve(false)
+    queues['th-1'][0].resolve(true)
+    await w.host.settle()
+    assert.ok(w.cardByName('Northwind Brand') && w.cardByName('Boardroom Slate'), 'Case 4: user-a late answers do not remove user-b cards')
+    assert.equal(w.alerts().length, 0, 'Case 4: user-a late refusal emits no alert on user-b')
+    assert.equal(w.toast(), undefined, 'Case 4: user-a late true emits no Deleted toast on user-b')
+
+    // Also verify existing multi-error alerts clear immediately on account change
+    await confirmDelete(w, 'Northwind Brand')
+    await confirmDelete(w, 'Boardroom Slate')
+    queues['th-2'][1].resolve(false)
+    queues['th-1'][1].resolve(false)
+    await w.host.settle()
+    assert.equal(w.alerts().length, 2, 'Case 4b: user-b has 2 active failure alerts')
+    w.host.setProps({ owner: 'user-c' })
+    await w.host.settle()
+    assert.equal(w.alerts().length, 0, 'Case 4b: account switch resets all delete errors')
+  }
+})
+
 // 6.6 RED-FIRST #2 & ON: openInStudio never reads last session, preserves savedThemeId, presets open picker
 await okAsync('135 ON: openInStudio omits lastBuilderSessionKey (0 localStorage reads), preserves saved ID, and presets open picker', async () => {
   const w = createThemesWorld({
