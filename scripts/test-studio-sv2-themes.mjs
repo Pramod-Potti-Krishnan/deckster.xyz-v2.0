@@ -900,7 +900,7 @@ await okAsync('135 ON: late delete reply never mutates another user list (unmoun
   assert.ok(wB.cardByName('User B Theme'), 'User B list is untouched by User A late reply')
   assert.equal(wB.toast(), undefined, 'User B gets no spurious Deleted toast')
 
-  // (b) Same mounted instance: canStart() flips false while in flight -> late reply ignored
+  // (b) Same mounted instance: transient canStart() === false during auth revalidation clears "Deleting…" state without mutating list or wedging controls (Probe f)
   const gateSignOut = deferred()
   let userACurrent = true
   const wC = createThemesWorld({
@@ -915,18 +915,29 @@ await okAsync('135 ON: late delete reply never mutates another user list (unmoun
   wC.buttonContaining('Delete').props.onClick(); await wC.host.settle()
   flat(wC.dialog()).find(el => el.type === 'button' && textOf(el).trim() === 'Delete').props.onClick()
   await wC.host.settle()
+  assert.ok(textOf(wC.cardByName('Account Theme')).includes('Deleting…'), 'card enters Deleting… state while in flight')
   userACurrent = false
   gateSignOut.resolve(true)
   await wC.host.settle()
   assert.ok(wC.cardByName('Account Theme'), 'signed-out late reply does not mutate list')
   assert.equal(wC.toast(), undefined, 'signed-out late reply shows no Deleted toast')
+  assert.equal(textOf(wC.cardByName('Account Theme')).includes('Deleting…'), false, 'transient canStart=false clears Deleting… card state on settle')
+  assert.equal(wC.statuses().some(s => textOf(s).includes('Deleting')), false, 'transient canStart=false clears Deleting banner on settle')
+  // Auth recovers -> controls are NOT wedged and user can interact again
+  userACurrent = true
+  wC.cardByName('Account Theme').props.onClick(); await wC.host.settle()
+  wC.buttonByAria('More').props.onClick(); await wC.host.settle()
+  const recoveredDelBtn = flat(wC.dialog()).find(el => el.type === 'button' && textOf(el).trim() === 'Delete')
+  assert.ok(recoveredDelBtn && !recoveredDelBtn.props.disabled, 'controls recover cleanly after transient canStart=false')
 
-  // (c) Same mounted Sv2ThemesApp instance: owner prop changes from user-a to user-b -> late reply ignored
-  const gateOwner = deferred()
+  // (c) Same mounted Sv2ThemesApp instance: owner prop changes from user-a to user-b -> late reply ignored AND never clobbers User B's pending lock (Probe e)
+  const gateOwnerA = deferred()
+  const gateOwnerB = deferred()
+  let ownerCalls = 0
   const wD = createThemesWorld({
     env: { [FLAG_135]: 'true' },
     savedInitial: [{ id: 'th-shared', name: 'Shared ID Theme', is_standard: false, theme_payload: { mode: 'preset', preset_id: 'minimal' } }],
-    removeImpl: async () => gateOwner.promise,
+    removeImpl: async () => (++ownerCalls === 1 ? gateOwnerA.promise : gateOwnerB.promise),
   })
   await wD.mountApp({
     owner: 'user-a',
@@ -937,12 +948,31 @@ await okAsync('135 ON: late delete reply never mutates another user list (unmoun
   wD.buttonContaining('Delete').props.onClick(); await wD.host.settle()
   flat(wD.dialog()).find(el => el.type === 'button' && textOf(el).trim() === 'Delete').props.onClick()
   await wD.host.settle()
+  assert.equal(wD.calls.remove.length, 1, 'User A dispatched request #1')
+  // Switch to User B -> User B starts deleting same ID 'th-shared' (request #2 pending)
   wD.host.setProps({ owner: 'user-b' })
   await wD.host.settle()
-  gateOwner.resolve(true)
+  wD.cardByName('Shared ID Theme').props.onClick(); await wD.host.settle()
+  wD.buttonByAria('More').props.onClick(); await wD.host.settle()
+  wD.buttonContaining('Delete').props.onClick(); await wD.host.settle()
+  const userBConfirm = flat(wD.dialog()).find(el => el.type === 'button' && textOf(el).trim() === 'Delete')
+  userBConfirm.props.onClick()
   await wD.host.settle()
-  assert.ok(wD.cardByName('Shared ID Theme'), 'owner-switched late reply does not remove card from new owner view')
+  assert.equal(wD.calls.remove.length, 2, 'User B dispatched request #2')
+  // User A's late promise settles -> must NOT mutate User B's list AND must NOT release User B's pending lock!
+  gateOwnerA.resolve(true)
+  await wD.host.settle()
+  assert.ok(wD.cardByName('Shared ID Theme'), 'owner-switched late reply does not remove card from User B view')
+  assert.ok(textOf(wD.cardByName('Shared ID Theme')).includes('Deleting…'), 'User B card stays in Deleting… state after User A late reply')
   assert.equal(wD.toast(), undefined, 'owner-switched late reply emits no Deleted toast')
+  // Synchronous repeat confirm click by User B while request #2 is still open -> lock intact, strictly 2 calls total (no #3!)
+  userBConfirm.props.onClick()
+  await wD.host.settle()
+  assert.equal(wD.calls.remove.length, 2, 'User A late reply must not release User B pending lock (no duplicate #3)')
+  gateOwnerB.resolve(true)
+  await wD.host.settle()
+  assert.equal(wD.cardByName('Shared ID Theme'), undefined, 'User B own true reply removes card')
+  assert.equal(textOf(wD.toast()), 'Deleted', 'User B own true reply announces Deleted')
 })
 
 // 6.6 RED-FIRST #2 & ON: openInStudio never reads last session, preserves savedThemeId, presets open picker
