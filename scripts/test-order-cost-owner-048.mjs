@@ -849,6 +849,32 @@ await check('3. Both voice transports ON attach owned session & available deck, 
       assert.equal(directRes.status, 503, `${modeLabel}: direct adapter without sessionId returns 503`)
       assert.equal(directMissing.length, 0, `${modeLabel}: direct adapter without sessionId makes 0 fetches`)
     }
+
+    // 086 caller abort preserved while 048 is ON (499, 0 fetches when already aborted)
+    if (envExtra.NEXT_PUBLIC_STUDIO_CALL_LIFETIME_ENABLED === 'true') {
+      const abortedCtl = new AbortController()
+      abortedCtl.abort()
+      const abortCalls = []
+      const abortRes = await voiceRouter.handleSpeak(
+        ttsRequest({ text: 'Hi.', sessionId: 'sess-alice' }, { signal: abortedCtl.signal }),
+        {
+          env: baseEnv, fetch: mkFetch(abortCalls, 'tts'), userId: async () => 'user-alice',
+          provider: envExtra.STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED === 'true' ? adapter : undefined,
+          voiceContext: resolveVoice,
+        }
+      )
+      assert.equal(abortRes.status, 499, `${modeLabel}: 086 caller abort preserved (499) when 048 is ON`)
+      assert.equal(abortCalls.length, 0, `${modeLabel}: 086 caller abort makes 0 fetches when 048 is ON`)
+    }
+  }
+
+  // Strip helper byte-identity & idempotency check
+  const stripPath = path.join(root, 'scripts/studio-048-cost-owner-strip.mjs')
+  if (fs.existsSync(stripPath)) {
+    const { stripCostOwner048 } = await import(new URL('./studio-048-cost-owner-strip.mjs', import.meta.url).href)
+    const stripped = stripCostOwner048('lib/server/studio-voice-router.ts', routerSrc)
+    assert.equal(stripCostOwner048('lib/server/studio-voice-router.ts', stripped), stripped, 'stripCostOwner048 is idempotent')
+    assert.ok(!stripped.includes('STUDIO_COST_OWNER_ENABLED'), 'stripCostOwner048 removes all 048 flag code')
   }
 })
 
@@ -948,7 +974,7 @@ await check('5. CA2-2427 OFF parity across all non-"true" values & bare-VM safet
       allowedDocumentRefs: [],
       costOwner: { publisherUserId: 'u1', studioSessionId: 's1', snapshotPresentationId: 'p1' },
     })
-    assert.deepEqual(seenQa[0], { 'Content-Type': 'application/json', 'X-API-Key': KNOWLEDGE_KEY }, `qaHeaders OFF parity for ${JSON.stringify(val)}`)
+    assert.deepEqual({ ...seenQa[0] }, { 'Content-Type': 'application/json', 'X-API-Key': KNOWLEDGE_KEY }, `qaHeaders OFF parity for ${JSON.stringify(val)}`)
 
     // Voice OFF: works without sessionId (exact base behavior)
     const vr = loadTs('lib/server/studio-voice-router.ts')
@@ -994,6 +1020,75 @@ await check('5. CA2-2427 OFF parity across all non-"true" values & bare-VM safet
     assert.equal(sRes.status, 200, `sample OFF parity for ${JSON.stringify(val)}`)
     assert.equal(synthCount, 1)
   }
+
+  // Recorded UAT-ON Studio flags with STUDIO_COST_OWNER_ENABLED OFF: exact base parity on voice + brand + qa + sample
+  const uatEnv = {
+    NEXT_PUBLIC_STUDIO_VOICE_CALL: 'true',
+    STUDIO_VOICE_PROVIDER_ADAPTER_V1_ENABLED: 'true',
+    STUDIO_MAI_VOICE_21_ENABLED: 'true',
+    NEXT_PUBLIC_STUDIO_CALL_LIFETIME_ENABLED: 'true',
+    STUDIO_BRAND_KIT_V1_ENABLED: 'true',
+    MODEL_ROUTER_URL: ROUTER_URL,
+    MODEL_ROUTER_STUDIO_KEY: ROUTER_KEY,
+    THEME_BUILDER_URL: TB_URL,
+    THEME_BUILDER_BRAND_EXTRACT_KEY: BRAND_KEY,
+    STUDIO_ROUTER_INTERNAL_TOKEN: INTERNAL_TOKEN,
+    STUDIO_COST_OWNER_ENABLED: 'false',
+  }
+  const vrUat = loadTs('lib/server/studio-voice-router.ts')
+  const adapterUat = loadTs('lib/server/studio-voice-provider-adapter.ts')
+  const seenUatVoice = []
+  const uatVoiceRes = await vrUat.handleSpeak(ttsRequest({ text: 'UAT off parity.' }), {
+    env: uatEnv,
+    fetch: async (_u, init) => {
+      seenUatVoice.push(init.headers)
+      return new Response(new Uint8Array([1, 2]), { status: 200, headers: { 'content-type': 'audio/mpeg' } })
+    },
+    userId: async () => 'u1',
+    approveUser: async () => null,
+    provider: adapterUat.getVoiceSpeechProviderAdapter(),
+  })
+  assert.equal(uatVoiceRes.status, 200, 'UAT-ON + 048-OFF adapter speak keeps base parity')
+  assert.equal('X-MR-Session-ID' in seenUatVoice[0], false)
+
+  // Brand OFF parity under NEXT_PUBLIC_STUDIO_BRAND_KIT=true + STUDIO_COST_OWNER_ENABLED=false
+  const seenBrandOff = []
+  const brandOff = loadTs('app/api/brand/extract/route.ts', {
+    __fetch: async (_u, init) => {
+      seenBrandOff.push(init.headers)
+      return new Response(JSON.stringify({
+        confidence: 'high',
+        theme_payload: { mode: 'custom', primary_hex: '#0047ab', secondary_hex: '#d62828', tertiary_hex: '#f2b400', font_family_heading: 'Lora', font_family: 'Lato' },
+        preview: { source_colors: { primary_hex: '#0047ab', secondary_hex: '#d62828', tertiary_hex: '#f2b400' }, role_colors: { primary: '#0047ab', secondary: '#d62828', accent: '#f2b400', background: '#ffffff', surface: '#f7f8fa', text_primary: '#111111', text_secondary: '#444444', border: '#dddddd' }, contrast_checks: [], warnings: [], font_suggestions_review_only: true },
+      }), { status: 200, headers: { 'content-type': 'application/json' } })
+    },
+    'next/server': makeNextResponseShim(),
+    'next-auth': { getServerSession: async () => ({ user: { id: 'u1', email: 'u1@example.test' } }) },
+    '@/lib/auth-options': { authOptions: {} },
+    '@/lib/api-hardening': { requireApprovedUser: async () => null },
+    '@/lib/config': { getThemeBuilderUrl: () => TB_URL },
+    '@/lib/studio-brand-kit-cap': { takeBrandExtractSlot: async () => 'ok' },
+  }, { ...uatEnv, NEXT_PUBLIC_STUDIO_BRAND_KIT: 'true', NEXT_PUBLIC_THEME_BUILDER_URL: TB_URL })
+  const bOffRes = await brandOff.POST(new Request('http://localhost/api/brand/extract', {
+    method: 'POST',
+    headers: { 'content-type': 'image/png' },
+    body: PNG,
+  }))
+  assert.equal(bOffRes.status, 200, 'Brand extract OFF parity under UAT Brand Kit ON')
+  assert.deepEqual({ ...seenBrandOff[0] }, { 'Content-Type': 'image/png', 'X-API-Key': BRAND_KEY })
+})
+
+await check('6. stripCostOwner048 restores exact base text and is idempotent (and clean when GIT_* poisoned)', async () => {
+  const { stripCostOwner048 } = await import('./studio-048-cost-owner-strip.mjs')
+  for (const rel of ['lib/server/studio-voice-router.ts', 'app/api/narration/voice/sample/[voiceId]/route.ts']) {
+    const cur = fs.readFileSync(path.join(root, rel), 'utf8')
+    const once = stripCostOwner048(rel, cur)
+    const twice = stripCostOwner048(rel, once)
+    assert.equal(once, twice, `${rel}: stripCostOwner048 must be idempotent`)
+    assert.notEqual(once, cur, `${rel}: stripCostOwner048 must strip 048 hunks from modified file`)
+    assert.equal(once.includes('STUDIO_COST_OWNER_ENABLED'), false, `${rel}: stripped file must not mention 048 flag`)
+  }
+  assert.equal(stripCostOwner048('lib/publish/qa.ts', 'unchanged'), 'unchanged')
 })
 
 console.log(`\nStudio 048 summary: ${passed} passed, ${failed} failed`)

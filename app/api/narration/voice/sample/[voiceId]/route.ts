@@ -51,6 +51,10 @@ const SAMPLE_TEXT =
 
 const memo = new Map<string, { body: Buffer; contentType: string }>();
 
+function isStudioCostOwnerEnabled(): boolean {
+  return typeof process !== 'undefined' && process.env?.STUDIO_COST_OWNER_ENABLED === 'true';
+}
+
 function audioResponse(body: Buffer, contentType: string, source: string) {
   return new NextResponse(new Uint8Array(body), {
     headers: {
@@ -102,6 +106,14 @@ export async function GET(
     if (stored) {
       memo.set(path, stored);
       return audioResponse(stored.body, stored.contentType, 'bucket');
+    }
+
+    // Piece 048 (STUDIO_COST_OWNER_ENABLED): serve shared samples from cache only.
+    if (isStudioCostOwnerEnabled()) {
+      return NextResponse.json(
+        { error: 'Voice sample is not available' },
+        { status: 503, headers: { 'Cache-Control': 'no-store' } }
+      );
     }
 
     // Only now does this cost anything.

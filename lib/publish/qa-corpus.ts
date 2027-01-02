@@ -23,8 +23,47 @@ import {
   isQaBackendConfigured,
   listResearcherQaDocuments,
   type FreezeQaCorpusResult,
+  type QaCostOwnerContext,
+  type QaEmbeddingUsageRecord,
   type SelectedDocumentGroup,
 } from '@/lib/publish/qa'
+
+const MR_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$/
+const INTERNAL_TOKEN_RE = /^[\x21-\x7e]{1,512}$/
+
+function isCostOwnerEnabled(): boolean {
+  return typeof process !== 'undefined' && process.env?.STUDIO_COST_OWNER_ENABLED === 'true'
+}
+
+function cleanMrId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return MR_ID_RE.test(trimmed) ? trimmed : null
+}
+
+function hasValidCostOwner(costOwner: QaCostOwnerContext | null | undefined): boolean {
+  if (!costOwner) return false
+  const tok = typeof process !== 'undefined' && typeof process.env?.STUDIO_ROUTER_INTERNAL_TOKEN === 'string'
+    ? process.env.STUDIO_ROUTER_INTERNAL_TOKEN
+    : ''
+  return (
+    cleanMrId(costOwner.publisherUserId) !== null &&
+    cleanMrId(costOwner.studioSessionId) !== null &&
+    cleanMrId(costOwner.snapshotPresentationId) !== null &&
+    INTERNAL_TOKEN_RE.test(tok)
+  )
+}
+
+function embeddingUsageKey(record: Partial<QaEmbeddingUsageRecord> | null | undefined): string | null {
+  if (!record || typeof record !== 'object') return null
+  const op = cleanMrId(record.operation)
+  const reqId = cleanMrId(record.request_id)
+  if (!op || !reqId) return null
+  if (!Number.isSafeInteger(record.version) || (record.version as number) <= 0) return null
+  if (!Number.isSafeInteger(record.batch) || (record.batch as number) < 0) return null
+  if (!Number.isSafeInteger(record.tokens) || (record.tokens as number) <= 0) return null
+  return `qa_embed:${op}:v${record.version}:b${record.batch}:${reqId}`
+}
 import { resolveOwnedDeckUploadContext } from '@/lib/publish/qa-owner'
 
 export type CorpusStatus =
@@ -319,6 +358,22 @@ export async function refreshQaCorpus(
       return 'failed'
     }
 
+    const costOwnerOn = isCostOwnerEnabled()
+    const costOwner: QaCostOwnerContext | null = costOwnerOn
+      ? {
+          publisherUserId: uploadCtx.ownerUserId,
+          // Strictly the Studio ChatSession ID (never any legacy private file session).
+          studioSessionId: deck.sessionId,
+          snapshotPresentationId: claim.snapshotPresentationId,
+          traceId: `qa-freeze:${deck.id}:v${claim.corpusVersion}`,
+        }
+      : null
+    if (costOwnerOn && !hasValidCostOwner(costOwner)) {
+      console.error('[Publish QA] missing verified cost owner context for corpus freeze:', deckId)
+      await setStatusIfClaimCurrent(deckId, claim, 'failed')
+      return 'failed'
+    }
+
     // Background work keeps the 30-second Layout read timeout.
     const presentation = await getPresentationJson(claim.snapshotPresentationId)
     if (!presentation || !isSnapshotStripped(presentation)) {
@@ -364,6 +419,7 @@ export async function refreshQaCorpus(
           sessionIds: uploadCtx.sessionIds,
           ownerUserId: uploadCtx.ownerUserId,
           ownerEmail: uploadCtx.ownerEmail,
+          ...(costOwner ? { costOwner } : {}),
         })
       } catch (error) {
         console.error('[Publish QA] verified upload lookup failed during freeze:', deckId, error)
@@ -420,7 +476,12 @@ export async function refreshQaCorpus(
       ownerUserId: uploadCtx.ownerUserId,
       ownerEmail: uploadCtx.ownerEmail,
       excludedSourceRefs: expandDeniedSlideRefs(deniedSlides),
+      ...(costOwner ? { costOwner } : {}),
     })
+
+    if (costOwnerOn && Array.isArray(result.embedding_usage) && result.embedding_usage.length > 0) {
+      await meterFreezeEmbeddingUsage(uploadCtx.ownerUserId, deck.id, result.embedding_usage)
+    }
 
     const nextStatus: CorpusStatus = isValidFreezePolicyResponse(result, expectedCopiedDocRefs)
       ? 'consent_ready'
@@ -466,6 +527,69 @@ export async function teardownQaCorpus(deckId: string): Promise<void> {
       .catch(() => {})
   } catch (error) {
     console.error('[Publish QA] corpus teardown failed:', deckId, error)
+  }
+}
+
+async function meterFreezeEmbeddingUsage(
+  ownerId: string,
+  deckId: string,
+  records: readonly QaEmbeddingUsageRecord[]
+): Promise<void> {
+  if (typeof process !== 'undefined' && process.env?.WALLET_DEBIT_SOURCE === 'router') {
+    return
+  }
+  const unique: Array<{ sourceRef: string; record: QaEmbeddingUsageRecord }> = []
+  const seen = new Set<string>()
+  for (const record of records) {
+    if (record?.billed_by_router === true) continue
+    const sourceRef = embeddingUsageKey(record)
+    if (!sourceRef || seen.has(sourceRef)) continue
+    seen.add(sourceRef)
+    unique.push({ sourceRef, record })
+  }
+  if (unique.length === 0) return
+
+  try {
+    const [{ getQuotaStatus, fitsWithinCaps }, { tokensToUsdCents }, { debitWallet, recordPlanUsage, InsufficientFundsError }] =
+      await Promise.all([
+        import('@/lib/quota/quota'),
+        import('@/lib/pricing/tokens'),
+        import('@/lib/wallet'),
+      ])
+    const quota = await getQuotaStatus(ownerId, 'free')
+    for (const { sourceRef, record } of unique) {
+      const costCents = tokensToUsdCents(record.tokens)
+      if (costCents <= 0) continue
+      const common = {
+        userId: ownerId,
+        amountCents: costCents,
+        tokens: record.tokens,
+        sourceRef,
+        metadata: {
+          kind: 'deck_qa_embed',
+          deckId,
+          operation: record.operation,
+          version: record.version,
+          batch: record.batch,
+          requestId: record.request_id,
+        },
+      }
+      try {
+        if (fitsWithinCaps(quota.caps, quota.spent, costCents)) {
+          await recordPlanUsage(common)
+        } else {
+          await debitWallet({ ...common, reason: 'token_usage' })
+        }
+      } catch (error) {
+        if (error instanceof InsufficientFundsError) {
+          console.warn('[Publish QA] wallet exhausted metering freeze embedding:', sourceRef)
+          continue
+        }
+        console.error('[Publish QA] freeze embedding metering failed:', sourceRef, error)
+      }
+    }
+  } catch (error) {
+    console.error('[Publish QA] freeze embedding metering unavailable:', deckId, error)
   }
 }
 

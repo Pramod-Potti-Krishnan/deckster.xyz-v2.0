@@ -28,6 +28,20 @@ export const maxDuration = 90
 //   - one request is one paid call: a per-person daily cap (STUDIO_BRAND_EXTRACT_DAILY_CAP, default 10: the attempt is recorded, then counted with itself, before the call; a failed record or an unreadable count is no call), no retry, redirects refused, a fetch timeout above Theme Builder's worst case;
 //   - the answer is Theme Builder's own preview, cleaned (lib/studio-brand-kit.ts parseBrandExtract), with Cache-Control: no-store; every failure is a fixed Studio sentence, never Theme Builder's text.
 const NO_STORE = { 'Cache-Control': 'no-store' }
+const MR_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$/
+const INTERNAL_TOKEN_RE = /^[\x21-\x7e]{1,512}$/
+
+function isStudioCostOwnerEnabled(): boolean {
+  return typeof process !== 'undefined' && process.env?.STUDIO_COST_OWNER_ENABLED === 'true'
+}
+
+function mintBrandTraceId(): string {
+  const bytes = new Uint8Array(6)
+  crypto.getRandomValues(bytes)
+  let hex = ''
+  for (const b of bytes) hex += b.toString(16).padStart(2, '0')
+  return `trc_${hex}`
+}
 
 const fail = (status: number, code: BrandExtractCode | 'bad_request', extra: Record<string, unknown> = {}) =>
   NextResponse.json({ error: code, code, ...extra }, { status, headers: NO_STORE })
@@ -36,6 +50,12 @@ async function sessionUserId(): Promise<string | null> {
   const session = await getServerSession(authOptions)
   const uid = (session?.user as { id?: string } | undefined)?.id || session?.user?.email
   return uid ?? null
+}
+
+async function opaqueSessionUserId(): Promise<string | null> {
+  const session = await getServerSession(authOptions)
+  const rawId = (session?.user as { id?: unknown } | undefined)?.id
+  return typeof rawId === 'string' && MR_ID_RE.test(rawId.trim()) ? rawId.trim() : null
 }
 
 /** The body, read at most up to the cap (the stream is cancelled when it goes over), or null when it is over. */
@@ -75,6 +95,20 @@ export async function POST(req: NextRequest) {
     return fail(503, 'unavailable')
   }
 
+  let attributionHeaders: Record<string, string> | null = null
+  if (isStudioCostOwnerEnabled()) {
+    const opaqueUserId = await opaqueSessionUserId()
+    const internalToken = process.env.STUDIO_ROUTER_INTERNAL_TOKEN ?? ''
+    if (!opaqueUserId || !INTERNAL_TOKEN_RE.test(internalToken)) {
+      return fail(503, 'unavailable')
+    }
+    attributionHeaders = {
+      'X-MR-User-ID': opaqueUserId,
+      'X-MR-Trace-ID': mintBrandTraceId(),
+      'X-MR-Internal-Token': internalToken,
+    }
+  }
+
   // exactly one Content-Type, exactly image/png or image/jpeg (no parameters): what Theme Builder requires, checked before anything is read
   const types = req.headers.get('content-type')
   const mime = BRAND_EXTRACT_MIME_TYPES.find(candidate => candidate === (types ?? '').trim().toLowerCase())
@@ -99,14 +133,18 @@ export async function POST(req: NextRequest) {
 
   let upstream: Response
   try {
-    upstream = await fetch(endpoint, {
+    const init: RequestInit = {
       method: 'POST',
       headers: { 'Content-Type': mime, 'X-API-Key': key },
       body: bytes as unknown as BodyInit,
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(BRAND_EXTRACT_TIMEOUT_MS),
-    })
+    }
+    if (attributionHeaders) {
+      init.headers = { ...(init.headers as Record<string, string>), ...attributionHeaders }
+    }
+    upstream = await fetch(endpoint, init)
   } catch (error) {
     const timedOut = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
     console.error(`[brand-extract] Theme Builder ${timedOut ? 'timed out' : 'unreachable'}`)
