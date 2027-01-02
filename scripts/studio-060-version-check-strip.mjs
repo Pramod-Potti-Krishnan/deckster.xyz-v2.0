@@ -131,10 +131,100 @@ function countOccurrences(haystack, needle) {
   }
 }
 
+/** CA2-2564 §D.2 (pendingDraftRetained: true) reverse pairs back to 060 r2 (0f2f84e4). */
+export const VERSION_CHECK_060_D2_PAIRS = {
+  'components/presentation-viewer.tsx': [
+    [
+      "import { STUDIO_VERSION_HISTORY_V2_ENABLED, versionHistoryBridge } from '@/lib/studio-version-history-v2' // VERSION-HISTORY-V2\nimport { onRestoreDraftRetained } from '@/lib/studio-version-history-v2'",
+      "import { STUDIO_VERSION_HISTORY_V2_ENABLED, versionHistoryBridge } from '@/lib/studio-version-history-v2' // VERSION-HISTORY-V2",
+      'presentation-viewer:d2-import',
+    ],
+    [
+      "        const newSlideIndex = result.new_slide_index ?? result.data?.newSlideIndex ?? slideIndex + 1\n        const newTotal = result.slide_count ?? result.data?.slideCount ?? totalSlides + 1\n        const retainedDraft = (result?.pendingDraftRetained === true)\n\n        mutation.commit(setTotalSlides, newTotal)\n        if (STUDIO_SLIDE_COUNT_SYNC_ENABLED) {\n          mutation.commit(setVisualTotalSlides, visualTotalAfterCommit({\n            totalBefore: slideTotalsRef.current.total, visualBefore: slideTotalsRef.current.visual, totalAfter: newTotal,\n          }))\n        }\n        if (!retainedDraft) {\n          mutation.commitSelection(setCurrentSlide, newSlideIndex + 1)\n        }\n        mutation.commit<boolean>(setSlidesModifiedByCrud, true) // Invalidate stale slideStructure\n        invalidateThumbnails()\n        if (!mutation.isCurrent()) { mutation.reportUnconfirmed('duplicate'); return }\n\n        if (retainedDraft) {\n          notesV2DupOp?.succeeded()\n          surfaceDeckCommandConflict(true)\n          return\n        }\n\n        toast({",
+      "        const newSlideIndex = result.new_slide_index ?? result.data?.newSlideIndex ?? slideIndex + 1\n        const newTotal = result.slide_count ?? result.data?.slideCount ?? totalSlides + 1\n\n        mutation.commit(setTotalSlides, newTotal)\n        if (STUDIO_SLIDE_COUNT_SYNC_ENABLED) {\n          mutation.commit(setVisualTotalSlides, visualTotalAfterCommit({\n            totalBefore: slideTotalsRef.current.total, visualBefore: slideTotalsRef.current.visual, totalAfter: newTotal,\n          }))\n        }\n        mutation.commitSelection(setCurrentSlide, newSlideIndex + 1)\n        mutation.commit<boolean>(setSlidesModifiedByCrud, true) // Invalidate stale slideStructure\n        invalidateThumbnails()\n        if (!mutation.isCurrent()) { mutation.reportUnconfirmed('duplicate'); return }\n\n        toast({",
+      'presentation-viewer:d2-duplicate',
+    ],
+    [
+      "      const retainedDraft = (result?.pendingDraftRetained === true)\n      if (!retainedDraft && STUDIO_SLIDE_DELETE_CANVAS_REFRESH_ENABLED && studioShell) studioSlideDeleteRefresh.acknowledged({ revisionAtSend: deleteLoadRevision, revisionNow: studioComposeLoadRevisionRef.current }) // PASS2D B4: cover the stale canvas until the reloaded frame loads\n\n      // Update local state based on response\n      const deletedCount = result.deleted_count || slidesToDelete.length\n      const remainingCount = result.remaining_slide_count || (totalSlides - deletedCount)\n\n      mutation.commit(setTotalSlides, remainingCount)\n      if (STUDIO_SLIDE_COUNT_SYNC_ENABLED) {\n        mutation.commit(setVisualTotalSlides, visualTotalAfterCommit({\n          totalBefore: slideTotalsRef.current.total, visualBefore: slideTotalsRef.current.visual, totalAfter: remainingCount,\n        }))\n      }\n      mutation.commit<boolean>(setSlidesModifiedByCrud, true) // Invalidate stale slideStructure\n      invalidateThumbnails()\n      mutation.commitSelection<number[]>(setSelectedSlideIndices, []) // Clear the mutation's selection after delete\n\n      if (retainedDraft) {\n        if (!mutation.isCurrent()) { mutation.reportUnconfirmed('delete'); return }\n        notesV2DelOp?.succeeded()\n        surfaceDeckCommandConflict(true)\n        return\n      }\n\n      // Adjust current slide if needed",
+      "      if (STUDIO_SLIDE_DELETE_CANVAS_REFRESH_ENABLED && studioShell) studioSlideDeleteRefresh.acknowledged({ revisionAtSend: deleteLoadRevision, revisionNow: studioComposeLoadRevisionRef.current }) // PASS2D B4: cover the stale canvas until the reloaded frame loads\n\n      // Update local state based on response\n      const deletedCount = result.deleted_count || slidesToDelete.length\n      const remainingCount = result.remaining_slide_count || (totalSlides - deletedCount)\n\n      mutation.commit(setTotalSlides, remainingCount)\n      if (STUDIO_SLIDE_COUNT_SYNC_ENABLED) {\n        mutation.commit(setVisualTotalSlides, visualTotalAfterCommit({\n          totalBefore: slideTotalsRef.current.total, visualBefore: slideTotalsRef.current.visual, totalAfter: remainingCount,\n        }))\n      }\n      mutation.commit<boolean>(setSlidesModifiedByCrud, true) // Invalidate stale slideStructure\n      invalidateThumbnails()\n      mutation.commitSelection<number[]>(setSelectedSlideIndices, []) // Clear the mutation's selection after delete\n\n      // Adjust current slide if needed",
+      'presentation-viewer:d2-delete',
+    ],
+    [
+      "        chatParityLayoutDone.current = true // CHAT-PARITY-VIEWER\n        if ((result?.pendingDraftRetained === true)) {\n          surfaceDeckCommandConflict(true)\n          return\n        }\n        toast({",
+      "        chatParityLayoutDone.current = true // CHAT-PARITY-VIEWER\n        toast({",
+      'presentation-viewer:d2-layout',
+    ],
+    [
+      "      if (result.success) {\n        const retainedDraft = (result?.pendingDraftRetained === true)\n        // Update current slide if it was moved\n        if (!retainedDraft && currentSlide === fromIndex + 1) {\n          mutation.commitSelection(setCurrentSlide, toIndex + 1)\n        }\n        mutation.commit<boolean>(setSlidesModifiedByCrud, true) // Invalidate stale slideStructure\n        invalidateThumbnails()\n        if (!mutation.isCurrent()) { notesV2MoveOp?.failed({ refused: false, ambiguous: true }); mutation.reportUnconfirmed('reorder'); return }\n\n        if (retainedDraft) {\n          notesV2MoveOp?.succeeded()\n          surfaceDeckCommandConflict(true)\n          return\n        }\n\n        toast({",
+      "      if (result.success) {\n        // Update current slide if it was moved\n        if (currentSlide === fromIndex + 1) {\n          mutation.commitSelection(setCurrentSlide, toIndex + 1)\n        }\n        mutation.commit<boolean>(setSlidesModifiedByCrud, true) // Invalidate stale slideStructure\n        invalidateThumbnails()\n        if (!mutation.isCurrent()) { notesV2MoveOp?.failed({ refused: false, ambiguous: true }); mutation.reportUnconfirmed('reorder'); return }\n\n        toast({",
+      'presentation-viewer:d2-reorder',
+    ],
+    [
+      "      const retainedDraft = Boolean(result?.success && (result?.pendingDraftRetained === true))\n      if (!retainedDraft && action === 'deleteSlides' && STUDIO_SLIDE_DELETE_CANVAS_REFRESH_ENABLED && studioShell) studioSlideDeleteRefresh.acknowledged({ revisionAtSend: loadRevisionAtSend, revisionNow: studioComposeLoadRevisionRef.current }) // SLIDE-OPS-VIA-VIEWER: the same veil path as the rail's delete\n      const newTotal = slideTotalAfterAck(action, result) // SLIDE-OPS-VIA-VIEWER: the rail's own count commits for a delete or a duplicate, so the footer and the rail agree before the reloaded frame reports\n      if (newTotal !== null) { // SLIDE-OPS-VIA-VIEWER\n        setTotalSlides(newTotal) // SLIDE-OPS-VIA-VIEWER\n        if (STUDIO_SLIDE_COUNT_SYNC_ENABLED) setVisualTotalSlides(visualTotalAfterCommit({ totalBefore: slideTotalsRef.current.total, visualBefore: slideTotalsRef.current.visual, totalAfter: newTotal })) // SLIDE-OPS-VIA-VIEWER\n        setSlidesModifiedByCrud(true) // SLIDE-OPS-VIA-VIEWER\n      } // SLIDE-OPS-VIA-VIEWER\n      if (retainedDraft) surfaceDeckCommandConflict(true)\n      return result // SLIDE-OPS-VIA-VIEWER",
+      "      if (action === 'deleteSlides' && STUDIO_SLIDE_DELETE_CANVAS_REFRESH_ENABLED && studioShell) studioSlideDeleteRefresh.acknowledged({ revisionAtSend: loadRevisionAtSend, revisionNow: studioComposeLoadRevisionRef.current }) // SLIDE-OPS-VIA-VIEWER: the same veil path as the rail's delete\n      const newTotal = slideTotalAfterAck(action, result) // SLIDE-OPS-VIA-VIEWER: the rail's own count commits for a delete or a duplicate, so the footer and the rail agree before the reloaded frame reports\n      if (newTotal !== null) { // SLIDE-OPS-VIA-VIEWER\n        setTotalSlides(newTotal) // SLIDE-OPS-VIA-VIEWER\n        if (STUDIO_SLIDE_COUNT_SYNC_ENABLED) setVisualTotalSlides(visualTotalAfterCommit({ totalBefore: slideTotalsRef.current.total, visualBefore: slideTotalsRef.current.visual, totalAfter: newTotal })) // SLIDE-OPS-VIA-VIEWER\n        setSlidesModifiedByCrud(true) // SLIDE-OPS-VIA-VIEWER\n      } // SLIDE-OPS-VIA-VIEWER\n      return result // SLIDE-OPS-VIA-VIEWER",
+      'presentation-viewer:d2-slide-op',
+    ],
+    [
+      "    window.addEventListener('message', handleStructuralCommandConflict)\n    const unsubscribeRestoreDraftRetained =\n      typeof onRestoreDraftRetained === 'function'\n        ? onRestoreDraftRetained(() => surfaceDeckCommandConflict(false))\n        : () => {}\n    return () => {\n      window.removeEventListener('message', handleStructuralCommandConflict)\n      unsubscribeRestoreDraftRetained()\n    }\n  }, [surfaceDeckCommandConflict])",
+      "    window.addEventListener('message', handleStructuralCommandConflict)\n    return () => window.removeEventListener('message', handleStructuralCommandConflict)\n  }, [surfaceDeckCommandConflict])",
+      'presentation-viewer:d2-restore-sub',
+    ],
+  ],
+  'lib/studio-version-history-v2.ts': [
+    [
+      "export const RESTORED_RELOADING_NOTICE = 'Version restored. Your deck is reloading onto it: wait for it before editing.'\n/** Piece 060 (CA2-2564 §D.2): restore committed while a late canvas draft was retained — warn without reloading. */\nexport const RESTORED_DRAFT_RETAINED_NOTICE = \"Another change updated this deck. Your last change isn't saved yet. Copy your text, then reload the deck.\"\n\nconst restoreDraftRetainedListeners = new Set<() => void>()\nexport function onRestoreDraftRetained(listener: () => void): () => void {\n  restoreDraftRetainedListeners.add(listener)\n  return () => { restoreDraftRetainedListeners.delete(listener) }\n}\nexport function notifyRestoreDraftRetained(): void {\n  for (const listener of Array.from(restoreDraftRetainedListeners)) {\n    try { listener() } catch { /* a listener never breaks the restore path */ }\n  }\n}",
+      "export const RESTORED_RELOADING_NOTICE = 'Version restored. Your deck is reloading onto it: wait for it before editing.'",
+      'studio-version-history-v2:d2-notice-pubsub',
+    ],
+    [
+      "export type RestoreSendResult = { ok: true; pendingDraftRetained?: boolean } | { ok: false; message: string; unconfirmed?: boolean }\nexport type RestoreOutcome =\n  | { ok: true; pendingDraftRetained?: boolean }\n  | { ok: false; stage: 'save' | 'restore' | 'unconfirmed'; message: string }",
+      "export type RestoreSendResult = { ok: true } | { ok: false; message: string; unconfirmed?: boolean }\nexport type RestoreOutcome =\n  | { ok: true }\n  | { ok: false; stage: 'save' | 'restore' | 'unconfirmed'; message: string }",
+      'studio-version-history-v2:d2-types',
+    ],
+    [
+      "  return ack.then(\n    (reply: unknown): RestoreSendResult => {\n      const retained = Boolean(\n        reply && typeof reply === 'object' && (reply as { pendingDraftRetained?: unknown }).pendingDraftRetained === true,\n      )\n      return retained ? { ok: true, pendingDraftRetained: true } : { ok: true }\n    },\n    (error: unknown): RestoreSendResult => {",
+      "  return ack.then(\n    (): RestoreSendResult => ({ ok: true }),\n    (error: unknown): RestoreSendResult => {",
+      'studio-version-history-v2:d2-ack',
+    ],
+    [
+      "  if (sent && sent.ok === true) return sent.pendingDraftRetained ? { ok: true, pendingDraftRetained: true } : { ok: true }",
+      "  if (sent && sent.ok === true) return { ok: true }",
+      'studio-version-history-v2:d2-safely',
+    ],
+  ],
+  'components/version-history-panel-v2.tsx': [
+    [
+      "  RESTORE_UNCONFIRMED_MESSAGE,\n  RESTORED_DRAFT_RETAINED_NOTICE,\n  RESTORED_NOTICE,\n  RESTORED_RELOADING_NOTICE,\n  VERSION_HISTORY_FAILED_MESSAGE,\n  VERSION_HISTORY_FETCH_TIMEOUT_MS,\n  VERSION_PAGE_SIZE,\n  VERSION_RESTORE_TIMEOUT_MS,\n  findPreRestoreBackup,\n  formatVersionTime,\n  getVersionHistoryRequest,\n  notifyRestoreDraftRetained,\n  parseVersionHistoryReply,",
+      "  RESTORE_UNCONFIRMED_MESSAGE,\n  RESTORED_NOTICE,\n  RESTORED_RELOADING_NOTICE,\n  VERSION_HISTORY_FAILED_MESSAGE,\n  VERSION_HISTORY_FETCH_TIMEOUT_MS,\n  VERSION_PAGE_SIZE,\n  VERSION_RESTORE_TIMEOUT_MS,\n  findPreRestoreBackup,\n  formatVersionTime,\n  getVersionHistoryRequest,\n  parseVersionHistoryReply,",
+      'version-history-panel-v2:d2-import',
+    ],
+    [
+      "    reportDeckChange('slide') // other tabs on this deck hear about it (no-op unless NEXT_PUBLIC_STUDIO_DECK_CHANGED_NOTICE)\n    if (outcome.pendingDraftRetained) {\n      notifyRestoreDraftRetained()\n      setNotice(RESTORED_DRAFT_RETAINED_NOTICE)\n      return\n    }\n    restoreCheckRef.current = { before, versionId }",
+      "    reportDeckChange('slide') // other tabs on this deck hear about it (no-op unless NEXT_PUBLIC_STUDIO_DECK_CHANGED_NOTICE)\n    restoreCheckRef.current = { before, versionId }",
+      'version-history-panel-v2:d2-runRestore',
+    ],
+  ],
+}
+
+export function stripVersionCheck060D2Idempotent(relPath, text) {
+  if (typeof text !== 'string') return text
+  const pairs = VERSION_CHECK_060_D2_PAIRS[relPath]
+  if (!pairs) return text
+  const counts = pairs.map(([after]) => countOccurrences(text, after))
+  if (counts.every((c) => c === 0)) return text
+  let out = text
+  for (let i = 0; i < pairs.length; i += 1) {
+    const [after, before, label] = pairs[i]
+    assert.equal(counts[i], 1, `stripVersionCheck060D2Idempotent (${relPath} :: ${label}): expected exact 1 match, found ${counts[i]}`)
+    out = replaceExactOnce(out, after, before, `${relPath} :: ${label}`)
+  }
+  return out
+}
+
 export function stripVersionCheck060(relPath, text) {
   const pairs = VERSION_CHECK_060_PAIRS[relPath]
   if (!pairs) return text
-  let out = text
+  let out = stripVersionCheck060D2Idempotent(relPath, text)
   for (const [after, before, label] of pairs) {
     out = replaceExactOnce(out, after, before, `${relPath} :: ${label}`)
   }
@@ -142,13 +232,14 @@ export function stripVersionCheck060(relPath, text) {
 }
 
 /**
- * Exact-once inverse of Piece 060 r2's single CHIEF notice wording line in components/presentation-viewer.tsx
+ * Exact-once inverse of Piece 060 r2's single CHIEF notice wording line + CA2-2564 §D.2 hunks in components/presentation-viewer.tsx
  * back to Piece 060 r1 (e3b918cf), for historical 055-vs-e3b918cf byte-pin comparison only.
  */
 export function stripVersionCheck060R2Notice(relPath, text) {
   if (typeof text !== 'string' || relPath !== VERSION_CHECK_060_VIEWER) return text
+  const preD2 = stripVersionCheck060D2Idempotent(relPath, text)
   return replaceExactOnce(
-    text,
+    preD2,
     "const DECK_CONFLICT_TOAST = {\n  title: 'This deck was updated',\n  description: \"Another change updated this deck. Your last change isn't saved yet. Copy your text, then reload the deck.\",\n  variant: 'destructive' as const,\n}",
     "const DECK_CONFLICT_TOAST = {\n  title: 'This deck was updated',\n  description: 'Another change updated this deck. Your drafts were kept — reload the deck before trying again.',\n  variant: 'destructive' as const,\n}",
     `${relPath} :: 060-r2-chief-notice`,
@@ -157,16 +248,17 @@ export function stripVersionCheck060R2Notice(relPath, text) {
 
 /**
  * Order-independent, base-tolerant helper for historical comparisons only (REPAIR-GEMINI-C L11-18).
- * Peels 055 on components/presentation-viewer.tsx first, calls strict stripVersionCheck060 when 060 is present,
+ * Peels CA2-2564 §D.2 and 055 on components/presentation-viewer.tsx first, calls strict stripVersionCheck060 when 060 is present,
  * no-ops ONLY when 0 after-hunks AND 0 VERSION_CHECK_060_SIGS remain, and throws on partial/duplicate/drifted input.
  */
 export function stripVersionCheck060Later(relPath, text) {
   if (typeof text !== 'string') return text
+  const preD2 = stripVersionCheck060D2Idempotent(relPath, text)
   const pairs = VERSION_CHECK_060_PAIRS[relPath]
-  if (!pairs) return text
+  if (!pairs) return preD2
   const out = relPath === VERSION_CHECK_060_VIEWER
-    ? stripNotesSaveV2055Idempotent(relPath, text)
-    : text
+    ? stripNotesSaveV2055Idempotent(relPath, preD2)
+    : preD2
   let matched = 0
   for (const [after, , label] of pairs) {
     const n = countOccurrences(out, after)
@@ -196,3 +288,5 @@ export function stripVersionCheck060Later(relPath, text) {
   )
   return out
 }
+
+stripVersionCheck060D2Idempotent.stripFirst = true

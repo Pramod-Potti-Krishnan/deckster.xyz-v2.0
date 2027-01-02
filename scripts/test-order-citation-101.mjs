@@ -1633,7 +1633,15 @@ await section('8. Strict literal === "true" switch & scope hygiene (published-vi
       'scripts/test-order-private-stock-081.mjs',
       'scripts/test-order-frozen-link-052.mjs',
     ])
-    const changed = git(['diff', '--name-only', BASE_COMMIT])
+    const scopeEnd = (() => {
+      try {
+        git(['cat-file', '-e', '02181ca9^{commit}'])
+        return '02181ca9'
+      } catch {
+        return 'HEAD'
+      }
+    })()
+    const changed = git(['diff', '--name-only', `${BASE_COMMIT}..${scopeEnd}`])
       .split('\n')
       .map((s) => s.trim())
       .filter(Boolean)

@@ -20,8 +20,10 @@ const {
   VERSION_CHECK_060_BASE_COMMIT,
   VERSION_CHECK_060_FILES,
   VERSION_CHECK_060_PAIRS,
+  VERSION_CHECK_060_D2_PAIRS,
   VERSION_CHECK_060_VIEWER,
   stripVersionCheck060,
+  stripVersionCheck060D2Idempotent,
 } = strip060Mod
 import { stripNotesSaveV2055 } from './studio-055-notes-save-v2-strip.mjs'
 import { BUILD_GUARD_054_PAIRS, stripBuildGuard054, stripBuildGuard054Later } from './studio-054-build-guard-strip.mjs'
@@ -895,9 +897,10 @@ await check('stripVersionCheck060 peels 060 cleanly to 2315f098 and composes wit
       encoding: 'utf8',
       maxBuffer: 1 << 26,
     })
-    const peeled = stripVersionCheck060(rel, stripNotesSaveV2055(rel, readFile(rel)))
+    const pre055 = stripNotesSaveV2055(rel, stripVersionCheck060D2Idempotent(rel, readFile(rel)))
+    const peeled = stripVersionCheck060(rel, pre055)
     assert.equal(peeled, base054, `${rel} peeled of 060 must recover ${repaired054.slice(0, 8)} byte-for-byte`)
-    const edited = `${stripNotesSaveV2055(rel, readFile(rel))}\n// unrelated-edit-sentinel\n`
+    const edited = `${pre055}\n// unrelated-edit-sentinel\n`
     assert.notEqual(stripVersionCheck060(rel, edited), peeled)
     assert.ok(stripVersionCheck060(rel, edited).endsWith('\n// unrelated-edit-sentinel\n'))
     assert.throws(() => stripVersionCheck060(rel, peeled), { code: 'ERR_ASSERTION' })
@@ -913,14 +916,14 @@ await check('stripVersionCheck060 peels 060 cleanly to 2315f098 and composes wit
   })
   const composed = stripBuildGuard054(
     VERSION_CHECK_060_VIEWER,
-    stripVersionCheck060(VERSION_CHECK_060_VIEWER, stripNotesSaveV2055(VERSION_CHECK_060_VIEWER, readFile(VERSION_CHECK_060_VIEWER))),
+    stripVersionCheck060(VERSION_CHECK_060_VIEWER, stripNotesSaveV2055(VERSION_CHECK_060_VIEWER, stripVersionCheck060D2Idempotent(VERSION_CHECK_060_VIEWER, readFile(VERSION_CHECK_060_VIEWER)))),
   )
   assert.equal(composed, baseViewer, 'stripBuildGuard054(stripVersionCheck060(viewer)) must recover ecdeff44')
 })
 
 await check('every hunk in VERSION_CHECK_060_PAIRS throws ERR_ASSERTION on 0-match drift and on 2-match duplication', () => {
   for (const [rel, pairs] of Object.entries(VERSION_CHECK_060_PAIRS)) {
-    const current = readFile(rel)
+    const current = stripVersionCheck060D2Idempotent(rel, readFile(rel))
     for (const [after, _before, label] of pairs) {
       const mid = Math.max(1, Math.floor(after.length / 2))
       const broken = `${after.slice(0, mid)}/*DRIFT*/${after.slice(mid)}`
@@ -929,6 +932,18 @@ await check('every hunk in VERSION_CHECK_060_PAIRS throws ERR_ASSERTION on 0-mat
       assert.throws(() => stripVersionCheck060(rel, drifted), { code: 'ERR_ASSERTION' }, `${rel} :: ${label} drift must fail`)
       const duplicated = `${current}\n${after}`
       assert.throws(() => stripVersionCheck060(rel, duplicated), { code: 'ERR_ASSERTION' }, `${rel} :: ${label} duplicate must fail`)
+    }
+  }
+  for (const [rel, pairs] of Object.entries(VERSION_CHECK_060_D2_PAIRS)) {
+    const raw = readFile(rel)
+    for (const [after, _before, label] of pairs) {
+      const mid = Math.max(1, Math.floor(after.length / 2))
+      const broken = `${after.slice(0, mid)}/*DRIFT*/${after.slice(mid)}`
+      const drifted = raw.replace(after, () => broken)
+      assert.notEqual(drifted, raw, `${rel} :: ${label} D2 drift setup must change text`)
+      assert.throws(() => stripVersionCheck060D2Idempotent(rel, drifted), { code: 'ERR_ASSERTION' }, `${rel} :: ${label} D2 drift must fail`)
+      const duplicated = `${raw}\n${after}`
+      assert.throws(() => stripVersionCheck060D2Idempotent(rel, duplicated), { code: 'ERR_ASSERTION' }, `${rel} :: ${label} D2 duplicate must fail`)
     }
   }
 })
@@ -1623,7 +1638,7 @@ await check('all 12 permutations of stripBuildGuard054Later, stripVersionCheck06
     maxBuffer: 1 << 26,
   })
   const joinedViewer = readFile(VERSION_CHECK_060_VIEWER)
-  const without055Viewer = stripNotesSaveV2055(VERSION_CHECK_060_VIEWER, joinedViewer)
+  const without055Viewer = stripNotesSaveV2055(VERSION_CHECK_060_VIEWER, stripVersionCheck060D2Idempotent(VERSION_CHECK_060_VIEWER, joinedViewer))
 
   const fns = [
     ['054Later', stripBuildGuard054Later],
@@ -1736,6 +1751,7 @@ await check('CA2-2564 §D.2: trusted matching structural success with pendingDra
     })
     await p
     await settle(4)
+    h.noticeStack.root.flush()
 
     assert.equal(h.postedMessages.length, 1, `${label}: zero duplicate retry commands`)
     assert.equal(h.currentSlide, startSlide, `${label}: must NOT navigate while draft retained`)
@@ -1765,7 +1781,7 @@ await check('CA2-2564 §D.2: trusted matching structural success with pendingDra
     h.noticeStack.findPart('reload').props.onClick()
     h.noticeStack.root.flush()
     assert.equal(h.noticeStack.reloads, 0, `${label}: first Reload click asks confirmation before dropping draft`)
-    h.noticeStack.findPart('confirm-reload').props.onClick()
+    h.noticeStack.findPart('reload-anyway').props.onClick()
     h.noticeStack.root.flush()
     assert.equal(h.noticeStack.reloads, 1, `${label}: explicit confirmed reload succeeds after copying`)
     h.cleanup()
@@ -1950,7 +1966,7 @@ await check('CA2-2564 §D.2: trusted matching structural success with pendingDra
     noticeStack.findPart('reload').props.onClick()
     noticeStack.root.flush()
     assert.equal(noticeStack.reloads, 0, 'restore path: Reload deck asks confirmation first')
-    noticeStack.findPart('confirm-reload').props.onClick()
+    noticeStack.findPart('reload-anyway').props.onClick()
     noticeStack.root.flush()
     assert.equal(noticeStack.reloads, 1, 'restore path: explicit confirmed reload works after copying')
 

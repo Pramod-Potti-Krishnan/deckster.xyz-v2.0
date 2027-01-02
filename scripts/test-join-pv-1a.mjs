@@ -12,6 +12,8 @@ import vm from 'node:vm'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { stripCostOwner048 } from './studio-048-cost-owner-strip.mjs'
+import { stripCloseDeck058Later } from './studio-058-delete-deck-strip.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const nodeRequire = createRequire(path.join(ROOT, 'package.json'))
@@ -904,7 +906,12 @@ await section('1. Switch discipline, zero new imports, untouched 081 boundaries,
   for (const [rel, expectedSha] of Object.entries(SINGLE_PIECE_FILES)) {
     if (!hasCommit(expectedSha)) continue
     const expectedContent = readAt(expectedSha, rel)
-    const actualContent = read(rel)
+    let actualContent = read(rel)
+    if (rel === 'app/api/narration/voice/sample/[voiceId]/route.ts') {
+      actualContent = stripCostOwner048(rel, actualContent)
+    } else if (rel === 'app/api/publish/route.ts' || rel === 'app/api/publish/[slug]/route.ts') {
+      actualContent = stripCloseDeck058Later(rel, actualContent)
+    }
     eq(actualContent, expectedContent, `single-piece file ${rel} must be byte-identical to ${expectedSha.slice(0, 8)}`)
   }
 

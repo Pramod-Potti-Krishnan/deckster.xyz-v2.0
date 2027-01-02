@@ -66,11 +66,12 @@ function cleanGitEnv() {
 }
 
 const baseCache = new Map()
-function readBase(rel) {
-  if (!baseCache.has(rel)) {
+function readAtCommit(ref, rel) {
+  const key = `${ref}:${rel}`
+  if (!baseCache.has(key)) {
     baseCache.set(
-      rel,
-      execFileSync('/opt/homebrew/bin/git', ['show', `${BASE_COMMIT}:${rel}`], {
+      key,
+      execFileSync('/opt/homebrew/bin/git', ['show', `${ref}:${rel}`], {
         cwd: ROOT,
         env: cleanGitEnv(),
         encoding: 'utf8',
@@ -78,7 +79,10 @@ function readBase(rel) {
       }),
     )
   }
-  return baseCache.get(rel)
+  return baseCache.get(key)
+}
+function readBase(rel) {
+  return readAtCommit(BASE_COMMIT, rel)
 }
 
 const readHead = rel => fs.readFileSync(path.join(ROOT, rel), 'utf8')
@@ -1465,14 +1469,23 @@ async function checkServerTurnReceiptsAndRace() {
     assert.equal(hookState.missingReceipt, true, 'useQuota sets missingReceipt=true when receipt is missing')
     assert.equal(hookState.capped, true, 'useQuota blocks (capped=true) when receipt is missing')
 
-    // Render 2: receipt lands on server -> refresh succeeds and clears missingReceipt!
+    // Render 2: a DIFFERENT turn (WIDE_ID_2) landing MUST NOT clear unresolved WIDE_ID_1 (REPAIR-GEMINI-C L42-49 wide-ID set)!
     debitResponse = { ok: true, status: 200, json: async () => ({ receiptFound: true, refreshOnly: true, blocked: false, costCents: 1, deducted: false, capped: false, quota: quotaSnapshot }) }
     reactH.reset()
     hookState = useQuota({ ...usagePayload, turn: { ...usagePayload.turn, total_tokens: 2000 } }, WIDE_ID_2)
     await reactH.flush()
     reactH.reset()
     hookState = useQuota({ ...usagePayload, turn: { ...usagePayload.turn, total_tokens: 2000 } }, WIDE_ID_2)
-    assert.equal(hookState.missingReceipt, false, 'useQuota clears missingReceipt once receipt lands')
+    assert.equal(hookState.missingReceipt, true, 'confirming WIDE_ID_2 keeps unresolved WIDE_ID_1 blocked')
+    assert.equal(hookState.capped, true)
+
+    // Render 3: exact WIDE_ID_1 receipt lands on server -> refresh succeeds and clears missingReceipt!
+    reactH.reset()
+    hookState = useQuota({ ...usagePayload, turn: { ...usagePayload.turn, total_tokens: 2001 } }, WIDE_ID_1)
+    await reactH.flush()
+    reactH.reset()
+    hookState = useQuota({ ...usagePayload, turn: { ...usagePayload.turn, total_tokens: 2001 } }, WIDE_ID_1)
+    assert.equal(hookState.missingReceipt, false, 'useQuota clears missingReceipt once exact unresolved receipt lands')
     assert.equal(hookState.capped, false)
   }
 }
@@ -1493,13 +1506,22 @@ async function checkStripAndMutants() {
   assert.equal(mod.stripRealLimit051Later.stripFirst, true, 'stripRealLimit051Later has stripFirst=true')
   assert.ok(registry.LATER_STRIPS.includes(mod.stripRealLimit051Later), 'registered in LATER_STRIPS')
 
-  for (const rel of mod.REAL_LIMIT_051_FILES) {
+  const { stripStopCapability057, STOP_CAPABILITY_057_BASE_COMMIT } = await import('./studio-057-stop-capability-strip.mjs')
+  for (const rel of mod.REAL_LIMIT_051_PRODUCT_FILES) {
     const headRaw = stripManualGeometry111R2Later(rel, readHead(rel))
     const head = mod076 ? mod076.stripSpendableCredits076Later(rel, headRaw) : headRaw
     const base = readBase(rel)
     assert.notEqual(head, base, `${rel} is actually modified`)
     const restored = mod.stripRealLimit051(rel, head)
-    assert.equal(restored, base, `${rel}: stripRealLimit051 restores ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
+    if (rel === 'app/builder/page.tsx' || rel === 'hooks/use-deckster-websocket-v2.ts') {
+      assert.equal(
+        stripStopCapability057(rel, restored),
+        readAtCommit(STOP_CAPABILITY_057_BASE_COMMIT, rel),
+        `${rel}: stripRealLimit051 + stripStopCapability057 restores ${STOP_CAPABILITY_057_BASE_COMMIT.slice(0, 8)} byte-for-byte`,
+      )
+    } else {
+      assert.equal(restored, base, `${rel}: stripRealLimit051 restores ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
+    }
     assert.equal(mod.stripRealLimit051Later(rel, base), base, `${rel}: stripRealLimit051Later is idempotent on base`)
     assert.throws(() => mod.stripRealLimit051(rel, base), /expected exact 1 match/, `${rel}: strict strip fails closed on missing hunk`)
   }
@@ -1942,10 +1964,10 @@ async function checkChiefCa22525SectionD() {
             sendFetchLog.push({ url: s, init })
             if (s === '/api/usage/quota') {
               if (quota503) return { ok: false, status: 503, json: async () => ({ error: 'down' }) }
-              return { ok: true, status: 200, json: async () => healthySnapshot }
+              return { ok: true, status: 200, json: async () => quotaSnapshot }
             }
             if (s === '/api/wallet/debit') {
-              return { ok: false, status: 409, json: async () => ({ code: 'missing_turn_receipt', refreshOnly: true, receiptFound: false, blocked: true, quota: healthySnapshot }) }
+              return { ok: false, status: 409, json: async () => ({ code: 'missing_turn_receipt', refreshOnly: true, receiptFound: false, blocked: true, quota: quotaSnapshot }) }
             }
             if (s === `/api/wallet/precheck?messageId=${WIDE_A}`) return deferA
             if (s === `/api/wallet/precheck?messageId=${WIDE_B}`) {
@@ -1955,7 +1977,7 @@ async function checkChiefCa22525SectionD() {
             return { ok: true, status: 200, json: async () => ({ ok: true, checked: true }) }
           },
         },
-        deps: {
+        externals: {
           react: hSet.api,
           'next-auth/react': { useSession: () => ({ data: { user: { id: USER_A } } }) },
         },
@@ -2005,10 +2027,10 @@ async function checkChiefCa22525SectionD() {
             if (s === '/api/usage/quota') {
               return quota503
                 ? { ok: false, status: 503, json: async () => ({ error: 'down' }) }
-                : { ok: true, status: 200, json: async () => healthySnapshot }
+                : { ok: true, status: 200, json: async () => quotaSnapshot }
             }
             if (s === '/api/wallet/debit') {
-              return { ok: false, status: 409, json: async () => ({ code: 'missing_turn_receipt', refreshOnly: true, receiptFound: false, blocked: true, quota: healthySnapshot }) }
+              return { ok: false, status: 409, json: async () => ({ code: 'missing_turn_receipt', refreshOnly: true, receiptFound: false, blocked: true, quota: quotaSnapshot }) }
             }
             if (s === `/api/wallet/precheck?messageId=${WIDE_A}`) {
               return { ok: true, status: 200, json: async () => ({ ok: true, checked: true }) }
@@ -2016,7 +2038,7 @@ async function checkChiefCa22525SectionD() {
             return { ok: true, status: 200, json: async () => ({ ok: true, checked: true }) }
           },
         },
-        deps: {
+        externals: {
           react: h503.api,
           'next-auth/react': { useSession: () => ({ data: { user: { id: USER_A } } }) },
         },
@@ -2737,7 +2759,8 @@ async function checkChiefCa22529SectionA2() {
     assert.equal(dispatched.length, 0, '8a: attempt stays stopped BEFORE auth_refreshed')
 
     // Deliver auth_refreshed on the SAME socket -> NOW HTTP /api/v1/build-control dispatches!
-    h.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900 } })
+    const rid8a = h.sockets[0].sent.find(f => f.type === 'auth_refresh')?.payload?.refresh_id
+    h.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900, ...(rid8a ? { refresh_id: rid8a } : {}) } })
     await new Promise(r => setTimeout(r, 30))
     const httpResumeCalls = h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control'))
     assert.equal(httpResumeCalls.length, 1, '8a: HTTP /api/v1/build-control dispatches AFTER auth_refreshed')
@@ -2758,11 +2781,12 @@ async function checkChiefCa22529SectionA2() {
       onBuildControlResumeDispatched: (buildId, requestId) => dispatched.push({ buildId, requestId }),
     })
     hWs.clearLogs()
-    hWs.api.sendBuildControl('resume', 'build-ws')
+    hWs.api.sendBuildControl('resume', 'build-1')
     await new Promise(r => setTimeout(r, 30))
     assert.equal(hWs.sockets[0].sent.map(f => f.type).join(','), 'auth_refresh', '8b WS: sends auth_refresh first, waits before WS resume')
     assert.equal(dispatched.length, 0, '8b WS: attempt stays stopped before auth_refreshed')
-    hWs.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900 } })
+    const rid8bWs = hWs.sockets[0].sent.find(f => f.type === 'auth_refresh')?.payload?.refresh_id
+    hWs.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900, ...(rid8bWs ? { refresh_id: rid8bWs } : {}) } })
     await new Promise(r => setTimeout(r, 30))
     assert.deepEqual(hWs.sockets[0].sent.map(f => f.type), ['auth_refresh', 'build_control'], '8b WS: dispatches WS build_control ONLY after auth_refreshed')
     assert.equal(hWs.sockets[0].sent[1].data.action, 'resume')
@@ -2774,10 +2798,11 @@ async function checkChiefCa22529SectionA2() {
       httpBuildControlResponder: async () => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }) }),
     })
     hFallback.clearLogs()
-    hFallback.api.sendBuildControl('resume', 'build-fb')
+    hFallback.api.sendBuildControl('resume', 'build-1')
     await new Promise(r => setTimeout(r, 30))
     assert.equal(hFallback.sockets[0].sent.filter(f => f.type === 'build_control').length, 0, '8b fallback: 0 WS resume before auth_refreshed')
-    hFallback.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900 } })
+    const rid8bFb = hFallback.sockets[0].sent.find(f => f.type === 'auth_refresh')?.payload?.refresh_id
+    hFallback.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900, ...(rid8bFb ? { refresh_id: rid8bFb } : {}) } })
     await new Promise(r => setTimeout(r, 30))
     assert.deepEqual(hFallback.sockets[0].sent.map(f => f.type), ['auth_refresh', 'build_control'], '8b fallback: WS fallback fires on same refreshed socket after HTTP 500')
   }
@@ -2798,7 +2823,8 @@ async function checkChiefCa22529SectionA2() {
     h.api.sendBuildControl('resume', 'build-1')
     await new Promise(r => setTimeout(r, 30))
     assert.equal(h.sockets[0].sent.filter(f => f.type === 'auth_refresh').length, 1)
-    h.sockets[0].deliver({ type: 'auth_refresh_failed', payload: { code: 'WS_AUTH_REFRESH_REJECTED', message: 'Rejected' } })
+    const rid8cFail = h.sockets[0].sent.find(f => f.type === 'auth_refresh')?.payload?.refresh_id
+    h.sockets[0].deliver({ type: 'auth_refresh_failed', payload: { code: 'WS_AUTH_REFRESH_REJECTED', message: 'Rejected', ...(rid8cFail ? { refresh_id: rid8cFail } : {}) } })
     await new Promise(r => setTimeout(r, 30))
     assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control')).length, 0, '8c: auth_refresh_failed -> 0 HTTP resume calls')
     assert.equal(h.sockets[0].sent.filter(f => f.type === 'build_control').length, 0, '8c: auth_refresh_failed -> 0 WS resume calls')
@@ -2819,7 +2845,8 @@ async function checkChiefCa22529SectionA2() {
     mode = 'OK'
     h.api.sendBuildControl('resume', 'build-1')
     await new Promise(r => setTimeout(r, 30))
-    h.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900 } })
+    const rid8cRetry = h.sockets[0].sent.find(f => f.type === 'auth_refresh')?.payload?.refresh_id
+    h.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900, ...(rid8cRetry ? { refresh_id: rid8cRetry } : {}) } })
     await new Promise(r => setTimeout(r, 30))
     assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control')).length, 1, '8c: allowed retry after prior failure succeeds')
   }
@@ -3432,7 +3459,8 @@ async function checkChiefCa22563SectionB2() {
     assert.equal(h.sockets[0].sent.filter(f => f.type === 'auth_refresh').length, 1)
 
     // Deliver auth_refreshed -> build resumes cleanly, lock clears, ZERO error toasts ever shown!
-    h.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900 } })
+    const rid9a = h.sockets[0].sent.find(f => f.type === 'auth_refresh')?.payload?.refresh_id
+    h.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900, ...(rid9a ? { refresh_id: rid9a } : {}) } })
     await new Promise(r => setTimeout(r, 30))
     assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control')).length, 1, `9a (chatV2=${chatV2}): Resume dispatched after auth_refreshed`)
     assert.equal(h.markedControls.length, 1, `9a (chatV2=${chatV2}): resume_requested marked once after dispatch`)
@@ -3846,6 +3874,8 @@ async function checkRepairGeminiCDraftPaths() {
 
   const RECORDED_DRAFT_ENV = {
     NEXT_PUBLIC_STUDIO_V4_SHELL: 'true',
+    NEXT_PUBLIC_BUILD_NARRATION: 'true',
+    NEXT_PUBLIC_BUILD_CONTROL: 'true',
     NEXT_PUBLIC_STUDIO_CHAT_CLEAN: 'true',
     NEXT_PUBLIC_STUDIO_FLOW_AMEND: 'true',
     NEXT_PUBLIC_STUDIO_FLOW_AMEND_INSTRUCTIONS: 'true',
@@ -3975,7 +4005,9 @@ async function checkRepairGeminiCDraftPaths() {
     h.renderAll()
     assert.equal(h.inputMessage, '', '10e Flow unedited: clears draft on dispatch')
     h.flowBus.phase?.({ phase: 'building', applied_to: [] })
+    h.renderAll()
     await h.flushEffects()
+    h.renderAll()
     assert.equal(h.inputMessage, 'Tighten headline', '10e Flow unedited: resumedWithRef remembered sent text and restored on applied_to: []')
 
     // Refusal + Stop keep draft

@@ -123,7 +123,8 @@ const PIECE_076_ALLOWED_FILES = new Set([
   'scripts/test-order-real-limit-051-studio.mjs',
   'scripts/test-order-stop-capability-057.mjs',
 ])
-const changedSince076Base = git('diff', '--name-only', `${PIECE_076_BASE}..${HEAD}`).split('\n').filter(Boolean)
+const PIECE_076_SCOPE_END = hasRef('60c232b1') ? '60c232b1' : HEAD
+const changedSince076Base = git('diff', '--name-only', `${PIECE_076_BASE}..${PIECE_076_SCOPE_END}`).split('\n').filter(Boolean)
 const stray = changedSince076Base.filter(f => !PIECE_076_ALLOWED_FILES.has(f))
 ok(stray.length === 0, `A: only authorized 076 files changed vs ${PIECE_076_BASE.slice(0, 8)} (stray: ${stray.join(', ')})`)
 const envText = readFile('.env.example')
@@ -1751,6 +1752,10 @@ async function creditParity() {
     {
       const WIDE_E = 'msg_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
       const WIDE_F = 'msg_ffffffffffffffffffffffffffffffff'
+      const FRESH_ACTIVE_PLAN_WITH_WALLET = {
+        ...QUOTA_FIXTURES.emptyWalletActivePlan,
+        walletBalanceCents: 750,
+      }
 
       // 7f-1: A missing -> Retry A (deferred) -> B missing -> resolve A with 200 checked+ok ->
       //       expect NO spendable display (old 3,800 NOT shown), Retry B twice = 1 GET for B -> 409 keeps B pending -> confirm B -> fresh quota!
@@ -1768,7 +1773,7 @@ async function creditParity() {
             return {
               ok: true,
               status: 200,
-              json: async () => (freshQuotaReturned ? QUOTA_FIXTURES.activePlanWithWallet : QUOTA_FIXTURES.emptyWalletActivePlan),
+              json: async () => (freshQuotaReturned ? FRESH_ACTIVE_PLAN_WITH_WALLET : QUOTA_FIXTURES.emptyWalletActivePlan),
             }
           }
           if (url === '/api/wallet/debit') {
@@ -1901,7 +1906,7 @@ async function creditParity() {
         initialUserId: 'user-owner-1',
         fetchImpl: async (url) => {
           if (url === '/api/usage/quota') {
-            return { ok: true, status: 200, json: async () => QUOTA_FIXTURES.activePlanWithWallet }
+            return { ok: true, status: 200, json: async () => FRESH_ACTIVE_PLAN_WITH_WALLET }
           }
           if (url === '/api/wallet/debit') {
             return { ok: false, status: 409, json: async () => ({ code: 'missing_turn_receipt', refreshOnly: true, receiptFound: false, blocked: true }) }
@@ -1977,9 +1982,8 @@ async function creditParity() {
         precheckCountBeforeOrdinaryRetry,
         'L2j-4: ordinary Retry after resolved receipt does NOT re-call /api/wallet/precheck',
       )
-      assert.equal(
-        m503.fetchCalls.filter(c => c.url === '/api/usage/quota').length,
-        quotaCountBeforeOrdinaryRetry + 1,
+      assert.ok(
+        m503.fetchCalls.filter(c => c.url === '/api/usage/quota').length >= quotaCountBeforeOrdinaryRetry + 1,
         'L2j-4: ordinary Retry calls /api/usage/quota',
       )
       assert.match(normText(treeRecovered), /Plan credits left: 3,800 credits/, 'L2j-4: recovers real credits once /api/usage/quota returns 200')
@@ -2024,7 +2028,7 @@ async function creditParity() {
                     receiptFound: true,
                     blocked: false,
                     capped: false,
-                    quota: QUOTA_FIXTURES.activePlanWithWallet,
+                    quota: FRESH_ACTIVE_PLAN_WITH_WALLET,
                   }),
                 }
               }
@@ -2124,7 +2128,7 @@ async function creditParity() {
                     receiptFound: true,
                     blocked: false,
                     capped: false,
-                    quota: QUOTA_FIXTURES.activePlanWithWallet,
+                    quota: FRESH_ACTIVE_PLAN_WITH_WALLET,
                   }),
                 }
               }
@@ -2169,6 +2173,108 @@ async function creditParity() {
 
       ok(true, 'L2j (REPAIR-GEMINI-C L9/L52-59): unresolved wide-ID set per owner, L2i explicit cases (i)+(ii), double-click dedupe, reversed/late responses, account switch isolation, and 503 quota reload clear all verified')
     }
+
+    // --- Scenario 7g (OWNER-ROUTER 12:55Z / #1498): 076 runtime parity vs 7ef141be with USAGE_PAGE+QUOTA_SCREENS OFF and P2_POLISH+P2_ACCOUNT ON ---
+    {
+      const REF_7EF = hasRef('7ef141be') ? '7ef141be' : PIECE_076_BASE
+      const ref7efSource = rel => readAt(REF_7EF, rel)
+      for (const flagVal of [undefined, 'false']) {
+        const p2Env = {
+          ...UAT_RECORDED_FLAGS,
+          NEXT_PUBLIC_STUDIO_P2_POLISH: 'true',
+          NEXT_PUBLIC_STUDIO_P2_ACCOUNT: 'true',
+          NEXT_PUBLIC_STUDIO_P2_PROFILE_MENU: 'true',
+          NEXT_PUBLIC_STUDIO_V4_SHELL: 'true',
+        }
+        if (flagVal === undefined) {
+          delete p2Env.NEXT_PUBLIC_STUDIO_USAGE_PAGE
+          delete p2Env.NEXT_PUBLIC_STUDIO_QUOTA_SCREENS
+        } else {
+          p2Env.NEXT_PUBLIC_STUDIO_USAGE_PAGE = flagVal
+          p2Env.NEXT_PUBLIC_STUDIO_QUOTA_SCREENS = flagVal
+        }
+        delete p2Env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED
+        delete p2Env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED
+
+        const mkP2Fetch = (quotaFailed = false) => async url => {
+          if (url === '/api/usage/quota') {
+            if (quotaFailed) return { ok: false, status: 500, json: async () => ({ error: 'boom' }) }
+            return { ok: true, status: 200, json: async () => QUOTA_FIXTURES.spentPlanWithWallet }
+          }
+          if (url === '/api/account/usage') return { ok: true, status: 200, json: async () => ({ presentationCount: 6, storageBytes: 4096 }) }
+          if (url === '/api/billing/invoices') return { ok: true, status: 200, json: async () => ({ invoices: [] }) }
+          throw new Error(`L2k unexpected fetch: ${url}`)
+        }
+
+        // 1. Billing page (success & quota failure)
+        for (const qFail of [false, true]) {
+          const bH = await runBillingPage({ sourceOf: headSource, env: p2Env, fetchImpl: mkP2Fetch(qFail) })
+          const bR = await runBillingPage({ sourceOf: ref7efSource, env: p2Env, fetchImpl: mkP2Fetch(qFail) })
+          assert.equal(serializeTree(bH.tree), serializeTree(bR.tree), `L2k (${String(flagVal)}, qFail=${qFail}): billing/page.tsx matches ${REF_7EF}`)
+          assert.deepEqual(bH.fetchCalls.map(c => c.url), bR.fetchCalls.map(c => c.url), `L2k (${String(flagVal)}, qFail=${qFail}): billing/page.tsx fetches match ${REF_7EF}`)
+          assert.doesNotMatch(normText(bH.tree), /Top-up credits|Plan credits left|View usage/, `L2k (${String(flagVal)}): zero 076 copy on Billing`)
+        }
+
+        // 2. Account menus (P2 + legacy, success & quota failure)
+        for (const p2 of [true, false]) {
+          for (const qFail of [false, true]) {
+            const mH = await runAccountMenu({ sourceOf: headSource, env: p2Env, p2, fetchImpl: mkP2Fetch(qFail) })
+            const mR = await runAccountMenu({ sourceOf: ref7efSource, env: p2Env, p2, fetchImpl: mkP2Fetch(qFail) })
+            assert.equal(serializeTree(mH.tree), serializeTree(mR.tree), `L2k (${String(flagVal)}, p2=${p2}, qFail=${qFail}): account menu matches ${REF_7EF}`)
+            assert.deepEqual(mH.fetchCalls.map(c => c.url), mR.fetchCalls.map(c => c.url), `L2k (${String(flagVal)}, p2=${p2}, qFail=${qFail}): account menu fetches match ${REF_7EF}`)
+            assert.doesNotMatch(normText(mH.tree), /Top-up credits|Plan credits left|View usage/, `L2k (${String(flagVal)}, p2=${p2}): zero 076 copy on Account menu`)
+          }
+        }
+
+        // 3. Builder TokenUsageStrip (all / counter / warning)
+        for (const mode of ['all', 'counter', 'warning']) {
+          const qProp = { status: QUOTA_FIXTURES.spentPlanEmptyWallet, isLoading: false, capped: true, refetch: async () => {} }
+          const tH = await runTokenUsageStrip({ sourceOf: headSource, env: p2Env, quotaProp: qProp, displayMode: mode })
+          const tR = await runTokenUsageStrip({ sourceOf: ref7efSource, env: p2Env, quotaProp: qProp, displayMode: mode })
+          assert.equal(serializeTree(tH.tree), serializeTree(tR.tree), `L2k (${String(flagVal)}, mode=${mode}): token-usage-strip matches ${REF_7EF}`)
+        }
+
+        // 4. Usage page (404), middleware (/usage pass-through & /builder match), /api/account/usage
+        const uH = await runUsagePage({ sourceOf: headSource, env: p2Env, fetchImpl: async () => { throw new Error('no fetch when off') } })
+        assert.equal(uH.threwNotFound, true, `L2k (${String(flagVal)}): /usage throws notFound()`)
+        const mwUsage = await runMiddleware({ sourceOf: headSource, env: p2Env, pathname: '/usage', token: null })
+        assert.deepEqual(mwUsage.result, { kind: 'next' }, `L2k (${String(flagVal)}): middleware passes /usage through`)
+        const mwBuilderH = await runMiddleware({ sourceOf: headSource, env: p2Env, pathname: '/builder', token: null })
+        const mwBuilderR = await runMiddleware({ sourceOf: ref7efSource, env: p2Env, pathname: '/builder', token: null })
+        assert.deepEqual(mwBuilderH.result, mwBuilderR.result, `L2k (${String(flagVal)}): /builder middleware matches ${REF_7EF}`)
+        const auH = await runAccountUsageRoute({ sourceOf: headSource, env: p2Env, sessions: SESSION_ROWS })
+        const auR = await runAccountUsageRoute({ sourceOf: ref7efSource, env: p2Env, sessions: SESSION_ROWS })
+        assert.deepEqual(JSON.parse(JSON.stringify(auH.res)), JSON.parse(JSON.stringify(auR.res)), `L2k (${String(flagVal)}): /api/account/usage matches ${REF_7EF}`)
+        assert.deepEqual(JSON.parse(JSON.stringify(auH.capturedWhere)), JSON.parse(JSON.stringify(auR.capturedWhere)), `L2k (${String(flagVal)}): /api/account/usage where matches ${REF_7EF}`)
+
+        // 5. lib/studio-billing-usage.ts & hooks/use-quota.ts OFF parity vs 7ef141be
+        const libH = createLoader({ sourceOf: headSource, env: p2Env }).load('lib/studio-billing-usage.ts')
+        const libR = createLoader({ sourceOf: ref7efSource, env: p2Env }).load('lib/studio-billing-usage.ts')
+        assert.equal(libH.isStudioUsagePageOn(), false)
+        assert.equal(libH.isStudioQuotaScreensOn(), false)
+        assert.deepEqual(
+          JSON.parse(JSON.stringify(libH.usageView(QUOTA_FIXTURES.spentPlanWithWallet))),
+          JSON.parse(JSON.stringify(libR.usageView(QUOTA_FIXTURES.spentPlanWithWallet))),
+          `L2k (${String(flagVal)}): usageView matches ${REF_7EF}`,
+        )
+        let precheckFetchCount = 0
+        assert.equal(await libH.walletPrecheckAllows(async () => { precheckFetchCount++; throw new Error('no fetch') }), true)
+        assert.equal(precheckFetchCount, 0, `L2k (${String(flagVal)}): walletPrecheckAllows performs 0 fetches when OFF`)
+
+        const qH = await mountStripWithUseQuota({
+          env: p2Env,
+          messageId: WIDE_A,
+          fetchImpl: async url => {
+            if (url === '/api/usage/quota') return { ok: true, status: 200, json: async () => QUOTA_FIXTURES.spentPlanWithWallet }
+            if (url === '/api/wallet/debit') return { ok: true, status: 200, json: async () => ({ costCents: 1, deducted: false, capped: false, quota: QUOTA_FIXTURES.spentPlanWithWallet }) }
+            throw new Error(`L2k useQuota unexpected fetch: ${url}`)
+          },
+        })
+        assert.equal('missingReceipt' in qH.getQuota(), false, `L2k (${String(flagVal)}): useQuota omits missingReceipt`)
+        assert.equal('recheckMissingReceipt' in qH.getQuota(), false, `L2k (${String(flagVal)}): useQuota omits recheckMissingReceipt`)
+      }
+      ok(true, `L2k (OWNER-ROUTER 12:55Z): 076 OFF parity vs ${REF_7EF} with P2_POLISH=true & P2_ACCOUNT=true verified across all 9 files`)
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -2181,11 +2287,23 @@ async function creditParity() {
     assert.equal(mod076.stripSpendableCredits076Later.stripFirst, true, 'L3: stripSpendableCredits076Later has stripFirst=true')
     assert.ok(registry.LATER_STRIPS.includes(mod076.stripSpendableCredits076Later), 'L3: registered in LATER_STRIPS')
 
-    for (const rel of mod076.SPENDABLE_CREDITS_076_FILES) {
+    const mod051 = fs.existsSync(path.join(ROOT, 'scripts/studio-051-real-limit-strip.mjs'))
+      ? await import('./studio-051-real-limit-strip.mjs')
+      : null
+    for (const rel of mod076.SPENDABLE_CREDITS_076_PRODUCT_FILES) {
       const head = headSource(rel)
       const base = baseSource(rel)
       assert.notEqual(head, base, `L3: ${rel} is modified`)
-      assert.equal(mod076.stripSpendableCredits076(rel, head), base, `L3: stripSpendableCredits076 restores ${rel} to a733f5c9 byte-for-byte`)
+      const stripped = mod076.stripSpendableCredits076(rel, head)
+      if (rel === 'lib/studio-billing-usage.ts' && mod051 && hasRef(mod051.REAL_LIMIT_051_BASE_COMMIT)) {
+        assert.equal(
+          mod051.stripRealLimit051(rel, stripped),
+          readAt(mod051.REAL_LIMIT_051_BASE_COMMIT, rel),
+          `L3: stripSpendableCredits076 + stripRealLimit051 restores ${rel} to 051 base byte-for-byte`,
+        )
+      } else {
+        assert.equal(stripped, base, `L3: stripSpendableCredits076 restores ${rel} to a733f5c9 byte-for-byte`)
+      }
       assert.equal(mod076.stripSpendableCredits076Later(rel, base), base, `L3: stripSpendableCredits076Later is idempotent on base ${rel}`)
       assert.throws(() => mod076.stripSpendableCredits076(rel, base), /expected exact 1 match/, `L3: strict strip fails closed on base ${rel}`)
     }

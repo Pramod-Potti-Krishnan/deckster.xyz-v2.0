@@ -252,6 +252,7 @@ function evaluatePageStopLogic(pageSrc, chatCleanMod, agentWireMod, {
         wsStopSettledNoActiveBuild, agentRun, features, chatCleanNotes, sendBuildControl, markNarrationControl, toast,
         flowBus, setInputMessage, inputMessage, finalPresentationUrl, effectivePresentationUrl,
         isBlankPresentation, activeVersion, handleNewChatWrapped,
+        resumeCheckPending, pendingResumeDraftRef, pendingResumeMetaRef,
       } = ctx;
       ${fragment}
       const bannerElement = studioTerminalStop ? (${bannerJsx}) : null;
@@ -303,6 +304,9 @@ function evaluatePageStopLogic(pageSrc, chatCleanMod, agentWireMod, {
     isBlankPresentation,
     activeVersion,
     handleNewChatWrapped: () => { newChatCalls.push(true) },
+    resumeCheckPending: false,
+    pendingResumeDraftRef: { current: null },
+    pendingResumeMetaRef: { current: null },
   })
   return {
     ...res,
@@ -1898,6 +1902,8 @@ check('4n. S-R2-3: session switch via options.existingSessionId resets stopCapab
         clearReconnectStabilityTimer, reconnectPausedForOfflineRef, setReconnectStatus,
         manualDisconnectRef, connectionDesiredRef, stopHeartbeat, setState,
         pendingSessionReconnectRef, COMPOSER_LIBRARY_ENABLED, stopCapabilityRef,
+        resumeAuthRefreshNonceRef, resumeAuthRefreshInFlightNonceRef, resumePrecheckAbortRef,
+        setResumeChecking, settleAuthRefreshAckWaiters,
       } = ctx;
       ${effBody}
       return { stopCapAfterSwitch: stopCapabilityRef.current, reduceStopCapabilityFrame };
@@ -1943,6 +1949,11 @@ check('4n. S-R2-3: session switch via options.existingSessionId resets stopCapab
     pendingSessionReconnectRef: { current: null },
     COMPOSER_LIBRARY_ENABLED: false,
     stopCapabilityRef,
+    resumeAuthRefreshNonceRef: { current: 0 },
+    resumeAuthRefreshInFlightNonceRef: { current: null },
+    resumePrecheckAbortRef: { current: null },
+    setResumeChecking: () => {},
+    settleAuthRefreshAckWaiters: () => {},
   })
 
   // Session A's buildId/canResume MUST be synchronously cleared on switch to Session B!
@@ -2086,7 +2097,7 @@ check('6. stripStopCapability057 recovers b75fbe88 byte-for-byte, base-tolerant 
   assert.ok(LATER_STRIPS.includes(stripStopCapability057Later), 'LATER_STRIPS registers stripStopCapability057Later')
   assert.equal(stripStopCapability057Later.stripFirst, true, 'stripStopCapability057Later runs stripFirst')
 
-  for (const rel of STOP_CAPABILITY_057_FILES) {
+  for (const rel of STOP_CAPABILITY_057_PRODUCT_FILES) {
     const cur = stripRealLimit051Later(rel, stripManualGeometry111R2Later(rel, stripSpendableCredits076Later(rel, stripCloseDeck058Later(rel, readFile(rel)))))
     const base = gitShow(BASE_COMMIT, rel)
     const peeled = stripStopCapability057(rel, cur)

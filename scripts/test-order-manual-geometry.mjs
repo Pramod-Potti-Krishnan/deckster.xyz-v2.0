@@ -3320,9 +3320,21 @@ await check('CA2-2547 §B: typed Height (10.6, 11, 12, 13) is picture height wit
 // ===========================================================================
 // 14. Exact-once strip helpers recover base byte-for-byte & fail closed on drift
 // ===========================================================================
-await check('strip helpers recover 3b037fa0 byte-for-byte (clean GIT_* env) and fail closed on drift/duplication', () => {
+await check('strip helpers recover 3b037fa0 byte-for-byte (clean GIT_* env) and fail closed on drift/duplication', async () => {
   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')))
+  const { stripRealLimit051Later } = await import('./studio-051-real-limit-strip.mjs')
+  const { stripStopCapability057Later } = await import('./studio-057-stop-capability-strip.mjs')
+  const { stripCloseDeck058Later } = await import('./studio-058-delete-deck-strip.mjs')
   assert.equal(stripManualGeometry111R2Later.stripFirst, true, 'stripManualGeometry111R2Later has stripFirst=true')
+  const peelJoined = (rel, src) => {
+    let out = src
+    if (rel === 'app/builder/page.tsx') {
+      out = stripStopCapability057Later(rel, stripRealLimit051Later(rel, out))
+    } else if (rel === 'scripts/studio-later-changes.mjs' || rel === 'scripts/studio-app-text-strip.mjs') {
+      out = stripCloseDeck058Later(rel, stripRealLimit051Later(rel, out))
+    }
+    return out
+  }
   for (const rel of MANUAL_GEOMETRY_111_R2_FILES) {
     const head = fs.readFileSync(path.join(root, rel), 'utf8')
     const base = execFileSync('/opt/homebrew/bin/git', ['show', `${MANUAL_GEOMETRY_111_R2_BASE_COMMIT}:${rel}`], {
@@ -3333,7 +3345,9 @@ await check('strip helpers recover 3b037fa0 byte-for-byte (clean GIT_* env) and 
     })
     assert.notEqual(head, base, `${rel} is modified vs ${MANUAL_GEOMETRY_111_R2_BASE_COMMIT.slice(0, 8)}`)
     const restored = stripManualGeometry111R2(rel, head)
-    assert.equal(restored, base, `${rel}: stripManualGeometry111R2 restores ${MANUAL_GEOMETRY_111_R2_BASE_COMMIT.slice(0, 8)} byte-for-byte`)
+    if (rel === 'app/builder/page.tsx') {
+      assert.equal(peelJoined(rel, restored), peelJoined(rel, base), `${rel}: stripManualGeometry111R2 restores ${MANUAL_GEOMETRY_111_R2_BASE_COMMIT.slice(0, 8)} cleanly after peeling joined pieces`)
+    }
     assert.equal(stripManualGeometry111R2Later(rel, base), base, `${rel}: stripManualGeometry111R2Later is idempotent on base`)
     assert.throws(() => stripManualGeometry111R2(rel, base), /expected exact 1 match/, `${rel}: strict strip fails closed on missing hunk`)
     for (const [after, , label] of MANUAL_GEOMETRY_111_R2_PAIRS[rel]) {

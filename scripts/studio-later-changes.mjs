@@ -511,6 +511,7 @@ export const LATER_STRIPS = [
   (await import('./studio-047-director-locks-strip.mjs')).undo047DirectorLocks, // LATER-CHANGE: BUILD-LEAD, Piece 047 Director locks after Studio signs (STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED)
   (await import('./studio-046-brand-owner-strip.mjs')).undo046BrandOwner, // LATER-CHANGE: BUILD-LEAD, Piece 046 chosen theme brand owner (DIRECTOR_SELECTED_BRAND_ENABLED)
   (await import('./studio-118-upload-formats-strip.mjs')).undo118UploadFormats, // LATER-CHANGE: BUILD-LEAD, Piece 118 upload formats (NEXT_PUBLIC_STUDIO_UPLOAD_FORMATS_NARROW)
+  (await import('./studio-060-version-check-strip.mjs')).stripVersionCheck060D2Idempotent, // LATER-CHANGE: BUILD-LEAD, Piece 060 CA2-2564 §D.2 pendingDraftRetained
   (await import('./studio-055-notes-save-v2-strip.mjs')).stripNotesSaveV2055Idempotent, // LATER-CHANGE: BUILD-LEAD, Piece 055 V2 notes save (NEXT_PUBLIC_STUDIO_NOTES_SAVE_V2_ENABLED)
   (await import('./studio-join3-strip.mjs')).stripJoinStudio3, // LATER-CHANGE: BUILD-LEAD, Studio join-3 (020/028/036/052/054/056/060/070/074/075/111/112/116/118/119/139)
   (await import('./studio-054-build-guard-strip.mjs')).stripBuildGuard054Later, // LATER-CHANGE: BUILD-LEAD, Piece 054 build guard (NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED)
@@ -549,9 +550,12 @@ export function stripLaterEnvBlocks(rel, text) {
  */
 export function stripLaterChanges(rel, text) {
   if (typeof text !== 'string') return text
+  const pre = LATER_STRIPS.filter(s => typeof s === 'function' && s.stripFirst === true)
+  for (const strip of pre) { const p = strip(rel, text); if (typeof p === 'string') text = p }
   let out = text
   for (const strip of LATER_STRIPS) {
     if (typeof strip !== 'function') continue
+    if (pre.includes(strip)) continue
     const next = strip(rel, out)
     if (typeof next === 'string') out = next
   }

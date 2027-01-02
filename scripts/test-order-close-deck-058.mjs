@@ -1389,6 +1389,7 @@ await check('10. studio-058-delete-deck-strip.mjs restores ALL 17 modified files
     stripCloseDeck058Later,
   } = await import('./studio-058-delete-deck-strip.mjs')
   const { LATER_CHANGE_FILES, LATER_STRIPS } = await import('./studio-later-changes.mjs')
+  const { strip088SilentPublish } = await import('./studio-088-silent-publish-strip.mjs')
 
   assert.equal(CLOSE_DECK_058_BASE_COMMIT, BASE_COMMIT)
   assert.equal(stripCloseDeck058Later.stripFirst, true)
@@ -1400,16 +1401,21 @@ await check('10. studio-058-delete-deck-strip.mjs restores ALL 17 modified files
   }
   assert.ok(LATER_STRIPS.includes(stripCloseDeck058Later), 'LATER_STRIPS includes stripCloseDeck058Later')
 
-  for (const rel of CLOSE_DECK_058_FILES) {
+  for (const rel of CLOSE_DECK_058_PRODUCT_FILES) {
     const cur = read(rel)
+    const isPub = rel === 'app/api/publish/route.ts' || rel === 'app/api/publish/[slug]/route.ts'
     const base = git('show', `${BASE_COMMIT}:${rel}`)
     const peeled = stripCloseDeck058(rel, cur)
-    assert.equal(peeled, base, `${rel}: stripCloseDeck058 must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
-    assert.equal(stripCloseDeck058Later(rel, cur), base, `${rel}: stripCloseDeck058Later(cur) === base`)
-    assert.equal(stripCloseDeck058Later(rel, base), base, `${rel}: stripCloseDeck058Later(base) is no-op`)
+    const expectedAfter058 = isPub ? git('show', `9814f110:${rel}`) : base
+    assert.equal(peeled, expectedAfter058, `${rel}: stripCloseDeck058 must recover ${isPub ? '9814f110 (088)' : BASE_COMMIT.slice(0, 8)} byte-for-byte`)
+    if (isPub) {
+      assert.equal(strip088SilentPublish(rel, peeled), base, `${rel}: strip088SilentPublish(stripCloseDeck058(cur)) recovers ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
+    }
+    assert.equal(stripCloseDeck058Later(rel, cur), expectedAfter058, `${rel}: stripCloseDeck058Later(cur) === expected`)
+    assert.equal(stripCloseDeck058Later(rel, expectedAfter058), expectedAfter058, `${rel}: stripCloseDeck058Later(base) is no-op`)
     assert.equal(stripCloseDeck058Later(rel, peeled), peeled, `${rel}: idempotent`)
     assert.throws(() => stripCloseDeck058(rel, peeled), { code: 'ERR_ASSERTION' }, `${rel}: 2nd strict strip throws`)
-    assert.equal(stripCloseDeck058(rel, `${cur}\n// sentinel-058\n`), `${base}\n// sentinel-058\n`)
+    assert.equal(stripCloseDeck058(rel, `${cur}\n// sentinel-058\n`), `${expectedAfter058}\n// sentinel-058\n`)
     for (const [after, _before, label] of CLOSE_DECK_058_PAIRS[rel]) {
       const mid = Math.max(1, Math.floor(after.length / 2))
       const drifted = cur.replace(after, () => `${after.slice(0, mid)}/*DRIFT*/${after.slice(mid)}`)
