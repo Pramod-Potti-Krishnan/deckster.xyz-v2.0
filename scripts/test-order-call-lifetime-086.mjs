@@ -174,6 +174,7 @@ function makeCallWorld({
   transcripts = ['hello director'],
   speakImpl = null,
   transcribeImpl = null,
+  sendTurnImpl = null,
   recordingSpec = {},
   deferRecordingStop = false,
   prepareSpeech = null,
@@ -265,6 +266,7 @@ function makeCallWorld({
   }
 
   const sendTurn = async text => {
+    if (sendTurnImpl) return sendTurnImpl(text, { uiMod, ctl, log })
     const data = { text, client_caps: ['mdc1'] }
     uiMod.addVoiceCallFields(data, text)
     log.sentTurns.push({ text, data })
@@ -728,6 +730,94 @@ await test('1e. Speech failure retains text, suppresses speech ONLY until next t
   assert.equal(w.log.speakCalls.length, 4, 'speechOff does not survive into a new call')
   assert.equal(w.log.plays.length, 2)
   w.ctl.dispose()
+})
+
+await test('1f. Late sendTurn and late recording.stop() rejection from ended call cannot clobber ended state or Call 2', async () => {
+  // Probe 5C: Call 1 enters pending sendTurn -> Hang up -> Call 2 Turn 1 (reuses cs.turn === 1) -> Call 1 stale sendTurn settles
+  const call1SendHold = deferred()
+  const call2SendHold = deferred()
+  let sendCount = 0
+  const w1 = makeCallWorld({
+    env: ON_ENV,
+    transcripts: ['call one question', 'call two question'],
+    sendTurnImpl: async (text, { uiMod, ctl, log }) => {
+      sendCount++
+      if (sendCount === 1) {
+        await call1SendHold.promise
+        return
+      }
+      await call2SendHold.promise
+      const data = { text, client_caps: ['mdc1'] }
+      uiMod.addVoiceCallFields(data, text)
+      log.sentTurns.push({ text, data })
+      if (data.mode === 'voice') ctl.onSent(text)
+    },
+  })
+  await w1.start()
+  await w1.talk() // Call 1 turn 1 awaits call1SendHold
+  assert.equal(sendCount, 1, 'Call 1 entered sendTurn')
+  w1.ctl.endCall()
+  await settle()
+  await w1.start()
+  await w1.talk() // Call 2 turn 1 (also cs.turn === 1) awaits call2SendHold
+  assert.equal(sendCount, 2, 'Call 2 entered sendTurn')
+  assert.equal(w1.snap().phase, 'thinking', 'Call 2 is thinking while awaiting sendTurn')
+
+  // Stale Call 1 sendTurn settles now -> MUST NOT disarm Call 2 voice turn or failTurn(1, "not_sent")!
+  call1SendHold.resolve()
+  await settle()
+  assert.equal(w1.snap().phase, 'thinking', 'stale Call 1 sendTurn did NOT kill Call 2 active turn')
+  assert.equal(w1.snap().notice, null, 'stale Call 1 sendTurn surfaced no spurious notice')
+
+  // Now Call 2 sendTurn completes cleanly with its armed voice turn intact!
+  call2SendHold.resolve()
+  await settle()
+  assert.equal(w1.log.sentTurns.length, 1, 'Call 2 sendTurn completed')
+  assert.equal(w1.log.sentTurns[0].data.mode, 'voice', 'Call 2 armed voice turn was NOT wiped by Call 1')
+  assert.equal(w1.snap().phase, 'thinking', 'Call 2 remains awaiting Director reply')
+  assert.equal(w1.snap().notice, null, 'Call 2 has no failure notice')
+  w1.ctl.dispose()
+
+  // Probe 5D (a): recording.stop() rejects AFTER endCall() -> no spurious "Couldn't hear that" notice on ended call
+  const w2 = makeCallWorld({ env: ON_ENV, deferRecordingStop: true })
+  await w2.start()
+  w2.ctl.pttDown()
+  await settle()
+  const ptt1 = w2.ctl.pttUp()
+  await settle()
+  w2.ctl.endCall()
+  await settle()
+  assert.equal(w2.snap().active, false)
+  assert.equal(w2.snap().notice, null)
+  w2.log.recordings[0].stopDef.reject(new Error('mic closed'))
+  await ptt1
+  await settle()
+  assert.equal(w2.snap().active, false, 'ended call stays ended')
+  assert.equal(w2.snap().notice, null, 'late recording.stop() rejection on ended call sets NO notice')
+
+  // Probe 5D (b): Call 1 recording.stop() rejects AFTER Call 2 started & is actively listening -> Call 2 recording stays live!
+  const w3 = makeCallWorld({ env: ON_ENV, deferRecordingStop: true })
+  await w3.start()
+  w3.ctl.pttDown()
+  await settle()
+  const staleStop = w3.ctl.pttUp()
+  await settle()
+  w3.ctl.endCall()
+  await settle()
+  await w3.start()
+  w3.ctl.pttDown()
+  await settle()
+  assert.equal(w3.log.recordings.length, 2, 'Call 2 opened a fresh recording')
+  assert.equal(w3.snap().phase, 'listening', 'Call 2 is actively listening')
+
+  w3.log.recordings[0].stopDef.reject(new Error('stale recorder rejected'))
+  await staleStop
+  await settle()
+  assert.equal(w3.snap().phase, 'listening', 'stale Call 1 recording.stop() rejection did NOT end Call 2 listening')
+  assert.equal(w3.log.recordings[1].cancelled, false, 'Call 2 live recording was NOT cancelled')
+  assert.equal(w3.snap().notice, null, 'stale Call 1 recording.stop() rejection surfaced NO notice')
+  w2.ctl.dispose()
+  w3.ctl.dispose()
 })
 
 // =================================================================================================

@@ -496,6 +496,7 @@ export class VoiceCallController {
     try {
       heard = await recording.stop()
     } catch {
+      if (callLifetimeOn() && (this.disposed || !this.active || this.cs.phase !== 'listening' || callIdAtStart !== this.callId)) return
       this.finishRecordingFailed()
       return
     } finally {
@@ -665,6 +666,7 @@ export class VoiceCallController {
     } catch {
       /* the page toasts a failed send itself; below, a turn the socket never saw is told to the user */
     }
+    if (callLifetimeOn() && (!this.active || this.disposed || callId !== this.callId || ctl.signal.aborted)) return
     disarmVoiceTurn()
     if (this.awaiting?.turn !== turn) return
     if (!this.awaiting.sendObserved) this.failTurn(turn, 'not_sent')
