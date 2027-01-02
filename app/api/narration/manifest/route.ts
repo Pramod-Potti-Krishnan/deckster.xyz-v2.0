@@ -25,7 +25,23 @@ import { deckBindingsReadMode, findOwnedSessionByBoundFinalPresentation, noteDec
 
 export const dynamic = 'force-dynamic';
 
+function isStudioSilentPublishEnabled(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function silentPublishClosedResponse(): NextResponse {
+  return NextResponse.json(
+    { error: 'Not found' },
+    { status: 404, headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
 export async function GET(request: NextRequest) {
+  if (isStudioSilentPublishEnabled()) return silentPublishClosedResponse();
   try {
     const url = new URL(request.url);
     const slug = url.searchParams.get('slug');

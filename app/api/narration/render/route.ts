@@ -63,6 +63,21 @@ const VARIANTS: SegmentVariant[] = ['full', 'compressed'];
  *  A reserved id keeps it in the same cache with no special-casing anywhere. */
 const CLOSING_SLIDE_ID = '__closing__';
 
+function isStudioSilentPublishEnabled(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function silentPublishClosedResponse(): NextResponse {
+  return NextResponse.json(
+    { error: 'Not found' },
+    { status: 404, headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
 interface Job {
   slideId: string;
   index: number;
@@ -71,6 +86,7 @@ interface Job {
 }
 
 export async function POST(request: NextRequest) {
+  if (isStudioSilentPublishEnabled()) return silentPublishClosedResponse();
   // STUDIO_API_HARDENING_V1_ENABLED (server, default off): approved users only, read from the DB. Off, this returns null and nothing changes.
   const notApproved = await requireApprovedUser()
   if (notApproved) return notApproved

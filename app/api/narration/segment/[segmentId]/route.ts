@@ -24,10 +24,26 @@ import { resolveAuthoritativeSlotPresentationId } from '@/lib/studio-deck-bindin
 
 export const dynamic = 'force-dynamic';
 
+function isStudioSilentPublishEnabled(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function silentPublishClosedResponse(): NextResponse {
+  return NextResponse.json(
+    { error: 'Not found' },
+    { status: 404, headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
 export async function GET(
   request: NextRequest,
   { params }: { params: Promise<{ segmentId: string }> }
 ) {
+  if (isStudioSilentPublishEnabled()) return silentPublishClosedResponse();
   try {
     const { segmentId } = await params;
 

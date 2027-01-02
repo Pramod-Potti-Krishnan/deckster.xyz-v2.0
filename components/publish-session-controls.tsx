@@ -77,6 +77,13 @@ function Row({
 // Studio draft reconciliation is local only. The existing record remains the
 // source for saved summaries, feature gates and all native PATCH payloads.
 const STUDIO_SESSION_DRAFTS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+const STUDIO_SILENT_PUBLISH_ENABLED = (() => {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true'
+  } catch {
+    return false
+  }
+})()
 type MinuteKey = 'narrationBudgetMinutes' | 'qaReserveMinutes'
 type DraftScope = { slug: string }
 type MinuteDrafts = {
@@ -273,21 +280,23 @@ export function PublishSessionControls({ record, onRecordChange, disabled }: Pro
           />
         )}
 
-        <Row
-          id="publish-narration-enabled"
-          icon={Volume2}
-          label="Narrate this deck"
-          hint="The deck speaks its own script. Choose a voice under Voice."
-          checked={record.narrationEnabled}
-          onChange={(next) => void patch('narrationEnabled', { narrationEnabled: next })}
-          disabled={busy}
-        />
+        {!STUDIO_SILENT_PUBLISH_ENABLED && (
+          <Row
+            id="publish-narration-enabled"
+            icon={Volume2}
+            label="Narrate this deck"
+            hint="The deck speaks its own script. Choose a voice under Voice."
+            checked={record.narrationEnabled}
+            onChange={(next) => void patch('narrationEnabled', { narrationEnabled: next })}
+            disabled={busy}
+          />
+        )}
       </div>
 
       {/* The session's shape. Shown once anything time-based is switched on,
           because it governs both the script's length and how much room the
           audience gets — it is not a narration detail. */}
-      {(record.narrationEnabled || record.qaEnabled) && (
+      {!STUDIO_SILENT_PUBLISH_ENABLED && (record.narrationEnabled || record.qaEnabled) && (
         <div className="space-y-2.5 rounded-md border border-gray-200 p-3 dark:border-slate-700">
           <div className="flex items-center gap-1.5">
             <Clock className="h-3.5 w-3.5 text-slate-400" />

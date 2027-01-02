@@ -45,6 +45,13 @@ import {
 
 /** NEXT_PUBLIC_STUDIO_P2_POLISH, with the page's own flag. */
 const STUDIO_P2_POLISH = STUDIO_P2_PUBLISH_ENABLED && STUDIO_P2_POLISH_ENABLED
+const STUDIO_SILENT_PUBLISH_ENABLED = (() => {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true'
+  } catch {
+    return false
+  }
+})()
 
 /** PUB-02: the field is masked, with an eye to show it. Same controlled value and placeholder as the field it replaces. */
 export function PublishPasscodeInput({
@@ -150,6 +157,7 @@ export function PublishRecordReview({
   onRecordToggle: (next: boolean) => void
   onConsent: (cents: number | null) => void
 }) {
+  if (STUDIO_SILENT_PUBLISH_ENABLED) return null
   const hasBudget = budget !== null
   const writes = scriptOn && hasBudget
   const wantsEstimate = recordOn && writes
@@ -277,7 +285,9 @@ export function PublishManageDock({ children, onDone }: { children: ReactNode; o
 
 /** PUB-08 / PUB-15: what the viewer page offers, one row per choice, on or off. Words as well as a mark, so the state is never colour alone. */
 export function PublishCapabilityRows({ input, label }: { input: CapabilityInput; label: string }) {
-  const rows = capabilityRows(input)
+  const rows = capabilityRows(
+    STUDIO_SILENT_PUBLISH_ENABLED ? { ...input, narrationEnabled: undefined } : input
+  )
   return (
     <ul className="studio-publish-caps" aria-label={label}>
       {rows.map((row) => (
@@ -325,7 +335,7 @@ export function useP2ManageFacts(record: SerializedPublishedDeck | null, open: b
   const [narrationRead, setNarrationRead] = useState<{ slug: string; state: NarrationState } | null>(null)
   const slug = STUDIO_P2_PUBLISH_ENABLED && open && record && !record.revokedAt ? record.slug : null
   const asks = record?.qaEnabled === true
-  const narrates = record?.narrationEnabled === true
+  const narrates = !STUDIO_SILENT_PUBLISH_ENABLED && record?.narrationEnabled === true
   const version = record?.republishedAt ?? record?.publishedAt ?? null
 
   useEffect(() => {
@@ -342,7 +352,7 @@ export function useP2ManageFacts(record: SerializedPublishedDeck | null, open: b
   }, [slug, asks, version])
 
   useEffect(() => {
-    if (!slug || !narrates) return
+    if (STUDIO_SILENT_PUBLISH_ENABLED || !slug || !narrates) return
     let cancelled = false
     fetch(`/api/narration/manifest?slug=${encodeURIComponent(slug)}`)
       .then((response) => (response.ok ? response.json() : null))
@@ -356,6 +366,6 @@ export function useP2ManageFacts(record: SerializedPublishedDeck | null, open: b
 
   return {
     questions: slug && asks && questionsRead?.slug === slug ? questionsRead.counts : null,
-    narration: slug && narrates && narrationRead?.slug === slug ? narrationRead.state : null,
+    narration: !STUDIO_SILENT_PUBLISH_ENABLED && slug && narrates && narrationRead?.slug === slug ? narrationRead.state : null,
   }
 }
