@@ -29,7 +29,7 @@ import { stripChatParityViewer, CHAT_PARITY_VIEWER_FILES } from './studio-chat-p
 import { stripChatParityWorkspace, CHAT_PARITY_WORKSPACE_FILES } from './studio-chat-parity-workspace-strip.mjs' // LATER-CHANGES: registry read (CHAT-PARITY-WORKSPACE): the workspace slash commands (stacked after the viewer's) mark lines in the viewer and the page; this proof reads them as the viewer's commands left them
 import { stripReplacePicture, REPLACE_PICTURE_FILES } from './studio-replace-picture-strip.mjs' // LATER-CHANGES: registry read (REPLACE-PICTURE): the Replace picture action (stacked after this change) marks lines in the viewer, the slide area and the Builder page; this proof reads them as the change before left them
 const { stripFlipEnablers } = await import('./studio-flip-enablers-strip.mjs') // LATER-CHANGES: registry read (FLIP-ENABLERS): program1/studio-flip-enablers' viewer lines come out first
-import { stripBlockA, BLOCK_A_VIEWER_REPLACED_LINES } from './studio-block-a-strip.mjs' // LATER-CHANGES: registry read (BLOCK-A-JOIN): exact Block A viewer hunks come out innermost before older byte pins
+import { stripBlockA, stripBlockAViewerDiff, BLOCK_A_VIEWER_REPLACED_LINES } from './studio-block-a-strip.mjs' // LATER-CHANGES: registry read (BLOCK-A-JOIN): exact Block A + Join-3 viewer hunks come out innermost before older byte pins
 
 const require = createRequire(import.meta.url)
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -69,10 +69,14 @@ check(assert.deepEqual, FIRST_PAINT_FILES, [VIEWER], 'the strip touches the view
 const gitBeforeFirstPaintCallTile = git // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
 // every added line carries the marker, and the change removes no base line
 {
-  const git = args => stripStudioCallTileViewerDiff( // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
-    VIEWER, readRawViewerForFirstPaint(path.join(root, VIEWER), 'utf8'), // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
-    gitBeforeFirstPaintCallTile(args).split('\n'), // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
-  ).join('\n') // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
+  const git = args => {
+    const rawViewer = readRawViewerForFirstPaint(path.join(root, VIEWER), 'utf8')
+    const afterCallTile = stripStudioCallTileViewerDiff(
+      VIEWER, rawViewer,
+      gitBeforeFirstPaintCallTile(args).split('\n'),
+    )
+    return stripBlockAViewerDiff(VIEWER, rawViewer, afterCallTile).join('\n')
+  } // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE + BLOCK-A-JOIN + JOIN3-STRIP): subtract exact call-tile and 055+054+BlockA viewer line deltas
   const diff = git(['diff', '--no-color', '-U0', FIRST_PAINT_BASE_COMMIT, '--', VIEWER]).split('\n').filter(line => /^[+-](?![+-])/.test(line))
   const added = diff.filter(line => line.startsWith('+')), removed = diff.filter(line => line.startsWith('-') && !PL62_REPLACED_LINES.some(([, before]) => line === `-${before}`) && !BLOCK_A_VIEWER_REPLACED_LINES.includes(line)) // LATER-CHANGES: registry read (PL-62 + BLOCK-A-JOIN): rewritten viewer lines of later changes are not this change's removals
   // The diff is read against the base commit, so lines other stacked changes add are in it too; each of them must carry a marker of its own, and this change's must carry ours.

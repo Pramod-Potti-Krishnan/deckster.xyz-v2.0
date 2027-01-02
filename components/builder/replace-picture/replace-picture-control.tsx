@@ -8,6 +8,7 @@ import { StudioDisabledReason } from "@/components/studio-disabled-reason"
 import {
   PICTURE_URL_PROBLEM_WORDS,
   REPLACE_PICTURE_ALT_MAX,
+  REPLACE_PICTURE_CONTROL_WORDS,
   REPLACE_PICTURE_STAGE_WORDS,
   REPLACE_PICTURE_TARGET_WORDS,
   REPLACE_PICTURE_TIMEOUT_MS,
@@ -106,7 +107,7 @@ export function ReplacePictureControl({ reason, slideNumber, slideTitle, picture
 
   return (
     <>
-      <StudioDisabledReason reason={reason} label="Replace picture" portalContainer={tooltipContainer}>
+      <StudioDisabledReason reason={reason} label={REPLACE_PICTURE_CONTROL_WORDS.actionLabel} portalContainer={tooltipContainer}>
         <button
           type="button"
           disabled={blocked}
@@ -115,11 +116,11 @@ export function ReplacePictureControl({ reason, slideNumber, slideTitle, picture
           data-state={blocked ? "off" : "on"}
           aria-haspopup="dialog"
           className={buttonClassName}
-          title={blocked ? undefined : "Replace the picture on this slide"}
+          title={blocked ? undefined : REPLACE_PICTURE_CONTROL_WORDS.triggerTitle}
           onClick={openDialog}
         >
           <ImagePlus className="h-5 w-5" />
-          <span className={labelClassName}>Replace picture</span>
+          <span className={labelClassName}>{REPLACE_PICTURE_CONTROL_WORDS.actionLabel}</span>
         </button>
       </StudioDisabledReason>
 
@@ -134,7 +135,7 @@ export function ReplacePictureControl({ reason, slideNumber, slideTitle, picture
           aria-busy={running}
         >
           <DialogHeader data-studio-replace-picture="header">
-            <DialogTitle>Replace picture</DialogTitle>
+            <DialogTitle>{REPLACE_PICTURE_CONTROL_WORDS.dialogTitle}</DialogTitle>
             <DialogDescription>
               Slide {target.slideNumber}{title}. {REPLACE_PICTURE_TARGET_WORDS[target.pictureTarget ?? "unknown"]}
             </DialogDescription>
@@ -146,7 +147,7 @@ export function ReplacePictureControl({ reason, slideNumber, slideTitle, picture
               onSubmit={event => { event.preventDefault(); void submit() }}
               noValidate
             >
-              <label htmlFor="replace-picture-url">Picture link</label>
+              <label htmlFor="replace-picture-url">{REPLACE_PICTURE_CONTROL_WORDS.urlLabel}</label>
               <input
                 id="replace-picture-url"
                 data-studio-replace-picture="url"
@@ -164,7 +165,7 @@ export function ReplacePictureControl({ reason, slideNumber, slideTitle, picture
               />
               {problem
                 ? <p id="replace-picture-url-problem" role="alert" data-studio-replace-picture="problem">{problem}</p>
-                : <p id="replace-picture-url-help" data-studio-replace-picture="help">A public https:// link to a picture, such as a .jpg, .png or .webp.</p>}
+                : <p id="replace-picture-url-help" data-studio-replace-picture="help">{REPLACE_PICTURE_CONTROL_WORDS.urlHelp}</p>}
 
               <label htmlFor="replace-picture-alt">Description (optional)</label>
               <input
@@ -173,7 +174,7 @@ export function ReplacePictureControl({ reason, slideNumber, slideTitle, picture
                 type="text"
                 autoComplete="off"
                 maxLength={REPLACE_PICTURE_ALT_MAX + 100}
-                placeholder="What the picture shows"
+                placeholder={REPLACE_PICTURE_CONTROL_WORDS.altPlaceholder}
                 value={alt}
                 disabled={running}
                 aria-invalid={altProblem ? true : undefined}
@@ -191,7 +192,7 @@ export function ReplacePictureControl({ reason, slideNumber, slideTitle, picture
             <div data-studio-replace-picture="status" data-state="running" role="status" aria-live="polite">
               <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
               <div>
-                <p data-studio-replace-picture="stage" data-stage={stage ?? "starting"}>{stage ? REPLACE_PICTURE_STAGE_WORDS[stage] : "Replacing the picture."} {seconds} s</p>
+                <p data-studio-replace-picture="stage" data-stage={stage ?? "starting"}>{stage ? REPLACE_PICTURE_STAGE_WORDS[stage] : REPLACE_PICTURE_CONTROL_WORDS.runningFallback} {seconds} s</p>
                 <p data-studio-replace-picture="help">This can take up to {REPLACE_PICTURE_TIMEOUT_MS / 1000} seconds. Keep this open until it finishes.</p>
                 <div data-studio-replace-picture="bar" aria-hidden="true"><span /></div>
               </div>
@@ -234,7 +235,7 @@ export function ReplacePictureControl({ reason, slideNumber, slideTitle, picture
               <>
                 <button type="button" data-studio-replace-picture="action" data-action="cancel" disabled={running} onClick={() => setOpen(false)}>Cancel</button>
                 <button type="button" data-studio-replace-picture="action" data-action="replace" data-primary="true" disabled={running} onClick={() => { void submit() }}>
-                  {running ? "Replacing..." : "Replace picture"}
+                  {running ? "Replacing..." : REPLACE_PICTURE_CONTROL_WORDS.submitLabel}
                 </button>
               </>
             )}

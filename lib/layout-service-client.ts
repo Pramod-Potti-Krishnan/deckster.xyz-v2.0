@@ -27,6 +27,40 @@ export const LAYOUT_VIEWER_URL_POLICY = createLayoutViewerUrlPolicy(
   process.env.NEXT_PUBLIC_LAYOUT_VIEWER_ALLOWED_ORIGINS,
 )
 
+function cleanLayoutOwnerUserId(ownerUserId?: string | null): string | null {
+  if (typeof ownerUserId !== 'string') return null
+  const owner = ownerUserId.trim()
+  if (!owner || owner.length > 320 || owner.includes(',') || !/^[\x21-\x7e]+$/.test(owner)) {
+    return null
+  }
+  return owner
+}
+
+function isConfiguredLayoutOrigin(targetUrl: string): boolean {
+  const configured = inspectServiceUrl('Layout service', layoutCandidates()).url
+  if (!configured) return false
+  try {
+    return new URL(targetUrl).origin === new URL(configured).origin
+  } catch {
+    return false
+  }
+}
+
+function withVerifiedLayoutClientOwner(
+  authHeaders: Record<string, string>,
+  targetUrl: string,
+  ownerUserId?: string | null,
+): Record<string, string> {
+  if (typeof window !== 'undefined' || !isConfiguredLayoutOrigin(targetUrl)) {
+    return {}
+  }
+  const owner = cleanLayoutOwnerUserId(ownerUserId)
+  if (Object.keys(authHeaders).length > 0 && owner) {
+    return { ...authHeaders, 'X-Deckster-User-Id': owner }
+  }
+  return authHeaders
+}
+
 // ============================================================================
 // TYPES
 // ============================================================================
@@ -419,18 +453,29 @@ export async function updateSlideNarration(
   slideId: string,
   fields: SlideNarrationFields,
   expectedUpdatedAt: string,
-  baseUrl?: string
+  baseUrl?: string,
+  ownerUserId?: string
 ): Promise<SlideNarrationUpdateResult> {
   try {
+    const targetUrl = getLayoutServiceUrl(baseUrl)
+    const requestInit: RequestInit & { headers: Record<string, string> } = {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH
+      body: JSON.stringify({ ...fields, expected_updated_at: expectedUpdatedAt }),
+    }
+    if (typeof window === 'undefined' && isConfiguredLayoutOrigin(targetUrl)) {
+      const owner = cleanLayoutOwnerUserId(ownerUserId)
+      if (owner && 'X-Layout-Service-Token' in requestInit.headers) {
+        requestInit.headers['X-Deckster-User-Id'] = owner
+      }
+    } else {
+      delete requestInit.headers['X-Layout-Service-Token']
+    }
     const response = await fetch(
-      `${getLayoutServiceUrl(baseUrl)}/api/presentations/${presentationId}/slides/${encodeURIComponent(
+      `${targetUrl}/api/presentations/${presentationId}/slides/${encodeURIComponent(
         slideId
       )}/narration`,
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH
-        body: JSON.stringify({ ...fields, expected_updated_at: expectedUpdatedAt }),
-      }
+      requestInit
     )
 
     if (response.status === 409) {
@@ -485,12 +530,14 @@ export async function updateSlideNarration(
  */
 export async function getPresentation(
   presentationId: string,
-  baseUrl?: string
+  baseUrl?: string,
+  ownerUserId?: string
 ): Promise<Record<string, any> | null> {
   try {
-    const authHeaders = layoutServerAuthHeaders() // ROW5-SERVER-AUTH
+    const targetUrl = getLayoutServiceUrl(baseUrl)
+    const authHeaders = withVerifiedLayoutClientOwner(layoutServerAuthHeaders(), targetUrl, ownerUserId) // ROW5-SERVER-AUTH
     const response = await fetch(
-      `${getLayoutServiceUrl(baseUrl)}/api/presentations/${presentationId}`,
+      `${targetUrl}/api/presentations/${presentationId}`,
       {
         method: 'GET',
         ...(Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {}), // ROW5-SERVER-AUTH

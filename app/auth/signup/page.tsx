@@ -1,7 +1,7 @@
 'use client';
 
 import { signIn, useSession } from 'next-auth/react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useRouter } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -13,26 +13,10 @@ import { features } from '@/lib/config';
 // NEXT_PUBLIC_STUDIO_LAUNCH_WORDING (default off): launched wording instead of promises and developer-speak; off, this file is exactly as before.
 const LAUNCH_WORDING = process.env.NEXT_PUBLIC_STUDIO_LAUNCH_WORDING === 'true';
 
-const PLAN_LABELS: Record<string, string> = {
-  starter: 'Starter',
-  pro: 'Pro',
-  premium: 'Max',
-};
-
-function sanitizePlan(value: string | null | undefined): string | null {
-  if (!value) return null;
-  const v = value.toLowerCase();
-  return v in PLAN_LABELS ? v : null;
-}
-
 function SignUpContent() {
   const { data: session, status } = useSession();
   const router = useRouter();
-  const searchParams = useSearchParams();
   const [isLoading, setIsLoading] = useState(false);
-
-  const selectedPlan = sanitizePlan(searchParams.get('plan'));
-  const planLabel = selectedPlan ? PLAN_LABELS[selectedPlan] : null;
 
   // Redirect if already authenticated
   useEffect(() => {
@@ -44,18 +28,7 @@ function SignUpContent() {
   const handleGoogleSignUp = async () => {
     setIsLoading(true);
     try {
-      // Persist the picked plan across the OAuth round-trip. The callbackUrl
-      // carries it through NextAuth; localStorage is a belt-and-suspenders
-      // fallback the /redeem page reads if the query is ever dropped.
-      if (selectedPlan) {
-        try {
-          localStorage.setItem('selectedPlan', selectedPlan);
-        } catch {
-          /* ignore */
-        }
-      }
-      const callbackUrl = selectedPlan ? `/redeem?plan=${selectedPlan}` : '/redeem';
-      await signIn('google', { callbackUrl });
+      await signIn('google', { callbackUrl: '/builder' });
     } catch (error) {
       console.error('Sign-up error:', error);
       setIsLoading(false);
@@ -90,12 +63,10 @@ function SignUpContent() {
         <Card className="w-full max-w-md">
           <CardHeader className="text-center space-y-2">
             <CardTitle className="text-2xl">
-              {planLabel ? `Create your account — ${planLabel} plan` : 'Create your account'}
+              Create your account
             </CardTitle>
             <CardDescription>
-              {planLabel
-                ? `Sign up to activate the ${planLabel} plan and start creating with AI`
-                : 'Start creating stunning presentations with AI'}
+              Start creating stunning presentations with AI
             </CardDescription>
           </CardHeader>
 
@@ -166,9 +137,9 @@ function SignUpContent() {
             <div className="bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800 rounded-lg p-3">
               <p className="text-xs text-blue-800 dark:text-blue-200 text-center">
                 {features.couponAuthEnabled ? (
-                  <><strong>Note:</strong> You&apos;ll need an access code after sign-up. Enter it to unlock your account and receive credits.</>
+                  <><strong>Note:</strong> Enter an access code after sign-up to unlock your account and add credits, or check your approval status if you don&apos;t have a code.</>
                 ) : (
-                  <><strong>Note:</strong> New accounts require manual approval. You&apos;ll be notified within 24-48 hours.</>
+                  <><strong>Note:</strong> New accounts require manual approval before first use. You can check your approval status after signing in.</>
                 )}
               </p>
             </div>

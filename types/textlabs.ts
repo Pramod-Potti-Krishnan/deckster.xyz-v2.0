@@ -731,6 +731,12 @@ export interface TextLabsBaseFormData {
   themeBindings?: Record<string, string> | null
   slideIndex?: number
   positionConfig?: TextLabsPositionConfig
+  /**
+   * Panel-only snapshot of an explicit user geometry edit (gated behind
+   * NEXT_PUBLIC_STUDIO_MANUAL_GEOMETRY_ENABLED). Consumed and stripped in
+   * use-textlabs-generation before network submission; never sent on the wire.
+   */
+  uiManualPosition?: TextLabsPositionConfig
   paddingConfig?: TextLabsPaddingConfig
   refine?: boolean
   existingElement?: Record<string, unknown> | null

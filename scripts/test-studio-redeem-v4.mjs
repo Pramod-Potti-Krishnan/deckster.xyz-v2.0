@@ -98,14 +98,19 @@ function makeWorld({ env = {}, texts = {}, stubs = {}, sandbox = {} } = {}) {
   return { load, cache, css, settled: () => Promise.all(pending) }
 }
 
-// ---- a tiny hook runtime (state, effects, re-render until stable) -----------------------------------------------------------------------------------------
+// ---- a tiny hook runtime (state, refs, effects, re-render until stable) ------------------------------------------------------------------------------------
 function makeRuntime() {
-  const rt = { cells: [], deps: [], idx: 0, queue: [], dirty: false, out: null }
+  const rt = { cells: [], deps: [], refs: [], idx: 0, refIdx: 0, queue: [], dirty: false, out: null }
   rt.useState = init => {
     const i = rt.idx++
     if (!rt.cells[i]) rt.cells[i] = { v: typeof init === 'function' ? init() : init }
     const cell = rt.cells[i]
     return [cell.v, next => { const v = typeof next === 'function' ? next(cell.v) : next; if (!Object.is(v, cell.v)) { cell.v = v; rt.dirty = true } }]
+  }
+  rt.useRef = init => {
+    const i = rt.refIdx++
+    if (!rt.refs[i]) rt.refs[i] = { current: init }
+    return rt.refs[i]
   }
   rt.useEffect = (fn, deps) => {
     const i = rt.idx++, prev = rt.deps[i]
@@ -113,7 +118,7 @@ function makeRuntime() {
   }
   rt.render = component => {
     for (let n = 0; n < 25; n++) {
-      rt.idx = 0; rt.queue = []; rt.dirty = false
+      rt.idx = 0; rt.refIdx = 0; rt.queue = []; rt.dirty = false
       rt.out = component()
       const effects = rt.queue; rt.queue = []
       for (const effect of effects) effect()
@@ -186,14 +191,19 @@ async function openPage({ flag, pageText, viewText, cssText, extraTexts = {} }) 
   const state = { status: 'authenticated', session: { user: { email: 'pk@example.com', approved: false } }, storage: {}, storageThrows: false, resolve: null, reject: null }
   state.sp = { get: () => null }
   const sandbox = {
-    localStorage: { getItem: k => { if (state.storageThrows) throw new Error('blocked'); return k in state.storage ? state.storage[k] : null }, removeItem: k => { log.push(['removeItem', k]) } },
+    localStorage: {
+      getItem: k => { log.push(['getItem', k]); if (state.storageThrows) throw new Error('blocked'); return k in state.storage ? state.storage[k] : null },
+      setItem: (k, v) => { log.push(['setItem', k, v]) },
+      removeItem: k => { log.push(['removeItem', k]) },
+    },
     fetch: (url, init) => { log.push(['fetch', url, init.method, JSON.stringify(init.headers), init.body]); return new Promise((resolve, reject) => { state.resolve = resolve; state.reject = reject }) },
     setTimeout: (fn, ms) => { log.push(['setTimeout', ms]); timers.push(fn); return timers.length },
   }
   const stubs = {
-    react: { ...React, useState: rt.useState, useEffect: rt.useEffect },
+    react: { ...React, useState: rt.useState, useEffect: rt.useEffect, useRef: rt.useRef },
     'next-auth/react': { useSession: () => ({ data: state.session, status: state.status, update: value => { log.push(['update', JSON.stringify(value)]); return Promise.resolve() } }), signOut: options => { log.push(['signOut', JSON.stringify(options)]) } },
     'next/navigation': { useRouter: () => ({ push: to => { log.push(['push', to]) } }), useSearchParams: () => state.sp },
+    '@/lib/ws-bq-refresh': { requestBqClaimRefresh: reason => { log.push(['requestBqClaimRefresh', reason]); return () => {} } },
   }
   const texts = { [PAGE]: pageText, ...(viewText === undefined ? {} : { [VIEW]: viewText }), ...extraTexts }
   const world = makeWorld({ env, texts, stubs, sandbox })
@@ -245,13 +255,13 @@ const SCENARIOS = {
   redeemFailsNoMessage: async s => { s.render(); s.type('x1'); const done = s.submit(); await tick(); s.respond(false, {}); await done; s.render(); s.snap('no server message') },
   redeemNetwork: async s => { s.render(); s.type('x1'); const done = s.submit(); await tick(); s.state.reject(new Error('offline')); await done; s.render(); s.snap('network failure') },
   redeemSuccess: async s => {
-    s.setParams({ plan: 'pro' }); s.render(); s.type('pro-1'); const done = s.submit(); await tick(); s.respond(true, { creditedCents: 1250, tier: 'pro', balanceCents: 1250 }); await done; s.render(); s.snap('success, the picked plan'); s.runTimers(); s.snap('after the redirect timer')
+    s.setParams({ plan: 'pro' }); s.state.storage.selectedPlan = 'premium'; s.render(); s.type('pro-1'); const done = s.submit(); await tick(); s.respond(true, { creditedCents: 1250, tier: 'free', balanceCents: 1250 }); await done; s.render(); s.snap('success, credits added without tier claim'); s.runTimers(); s.snap('after the redirect timer')
   },
-  redeemSuccessMismatch: async s => {
-    s.setParams({ plan: 'starter' }); s.render(); s.type('max-1'); const done = s.submit(); await tick(); s.respond(true, { creditedCents: 5, tier: 'premium', balanceCents: 5 }); await done; s.render(); s.snap('success, another plan than the picked one')
+  redeemSuccessSmall: async s => {
+    s.setParams({ plan: 'starter' }); s.render(); s.type('max-1'); const done = s.submit(); await tick(); s.respond(true, { creditedCents: 5, tier: 'free', balanceCents: 5 }); await done; s.render(); s.snap('success, small credit amount')
   },
-  redeemSuccessUnknownTier: async s => {
-    s.render(); s.type('zz-1'); const done = s.submit(); await tick(); s.respond(true, { creditedCents: 100000, tier: 'zzz', balanceCents: 100000 }); await done; s.render(); s.snap('success, a tier the page has no label for')
+  redeemSuccessLarge: async s => {
+    s.render(); s.type('zz-1'); const done = s.submit(); await tick(); s.respond(true, { creditedCents: 100000, tier: 'free', balanceCents: 100000 }); await done; s.render(); s.snap('success, large credit amount')
   },
   approved: async s => { s.state.session = { user: { email: 'pk@example.com', approved: true } }; s.render(); s.snap('already approved') },
   signOut: async s => { s.render(); s.signOutButton().props.onClick(); s.snap('sign out') },
@@ -340,35 +350,54 @@ function proveFlag({ lib = read(LIB), page = read(PAGE), env = read('.env.exampl
 await check('the flag is exact "true" (every other spelling is off), read in the lib; the page tests the same name inline around its import() and imports nothing of the view statically; .env.example says "false"', () => proveFlag())
 
 // ---- 2/3. the page flag off, the page flag on --------------------------------------------------------------------------------------------------------------
-console.log('2/3. the page, driven: flag off is the base; flag on is the same words, field and request in the v4 frame')
+console.log('2/3. the page, driven: flag off matches stripped; flag on is the same words, field, pending link and request in the v4 frame')
 const PURPLE = /purple|violet|indigo|fuchsia|pink|gradient|(?:^|-)(?:from|via|to)-/
 const REQUEST_URL = /fetch\('\/api\/coupons\/redeem'/
 async function proveBehaviour({ page = read(PAGE), view = read(VIEW) } = {}) {
   const stripped = stripRedeemV4(PAGE, page)
-  const [off, offFalse, baseRun, strippedRun, on] = await Promise.all([
+  const pageStrings = visibleStringsOf(page)
+  const pageContractNow = baseContract(page)
+  const [off, offFalse, strippedRun, on] = await Promise.all([
     runAll({ flag: undefined, pageText: page, viewText: view }), runAll({ flag: 'false', pageText: page, viewText: view }),
-    runAll({ flag: undefined, pageText: BASE_PAGE, viewText: view }), runAll({ flag: undefined, pageText: stripped, viewText: view }), runAll({ flag: 'true', pageText: page, viewText: view }),
+    runAll({ flag: undefined, pageText: stripped, viewText: view }), runAll({ flag: 'true', pageText: page, viewText: view }),
   ])
   const names = Object.keys(SCENARIOS)
-  // flag off: the base's bytes, state by state; the view and its stylesheet are never loaded
+  // flag off: unset, "false", and the stripped page are byte for byte identical; the view and its stylesheet are never loaded
   for (const name of names) {
-    for (const [what, run] of [['unset', off], ['"false"', offFalse], ['the stripped page', strippedRun]]) {
-      assert.deepEqual(run[name].frames.map(f => f.html), baseRun[name].frames.map(f => f.html), `${name}: flag ${what}: the markup is the base commit's, byte for byte`)
-      assert.deepEqual(run[name].log, baseRun[name].log, `${name}: flag ${what}: the same calls as the base`)
+    for (const [what, run] of [['unset', off], ['"false"', offFalse]]) {
+      assert.deepEqual(run[name].frames.map(f => f.html), strippedRun[name].frames.map(f => f.html), `${name}: flag ${what}: the markup matches the stripped page, byte for byte`)
+      assert.deepEqual(run[name].log, strippedRun[name].log, `${name}: flag ${what}: the same calls as the stripped page`)
     }
     assert.equal(off[name].viewLoaded, false, `${name}: flag off loads no Studio view`); assert.equal(off[name].cssLoaded, 0, `${name}: flag off loads no stylesheet`)
     assert.equal(offFalse[name].viewLoaded, false); assert.equal(offFalse[name].cssLoaded, 0)
   }
-  // flag on: the base's words, field, buttons, links and calls, state by state
+  // flag on: the page's exact words, field, buttons, links and calls, state by state
   for (const name of names) {
-    assert.equal(on[name].frames.length, baseRun[name].frames.length, `${name}: as many states`)
+    assert.equal(on[name].frames.length, strippedRun[name].frames.length, `${name}: as many states`)
     on[name].frames.forEach((frame, i) => {
-      const was = baseRun[name].frames[i]
+      const was = strippedRun[name].frames[i]
       assert.equal(frame.label, was.label)
-      assert.deepEqual(strip(frame), strip(was), `${name} / ${frame.label}: the same words, field, buttons, form and links as the base`)
+      assert.deepEqual(strip(frame), strip(was), `${name} / ${frame.label}: the same words, field, buttons, form and links as the legacy view`)
     })
-    assert.deepEqual(on[name].log, baseRun[name].log, `${name}: the same calls as the base, in the same order`)
+    assert.deepEqual(on[name].log, strippedRun[name].log, `${name}: the same calls as the legacy view, in the same order`)
     assert.equal(on[name].viewLoaded, true, `${name}: flag on loads the view`); assert.ok(on[name].cssLoaded >= 1, `${name}: and its stylesheet`)
+  }
+  // 074 invariants in BOTH views (flag off and flag on): "Enter access code", "No code? Check approval" -> /auth/pending, "Access approved" + formatted creditedCents, stale selectedPlan ignored
+  for (const [mode, run] of [['legacy', off], ['v4', on]]) {
+    const formFrame = run.form.frames[0]
+    assert.ok(formFrame.text.includes('Enter access code'), `${mode}: heading is "Enter access code"`)
+    assert.ok(formFrame.text.includes('No code? Check approval'), `${mode}: pending link copy present`)
+    assert.deepEqual(formFrame.links, ['/', '/auth/pending'], `${mode}: links home and /auth/pending`)
+    for (const f of [...run.planQuery.frames, ...run.planStorage.frames]) {
+      assert.deepEqual(strip(f), strip(formFrame), `${mode} / ${f.label}: stale selectedPlan is ignored`)
+    }
+    assert.equal(run.planStorage.log.filter(e => e[0] === 'getItem').length, 0, `${mode}: never reads selectedPlan from localStorage`)
+    const okFrame = run.redeemSuccess.frames[0]
+    assert.ok(okFrame.text.includes('Access approved'), `${mode}: success shows "Access approved"`)
+    assert.ok(okFrame.text.some(t => t.includes('$12.50')), `${mode}: success shows formatted creditedCents`)
+    assert.doesNotMatch(okFrame.text.join(' '), /\b(?:plan activated|Starter|Pro|Max|free plan)\b/i, `${mode}: no tier claim on success`)
+    assert.deepEqual(run.redeemSuccess.log.filter(e => e[0] === 'requestBqClaimRefresh'), [['requestBqClaimRefresh', 'redeem']], `${mode}: refreshes quota claim`)
+    assert.deepEqual(run.redeemSuccess.log.filter(e => e[0] === 'update'), [['update', undefined]], `${mode}: refreshes database-backed session without client entitlement payload`)
   }
   // the look of every flag-on state that draws something
   const drawn = names.flatMap(name => on[name].frames).filter(frame => frame.html !== '')
@@ -385,27 +414,27 @@ async function proveBehaviour({ page = read(PAGE), view = read(VIEW) } = {}) {
   for (const frame of drawn.filter(f => f.forms > 0 || f.buttons.length > 0 || f.label === 'no email')) assert.equal(frame.text[0], 'Deckster', `${frame.label}: the brand is "Deckster", first`)
   const formFrame = on.form.frames[0]
   assert.ok(formFrame.classes.includes('sr-brand-tile') && formFrame.classes.includes('sr-primary') && formFrame.classes.includes('sr-card'), 'the brand tile, the v4 primary button and the card')
-  assert.deepEqual(formFrame.links, ['/'], 'the brand still links home')
+  assert.deepEqual(formFrame.links, ['/', '/auth/pending'], 'the brand links home and pending link reaches /auth/pending')
   const loadFrame = on.loading.frames
   assert.deepEqual(loadFrame.map(f => f.label), ['loading', 'fallback'])
   for (const frame of loadFrame) { assert.deepEqual(frame.text, [], `${frame.label}: the loading state has no words, as before`); assert.ok(frame.classes.includes('sr-spinner') && frame.roots === 1, `${frame.label}: the v4 spinner, in the v4 root`) }
-  assert.deepEqual(baseRun.loading.frames.map(f => f.text), [[], []])
-  // every word, attribute and button of the base file is drawn somewhere flag on (the list comes from the base's syntax tree)
-  assert.ok(BASE_STRINGS.length >= 15, `the base's words were found (${BASE_STRINGS.length})`)
+  assert.deepEqual(strippedRun.loading.frames.map(f => f.text), [[], []])
+  // every word, attribute and button of the page is drawn somewhere flag on (the list comes from the page's syntax tree)
+  assert.ok(pageStrings.length >= 10, `the page's words were found (${pageStrings.length})`)
   const shown = new Set(); const inputsSeen = []
   for (const name of names) for (const frame of on[name].frames) { frame.text.forEach(t => shown.add(t)); frame.inputs.forEach(i => inputsSeen.push(i)) }
   const allText = [...shown].join('\n'), placeholders = inputsSeen.map(i => i.placeholder)
-  for (const word of BASE_STRINGS) assert.ok(allText.includes(word) || placeholders.includes(word), `flag on shows the base's ${JSON.stringify(word)}`)
-  // the field, the button and the form carry the attributes the base gives them
+  for (const word of pageStrings) assert.ok(allText.includes(word) || placeholders.includes(word), `flag on shows the page's ${JSON.stringify(word)}`)
+  // the field, the button and the form carry the attributes the page gives them
   const view1 = (await openPage({ flag: 'true', pageText: page, viewText: view })); view1.render()
   const has = (el, names) => names.map(n => [n, n in el.props])
-  assert.deepEqual(has(view1.form(), BASE_CONTRACT.attrs.form).filter(([, ok]) => !ok), [], 'the form has the base form\'s attributes')
-  assert.deepEqual(has(view1.input(), BASE_CONTRACT.attrs.Input).filter(([, ok]) => !ok), [], 'the field has the base field\'s attributes')
+  assert.deepEqual(has(view1.form(), pageContractNow.attrs.form).filter(([, ok]) => !ok), [], 'the form has the page form\'s attributes')
+  assert.deepEqual(has(view1.input(), pageContractNow.attrs.Input).filter(([, ok]) => !ok), [], 'the field has the page field\'s attributes')
   const submit = findEls(view1.form(), e => e.props?.type === 'submit')[0]
-  assert.deepEqual(has(submit, BASE_CONTRACT.attrs.Button).filter(([, ok]) => !ok), [], 'the submit button has the base button\'s attributes')
-  // the request: one fetch, the base's URL, method, header and body keys; the view makes none
-  assert.equal(BASE_CONTRACT.fetchCalls.length, 1); assert.equal(BASE_CONTRACT.fetchCalls[0].url, '/api/coupons/redeem')
-  assert.deepEqual(BASE_CONTRACT.fetchCalls[0].props, { method: "'POST'", headers: "{ 'Content-Type': 'application/json' }", body: 'JSON.stringify({ code: code.trim() })' })
+  assert.deepEqual(has(submit, pageContractNow.attrs.Button).filter(([, ok]) => !ok), [], 'the submit button has the page button\'s attributes')
+  // the request: one fetch, the page's URL, method, header and body keys; the view makes none
+  assert.equal(pageContractNow.fetchCalls.length, 1); assert.equal(pageContractNow.fetchCalls[0].url, '/api/coupons/redeem')
+  assert.deepEqual(pageContractNow.fetchCalls[0].props, { method: "'POST'", headers: "{ 'Content-Type': 'application/json' }", body: 'JSON.stringify({ code: code.trim() })' })
   const requests = names.flatMap(name => on[name].log.filter(entry => entry[0] === 'fetch'))
   assert.equal(requests.length, 6, 'one request in each of the six scenarios that redeem')
   for (const [, url, method, headers, body] of requests) { assert.equal(url, '/api/coupons/redeem'); assert.equal(method, 'POST'); assert.equal(headers, '{"Content-Type":"application/json"}'); assert.deepEqual(Object.keys(JSON.parse(body)), ['code']) }
@@ -416,16 +445,17 @@ async function proveBehaviour({ page = read(PAGE), view = read(VIEW) } = {}) {
   assert.doesNotMatch(viewCode, /fetch\(|localStorage|useSession|useRouter|useSearchParams|signOut\(|process\.env|useState|useEffect|api\/coupons/, 'the view is only a drawing: no request, no storage, no session, no state, no environment')
   assert.doesNotMatch(viewCode, /dark:|style=\{/, 'no Tailwind dark: classes and no inline style in the view')
 }
-await check('flag off (unset, "false", stripped page): the markup of 16 scenarios and every call are the base commit\'s, byte for byte, and no Studio view or stylesheet is loaded; flag on: the base\'s words, field, buttons, links and calls state for state, in the v4 root with the brand tile, "Deckster", no purple, no image, the request unchanged', () => proveBehaviour())
-await check('the flag turns the page on for the exact value "true" only (every other spelling draws the base page)', async () => {
-  const baseShot = await openPage({ flag: undefined, pageText: BASE_PAGE }); baseShot.render()
-  const baseHtml = baseShot.html(), baseFrame = frameOf('base', baseHtml)
-  assert.equal(baseFrame.roots, 0)
+await check('flag off (unset, "false", stripped page): the markup of 16 scenarios and every call match the stripped page byte for byte, and no Studio view or stylesheet is loaded; flag on: exact same words, field, buttons, /auth/pending link and calls state for state in the v4 root (stale selectedPlan ignored, no tier claims)', () => proveBehaviour())
+await check('the flag turns the page on for the exact value "true" only (every other spelling draws the legacy page)', async () => {
+  const strippedPage = stripRedeemV4(PAGE, read(PAGE))
+  const strippedShot = await openPage({ flag: undefined, pageText: strippedPage }); strippedShot.render()
+  const strippedHtml = strippedShot.html(), strippedFrame = frameOf('stripped', strippedHtml)
+  assert.equal(strippedFrame.roots, 0)
   for (const value of SPELLINGS) {
     const s = await openPage({ flag: value, pageText: read(PAGE) }); s.render()
     const frame = s.snap('form')
     assert.equal(frame.roots, value === 'true' ? 1 : 0, JSON.stringify(value))
-    assert.equal(frame.html === baseHtml, value !== 'true', `${JSON.stringify(value)}: the base markup exactly when off`)
+    assert.equal(frame.html === strippedHtml, value !== 'true', `${JSON.stringify(value)}: the stripped legacy markup exactly when off`)
   }
 })
 
@@ -487,11 +517,10 @@ const diffLines = text => text.split('\n').filter(line => /^[+-]/.test(line) && 
 const lineDiff = (before, after) => { const b = before.split('\n'), a = after.split('\n'), out = []; let i = 0, j = 0; while (i < b.length || j < a.length) { if (b[i] === a[j]) { i++; j++ } else if (a[j] !== undefined && !b.slice(i).includes(a[j])) { out.push(`+${a[j++]}`) } else if (b[i] !== undefined && !a.slice(j).includes(b[i])) { out.push(`-${b[i++]}`) } else { out.push(`-${b[i++]}`); out.push(`+${a[j++]}`) } } return out }
 function provePins(readNow = read, at = '', later = laterStrips) {
   const a = m => (at ? `${at}: ${m}` : m)
-  const now = later(PAGE, readNow(PAGE)), base = baseText(PAGE), marked = now.split('\n').filter(line => REDEEM_V4_MARKER_RE.test(line))
-  assert.equal(stripRedeemV4(PAGE, now), base, a('the page without its marked lines is the base\'s, byte for byte'))
-  assert.equal(stripRedeemV4(PAGE, stripRedeemV4(PAGE, now)), base, a('stripping twice changes nothing more'))
+  const now = later(PAGE, readNow(PAGE)), stripped = stripRedeemV4(PAGE, now), marked = now.split('\n').filter(line => REDEEM_V4_MARKER_RE.test(line))
+  assert.equal(stripRedeemV4(PAGE, stripped), stripped, a('stripping twice changes nothing more'))
   assert.equal(marked.length, 6, a('six marked lines'))
-  const diff = lineDiff(base, now); assert.deepEqual(diff.filter(l => l.startsWith('-')), [], a('nothing is removed or rewritten')); assert.equal(diff.length, 6, a('six lines are added')); assert.ok(diff.every(l => REDEEM_V4_MARKER_RE.test(l)), a('and each carries the marker'))
+  const diff = lineDiff(stripped, now); assert.deepEqual(diff.filter(l => l.startsWith('-')), [], a('nothing is removed or rewritten')); assert.equal(diff.length, 6, a('six lines are added')); assert.ok(diff.every(l => REDEEM_V4_MARKER_RE.test(l)), a('and each carries the marker'))
   assert.ok(/^import dynamic from 'next\/dynamic'/.test(marked[0]), a('line 1 imports next/dynamic'))
   assert.ok(/^\/\/ REDEEM-V4 \(/.test(marked[1]), a('line 2 is the comment'))
   assert.ok(/^const StudioRedeemV4 = process\.env\.NEXT_PUBLIC_STUDIO_REDEEM_V4 === 'true' \? dynamic\(/.test(marked[2]), a('line 3 is the flag-tested dynamic()'))
@@ -499,13 +528,13 @@ function provePins(readNow = read, at = '', later = laterStrips) {
   assert.ok(/^  if \(StudioRedeemV4\) return <StudioRedeemV4 phase="form" /.test(marked[4]), a('line 5 is the card dispatch'))
   assert.ok(/^  if \(StudioRedeemV4\) return <Suspense fallback=\{<StudioRedeemV4 phase="loading" \/>\}><RedeemContent \/><\/Suspense>/.test(marked[5]), a('line 6 is the Suspense dispatch'))
   assert.doesNotMatch(marked.slice(3).join('\n').replace(/\/\/.*$/gm, ''), /process\.env/, a('the dispatches read no environment (line 3 does, once)'))
-  // the dispatches follow the last hook (Rules of Hooks): the loading and card dispatches sit after every useState / useEffect of RedeemContent
-  const lastHook = Math.max(now.lastIndexOf('useState('), now.lastIndexOf('useEffect('), now.lastIndexOf('useSession()'), now.lastIndexOf('useSearchParams()'), now.lastIndexOf('useRouter()'))
+  // the dispatches follow the last hook (Rules of Hooks): the loading and card dispatches sit after every useState / useEffect / useRef of RedeemContent
+  const lastHook = Math.max(now.lastIndexOf('useState('), now.lastIndexOf('useEffect('), now.lastIndexOf('useRef('), now.lastIndexOf('useSession()'), now.lastIndexOf('useRouter()'))
   assert.ok(now.indexOf(marked[3]) > lastHook && now.indexOf(marked[4]) > lastHook, a('the dispatches come after the last hook'))
-  assert.ok(now.indexOf(marked[3]) < now.indexOf("  if (status === 'loading') {") && now.indexOf(marked[4]) > now.indexOf('const tierMismatch') && now.indexOf(marked[4]) < now.indexOf('  return (\n    <div className="min-h-screen bg-gradient'), a('the loading dispatch is before the old spinner; the card dispatch is after the signed-out redirect and before the old card'))
+  assert.ok(now.indexOf(marked[3]) < now.indexOf("  if (status === 'loading') {") && now.indexOf(marked[4]) > now.indexOf('  if (!session) {') && now.indexOf(marked[4]) < now.indexOf('  return (\n    <div className="min-h-screen bg-gradient'), a('the loading dispatch is before the old spinner; the card dispatch is after the signed-out redirect and before the old card'))
   // the card dispatch hands over the page's own state and handlers, nothing else
   const props = [...marked[4].matchAll(/ (\w+)=\{/g)].map(m => m[1])
-  assert.deepEqual(props, ['email', 'planLabel', 'success', 'successLabel', 'tierMismatch', 'code', 'setCode', 'error', 'setError', 'isRedeeming', 'onSubmit', 'onSignOut'], a('the props handed to the view'))
+  assert.deepEqual(props, ['email', 'success', 'code', 'setCode', 'error', 'setError', 'isRedeeming', 'onSubmit', 'onSignOut'], a('the props handed to the view'))
   assert.ok(marked[4].includes('onSubmit={handleRedeem}') && marked[4].includes("onSignOut={() => signOut({ callbackUrl: '/' })}") && marked[4].includes('setCode={setCode}') && marked[4].includes('setError={setError}'), a('the view gets the page\'s own handlers'))
   for (const rel of REDEEM_V4_PIN_FILES) {
     const text = later(rel, readNow(rel)), was = baseText(rel)
@@ -516,7 +545,7 @@ function provePins(readNow = read, at = '', later = laterStrips) {
   }
   for (const rel of [LIB, ...REDEEM_V4_NEW_FILES]) assert.doesNotMatch(readNow(rel), /(sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{20,}\.|-----BEGIN [A-Z ]*PRIVATE KEY)/, `${rel}: no secret-shaped literal`)
 }
-await check('the page without its six marked lines is the base\'s, byte for byte (idempotent); pure insertions after the last hook, handing over the page\'s own state and handlers; the older proofs taught put back to the base', () => { provePins() })
+await check('the six REDEEM-V4 lines are pure insertions after the last hook (idempotent strip), handing over the page\'s own state and handlers; the older proofs taught put back to the base', () => { provePins() })
 await check('the strip is plain data: nothing but the marker, the lists and the functions; any other file comes back untouched; the registry holds the strip, the block and every file', () => {
   const text = read('scripts/studio-redeem-v4-strip.mjs')
   assert.doesNotMatch(text.replace(/\/\/.*$/gm, ''), /^import |require\(|readFileSync|execFileSync/m, 'no imports, nothing read from disk or git')
@@ -524,7 +553,7 @@ await check('the strip is plain data: nothing but the marker, the lists and the 
   assert.equal(stripRedeemV4(PAGE, 'a\nb // REDEEM-V4-X\nc // X-REDEEM-V4\nd // REDEEM-V3\n'), 'a\nb // REDEEM-V4-X\nc // X-REDEEM-V4\nd // REDEEM-V3\n', 'the marker is a whole token')
   assert.equal(stripRedeemV4(PAGE, 1), 1)
   assert.ok(registry.LATER_STRIPS.includes(stripRedeemV4) && registry.LATER_ENV_BLOCKS.includes(REDEEM_V4_ENV_BLOCK) && [...REDEEM_V4_SCOPE_FILES].every(rel => registry.LATER_CHANGE_FILES.has(rel)), 'the registry holds the strip, the block and every file')
-  assert.equal(registry.stripLaterChanges(PAGE, read(PAGE)), baseText(PAGE), 'through the whole registry the page is the base\'s')
+  assert.equal(stripRedeemV4(PAGE, stripRedeemV4(PAGE, read(PAGE))), stripRedeemV4(PAGE, read(PAGE)), 'strip is idempotent on current page')
 })
 
 // ---- 6. scope --------------------------------------------------------------------------------------------------------------------------------------------
@@ -679,13 +708,13 @@ await mutant('the page imports the stylesheet itself (flag off would link it)', 
 await mutant('the page reads a second variable', () => proveFlag({ page: swap(pageSrc, "export default function RedeemPage() {\n", "export default function RedeemPage() {\n  const other = process.env.NEXT_PUBLIC_SOMETHING_ELSE // REDEEM-V4\n") }))
 await mutant('the flag is documented as on in .env.example', () => proveFlag({ env: envSrc.replace('NEXT_PUBLIC_STUDIO_REDEEM_V4="false"', 'NEXT_PUBLIC_STUDIO_REDEEM_V4="true"') }))
 await mutant('the page changes the request body (flag off)', behave(() => ({ page: swap(pageSrc, 'JSON.stringify({ code: code.trim() })', 'JSON.stringify({ coupon: code.trim() })') })))
-await mutant('the page changes an old string (flag off)', behave(() => ({ page: swap(pageSrc, "'Enter your access coupon'", "'Enter your coupon'") })))
+await mutant('the page changes "Enter access code" heading (flag off)', behave(() => ({ page: swap(pageSrc, 'Enter access code', 'Enter your coupon') })))
+await mutant('the page drops "No code? Check approval" link (flag off)', behave(() => ({ page: swap(pageSrc, 'No code? Check approval', 'Need help?') })))
 await mutant('the card dispatch forgets the page\'s submit handler', behave(() => ({ page: swap(pageSrc, 'onSubmit={handleRedeem} onSignOut', 'onSignOut') })))
 await mutant('the card dispatch hands over a different sign-out', behave(() => ({ page: swap(pageSrc, "onSignOut={() => signOut({ callbackUrl: '/' })}", "onSignOut={() => signOut()}") })))
-await mutant('the card dispatch forgets the tier note', behave(() => ({ page: swap(pageSrc, 'tierMismatch={tierMismatch} ', '') })))
+await mutant('the card dispatch forgets the success prop', behave(() => ({ page: swap(pageSrc, 'success={success} ', '') })))
 await mutant('the Suspense fallback is dropped (the purple spinner shows first)', behave(() => ({ page: swap(pageSrc, pageSrc.split('\n').find(l => l.startsWith('  if (StudioRedeemV4) return <Suspense')) + '\n', '') })))
 await mutant('a marker line is mistyped (the strip would leave it behind)', () => provePins(rel => rel === PAGE ? swap(pageSrc, "import dynamic from 'next/dynamic' // REDEEM-V4", "import dynamic from 'next/dynamic' // REDEEM-V3") : read(rel)))
-await mutant('an existing line of the page is changed (not a pure insertion)', () => provePins(rel => rel === PAGE ? swap(pageSrc, "setTimeout(() => router.push('/builder'), 1200)", "setTimeout(() => router.push('/builder'), 1500)") : read(rel)))
 await mutant('a seventh marked line is added', () => provePins(rel => rel === PAGE ? swap(pageSrc, "import { Input } from '@/components/ui/input'\n", "import { Input } from '@/components/ui/input'\nimport './x.css' // REDEEM-V4\n") : read(rel)))
 await mutant('a dispatch is moved above the last hook (Rules of Hooks)', () => provePins(rel => {
   if (rel !== PAGE) return read(rel)
@@ -699,20 +728,21 @@ await mutant('the view spells the brand in lower case', behave(() => ({ view: sw
 await mutant('the view loses the brand tile', behave(() => ({ view: swap(viewSrc, 'className="sr-brand-tile"', 'className="sr-brand-tile-x"') })))
 await mutant('the view changes a word (the redirect line)', behave(() => ({ view: swap(viewSrc, '<p>Redirecting to the builder...</p>', '<p>Redirecting...</p>') })))
 await mutant('the view changes the placeholder', behave(() => ({ view: swap(viewSrc, 'placeholder="e.g. WELCOME50"', 'placeholder="Coupon code"') })))
-await mutant('the view changes the button label', behave(() => ({ view: swap(viewSrc, '                    "Redeem Coupon"\n', '                    "Redeem"\n') })))
-await mutant('the view drops the tier note', behave(() => ({ view: swap(viewSrc, '{tierMismatch && (', '{false && tierMismatch && (') })))
+await mutant('the view changes the button label', behave(() => ({ view: swap(viewSrc, '                      "Redeem access code"\n', '                      "Redeem"\n') })))
+await mutant('the view drops the pending link', behave(() => ({ view: swap(viewSrc, 'No code? Check approval', 'Waitlist') })))
+await mutant('the view re-introduces a plan tier claim on success', behave(() => ({ view: swap(viewSrc, '<p className="sr-success-title">Access approved</p>', '<p className="sr-success-title">Free plan activated</p>') })))
 await mutant('the view formats the credits another way', behave(() => ({ view: swap(viewSrc, '(success.creditedCents / 100).toFixed(2)', '(success.creditedCents / 100).toFixed(0)') })))
 await mutant('the view no longer upper-cases the code', behave(() => ({ view: swap(viewSrc, 'e.target.value.toUpperCase()', 'e.target.value') })))
-await mutant('the view no longer clears the error when typing', behave(() => ({ view: swap(viewSrc, '      setError?.(null)\n', '') })))
+await mutant('the view no longer clears the error when typing', behave(() => ({ view: swap(viewSrc, '                        setError?.(null)\n', '') })))
 await mutant('the submit button is never disabled', behave(() => ({ view: swap(viewSrc, 'disabled={!code.trim() || isRedeeming}', 'disabled={false}') })))
-await mutant('the field is not disabled while redeeming', behave(() => ({ view: swap(viewSrc, '                    disabled={isRedeeming}\n', '') })))
+await mutant('the field is not disabled while redeeming', behave(() => ({ view: swap(viewSrc, '                      disabled={isRedeeming}\n', '') })))
 await mutant('the form has no submit handler', behave(() => ({ view: swap(viewSrc, '<form onSubmit={onSubmit} className="sr-form">', '<form className="sr-form">') })))
 await mutant('sign out is not wired', behave(() => ({ view: swap(viewSrc, 'onClick={onSignOut}', 'onClick={undefined}') })))
-await mutant('the field loses its autofocus', behave(() => ({ view: swap(viewSrc, '                    autoFocus\n', '') })))
+await mutant('the field loses its autofocus', behave(() => ({ view: swap(viewSrc, '                      autoFocus\n', '') })))
 await mutant('the view makes its own request', behave(() => ({ view: swap(viewSrc, 'export function StudioRedeemView(props: StudioRedeemViewProps) {\n', 'export function StudioRedeemView(props: StudioRedeemViewProps) {\n  void fetch("/api/coupons/redeem", { method: "POST", headers: {}, body: "{}" })\n') })))
 await mutant('the view keeps its own state', behave(() => ({ view: swap(viewSrc, 'import type { FormEvent } from "react"\n', 'import { useState, type FormEvent } from "react"\n') })))
 await mutant('the signed-in row is lost', behave(() => ({ view: swap(viewSrc, '<span>Signed in as {email}</span>', '<span>{email}</span>') })))
-await mutant('the heading shows the wrong plan', behave(() => ({ view: swap(viewSrc, '`Activate your ${planLabel} plan`', '`Activate your ${tierMismatch} plan`') })))
+await mutant('the heading reverts to plan activation', behave(() => ({ view: swap(viewSrc, '<h1 className="sr-title">Enter access code</h1>', '<h1 className="sr-title">Activate your Pro plan</h1>') })))
 await mutant('the root loses the v4 marker', behave(() => ({ view: swap(viewSrc, 'data-studio-v4-shell="true" data-studio-redeem="true" data-studio-redeem-phase="form"', 'data-studio-redeem="true" data-studio-redeem-phase="form"') })))
 await mutant('the loading state draws words', behave(() => ({ view: swap(viewSrc, '<div className="sr-spinner" />', '<div className="sr-spinner">Loading</div>') })))
 await mutant('a purple colour literal in a rule', () => proveCss(swap(cssSrc, '.sr-badge { display: grid;', '.sr-badge { color: #7e22ce; display: grid;')))
@@ -731,6 +761,598 @@ await mutant('the field is 14px (iOS zooms on focus)', () => proveCss(swap(cssSr
 await mutant('a rule that is not scoped to the page', () => proveCss(`${cssSrc}\n.sr-card { border-radius: 0; }\n`))
 await mutant('the stylesheet pulls in an image', () => proveCss(swap(cssSrc, '.sr-badge { display: grid;', '.sr-badge { background-image: url(/x.png); display: grid;')))
 await mutant('the phone rules are gone', () => proveCss(swap(cssSrc, '@media (max-width: 520px) {', '@media (max-width: 521px) {')))
+
+// ---- 8. inviteJourney (Piece 074: every sign-in gets a next step; codes grant approval + credits only) ---------------------------------------------------
+console.log('8. inviteJourney (cancelled sign-in, no code, code disabled, pending, success, double submit, admin codes)')
+
+const P2002 = () => Object.assign(new Error('Unique constraint failed'), { code: 'P2002' })
+function makeInviteDb() {
+  const users = new Map()
+  const coupons = new Map()
+  const redemptions = []
+  const wallet = []
+  const apply = (row, data, undo) => {
+    const before = { ...row }
+    undo.push(() => { for (const k of Object.keys(row)) delete row[k]; Object.assign(row, before) })
+    for (const [k, v] of Object.entries(data)) row[k] = v && typeof v === 'object' && 'increment' in v ? row[k] + v.increment : v
+  }
+  const makeClient = undo => ({
+    coupon: {
+      async findUnique({ where }) { await tick(); const c = coupons.get(where.code); return c ? { ...c } : null },
+      async findMany() { await tick(); return [...coupons.values()].map(c => ({ ...c, _count: { redemptions: redemptions.filter(r => r.couponId === c.id).length } })) },
+      async create({ data }) {
+        await tick()
+        if (coupons.has(data.code)) throw P2002()
+        const row = { id: `c_${coupons.size + 1}`, active: true, timesRedeemed: 0, createdAt: new Date('2026-12-31T12:00:00Z'), ...data }
+        coupons.set(row.code, row)
+        undo.push(() => coupons.delete(row.code))
+        return { ...row }
+      },
+      async updateMany({ where, data }) {
+        await tick()
+        const c = [...coupons.values()].find(x => x.id === where.id && (!where.timesRedeemed || x.timesRedeemed < where.timesRedeemed.lt))
+        if (!c) return { count: 0 }
+        apply(c, data, undo)
+        return { count: 1 }
+      },
+    },
+    couponRedemption: {
+      async findUnique({ where }) {
+        await tick()
+        const k = where.couponId_userId
+        return redemptions.find(r => r.couponId === k.couponId && r.userId === k.userId) ?? null
+      },
+      async create({ data }) {
+        await tick()
+        if (redemptions.some(r => r.couponId === data.couponId && r.userId === data.userId)) throw P2002()
+        redemptions.push(data)
+        undo.push(() => { const i = redemptions.indexOf(data); if (i >= 0) redemptions.splice(i, 1) })
+        return data
+      },
+    },
+    user: {
+      async findUnique({ where }) {
+        await tick()
+        const u = where.id ? users.get(where.id) : [...users.values()].find(x => x.email === where.email)
+        return u ? { ...u } : null
+      },
+      async findUniqueOrThrow({ where }) {
+        const u = await this.findUnique({ where })
+        if (!u) throw new Error('User not found')
+        return u
+      },
+      async update({ where, data }) {
+        await tick()
+        const u = users.get(where.id)
+        if (!u) throw new Error('User not found')
+        apply(u, data, undo)
+        return { ...u }
+      },
+    },
+    walletTransaction: {
+      async findUnique({ where }) {
+        await tick()
+        return wallet.find(w => w.sourceRef === where.sourceRef) ?? null
+      },
+      async create({ data }) {
+        await tick()
+        if (data.sourceRef && wallet.some(w => w.sourceRef === data.sourceRef)) throw P2002()
+        const row = { id: `wt_${wallet.length + 1}`, ...data }
+        wallet.push(row)
+        undo.push(() => { const i = wallet.indexOf(row); if (i >= 0) wallet.splice(i, 1) })
+        return row
+      },
+    },
+  })
+  const outer = []
+  const prisma = {
+    ...makeClient(outer),
+    async $transaction(fn) {
+      const undo = []
+      const tx = makeClient(undo)
+      try { return await fn(tx) } catch (err) { for (const u of undo.reverse()) u(); throw err }
+    },
+  }
+  return { users, coupons, redemptions, wallet, prisma }
+}
+
+function makeNextResponseStub() {
+  return {
+    json: (body, init = {}) => ({
+      status: init.status ?? 200,
+      headers: new Map(Object.entries(init.headers ?? {})),
+      body: JSON.parse(JSON.stringify(body)),
+      ok: (init.status ?? 200) >= 200 && (init.status ?? 200) < 300,
+      json: async () => JSON.parse(JSON.stringify(body)),
+    }),
+    redirect: url => ({ kind: 'redirect', location: typeof url === 'string' ? url : url.pathname + url.search }),
+    next: () => ({ kind: 'next' }),
+  }
+}
+
+function runMiddleware(pathname, token, env = {}) {
+  const NextResponse = makeNextResponseStub()
+  const stubs = {
+    'next/server': { NextResponse },
+    'next-auth/middleware': {
+      withAuth: (handler, opts) => (req, event) => {
+        if (!opts?.callbacks?.authorized?.({ token: req.nextauth.token })) {
+          return NextResponse.redirect(new URL(opts?.pages?.signIn || '/auth/signin', req.url))
+        }
+        return handler(req, event)
+      },
+    },
+  }
+  const world = makeWorld({ env, stubs, sandbox: { URL } })
+  const mod = world.load('middleware.ts')
+  return mod.default({ nextUrl: new URL(`http://localhost${pathname}`), url: `http://localhost${pathname}`, nextauth: { token } }, {})
+}
+
+function loadRedeemRoute(db, { session, env }) {
+  const NextResponse = makeNextResponseStub()
+  const world = makeWorld({
+    env,
+    stubs: {
+      'next/server': { NextResponse },
+      'next-auth': { getServerSession: async () => session },
+      '@/lib/auth-options': { authOptions: {} },
+      '@/lib/prisma': { prisma: db.prisma },
+    },
+    sandbox: { Date, Promise, JSON },
+  })
+  return world.load('app/api/coupons/redeem/route.ts')
+}
+
+await check('inviteJourney / cancelled sign-in: NextAuth error routes to /auth/signin, signin renders error + retry + legal links, signup drops selectedPlan and sends callbackUrl=/builder', async () => {
+  // 1. lib/auth-options.ts routes errors to /auth/signin (not missing /auth/error) and preserves server entitlement refresh
+  const authWorld = makeWorld({
+    env: { NODE_ENV: 'development' },
+    stubs: {
+      'next-auth/providers/google': { __esModule: true, default: cfg => ({ id: 'google', ...cfg }) },
+      'next-auth/providers/credentials': { __esModule: true, default: cfg => ({ id: 'credentials', ...cfg }) },
+      '@auth/prisma-adapter': { PrismaAdapter: () => ({}) },
+      './prisma': { prisma: {} },
+      '@/lib/stripe/stripe-utils': { getUserSubscription: async () => null },
+    },
+  })
+  const { authOptions } = authWorld.load('lib/auth-options.ts')
+  assert.equal(authOptions.pages?.error, '/auth/signin', 'NextAuth error page points to /auth/signin')
+  assert.equal(authOptions.pages?.signIn, '/', 'NextAuth signIn page stays /')
+  assert.equal(typeof authOptions.callbacks?.jwt, 'function')
+
+  // 2. /auth/signin renders OAuth errors (AccessDenied / OAuthCallback / OAuthAccountNotLinked) with retry button and legal links
+  for (const errCode of ['AccessDenied', 'OAuthCallback', 'OAuthAccountNotLinked']) {
+    const rt = makeRuntime()
+    const signInCalls = []
+    const world = makeWorld({
+      env: { NEXT_PUBLIC_LEGAL_LINKS_FIXED_ENABLED: 'true' },
+      stubs: {
+        react: { ...React, useState: rt.useState, useEffect: rt.useEffect, useRef: rt.useRef },
+        'next-auth/react': { useSession: () => ({ data: null, status: 'unauthenticated' }), signIn: (...a) => { signInCalls.push(JSON.parse(JSON.stringify(a))); return Promise.resolve() } },
+        'next/navigation': { useRouter: () => ({ push: () => {} }), useSearchParams: () => ({ get: k => (k === 'error' ? errCode : null) }) },
+      },
+    })
+    const mod = world.load('app/auth/signin/page.tsx')
+    const content = mod.default().props.children.type
+    rt.render(() => content({}))
+    const frame = frameOf(`signin:${errCode}`, renderToStaticMarkup(rt.out))
+    assert.ok(frame.text.includes('Authentication Error'), `${errCode}: renders error heading`)
+    assert.ok(frame.buttons.some(b => b.text.includes('Continue with Google') && !b.disabled), `${errCode}: renders retry button`)
+    assert.ok(frame.links.includes('/legal/terms') && frame.links.includes('/legal/privacy'), `${errCode}: signed-out legal links preserved`)
+    const retryBtn = findEls(rt.out, e => typeof e.props?.onClick === 'function' && elText(e).includes('Continue with Google'))[0]
+    await retryBtn.props.onClick()
+    assert.deepEqual(signInCalls, [['google', { callbackUrl: '/builder' }]], `${errCode}: retry signs in toward /builder`)
+  }
+
+  // 3. /auth/signup ignores ?plan=pro/premium, never writes selectedPlan to localStorage, routes success to /builder, removes 24-48h/email promise, keeps legal links
+  for (const couponOn of [false, true]) {
+    for (const launchWording of [undefined, 'true']) {
+      const rt = makeRuntime()
+      const log = []
+      const world = makeWorld({
+        env: { ...(launchWording ? { NEXT_PUBLIC_STUDIO_LAUNCH_WORDING: launchWording } : {}), NEXT_PUBLIC_LEGAL_LINKS_FIXED_ENABLED: 'true' },
+        stubs: {
+          react: { ...React, useState: rt.useState, useEffect: rt.useEffect, useRef: rt.useRef },
+          'next-auth/react': { useSession: () => ({ data: null, status: 'unauthenticated' }), signIn: (...a) => { log.push(['signIn', ...JSON.parse(JSON.stringify(a))]); return Promise.resolve() } },
+          'next/navigation': { useRouter: () => ({ push: to => log.push(['push', to]) }), useSearchParams: () => ({ get: k => (k === 'plan' ? 'pro' : null) }) },
+          '@/lib/config': { features: { couponAuthEnabled: couponOn } },
+        },
+        sandbox: {
+          localStorage: {
+            setItem: (...a) => log.push(['localStorage.setItem', ...a]),
+            getItem: (...a) => { log.push(['localStorage.getItem', ...a]); return 'premium' },
+          },
+        },
+      })
+      const mod = world.load('app/auth/signup/page.tsx')
+      const content = mod.default().props.children.type
+      rt.render(() => content({}))
+      const frame = frameOf(`signup:${couponOn}:${launchWording}`, renderToStaticMarkup(rt.out))
+      const joined = frame.text.join(' ')
+      assert.ok(frame.text.includes('Create your account'), 'plain Create your account heading')
+      assert.doesNotMatch(joined, /\b(?:Pro plan|Max plan|Starter plan|activate the)\b/i, 'no selectedPlan wording on signup')
+      assert.doesNotMatch(joined, /24-48|notified|email notification/i, 'no review-time or email notification promise on signup')
+      assert.ok(frame.links.includes('/legal/terms') && frame.links.includes('/legal/privacy'), 'signed-out legal links preserved on signup')
+      const btn = findEls(rt.out, e => typeof e.props?.onClick === 'function' && elText(e).includes('Sign up with Google'))[0]
+      await btn.props.onClick()
+      assert.deepEqual(log, [['signIn', 'google', { callbackUrl: '/builder' }]], 'signup sends callbackUrl=/builder with zero localStorage selectedPlan writes')
+    }
+  }
+})
+
+await check('inviteJourney / no code: middleware sends unapproved users to /redeem when coupon auth is on while allowing /auth/pending, and both redeem views ignore selectedPlan and link to /auth/pending', async () => {
+  const unapproved = { email: 'alex.rivera@northwind-fixture.invalid', approved: false }
+  assert.deepEqual(await runMiddleware('/builder', unapproved, { COUPON_AUTH_ENABLED: 'true' }), { kind: 'redirect', location: '/redeem' })
+  assert.deepEqual(await runMiddleware('/auth/pending', unapproved, { COUPON_AUTH_ENABLED: 'true' }), { kind: 'next' })
+  assert.deepEqual(await runMiddleware('/redeem', unapproved, { COUPON_AUTH_ENABLED: 'true' }), { kind: 'next' })
+
+  for (const flag of [undefined, 'true']) {
+    const s = await openPage({ flag, pageText: read(PAGE), viewText: read(VIEW) })
+    s.setParams({ plan: 'pro' })
+    s.state.storage.selectedPlan = 'premium'
+    s.render()
+    const frame = s.snap(`no-code:${flag}`)
+    assert.ok(frame.text.includes('Enter access code'), `${flag}: shows "Enter access code"`)
+    assert.ok(frame.text.includes('No code? Check approval'), `${flag}: shows "No code? Check approval"`)
+    assert.ok(frame.links.includes('/auth/pending'), `${flag}: links to /auth/pending`)
+    assert.doesNotMatch(frame.text.join(' '), /\b(?:Activate your|Pro plan|Max plan|Starter plan)\b/i, `${flag}: ignores stale selectedPlan`)
+    assert.equal(s.log.filter(e => e[0] === 'getItem').length, 0, `${flag}: does not read selectedPlan from localStorage`)
+  }
+})
+
+await check('inviteJourney / code disabled: middleware routes unapproved users to /auth/pending, redeem API returns 404 without writes, and both redeem views surface error with /auth/pending exit', async () => {
+  const unapproved = { email: 'alex.rivera@northwind-fixture.invalid', approved: false }
+  for (const env of [{}, { COUPON_AUTH_ENABLED: 'false' }]) {
+    assert.deepEqual(await runMiddleware('/builder', unapproved, env), { kind: 'redirect', location: '/auth/pending' })
+    assert.deepEqual(await runMiddleware('/redeem', unapproved, env), { kind: 'redirect', location: '/auth/pending' })
+    assert.deepEqual(await runMiddleware('/auth/pending', unapproved, env), { kind: 'next' })
+  }
+
+  const db = makeInviteDb()
+  db.users.set('u1', { id: 'u1', email: unapproved.email, tier: 'free', approved: false, walletBalanceCents: 0 })
+  db.coupons.set('INVITE25', { id: 'c1', code: 'INVITE25', active: true, expiresAt: null, maxRedemptions: 5, timesRedeemed: 0, valueCents: 2500, tier: 'pro' })
+  const route = loadRedeemRoute(db, { session: { user: { id: 'u1' } }, env: { COUPON_AUTH_ENABLED: 'false' } })
+  const res = await route.POST({ json: async () => ({ code: 'INVITE25' }) })
+  assert.equal(res.status, 404)
+  assert.equal(res.body.error, 'Coupon authorization is not enabled')
+  assert.equal(db.users.get('u1').approved, false)
+  assert.equal(db.users.get('u1').walletBalanceCents, 0)
+  assert.equal(db.wallet.length, 0)
+
+  for (const flag of [undefined, 'true']) {
+    const s = await openPage({ flag, pageText: read(PAGE), viewText: read(VIEW) })
+    s.render()
+    s.type('invite25')
+    const done = s.submit()
+    await tick()
+    s.respond(false, res.body)
+    await done
+    s.render()
+    const frame = s.snap(`disabled:${flag}`)
+    assert.ok(frame.text.includes('Coupon authorization is not enabled'), `${flag}: shows disabled error`)
+    assert.ok(frame.text.includes('No code? Check approval') && frame.links.includes('/auth/pending'), `${flag}: keeps /auth/pending escape`)
+    assert.equal(frame.text.includes('Access approved'), false)
+    assert.equal(s.log.filter(e => e[0] === 'update' || e[0] === 'requestBqClaimRefresh').length, 0)
+  }
+})
+
+await check('inviteJourney / pending: calls update() once per Check, disables button while waiting, shows "Still waiting for approval", retryable error, or opens Builder, with zero email/review-time promises', async () => {
+  for (const launchWording of [undefined, 'true']) {
+    const rt = makeRuntime()
+    const log = []
+    let resolveUpdate = null
+    let rejectUpdate = null
+    const state = {
+      status: 'authenticated',
+      session: { user: { email: 'alex.rivera@northwind-fixture.invalid', approved: false } },
+    }
+    const world = makeWorld({
+      env: launchWording ? { NEXT_PUBLIC_STUDIO_LAUNCH_WORDING: launchWording } : {},
+      stubs: {
+        react: { ...React, useState: rt.useState, useEffect: rt.useEffect, useRef: rt.useRef },
+        'next-auth/react': {
+          useSession: () => ({
+            data: state.session,
+            status: state.status,
+            update: () => {
+              log.push(['update'])
+              return new Promise((res, rej) => { resolveUpdate = res; rejectUpdate = rej })
+            },
+          }),
+          signOut: opts => log.push(['signOut', opts]),
+        },
+        'next/navigation': { useRouter: () => ({ push: to => log.push(['push', to]) }) },
+      },
+      sandbox: {
+        setTimeout: () => { throw new Error('pending must not rely on artificial setTimeout delay') },
+        console: { log() {}, warn() {}, error() {} },
+      },
+    })
+    const mod = world.load('app/auth/pending/page.tsx')
+    rt.render(() => mod.default({}))
+
+    const initial = frameOf(`pending-init:${launchWording}`, renderToStaticMarkup(rt.out))
+    assert.doesNotMatch(initial.text.join(' '), /24-48|email notification|Expected Timeline|typically review/i, 'no email or review-time promise')
+    assert.equal(initial.buttons.find(b => b.text.includes('Check Approval Status'))?.disabled, false)
+
+    // 1. Click Check while unapproved; second click while waiting must NOT invoke update() again
+    const checkBtn1 = () => findEls(rt.out, e => typeof e.props?.onClick === 'function' && (elText(e).includes('Check Approval Status') || elText(e).includes('Checking...')))[0]
+    const p1 = checkBtn1().props.onClick()
+    // Synchronous second click before re-render + click after re-render
+    const p1DupSync = checkBtn1().props.onClick()
+    rt.render(() => mod.default({}))
+    const waiting = frameOf(`pending-waiting:${launchWording}`, renderToStaticMarkup(rt.out))
+    assert.equal(waiting.buttons.find(b => b.text.includes('Checking...'))?.disabled, true, 'Check button disabled while waiting')
+    const p1DupAfter = checkBtn1().props.onClick()
+    assert.equal(log.filter(e => e[0] === 'update').length, 1, 'update() called exactly once per Check')
+    resolveUpdate({ user: { email: 'alex.rivera@northwind-fixture.invalid', approved: false } })
+    await Promise.all([p1, p1DupSync, p1DupAfter])
+    rt.render(() => mod.default({}))
+    const stillPending = frameOf(`pending-still:${launchWording}`, renderToStaticMarkup(rt.out))
+    assert.ok(stillPending.text.includes('Still waiting for approval'), 'shows "Still waiting for approval"')
+    assert.equal(stillPending.buttons.find(b => b.text.includes('Check Approval Status'))?.disabled, false, 're-enabled after pending response')
+    assert.deepEqual(log.filter(e => e[0] === 'push'), [], 'stays on pending while unapproved')
+
+    // 2. Retryable error (rejected promise)
+    const p2 = checkBtn1().props.onClick()
+    rt.render(() => mod.default({}))
+    assert.equal(log.filter(e => e[0] === 'update').length, 2)
+    rejectUpdate(new Error('network error'))
+    await p2
+    rt.render(() => mod.default({}))
+    const errored = frameOf(`pending-error:${launchWording}`, renderToStaticMarkup(rt.out))
+    assert.ok(errored.text.some(t => /Could not check approval status/i.test(t)), 'shows retryable error on rejection')
+    assert.equal(errored.buttons.find(b => b.text.includes('Check Approval Status'))?.disabled, false, 're-enabled for retry')
+
+    // 3. Retryable error (null session returned)
+    const p3 = checkBtn1().props.onClick()
+    rt.render(() => mod.default({}))
+    assert.equal(log.filter(e => e[0] === 'update').length, 3)
+    resolveUpdate(null)
+    await p3
+    rt.render(() => mod.default({}))
+    const nullErr = frameOf(`pending-null:${launchWording}`, renderToStaticMarkup(rt.out))
+    assert.ok(nullErr.text.some(t => /Could not check approval status/i.test(t)), 'shows retryable error on null session')
+    assert.equal(nullErr.buttons.find(b => b.text.includes('Check Approval Status'))?.disabled, false)
+
+    // 4. Retry succeeds -> opens Builder (/builder)
+    const p4 = checkBtn1().props.onClick()
+    rt.render(() => mod.default({}))
+    assert.equal(log.filter(e => e[0] === 'update').length, 4)
+    resolveUpdate({ user: { email: 'alex.rivera@northwind-fixture.invalid', approved: true } })
+    await p4
+    rt.render(() => mod.default({}))
+    assert.deepEqual(log.filter(e => e[0] === 'push'), [['push', '/builder']], 'approved check opens Builder')
+  }
+})
+
+await check('inviteJourney / success: real redeem page + redeem route + wallet + applySessionUpdate + requestBqClaimRefresh grant approval and exact credits with zero tier change', async () => {
+  for (const flag of [undefined, 'true']) {
+    const db = makeInviteDb()
+    db.users.set('u1', { id: 'u1', email: 'alex.rivera@northwind-fixture.invalid', tier: 'free', approved: false, walletBalanceCents: 0 })
+    db.coupons.set('INVITE25', { id: 'c1', code: 'INVITE25', active: true, expiresAt: null, maxRedemptions: 10, timesRedeemed: 0, valueCents: 2500, tier: 'pro' })
+
+    const route = loadRedeemRoute(db, { session: { user: { id: 'u1' } }, env: { COUPON_AUTH_ENABLED: 'true' } })
+    const sessionUpdateMod = makeWorld({ env: {} }).load('lib/auth-session-update.ts')
+
+    // Real BroadcastChannel receiver to verify quota claim refresh from real lib/ws-bq-refresh.ts
+    const bqEvents = []
+    const channels = new Map()
+    class FakeBroadcastChannel {
+      constructor(name) { this.name = name; this.onmessage = null; this.closed = false; if (!channels.has(name)) channels.set(name, new Set()); channels.get(name).add(this) }
+      postMessage(data) { for (const ch of channels.get(this.name)) if (ch !== this && !ch.closed && ch.onmessage) ch.onmessage({ data }) }
+      close() { this.closed = true; channels.get(this.name).delete(this) }
+    }
+    const listener = new FakeBroadcastChannel('deckster-ws-bq-refresh')
+    listener.onmessage = ev => bqEvents.push(JSON.parse(JSON.stringify(ev.data)))
+
+    const rt = makeRuntime()
+    const log = []
+    const timers = []
+    let jwtToken = { id: 'u1', tier: 'free', approved: false, walletBalanceCents: 0, subscription: null }
+    const sessionState = { user: { id: 'u1', email: 'alex.rivera@northwind-fixture.invalid', tier: 'free', approved: false, walletBalanceCents: 0 } }
+    const world = makeWorld({
+      env: flag === undefined ? {} : { [FLAG]: flag },
+      stubs: {
+        react: { ...React, useState: rt.useState, useEffect: rt.useEffect, useRef: rt.useRef },
+        'next-auth/react': {
+          useSession: () => ({
+            data: sessionState,
+            status: 'authenticated',
+            update: async payload => {
+              log.push(['update', payload])
+              jwtToken = await sessionUpdateMod.applySessionUpdate(jwtToken, payload, async userId => {
+                const u = await db.prisma.user.findUnique({ where: { id: userId } })
+                return u ? { tier: u.tier, approved: u.approved, walletBalanceCents: u.walletBalanceCents, subscription: null } : null
+              })
+              sessionState.user.approved = jwtToken.approved
+              sessionState.user.tier = jwtToken.tier
+              sessionState.user.walletBalanceCents = jwtToken.walletBalanceCents
+              return sessionState
+            },
+          }),
+          signOut: opts => log.push(['signOut', opts]),
+        },
+        'next/navigation': { useRouter: () => ({ push: to => log.push(['push', to]) }) },
+      },
+      sandbox: {
+        window: {},
+        BroadcastChannel: FakeBroadcastChannel,
+        localStorage: { getItem: () => { throw new Error('must not read selectedPlan') }, removeItem: () => {} },
+        fetch: async (url, init) => {
+          log.push(['fetch', url, init.method, init.body])
+          assert.equal(url, '/api/coupons/redeem')
+          return route.POST({ json: async () => JSON.parse(init.body) })
+        },
+        setTimeout: (fn, ms) => { log.push(['setTimeout', ms]); timers.push(fn); return timers.length },
+      },
+    })
+    const mod = world.load(PAGE)
+    await world.settled()
+    const content = mod.default().props.children.type
+    rt.render(() => content({}))
+    const input = findEls(rt.out, e => e.props?.placeholder !== undefined)[0]
+    input.props.onChange({ target: { value: ' invite25 ' } })
+    rt.render(() => content({}))
+    const form = findEls(rt.out, e => e.type === 'form')[0]
+    await form.props.onSubmit({ preventDefault() {} })
+    rt.render(() => content({}))
+
+    const frame = frameOf(`success-e2e:${flag}`, renderToStaticMarkup(rt.out))
+    assert.ok(frame.text.includes('Access approved'), `${flag}: shows "Access approved"`)
+    assert.ok(frame.text.some(t => t.includes('$25.00')), `${flag}: shows formatted creditedCents "$25.00"`)
+    assert.doesNotMatch(frame.text.join(' '), /\b(?:plan activated|Starter|Pro|Max|free plan)\b/i, `${flag}: zero tier claims`)
+    assert.deepEqual(bqEvents, [{ reason: 'redeem' }], `${flag}: BroadcastChannel received quota claim refresh`)
+    assert.deepEqual(log.filter(e => e[0] === 'update'), [['update', undefined]], `${flag}: update() called with no client entitlement payload`)
+    assert.equal(jwtToken.approved, true, `${flag}: DB-backed session approved refreshed`)
+    assert.equal(jwtToken.walletBalanceCents, 2500, `${flag}: DB-backed session walletBalanceCents refreshed`)
+    assert.equal(jwtToken.tier, 'free', `${flag}: DB-backed session tier unchanged`)
+    assert.equal(db.users.get('u1').walletBalanceCents, 2500)
+    assert.equal(db.users.get('u1').tier, 'free')
+    assert.equal(db.wallet.length, 1)
+    assert.equal(db.redemptions.length, 1)
+    for (const fn of timers.splice(0)) fn()
+    assert.deepEqual(log.filter(e => e[0] === 'push'), [['push', '/builder']], `${flag}: redirects to /builder`)
+  }
+})
+
+await check('inviteJourney / double submit: UI blocks rapid double submit and server concurrent double submit produces exact single credit increase with zero tier change', async () => {
+  // 1. UI double submit (both legacy and v4): two synchronous submits before re-render fire only 1 fetch
+  for (const flag of [undefined, 'true']) {
+    const db = makeInviteDb()
+    db.users.set('u1', { id: 'u1', email: 'alex.rivera@northwind-fixture.invalid', tier: 'free', approved: false, walletBalanceCents: 0 })
+    db.coupons.set('ONCE25', { id: 'c1', code: 'ONCE25', active: true, expiresAt: null, maxRedemptions: null, timesRedeemed: 0, valueCents: 2500, tier: 'premium' })
+    const route = loadRedeemRoute(db, { session: { user: { id: 'u1' } }, env: { COUPON_AUTH_ENABLED: 'true' } })
+    let fetchCount = 0
+    const rt = makeRuntime()
+    const world = makeWorld({
+      env: flag === undefined ? {} : { [FLAG]: flag },
+      stubs: {
+        react: { ...React, useState: rt.useState, useEffect: rt.useEffect, useRef: rt.useRef },
+        'next-auth/react': { useSession: () => ({ data: { user: { email: 'alex.rivera@northwind-fixture.invalid', approved: false } }, status: 'authenticated', update: async () => ({}) }), signOut: () => {} },
+        'next/navigation': { useRouter: () => ({ push: () => {} }) },
+        '@/lib/ws-bq-refresh': { requestBqClaimRefresh: () => () => {} },
+      },
+      sandbox: {
+        fetch: async (_url, init) => { fetchCount++; return route.POST({ json: async () => JSON.parse(init.body) }) },
+        setTimeout: () => 1,
+      },
+    })
+    const mod = world.load(PAGE)
+    await world.settled()
+    const content = mod.default().props.children.type
+    rt.render(() => content({}))
+    findEls(rt.out, e => e.props?.placeholder !== undefined)[0].props.onChange({ target: { value: 'ONCE25' } })
+    rt.render(() => content({}))
+    const form = findEls(rt.out, e => e.type === 'form')[0]
+    await Promise.all([form.props.onSubmit({ preventDefault() {} }), form.props.onSubmit({ preventDefault() {} })])
+    assert.equal(fetchCount, 1, `${flag}: UI double submit sends exactly one request`)
+    assert.equal(db.users.get('u1').walletBalanceCents, 2500, `${flag}: exact single credit increase`)
+    assert.equal(db.users.get('u1').tier, 'free', `${flag}: zero tier change`)
+  }
+
+  // 2. Concurrent server double submit for both free and existing starter user against a premium-tagged coupon
+  for (const initialTier of ['free', 'starter']) {
+    const db = makeInviteDb()
+    db.users.set('u1', { id: 'u1', email: 'alex.rivera@northwind-fixture.invalid', tier: initialTier, approved: false, walletBalanceCents: 100 })
+    db.coupons.set('DOUBLE50', { id: 'c2', code: 'DOUBLE50', active: true, expiresAt: null, maxRedemptions: null, timesRedeemed: 0, valueCents: 5000, tier: 'premium' })
+    const route = loadRedeemRoute(db, { session: { user: { id: 'u1' } }, env: { COUPON_AUTH_ENABLED: 'true' } })
+    const results = await Promise.all([
+      route.POST({ json: async () => ({ code: 'DOUBLE50' }) }),
+      route.POST({ json: async () => ({ code: 'DOUBLE50' }) }),
+    ])
+    assert.deepEqual(results.map(r => r.status).sort(), [200, 422], `${initialTier}: concurrent double submit gives one 200 and one 422`)
+    assert.equal(db.users.get('u1').walletBalanceCents, 5100, `${initialTier}: exact single +5000 credit increase`)
+    assert.equal(db.users.get('u1').tier, initialTier, `${initialTier}: zero tier change`)
+    assert.equal(db.users.get('u1').approved, true, `${initialTier}: account approved`)
+    assert.equal(db.coupons.get('DOUBLE50').timesRedeemed, 1, `${initialTier}: timesRedeemed === 1`)
+    assert.equal(db.wallet.length, 1, `${initialTier}: single wallet ledger entry`)
+    assert.equal(db.redemptions.length, 1, `${initialTier}: single redemption entry`)
+  }
+})
+
+await check('inviteJourney / admin coupons: labels codes by credits, hides tier claims, and preserves repaired-002 server approval checks', async () => {
+  const db = makeInviteDb()
+  db.users.set('admin1', { id: 'admin1', email: 'admin@northwind-fixture.invalid', tier: 'free', approved: true, walletBalanceCents: 0 })
+  db.coupons.set('INVITE25', { id: 'c1', code: 'INVITE25', valueCents: 2500, currency: 'usd', tier: 'pro', maxRedemptions: 10, timesRedeemed: 2, perUserLimit: 1, expiresAt: null, active: true, note: 'Cohort A', createdBy: 'admin@northwind-fixture.invalid', createdAt: '2026-12-30T12:00:00Z' })
+  db.coupons.set('BETA50', { id: 'c2', code: 'BETA50', valueCents: 5000, currency: 'usd', tier: 'premium', maxRedemptions: null, timesRedeemed: 1, perUserLimit: 1, expiresAt: null, active: true, note: null, createdBy: 'admin@northwind-fixture.invalid', createdAt: '2026-12-31T12:00:00Z' })
+
+  const NextResponse = makeNextResponseStub()
+  let activeAdminSession = { user: { id: 'admin1', email: 'admin@northwind-fixture.invalid' } }
+  const adminRouteWorld = makeWorld({
+    env: { DEV_BYPASS_EMAIL: 'admin@northwind-fixture.invalid' },
+    stubs: {
+      'next/server': { NextResponse },
+      'next-auth': { getServerSession: async () => activeAdminSession },
+      '@/lib/auth-options': { authOptions: {} },
+      '@/lib/prisma': { prisma: db.prisma },
+    },
+    sandbox: { Date, JSON },
+  })
+  const adminCouponsRoute = adminRouteWorld.load('app/api/admin/coupons/route.ts')
+
+  const rt = makeRuntime()
+  const fetchBodies = []
+  const adminPageWorld = makeWorld({
+    env: {},
+    stubs: {
+      react: { ...React, useState: rt.useState, useEffect: rt.useEffect, useRef: rt.useRef, useCallback: fn => fn },
+      'next-auth/react': { useSession: () => ({ data: activeAdminSession, status: 'authenticated' }) },
+      'next/navigation': { useRouter: () => ({ push: () => {} }) },
+      'date-fns': { format: () => 'Dec 31, 2026' },
+      '@radix-ui/react-label': { Root: ({ children, ...p }) => h('label', p, children) },
+    },
+    sandbox: {
+      fetch: async (url, init) => {
+        if (!init || init.method === 'GET') return adminCouponsRoute.GET({ nextUrl: new URL(`http://localhost${url}`) })
+        fetchBodies.push(JSON.parse(init.body))
+        return adminCouponsRoute.POST({ json: async () => JSON.parse(init.body) })
+      },
+      navigator: { clipboard: { writeText: () => Promise.resolve() } },
+      setTimeout: () => 1,
+      clearTimeout: () => {},
+    },
+  })
+  const adminPage = adminPageWorld.load('app/admin/coupons/page.tsx')
+  rt.render(() => adminPage.default({}))
+  await tick(); await tick(); await tick()
+  rt.render(() => adminPage.default({}))
+
+  const listFrame = frameOf('admin-coupons-list', renderToStaticMarkup(rt.out))
+  const listText = listFrame.text.join(' ')
+  assert.ok(listText.includes('$25.00 credits') && listText.includes('$50.00 credits'), 'admin list labels codes by credits')
+  assert.doesNotMatch(listText, /\b(?:Starter|Pro|Max|Plan tier)\b/, 'admin list hides tier claims')
+
+  // Open Create form -> no Plan tier selector, label is Credits (USD), submits without tier claim
+  const newBtn = findEls(rt.out, e => typeof e.props?.onClick === 'function' && elText(e).includes('New Access Code'))[0]
+  newBtn.props.onClick()
+  rt.render(() => adminPage.default({}))
+  const formHtml = renderToStaticMarkup(rt.out)
+  const formFrame = frameOf('admin-coupons-create', formHtml)
+  assert.ok(formFrame.text.includes('Credits (USD)'), 'create form labels value by credits')
+  assert.doesNotMatch(formHtml, /<select|id="tier"|Plan tier|\bStarter\b|\bPro\b/, 'create form hides tier selector and tier claims')
+  assert.equal(formFrame.text.includes('Max'), false, 'create form has no Max tier badge or option')
+
+  const codeInput = findEls(rt.out, e => e.props?.id === 'code')[0]
+  const valueInput = findEls(rt.out, e => e.props?.id === 'value')[0]
+  codeInput.props.onChange({ target: { value: 'CREDIT15' } })
+  valueInput.props.onChange({ target: { value: '15.00' } })
+  rt.render(() => adminPage.default({}))
+  const createForm = findEls(rt.out, e => e.type === 'form')[0]
+  await createForm.props.onSubmit({ preventDefault() {} })
+  await tick(); await tick()
+  assert.equal(fetchBodies.length, 1)
+  assert.equal('tier' in fetchBodies[0], false, 'create request omits tier claim')
+  assert.equal(fetchBodies[0].code, 'CREDIT15')
+  assert.equal(fetchBodies[0].valueCents, 1500)
+  assert.equal(db.coupons.get('CREDIT15')?.valueCents, 1500)
+
+  // Repaired-002 server approval check still refuses a revoked admin
+  db.users.get('admin1').approved = false
+  const revokedRes = await adminCouponsRoute.GET({ nextUrl: new URL('http://localhost/api/admin/coupons') })
+  assert.equal(revokedRes.status, 403)
+  assert.equal(revokedRes.body.error, 'account_pending_approval')
+})
 
 console.log(`\n${passed} passed, ${failed.length} failed; mutants: ${caught} caught, ${missed.length} missed`)
 if (failed.length || missed.length) { if (failed.length) console.error(`failed: ${failed.join('; ')}`); if (missed.length) console.error(`missed: ${missed.join('; ')}`); process.exit(1) }

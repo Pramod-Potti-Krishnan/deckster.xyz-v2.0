@@ -47,7 +47,8 @@ import type { SerializedPublishedDeck } from '@/lib/publish/serialize'
 import type { StudioPublishPreviewSource } from '@/lib/studio-publish-preview'
 import { STUDIO_TOP_BAR_V2_ENABLED } from '@/lib/studio-top-bar-v2'
 import { PublishManageDock, PublishPasscodeCounter, PublishPasscodeInput, PublishQuestionsBadge, publishedLink, useP2ManageFacts } from '@/components/publish-p2'
-import { audienceCopy, dialogSubtitle, narrationFact, passcodeShortBy, questionsFact, recordingVerdict, STUDIO_P2_PUBLISH_ENABLED as STUDIO_P2_PUBLISH } from '@/lib/studio-p2-publish'
+import { audienceCopy, dialogSubtitle, narrationFact, PASSCODE_MIN_LENGTH, passcodeShortBy, questionsFact, recordingVerdict, STUDIO_P2_PUBLISH_ENABLED as STUDIO_P2_PUBLISH } from '@/lib/studio-p2-publish'
+import { passcodeLengthPlausible, UNLOCK_MAX_PASSCODE_LENGTH } from '@/lib/api-hardening-core'
 import { STUDIO_COMP3_FLOATING_TILE_ENABLED } from '@/lib/studio-comp3-floating-tile'
 import { PublishCompanionOptInSwitches } from '@/components/publish/floating-presenter-tile'
 import './studio-publish.css'
@@ -102,6 +103,8 @@ const VISIBILITY_LABELS: Record<PublishVisibility, { label: string; hint: string
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+const PASSCODE_TOO_LONG_ERROR = 'Passcode must be 128 characters or fewer.'
+const CLEANUP_PENDING_ERROR = 'Old access may still work. Retry removal.'
 
 export interface PublishControlsProps {
   /** ChatSession id — the publish record key */
@@ -258,12 +261,14 @@ export function PublishDialog({
   const [savingField, setSavingField] = useState<SettingsField | null>(null)
   const [isRotating, setIsRotating] = useState(false)
   const [isUnpublishing, setIsUnpublishing] = useState(false)
+  const [isRetryingCleanup, setIsRetryingCleanup] = useState(false)
+  const [cleanupPending, setCleanupPending] = useState(false)
   const [confirmUnpublish, setConfirmUnpublish] = useState(false)
   const [confirmRotate, setConfirmRotate] = useState(false)
 
   const isLive = Boolean(record && !record.revokedAt)
   const isStale = staleness === 'stale'
-  const busy = isPublishing || savingField !== null || isRotating || isUnpublishing
+  const busy = isPublishing || savingField !== null || isRotating || isUnpublishing || isRetryingCleanup
   // NEXT_PUBLIC_STUDIO_P2_PUBLISH (PUB-11): question counts and narration state of the live copy. Flag off: no request, nothing returned.
   const p2Facts = useP2ManageFacts(record, open)
 
@@ -281,6 +286,7 @@ export function PublishDialog({
       setAllowPdf(true)
       setAllowPptx(true)
       setPasscode('')
+      setCleanupPending(false)
       setConfirmUnpublish(false)
       setConfirmRotate(false)
       return
@@ -327,11 +333,16 @@ export function PublishDialog({
 
     const load = async () => {
       let deck: SerializedPublishedDeck | null = null
+      let pendingCleanup = false
       try {
         const response = await fetch(`/api/publish/by-session/${sessionId}`)
         if (!response.ok) throw new Error('Failed to load publish state')
         const data = await response.json()
         deck = (data?.deck ?? null) as SerializedPublishedDeck | null
+        pendingCleanup = Boolean(
+          data?.snapshotDeleted === false ||
+          (typeof data?.pendingCleanupCount === 'number' && data.pendingCleanupCount > 0)
+        )
       } catch {
         if (cancelled) return
         // `record` is deliberately left as-is — see the note above.
@@ -343,6 +354,7 @@ export function PublishDialog({
       if (cancelled) return
       setRecord(deck)
       syncFormFromRecord(deck)
+      setCleanupPending(Boolean(deck && pendingCleanup))
       setIsLoading(false)
 
       // Nothing live to compare against (never published, or unpublished): the
@@ -396,6 +408,10 @@ export function PublishDialog({
     record!.visibility !== 'restricted' &&
     !record!.hasPasscode
   const pendingPasscode = isLive && visibility === 'restricted' && passcode.length > 0
+  const passcodeTooLong =
+    passcode.length > 0 &&
+    !passcodeLengthPlausible(passcode, PASSCODE_MIN_LENGTH) &&
+    passcode.length > UNLOCK_MAX_PASSCODE_LENGTH
   /**
    * Only TYPED passcode text blocks Republish. A held 'restricted' selection
    * with an empty field must not: the button that would resolve it ("Update
@@ -452,6 +468,16 @@ export function PublishDialog({
         // reverts the control and toasts.
         if (!data?.deck) throw new Error('The server did not return the updated settings')
         applySavedRecord(data.deck, body)
+        if (data.snapshotDeleted === false) {
+          setCleanupPending(true)
+          toast({
+            title: CLEANUP_PENDING_ERROR,
+            description: data.cleanupError || CLEANUP_PENDING_ERROR,
+            variant: 'destructive',
+          })
+        } else if (data.snapshotDeleted === true) {
+          setCleanupPending(false)
+        }
       } catch (error) {
         revert()
         toast({
@@ -518,7 +544,7 @@ export function PublishDialog({
   )
 
   const handlePasscodeSubmit = useCallback(() => {
-    if (!passcode) return
+    if (!passcode || passcodeTooLong) return
     const body: Record<string, unknown> = { passcode }
     // A held-but-unsaved 'restricted' selection rides along in the SAME request,
     // so the server sees visibility + passcode together and its
@@ -526,7 +552,7 @@ export function PublishDialog({
     if (pendingRestricted) body.visibility = visibility
     // Nothing to revert: keep the typed text on failure so it can be retried.
     void patchSettings('passcode', body, () => {})
-  }, [passcode, pendingRestricted, visibility, patchSettings])
+  }, [passcode, passcodeTooLong, pendingRestricted, visibility, patchSettings])
 
   // Progress through the post-publish work. Null while the wizard is collecting
   // choices; an array once publishing has begun.
@@ -636,6 +662,19 @@ export function PublishDialog({
     setIsPublishing(true)
 
     try {
+      if (
+        choices.passcode &&
+        !passcodeLengthPlausible(choices.passcode, PASSCODE_MIN_LENGTH) &&
+        choices.passcode.length > UNLOCK_MAX_PASSCODE_LENGTH
+      ) {
+        update(0, { status: 'failed', detail: PASSCODE_TOO_LONG_ERROR })
+        if (STUDIO_PUBLISH) {
+          steps.forEach((item, i) => {
+            if (item.status === 'pending') update(i, { status: 'skipped', detail: 'Publication did not complete' })
+          })
+        }
+        return
+      }
       const publishResponse = await fetch('/api/publish', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -658,11 +697,13 @@ export function PublishDialog({
         return
       }
       const deck = published.deck as SerializedPublishedDeck
+      const publishCleanupPending = published.snapshotDeleted === false
       setRecord(deck)
       syncFormFromRecord(deck)
+      setCleanupPending(publishCleanupPending)
       setStaleness(stalenessAfterResnapshot(deck))
       setCurrentSlideCount(deck?.slideCount ?? null)
-      update(0, { status: 'done' })
+      update(0, publishCleanupPending ? { status: 'done', detail: CLEANUP_PENDING_ERROR } : { status: 'done' })
 
       // The feature switches live on the published record, so they can only be
       // applied once it exists.
@@ -733,10 +774,18 @@ export function PublishDialog({
       }
 
       const setupFailed = STUDIO_PUBLISH && steps.some((item) => item.status === 'failed')
-      toast({
-        title: setupFailed ? 'Deck published · setup needs attention' : 'Your deck is live',
-        description: setupFailed ? 'Review the setup results before sharing.' : 'Share the link with your audience.',
-      })
+      if (publishCleanupPending) {
+        toast({
+          title: CLEANUP_PENDING_ERROR,
+          description: published.cleanupError || CLEANUP_PENDING_ERROR,
+          variant: 'destructive',
+        })
+      } else {
+        toast({
+          title: setupFailed ? 'Deck published · setup needs attention' : 'Your deck is live',
+          description: setupFailed ? 'Review the setup results before sharing.' : 'Share the link with your audience.',
+        })
+      }
     } catch (error) {
       if (STUDIO_PUBLISH) {
         const detail = error instanceof Error ? error.message : 'Unknown error'
@@ -791,16 +840,28 @@ export function PublishDialog({
       if (!data?.deck) throw new Error('The server did not return the rotated deck')
       setRecord(data.deck)
       setConfirmRotate(false)
-      // Rotate re-snapshots too, so it re-baselines staleness server-side (same
-      // "unless the baseline couldn't be read" caveat as republish).
-      setStaleness(stalenessAfterResnapshot(data.deck))
-      setCurrentSlideCount(data.deck?.slideCount ?? null)
-      toast({
-        title: 'Link rotated',
-        description: data.snapshotDeleted
-          ? 'The old link no longer works and the previous copy has been removed. Share the new one.'
-          : 'The old link is disabled and the new one is live. The previous copy is still being cleaned up.',
-      })
+      if (data.frozenCopy !== true) {
+        // Legacy re-snapshot rotate (STUDIO_FROZEN_ROTATION_ENABLED OFF):
+        // server re-baselined staleness and slide count from the live draft.
+        setStaleness(stalenessAfterResnapshot(data.deck))
+        setCurrentSlideCount(data.deck?.slideCount ?? null)
+      }
+      // When data.frozenCopy === true, leave staleness and currentSlideCount
+      // alone so the stale indicator stays visible until Republish.
+      const cleanupFailed = data.snapshotDeleted === false
+      setCleanupPending(cleanupFailed)
+      if (cleanupFailed) {
+        toast({
+          title: CLEANUP_PENDING_ERROR,
+          description: data.cleanupError || CLEANUP_PENDING_ERROR,
+          variant: 'destructive',
+        })
+      } else {
+        toast({
+          title: 'Link rotated',
+          description: 'The old link no longer works and the previous copy has been removed. Share the new one.',
+        })
+      }
     } catch (error) {
       toast({
         title: 'Failed to rotate link',
@@ -826,12 +887,20 @@ export function PublishDialog({
       // No live copy left to compare against; the verdict is simply not applicable.
       setStaleness('unknown')
       setConfirmUnpublish(false)
-      toast({
-        title: 'Deck unpublished',
-        description: data.snapshotDeleted
-          ? 'The link no longer works and the copy has been removed. You can publish again anytime.'
-          : 'The share link is disabled. The published copy is still being cleaned up — you can publish again anytime.',
-      })
+      const cleanupFailed = data.snapshotDeleted === false
+      setCleanupPending(cleanupFailed)
+      if (cleanupFailed) {
+        toast({
+          title: CLEANUP_PENDING_ERROR,
+          description: data.cleanupError || CLEANUP_PENDING_ERROR,
+          variant: 'destructive',
+        })
+      } else {
+        toast({
+          title: 'Deck unpublished',
+          description: 'The link no longer works and the copy has been removed. You can publish again anytime.',
+        })
+      }
     } catch (error) {
       toast({
         title: 'Failed to unpublish',
@@ -840,6 +909,46 @@ export function PublishDialog({
       })
     } finally {
       setIsUnpublishing(false)
+    }
+  }, [record, toast])
+
+  const handleRetryCleanup = useCallback(async () => {
+    if (!record) return
+    setIsRetryingCleanup(true)
+    try {
+      const response = await fetch(`/api/publish/${record.slug}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ retryCleanup: true }),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) {
+        throw new Error(data.error || CLEANUP_PENDING_ERROR)
+      }
+      if (data?.deck) setRecord(data.deck)
+      const stillPending = data.snapshotDeleted !== true
+      setCleanupPending(stillPending)
+      if (stillPending) {
+        toast({
+          title: CLEANUP_PENDING_ERROR,
+          description: data.cleanupError || CLEANUP_PENDING_ERROR,
+          variant: 'destructive',
+        })
+      } else {
+        toast({
+          title: 'Previous copy removed',
+          description: 'Old access has been removed.',
+        })
+      }
+    } catch (error) {
+      setCleanupPending(true)
+      toast({
+        title: CLEANUP_PENDING_ERROR,
+        description: error instanceof Error ? error.message : CLEANUP_PENDING_ERROR,
+        variant: 'destructive',
+      })
+    } finally {
+      setIsRetryingCleanup(false)
     }
   }, [record, toast])
 
@@ -927,7 +1036,7 @@ export function PublishDialog({
               variant="outline"
               size="sm"
               onClick={handlePasscodeSubmit}
-              disabled={busy || !passcode || (STUDIO_P2_PUBLISH && passcodeShortBy(passcode) > 0)}
+              disabled={busy || !passcode || passcodeTooLong || (STUDIO_P2_PUBLISH && passcodeShortBy(passcode) > 0)}
               className="flex-shrink-0"
             >
               {savingField === 'passcode' ? (
@@ -936,6 +1045,11 @@ export function PublishDialog({
               Update passcode
             </Button>
           </div>
+          {passcodeTooLong && (
+            <p role="alert" className="text-xs text-red-600 dark:text-red-400">
+              {PASSCODE_TOO_LONG_ERROR}
+            </p>
+          )}
           {STUDIO_P2_PUBLISH && <PublishPasscodeCounter text={passcode} />}
           {STUDIO_PUBLISH && <p id="publish-passcode-help" className="text-xs text-muted-foreground">Use at least six characters. Apply the passcode with Update passcode.</p>}
           {pendingRestricted && (STUDIO_P2_PUBLISH ? (
@@ -950,7 +1064,7 @@ export function PublishDialog({
               .
             </p>
           ))}
-          {!pendingRestricted && pendingPasscode && (
+          {!pendingRestricted && pendingPasscode && !passcodeTooLong && (
             <p className="text-xs text-amber-700 dark:text-amber-400">
               Unsaved passcode — press “Update passcode” to apply it.
             </p>
@@ -1111,6 +1225,27 @@ export function PublishDialog({
     </div>
   )
 
+  const cleanupNotice = cleanupPending && record && (
+    <div
+      role="alert"
+      data-publish-cleanup-pending="true"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-900 dark:border-red-800/70 dark:bg-red-950/50 dark:text-red-200"
+    >
+      <p className="flex-1 font-medium">{CLEANUP_PENDING_ERROR}</p>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={handleRetryCleanup}
+        disabled={busy}
+        className="flex-shrink-0"
+      >
+        {isRetryingCleanup ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
+        Retry removal
+      </Button>
+    </div>
+  )
+
   // Keep the source-backed four-state verdict ahead of long settings in v4.
   // A failed record read already owns the message and withholds Republish.
   const freshnessNotice = !loadError && (
@@ -1180,26 +1315,30 @@ export function PublishDialog({
           // defaults would be submitted as if they were this deck's settings.
           loadErrorNotice
         ) : STUDIO_PUBLISH && !loadError && (wizardProgress || !isLive || republishing) ? (
-          <PublishWizard
-            sessionId={sessionId}
-            deckPreview={deckPreview}
-            slideCount={currentSlideCount ?? slideCount ?? null}
-            record={isLive ? record : null}
-            busy={busy}
-            progress={wizardProgress}
-            onPublish={runWizard}
-            onProgressClose={() => {
-              setWizardProgress(null)
-              if (wizardProgress?.[0]?.status === 'done') setRepublishing(false)
-            }}
-            onCancel={() => {
-              if (isLive) setRepublishing(false)
-              else onOpenChange(false)
-              setWizardProgress(null)
-            }}
-          />
+          <>
+            {cleanupNotice}
+            <PublishWizard
+              sessionId={sessionId}
+              deckPreview={deckPreview}
+              slideCount={currentSlideCount ?? slideCount ?? null}
+              record={isLive ? record : null}
+              busy={busy}
+              progress={wizardProgress}
+              onPublish={runWizard}
+              onProgressClose={() => {
+                setWizardProgress(null)
+                if (wizardProgress?.[0]?.status === 'done') setRepublishing(false)
+              }}
+              onCancel={() => {
+                if (isLive) setRepublishing(false)
+                else onOpenChange(false)
+                setWizardProgress(null)
+              }}
+            />
+          </>
         ) : !isLive ? (
           <>
+            {cleanupNotice}
             <PublishWizard
               sessionId={sessionId}
               slideCount={currentSlideCount ?? slideCount ?? null}
@@ -1211,21 +1350,25 @@ export function PublishDialog({
             />
           </>
         ) : republishing && record && (!STUDIO_PUBLISH || !loadError) ? (
-          <PublishWizard
-            sessionId={sessionId}
-            slideCount={currentSlideCount ?? slideCount ?? null}
-            record={record}
-            busy={busy}
-            progress={wizardProgress}
-            onPublish={runWizard}
-            onCancel={() => {
-              setRepublishing(false)
-              setWizardProgress(null)
-            }}
-          />
+          <>
+            {cleanupNotice}
+            <PublishWizard
+              sessionId={sessionId}
+              slideCount={currentSlideCount ?? slideCount ?? null}
+              record={record}
+              busy={busy}
+              progress={wizardProgress}
+              onPublish={runWizard}
+              onCancel={() => {
+                setRepublishing(false)
+                setWizardProgress(null)
+              }}
+            />
+          </>
         ) : (
           <div className="space-y-5 studio-publish-live">
             {loadError && loadErrorNotice}
+            {cleanupNotice}
 
             {/* The link */}
             <div className="space-y-1.5 studio-publish-link">

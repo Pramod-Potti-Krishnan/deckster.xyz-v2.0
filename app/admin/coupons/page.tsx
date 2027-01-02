@@ -1,8 +1,9 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSession } from 'next-auth/react'
 import { useRouter } from 'next/navigation'
+import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -41,12 +42,16 @@ export default function AdminCouponsPage() {
   const [showCreate, setShowCreate] = useState(false)
   const [isCreating, setIsCreating] = useState(false)
   const [togglingId, setTogglingId] = useState<string | null>(null)
+  const { copy } = useCopyToClipboard()
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [manualCopy, setManualCopy] = useState<{ id: string; code: string; attempt: number } | null>(null)
+  const manualCopyInputRef = useRef<HTMLInputElement>(null)
+  const copiedResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const copyRequestSeqRef = useRef(0)
   const [createError, setCreateError] = useState<string | null>(null)
 
   const [newCode, setNewCode] = useState('')
   const [newValueDollars, setNewValueDollars] = useState('')
-  const [newTier, setNewTier] = useState('starter')
   const [newMaxRedemptions, setNewMaxRedemptions] = useState('')
   const [newExpiresAt, setNewExpiresAt] = useState('')
   const [newNote, setNewNote] = useState('')
@@ -97,7 +102,6 @@ export default function AdminCouponsPage() {
         body: JSON.stringify({
           code: newCode,
           valueCents: Math.round(parseFloat(newValueDollars) * 100),
-          tier: newTier,
           maxRedemptions: newMaxRedemptions ? parseInt(newMaxRedemptions) : null,
           expiresAt: newExpiresAt || null,
           note: newNote || null,
@@ -112,7 +116,6 @@ export default function AdminCouponsPage() {
 
       setNewCode('')
       setNewValueDollars('')
-      setNewTier('starter')
       setNewMaxRedemptions('')
       setNewExpiresAt('')
       setNewNote('')
@@ -139,10 +142,52 @@ export default function AdminCouponsPage() {
     }
   }
 
-  const copyCode = (code: string, id: string) => {
-    navigator.clipboard.writeText(code)
-    setCopiedId(id)
-    setTimeout(() => setCopiedId(null), 2000)
+  const clearCopiedResetTimer = useCallback(() => {
+    if (copiedResetTimerRef.current) {
+      clearTimeout(copiedResetTimerRef.current)
+      copiedResetTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      copyRequestSeqRef.current += 1
+      clearCopiedResetTimer()
+    }
+  }, [clearCopiedResetTimer])
+
+  useEffect(() => {
+    if (!manualCopy) return
+    if (!coupons.some((c) => c.id === manualCopy.id)) {
+      setManualCopy(null)
+      return
+    }
+    const input = manualCopyInputRef.current
+    if (!input) return
+    input.focus?.()
+    input.select?.()
+  }, [manualCopy, coupons])
+
+  const copyCode = async (code: string, id: string) => {
+    const seq = ++copyRequestSeqRef.current
+    clearCopiedResetTimer()
+    setCopiedId(null)
+    setManualCopy((prev) => (prev && prev.id === id ? prev : null))
+
+    const ok = await copy(code)
+    if (seq !== copyRequestSeqRef.current) return
+
+    if (ok) {
+      setManualCopy(null)
+      setCopiedId(id)
+      copiedResetTimerRef.current = setTimeout(() => {
+        copiedResetTimerRef.current = null
+        setCopiedId(null)
+      }, 2000)
+    } else {
+      setCopiedId(null)
+      setManualCopy({ id, code, attempt: seq })
+    }
   }
 
   if (status === 'loading' || isLoading || isAdmin === null) {
@@ -202,8 +247,8 @@ export default function AdminCouponsPage() {
         <div className="max-w-6xl mx-auto space-y-6">
           <div className="flex items-center justify-between">
             <div>
-              <h1 className="text-3xl font-bold mb-2">Coupon Management</h1>
-              <p className="text-muted-foreground">Create and manage access coupons</p>
+              <h1 className="text-3xl font-bold mb-2">Access Codes</h1>
+              <p className="text-muted-foreground">Create and manage credit access codes (grants approval and credits only)</p>
             </div>
             <div className="flex gap-2">
               <Button variant="outline" size="icon" onClick={fetchCoupons} disabled={isLoading}>
@@ -211,7 +256,7 @@ export default function AdminCouponsPage() {
               </Button>
               <Button onClick={() => setShowCreate(!showCreate)}>
                 <Plus className="h-4 w-4 mr-2" />
-                New Coupon
+                New Access Code
               </Button>
             </div>
           </div>
@@ -220,7 +265,7 @@ export default function AdminCouponsPage() {
             <Card>
               <CardContent className="pt-6">
                 <div className="text-2xl font-bold">{coupons.length}</div>
-                <p className="text-sm text-muted-foreground">Total Coupons</p>
+                <p className="text-sm text-muted-foreground">Total Access Codes</p>
               </CardContent>
             </Card>
             <Card>
@@ -242,7 +287,10 @@ export default function AdminCouponsPage() {
           {showCreate && (
             <Card>
               <CardHeader>
-                <CardTitle>Create New Coupon</CardTitle>
+                <CardTitle>Create New Access Code</CardTitle>
+                <p className="text-sm text-muted-foreground">
+                  Codes grant account approval and wallet credits only.
+                </p>
               </CardHeader>
               <CardContent>
                 <form onSubmit={handleCreate} className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -258,7 +306,7 @@ export default function AdminCouponsPage() {
                     />
                   </div>
                   <div className="space-y-2">
-                    <Label htmlFor="value">Value (USD)</Label>
+                    <Label htmlFor="value">Credits (USD)</Label>
                     <Input
                       id="value"
                       type="number"
@@ -269,19 +317,6 @@ export default function AdminCouponsPage() {
                       placeholder="e.g. 50.00"
                       required
                     />
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="tier">Plan tier</Label>
-                    <select
-                      id="tier"
-                      value={newTier}
-                      onChange={(e) => setNewTier(e.target.value)}
-                      className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-                    >
-                      <option value="starter">Starter</option>
-                      <option value="pro">Pro</option>
-                      <option value="premium">Max</option>
-                    </select>
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="maxRedemptions">Max Redemptions (blank = unlimited)</Label>
@@ -318,7 +353,7 @@ export default function AdminCouponsPage() {
                   <div className="md:col-span-2 flex gap-2">
                     <Button type="submit" disabled={isCreating}>
                       {isCreating ? <RefreshCw className="h-4 w-4 animate-spin mr-2" /> : <Ticket className="h-4 w-4 mr-2" />}
-                      Create Coupon
+                      Create Access Code
                     </Button>
                     <Button type="button" variant="outline" onClick={() => setShowCreate(false)}>
                       Cancel
@@ -347,13 +382,19 @@ export default function AdminCouponsPage() {
                       <div className="flex-1 min-w-0 space-y-1">
                         <div className="flex items-center gap-2 flex-wrap">
                           <button
+                            type="button"
                             className="font-mono text-lg font-bold tracking-wider flex items-center gap-1 hover:text-purple-600 transition-colors"
-                            onClick={() => copyCode(coupon.code, coupon.id)}
-                            title="Click to copy"
+                            onClick={() => { void copyCode(coupon.code, coupon.id) }}
+                            title={copiedId === coupon.id ? 'Copied' : 'Click to copy'}
                           >
                             {coupon.code}
                             {copiedId === coupon.id ? (
-                              <Check className="h-4 w-4 text-green-600" />
+                              <>
+                                <Check className="h-4 w-4 text-green-600" />
+                                <span className="text-xs font-sans font-medium tracking-normal text-green-600">
+                                  Copied
+                                </span>
+                              </>
                             ) : (
                               <Copy className="h-3 w-3 text-muted-foreground" />
                             )}
@@ -362,10 +403,7 @@ export default function AdminCouponsPage() {
                             {coupon.active ? 'Active' : 'Inactive'}
                           </Badge>
                           <Badge variant="outline">
-                            ${(coupon.valueCents / 100).toFixed(2)}
-                          </Badge>
-                          <Badge variant="secondary">
-                            {coupon.tier === "premium" ? "Max" : coupon.tier.charAt(0).toUpperCase() + coupon.tier.slice(1)}
+                            ${(coupon.valueCents / 100).toFixed(2)} credits
                           </Badge>
                         </div>
                         <div className="text-sm text-muted-foreground space-x-3">
@@ -382,6 +420,27 @@ export default function AdminCouponsPage() {
                         </div>
                         {coupon.note && (
                           <p className="text-xs text-muted-foreground italic">{coupon.note}</p>
+                        )}
+                        {manualCopy?.id === coupon.id && (
+                          <div className="mt-2 flex flex-col gap-1 max-w-xs">
+                            <label
+                              htmlFor={`coupon-manual-copy-${coupon.id}`}
+                              className="text-xs font-medium text-amber-700"
+                            >
+                              Copy this code manually
+                            </label>
+                            <input
+                              id={`coupon-manual-copy-${coupon.id}`}
+                              ref={manualCopyInputRef}
+                              type="text"
+                              readOnly
+                              value={manualCopy.code}
+                              aria-label="Copy this code manually"
+                              onFocus={(e) => e.currentTarget.select?.()}
+                              onClick={(e) => e.currentTarget.select?.()}
+                              className="w-full rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1 font-mono text-sm text-slate-900 select-all focus:border-purple-500 focus:outline-none focus:ring-1 focus:ring-purple-500"
+                            />
+                          </div>
                         )}
                       </div>
                       <Button

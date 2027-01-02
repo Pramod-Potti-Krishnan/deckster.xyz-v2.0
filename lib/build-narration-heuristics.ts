@@ -100,6 +100,8 @@ export interface NarrationState {
   seenEphemeralIds: string[];
   /** Recently superseded build ids; stale reconnect frames from these are ignored. */
   retiredBuildIds: string[];
+  /** Piece 054 (Row 4): set only when a Stop request times out while the build guard is enabled; releases the guard without reporting a successful Stop until real build activity resumes. */
+  guardReleasedByStopTimeout?: boolean;
 }
 
 export const DECK_EVENT_CAP = 60;
@@ -345,7 +347,8 @@ export type NarrationAction =
   | { type: 'final_url'; ts: number; presentationId?: string | null; keepStopped?: boolean }
   | { type: 'pin'; slideIndex: number | null }
   | { type: 'control'; control: NarrationControl; ts: number }
-  | { type: 'control_timeout'; requested: NarrationControl; fallback: NarrationControl; ts: number }
+  | { type: 'control_timeout'; requested: NarrationControl; fallback: NarrationControl; ts: number; releaseGuard?: boolean }
+  | { type: 'sync_no_active_build'; ts: number }
   | { type: 'typed_phase'; payload: BuildPhasePayload; ts: number; pendingControl?: NarrationControl }
   | { type: 'typed_event'; payload: BuildEventPayload; ts: number }
   | { type: 'typed_slide_built'; payload: SlideBuiltPayload; ts: number }
@@ -441,20 +444,27 @@ function settledControlForPhase(phase: NarrationPhase): NarrationControl {
   return 'running';
 }
 
+function clearStopTimeoutRelease(state: NarrationState): NarrationState {
+  if (!state.guardReleasedByStopTimeout) return state;
+  const { guardReleasedByStopTimeout: _cleared, ...rest } = state;
+  return rest;
+}
+
 function normalizeNarrationState(state: NarrationState): NarrationState {
+  const cleaned = clearStopTimeoutRelease(state);
   const control =
-    state.control === 'pause_requested' ||
-    state.control === 'resume_requested' ||
-    state.control === 'stop_requested'
-      ? settledControlForPhase(state.phase)
-      : state.control;
+    cleaned.control === 'pause_requested' ||
+    cleaned.control === 'resume_requested' ||
+    cleaned.control === 'stop_requested'
+      ? settledControlForPhase(cleaned.phase)
+      : cleaned.control;
   return {
-    ...state,
+    ...cleaned,
     control,
-    retiredBuildIds: normalizedRetiredBuildIds(state),
-    qaSkipped: state.qaSkipped || {},
-    buildPresentationId: state.buildPresentationId ?? null,
-    waitingSince: state.waitingSince ?? null,
+    retiredBuildIds: normalizedRetiredBuildIds(cleaned),
+    qaSkipped: cleaned.qaSkipped || {},
+    buildPresentationId: cleaned.buildPresentationId ?? null,
+    waitingSince: cleaned.waitingSince ?? null,
   };
 }
 
@@ -502,14 +512,16 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
             : normalizedRetiredBuildIds(state),
         }, 'planning', action.ts);
       }
-      if (state.active || state.phase === 'complete') return state;
-      return toPhase({ ...state, startedAt: action.ts }, 'planning', action.ts);
+      if (state.active || state.phase === 'complete') return clearStopTimeoutRelease(state);
+      return toPhase(clearStopTimeoutRelease({ ...state, startedAt: action.ts }), 'planning', action.ts);
     }
 
     case 'status': {
       if (state.phase === 'complete') return state;
       const interp = interpretStatus(action.text, action.status);
-      let next = state;
+      let next = (!state.active && (action.status === 'thinking' || action.status === 'generating'))
+        ? clearStopTimeoutRelease(state)
+        : state;
       // A status while idle activates planning (pre-deck thinking).
       if (!next.active && (action.status === 'thinking' || action.status === 'generating')) {
         next = toPhase(next, interp.phase || 'planning', action.ts, interp.label);
@@ -552,9 +564,12 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
       if (state.source === 'typed') return state; // typed frames supersede
       if (state.seenEphemeralIds.includes(action.id)) return state;
       const parsed = parseEphemeralText(action.text);
+      const base = (!state.active || (parsed.scope === 'slide' && parsed.slideIndex !== undefined))
+        ? clearStopTimeoutRelease(state)
+        : state;
       let next: NarrationState = {
-        ...state,
-        seenEphemeralIds: capList([...state.seenEphemeralIds, action.id], 200),
+        ...base,
+        seenEphemeralIds: capList([...base.seenEphemeralIds, action.id], 200),
       };
       if (!next.active) next = toPhase(next, 'planning', action.ts);
       const ev: NarrationEvent = {
@@ -620,13 +635,13 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
             : normalizedRetiredBuildIds(state),
         }, 'building', action.ts);
       }
-      return toPhase(state, 'building', action.ts);
+      return toPhase(clearStopTimeoutRelease(state), 'building', action.ts);
 
     case 'planning_resumed':
       // The PLAN gate was answered (strawman generation started): only valid
       // exit from awaiting_user back into working state pre-strawman.
-      if (state.phase !== 'awaiting_user') return state;
-      return toPhase(state, 'planning', action.ts);
+      if (state.phase !== 'awaiting_user') return clearStopTimeoutRelease(state);
+      return toPhase(clearStopTimeoutRelease(state), 'planning', action.ts);
 
     case 'final_url': {
       // J7-RESUME-LOOP-P1 (NEXT_PUBLIC_STUDIO_BUILD_RESUME_FIX; the hook sets keepStopped): Director publishes the
@@ -638,7 +653,7 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
       }
       // A durable final URL also establishes completion on a cold restore,
       // before any outline or local progress snapshot has arrived.
-      let next = { ...toPhase(state, 'complete', action.ts), active: state.active };
+      let next = { ...toPhase(clearStopTimeoutRelease(state), 'complete', action.ts), active: state.active };
       // Everything not errored/skipped lands as built at completion.
       const slideStates: Record<number, SlideBuildState> = { ...next.slideStates };
       for (const k of Object.keys(slideStates)) {
@@ -655,7 +670,7 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
       return { ...state, pinnedSlide: action.slideIndex, focusSlide: action.slideIndex ?? state.focusSlide };
 
     case 'control': {
-      let next: NarrationState = { ...state, control: action.control };
+      let next: NarrationState = clearStopTimeoutRelease({ ...state, control: action.control });
       if (action.control === 'paused') next = toPhase(next, 'paused', action.ts);
       if (action.control === 'stopped') next = toPhase(next, 'stopped', action.ts);
       if (action.control === 'running' && (state.phase === 'paused' || state.phase === 'stopped')) {
@@ -666,7 +681,56 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
 
     case 'control_timeout': {
       if (state.control !== action.requested) return state;
+      if (action.releaseGuard) {
+        return { ...state, control: action.fallback, guardReleasedByStopTimeout: true };
+      }
       return { ...state, control: action.fallback };
+    }
+
+    case 'sync_no_active_build': {
+      const base = clearStopTimeoutRelease(state);
+      if (
+        base.phase === 'planning' ||
+        base.phase === 'building' ||
+        base.phase === 'qa' ||
+        base.phase === 'finalizing'
+      ) {
+        return {
+          ...base,
+          active: false,
+          phase: 'idle',
+          phaseLabel: '',
+          startedAt: null,
+          waitingSince: null,
+          control: 'running',
+        };
+      }
+      if (base.phase === 'paused') {
+        const hasRunningSlide = Object.values(base.slideStates).some(
+          (slideState) => slideState === 'building' || slideState === 'qa',
+        );
+        if (hasRunningSlide) {
+          const slideStates: Record<number, SlideBuildState> = {};
+          for (const [k, v] of Object.entries(base.slideStates)) {
+            slideStates[Number(k)] = v === 'building' || v === 'qa' ? 'pending' : v;
+          }
+          const slidesDone = Object.values(slideStates).filter((v) => v === 'built').length;
+          return {
+            ...base,
+            slideStates,
+            slidesDone,
+            control: settledControlForPhase('paused'),
+          };
+        }
+      }
+      if (
+        base.control === 'stop_requested' ||
+        base.control === 'resume_requested' ||
+        base.control === 'pause_requested'
+      ) {
+        return { ...base, control: settledControlForPhase(base.phase) };
+      }
+      return base;
     }
 
     // ------------------------------------------------------------------
@@ -678,6 +742,7 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
       const p = action.payload;
       let next = typedStateForBuild(state, p.build_id);
       if (!next) return state;
+      next = clearStopTimeoutRelease(next);
       if (next.phase === 'complete') return next;
       next = toPhase(next, p.phase as NarrationPhase, action.ts, p.label);
       if (typeof p.slide_count === 'number' && p.slide_count > 0) {
@@ -717,6 +782,7 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
           ? next.deckEvents.some((e) => e.id === ev.id)
           : (next.slideEvents[p.slide_index ?? -1] || []).some((e) => e.id === ev.id);
       if (already) return next;
+      next = clearStopTimeoutRelease(next);
       if (p.scope === 'slide' && typeof p.slide_index === 'number') {
         if (p.status === 'error') {
           next = setSlideState(next, p.slide_index, 'error');
@@ -745,6 +811,7 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
       if (terminal && !bs.build_id && !state.buildId) return state;
       let next = typedStateForBuild(state, bs.build_id);
       if (!next) return state;
+      next = clearStopTimeoutRelease(next);
       if (next.phase === 'complete' && bs.phase !== 'complete') return next;
       next = toPhase(next, bs.phase as NarrationPhase, action.ts);
       const slideStates: Record<number, SlideBuildState> = { ...next.slideStates };
@@ -774,6 +841,7 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
       if (!p.build_id && state.buildId) return state;
       let next = typedStateForBuild(state, p.build_id);
       if (!next) return state;
+      next = clearStopTimeoutRelease(next);
       if (p.slide_count > next.slideCount) next = { ...next, slideCount: p.slide_count };
       next = setSlideState(next, p.slide_index, 'built');
       if (p.thumbnail_url) {

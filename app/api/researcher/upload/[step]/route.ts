@@ -12,6 +12,11 @@ import {
   researcherSessionTokenSecret,
 } from '@/lib/researcher-session-token'
 import { ServiceUrlConfigError } from '@/lib/service-url'
+import {
+  isUploadFormatsNarrow,
+  isUploadTextFormats,
+  uploadFormatRejectionMessage,
+} from '@/lib/studio-upload-formats'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -25,6 +30,35 @@ function refuse(code: string, status: number) {
   // Fixed reason codes only: never a token, a key, a secret, a session id, a user id or an e-mail.
   console.warn(`[researcher-upload-proxy] refused: ${code}`)
   return NextResponse.json({ error: code }, { status, headers: NO_STORE })
+}
+
+function uploadAdmissionFormatRejection(
+  researcherPath: string,
+  body: Record<string, unknown>,
+): string | null {
+  if (!isUploadFormatsNarrow()) return null
+  const textFormats = isUploadTextFormats()
+  if (researcherPath === 'files/storage-upload-url') {
+    const filename = typeof body.filename === 'string' ? body.filename : ''
+    return uploadFormatRejectionMessage(filename, textFormats)
+  }
+  if (researcherPath === 'files/process-uploaded') {
+    const primary =
+      typeof body.original_filename === 'string' && body.original_filename.trim() !== ''
+        ? body.original_filename
+        : typeof body.display_name === 'string' && body.display_name.trim() !== ''
+          ? body.display_name
+          : typeof body.storage_path === 'string'
+            ? body.storage_path
+            : ''
+    const primaryRejection = uploadFormatRejectionMessage(primary, textFormats)
+    if (primaryRejection) return primaryRejection
+    if (typeof body.storage_path === 'string' && body.storage_path.trim() !== '') {
+      const pathRejection = uploadFormatRejectionMessage(body.storage_path, textFormats)
+      if (pathRejection) return pathRejection
+    }
+  }
+  return null
 }
 
 /**
@@ -81,6 +115,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   const ownerId = ownerKind === 'email' ? session?.user?.email : accountId
   if (typeof ownerId !== 'string' || ownerId === '') return refuse('identity_not_signable', 403)
   if (researcherPath === 'sessions/create') body = { ...body, user_id: ownerId }
+
+  const formatRejection = uploadAdmissionFormatRejection(researcherPath, body)
+  if (formatRejection) {
+    console.warn('[researcher-upload-proxy] refused: unsupported_file_type')
+    return NextResponse.json({ error: formatRejection, code: 'unsupported_file_type' }, { status: 400, headers: NO_STORE })
+  }
 
   const apiKey = process.env.KNOWLEDGE_API_KEY
   const secret = researcherSessionTokenSecret()

@@ -46,6 +46,10 @@ interface VersionHistoryPanelV2Props {
   deckKey?: string | null
   /** The deck is being built: Restore waits. */
   building?: boolean
+  /** Optional override for the disabled Restore explanation while building (defaults to lib's restoreBlockedReason). */
+  buildingReason?: string
+  /** Optional live ref check evaluated synchronously at Restore entry so stale closures cannot send restore commands mid-build. */
+  canRestore?: () => boolean
   /** Studio shell: the shared Studio dialog look and place. */
   studio?: boolean
 }
@@ -90,7 +94,7 @@ function sendRestoreCommand(iframe: HTMLIFrameElement, viewerOrigin: string, cha
   })
 }
 
-export function VersionHistoryPanelV2({ isOpen, onClose, iframeRef, viewerOrigin, deckKey = null, building = false, studio = false }: VersionHistoryPanelV2Props) {
+export function VersionHistoryPanelV2({ isOpen, onClose, iframeRef, viewerOrigin, deckKey = null, building = false, buildingReason, canRestore, studio = false }: VersionHistoryPanelV2Props) {
   const [versions, setVersions] = useState<VersionRow[]>([])
   const [currentVersionId, setCurrentVersionId] = useState('')
   const [loading, setLoading] = useState(false)
@@ -109,6 +113,10 @@ export function VersionHistoryPanelV2({ isOpen, onClose, iframeRef, viewerOrigin
   const versionsRef = useRef<VersionRow[]>([])
   const fetchSeq = useRef(0)
   const restoringRef = useRef(false)
+  const buildingRef = useRef(building)
+  buildingRef.current = building
+  const canRestoreRef = useRef(canRestore)
+  canRestoreRef.current = canRestore
   const frameLoadsRef = useRef(0) // frame lifetimes seen on this deck's iframe: the same count the canvas veil compares
   const restoreCheckRef = useRef<{ before: VersionRow[]; versionId: string } | null>(null)
   versionsRef.current = versions
@@ -143,6 +151,11 @@ export function VersionHistoryPanelV2({ isOpen, onClose, iframeRef, viewerOrigin
     setConfirming(null); setRestoreError(null); setNotice(null); setReloading(false)
     restoreCheckRef.current = null
   }, [deckKey])
+
+  // Close any open restore confirmation immediately when a build begins mutating.
+  useEffect(() => {
+    if (building) setConfirming(null)
+  }, [building])
 
   const fetchVersions = useCallback(async () => {
     const iframe = iframeRef.current
@@ -195,6 +208,10 @@ export function VersionHistoryPanelV2({ isOpen, onClose, iframeRef, viewerOrigin
   }, [isOpen])
 
   const runRestore = useCallback(async (versionId: string) => {
+    if (buildingRef.current || canRestoreRef.current?.() === false) {
+      setConfirming(null)
+      return
+    }
     const iframe = iframeRef.current
     if (restoringRef.current) return
     if (!iframe) { setRestoreError('The deck is not ready yet.'); return }
@@ -234,6 +251,7 @@ export function VersionHistoryPanelV2({ isOpen, onClose, iframeRef, viewerOrigin
   }, [iframeRef, viewerOrigin, saveTracker, fetchVersions, studio])
 
   const blockedReason = restoreBlockedReason({ building })
+  const displayBlockedReason = blockedReason ? (buildingReason ?? blockedReason) : null
   const restoreDisabled = Boolean(blockedReason) || restoring !== null || reloading
   const now = new Date()
   const visible = useMemo(() => versions.slice(0, shown), [versions, shown])
@@ -263,7 +281,7 @@ export function VersionHistoryPanelV2({ isOpen, onClose, iframeRef, viewerOrigin
       <div className={cn('flex-1 overflow-y-auto', !studio && 'px-4')} aria-busy={loading}>
         {notice && <p role="status" className="mt-3 rounded-md bg-green-50 dark:bg-green-950/40 px-3 py-2 text-xs text-green-800 dark:text-green-300">{notice}</p>}
         {restoreError && <p role="alert" className="mt-3 rounded-md bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300">{restoreError}</p>}
-        {blockedReason && <p className="mt-3 text-xs text-gray-500 dark:text-slate-400">{blockedReason}</p>}
+        {displayBlockedReason && <p className="mt-3 text-xs text-gray-500 dark:text-slate-400">{displayBlockedReason}</p>}
 
         {loading && (
           <div className="flex items-center justify-center py-12">
@@ -304,7 +322,7 @@ export function VersionHistoryPanelV2({ isOpen, onClose, iframeRef, viewerOrigin
                         type="button"
                         onClick={() => { setRestoreError(null); setConfirming(version.versionId) }}
                         disabled={restoreDisabled}
-                        title={blockedReason ?? 'Restore this version'}
+                        title={displayBlockedReason ?? 'Restore this version'}
                         aria-label={`Restore the version from ${formatVersionTime(version.createdAt, now)}`}
                         className={cn('flex items-center gap-1 px-2 py-1 text-xs rounded transition-colors', restoreDisabled ? 'bg-gray-100 dark:bg-slate-800 text-gray-400 cursor-not-allowed opacity-60' : 'bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-700 dark:text-slate-200')}
                       >
@@ -317,7 +335,7 @@ export function VersionHistoryPanelV2({ isOpen, onClose, iframeRef, viewerOrigin
                     <div className="mt-3 rounded-md bg-gray-50 dark:bg-slate-800 px-3 py-3">
                       <p className="text-xs text-gray-700 dark:text-slate-200">Restore this version? Your current deck is saved as a new version first, so you can come back to it.</p>
                       <div className="mt-2 flex gap-2">
-                        <button type="button" onClick={() => void runRestore(version.versionId)} disabled={restoreDisabled} className="px-2.5 py-1 text-xs rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed">Restore this version</button>
+                        <button type="button" onClick={() => void runRestore(version.versionId)} disabled={restoreDisabled} title={buildingReason && displayBlockedReason ? displayBlockedReason : undefined} className="px-2.5 py-1 text-xs rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed">Restore this version</button>
                         <button type="button" onClick={() => setConfirming(null)} className="px-2.5 py-1 text-xs rounded bg-gray-100 dark:bg-slate-700 text-gray-700 dark:text-slate-200 hover:bg-gray-200 dark:hover:bg-slate-600">Cancel</button>
                       </div>
                     </div>

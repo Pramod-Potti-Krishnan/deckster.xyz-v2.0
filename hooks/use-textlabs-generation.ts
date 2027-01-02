@@ -72,7 +72,12 @@ import {
   sendLayoutMutationWithReconciliation,
 } from '@/lib/layout-command-result'
 import {
+  ELEMENT_GENERATION_TIMEOUT_MESSAGE,
+  ELEMENT_STILL_WAITING_DELAY_MS,
+  ELEMENT_STILL_WAITING_DESCRIPTION,
+  ELEMENT_STILL_WAITING_MESSAGE,
   isDiagramGenerationType,
+  isElementWait90Enabled,
   resolveElementGenerationTimeoutMs,
 } from '@/lib/element-generation-timeout'
 import {
@@ -215,9 +220,19 @@ function applyPositionToFormData(
   formData: TextLabsFormData,
   positionConfig: NonNullable<TextLabsFormData['positionConfig']>,
   includeTopLevelPosition = true,
+  options?: {
+    preserveSelectedAspectRatio?: boolean
+    syncManualGeometry?: boolean
+  },
 ) {
   if (includeTopLevelPosition) formData.positionConfig = positionConfig
   const fd = formData as any
+  const rowSpan = options?.syncManualGeometry
+    ? `${snapGridLine(positionConfig.start_row)}/${snapGridLine(positionConfig.start_row + positionConfig.position_height)}`
+    : `${positionConfig.start_row}/${positionConfig.start_row + positionConfig.position_height}`
+  const columnSpan = options?.syncManualGeometry
+    ? `${snapGridLine(positionConfig.start_col)}/${snapGridLine(positionConfig.start_col + positionConfig.position_width)}`
+    : `${positionConfig.start_col}/${positionConfig.start_col + positionConfig.position_width}`
   if (fd.imageConfig) {
     fd.imageConfig.start_col = positionConfig.start_col
     fd.imageConfig.start_row = positionConfig.start_row
@@ -225,14 +240,23 @@ function applyPositionToFormData(
     fd.imageConfig.height = positionConfig.position_height
     fd.imageConfig.position_width = positionConfig.position_width
     fd.imageConfig.position_height = positionConfig.position_height
-    fd.imageConfig.grid_row = `${positionConfig.start_row}/${positionConfig.start_row + positionConfig.position_height}`
-    fd.imageConfig.grid_column = `${positionConfig.start_col}/${positionConfig.start_col + positionConfig.position_width}`
+    if (options?.syncManualGeometry) fd.imageConfig.auto_position = false
+    fd.imageConfig.grid_row = rowSpan
+    fd.imageConfig.grid_column = columnSpan
     if (Object.prototype.hasOwnProperty.call(fd.imageConfig, 'aspect_ratio')) {
-      const scaledWidth = Math.round(positionConfig.position_width * 1000)
-      const scaledHeight = Math.round(positionConfig.position_height * 1000)
-      const divisor = greatestCommonDivisor(scaledWidth, scaledHeight)
-      fd.imageConfig.aspect_ratio =
-        `${scaledWidth / divisor}:${scaledHeight / divisor}`
+      const currentAspectRatio = typeof fd.imageConfig.aspect_ratio === 'string'
+        ? fd.imageConfig.aspect_ratio.trim()
+        : ''
+      const keepSelectedAspectRatio = Boolean(options?.preserveSelectedAspectRatio)
+        && Boolean(currentAspectRatio)
+        && currentAspectRatio.toLowerCase() !== 'custom'
+      if (!keepSelectedAspectRatio) {
+        const scaledWidth = Math.round(positionConfig.position_width * 1000)
+        const scaledHeight = Math.round(positionConfig.position_height * 1000)
+        const divisor = greatestCommonDivisor(scaledWidth, scaledHeight)
+        fd.imageConfig.aspect_ratio =
+          `${scaledWidth / divisor}:${scaledHeight / divisor}`
+      }
     }
   }
   if (fd.infographicConfig) {
@@ -240,16 +264,33 @@ function applyPositionToFormData(
     fd.infographicConfig.start_row = positionConfig.start_row
     fd.infographicConfig.width = positionConfig.position_width
     fd.infographicConfig.height = positionConfig.position_height
-    fd.infographicConfig.grid_row =
-      `${positionConfig.start_row}/${positionConfig.start_row + positionConfig.position_height}`
-    fd.infographicConfig.grid_column =
-      `${positionConfig.start_col}/${positionConfig.start_col + positionConfig.position_width}`
+    fd.infographicConfig.grid_row = rowSpan
+    fd.infographicConfig.grid_column = columnSpan
   }
   if (fd.shapeConfig) {
     fd.shapeConfig.start_col = positionConfig.start_col
     fd.shapeConfig.start_row = positionConfig.start_row
     fd.shapeConfig.position_width = positionConfig.position_width
     fd.shapeConfig.position_height = positionConfig.position_height
+    if (options?.syncManualGeometry) {
+      fd.shapeConfig.x = Math.round((positionConfig.start_col - 1) * 60)
+      fd.shapeConfig.y = Math.round((positionConfig.start_row - 1) * 60)
+      fd.shapeConfig.width_px = Math.round(positionConfig.position_width * 60)
+      fd.shapeConfig.height_px = Math.round(positionConfig.position_height * 60)
+    }
+  }
+  if (
+    options?.syncManualGeometry
+    && includeTopLevelPosition
+    && fd.generationConfig
+    && typeof fd.generationConfig === 'object'
+    && !Array.isArray(fd.generationConfig)
+    && Object.prototype.hasOwnProperty.call(fd.generationConfig, 'positionConfig')
+  ) {
+    fd.generationConfig = {
+      ...fd.generationConfig,
+      positionConfig,
+    }
   }
 }
 
@@ -329,6 +370,10 @@ export function useTextLabsGeneration({
   const freshDiagramAttemptHandoffsRef = useRef<
     DiagramFreshAttemptHandoffRegistry<TextLabsResponse>
   >(new Map())
+  const activeElementWaitEntriesRef = useRef<Set<{
+    epoch: number
+    abortForOwnerChange: () => void
+  }>>(new Set())
   const generationHookMountedRef = useRef(true)
   useEffect(() => {
     generationHookMountedRef.current = true
@@ -336,6 +381,10 @@ export function useTextLabsGeneration({
       generationHookMountedRef.current = false
       if (studio) placeholderMountRevisionRef.current += 1
       freshDiagramAttemptHandoffsRef.current.clear()
+      for (const entry of activeElementWaitEntriesRef.current) {
+        entry.abortForOwnerChange()
+      }
+      activeElementWaitEntriesRef.current.clear()
     }
   }, [studio])
   const activePresentationTargetRef = useRef({
@@ -349,6 +398,15 @@ export function useTextLabsGeneration({
     }
   }
   const renderPresentationTarget = activePresentationTargetRef.current
+  useEffect(() => {
+    const currentEpoch = renderPresentationTarget.epoch
+    for (const entry of activeElementWaitEntriesRef.current) {
+      if (entry.epoch !== currentEpoch) {
+        entry.abortForOwnerChange()
+        activeElementWaitEntriesRef.current.delete(entry)
+      }
+    }
+  }, [renderPresentationTarget.epoch])
 
   // PASS2-J3 P1 (flag NEXT_PUBLIC_STUDIO_ELEMENT_PLACEHOLDER_FIX, Studio shell only, default off): choosing an Add Element card puts
   // nothing on the slide. The card click's placeholder insertion is held back (lib/element-placeholder-defer.ts) and sent only when
@@ -522,6 +580,9 @@ export function useTextLabsGeneration({
     // same refine branch the Element panel uses. Only that runner passes kind 'chat-refine', and only with the flag on.
     const refineContext = invocation?.kind === 'chat-refine' && process.env.NEXT_PUBLIC_CHAT_ELEMENT_REFINE === 'true' ? invocation.refineContext
       : !invocation && generationPanel.mode === 'refine' ? generationPanel.refineContext : null
+    const manualGeometryEnabled = process.env.NEXT_PUBLIC_STUDIO_MANUAL_GEOMETRY_ENABLED === 'true'
+    const rawUiManualPosition = formData.uiManualPosition
+    if ('uiManualPosition' in formData) delete formData.uiManualPosition
     // Chart's explicit Manual control is request intent. Preserve that snapshot
     // while still reading the original native element for identity and metadata.
     // Other forms use auto_position:false by default and do not prove an edit.
@@ -529,18 +590,51 @@ export function useTextLabsGeneration({
       && formData.componentType === 'CHART' && formData.slotKind !== 'accessory'
       && formData.positionConfig?.auto_position === false
       ? { ...formData.positionConfig } : null
-    if (chartManualPosition) {
-      const values = [chartManualPosition.start_col, chartManualPosition.start_row,
-        chartManualPosition.position_width, chartManualPosition.position_height]
+    const effectiveSlotKind = formData.slotKind ?? refineContext?.slotKind ?? null
+    const supportsMultipleInstancesForManualGeometry = formData.componentType === 'TEXT_BOX'
+      || formData.componentType === 'METRICS'
+    const isMultiInstanceManualGeometry = supportsMultipleInstancesForManualGeometry
+      && (formData.count > 1 || Boolean('elements' in formData && formData.elements && formData.elements.length > 1))
+    const isFixedTextSlot = formData.componentType === 'TEXT_BOX'
+      && Boolean(effectiveSlotKind && effectiveSlotKind !== 'body')
+    const explicitManualPosition = manualGeometryEnabled
+      && formData.componentType !== 'CHART'
+      && effectiveSlotKind !== 'accessory'
+      && !isFixedTextSlot
+      && !isMultiInstanceManualGeometry
+      && rawUiManualPosition != null
+      && typeof rawUiManualPosition === 'object'
+      ? {
+          start_col: rawUiManualPosition.start_col,
+          start_row: rawUiManualPosition.start_row,
+          position_width: rawUiManualPosition.position_width,
+          position_height: rawUiManualPosition.position_height,
+          auto_position: false,
+        }
+      : null
+    const manualPosition = chartManualPosition ?? explicitManualPosition
+    if (manualPosition) {
+      const values = [manualPosition.start_col, manualPosition.start_row,
+        manualPosition.position_width, manualPosition.position_height]
       const valid = values.every(value => Number.isFinite(value)
         && Math.abs(value * 5 - Math.round(value * 5)) < 0.000001)
-        && chartManualPosition.start_col >= 1 && chartManualPosition.start_row >= 1
-        && chartManualPosition.position_width >= 0.2 && chartManualPosition.position_height >= 0.2
-        && chartManualPosition.start_col + chartManualPosition.position_width <= 33
-        && chartManualPosition.start_row + chartManualPosition.position_height <= 19
+        && manualPosition.start_col >= 1 && manualPosition.start_row >= 1
+        && manualPosition.position_width >= 0.2 && manualPosition.position_height >= 0.2
+        && Math.round(manualPosition.start_col * 5) + Math.round(manualPosition.position_width * 5) <= 33 * 5
+        && Math.round(manualPosition.start_row * 5) + Math.round(manualPosition.position_height * 5) <= 19 * 5
       if (!valid) {
-        setGenerationError('The Manual chart position is outside the slide grid. Use valid bounds in 0.2-cell steps and try again. Your element and settings were kept.')
+        setGenerationError(
+          chartManualPosition
+            ? 'The Manual chart position is outside the slide grid. Use valid bounds in 0.2-cell steps and try again. Your element and settings were kept.'
+            : 'The Manual element position is outside the slide grid. Use valid bounds in 0.2-cell steps and try again. Your element and settings were kept.',
+        )
         return failureOutcome()
+      }
+      if (explicitManualPosition) {
+        explicitManualPosition.start_col = snapGridLine(explicitManualPosition.start_col)
+        explicitManualPosition.start_row = snapGridLine(explicitManualPosition.start_row)
+        explicitManualPosition.position_width = snapGridLine(explicitManualPosition.position_width)
+        explicitManualPosition.position_height = snapGridLine(explicitManualPosition.position_height)
       }
     }
     const generationKey = refineContext
@@ -1090,8 +1184,11 @@ export function useTextLabsGeneration({
           : null
         applyPositionToFormData(
           formData,
-          chartManualPosition ?? captionVariationArea ?? liveGridPosition,
+          manualPosition ?? captionVariationArea ?? liveGridPosition,
           formData.slotKind !== 'accessory',
+          explicitManualPosition
+            ? { preserveSelectedAspectRatio: true, syncManualGeometry: true }
+            : undefined,
         )
         if (snapshot.zIndex !== null) formData.z_index = snapshot.zIndex
         const themeVariantId = formData.useDeckTheme === true
@@ -1212,11 +1309,23 @@ export function useTextLabsGeneration({
         : null
       applyPositionToFormData(
         formData,
-        chartManualPosition ?? {
+        manualPosition ?? {
           ...livePosition,
           auto_position: false,
         },
         formData.slotKind !== 'accessory',
+        explicitManualPosition
+          ? { preserveSelectedAspectRatio: true, syncManualGeometry: true }
+          : undefined,
+      )
+    }
+
+    if (explicitManualPosition && !refineContext && !blankInfo) {
+      applyPositionToFormData(
+        formData,
+        explicitManualPosition,
+        formData.slotKind !== 'accessory',
+        { preserveSelectedAspectRatio: true, syncManualGeometry: true },
       )
     }
 
@@ -1408,16 +1517,101 @@ export function useTextLabsGeneration({
 
     // Structured planning and creative rendering are internal Text Labs work
     // and can exceed the short no-research timeout without invoking Researcher.
+    const elementWait90Enabled = isElementWait90Enabled()
     const generationTimeoutMs = resolveElementGenerationTimeoutMs(
       formData.componentType,
       effectiveResearchMode,
     )
     const controller = new AbortController()
     const browserDeadlineAtMs = Date.now() + generationTimeoutMs
-    const timeoutId = setTimeout(
-      () => controller.abort(),
+    let waitSettled = false
+    let abortReason: 'timeout' | 'manual' | 'owner_change' | null = null
+    let timeoutId: ReturnType<typeof setTimeout> | null = null
+    let stillWaitingTimerId: ReturnType<typeof setTimeout> | null = null
+    let waitEntry: { epoch: number; abortForOwnerChange: () => void } | null = null
+    const clearWaitTimers = () => {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId)
+        timeoutId = null
+      }
+      if (stillWaitingTimerId !== null) {
+        clearTimeout(stillWaitingTimerId)
+        stillWaitingTimerId = null
+      }
+      if (waitEntry) {
+        activeElementWaitEntriesRef.current.delete(waitEntry)
+        waitEntry = null
+      }
+    }
+    timeoutId = setTimeout(
+      () => {
+        timeoutId = null
+        if (waitSettled || controller.signal.aborted) return
+        if (elementWait90Enabled && !presentationIsStillAuthoritative()) {
+          abortReason = 'owner_change'
+          clearWaitTimers()
+          controller.abort()
+          return
+        }
+        abortReason = 'timeout'
+        clearWaitTimers()
+        controller.abort()
+      },
       generationTimeoutMs,
     )
+    if (elementWait90Enabled) {
+      if (generationTimeoutMs > ELEMENT_STILL_WAITING_DELAY_MS) {
+        stillWaitingTimerId = setTimeout(() => {
+          stillWaitingTimerId = null
+          if (waitSettled || controller.signal.aborted) {
+            clearWaitTimers()
+            return
+          }
+          if (!presentationIsStillAuthoritative()) {
+            if (abortReason === null) abortReason = 'owner_change'
+            clearWaitTimers()
+            controller.abort()
+            return
+          }
+          if (generationTargetError()) return
+          const overlayTargetId = (
+            currentBlankId && blankOverlayActive && !blankTrackingWasRemoved
+          )
+            ? currentBlankId
+            : (refineContext && refineOverlayActive)
+              ? refineContext.elementId
+              : null
+          if (overlayTargetId && generationLayoutServiceApis?.sendElementCommand) {
+            void generationLayoutServiceApis.sendElementCommand('setElementGenerationState', {
+              elementId: overlayTargetId,
+              generating: true,
+              label: ELEMENT_STILL_WAITING_MESSAGE,
+            }).catch(error => {
+              console.warn('[TextLabs] Failed to update still-waiting overlay:', error)
+            })
+          }
+          toast({
+            title: ELEMENT_STILL_WAITING_MESSAGE,
+            description: ELEMENT_STILL_WAITING_DESCRIPTION,
+          })
+        }, ELEMENT_STILL_WAITING_DELAY_MS)
+      }
+      waitEntry = {
+        epoch: expectedPresentationTarget.epoch,
+        abortForOwnerChange: () => {
+          if (waitSettled) {
+            clearWaitTimers()
+            return
+          }
+          if (abortReason === null && !controller.signal.aborted) {
+            abortReason = 'owner_change'
+          }
+          clearWaitTimers()
+          if (!controller.signal.aborted) controller.abort()
+        },
+      }
+      activeElementWaitEntriesRef.current.add(waitEntry)
+    }
     let generatedRefineContext: RefineContext | null = null
     const requiresGroundedChartData = formData.componentType === 'CHART'
       && formData.chartConfig.requested_data_source_mode === 'auto'
@@ -1485,6 +1679,7 @@ export function useTextLabsGeneration({
             Date.now(),
           )
           if (backendDeadlineMs === null) {
+            if (elementWait90Enabled) abortReason = 'timeout'
             controller.abort()
             throw new DOMException(
               'Insufficient remaining time for diagram generation',
@@ -1525,6 +1720,7 @@ export function useTextLabsGeneration({
               options.generationAttemptId = attemptId
               if (attemptId !== initialAttemptId) {
                 if (freshBackendDeadlineMs === undefined) {
+                  if (elementWait90Enabled) abortReason = 'timeout'
                   throw new DOMException(
                     'Insufficient remaining time for fresh diagram recovery',
                     'AbortError',
@@ -1580,6 +1776,11 @@ export function useTextLabsGeneration({
         }
       }
 
+      if (elementWait90Enabled) {
+        waitSettled = true
+        clearWaitTimers()
+      }
+
       if (response.error) {
         throw new Error(
           requiresGroundedChartData
@@ -1609,6 +1810,11 @@ export function useTextLabsGeneration({
         start_row: formData.positionConfig.start_row,
         position_width: formData.positionConfig.position_width,
         position_height: formData.positionConfig.position_height,
+      } : explicitManualPosition && elements.length === 1 ? {
+        start_col: explicitManualPosition.start_col,
+        start_row: explicitManualPosition.start_row,
+        position_width: explicitManualPosition.position_width,
+        position_height: explicitManualPosition.position_height,
       } : currentBlankInfo && formData.count <= 1 ? {
         start_col: currentBlankInfo.startCol,
         start_row: currentBlankInfo.startRow,
@@ -1713,7 +1919,7 @@ export function useTextLabsGeneration({
             ?? parseThemeVariantSource((element as any).metadata?.themeVariantSource)
             ?? 'element_generation',
         }
-        if (authoritativeGridPosition) {
+        if (authoritativeGridPosition && !(explicitManualPosition && elements.length > 1)) {
           elementWithPosition = { ...elementWithPosition, grid_position: authoritativeGridPosition }
         } else if (fallbackGridPosition && !(element as any).grid_position) {
           elementWithPosition = { ...elementWithPosition, grid_position: fallbackGridPosition }
@@ -2175,15 +2381,29 @@ export function useTextLabsGeneration({
       return { status: 'inserted', presentationId: expectedPresentationTarget.presentationId,
         slideIndex: generationSlideIndex, elementIds: [...insertedElementIds] }
     } catch (err) {
+      if (elementWait90Enabled) {
+        waitSettled = true
+        clearWaitTimers()
+      }
       if (chatAddScope) await chatAddScope.cancel() // CHAT-ADD-TARGETED: an insert that failed leaves no scope open (Layout would hold this slide's change marks for up to 30 s)
       staleGuardWatch?.close() // CHAT-STALE-VIEWER-GUARD CHAT-ADD-TARGETED: a failed insert leaves no save watch subscribed
-      if (immediateFailureFeedbackEnabled) failureRecoveryStarted = true
-      let errorRetryStrategy = diagramRequestWasDispatched
+      const isAbortFailure = controller.signal.aborted
+        || (err instanceof Error && err.name === 'AbortError')
+      const isTimeoutAbort = isAbortFailure && (
+        !elementWait90Enabled || abortReason === 'timeout'
+      )
+      const isManualAbort = elementWait90Enabled
+        && isAbortFailure
+        && abortReason !== 'timeout'
+        && abortReason !== 'owner_change'
+      if (immediateFailureFeedbackEnabled && !isManualAbort) failureRecoveryStarted = true
+      let errorRetryStrategy = diagramRequestWasDispatched && !isManualAbort
         ? diagramRetryStrategyForFailure(err)
         : null
       if (!studio || presentationIsStillAuthoritative()) {
         if (
-          diagramRequestWasDispatched
+          !isManualAbort
+          && diagramRequestWasDispatched
           && dispatchedDiagramRequestFingerprint
           && errorRetryStrategy === 'resume_same_attempt'
           && isAmbiguousDiagramRequestFailure(err)
@@ -2198,12 +2418,13 @@ export function useTextLabsGeneration({
         }
       }
       let errorMessage = 'Generation failed'
-      if (
-        controller.signal.aborted
-        || (err instanceof Error && err.name === 'AbortError')
-      ) {
+      if (isManualAbort) {
+        errorMessage = 'Generation cancelled.'
+      } else if (isTimeoutAbort) {
         const timeoutSeconds = generationTimeoutMs / 1000
-        errorMessage = `Generation timed out after ${timeoutSeconds} seconds. Try again or simplify your prompt.`
+        errorMessage = elementWait90Enabled
+          ? ELEMENT_GENERATION_TIMEOUT_MESSAGE
+          : `Generation timed out after ${timeoutSeconds} seconds. Try again or simplify your prompt.`
       } else if (err instanceof TextLabsRequestError) {
         errorRetryStrategy = err.retryStrategy
         const reference = err.requestId
@@ -2245,7 +2466,7 @@ export function useTextLabsGeneration({
         // reloaded and its actual lifecycle state can be inspected.
         insertedElementIds.length = 0
       }
-      publishImmediateFailure(errorMessage, errorRetryStrategy)
+      if (!isManualAbort) publishImmediateFailure(errorMessage, errorRetryStrategy)
       if (
         !presentationTargetChanged &&
         (!immediateFailureFeedbackEnabled || failureRecoveryIsCurrent()) &&
@@ -2266,12 +2487,15 @@ export function useTextLabsGeneration({
             )
           }),
         )
-        if (rollbackResults.some(result => (
+        const rollbackFailed = rollbackResults.some(result => (
           result.status === 'rejected' || !layoutCommandSucceeded(result.value)
-        ))) {
+        ))
+        if (rollbackFailed) {
           errorMessage += ' Some generated elements could not be removed; reload the slide before retrying.'
         }
-        publishImmediateFailure(errorMessage, errorRetryStrategy)
+        if (!isManualAbort || rollbackFailed) {
+          publishImmediateFailure(errorMessage, errorRetryStrategy)
+        }
         insertedElementIds.length = 0
       }
       // Restore placeholder on failure
@@ -2359,37 +2583,40 @@ export function useTextLabsGeneration({
       }
       // OFF retains legacy publication after recovery. ON has already shown
       // the failure and restores it synchronously whenever owned resume clears it.
-      if (immediateFailureFeedbackEnabled) {
-        // An awaited rollback/restore can outlive the original viewer lease.
-        // Keep the final recovery advice accurate without writing its new panel.
-        if (!presentationIsStillAuthoritative()) {
-          errorMessage = PRESENTATION_CHANGED_DURING_GENERATION
-          errorRetryStrategy = 'do_not_retry'
-        }
-        publishImmediateFailure(errorMessage, errorRetryStrategy)
-      } else if (!studio || presentationIsStillAuthoritative()) {
-        const latestPanel = generationPanel.getSnapshot()
-        const ownsCurrentPanel = currentBlankId
-          ? latestPanel.blankElementId === currentBlankId || latestPanel.blankElementId === restoredBlankElementId
-          : refineContext
-            ? latestPanel.editElementId === refineContext.elementId
-            : !latestPanel.isOpen
-        if (currentBlankId && currentBlankInfo && (!latestPanel.isOpen || ownsCurrentPanel)) {
-          setGenerationError(errorMessage)
-          generationPanel.setRetryStrategy(errorRetryStrategy)
-        } else if (ownsCurrentPanel || !latestPanel.isOpen) {
-          setGenerationError(errorMessage)
-          generationPanel.setRetryStrategy(errorRetryStrategy)
-        } else {
-          toast({
-            title: 'Element generation failed',
-            description: errorMessage,
-          })
+      if (!isManualAbort) {
+        if (immediateFailureFeedbackEnabled) {
+          // An awaited rollback/restore can outlive the original viewer lease.
+          // Keep the final recovery advice accurate without writing its new panel.
+          if (!presentationIsStillAuthoritative()) {
+            errorMessage = PRESENTATION_CHANGED_DURING_GENERATION
+            errorRetryStrategy = 'do_not_retry'
+          }
+          publishImmediateFailure(errorMessage, errorRetryStrategy)
+        } else if (!studio || presentationIsStillAuthoritative()) {
+          const latestPanel = generationPanel.getSnapshot()
+          const ownsCurrentPanel = currentBlankId
+            ? latestPanel.blankElementId === currentBlankId || latestPanel.blankElementId === restoredBlankElementId
+            : refineContext
+              ? latestPanel.editElementId === refineContext.elementId
+              : !latestPanel.isOpen
+          if (currentBlankId && currentBlankInfo && (!latestPanel.isOpen || ownsCurrentPanel)) {
+            setGenerationError(errorMessage)
+            generationPanel.setRetryStrategy(errorRetryStrategy)
+          } else if (ownsCurrentPanel || !latestPanel.isOpen) {
+            setGenerationError(errorMessage)
+            generationPanel.setRetryStrategy(errorRetryStrategy)
+          } else {
+            toast({
+              title: 'Element generation failed',
+              description: errorMessage,
+            })
+          }
         }
       }
       return failureOutcome(errorMessage)
       } finally {
-        clearTimeout(timeoutId)
+        waitSettled = true
+        clearWaitTimers()
       }
     } finally {
       await cleanupGenerationLifecycle()

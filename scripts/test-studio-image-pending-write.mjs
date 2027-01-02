@@ -21,6 +21,8 @@ import { fileURLToPath } from 'node:url'
 import { stripChatElementRefine } from './studio-chat-element-refine-strip.mjs'
 import { stripChatAddTargeted } from './studio-chat-add-targeted-strip.mjs' // LATER-CHANGES: registry read (CHAT-ADD-TARGETED): the targeted chat add stacked after this change, so its marked lines in the generation hook come out first
 import { stripChatAddStacking } from './studio-chat-add-stacking-strip.mjs' // LATER-CHANGES: registry read (CHAT-ADD-STACKING): the chat add stacking stacked after this change, so its marked lines in the generation hook come out first
+import { undo070ElementWaitHook } from './studio-070-hook-strip.mjs'
+import { undo111ManualGeometryHook } from './studio-111-geometry-hook-strip.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 let ownRoot = here
@@ -889,7 +891,7 @@ function stripMarked(source) {
 }
 async function identitySuite(src) {
   const hook = src.hook ?? SRC.hook
-  check(assert.equal, sha256(stripMarked(hook)), BASE_HOOK_SHA256, 'with the marked lines removed the hook is the base file')
+  check(assert.equal, sha256(stripMarked(undo070ElementWaitHook(undo111ManualGeometryHook(hook)))), BASE_HOOK_SHA256, 'with the marked lines removed the hook is the base file')
   const marked = hook.split('\n').filter(line => line.includes(MARK))
   check(assert.equal, marked.length, 8, 'three blocks (begin + end each) and the two single marked lines')
   check(assert.equal, (hook.match(/STUDIO_IMAGE_PENDING_WRITE_ENABLED/g) ?? []).length, 2, 'the flag is read in the import and in the one start condition only')

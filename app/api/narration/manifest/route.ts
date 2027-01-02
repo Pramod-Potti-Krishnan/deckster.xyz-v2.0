@@ -34,6 +34,7 @@ export async function GET(request: NextRequest) {
     let presentationId: string | null = null;
     let sessionId: string | null = null;
     let ownerId: string | null = null;
+    let privatePreviewOwnerId: string | undefined;
     let allowed = false;
     // The session's shape, so the player knows when it is running late and
     // whether the audience may interrupt at all.
@@ -111,6 +112,7 @@ export async function GET(request: NextRequest) {
               presentationId = presentationIdParam;
               sessionId = owned.id;
               ownerId = user.id;
+              privatePreviewOwnerId = user.id;
               allowed = true;
             }
           } else if (ownerId === user.id) {
@@ -126,7 +128,7 @@ export async function GET(request: NextRequest) {
 
     const { voiceId } = await getSessionVoiceId(sessionId, ownerId);
     getLayoutServiceUrl();
-    const presentation = await getPresentation(presentationId);
+    const presentation = await getPresentation(presentationId, undefined, privatePreviewOwnerId);
     const slides: Record<string, unknown>[] = (presentation?.slides as never) ?? [];
 
     const manifest = await buildManifest(presentationId, slides, voiceId ?? '');

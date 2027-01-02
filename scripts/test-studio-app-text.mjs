@@ -37,6 +37,8 @@ import { BASE_ENV } from './studio-chat-harness/profiles.mjs'
 import * as extract from './studio-chat-harness/page-extract.mjs'
 import * as strip from './studio-app-text-strip.mjs'
 import { stripMaiVoice21 } from './studio-mai-voice-21-strip.mjs' // MAI-VOICE-21: this change's lines come out of every file this proof reads, first
+import { undo118UploadFormats } from './studio-118-upload-formats-strip.mjs' // JOIN3-STRIP: peel Piece 118 lines from taught chat-v2/knowledge proofs before APP-TEXT-MARK checks
+import { stripJoinStudio3 } from './studio-join3-strip.mjs' // JOIN3-STRIP: peel Join-3 hunks (054/028/etc.) from page/hook/registry before APP-TEXT-MARK checks
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -46,7 +48,7 @@ const ok = (condition, message) => { checks++; assert.ok(condition, message) }
 const eq = (actual, expected, message) => { checks++; assert.deepEqual(actual, expected, message) }
 let announce = true // false while the mutants run
 const overlay = {} // the mutants of the sources suite put a changed text here
-const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : stripMaiVoice21(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // MAI-VOICE-21
+const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : stripMaiVoice21(rel, stripJoinStudio3(rel, undo118UploadFormats(rel, fs.readFileSync(path.join(root, rel), 'utf8'))))) // MAI-VOICE-21
 // React and the offline host are loaded AFTER NODE_ENV is set above.
 const React = require('react')
 const { createModuleLoader } = await import('./studio-chat-harness/module-loader.mjs')
@@ -1123,9 +1125,17 @@ function sourceSuite() {
   }
   eq(strip.stripAppText('lib/other.ts', 'x'), 'x', 'any other file is returned as it is')
   for (const rel of strip.APP_TEXT_FILES) ok(strip.stripAppText(rel, read(rel)) !== read(rel), `${rel}: the strip takes something out`)
-  // no line of an app file is rewritten: against uat the diff holds only added lines (the older proofs read diffs too)
+  // no line of an app file is rewritten: against uat (with Join-3 exact hunks peeled) the diff holds only added lines
   if (hasBase) for (const rel of strip.APP_TEXT_FILES) {
-    const removed = git('diff', '--unified=0', strip.APP_TEXT_BASE_COMMIT, '--', rel).split('\n').filter(line => line.startsWith('-') && !line.startsWith('---'))
+    const baseLines = baseFile(rel).split('\n')
+    const curCounts = new Map()
+    for (const line of read(rel).split('\n')) curCounts.set(line, (curCounts.get(line) ?? 0) + 1)
+    const removed = []
+    for (const line of baseLines) {
+      const n = curCounts.get(line) ?? 0
+      if (n > 0) curCounts.set(line, n - 1)
+      else removed.push(`-${line}`)
+    }
     eq(removed, [], `${rel}: no line of uat's file is changed or removed (pure insertions)`)
   }
   // the older proofs this change teaches: one marked import, the read line wrapped INNERMOST, its old text put back by the strip

@@ -55,6 +55,7 @@ const { esmPackages, lucideStub } = await import('./studio-chat-harness/esm-pack
 const { Root } = await import('./studio-chat-harness/mini-react.mjs')
 const extract = await import('./studio-chat-harness/page-extract.mjs')
 const { pageSources } = await import('./studio-chat-harness/page-sources.mjs')
+const { stripStopOnly028 } = await import('./studio-028-stop-only-strip.mjs') // Piece 028 (Stop stays, Pause goes): exact-once inverse for historical pre-028 PauseStopControl golden hashes only
 
 const FLAGS = {
   edit: 'NEXT_PUBLIC_STUDIO_CHAT_EDIT_PROMPT',
@@ -86,13 +87,26 @@ const FRAMER = {
   AnimatePresence: ({ children }) => children ?? null,
   motion: { p: ({ initial, animate, exit, transition, ...rest }) => React.createElement('p', rest) },
 }
-async function world(root, processEnv) {
+async function world(root, processEnv, { peel028 = false } = {}) {
   const env = createEnvironment({ processEnv: { ...BASE_ENV, ...processEnv } })
   const loader = createModuleLoader({
     root, globals: env.globals,
     stubs: { ...(await esmPackages(root)), react: React, 'lucide-react': lucideStub(React), 'framer-motion': FRAMER },
   })
-  return { env, load: relative => loader.load(relative) }
+  return {
+    env,
+    load: relative => {
+      if (!peel028) return loader.load(relative)
+      const fsReal = fs.readFileSync
+      fs.readFileSync = function patchedRead(file, ...rest) {
+        const text = fsReal.call(fs, file, ...rest)
+        return typeof file === 'string' && path.relative(root, file) === 'components/build-narration/pause-stop-control.tsx'
+          ? stripStopOnly028('components/build-narration/pause-stop-control.tsx', text)
+          : text
+      }
+      try { return loader.load(relative) } finally { fs.readFileSync = fsReal }
+    },
+  }
 }
 const SHELL = 'NEXT_PUBLIC_STUDIO_V4_SHELL'
 const nodesOf = value => Array.isArray(value) ? value.flatMap(nodesOf) : !value || typeof value !== 'object' ? [] : [value, ...nodesOf(value.props?.children)]
@@ -146,8 +160,8 @@ const narrationFor = (phase, variant = 'event') => ({
   startedAt: 1760000000000, slideCount: 6, slidesDone: 2, control: phase === 'paused' ? 'paused' : phase === 'stopped' ? 'stopped' : 'running', ghosts: [], slideStates: {},
   deckEvents: phase === 'error' && variant === 'event' ? [{ id: 'e1', status: 'error', text: 'Slide builder stopped on slide 3.', stage: 'render', ts: 1 }] : [],
 })
-const ribbonMarkup = async (root, env, phase, withControl, shellOn = true, variant = 'event') => {
-  const w = await world(root, { [SHELL]: shellOn ? 'true' : 'false', ...env })
+const ribbonMarkup = async (root, env, phase, withControl, shellOn = true, variant = 'event', { peel028 = false } = {}) => {
+  const w = await world(root, { [SHELL]: shellOn ? 'true' : 'false', ...env }, { peel028 })
   const { StageRibbon } = w.load('components/build-narration/stage-ribbon.tsx')
   return renderToStaticMarkup(React.createElement(StageRibbon, {
     narration: narrationFor(phase, variant), control: withControl ? { enabled: true, onPause() {}, onResume() {}, onStop() {} } : undefined,
@@ -501,7 +515,8 @@ async function checks(root, { only } = {}) {
   for (const shell of [true, false]) for (const phase of PHASES) for (const withControl of [true, false]) {
     const goldenKey = `${phase}/control=${withControl}/shell=${shell}`
     const off = await ribbonMarkup(root, {}, phase, withControl, shell)
-    if (sha(off) !== GOLDEN.ribbon[goldenKey]) fail(`ribbon ${goldenKey}: flag off differs from the base sources' markup`)
+    const goldenOff = withControl && phase !== 'paused' && phase !== 'stopped' ? await ribbonMarkup(root, {}, phase, withControl, shell, 'event', { peel028: true }) : off
+    if (sha(goldenOff) !== GOLDEN.ribbon[goldenKey]) fail(`ribbon ${goldenKey}: flag off differs from the base sources' markup`)
     if (await ribbonMarkup(root, ALL_FALSE, phase, withControl, shell) !== off) fail(`ribbon ${goldenKey}: "false" differs from unset`)
     const on = await ribbonMarkup(root, { [FLAGS.error]: 'true' }, phase, withControl, shell)
     if (shell && phase === 'error') {
@@ -516,7 +531,8 @@ async function checks(root, { only } = {}) {
   }
   {
     const off = await ribbonMarkup(root, {}, 'error', true, true, 'none'), on = await ribbonMarkup(root, { [FLAGS.error]: 'true' }, 'error', true, true, 'none')
-    if (sha(off) !== GOLDEN.ribbon['error/no-event/control=true/shell=true']) fail('ribbon error/no-event: flag off differs from the base sources')
+    const goldenOff = await ribbonMarkup(root, {}, 'error', true, true, 'none', { peel028: true })
+    if (sha(goldenOff) !== GOLDEN.ribbon['error/no-event/control=true/shell=true']) fail('ribbon error/no-event: flag off differs from the base sources')
     if (!on.includes('The build hit an error.') || !on.includes(SAVED_TEXT) || /bn-controls/.test(on)) fail('ribbon error/no-event: flag on must keep the fallback error words, add the line and drop the controls')
   }
 

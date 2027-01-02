@@ -28,6 +28,7 @@ import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
 import { stripAddSlideStatus } from './studio-add-slide-status-strip.mjs'
+import { stripSubmitOnce056 } from './studio-056-submit-once-strip.mjs'
 import { stripDarkPersist } from './studio-theme-dark-persist-strip.mjs'
 import { belongsToRailBuildCount } from './studio-rail-build-count-strip.mjs'
 import { PL62_REPLACED_LINES } from './studio-pl62-ticket-ready-strip.mjs' // LATER-CHANGES: registry read (PL-62): the viewer's two rewritten lines and four marked lines are that later change's, not counted here
@@ -42,6 +43,7 @@ import { AUDIT_PRESENT_EXIT_MARKER_RE } from './studio-audit-present-exit-strip.
 import { belongsToDeckSaveRefused as belongsToDeckSaveRefusedBefore } from './studio-deck-save-refused-strip.mjs' // LATER-CHANGES: registry read (AUDIT-PRESENT-EXIT): the import above, under a second name for the shadow in the diff filter
 import { belongsToDeckSyncTruth as belongsToDeckSyncTruthOfBeforeReplacePicture } from './studio-deck-sync-truth-strip.mjs' // LATER-CHANGES: registry read (REPLACE-PICTURE): the Replace picture action marks its own viewer lines; the block below drops them from the viewer diff it counts, next to the other changes' marked lines
 import { REPLACE_PICTURE_MARKER_RE } from './studio-replace-picture-strip.mjs' // LATER-CHANGES: registry read (REPLACE-PICTURE): the Replace picture action's marker
+import { stripBlockAViewerDiff } from './studio-block-a-strip.mjs' // LATER-CHANGES: registry read (BLOCK-A-JOIN): exact Piece 009 viewer hunks come out of the historical diff
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
 const nodeRequire = createRequire(path.join(repoRoot, 'package.json'))
@@ -55,6 +57,7 @@ const BASE_COMMIT = process.env.RAIL_ADD_SLIDE_BASE || 'bb5a89f'
 const read = rel => stripFirstPaint(rel, stripLaunchWording(rel, stripLaterChanges(rel, fs.readFileSync(path.join(repoRoot, rel), 'utf8')))) // LATER-CHANGES: registry read (PASS3-POLISH-B)
 const withoutFirstPaint = lines => lines.filter(line => !(line.startsWith('+') && ((rel) => { const raw = fs.readFileSync(path.join(repoRoot, rel), 'utf8').split('\n'), kept = new Set(stripLaterChanges(rel, raw.join('\n')).split('\n')); return new Set(raw.filter(l => !kept.has(l))) })(VIEWER).has(line.slice(1))) && !belongsToFirstPaint(line) && !line.includes('PASS3-POLISH-B') && !line.includes('CHAT-STALE-VIEWER-GUARD')) // LATER-CHANGES: registry read (PASS3-POLISH-B) // LATER-CHANGES: registry read (CHAT-STALE-VIEWER-GUARD): the stale viewer guard stacked after this change marks its own viewer lines // LATER-CHANGES: registry read (DUAL-LOOKUP): a viewer line a registered later change's strip takes out of the whole file (the flip enablers' viewer ticket) is its own; laterStripRemoves = the lines the registry's strips remove
 const git = args => execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] })
+const gitBeforeRailBlockA = git // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff
 function baseSource(rel) {
   try { git(['cat-file', '-e', `${BASE_COMMIT}^{commit}`]); return git(['show', `${BASE_COMMIT}:${rel}`]) } catch { return null }
 }
@@ -381,6 +384,12 @@ function wiringChecks() {
   assert.equal((SOURCES[LIB].match(/process\.env\.NEXT_PUBLIC_STUDIO_RAIL_ADD_SLIDE/g) ?? []).length, 1, 'the flag is read once, in the lib')
   for (const rel of [VIEWER, STRIP, BUTTON, PAGE]) assert.doesNotMatch(SOURCES[rel], /process\.env\.NEXT_PUBLIC_STUDIO_RAIL_ADD_SLIDE/, `${rel} reads the flag through the lib`)
   const baseViewer = baseSource(VIEWER), baseStripText = baseSource(STRIP)
+  const git = args => { // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff
+    const output = gitBeforeRailBlockA(args) // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff
+    if (args[0] !== 'diff' || !args.includes('-U0') || args.at(-1) !== VIEWER) return output // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff
+    const raw = fs.readFileSync(path.join(repoRoot, VIEWER), 'utf8') // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff
+    return stripBlockAViewerDiff(VIEWER, raw, output.split('\n')).join('\n') // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff
+  } // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff
   const gitBeforeRailCallTile = git // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
   if (baseViewer && baseStripText) {
     const git = args => { // LATER-CHANGES: registry read (STUDIO-COMP3-CALL-TILE): use the legacy viewer projection.
@@ -413,7 +422,7 @@ function wiringChecks() {
     assert.equal(withoutFirstPaint(changedPastDeckSync(VIEWER)).filter(line => line.startsWith('+')).length, 1 + 13 + 1 + 4, 'the viewer gains an import, the gate and the prop (+ the four PASS2D A3 lines)') // LATER-CHANGES: registry read (DECK-SYNC-TRUTH)
     assert.equal(changed(STRIP).filter(line => line.startsWith('+') && !/(?<![\w-])STUDIO-TEMPLATE-MATCH(?![\w-])/.test(line)).length, 2 + 3 + 1 + 1, 'the strip gains two imports, the prop, its destructuring and the footer') // LATER-CHANGES: registry read (STUDIO-TEMPLATE-MATCH): the template match's three marked strip lines are pinned by scripts/test-studio-template-match.mjs, so they are not counted here
     // + PASS2B J2-04 (NEXT_PUBLIC_STUDIO_ADD_SLIDE_STATUS) adds flag-gated lines to both; scripts/studio-add-slide-status-strip.mjs takes them out first.
-    for (const rel of [PAGE, ENTRY]) assert.equal(stripDarkPersist(rel, stripAddSlideStatus(rel, stripOpenReadOnly(rel, read(rel)))), baseSource(rel), `${rel}: the page and the Add Slide entry are untouched`)
+    for (const rel of [PAGE, ENTRY]) assert.equal(stripDarkPersist(rel, stripAddSlideStatus(rel, stripOpenReadOnly(rel, stripSubmitOnce056(rel, read(rel))))), baseSource(rel), `${rel}: the page and the Add Slide entry are untouched`)
     // the toolbar's own Add Slide block is untouched
     const block = text => text.slice(text.indexOf('{/* Add Slide */}'), text.indexOf("'add-slide', 'Add Slide')}"))
     assert.equal(block(SOURCES[VIEWER]), block(baseViewer), 'the toolbar\'s Add Slide block is the base\'s')

@@ -223,7 +223,7 @@ const EVIDENCE = {
   'strip-all': [['strip', /\(e\.ctrlKey \|\| e\.metaKey\) && e\.key === 'a'\) \{\s*e\.preventDefault\(\)\s*const allSlides/]],
   'strip-clear': [['strip', /e\.key === 'Escape'\) \{\s*e\.preventDefault\(\)\s*onSelectionChange\?\.\(\[\]\)/]],
   'panel-generate': [['addSlide', MOD_ENTER], ['genPanel', MOD_ENTER], ['slidePanel', MOD_ENTER]],
-  'panel-close': [['addSlide', /event\.key !== 'Escape' \|\| pending/], ['genPanel', /e\.key === 'Escape' && \(!isGenerating/], ['slidePanel', /e\.key === 'Escape' && !isGenerating\) \{\s*e\.preventDefault\(\)\s*onClose\(\)/]],
+  'panel-close': [['addSlide', /event\.key !== 'Escape' \|\| pending/], ['genPanel', /e\.key === 'Escape' && \(!isGenerating/], ['slidePanel', /e\.key === 'Escape' && !isGenerating && !submitLockRef\.current\) \{\s*e\.preventDefault\(\)\s*onClose\(\)/]],
   'divider-resize': [['builder', /event\.key !== 'ArrowLeft' && event\.key !== 'ArrowRight' && event\.key !== 'Home'\) return/]],
   'divider-reset': [['builder', /event\.key === 'Home' \? side === 'chat' \? 304 : DEFAULT_DRAWER_WIDTH/], ['builder', /onDoubleClick=\{\(\) => persistStudioPaneWidth\(side, side === 'chat' \? 304 : DEFAULT_DRAWER_WIDTH\)\}/]],
 }

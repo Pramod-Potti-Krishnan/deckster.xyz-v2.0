@@ -64,7 +64,7 @@ import type { VoiceCallComposerProps } from '@/lib/studio-voice-call-ui' // VOIC
 import { callEndFocusGoesToComposer } from '@/lib/studio-voice-call-ui' // VOICE-CALL
 import { GdriveAttachMenu, GdriveChipsBar } from './gdrive-composer' // GDRIVE-COMPOSER (NEXT_PUBLIC_STUDIO_CONNECTORS_GDRIVE_ENABLED + _SESSION_LINKS_ENABLED, default off)
 import type { GdriveComposerApi } from '@/hooks/use-gdrive-composer' // GDRIVE-COMPOSER
-import { STUDIO_UPLOAD_ACCEPT, acceptsUploadFile } from '@/lib/studio-upload-formats' // STUDIO-UPLOAD-FORMATS
+import { STUDIO_UPLOAD_ACCEPT, acceptsUploadFile, uploadFormatRejectionMessage, LEGACY_UPLOAD_FORMAT_ERROR } from '@/lib/studio-upload-formats' // STUDIO-UPLOAD-FORMATS
 import dynamic from 'next/dynamic' // KNOWLEDGE-SEARCH
 import { STUDIO_KNOWLEDGE_SEARCH_ON } from '@/lib/studio-knowledge-search' // KNOWLEDGE-SEARCH (NEXT_PUBLIC_STUDIO_KNOWLEDGE_SEARCH with the Studio shell, default off)
 import { StudioChatV2Box } from './chat-v2/studio-chat-v2-box' // CHAT-V2 (NEXT_PUBLIC_STUDIO_CHAT_V2 with the Studio shell, default off; PK-2012-K)
@@ -847,6 +847,60 @@ export function ChatInput({
       className="hidden"
     />
   )
+  const [dropRefusals, setDropRefusals] = useState<string[]>([])
+  const handleDroppedFiles = (files: File[]) => {
+    if (files.length === 0) return
+    if (studio && STUDIO_UPLOAD_ACCEPT) {
+      const usable: File[] = []
+      const refusals: string[] = []
+      for (const file of files) {
+        if (acceptsUploadFile(file.name)) {
+          usable.push(file)
+        } else {
+          const reason = uploadFormatRejectionMessage?.(file.name) ?? LEGACY_UPLOAD_FORMAT_ERROR
+          refusals.push(file.name ? `${file.name}: ${reason}` : reason)
+        }
+      }
+      setDropRefusals(refusals)
+      if (usable.length === 0) return
+      onRequestSession().then(() => {
+        onFilesSelected(usable)
+      }).catch((error) => {
+        console.error('[ChatInput] Session creation failed for drag-and-drop:', error)
+      })
+      return
+    }
+    onRequestSession().then(() => {
+      onFilesSelected(files)
+    }).catch((error) => {
+      console.error('[ChatInput] Session creation failed for drag-and-drop:', error)
+    })
+  }
+  const dropRefusalNotice = dropRefusals.length > 0 ? (
+    <div data-studio-upload-drop-refusals="true" className="mb-2 flex flex-col gap-1">
+      {dropRefusals.map((message, index) => (
+        <div
+          key={`${index}-${message}`}
+          data-studio-v4-type-role="upload-status"
+          data-studio-upload-drop-refusal="true"
+          role="status"
+          aria-live="polite"
+          className="inline-flex items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-medium text-rose-700 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-300"
+        >
+          <AlertCircle className="h-3 w-3 shrink-0" />
+          <span className="min-w-0 flex-1">{message}</span>
+          <button
+            type="button"
+            aria-label="Dismiss upload refusal"
+            onClick={() => setDropRefusals((prev) => prev.filter((_, i) => i !== index))}
+            className="shrink-0 text-rose-500 hover:text-rose-700 dark:hover:text-rose-200"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      ))}
+    </div>
+  ) : null
   const voiceCallWasOn = useRef(false) // VOICE-CALL
   useEffect(() => { // VOICE-CALL (NEXT_PUBLIC_STUDIO_VOICE_CALL): when a call ends the composer is drawn again and its text box takes focus, but only if focus was lost with the call (it falls to the page) or is still in the call's UI; focus anywhere else stays. Hooks stay above the line that hides the composer.
     const ended = voiceCallWasOn.current && voiceCall?.active !== true; voiceCallWasOn.current = voiceCall?.active === true // VOICE-CALL
@@ -867,9 +921,9 @@ export function ChatInput({
     const v2ThemeMenuProps = { onKeyDownCapture: (event: React.KeyboardEvent) => { if (event.key === 'Tab') event.stopPropagation() }, 'data-studio-composer-menu': 'theme', 'data-studio-v4-chrome': process.env.NEXT_PUBLIC_STUDIO_V4_TOKENS === 'true' ? 'true' : undefined, 'data-studio-v4-type': process.env.NEXT_PUBLIC_STUDIO_V4_TYPE === 'true' ? 'true' : undefined, 'data-studio-v4-menu': 'theme', className: 'studio-theme-popover', ...(popupsV2 ? { 'data-studio-composer-dd': 'true', onEscapeKeyDown: keepPopupOpenForDropdownList } : {}) } // CHAT-V2: the theme dropdown's own attributes, as below
     const v2HasTemplates = Boolean((templateBuilderEnabled && onSelectTemplate) || onOpenComposerLibrary) // CHAT-V2: the template picker is offered when the toolbar offers it
     const v2TemplateOpen = popupsV2 ? { open: composerPopup === 'template', onOpenChange: popupSetter('template') } : chatCommands.templatePicker.open !== undefined ? { open: chatCommands.templatePicker.open, onOpenChange: chatCommands.templatePicker.onOpenChange } : {} // CHAT-V2: the template picker's open state, as the toolbar's picker gets it (else the box keeps it)
-    const v2Drop = (files: File[]) => { const usable = studio && STUDIO_UPLOAD_ACCEPT ? files.filter(file => acceptsUploadFile(file.name)) : files; if (usable.length > 0) onRequestSession().then(() => onFilesSelected(usable)).catch((error) => console.error('[ChatInput] Session creation failed for drag-and-drop:', error)) } // CHAT-V2: a drop, as the base's drop handler takes it
+    const v2Drop = (files: File[]) => { handleDroppedFiles(files) } // CHAT-V2: a drop, as the base's drop handler takes it
     return <StudioChatV2Box rootProps={{ 'data-studio-v4-chrome': process.env.NEXT_PUBLIC_STUDIO_V4_TOKENS === 'true' ? 'true' : undefined, 'data-studio-v4-composer': 'true', 'data-studio-v4-type': process.env.NEXT_PUBLIC_STUDIO_V4_TYPE === 'true' ? 'true' : undefined, ...(popupsV2 ? { 'data-studio-composer-popups-v2': 'true' } : {}), ...(chatClean ? { 'data-studio-chat-clean-composer': chatClean.composer.mode, 'data-studio-chat-clean-research-on': researchEnabled || webSearchEnabled || knowledgeGraphEnabled ? 'true' : 'false' } : {}) }} // CHAT-V2
-      above={<>{savedThemeRequestNotice && activeSavedThemeRequest ? <div data-studio-v4-saved-theme-notice={templateSelectionLocked ? "locked" : "unavailable"} role="status"><p>{savedThemeRequestNotice}</p><button type="button" aria-label="Dismiss saved theme notice" onClick={() => { setDismissedSavedThemeRequestKey(activeSavedThemeRequest.key); openedSavedThemeRequestRef.current = activeSavedThemeRequest.key; setRequestedSavedThemeId(null); setUnavailableSavedThemeRequest(null) }}>Dismiss</button></div> : null}{chatClean?.composer.context ? <div data-studio-chat-context="true" data-studio-chat-clean-context="true"><span>{chatClean.composer.context}</span></div> : null}{chatContextLabel ? <div data-studio-chat-context="true"><span aria-hidden="true" data-studio-chat-context-dot="true" /><span>{chatContextLabel}</span></div> : null}{pendingActionInput ? <div data-studio-composer-pending-action="true" className="mb-2 p-2 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg flex items-center justify-between"><div data-studio-v4-type-role="action-content" tabIndex={0} role="region" aria-label="Pending Director action" className="flex items-center gap-2"><span data-studio-v4-type-role="action-label" className="text-gray-700 dark:text-slate-200 font-medium text-xs">{pendingActionInput.action.label}</span><span data-studio-v4-type-role="action-helper" className="text-gray-500 dark:text-slate-400 text-[11px]">Type your input and press Enter</span></div><Button size="sm" variant="ghost" data-studio-v4-type-role="action-cancel" onClick={onCancelAction} className="h-5 text-[11px] text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 dark:bg-slate-700 px-1.5">Cancel</Button></div> : null}{isTemplateReuseRunning ? <div data-studio-v4-type-role="working-status" className="mb-2 inline-flex items-center gap-2 rounded-full border border-purple-200 bg-purple-50 px-2.5 py-1 text-[11px] font-medium text-purple-700 dark:border-purple-800 dark:bg-purple-950/30 dark:text-purple-300"><Loader2 className="h-3 w-3 animate-spin" />Director is working from your template</div> : null}{uploadBlockReason ? <div data-studio-v4-type-role="upload-status" role="status" aria-live="polite" className="mb-2 inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-[11px] font-medium">{pendingUpload ? <Loader2 className="h-3 w-3 animate-spin" /> : <AlertCircle className="h-3 w-3" />}{uploadBlockReason}</div> : null}{StudioKnowledgeSearch ? <StudioKnowledgeSearch /> : null}{gdrive ? <GdriveChipsBar gdrive={gdrive} /> : null}</>} // CHAT-V2: what sits above the box today (the notices, the context lines, the pending action, the template and upload status, the search moment, the Drive chips)
+      above={<>{savedThemeRequestNotice && activeSavedThemeRequest ? <div data-studio-v4-saved-theme-notice={templateSelectionLocked ? "locked" : "unavailable"} role="status"><p>{savedThemeRequestNotice}</p><button type="button" aria-label="Dismiss saved theme notice" onClick={() => { setDismissedSavedThemeRequestKey(activeSavedThemeRequest.key); openedSavedThemeRequestRef.current = activeSavedThemeRequest.key; setRequestedSavedThemeId(null); setUnavailableSavedThemeRequest(null) }}>Dismiss</button></div> : null}{chatClean?.composer.context ? <div data-studio-chat-context="true" data-studio-chat-clean-context="true"><span>{chatClean.composer.context}</span></div> : null}{chatContextLabel ? <div data-studio-chat-context="true"><span aria-hidden="true" data-studio-chat-context-dot="true" /><span>{chatContextLabel}</span></div> : null}{pendingActionInput ? <div data-studio-composer-pending-action="true" className="mb-2 p-2 bg-gray-50 dark:bg-slate-800 border border-gray-200 dark:border-slate-700 rounded-lg flex items-center justify-between"><div data-studio-v4-type-role="action-content" tabIndex={0} role="region" aria-label="Pending Director action" className="flex items-center gap-2"><span data-studio-v4-type-role="action-label" className="text-gray-700 dark:text-slate-200 font-medium text-xs">{pendingActionInput.action.label}</span><span data-studio-v4-type-role="action-helper" className="text-gray-500 dark:text-slate-400 text-[11px]">Type your input and press Enter</span></div><Button size="sm" variant="ghost" data-studio-v4-type-role="action-cancel" onClick={onCancelAction} className="h-5 text-[11px] text-gray-500 dark:text-slate-400 hover:text-gray-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 dark:bg-slate-700 px-1.5">Cancel</Button></div> : null}{isTemplateReuseRunning ? <div data-studio-v4-type-role="working-status" className="mb-2 inline-flex items-center gap-2 rounded-full border border-purple-200 bg-purple-50 px-2.5 py-1 text-[11px] font-medium text-purple-700 dark:border-purple-800 dark:bg-purple-950/30 dark:text-purple-300"><Loader2 className="h-3 w-3 animate-spin" />Director is working from your template</div> : null}{uploadBlockReason ? <div data-studio-v4-type-role="upload-status" role="status" aria-live="polite" className="mb-2 inline-flex items-center gap-2 rounded-full border px-2.5 py-1 text-[11px] font-medium">{pendingUpload ? <Loader2 className="h-3 w-3 animate-spin" /> : <AlertCircle className="h-3 w-3" />}{uploadBlockReason}</div> : null}{dropRefusalNotice}{StudioKnowledgeSearch ? <StudioKnowledgeSearch /> : null}{gdrive ? <GdriveChipsBar gdrive={gdrive} /> : null}</>} // CHAT-V2: what sits above the box today (the notices, the context lines, the pending action, the template and upload status, the search moment, the Drive chips)
       text={inputMessage} onText={onInputChange} textareaRef={studio && composerTextareaRef ? attachStudioTextarea : (element) => { textareaRef.current = element }} placeholder={v2Placeholder} textareaDisabled={!user || isLoadingSession || isTemplateReuseRunning} textareaProps={chatCommands.textareaProps} onKeyDown={v2KeyDown} // CHAT-V2
       promptMenus={<>{v2Mention && mentionSlides ? <SlideMentionPopover slides={mentionSlides} query={v2Mention[1] || ''} onKeyboardSelect={() => textareaRef.current?.focus({ preventScroll: true })} onSelect={(slide) => onInputChange(`${inputMessage.slice(0, v2Mention.index)}${mentionToken(slide)} `)} /> : null}{chatCommands.menu}</>} // CHAT-V2
       onSubmit={guardedSubmit} sendDisabled={isSubmitDisabled} sendGate={chatCleanSendGate} sendTitle={uploadBlockReason} loading={isLoadingSession} hint={chatClean?.composer.hint ?? null} // CHAT-V2
@@ -907,14 +961,7 @@ export function ChatInput({
         setIsDraggingFiles(false)
         if (features.enableFileUploads) {
           const files = Array.from(e.dataTransfer.files)
-          if (studio && STUDIO_UPLOAD_ACCEPT) files.splice(0, files.length, ...files.filter(file => acceptsUploadFile(file.name))) // STUDIO-UPLOAD-FORMATS: with the narrow flag on, a dropped file that is not on the picker's list is left out (nothing is said; when none is left, nothing happens); off, every dropped file goes on as before
-          if (files.length > 0) {
-            onRequestSession().then(() => {
-              onFilesSelected(files)
-            }).catch((error) => {
-              console.error('[ChatInput] Session creation failed for drag-and-drop:', error)
-            })
-          }
+          handleDroppedFiles(files) // STUDIO-UPLOAD-FORMATS: with the narrow flag on, rejected dropped files show their refusal notice before requesting a session; usable files continue in order; if none remain, no session is requested; off, every dropped file goes on as before
         }
       }}
     >
@@ -1081,6 +1128,8 @@ export function ChatInput({
           {uploadBlockReason}
         </div>
       )}
+
+      {dropRefusalNotice}
 
       {StudioKnowledgeSearch ? <StudioKnowledgeSearch /> : null}{/* KNOWLEDGE-SEARCH: Director's search lanes, found facts and the two choices, above the composer; off, null */}
       {gdrive ? <GdriveChipsBar gdrive={gdrive} /> : null}{/* GDRIVE-COMPOSER: the Drive chips, their alerts and the connect prompt, above the composer box; off, null */}

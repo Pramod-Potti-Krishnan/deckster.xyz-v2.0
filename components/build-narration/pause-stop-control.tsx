@@ -1,7 +1,7 @@
 "use client"
 
 import React, { useState } from 'react'
-import { Pause, Play, Square } from 'lucide-react'
+import { Play, Square } from 'lucide-react'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,13 +21,12 @@ export interface PauseStopControlProps {
   control: NarrationControl
   slidesDone: number
   slideCount: number
-  onPause: () => void
   onResume: () => void
   onStop: () => void
 }
 
 /**
- * Pause / Resume / Stop for a running build. Optimistic labels until the
+ * Resume / Stop for a running build. Optimistic labels until the
  * Director ack (build_phase paused/stopped) flips the control state.
  * Stop is NON-DESTRUCTIVE by contract (plan §12 #6): built slides and the
  * strawman are always kept.
@@ -37,7 +36,6 @@ export function PauseStopControl({
   control,
   slidesDone,
   slideCount,
-  onPause,
   onResume,
   onStop,
 }: PauseStopControlProps) {
@@ -45,7 +43,6 @@ export function PauseStopControl({
   if (!enabled) return null
   if (process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && process.env.NEXT_PUBLIC_STUDIO_CHAT_CLEAN === 'true') return null // CHAT-CLEAN: one stop concept; the composer's Send <-> Stop and the slim Continue bar replace these
 
-  const pausing = control === 'pause_requested'
   const paused = control === 'paused'
   const resuming = control === 'resume_requested'
   const stopping = control === 'stop_requested'
@@ -54,17 +51,6 @@ export function PauseStopControl({
 
   return (
     <div className="flex items-center gap-1.5" data-testid="bn-controls">
-      {!paused && !stopped && !resuming && (
-        <button
-          type="button"
-          onClick={onPause}
-          disabled={pending}
-          className="flex items-center gap-1 rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground hover:bg-muted disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <Pause className="h-3 w-3" />
-          {pausing ? 'Pausing…' : 'Pause'}
-        </button>
-      )}
       {(paused || stopped || resuming) && (
         <button
           type="button"

@@ -5,7 +5,7 @@ import { Ic } from './icons'
 import { fit } from './colour'
 import { KD, pal, type SlideForm, type SlideKind } from './model'
 import { Sv2Slide, type SlidePart } from './slide'
-import { allThemes } from './model'
+import { OFFERED_SHIP, allThemes } from './model'
 import { SHIP, type Sv2Theme } from './ship-themes'
 import { Sv2ComingSoon } from '../frame/primitives'
 
@@ -19,7 +19,7 @@ export function Card({ t, def, onOpen }: { t: Sv2Theme; def: boolean; onOpen: (i
 export function Library(p: { mine: Sv2Theme[]; def: string; q: string; filt: Filter; onQ: (v: string) => void; onFilt: (f: Filter) => void; onOpen: (id: string) => void; onMake: () => void; onClear: () => void }) {
   const q = p.q.toLowerCase()
   const m = (t: Sv2Theme) => t.name.toLowerCase().includes(q) && (p.filt === 'All' || (p.filt === 'Dark only' && t.dk) || (p.filt === 'Light and dark' && !t.dk))
-  const a = p.mine.filter(m), b = SHIP.filter(m), d = allThemes(p.mine).find(t => t.id === p.def)
+  const a = p.mine.filter(m), b = OFFERED_SHIP.filter(m), d = allThemes(p.mine).find(t => t.id === p.def)
   const filtered = Boolean(q) || p.filt !== 'All'
   return <>
     <div className="cap"><p className="mu">{d ? <>New decks start with <b>{d.name}</b>, unless you pick another.</> : <>You have not set a default. New decks start with <b>Corporate Light</b>.</>}</p></div>

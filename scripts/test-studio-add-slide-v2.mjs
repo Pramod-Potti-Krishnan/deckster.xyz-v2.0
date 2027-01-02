@@ -11,6 +11,7 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
 import { stripLaunchWording } from './studio-launch-wording-strip.mjs'
+import { stripJoinStudio3 } from './studio-join3-strip.mjs' // JOIN3-STRIP: peel exact 054/028 hunks on app/builder/page.tsx only (leaves 056 PANEL/SLIDE_PANEL unstripped)
 
 const require = createRequire(import.meta.url)
 const React = require('react')
@@ -21,7 +22,11 @@ const DISABLED_ENV = 'NEXT_PUBLIC_STUDIO_ADD_SLIDE_V2_DISABLED_OPTIONS'
 const ENABLED_ENV = 'NEXT_PUBLIC_STUDIO_ADD_SLIDE_V2_ENABLED_OPTIONS'
 // Every option on (the default hides the stage-2 ones; ENABLED=all shows them), so the suites can reach every style.
 const ALL_ENV = { [ENABLED_ENV]: 'all' }
-function read(relative) { return stripLaunchWording(relative.replace(/^\.\.\//, ''), fs.readFileSync(new URL(relative, import.meta.url), 'utf8')) } // NEXT_PUBLIC_STUDIO_LAUNCH_WORDING (launched wording): its flag-gated edits come out first
+function read(relative) {
+  const rel = relative.replace(/^\.\.\//, '')
+  const raw = fs.readFileSync(new URL(relative, import.meta.url), 'utf8')
+  return stripLaunchWording(rel, rel === 'app/builder/page.tsx' ? stripJoinStudio3(rel, raw) : raw)
+} // NEXT_PUBLIC_STUDIO_LAUNCH_WORDING (launched wording): its flag-gated edits come out first; JOIN3-STRIP peels 054/028 on page.tsx only
 function compile(source) {
   return ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText
 }

@@ -6,6 +6,8 @@
 // are the `read` lines of the older proofs this change teaches (APP_TEXT_PIN_FILES), put back by exact text from APP_TEXT_REWRITES.
 // How the older pins reach it: this change REGISTERS its files, its strip and its .env.example block (scripts/studio-later-changes.mjs, three lines). Plain node, no imports, nothing read from disk or git here.
 
+import { stripJoinStudio3 } from './studio-join3-strip.mjs' // JOIN3-STRIP
+
 export const APP_TEXT_FLAG = 'NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED'
 export const APP_TEXT_MARKER = 'APP-TEXT-MARK'
 /** The marker as a WHOLE token. */
@@ -139,6 +141,11 @@ export function stripAppText(rel, text) {
   if (rel === 'package.json') text = text.replace(/^ {4}"test:studio-mai-voice-21": .*\n/gm, '') // MAI-VOICE-21
   if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-narration-extra-strip\.mjs'\).*\n/gm, '') // NARRATION-EXTRA: a change stacked after this one; the older proofs that read these three files through this strip need no line of their own
   if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-block-a-strip\.mjs'\).*\n/gm, '') // BLOCK-A-JOIN
+  if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-join3-strip\.mjs'\).*\n/gm, '') // JOIN3-STRIP
+  if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-054-build-guard-strip\.mjs'\).*\n/gm, '') // JOIN3-STRIP
+  if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-118-upload-formats-strip\.mjs'\).*\n/gm, '') // JOIN3-STRIP
+  if (rel === REGISTRY) text = text.replace(/^  const pre = LATER_STRIPS\.filter\(s => typeof s === 'function' && s\.stripFirst === true\)\n  for \(const strip of pre\) \{ const p = strip\(rel, text\); if \(typeof p === 'string'\) text = p \}\n/gm, '').replace(/^    if \(pre\.includes\(strip\)\) continue\n/gm, '') // JOIN3-STRIP
+  if (rel === PAGE || rel === HOOK || rel === '.env.example') text = stripJoinStudio3(rel, text) // JOIN3-STRIP
   if (rel === 'package.json') text = text.replace(/^ {4}"test:studio-narration-extra": .*\n/gm, '') // NARRATION-EXTRA
   if (rel === '.env.example') text = text.replace(/\n# NARRATION: FACTS THAT ARE NOT ON THE SLIDE, AND NOTES ONCE \(OWNER-ROUTER[\s\S]*?\nNARRATION_NOTES_ONCE_ENABLED="false"\n/, '') // NARRATION-EXTRA
   if (rel === REGISTRY) return text.replace(/^.*import\('\.\/studio-app-text-strip\.mjs'\).*\/\/ LATER-CHANGE: DECK-1, Studio app text mark\b.*\n/gm, '')

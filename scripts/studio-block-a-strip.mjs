@@ -8,6 +8,8 @@
 //   3. Unrelated lines are never touched, so mutating any unrelated line in a pinned product file turns its pin check RED.
 //   4. Pieces 001 and 012 test files stay untouched; Piece 001's test reads this strip automatically via studio-later-changes.mjs.
 
+import { stripJoinStudio3 } from './studio-join3-strip.mjs' // JOIN3-STRIP: peel Join-3 hunks (060->055->054->028, 052->020) ahead of Block A hunks on shared files
+
 export const BLOCK_A_BASE_COMMIT = "b2f4f798ab0e168978a02cc2b5c0967971dd86d5"
 export const BLOCK_A_JOIN_COMMIT = "5130fcfd267dac47c148b2146915d5d7dac66cb3"
 const REGISTRY = 'scripts/studio-later-changes.mjs'
@@ -757,7 +759,7 @@ export function stripBlockA(rel, text) {
   if (rel === APP_TEXT_STRIP) {
     return text.replace(/^  if \(rel === REGISTRY\) text = text\.replace\(\/\^\.\*import\\\('\\\.\\\/studio-block-a-strip\\\.mjs'\\\)\.\*\\n\/gm, ''\) \/\/ BLOCK-A-JOIN\n/gm, '')
   }
-  if (Object.hasOwn(BLOCK_A_HUNKS, rel)) return replaceAllExactOnce(rel, text, BLOCK_A_HUNKS[rel])
+  if (Object.hasOwn(BLOCK_A_HUNKS, rel)) return replaceAllExactOnce(rel, stripJoinStudio3(rel, text), BLOCK_A_HUNKS[rel])
   if (Object.hasOwn(BLOCK_A_TEST_HUNKS, rel)) return replaceAllExactOnce(rel, text, BLOCK_A_TEST_HUNKS[rel])
   return text
 }
@@ -765,6 +767,7 @@ export function stripBlockA(rel, text) {
 /** Strict variant for raw-reading pins: requires EVERY Block A hunk to match exactly once on the current file. */
 export function stripBlockAExact(rel, text) {
   if (typeof text !== 'string' || !Object.hasOwn(BLOCK_A_HUNKS, rel)) return text
+  text = stripJoinStudio3(rel, text)
   const hunks = BLOCK_A_HUNKS[rel]
   for (let i = 0; i < hunks.length; i += 1) {
     const n = countOccurrences(text, hunks[i][0])
@@ -778,4 +781,56 @@ export function stripBlockAExact(rel, text) {
 export function stripBlockASessionPatch001(rel, text) {
   if (typeof text !== 'string' || rel !== 'app/api/sessions/[id]/route.ts') return text
   return replaceAllExactOnce(rel, text, BLOCK_A_SESSION_PATCH_001_HUNKS)
+}
+
+/** Subtract ONLY the exact line-multiplicity delta of Block A's Piece 009 hunks from a raw git diff of components/presentation-viewer.tsx. */
+export function stripBlockAViewerDiff(relative, source, lines) {
+  if (relative !== 'components/presentation-viewer.tsx') return lines
+  const stripped = stripBlockAExact(relative, source)
+  const counts = new Map()
+  for (const line of source.split('\n')) counts.set(line, (counts.get(line) ?? 0) + 1)
+  for (const line of stripped.split('\n')) counts.set(line, (counts.get(line) ?? 0) - 1)
+  const dropIdx = new Set()
+  for (let i = 0; i + 1 < lines.length; i += 1) {
+    if (lines[i] === '-    ].includes(action)) viewerInteractionIntentRef.current += 1' && lines[i + 1] === '-') {
+      const plusIdx = lines.indexOf('+    if (studioShell && !isReadOnlyElementCommand) viewerInteractionIntentRef.current += 1', i + 2)
+      if (plusIdx !== -1 && plusIdx + 1 < lines.length && lines[plusIdx + 1] === '+') {
+        dropIdx.add(i + 1)
+        dropIdx.add(plusIdx + 1)
+      }
+    }
+  }
+  const restoreInPlace = new Map([
+    [
+      '+    building: buildMutating || Boolean(isGenerating),',
+      '+    building: Boolean(isGenerating),',
+    ],
+    [
+      '+  const railAddSlide = railAddSlideGate && addSlideV2Settings',
+      '+  const railAddSlide = railAddSlideGate && addSlideV2Settings ? { ...railAddSlideGate, onOpen: () => addSlideV2Settings.onPanelOpenChange(true) } : undefined',
+    ],
+  ])
+  const out = []
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    if (dropIdx.has(idx)) continue
+    const entry = lines[idx]
+    if (restoreInPlace.has(entry)) {
+      const prev = restoreInPlace.get(entry)
+      const afterLine = entry.slice(1)
+      const beforeLine = prev.slice(1)
+      if ((counts.get(afterLine) ?? 0) > 0 && (counts.get(beforeLine) ?? 0) < 0) {
+        counts.set(afterLine, counts.get(afterLine) - 1)
+        counts.set(beforeLine, counts.get(beforeLine) + 1)
+        out.push(prev)
+        continue
+      }
+    }
+    if (!/^[+-](?![+-])/.test(entry)) { out.push(entry); continue }
+    const line = entry.slice(1)
+    const amount = counts.get(line) ?? 0
+    const direction = entry[0] === '+' ? 1 : -1
+    if (amount * direction <= 0) { out.push(entry); continue }
+    counts.set(line, amount - direction)
+  }
+  return out
 }

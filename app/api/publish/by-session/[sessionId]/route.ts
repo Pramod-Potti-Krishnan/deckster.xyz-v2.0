@@ -72,8 +72,12 @@ export async function GET(
     // A revoked record has no live link, so nothing consumes the verdict — skip
     // the multi-MB deck GET entirely rather than pay for an answer that is only
     // read in the live branch of the dialog.
+    const pendingCleanupCount = Array.isArray(deck.staleSnapshotIds) ? deck.staleSnapshotIds.length : 0;
     if (req.nextUrl.searchParams.get('checkStale') !== '1' || deck.revokedAt) {
-      return NextResponse.json({ deck: serializePublishedDeck(deck, linkOriginOf(req)) });
+      return NextResponse.json({
+        deck: serializePublishedDeck(deck, linkOriginOf(req)),
+        ...(pendingCleanupCount > 0 ? { pendingCleanupCount } : {}),
+      });
     }
 
     // Staleness: compare the LIVE source deck's current updated_at against the
@@ -88,7 +92,7 @@ export async function GET(
     const boundFinalId = await resolveAuthoritativeSlotPresentationId(prisma, { sessionId: deck.sessionId, userId: deck.userId, slot: 'final', legacyPresentationId: chatSession?.finalPresentationId, route: 'publish.by_session' }); // PL-70 B3a
     const currentSourceId =
       boundFinalId || deck.sourcePresentationId; // PL-70 B3a
-    const { updatedAt, slideCount } = await getPresentationMeta(currentSourceId);
+    const { updatedAt, slideCount } = await getPresentationMeta(currentSourceId, user.id);
 
     // Report UNKNOWN, not "current", when either side is missing: a record
     // published before this column existed (sourceUpdatedAt null) or a Layout
@@ -109,6 +113,7 @@ export async function GET(
       staleness,
       isStale: staleness === 'stale',
       currentSlideCount: slideCount,
+      ...(pendingCleanupCount > 0 ? { pendingCleanupCount } : {}),
     });
 
   } catch (error) {
