@@ -222,6 +222,7 @@ function evaluatePageStopLogic(pageSrc, chatCleanMod, agentWireMod, {
   buildNarration,
   wsCanResume = null,
   wsStopBuildId = null,
+  wsStopSettledNoActiveBuild = false,
   agentRun,
   features = { buildControlEnabled: true },
   finalPresentationUrl = null,
@@ -244,7 +245,7 @@ function evaluatePageStopLogic(pageSrc, chatCleanMod, agentWireMod, {
       const {
         React, chatCleanComposerState, chatCleanInstructions, CHAT_CLEAN_TERMINAL_STOP_TEXT, CHAT_CLEAN_WORDS,
         agentHasUnresolvedCard, agentTerminalStop, chatCleanOn, buildNarration, wsCanResume, wsStopBuildId,
-        agentRun, features, chatCleanNotes, sendBuildControl, markNarrationControl, toast,
+        wsStopSettledNoActiveBuild, agentRun, features, chatCleanNotes, sendBuildControl, markNarrationControl, toast,
         flowBus, setInputMessage, inputMessage, finalPresentationUrl, effectivePresentationUrl,
         isBlankPresentation, activeVersion, handleNewChatWrapped,
       } = ctx;
@@ -280,6 +281,7 @@ function evaluatePageStopLogic(pageSrc, chatCleanMod, agentWireMod, {
     buildNarration,
     wsCanResume,
     wsStopBuildId,
+    wsStopSettledNoActiveBuild,
     agentRun,
     features,
     chatCleanNotes: { ack: { key: null, line: '' }, addDirections: () => {} },
@@ -372,11 +374,13 @@ function loadWsHookBehavior(wsSrc, { env = {}, bareVm = false } = {}) {
   const rawCallbackSlice = wsSrc.slice(phaseDispatchIdx, syncDispatchEnd)
   const callbackSlice = rawCallbackSlice.replace(/^\}\s*else\s+if/, 'if') + '\n  }\n}'
 
-  const initCanResumeLine = wsSrc.includes('...(isStudioStopCapabilityEnabled() ? { canResume: null, stopCapabilityBuildId: null } : {})')
-    ? '...(isStudioStopCapabilityEnabled() ? { canResume: null, stopCapabilityBuildId: null } : {}),'
-    : wsSrc.includes('...(isStudioStopCapabilityEnabled() ? { canResume: false } : {})')
-      ? '...(isStudioStopCapabilityEnabled() ? { canResume: false } : {}),'
-      : ''
+  const initCanResumeLine = wsSrc.includes('...(isStudioStopCapabilityEnabled() ? { canResume: null, stopCapabilityBuildId: null, stopCapabilitySettledNoActiveBuild: false } : {})')
+    ? '...(isStudioStopCapabilityEnabled() ? { canResume: null, stopCapabilityBuildId: null, stopCapabilitySettledNoActiveBuild: false } : {}),'
+    : wsSrc.includes('...(isStudioStopCapabilityEnabled() ? { canResume: null, stopCapabilityBuildId: null } : {})')
+      ? '...(isStudioStopCapabilityEnabled() ? { canResume: null, stopCapabilityBuildId: null } : {}),'
+      : wsSrc.includes('...(isStudioStopCapabilityEnabled() ? { canResume: false } : {})')
+        ? '...(isStudioStopCapabilityEnabled() ? { canResume: false } : {}),'
+        : ''
 
   const sendControlGuardExpr = sendControlSlice.includes('stopCapabilityRef.current.canResume !== true')
     ? "const rawInstructions = takeFlowInstructions(); if (isStudioStopCapabilityEnabled() && action === 'resume' && stopCapabilityRef.current.phase === 'stopped' && (stopCapabilityRef.current.canResume !== true || (Boolean(buildId) && Boolean(stopCapabilityRef.current.buildId) && buildId !== stopCapabilityRef.current.buildId))) { return null; } const instructions = isStudioStopCapabilityEnabled() && action === 'resume' ? undefined : rawInstructions;"
@@ -416,6 +420,7 @@ function loadWsHookBehavior(wsSrc, { env = {}, bareVm = false } = {}) {
             nextTracker = stopCapFrameUpdate.next;
             newState.canResume = nextTracker.canResume;
             newState.stopCapabilityBuildId = nextTracker.buildId;
+            if ('settledNoActiveBuild' in nextTracker) newState.stopCapabilitySettledNoActiveBuild = (nextTracker as any).settledNoActiveBuild;
           }
         } else if (message.type === 'sync_response') {
           const syncStopState = message.payload?.build_state;
@@ -431,12 +436,14 @@ function loadWsHookBehavior(wsSrc, { env = {}, bareVm = false } = {}) {
             nextTracker = stopCapFrameUpdate.next;
             newState.canResume = nextTracker.canResume;
             newState.stopCapabilityBuildId = nextTracker.buildId;
+            if ('settledNoActiveBuild' in nextTracker) newState.stopCapabilitySettledNoActiveBuild = (nextTracker as any).settledNoActiveBuild;
           }
         } else if (message.type === 'presentation_url' && message.ingress?.status === 'allowed' && prevTracker.phase !== 'stopped') {
-          nextTracker = { ...prevTracker, phase: 'complete', canResume: null };
+          nextTracker = { ...prevTracker, phase: 'complete', canResume: null, ...('settledNoActiveBuild' in prevTracker ? { settledNoActiveBuild: false } : {}) };
           stopCapFrameUpdate = { accepted: true, next: nextTracker };
           newState.canResume = null;
           newState.stopCapabilityBuildId = nextTracker.buildId;
+          if ('settledNoActiveBuild' in nextTracker) newState.stopCapabilitySettledNoActiveBuild = false;
         }
         newState._stopCapTracker = nextTracker;
         newState._stopCapRef = { phase: nextTracker.phase, canResume: nextTracker.canResume, buildId: nextTracker.buildId };
@@ -631,7 +638,7 @@ function evaluatePageBuildNarrationControl(pageSrc, ctxArgs) {
   const expr = block.replace(/^control:\s*/, '')
   const harnessTs = `
     export function makeControl(ctx: any) {
-      const { features, studioStopCapabilityOn, studioTerminalStop, buildNarration, effectiveStopCanResume, sendBuildControl, markNarrationControl } = ctx;
+      const { features, studioStopCapabilityOn, studioTerminalStop, stopSettledSyncMissing, buildNarration, effectiveStopCanResume, sendBuildControl, markNarrationControl } = ctx;
       return (${expr});
     }
   `
@@ -640,6 +647,7 @@ function evaluatePageBuildNarrationControl(pageSrc, ctxArgs) {
   const marked = []
   const control = mod.makeControl({
     features: { buildControlEnabled: true },
+    stopSettledSyncMissing: false,
     sendBuildControl: (action, buildId) => { sent.push({ action, buildId }); return `req-${sent.length}` },
     markNarrationControl: (kind, bid, reqId) => marked.push({ kind, bid, reqId }),
     ...ctxArgs,
@@ -808,8 +816,13 @@ check('3. shared tri-state `canResume` property distinguishes missing (null) fro
   assert.equal(st.canResume, false, 'sync_response stopped + canResume:false -> false')
   assert.equal(receivedSync.at(-1).canResume, false)
 
+  // S-R2-1: same stopped b1 omitting canResume preserves already-settled false; fresh b2 omitting canResume -> null
   st = ws.reduceMessage(st, { type: 'sync_response', payload: { build_state: { build_id: 'b1', phase: 'stopped' } } }, opts)
-  assert.equal(st.canResume, null, 'sync_response stopped without canResume -> null')
+  assert.equal(st.canResume, false, 'sync_response for same settled b1 omitting canResume preserves false')
+  assert.equal(receivedSync.at(-1).canResume, false)
+
+  const stMissingSync = ws.reduceMessage(ws.initialState(), { type: 'sync_response', payload: { build_state: { build_id: 'b_cold', phase: 'stopped' } } }, opts)
+  assert.equal(stMissingSync.canResume, null, 'cold sync_response stopped without canResume -> null')
   assert.equal(receivedSync.at(-1).canResume, null)
 
   // sendBuildControl refuses stopped resume when canResume is false OR null (missing), and strips instructions when canResume===true or paused
@@ -1720,6 +1733,261 @@ check('4k. Live Pause & paused Agent card A3 stay completely separate and unaffe
     assert.equal(pgA3.studioTerminalStop, false, `A3 paused cost card never shows terminal stop (canResume=${String(cr)})`)
     assert.equal(pgA3.bannerHtml, '')
   }
+})
+
+check('4l. S-R2-1: settled explicit boolean canResume (true or false) never regresses to "Stopping…" on late/duplicate missing-canResume stopped frame', () => {
+  const env = { ...UAT_OTHER_FLAGS, [FLAG]: 'true' }
+  const h = loadHeuristics(currentHeuristics, { env })
+  const ws = loadWsHookBehavior(currentWs, { env })
+  const cc = loadChatClean(currentChatClean, { env })
+  const aw = loadAgentWire(currentAgentWire, { env })
+
+  for (const settledVal of [true, false]) {
+    const forwardedPhases = []
+    const forwardedSyncs = []
+    const wsOpts = { onBuildPhase: p => forwardedPhases.push(p), onBuildStateSync: s => forwardedSyncs.push(s) }
+    let wsSt = ws.reduceMessage(ws.initialState(), { type: 'build_phase', payload: { build_id: 'b_sr21', phase: 'building', slide_count: 5 } }, wsOpts)
+    let ns = h.narrationReducer(h.initialNarrationState(), { type: 'typed_phase', payload: forwardedPhases.at(-1), ts: 10 })
+
+    // Settle with explicit boolean (true or false)
+    wsSt = ws.reduceMessage(wsSt, { type: 'build_phase', payload: { build_id: 'b_sr21', phase: 'stopped', canResume: settledVal } }, wsOpts)
+    ns = h.narrationReducer(ns, { type: 'typed_phase', payload: forwardedPhases.at(-1), ts: 20 })
+    assert.equal(wsSt.canResume, settledVal)
+    assert.equal(ns.canResume, settledVal)
+    assert.equal(ns.control, 'stopped')
+
+    // Late/duplicate build_phase("stopped") omitting canResume for SAME buildId must preserve settledVal!
+    wsSt = ws.reduceMessage(wsSt, { type: 'build_phase', payload: { build_id: 'b_sr21', phase: 'stopped', label: 'Stopped' } }, wsOpts)
+    assert.equal(wsSt.canResume, settledVal, `S-R2-1 WS build_phase preserves settled ${settledVal}`)
+    assert.equal(forwardedPhases.at(-1).canResume, settledVal, `S-R2-1 WS forwarded build_phase preserves settled ${settledVal}`)
+
+    // Even if narrationReducer directly receives missing-canResume stopped frame for same buildId, it preserves settledVal!
+    ns = h.narrationReducer(ns, { type: 'typed_phase', payload: { build_id: 'b_sr21', phase: 'stopped', label: 'Stopped' }, ts: 30 })
+    assert.equal(ns.canResume, settledVal, `S-R2-1 narration typed_phase preserves settled ${settledVal}`)
+    assert.equal(ns.control, 'stopped', 'S-R2-1 narration MUST NOT regress to stop_requested')
+
+    // Delayed draining sync_response omitting canResume for same buildId also preserves settledVal!
+    wsSt = ws.reduceMessage(wsSt, { type: 'sync_response', payload: { build_state: { build_id: 'b_sr21', phase: 'stopped', slide_count: 5, slides: { '0': 'built', '1': 'pending' } } } }, wsOpts)
+    assert.equal(wsSt.canResume, settledVal, `S-R2-1 WS sync_response preserves settled ${settledVal}`)
+    assert.equal(forwardedSyncs.at(-1).canResume, settledVal, `S-R2-1 WS forwarded sync preserves settled ${settledVal}`)
+    ns = h.narrationReducer(ns, { type: 'typed_sync', buildState: { build_id: 'b_sr21', phase: 'stopped', slide_count: 5, slides: { '0': 'built', '1': 'pending' } }, ts: 40 })
+    assert.equal(ns.canResume, settledVal, `S-R2-1 narration typed_sync preserves settled ${settledVal}`)
+    assert.equal(ns.control, 'stopped')
+    assert.equal(ns.stopCapabilitySettledSync, false)
+
+    const pg = evaluatePageStopLogic(currentPage, cc, aw, {
+      env,
+      buildNarration: ns,
+      wsCanResume: wsSt.canResume,
+      wsStopBuildId: wsSt.stopCapabilityBuildId,
+      agentRun: { status: 'idle', pending: null, estimate: null },
+      effectivePresentationUrl: 'https://layout.invalid/p/sr21',
+    })
+    assert.notEqual(pg.chatCleanComposer.mode, 'stopping', `S-R2-1 must never regress to stopping (${settledVal})`)
+    assert.equal(pg.effectiveStopCanResume, settledVal === true)
+    assert.equal(pg.studioTerminalStop, settledVal === false)
+
+    // After resuming to building, a genuine second Stop draining cleanly enters stopping (canResume=null)!
+    wsSt = ws.reduceMessage(wsSt, { type: 'build_phase', payload: { build_id: 'b_sr21', phase: 'building' } }, wsOpts)
+    ns = h.narrationReducer(ns, { type: 'typed_phase', payload: forwardedPhases.at(-1), ts: 50 })
+    assert.equal(wsSt.canResume, null)
+    assert.equal(ns.canResume, null)
+    wsSt = ws.reduceMessage(wsSt, { type: 'build_phase', payload: { build_id: 'b_sr21', phase: 'stopped' } }, wsOpts)
+    ns = h.narrationReducer(ns, { type: 'typed_phase', payload: forwardedPhases.at(-1), ts: 60 })
+    assert.equal(wsSt.canResume, null, 're-stop after resume cleanly enters draining (null)')
+    assert.equal(ns.canResume, null)
+    assert.equal(ns.control, 'stop_requested')
+  }
+})
+
+check('4m. S-R2-2: sync_response with build_state:null / sync_no_active_build settles as "Stopped" (never permanent "Stopping…") with BOTH 054 ON and 054 OFF', () => {
+  const env054On = { ...UAT_OTHER_FLAGS, NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED: 'true', [FLAG]: 'true' }
+  const env054Off = { ...UAT_OTHER_FLAGS, NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED: 'false', [FLAG]: 'true' }
+
+  for (const [label, env, buildGuardOn] of [['054 ON', env054On, true], ['054 OFF', env054Off, false]]) {
+    const h = loadHeuristics(currentHeuristics, { env })
+    const ws = loadWsHookBehavior(currentWs, { env })
+    const cc = loadChatClean(currentChatClean, { env })
+    const aw = loadAgentWire(currentAgentWire, { env })
+
+    for (const priorCanResume of [true, false, null]) {
+      const forwardedPhases = []
+      const wsOpts = { onBuildPhase: p => forwardedPhases.push(p), onBuildStateSync: () => {} }
+      let wsSt = ws.reduceMessage(ws.initialState(), { type: 'build_phase', payload: { build_id: 'b_sr22', phase: 'building', slide_count: 5 } }, wsOpts)
+      let ns = h.narrationReducer(h.initialNarrationState(), { type: 'typed_phase', payload: forwardedPhases.at(-1), ts: 10 })
+      const stopPayload = priorCanResume === null
+        ? { build_id: 'b_sr22', phase: 'stopped', label: 'Stopped' }
+        : { build_id: 'b_sr22', phase: 'stopped', label: 'Stopped', canResume: priorCanResume }
+      wsSt = ws.reduceMessage(wsSt, { type: 'build_phase', payload: stopPayload }, wsOpts)
+      ns = h.narrationReducer(ns, { type: 'typed_phase', payload: forwardedPhases.at(-1), ts: 20 })
+      ns = { ...ns, slidesDone: 2 }
+
+      // Reconnect sync_response arrives with build_state: null (server has no active build)
+      wsSt = ws.reduceMessage(wsSt, { type: 'sync_response', payload: { build_state: null } }, wsOpts)
+      assert.equal(wsSt.canResume, null, `${label} (${priorCanResume}): WS clears canResume=null`)
+      assert.equal(wsSt.stopCapabilityBuildId, null, `${label} (${priorCanResume}): WS clears buildId`)
+      assert.equal(wsSt.stopCapabilitySettledNoActiveBuild, true, `${label} (${priorCanResume}): WS flags settledNoActiveBuild`)
+
+      // With 054 ON, useBuildNarration dispatches sync_no_active_build; with 054 OFF, narration does NOT receive onBuildStateSync(null).
+      const nsAfter = buildGuardOn ? h.narrationReducer(ns, { type: 'sync_no_active_build', ts: 30 }) : ns
+      if (buildGuardOn) {
+        assert.equal(nsAfter.canResume, null)
+        assert.equal(nsAfter.control, 'stopped')
+        assert.equal(nsAfter.stopCapabilitySettledSync, true, '054 ON: sync_no_active_build marks stopCapabilitySettledSync=true on stopped phase')
+      }
+
+      const pg = evaluatePageStopLogic(currentPage, cc, aw, {
+        env,
+        buildNarration: nsAfter,
+        wsCanResume: wsSt.canResume,
+        wsStopBuildId: wsSt.stopCapabilityBuildId,
+        wsStopSettledNoActiveBuild: wsSt.stopCapabilitySettledNoActiveBuild,
+        agentRun: { status: 'idle', pending: null, estimate: null },
+      })
+      assert.equal(pg.stopSettledSyncMissing, true, `${label} (${priorCanResume}): page resolves settled-sync-missing`)
+      assert.equal(pg.studioTerminalStop, false)
+      assert.equal(pg.chatCleanComposer.mode, 'idle', `${label} (${priorCanResume}): MUST NOT trap in permanent "stopping"`)
+      assert.equal(pg.chatCleanComposer.barText, 'Stopped')
+      assert.equal(pg.chatCleanComposer.barDetail, 'slides 1–2 kept')
+      assert.equal(pg.chatCleanComposer.showContinue, false)
+      assert.equal(pg.chatCleanComposer.continueEnabled, false)
+      assert.equal(pg.chatCleanComposer.showStop, false)
+      assert.equal(pg.chatCleanComposer.hint, null)
+
+      const bn = evaluatePageBuildNarrationControl(currentPage, {
+        studioStopCapabilityOn: true,
+        studioTerminalStop: pg.studioTerminalStop,
+        stopSettledSyncMissing: pg.stopSettledSyncMissing,
+        buildNarration: nsAfter,
+        effectiveStopCanResume: pg.effectiveStopCanResume,
+      })
+      assert.equal(bn.control.enabled, false, `${label} (${priorCanResume}): PauseStopControl unavailable on settled no-active-build`)
+      bn.control.onResume()
+      assert.equal(bn.sent.length, 0)
+    }
+  }
+})
+
+check('4n. S-R2-3: session switch via options.existingSessionId resets stopCapabilityRef/state so Session B frames are accepted, and clearMessages/restoreMessages reset ref synchronously before setStateWithCache', () => {
+  const env = { ...UAT_OTHER_FLAGS, [FLAG]: 'true' }
+  const ws = loadWsHookBehavior(currentWs, { env })
+
+  // 1. Extract and execute the REAL options.existingSessionId adoption useEffect body from hooks/use-deckster-websocket-v2.ts
+  const effStart = currentWs.indexOf('const nextSessionId = options.existingSessionId;')
+  const effEnd = currentWs.indexOf('pendingSessionReconnectRef.current = shouldReconnect ? nextSessionId : null;', effStart)
+  assert.ok(effStart !== -1 && effEnd !== -1 && effEnd > effStart, 'existingSessionId adoption effect must exist')
+  const effBody = currentWs.slice(effStart, effEnd + 'pendingSessionReconnectRef.current = shouldReconnect ? nextSessionId : null;'.length)
+
+  const helperCode = extractBraceBlock(currentWs, 'function isStudioStopCapabilityEnabled(): boolean')
+  const tStart = currentWs.indexOf('type StopCapabilityCanResume = boolean | null;')
+  const tEnd = currentWs.indexOf('// Resolve only at the transport/action boundary;', tStart)
+  const triStateCode = currentWs.slice(tStart, tEnd)
+
+  const switchHarness = evalTsModule(`
+    ${helperCode}
+    ${triStateCode}
+    export function runSessionSwitch(ctx: any) {
+      const {
+        options, sessionIdRef, retireVoiceTranscript, wsRef, isConnectingRef, hasConnectedRef,
+        debugLog, STUDIO_KNOWLEDGE_SEARCH_ON, knowledgeSearchSession, transportNoticeRef,
+        connectionAttemptGenerationRef, reconnectAttemptsRef, clearReconnectTimer,
+        clearReconnectStabilityTimer, reconnectPausedForOfflineRef, setReconnectStatus,
+        manualDisconnectRef, connectionDesiredRef, stopHeartbeat, setState,
+        pendingSessionReconnectRef, COMPOSER_LIBRARY_ENABLED, stopCapabilityRef,
+      } = ctx;
+      ${effBody}
+      return { stopCapAfterSwitch: stopCapabilityRef.current, reduceStopCapabilityFrame };
+    }
+  `, 'ws-session-switch-harness.ts', { env })
+
+  const stopCapabilityRef = {
+    current: {
+      phase: 'stopped',
+      buildId: 'bA',
+      retiredBuildIds: ['bA0'],
+      canResume: true,
+      settledNoActiveBuild: false,
+    },
+  }
+  let stateSnap = {
+    sessionId: 'sess_A',
+    canResume: true,
+    stopCapabilityBuildId: 'bA',
+    stopCapabilitySettledNoActiveBuild: true,
+  }
+  const res = switchHarness.runSessionSwitch({
+    options: { existingSessionId: 'sess_B' },
+    sessionIdRef: { current: 'sess_A' },
+    retireVoiceTranscript: () => {},
+    wsRef: { current: null },
+    isConnectingRef: { current: false },
+    hasConnectedRef: { current: false },
+    debugLog: () => {},
+    STUDIO_KNOWLEDGE_SEARCH_ON: false,
+    knowledgeSearchSession: () => {},
+    transportNoticeRef: { current: null },
+    connectionAttemptGenerationRef: { current: 1 },
+    reconnectAttemptsRef: { current: 0 },
+    clearReconnectTimer: () => {},
+    clearReconnectStabilityTimer: () => {},
+    reconnectPausedForOfflineRef: { current: false },
+    setReconnectStatus: () => {},
+    manualDisconnectRef: { current: false },
+    connectionDesiredRef: { current: false },
+    stopHeartbeat: () => {},
+    setState: (updater) => { stateSnap = updater(stateSnap) },
+    pendingSessionReconnectRef: { current: null },
+    COMPOSER_LIBRARY_ENABLED: false,
+    stopCapabilityRef,
+  })
+
+  // Session A's buildId/canResume MUST be synchronously cleared on switch to Session B!
+  assert.equal(res.stopCapAfterSwitch.buildId, null, 'S-R2-3: existingSessionId switch must clear stopCapabilityRef.buildId')
+  assert.equal(res.stopCapAfterSwitch.phase, null, 'S-R2-3: existingSessionId switch must clear stopCapabilityRef.phase')
+  assert.equal(res.stopCapAfterSwitch.canResume, null, 'S-R2-3: existingSessionId switch must clear stopCapabilityRef.canResume')
+  assert.deepEqual(plain(res.stopCapAfterSwitch.retiredBuildIds), [], 'S-R2-3: existingSessionId switch clears retiredBuildIds')
+  assert.equal(stateSnap.sessionId, 'sess_B')
+  assert.equal(stateSnap.canResume, null, 'S-R2-3: React state canResume reset on session switch')
+  assert.equal(stateSnap.stopCapabilityBuildId, null, 'S-R2-3: React state stopCapabilityBuildId reset on session switch')
+
+  // Session B's stopped frame with canResume: true is now ACCEPTED (was rejected when bA leaked!)
+  const sessionBStep = res.reduceStopCapabilityFrame(res.stopCapAfterSwitch, {
+    source: 'build_phase',
+    phase: 'stopped',
+    buildId: 'bB',
+    canResume: true,
+  })
+  assert.equal(sessionBStep.accepted, true, 'S-R2-3: Session B build_phase("stopped", canResume:true) MUST be accepted after session switch')
+  assert.equal(sessionBStep.next.buildId, 'bB')
+  assert.equal(sessionBStep.next.canResume, true)
+
+  // 2. Verify clearMessages and restoreMessages reset stopCapabilityRef synchronously BEFORE setStateWithCache (not inside updater)
+  const clearStart = currentWs.indexOf('const clearMessages = useCallback(() => {')
+  const clearSetState = currentWs.indexOf('setStateWithCache(prev => ({', clearStart)
+  const clearEnd = currentWs.indexOf('const restoreMessages = useCallback(', clearStart)
+  assert.ok(clearStart !== -1 && clearSetState !== -1 && clearEnd !== -1)
+  assert.ok(
+    currentWs.slice(clearStart, clearSetState).includes('stopCapabilityRef.current = initialStopCapabilityTracker()'),
+    'S-R2-3: clearMessages must reset stopCapabilityRef synchronously ahead of setStateWithCache',
+  )
+  assert.equal(
+    currentWs.slice(clearSetState, clearEnd).includes('stopCapabilityRef.current ='),
+    false,
+    'S-R2-3: clearMessages must NOT mutate stopCapabilityRef inside setStateWithCache updater',
+  )
+
+  const restoreSetState = currentWs.indexOf('setStateWithCache(prev => {', clearEnd)
+  const restoreEnd = currentWs.indexOf('// Auto-connect on mount', clearEnd)
+  assert.ok(restoreSetState !== -1 && restoreEnd !== -1)
+  assert.ok(
+    currentWs.slice(clearEnd, restoreSetState).includes('stopCapabilityRef.current = initialStopCapabilityTracker()'),
+    'S-R2-3: restoreMessages must reset stopCapabilityRef synchronously ahead of setStateWithCache',
+  )
+  assert.equal(
+    currentWs.slice(restoreSetState, restoreEnd).includes('stopCapabilityRef.current ='),
+    false,
+    'S-R2-3: restoreMessages must NOT mutate stopCapabilityRef inside setStateWithCache updater',
+  )
 })
 
 // ---------------------------------------------------------------------------
