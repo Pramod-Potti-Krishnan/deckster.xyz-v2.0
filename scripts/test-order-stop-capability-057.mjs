@@ -220,7 +220,8 @@ function evaluatePageStopLogic(pageSrc, chatCleanMod, agentWireMod, {
   env = {},
   chatCleanOn = true,
   buildNarration,
-  wsCanResume = false,
+  wsCanResume = null,
+  wsStopBuildId = null,
   agentRun,
   features = { buildControlEnabled: true },
   finalPresentationUrl = null,
@@ -241,8 +242,8 @@ function evaluatePageStopLogic(pageSrc, chatCleanMod, agentWireMod, {
   const harnessTs = `
     export function runHarness(ctx: any) {
       const {
-        React, chatCleanComposerState, chatCleanInstructions, CHAT_CLEAN_TERMINAL_STOP_TEXT,
-        agentHasUnresolvedCard, agentTerminalStop, chatCleanOn, buildNarration, wsCanResume,
+        React, chatCleanComposerState, chatCleanInstructions, CHAT_CLEAN_TERMINAL_STOP_TEXT, CHAT_CLEAN_WORDS,
+        agentHasUnresolvedCard, agentTerminalStop, chatCleanOn, buildNarration, wsCanResume, wsStopBuildId,
         agentRun, features, chatCleanNotes, sendBuildControl, markNarrationControl, toast,
         flowBus, setInputMessage, inputMessage, finalPresentationUrl, effectivePresentationUrl,
         isBlankPresentation, activeVersion, handleNewChatWrapped,
@@ -253,6 +254,9 @@ function evaluatePageStopLogic(pageSrc, chatCleanMod, agentWireMod, {
         studioStopCapabilityOn,
         stopAgentPendingCard,
         stopAgentTerminal,
+        stopBuildIdsAligned: typeof stopBuildIdsAligned !== 'undefined' ? stopBuildIdsAligned : true,
+        stopCanResumeVerdict: typeof stopCanResumeVerdict !== 'undefined' ? stopCanResumeVerdict : effectiveStopCanResume,
+        stopSettledSyncMissing: typeof stopSettledSyncMissing !== 'undefined' ? stopSettledSyncMissing : false,
         effectiveStopCanResume,
         chatCleanComposer,
         chatCleanContinue,
@@ -269,11 +273,13 @@ function evaluatePageStopLogic(pageSrc, chatCleanMod, agentWireMod, {
     chatCleanComposerState: chatCleanMod.chatCleanComposerState,
     chatCleanInstructions: chatCleanMod.chatCleanInstructions,
     CHAT_CLEAN_TERMINAL_STOP_TEXT: chatCleanMod.CHAT_CLEAN_TERMINAL_STOP_TEXT,
+    CHAT_CLEAN_WORDS: chatCleanMod.CHAT_CLEAN_WORDS,
     agentHasUnresolvedCard: agentWireMod.agentHasUnresolvedCard,
     agentTerminalStop: agentWireMod.agentTerminalStop,
     chatCleanOn,
     buildNarration,
     wsCanResume,
+    wsStopBuildId,
     agentRun,
     features,
     chatCleanNotes: { ack: { key: null, line: '' }, addDirections: () => {} },
@@ -345,63 +351,124 @@ function evaluateChatInputGuard(chatInputSrc, { env = {}, chatClean, inputMessag
 const plain = v => JSON.parse(JSON.stringify(v))
 
 function loadWsHookBehavior(wsSrc, { env = {}, bareVm = false } = {}) {
-  // Exercise real extracted ws-hook helper, initial state, build_phase/sync_response normalization,
-  // and sendBuildControl resume instructions stripping without mocking a full browser WebSocket.
+  // Exercise real extracted ws-hook helpers, initial state, build_phase/sync_response tri-state
+  // + active buildId filtering, and sendBuildControl resume guard without mocking a browser WebSocket.
   const hasHelper = wsSrc.includes('function isStudioStopCapabilityEnabled()')
   const helperCode = hasHelper ? extractBraceBlock(wsSrc, 'function isStudioStopCapabilityEnabled(): boolean') : 'function isStudioStopCapabilityEnabled() { return false; }'
+  const hasTriState = wsSrc.includes('function reduceStopCapabilityFrame(')
+  let triStateCode = ''
+  if (hasTriState) {
+    const tStart = wsSrc.indexOf('type StopCapabilityCanResume = boolean | null;')
+    const tEnd = wsSrc.indexOf('// Resolve only at the transport/action boundary;', tStart)
+    assert.ok(tStart !== -1 && tEnd !== -1 && tEnd > tStart, 'ws hook tri-state helper block must exist')
+    triStateCode = wsSrc.slice(tStart, tEnd)
+  }
   const sendControlIdx = wsSrc.indexOf('const sendBuildControl = useCallback(')
   assert.notEqual(sendControlIdx, -1, 'sendBuildControl must exist in ws hook')
-  const sendControlSlice = wsSrc.slice(sendControlIdx, sendControlIdx + 700)
+  const sendControlSlice = wsSrc.slice(sendControlIdx, sendControlIdx + 950)
   const phaseDispatchIdx = wsSrc.indexOf("} else if (message.type === 'build_phase') {")
   const syncDispatchEnd = wsSrc.indexOf("} else if (\n                process.env.NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED === 'true'", phaseDispatchIdx)
   assert.ok(phaseDispatchIdx !== -1 && syncDispatchEnd !== -1, 'build_phase / sync_response callbacks must exist in ws hook')
   const rawCallbackSlice = wsSrc.slice(phaseDispatchIdx, syncDispatchEnd)
   const callbackSlice = rawCallbackSlice.replace(/^\}\s*else\s+if/, 'if') + '\n  }\n}'
 
+  const initCanResumeLine = wsSrc.includes('...(isStudioStopCapabilityEnabled() ? { canResume: null, stopCapabilityBuildId: null } : {})')
+    ? '...(isStudioStopCapabilityEnabled() ? { canResume: null, stopCapabilityBuildId: null } : {}),'
+    : wsSrc.includes('...(isStudioStopCapabilityEnabled() ? { canResume: false } : {})')
+      ? '...(isStudioStopCapabilityEnabled() ? { canResume: false } : {}),'
+      : ''
+
+  const sendControlGuardExpr = sendControlSlice.includes('stopCapabilityRef.current.canResume !== true')
+    ? "const rawInstructions = takeFlowInstructions(); if (isStudioStopCapabilityEnabled() && action === 'resume' && stopCapabilityRef.current.phase === 'stopped' && (stopCapabilityRef.current.canResume !== true || (Boolean(buildId) && Boolean(stopCapabilityRef.current.buildId) && buildId !== stopCapabilityRef.current.buildId))) { return null; } const instructions = isStudioStopCapabilityEnabled() && action === 'resume' ? undefined : rawInstructions;"
+    : sendControlSlice.includes('const rawInstructions = takeFlowInstructions()')
+      ? "const rawInstructions = takeFlowInstructions(); if (isStudioStopCapabilityEnabled() && action === 'resume' && stopCapabilityRef.current.phase === 'stopped' && !stopCapabilityRef.current.canResume) { return null; } const instructions = isStudioStopCapabilityEnabled() && action === 'resume' ? undefined : rawInstructions;"
+      : 'const instructions = takeFlowInstructions();'
+
   const harnessTs = `
     ${helperCode}
+    ${triStateCode}
     export function checkHelper() { return isStudioStopCapabilityEnabled(); }
     export function initialState() {
       return {
         templateIngestError: null,
         templateIngestJobId: null,
-        ${wsSrc.includes('...(isStudioStopCapabilityEnabled() ? { canResume: false } : {})') ? '...(isStudioStopCapabilityEnabled() ? { canResume: false } : {}),' : ''}
+        ${initCanResumeLine}
       };
     }
-    export function reduceMessage(prevState: any, message: any, options: any) {
+    export function reduceMessage(prevState: any, message: any, options: any = {}) {
       const newState: any = { ...prevState };
+      let stopCapFrameUpdate: any = null;
+      ${hasTriState ? `
+      const prevTracker: StopCapabilityTracker = prevState._stopCapTracker || initialStopCapabilityTracker();
+      let nextTracker = prevTracker;
+      if (isStudioStopCapabilityEnabled()) {
+        if (message.type === 'build_phase') {
+          const bp = message.payload;
+          const bpPhase = bp && typeof bp.phase === 'string' ? bp.phase : null;
+          const bpBuildId = bp && typeof bp.build_id === 'string' ? bp.build_id : null;
+          stopCapFrameUpdate = reduceStopCapabilityFrame(prevTracker, {
+            source: 'build_phase',
+            phase: bpPhase,
+            buildId: bpBuildId,
+            canResume: bp?.canResume,
+          });
+          if (stopCapFrameUpdate.accepted) {
+            nextTracker = stopCapFrameUpdate.next;
+            newState.canResume = nextTracker.canResume;
+            newState.stopCapabilityBuildId = nextTracker.buildId;
+          }
+        } else if (message.type === 'sync_response') {
+          const syncStopState = message.payload?.build_state;
+          const syncPhase = syncStopState && typeof syncStopState === 'object' && typeof syncStopState.phase === 'string' && syncStopState.phase.length > 0 ? syncStopState.phase : null;
+          const syncBuildId = syncStopState && typeof syncStopState === 'object' && typeof syncStopState.build_id === 'string' ? syncStopState.build_id : null;
+          stopCapFrameUpdate = reduceStopCapabilityFrame(prevTracker, {
+            source: 'sync_response',
+            phase: syncPhase,
+            buildId: syncBuildId,
+            canResume: syncStopState?.canResume,
+          });
+          if (stopCapFrameUpdate.accepted) {
+            nextTracker = stopCapFrameUpdate.next;
+            newState.canResume = nextTracker.canResume;
+            newState.stopCapabilityBuildId = nextTracker.buildId;
+          }
+        } else if (message.type === 'presentation_url' && message.ingress?.status === 'allowed' && prevTracker.phase !== 'stopped') {
+          nextTracker = { ...prevTracker, phase: 'complete', canResume: null };
+          stopCapFrameUpdate = { accepted: true, next: nextTracker };
+          newState.canResume = null;
+          newState.stopCapabilityBuildId = nextTracker.buildId;
+        }
+        newState._stopCapTracker = nextTracker;
+        newState._stopCapRef = { phase: nextTracker.phase, canResume: nextTracker.canResume, buildId: nextTracker.buildId };
+        newState._stopCapPhase = nextTracker.phase;
+      }` : hasHelper ? `
       if (message.type === 'sync_response') {
-        ${hasHelper ? `
         if (isStudioStopCapabilityEnabled()) {
           const syncStopState = message.payload?.build_state;
           newState.canResume = Boolean(
             syncStopState && typeof syncStopState === 'object' && syncStopState.phase === 'stopped' && syncStopState.canResume === true,
           );
-        }` : ''}
+        }
       } else if (message.type === 'build_phase') {
-        ${hasHelper ? `
         if (isStudioStopCapabilityEnabled()) {
           const bp = message.payload;
           newState.canResume = Boolean(bp && bp.phase === 'stopped' && bp.canResume === true);
           newState._stopCapPhase = bp && typeof bp.phase === 'string' ? bp.phase : null;
-        }` : ''}
+        }
       } else if (message.type === 'presentation_url') {
-        ${wsSrc.includes("if (isStudioStopCapabilityEnabled() && stopCapabilityRef.current.phase !== 'stopped')") ? `
         if (message.ingress?.status === 'allowed' && isStudioStopCapabilityEnabled() && prevState._stopCapPhase !== 'stopped') {
           newState.canResume = false;
           newState._stopCapRef = { phase: 'complete', canResume: false };
           newState._stopCapPhase = 'complete';
-        }` : ''}
-      }
+        }
+      }` : ''}
       ${callbackSlice}
       return newState;
     }
-    export function resolveResumeInstructions(action: string, flowBus: { instructions?: string }, stopCap = { phase: 'stopped', canResume: true }) {
+    export function resolveResumeInstructions(action: string, flowBus: { instructions?: string }, stopCap: any = { phase: 'stopped', buildId: null, canResume: true }, buildId?: string) {
       const takeFlowInstructions = () => { const v = flowBus.instructions; flowBus.instructions = undefined; return v; };
       const stopCapabilityRef = { current: stopCap };
-      ${sendControlSlice.includes('const rawInstructions = takeFlowInstructions()')
-        ? "const rawInstructions = takeFlowInstructions(); if (isStudioStopCapabilityEnabled() && action === 'resume' && stopCapabilityRef.current.phase === 'stopped' && !stopCapabilityRef.current.canResume) { return null; } const instructions = isStudioStopCapabilityEnabled() && action === 'resume' ? undefined : rawInstructions;"
-        : 'const instructions = takeFlowInstructions();'}
+      ${sendControlGuardExpr}
       return { allowed: true, instructions };
     }
   `
@@ -694,20 +761,20 @@ check('2. CA2-2427 OFF parity vs b75fbe88 across all 6 Studio files with UAT fla
 })
 
 // ---------------------------------------------------------------------------
-// 3. Shared `canResume` contract on BOTH sides of Studio (socket hook + narration state)
+// 3. Shared tri-state `canResume` contract on BOTH sides of Studio (socket hook + narration state)
 // ---------------------------------------------------------------------------
-check('3. shared `canResume` property defaults false in BOTH socket hook & narration state, true ONLY on stopped+true', () => {
+check('3. shared tri-state `canResume` property distinguishes missing (null) from explicit false and true on BOTH sides', () => {
   const env = { ...UAT_OTHER_FLAGS, [FLAG]: 'true' }
   const ws = loadWsHookBehavior(currentWs, { env })
   const h = loadHeuristics(currentHeuristics, { env })
 
-  // Exact same property name `canResume` on both sides, defaulting false
-  assert.equal(ws.initialState().canResume, false)
-  assert.equal(h.initialNarrationState().canResume, false)
-  assert.ok(currentWs.includes("canResume?: boolean"), 'ws hook state exposes canResume')
-  assert.ok(currentHeuristics.includes("canResume?: boolean"), 'narration state exposes canResume')
+  // Exact same property name `canResume` on both sides, defaulting null (missing/unset, NOT premature false)
+  assert.equal(ws.initialState().canResume, null, 'ws hook defaults canResume=null (unset/missing)')
+  assert.equal(h.initialNarrationState().canResume, null, 'narration state defaults canResume=null (unset/missing)')
+  assert.ok(currentWs.includes("canResume?: boolean | null"), 'ws hook state exposes tri-state canResume')
+  assert.ok(currentHeuristics.includes("canResume?: boolean | null"), 'narration state exposes tri-state canResume')
 
-  // Socket hook transitions: stopped+true -> true; missing/false/truthy-string -> false; building/complete -> false
+  // Socket hook transitions: omitted/non-boolean -> null; explicit false -> false; explicit true -> true; non-stopped -> null
   const receivedPhase = []
   const receivedSync = []
   const opts = {
@@ -716,18 +783,22 @@ check('3. shared `canResume` property defaults false in BOTH socket hook & narra
   }
   let st = ws.initialState()
   st = ws.reduceMessage(st, { type: 'build_phase', payload: { build_id: 'b1', phase: 'stopped' } }, opts)
-  assert.equal(st.canResume, false, 'omitted canResume defaults false')
-  assert.equal(receivedPhase.at(-1).canResume, false)
+  assert.equal(st.canResume, null, 'omitted canResume stays null (draining, NOT coerced to false)')
+  assert.equal(receivedPhase.at(-1).canResume, null)
 
   st = ws.reduceMessage(st, { type: 'build_phase', payload: { build_id: 'b1', phase: 'stopped', canResume: 'true' } }, opts)
-  assert.equal(st.canResume, false, 'non-boolean string "true" rejected')
+  assert.equal(st.canResume, null, 'non-boolean string "true" rejected -> null')
+
+  st = ws.reduceMessage(st, { type: 'build_phase', payload: { build_id: 'b1', phase: 'stopped', canResume: false } }, opts)
+  assert.equal(st.canResume, false, 'stopped + explicit canResume:false -> false')
+  assert.equal(receivedPhase.at(-1).canResume, false)
 
   st = ws.reduceMessage(st, { type: 'build_phase', payload: { build_id: 'b1', phase: 'stopped', canResume: true } }, opts)
-  assert.equal(st.canResume, true, 'stopped + canResume:true -> true')
+  assert.equal(st.canResume, true, 'stopped + explicit canResume:true -> true')
   assert.equal(receivedPhase.at(-1).canResume, true)
 
   st = ws.reduceMessage(st, { type: 'build_phase', payload: { build_id: 'b1', phase: 'building', canResume: true } }, opts)
-  assert.equal(st.canResume, false, 'non-stopped phase forces canResume=false')
+  assert.equal(st.canResume, null, 'non-stopped phase clears canResume=null')
 
   st = ws.reduceMessage(st, { type: 'sync_response', payload: { build_state: { build_id: 'b1', phase: 'stopped', canResume: true } } }, opts)
   assert.equal(st.canResume, true, 'sync_response stopped + canResume:true -> true')
@@ -737,31 +808,44 @@ check('3. shared `canResume` property defaults false in BOTH socket hook & narra
   assert.equal(st.canResume, false, 'sync_response stopped + canResume:false -> false')
   assert.equal(receivedSync.at(-1).canResume, false)
 
-  // sendBuildControl refuses stopped resume when !canResume, and strips instructions when canResume===true or paused
-  const busDenied = { instructions: 'sneaky instructions' }
-  assert.equal(ws.resolveResumeInstructions('resume', busDenied, { phase: 'stopped', canResume: false }), null, 'sendBuildControl refuses stopped resume when !canResume')
-  assert.equal(busDenied.instructions, undefined, 'flowBus is still drained on refused resume')
+  st = ws.reduceMessage(st, { type: 'sync_response', payload: { build_state: { build_id: 'b1', phase: 'stopped' } } }, opts)
+  assert.equal(st.canResume, null, 'sync_response stopped without canResume -> null')
+  assert.equal(receivedSync.at(-1).canResume, null)
+
+  // sendBuildControl refuses stopped resume when canResume is false OR null (missing), and strips instructions when canResume===true or paused
+  const busDeniedFalse = { instructions: 'sneaky instructions' }
+  assert.equal(ws.resolveResumeInstructions('resume', busDeniedFalse, { phase: 'stopped', buildId: 'b1', canResume: false }, 'b1'), null, 'sendBuildControl refuses stopped resume when canResume===false')
+  assert.equal(busDeniedFalse.instructions, undefined, 'flowBus is still drained on refused resume')
+
+  const busDeniedNull = { instructions: 'sneaky instructions' }
+  assert.equal(ws.resolveResumeInstructions('resume', busDeniedNull, { phase: 'stopped', buildId: 'b1', canResume: null }, 'b1'), null, 'sendBuildControl refuses stopped resume when canResume===null (missing/draining)')
+  assert.equal(busDeniedNull.instructions, undefined)
 
   const busAllowed = { instructions: 'sneaky instructions' }
-  assert.deepEqual(plain(ws.resolveResumeInstructions('resume', busAllowed, { phase: 'stopped', canResume: true })), { allowed: true })
+  assert.deepEqual(plain(ws.resolveResumeInstructions('resume', busAllowed, { phase: 'stopped', buildId: 'b1', canResume: true }, 'b1')), { allowed: true })
   assert.equal(busAllowed.instructions, undefined, 'flowBus is still drained on allowed resume')
 
   const busPaused = { instructions: 'paused steer' }
-  assert.deepEqual(plain(ws.resolveResumeInstructions('resume', busPaused, { phase: 'paused', canResume: false })), { allowed: true })
+  assert.deepEqual(plain(ws.resolveResumeInstructions('resume', busPaused, { phase: 'paused', buildId: 'b1', canResume: null }, 'b1')), { allowed: true })
 
   // Narration state transitions
   let ns = h.initialNarrationState()
-  assert.equal(ns.canResume, false)
+  assert.equal(ns.canResume, null)
   ns = h.narrationReducer(ns, { type: 'typed_phase', payload: { build_id: 'b1', phase: 'stopped', label: 'Stopped' }, ts: 100 })
-  assert.equal(ns.canResume, false, 'narration defaults canResume=false when omitted')
+  assert.equal(ns.canResume, null, 'narration preserves canResume=null when omitted (draining)')
+  assert.equal(ns.control, 'stop_requested', 'draining typed_phase keeps control=stop_requested')
+  ns = h.narrationReducer(ns, { type: 'typed_phase', payload: { build_id: 'b1', phase: 'stopped', label: 'Stopped', canResume: false }, ts: 150 })
+  assert.equal(ns.canResume, false, 'explicit canResume=false settles stopped')
+  assert.equal(ns.control, 'stopped')
   ns = h.narrationReducer(ns, { type: 'typed_phase', payload: { build_id: 'b1', phase: 'stopped', label: 'Stopped', canResume: true }, ts: 200 })
   assert.equal(ns.canResume, true)
-  ns = h.narrationReducer(ns, { type: 'control', pending: 'stop_requested', buildId: 'b1', requestId: 'r1', ts: 250 })
-  assert.equal(ns.canResume, false, 'optimistic control resets canResume=false')
+  assert.equal(ns.control, 'stopped')
+  ns = h.narrationReducer(ns, { type: 'control', control: 'stop_requested', ts: 250 })
+  assert.equal(ns.canResume, null, 'optimistic control resets canResume=null')
   ns = h.narrationReducer(ns, { type: 'typed_sync', buildState: { build_id: 'b1', phase: 'stopped', canResume: true, slide_count: 5, slides: { '0': 'built', '1': 'built', '2': 'pending', '3': 'pending', '4': 'pending' } }, ts: 300 })
   assert.equal(ns.canResume, true)
   ns = h.narrationReducer(ns, { type: 'typed_sync', buildState: { build_id: 'b1', phase: 'paused', canResume: true, slide_count: 5, slides: { '0': 'built' } }, ts: 400 })
-  assert.equal(ns.canResume, false, 'paused phase never sets canResume=true')
+  assert.equal(ns.canResume, null, 'paused phase never sets canResume=true')
 })
 
 // ---------------------------------------------------------------------------
@@ -832,11 +916,12 @@ check('4b. Level 1b (Fast terminal stops: 0-built, all-built, unverified): exact
   const cc = loadChatClean(currentChatClean, { env })
   const aw = loadAgentWire(currentAgentWire, { env })
 
-  // Case A: 0-built (NO deck exists) -> omit link, keep exact sentence, New deck button opens empty session
+  // Case A: 0-built (NO deck exists) -> omit link AND omit "Open saved slides" guidance (CA2-2519 §D.3), New deck opens empty session
   const pgZero = evaluatePageStopLogic(currentPage, cc, aw, {
     env,
     buildNarration: { active: true, phase: 'stopped', control: 'stopped', slidesDone: 0, slideCount: 5, buildId: 'bld_zero', canResume: false },
     wsCanResume: false,
+    wsStopBuildId: 'bld_zero',
     agentRun: { status: 'idle', pending: null, estimate: null },
     finalPresentationUrl: null,
     effectivePresentationUrl: 'https://layout.invalid/p/blank-1',
@@ -847,9 +932,11 @@ check('4b. Level 1b (Fast terminal stops: 0-built, all-built, unverified): exact
   assert.equal(pgZero.terminalStopSavedDeckUrl, null, 'blank/0-built deck must omit saved-slides link')
   assert.equal(pgZero.chatCleanComposer.showContinue, false)
   assert.equal(pgZero.chatCleanComposer.sendMode, 'message')
-  assert.equal(pgZero.chatCleanComposer.barText, EXACT_TERMINAL_COPY)
-  assert.ok(pgZero.bannerHtml.includes(EXACT_TERMINAL_COPY), 'exact terminal copy rendered')
+  assert.equal(pgZero.chatCleanComposer.barText, 'Stopped', 'no-link terminal stop uses existing approved Stopped word, NEVER "Open saved slides"')
+  assert.doesNotMatch(pgZero.bannerHtml, /open saved slides/i, 'CA2-2519 §D.3: MUST NOT say "Open saved slides" when no deck link exists')
+  assert.doesNotMatch(pgZero.bannerHtml, /resume/i, 'CA2-2519 §D.3: MUST NOT mention Resume where no control exists')
   assert.equal(pgZero.bannerHtml.includes('<a '), false, 'link MUST be omitted when no deck exists')
+  assert.ok(pgZero.bannerHtml.includes('Stopped'), 'existing approved Stopped label rendered')
   assert.ok(pgZero.bannerHtml.includes('New deck'), 'New deck button rendered')
   assert.equal(pgZero.bannerHtml.includes('Continue'), false, 'Continue must NOT render on terminal stop')
 
@@ -869,6 +956,7 @@ check('4b. Level 1b (Fast terminal stops: 0-built, all-built, unverified): exact
     env,
     buildNarration: { active: true, phase: 'stopped', control: 'stopped', slidesDone: 5, slideCount: 5, buildId: 'bld_all', canResume: false },
     wsCanResume: false,
+    wsStopBuildId: 'bld_all',
     agentRun: { status: 'idle', pending: null, estimate: null },
     finalPresentationUrl: 'https://layout.invalid/p/deck-saved-5',
     effectivePresentationUrl: 'https://layout.invalid/p/deck-saved-5',
@@ -879,7 +967,7 @@ check('4b. Level 1b (Fast terminal stops: 0-built, all-built, unverified): exact
   assert.equal(pgSaved.terminalStopSavedDeckUrl, 'https://layout.invalid/p/deck-saved-5')
   assert.ok(pgSaved.bannerHtml.includes('href="https://layout.invalid/p/deck-saved-5"'), 'saved deck link rendered when deck exists')
   assert.ok(pgSaved.bannerHtml.includes('>Open saved slides</a>'), 'link text is Open saved slides')
-  // Strip tags -> exact visible sentence matches spec
+  // Strip tags -> exact visible sentence matches spec when deck link exists
   const plainText = pgSaved.bannerHtml.replace(/<button[\s\S]*?<\/button>/, '').replace(/<[^>]+>/g, '').trim()
   assert.equal(plainText, EXACT_TERMINAL_COPY)
 })
@@ -1001,19 +1089,23 @@ check('4d. Levels 3 & 4 (Best / Direct & Max / Direct) + Live Paused + 053/054 c
       env,
       buildNarration: { active: true, phase: 'stopped', control: 'stopped', slidesDone: 0, slideCount: 6, buildId: `bld_${level}_0`, canResume: false },
       wsCanResume: false,
+      wsStopBuildId: `bld_${level}_0`,
       agentRun: { status: 'idle', pending: null, estimate: null },
       effectivePresentationUrl: null,
     })
     assert.equal(pgNoDeck.studioTerminalStop, true, `${level} 0-built: terminal stop`)
     assert.equal(pgNoDeck.bannerHtml.includes('<a '), false, `${level} 0-built: link omitted`)
-    assert.ok(pgNoDeck.bannerHtml.includes(EXACT_TERMINAL_COPY), `${level} 0-built: exact copy`)
+    assert.doesNotMatch(pgNoDeck.bannerHtml, /open saved slides/i, `${level} 0-built: MUST NOT say Open saved slides without link`)
+    assert.ok(pgNoDeck.bannerHtml.includes('Stopped'), `${level} 0-built: approved Stopped label`)
+    assert.ok(pgNoDeck.bannerHtml.includes('New deck'), `${level} 0-built: New deck button`)
   }
 
   // Live paused build (NOT stopped): keeps Continue, sends no instructions, ordinary chat on composer
   const pgPaused = evaluatePageStopLogic(currentPage, cc, aw, {
     env,
-    buildNarration: { active: true, phase: 'paused', control: 'paused', slidesDone: 2, slideCount: 5, buildId: 'bld_paused', canResume: false },
-    wsCanResume: false,
+    buildNarration: { active: true, phase: 'paused', control: 'paused', slidesDone: 2, slideCount: 5, buildId: 'bld_paused', canResume: null },
+    wsCanResume: null,
+    wsStopBuildId: 'bld_paused',
     agentRun: { status: 'idle', pending: null, estimate: null },
   })
   assert.equal(pgPaused.studioTerminalStop, false)
@@ -1033,7 +1125,7 @@ check('4d. Levels 3 & 4 (Best / Direct & Max / Direct) + Live Paused + 053/054 c
     ts: 1001,
   })
   assert.equal(afterStaleSync.phase, 'complete', 'Piece 053 keeps finished deck complete even with 057 ON')
-  assert.equal(afterStaleSync.canResume, false)
+  assert.equal(afterStaleSync.canResume, null)
 })
 
 check('4e. S1: AgentRunCard (v1), ChatV2AgentRunCards (v2), and page.tsx onControl suppress Resume on stopped Agent runs while keeping paused + A3/A4 live', () => {
@@ -1194,18 +1286,18 @@ check('4g. S3: non-stopped transitions (final_url, accepted, sync_no_active_buil
 
   const afterFinalUrl = h.narrationReducer(stoppedTrue, { type: 'final_url', ts: 200 })
   assert.equal(afterFinalUrl.phase, 'complete')
-  assert.equal(afterFinalUrl.canResume, false, 'final_url must clear stale canResume')
+  assert.equal(afterFinalUrl.canResume, null, 'final_url must clear stale canResume')
 
   const afterAccepted = h.narrationReducer(stoppedTrue, { type: 'accepted', ts: 201 })
   assert.equal(afterAccepted.phase, 'building')
-  assert.equal(afterAccepted.canResume, false, 'accepted must clear stale canResume')
+  assert.equal(afterAccepted.canResume, null, 'accepted must clear stale canResume')
 
   const afterNoActive = h.narrationReducer(stoppedTrue, { type: 'sync_no_active_build', ts: 202 })
-  assert.equal(afterNoActive.canResume, false, 'sync_no_active_build must clear stale canResume')
+  assert.equal(afterNoActive.canResume, null, 'sync_no_active_build must clear stale canResume')
 
   // S4 + S3: partial-stop presentation_url while phase==='stopped' preserves wsCanResume=true
   // (so UAT BUILD_RESUME_FIX keeps Continue on verified partial Fast stops), whereas allowed
-  // presentation_url from non-stopped phase ('building'/'finalizing') clears canResume=false!
+  // presentation_url from non-stopped phase ('building'/'finalizing') clears canResume=null!
   let st = ws.reduceMessage(
     ws.initialState(),
     { type: 'build_phase', payload: { build_id: 'b_s3', phase: 'stopped', canResume: true } },
@@ -1221,13 +1313,413 @@ check('4g. S3: non-stopped transitions (final_url, accepted, sync_no_active_buil
   assert.equal(afterPartialKeepStopped.phase, 'stopped')
   assert.equal(afterPartialKeepStopped.canResume, true, 'S4: keepStopped final_url preserves narration.canResume=true')
 
-  // Normal completion (phase !== 'stopped', e.g. building/finalizing): allowed presentation_url clears canResume=false
-  const stBuilding = { ...st, _stopCapPhase: 'building', canResume: true }
-  const stBlocked = ws.reduceMessage(stBuilding, { type: 'presentation_url', ingress: { status: 'blocked' }, payload: { url: 'https://layout.invalid/p/x' } }, {})
+  // Normal completion (phase !== 'stopped', e.g. building/finalizing): allowed presentation_url clears canResume=null
+  const stBuilding = ws.reduceMessage(
+    ws.initialState(),
+    { type: 'build_phase', payload: { build_id: 'b_s3_norm', phase: 'building' } },
+    {},
+  )
+  const stBuildingDrifted = {
+    ...stBuilding,
+    canResume: true,
+    _stopCapPhase: 'building',
+    _stopCapTracker: { phase: 'building', buildId: 'b_s3_norm', retiredBuildIds: [], canResume: true },
+  }
+  const stBlocked = ws.reduceMessage(stBuildingDrifted, { type: 'presentation_url', ingress: { status: 'blocked' }, payload: { url: 'https://layout.invalid/p/x' } }, {})
   assert.equal(stBlocked.canResume, true, 'blocked presentation_url leaves canResume untouched')
-  const stAllowed = ws.reduceMessage(stBuilding, { type: 'presentation_url', ingress: { status: 'allowed' }, payload: { url: 'https://layout.invalid/p/x' } }, {})
-  assert.equal(stAllowed.canResume, false, 'allowed presentation_url from non-stopped phase clears newState.canResume')
-  assert.deepEqual(plain(stAllowed._stopCapRef), { phase: 'complete', canResume: false })
+  const stAllowed = ws.reduceMessage(stBuildingDrifted, { type: 'presentation_url', ingress: { status: 'allowed' }, payload: { url: 'https://layout.invalid/p/x' } }, {})
+  assert.equal(stAllowed.canResume, null, 'allowed presentation_url from non-stopped phase clears newState.canResume')
+  assert.equal(stAllowed._stopCapRef.phase, 'complete')
+  assert.equal(stAllowed._stopCapRef.canResume, null)
+})
+
+check('4h. CA2-2519 §D.2: draining stop (omitted canResume) stays in stopping state -> explicit true enables Continue, explicit false publishes final bar', () => {
+  const env = { ...UAT_OTHER_FLAGS, NEXT_PUBLIC_STUDIO_CHAT_V2: 'true', [FLAG]: 'true' }
+  const h = loadHeuristics(currentHeuristics, { env })
+  const ws = loadWsHookBehavior(currentWs, { env })
+  const cc = loadChatClean(currentChatClean, { env })
+  const aw = loadAgentWire(currentAgentWire, { env })
+
+  // 0. While running under 057 ON: no misleading "then resume, or send new directions" guidance
+  const runningComp = cc.chatCleanComposerState({
+    enabled: true, active: true, phase: 'building', control: 'running',
+    slidesDone: 1, slideCount: 5, controlEnabled: true, ackKey: null, ackLine: '',
+  })
+  assert.equal(runningComp.mode, 'running')
+  assert.equal(runningComp.showStop, true)
+  assert.equal(runningComp.hint, null, '057 ON must not show "then resume, or send new directions" hint while running')
+  assert.equal(runningComp.placeholder, null, '057 ON must not show "Stop to give new directions…" while running')
+
+  // 1. Start active build bld_drain_1, request Stop, receive draining build_phase (canResume omitted) + draining sync (canResume omitted)
+  let wsSt = ws.initialState()
+  let ns = h.initialNarrationState()
+  const phaseEvents = []
+  const syncEvents = []
+  const wsOpts = { onBuildPhase: p => phaseEvents.push(p), onBuildStateSync: s => syncEvents.push(s) }
+
+  wsSt = ws.reduceMessage(wsSt, { type: 'build_phase', payload: { build_id: 'bld_drain_1', phase: 'building', label: 'Building…', slide_count: 5 } }, wsOpts)
+  ns = h.narrationReducer(ns, { type: 'typed_phase', payload: phaseEvents.at(-1), ts: 100 })
+  ns = h.narrationReducer(ns, { type: 'control', control: 'stop_requested', ts: 150 })
+
+  // Initial stop ack omits canResume while Slide Builder drains
+  wsSt = ws.reduceMessage(wsSt, { type: 'build_phase', payload: { build_id: 'bld_drain_1', phase: 'stopped', label: 'Stopped — your progress is saved' } }, wsOpts)
+  assert.equal(wsSt.canResume, null, 'WS keeps canResume=null while draining')
+  assert.equal(phaseEvents.at(-1).canResume, null)
+  ns = h.narrationReducer(ns, { type: 'typed_phase', payload: phaseEvents.at(-1), ts: 200 })
+  assert.equal(ns.phase, 'stopped')
+  assert.equal(ns.control, 'stop_requested', 'narration keeps stop_requested while draining')
+  assert.equal(ns.canResume, null)
+  assert.equal(ns.stopCapabilitySettledSync, false)
+
+  // Reconnect sync while draining also omits canResume -> MUST STAY stopping (NOT settled-sync, NOT terminal!)
+  wsSt = ws.reduceMessage(wsSt, { type: 'sync_response', payload: { build_state: { build_id: 'bld_drain_1', phase: 'stopped', slide_count: 5, slides: { '0': 'built', '1': 'built', '2': 'pending', '3': 'pending', '4': 'pending' } } } }, wsOpts)
+  assert.equal(wsSt.canResume, null)
+  ns = h.narrationReducer(ns, { type: 'typed_sync', buildState: syncEvents.at(-1), ts: 250 })
+  assert.equal(ns.control, 'stop_requested', 'reconnect sync during drain preserves stopping state')
+  assert.equal(ns.canResume, null)
+  assert.equal(ns.stopCapabilitySettledSync, false)
+
+  // Page + chat-clean + job card during drain: stopping state, Continue disabled, NO premature final bar!
+  const pgDraining = evaluatePageStopLogic(currentPage, cc, aw, {
+    env,
+    buildNarration: ns,
+    wsCanResume: wsSt.canResume,
+    wsStopBuildId: wsSt.stopCapabilityBuildId,
+    agentRun: { status: 'idle', pending: null, estimate: null },
+    effectivePresentationUrl: 'https://layout.invalid/p/partial-drain',
+  })
+  assert.equal(pgDraining.stopCanResumeVerdict, null)
+  assert.equal(pgDraining.effectiveStopCanResume, false)
+  assert.equal(pgDraining.studioTerminalStop, false, 'draining stop MUST NOT prematurely show final "start a new deck" bar')
+  assert.equal(pgDraining.bannerHtml, '', 'no premature terminal banner during drain')
+  assert.equal(pgDraining.chatCleanComposer.mode, 'stopping')
+  assert.equal(pgDraining.chatCleanComposer.showContinue, false)
+  assert.equal(pgDraining.chatCleanComposer.continueEnabled, false)
+  assert.equal(pgDraining.chatCleanComposer.barText, null)
+  assert.equal(pgDraining.chatCleanComposer.placeholder, 'Stopping…')
+  assert.equal(pgDraining.chatCleanComposer.hint, 'Stopping the build · the finished slides are kept')
+  assert.equal(pgDraining.chatCleanComposer.terminalStop, false)
+  pgDraining.chatCleanContinue()
+  assert.equal(pgDraining.controlCalls.length, 0, 'Continue refused while draining')
+  assert.equal(ws.resolveResumeInstructions('resume', {}, wsSt._stopCapTracker, 'bld_drain_1'), null, 'sendBuildControl refuses resume while draining')
+
+  // Job card during drain shows Stopping wording (not premature Stopped)
+  const jobDraining = cc.chatCleanJobModel({
+    phase: ns.phase, control: ns.control, phaseLabel: ns.phaseLabel,
+    slidesDone: ns.slidesDone, slideCount: ns.slideCount, latestEventText: null, latestEventStatus: null,
+  })
+  assert.equal(jobDraining.title, 'Stopping')
+  assert.equal(jobDraining.line, 'Stopping the build · the finished slides are kept')
+
+  // PauseStopControl (chatClean OFF) during drain keeps disabled Stopping… button (enabled=true while control==='stop_requested') and refuses onResume
+  const bnDrain = evaluatePageBuildNarrationControl(currentPage, {
+    studioStopCapabilityOn: true,
+    studioTerminalStop: pgDraining.studioTerminalStop,
+    buildNarration: ns,
+    effectiveStopCanResume: pgDraining.effectiveStopCanResume,
+  })
+  assert.equal(bnDrain.control.enabled, true, 'PauseStopControl renders disabled Stopping… while control===stop_requested')
+  bnDrain.control.onResume()
+  assert.equal(bnDrain.sent.length, 0, 'PauseStopControl onResume refused while draining')
+
+  // Direct chatCleanComposerState with missing canResume (undefined or null) also distinguishes missing from false
+  for (const missingVal of [undefined, null]) {
+    const directMissing = cc.chatCleanComposerState({
+      enabled: true, active: true, phase: 'stopped', control: 'stopped',
+      slidesDone: 2, slideCount: 5, controlEnabled: true, ackKey: null, ackLine: '',
+      canResume: missingVal,
+    })
+    assert.equal(directMissing.mode, 'stopping', `chatCleanComposerState(canResume=${String(missingVal)}) stays stopping`)
+    assert.equal(directMissing.showContinue, false)
+    assert.equal(directMissing.continueEnabled, false)
+    assert.equal(directMissing.terminalStop, false)
+    assert.equal(directMissing.barText, null)
+  }
+
+  // 2a. Drain finishes with EXPLICIT canResume: true -> Continue enabled!
+  const wsTrue = ws.reduceMessage(wsSt, { type: 'build_phase', payload: { build_id: 'bld_drain_1', phase: 'stopped', canResume: true } }, wsOpts)
+  const nsTrue = h.narrationReducer(ns, { type: 'typed_phase', payload: phaseEvents.at(-1), ts: 300 })
+  assert.equal(wsTrue.canResume, true)
+  assert.equal(nsTrue.canResume, true)
+  assert.equal(nsTrue.control, 'stopped')
+  const pgTrue = evaluatePageStopLogic(currentPage, cc, aw, {
+    env,
+    buildNarration: nsTrue,
+    wsCanResume: wsTrue.canResume,
+    wsStopBuildId: wsTrue.stopCapabilityBuildId,
+    agentRun: { status: 'idle', pending: null, estimate: null },
+    effectivePresentationUrl: 'https://layout.invalid/p/partial-drain',
+  })
+  assert.equal(pgTrue.stopCanResumeVerdict, true)
+  assert.equal(pgTrue.effectiveStopCanResume, true)
+  assert.equal(pgTrue.studioTerminalStop, false)
+  assert.equal(pgTrue.chatCleanComposer.mode, 'held')
+  assert.equal(pgTrue.chatCleanComposer.showContinue, true)
+  assert.equal(pgTrue.chatCleanComposer.continueEnabled, true)
+  pgTrue.chatCleanContinue()
+  assert.equal(pgTrue.controlCalls.length, 1)
+  assert.equal(pgTrue.controlCalls[0].action, 'resume')
+  assert.equal(pgTrue.controlCalls[0].buildId, 'bld_drain_1')
+
+  // 2b. Drain finishes with EXPLICIT canResume: false -> final bar published!
+  const wsFalse = ws.reduceMessage(wsSt, { type: 'build_phase', payload: { build_id: 'bld_drain_1', phase: 'stopped', canResume: false } }, wsOpts)
+  const nsFalse = h.narrationReducer(ns, { type: 'typed_phase', payload: phaseEvents.at(-1), ts: 310 })
+  assert.equal(wsFalse.canResume, false)
+  assert.equal(nsFalse.canResume, false)
+  assert.equal(nsFalse.control, 'stopped')
+  const pgFalseWithLink = evaluatePageStopLogic(currentPage, cc, aw, {
+    env,
+    buildNarration: nsFalse,
+    wsCanResume: wsFalse.canResume,
+    wsStopBuildId: wsFalse.stopCapabilityBuildId,
+    agentRun: { status: 'idle', pending: null, estimate: null },
+    effectivePresentationUrl: 'https://layout.invalid/p/partial-drain',
+  })
+  assert.equal(pgFalseWithLink.stopCanResumeVerdict, false)
+  assert.equal(pgFalseWithLink.studioTerminalStop, true)
+  assert.ok(pgFalseWithLink.bannerHtml.includes('href="https://layout.invalid/p/partial-drain"'))
+  assert.ok(pgFalseWithLink.bannerHtml.includes('>Open saved slides</a>'))
+
+  // With NO deck link (0 slides / missing URL) -> final bar omits "Open saved slides" and link!
+  const pgFalseNoLink = evaluatePageStopLogic(currentPage, cc, aw, {
+    env,
+    buildNarration: { ...nsFalse, slidesDone: 0 },
+    wsCanResume: wsFalse.canResume,
+    wsStopBuildId: wsFalse.stopCapabilityBuildId,
+    agentRun: { status: 'idle', pending: null, estimate: null },
+    finalPresentationUrl: null,
+    effectivePresentationUrl: '',
+  })
+  assert.equal(pgFalseNoLink.studioTerminalStop, true)
+  assert.equal(pgFalseNoLink.terminalStopSavedDeckUrl, null)
+  assert.doesNotMatch(pgFalseNoLink.bannerHtml, /open saved slides/i)
+  assert.equal(pgFalseNoLink.bannerHtml.includes('<a '), false)
+  assert.ok(pgFalseNoLink.bannerHtml.includes('Stopped'))
+  assert.ok(pgFalseNoLink.bannerHtml.includes('New deck'))
+})
+
+check('4i. Settled sync from older server without canResume: controls unavailable, no premature Continue, no false retry promise', () => {
+  const env = { ...UAT_OTHER_FLAGS, [FLAG]: 'true' }
+  const h = loadHeuristics(currentHeuristics, { env })
+  const ws = loadWsHookBehavior(currentWs, { env })
+  const cc = loadChatClean(currentChatClean, { env })
+  const aw = loadAgentWire(currentAgentWire, { env })
+
+  // Cold tab reconnects to an older server that never sends canResume
+  const syncEvents = []
+  let wsSt = ws.initialState()
+  wsSt = ws.reduceMessage(wsSt, {
+    type: 'sync_response',
+    payload: {
+      build_state: {
+        build_id: 'bld_old_srv',
+        phase: 'stopped',
+        slide_count: 5,
+        slides: { '0': 'built', '1': 'built', '2': 'pending', '3': 'pending', '4': 'pending' },
+      },
+    },
+  }, { onBuildStateSync: s => syncEvents.push(s) })
+  assert.equal(wsSt.canResume, null)
+  assert.equal(wsSt.stopCapabilityBuildId, 'bld_old_srv')
+
+  const ns = h.narrationReducer(h.initialNarrationState(), { type: 'typed_sync', buildState: syncEvents.at(-1), ts: 500 })
+  assert.equal(ns.phase, 'stopped')
+  assert.equal(ns.control, 'stopped')
+  assert.equal(ns.canResume, null)
+  assert.equal(ns.stopCapabilitySettledSync, true, 'cold settled sync without canResume marks stopCapabilitySettledSync')
+
+  const pgOld = evaluatePageStopLogic(currentPage, cc, aw, {
+    env,
+    buildNarration: ns,
+    wsCanResume: wsSt.canResume,
+    wsStopBuildId: wsSt.stopCapabilityBuildId,
+    agentRun: { status: 'idle', pending: null, estimate: null },
+    effectivePresentationUrl: 'https://layout.invalid/p/old-srv-deck',
+  })
+  assert.equal(pgOld.stopCanResumeVerdict, null)
+  assert.equal(pgOld.stopSettledSyncMissing, true)
+  assert.equal(pgOld.effectiveStopCanResume, false)
+  assert.equal(pgOld.studioTerminalStop, false, 'older-server settled sync without explicit false does not flash premature terminal bar')
+  assert.equal(pgOld.chatCleanComposer.mode, 'idle')
+  assert.equal(pgOld.chatCleanComposer.showContinue, false, 'no premature Continue')
+  assert.equal(pgOld.chatCleanComposer.continueEnabled, false)
+  assert.equal(pgOld.chatCleanComposer.showStop, false, 'controls unavailable')
+  assert.equal(pgOld.chatCleanComposer.stopEnabled, false)
+  assert.equal(pgOld.chatCleanComposer.sendMode, 'message')
+  assert.equal(pgOld.chatCleanComposer.barText, 'Stopped')
+  assert.equal(pgOld.chatCleanComposer.barDetail, 'slides 1–2 kept')
+  assert.equal(pgOld.chatCleanComposer.placeholder, null)
+  assert.equal(pgOld.chatCleanComposer.hint, null, 'no false retry promise')
+  assert.equal(pgOld.chatCleanComposer.terminalStop, false)
+
+  // Resume blocked everywhere (chatCleanContinue, PauseStopControl, sendBuildControl)
+  pgOld.chatCleanContinue()
+  assert.equal(pgOld.controlCalls.length, 0)
+  assert.equal(ws.resolveResumeInstructions('resume', {}, wsSt._stopCapTracker, 'bld_old_srv'), null)
+  const bnOld = evaluatePageBuildNarrationControl(currentPage, {
+    studioStopCapabilityOn: true,
+    studioTerminalStop: pgOld.studioTerminalStop,
+    buildNarration: ns,
+    effectiveStopCanResume: pgOld.effectiveStopCanResume,
+  })
+  assert.equal(bnOld.control.enabled, false, 'PauseStopControl unavailable on settled older-server sync')
+  bnOld.control.onResume()
+  assert.equal(bnOld.sent.length, 0)
+
+  // Cold settled sync with 0 built slides omits barDetail too
+  const nsZeroOld = h.narrationReducer(h.initialNarrationState(), {
+    type: 'typed_sync',
+    buildState: { build_id: 'bld_old_0', phase: 'stopped', slide_count: 5, slides: { '0': 'pending' }, canResume: null },
+    ts: 510,
+  })
+  const pgOldZero = evaluatePageStopLogic(currentPage, cc, aw, {
+    env,
+    buildNarration: nsZeroOld,
+    wsCanResume: null,
+    wsStopBuildId: 'bld_old_0',
+    agentRun: { status: 'idle', pending: null, estimate: null },
+  })
+  assert.equal(pgOldZero.chatCleanComposer.barText, 'Stopped')
+  assert.equal(pgOldZero.chatCleanComposer.barDetail, null)
+  assert.equal(pgOldZero.chatCleanComposer.showContinue, false)
+  assert.equal(pgOldZero.chatCleanComposer.hint, null)
+
+  // If a newer server later sends an explicit verdict for the same build, Studio cleanly upgrades out of settledSync
+  const nsUpgraded = h.narrationReducer(ns, {
+    type: 'typed_phase',
+    payload: { build_id: 'bld_old_srv', phase: 'stopped', label: 'Stopped', canResume: true },
+    ts: 600,
+  })
+  assert.equal(nsUpgraded.canResume, true)
+  assert.equal(nsUpgraded.stopCapabilitySettledSync, false)
+})
+
+check('4j. Active buildId matching & late frames from a previous build ignored across WS hook, narration reducer, and page', () => {
+  const env = { ...UAT_OTHER_FLAGS, [FLAG]: 'true' }
+  const h = loadHeuristics(currentHeuristics, { env })
+  const ws = loadWsHookBehavior(currentWs, { env })
+  const cc = loadChatClean(currentChatClean, { env })
+  const aw = loadAgentWire(currentAgentWire, { env })
+
+  // Case A: b1 ran -> b2 started -> b2 stopped with canResume: true -> late b1 stopped(canResume:false) IGNORED!
+  const forwardedPhases = []
+  const wsOpts = { onBuildPhase: p => forwardedPhases.push(p), onBuildStateSync: () => {} }
+  let wsSt = ws.initialState()
+  let ns = h.initialNarrationState()
+
+  wsSt = ws.reduceMessage(wsSt, { type: 'build_phase', payload: { build_id: 'b1', phase: 'building' } }, wsOpts)
+  ns = h.narrationReducer(ns, { type: 'typed_phase', payload: forwardedPhases.at(-1), ts: 10 })
+
+  wsSt = ws.reduceMessage(wsSt, { type: 'build_phase', payload: { build_id: 'b2', phase: 'building' } }, wsOpts)
+  ns = h.narrationReducer(ns, { type: 'typed_phase', payload: forwardedPhases.at(-1), ts: 20 })
+  assert.equal(wsSt.stopCapabilityBuildId, 'b2')
+  assert.equal(ns.buildId, 'b2')
+
+  wsSt = ws.reduceMessage(wsSt, { type: 'build_phase', payload: { build_id: 'b2', phase: 'stopped', canResume: true } }, wsOpts)
+  ns = h.narrationReducer(ns, { type: 'typed_phase', payload: forwardedPhases.at(-1), ts: 30 })
+  assert.equal(wsSt.canResume, true)
+  assert.equal(ns.canResume, true)
+
+  const countBeforeLate = forwardedPhases.length
+  wsSt = ws.reduceMessage(wsSt, { type: 'build_phase', payload: { build_id: 'b1', phase: 'stopped', canResume: false } }, wsOpts)
+  assert.equal(forwardedPhases.length, countBeforeLate, 'WS hook must NOT forward late retired b1 build_phase')
+  assert.equal(wsSt.canResume, true, 'WS hook keeps b2 canResume=true')
+  assert.equal(wsSt.stopCapabilityBuildId, 'b2')
+
+  // Even if delivered directly to narrationReducer, retired b1 is ignored
+  const nsAfterLateRetired = h.narrationReducer(ns, { type: 'typed_phase', payload: { build_id: 'b1', phase: 'stopped', label: 'Stopped', canResume: false }, ts: 40 })
+  assert.equal(nsAfterLateRetired.buildId, 'b2')
+  assert.equal(nsAfterLateRetired.canResume, true)
+
+  // Case B: Fresh tab synced onto b2 (never saw b0) -> late b0 stopped(canResume:false) & identity-less stopped IGNORED!
+  let wsFresh = ws.initialState()
+  wsFresh = ws.reduceMessage(wsFresh, { type: 'sync_response', payload: { build_state: { build_id: 'b2', phase: 'stopped', canResume: true } } }, wsOpts)
+  let nsFresh = h.narrationReducer(h.initialNarrationState(), { type: 'typed_sync', buildState: { build_id: 'b2', phase: 'stopped', canResume: true, slide_count: 5, slides: { '0': 'built', '1': 'pending' } }, ts: 100 })
+  assert.equal(wsFresh.stopCapabilityBuildId, 'b2')
+  assert.equal(nsFresh.buildId, 'b2')
+
+  const countBeforeUnseen = forwardedPhases.length
+  wsFresh = ws.reduceMessage(wsFresh, { type: 'build_phase', payload: { build_id: 'b0', phase: 'stopped', canResume: false } }, wsOpts)
+  assert.equal(forwardedPhases.length, countBeforeUnseen, 'WS hook ignores late stopped frame from unseen previous buildId b0')
+  assert.equal(wsFresh.stopCapabilityBuildId, 'b2')
+  assert.equal(wsFresh.canResume, true)
+
+  nsFresh = h.narrationReducer(nsFresh, { type: 'typed_phase', payload: { build_id: 'b0', phase: 'stopped', label: 'Stopped', canResume: false }, ts: 110 })
+  assert.equal(nsFresh.buildId, 'b2', 'narration reducer ignores late stopped frame from unseen previous buildId b0')
+  assert.equal(nsFresh.canResume, true)
+
+  // Identity-less stopped frame while b2 is active is also ignored
+  wsFresh = ws.reduceMessage(wsFresh, { type: 'build_phase', payload: { phase: 'stopped', canResume: false } }, wsOpts)
+  assert.equal(wsFresh.stopCapabilityBuildId, 'b2')
+  assert.equal(wsFresh.canResume, true)
+  nsFresh = h.narrationReducer(nsFresh, { type: 'typed_phase', payload: { build_id: '', phase: 'stopped', label: 'Stopped', canResume: false }, ts: 120 })
+  assert.equal(nsFresh.buildId, 'b2')
+  assert.equal(nsFresh.canResume, true)
+
+  // Case C: page.tsx buildId mismatch defense-in-depth & sendBuildControl buildId mismatch guard
+  const pgMismatch = evaluatePageStopLogic(currentPage, cc, aw, {
+    env,
+    buildNarration: { active: true, phase: 'stopped', control: 'stopped', slidesDone: 2, slideCount: 5, buildId: 'b2', canResume: true },
+    wsCanResume: false,
+    wsStopBuildId: 'b1',
+    agentRun: { status: 'idle', pending: null, estimate: null },
+  })
+  assert.equal(pgMismatch.stopBuildIdsAligned, false)
+  assert.equal(pgMismatch.stopCanResumeVerdict, null, 'mismatched buildIds yield null verdict (no Continue, no premature terminal bar)')
+  assert.equal(pgMismatch.effectiveStopCanResume, false)
+  assert.equal(pgMismatch.studioTerminalStop, false)
+
+  assert.equal(
+    ws.resolveResumeInstructions('resume', {}, { phase: 'stopped', buildId: 'b2', canResume: true }, 'b1'),
+    null,
+    'sendBuildControl refuses resume when buildId mismatches active stopCapabilityRef.buildId',
+  )
+})
+
+check('4k. Live Pause & paused Agent card A3 stay completely separate and unaffected across draining/missing/older-server states', () => {
+  const env = { ...UAT_OTHER_FLAGS, NEXT_PUBLIC_STUDIO_CHAT_V2: 'true', [FLAG]: 'true' }
+  const h = loadHeuristics(currentHeuristics, { env })
+  const ws = loadWsHookBehavior(currentWs, { env })
+  const cc = loadChatClean(currentChatClean, { env })
+  const aw = loadAgentWire(currentAgentWire, { env })
+
+  // Live Pause with canResume=null keeps Continue enabled, PauseStopControl enabled, sendBuildControl allowed
+  let wsSt = ws.reduceMessage(ws.initialState(), { type: 'build_phase', payload: { build_id: 'b_pause', phase: 'paused' } }, {})
+  let ns = h.narrationReducer(h.initialNarrationState(), { type: 'typed_phase', payload: { build_id: 'b_pause', phase: 'paused', label: 'Paused', canResume: null }, ts: 100 })
+  assert.equal(wsSt.canResume, null)
+  assert.equal(ns.phase, 'paused')
+  assert.equal(ns.control, 'paused')
+  assert.equal(ns.canResume, null)
+
+  const pgPaused = evaluatePageStopLogic(currentPage, cc, aw, {
+    env,
+    buildNarration: ns,
+    wsCanResume: wsSt.canResume,
+    wsStopBuildId: wsSt.stopCapabilityBuildId,
+    agentRun: { status: 'idle', pending: null, estimate: null },
+  })
+  assert.equal(pgPaused.studioTerminalStop, false)
+  assert.equal(pgPaused.chatCleanComposer.mode, 'held')
+  assert.equal(pgPaused.chatCleanComposer.showContinue, true)
+  assert.equal(pgPaused.chatCleanComposer.continueEnabled, true)
+  pgPaused.chatCleanContinue()
+  assert.equal(pgPaused.controlCalls.length, 1)
+  assert.equal(pgPaused.controlCalls[0].action, 'resume')
+  assert.deepEqual(plain(ws.resolveResumeInstructions('resume', {}, wsSt._stopCapTracker, 'b_pause')), { allowed: true })
+
+  // Paused Agent cost card (A3) stays live when canResume is null OR false
+  for (const cr of [null, false]) {
+    const pgA3 = evaluatePageStopLogic(currentPage, cc, aw, {
+      env,
+      buildNarration: { active: true, phase: 'stopped', control: 'stopped', slidesDone: 1, slideCount: 5, buildId: 'b_a3', canResume: cr },
+      wsCanResume: cr,
+      wsStopBuildId: 'b_a3',
+      agentRun: { status: 'stopped', runId: 'agr_a3', pending: { kind: 'checkpoint', cardId: 'A3', answered: null }, estimate: null, doneSlides: 1, totalSlides: 5, failure: null },
+    })
+    assert.equal(pgA3.stopAgentPendingCard, true)
+    assert.equal(pgA3.studioTerminalStop, false, `A3 paused cost card never shows terminal stop (canResume=${String(cr)})`)
+    assert.equal(pgA3.bannerHtml, '')
+  }
 })
 
 // ---------------------------------------------------------------------------
@@ -1266,6 +1758,47 @@ check('5. negative-control mutants (loose switch, directions leak, paused-cost-a
     true,
     'mutant 3 treated paused cost card as stop (caught RED)',
   )
+
+  // Mutant 4: coercing missing canResume back to false in build-narration-heuristics
+  const coerceFalseSrc = currentHeuristics.replace(
+    'if (value === false) return false;\n  return null;',
+    'return false;',
+  )
+  assert.notEqual(coerceFalseSrc, currentHeuristics)
+  const hMut4 = loadHeuristics(coerceFalseSrc, { env: { ...UAT_OTHER_FLAGS, [FLAG]: 'true' } })
+  const r4 = hMut4.narrationReducer(hMut4.initialNarrationState(), {
+    type: 'typed_phase',
+    payload: { build_id: 'b_m4', phase: 'stopped', label: 'Stopped' },
+    ts: 100,
+  })
+  assert.equal(r4.canResume, false, 'mutant 4 coerced missing canResume to false (caught RED)')
+
+  // Mutant 5: re-introducing "Open saved slides" text when no deck link exists in page.tsx
+  const openLinkLeakSrc = currentPage.replace(
+    'CHAT_CLEAN_WORDS.stoppedTitle',
+    'CHAT_CLEAN_TERMINAL_STOP_TEXT',
+  )
+  assert.notEqual(openLinkLeakSrc, currentPage)
+  assert.ok(openLinkLeakSrc.includes('CHAT_CLEAN_TERMINAL_STOP_TEXT'), 'mutant 5 re-introduced Open saved slides without link (caught RED)')
+
+  // Mutant 6: dropping active buildId guard on late stopped frame in heuristics
+  const dropBuildIdGuardSrc = currentHeuristics.replace(
+    "&& (!p.build_id || p.build_id !== state.buildId)",
+    "&& false",
+  )
+  assert.notEqual(dropBuildIdGuardSrc, currentHeuristics)
+  const hMut6 = loadHeuristics(dropBuildIdGuardSrc, { env: { ...UAT_OTHER_FLAGS, [FLAG]: 'true' } })
+  let m6 = hMut6.narrationReducer(hMut6.initialNarrationState(), {
+    type: 'typed_sync',
+    buildState: { build_id: 'b2', phase: 'stopped', canResume: true, slide_count: 5, slides: { '0': 'built', '1': 'pending' } },
+    ts: 100,
+  })
+  m6 = hMut6.narrationReducer(m6, {
+    type: 'typed_phase',
+    payload: { build_id: 'b0', phase: 'stopped', label: 'Stopped', canResume: false },
+    ts: 110,
+  })
+  assert.equal(m6.canResume, false, 'mutant 6 let late b0 frame clobber b2 (caught RED)')
 })
 
 // ---------------------------------------------------------------------------

@@ -48,22 +48,22 @@ export const STOP_CAPABILITY_057_SCOPE_FILES = new Set([
 export const STOP_CAPABILITY_057_PAIRS = {
   "app/builder/page.tsx": [
     [
-      "    canResume: wsCanResume,\n",
+      "    canResume: wsCanResume,\n    stopCapabilityBuildId: wsStopBuildId,\n",
       "",
       "page.tsx:057-hunk-1"
     ],
     [
-      "  const studioStopCapabilityOn = process.env.NEXT_PUBLIC_STUDIO_STOP_CAPABILITY === 'true'\n  const stopAgentPendingCard = studioStopCapabilityOn && agentHasUnresolvedCard(agentRun)\n  const stopAgentTerminal = studioStopCapabilityOn && agentTerminalStop(agentRun)\n  const effectiveStopCanResume = studioStopCapabilityOn\n    ? (buildNarration.canResume === true && wsCanResume === true && !stopAgentTerminal && !stopAgentPendingCard)\n    : false\n  const chatCleanComposer = chatCleanComposerState({\n    enabled: chatCleanOn, active: buildNarration.active, phase: buildNarration.phase, control: buildNarration.control, slidesDone: buildNarration.slidesDone, slideCount: buildNarration.slideCount, controlEnabled: features.buildControlEnabled, ackKey: chatCleanNotes.ack.key, ackLine: chatCleanNotes.ack.line,\n    ...(studioStopCapabilityOn ? { canResume: effectiveStopCanResume, agentPendingCard: stopAgentPendingCard, agentStopped: stopAgentTerminal } : {}),\n  }) // CHAT-CLEAN",
+      "  const studioStopCapabilityOn = process.env.NEXT_PUBLIC_STUDIO_STOP_CAPABILITY === 'true'\n  const stopAgentPendingCard = studioStopCapabilityOn && agentHasUnresolvedCard(agentRun)\n  const stopAgentTerminal = studioStopCapabilityOn && agentTerminalStop(agentRun)\n  const stopBuildIdsAligned = !buildNarration.buildId || !wsStopBuildId || buildNarration.buildId === wsStopBuildId\n  const stopCanResumeVerdict: boolean | null = !studioStopCapabilityOn\n    ? null\n    : stopAgentPendingCard\n      ? null\n      : stopAgentTerminal\n        ? false\n        : !stopBuildIdsAligned\n          ? null\n          : typeof buildNarration.canResume === 'boolean' && typeof wsCanResume === 'boolean'\n            ? (buildNarration.canResume === true && wsCanResume === true)\n            : null\n  const effectiveStopCanResume = studioStopCapabilityOn && stopCanResumeVerdict === true\n  const stopSettledSyncMissing = studioStopCapabilityOn && stopCanResumeVerdict === null && buildNarration.stopCapabilitySettledSync === true\n  const rawTerminalDeckUrl = (!isBlankPresentation && finalPresentationUrl)\n    || (effectivePresentationUrl && !isBlankPresentation && (activeVersion === 'final' || buildNarration.slidesDone > 0 || (agentRun.failure?.slidesKept ?? 0) > 0 || (agentRun.doneSlides ?? 0) > 0) ? effectivePresentationUrl : null)\n  const terminalStopSavedDeckUrl = typeof rawTerminalDeckUrl === 'string' && /^(https?:\\/\\/|\\/)/.test(rawTerminalDeckUrl.trim()) ? rawTerminalDeckUrl.trim() : null\n  const chatCleanComposer = chatCleanComposerState({\n    enabled: chatCleanOn, active: buildNarration.active, phase: buildNarration.phase, control: buildNarration.control, slidesDone: buildNarration.slidesDone, slideCount: buildNarration.slideCount, controlEnabled: features.buildControlEnabled, ackKey: chatCleanNotes.ack.key, ackLine: chatCleanNotes.ack.line,\n    ...(studioStopCapabilityOn ? { canResume: stopCanResumeVerdict, stopSettledSync: stopSettledSyncMissing, hasSavedDeck: Boolean(terminalStopSavedDeckUrl), agentPendingCard: stopAgentPendingCard, agentStopped: stopAgentTerminal } : {}),\n  }) // CHAT-CLEAN",
       "  const chatCleanComposer = chatCleanComposerState({ enabled: chatCleanOn, active: buildNarration.active, phase: buildNarration.phase, control: buildNarration.control, slidesDone: buildNarration.slidesDone, slideCount: buildNarration.slideCount, controlEnabled: features.buildControlEnabled, ackKey: chatCleanNotes.ack.key, ackLine: chatCleanNotes.ack.line }) // CHAT-CLEAN",
       "page.tsx:057-hunk-2"
     ],
     [
-      "  const chatCleanContinue = () => { if (studioStopCapabilityOn && (buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume) return; const requestId = sendBuildControl('resume', buildNarration.buildId ?? undefined); if (requestId) markNarrationControl('resume_requested', buildNarration.buildId, requestId) } // CHAT-CLEAN: Continue = resume as planned (the draft stays in the box)\n  const chatCleanSendDirections = () => { if (studioStopCapabilityOn) return; const text = chatCleanInstructions(inputMessage); if (!text || chatCleanComposer.sendMode !== 'instructions') return; flowBus.instructions = text; const requestId = sendBuildControl('resume', buildNarration.buildId ?? undefined); flowBus.instructions = undefined; if (!requestId) { toast({ title: \"Couldn't send your directions\", description: 'Director did not take the request. Your draft is still in the box.' }); return } markNarrationControl('resume_requested', buildNarration.buildId, requestId); chatCleanNotes.addDirections(text); setInputMessage('') } // CHAT-CLEAN: Send with a draft while held ALWAYS goes as build_control resume {instructions} (Director !564: a plain message after a stop never rebuilds); the bus hands the text to this one request, as the flow hook does\n  const studioTerminalStop = studioStopCapabilityOn && !stopAgentPendingCard && (\n    stopAgentTerminal\n    || chatCleanComposer.terminalStop === true\n    || (buildNarration.active && (buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume)\n  )\n  const rawTerminalDeckUrl = finalPresentationUrl\n    || (effectivePresentationUrl && !isBlankPresentation && (activeVersion === 'final' || buildNarration.slidesDone > 0 || (agentRun.failure?.slidesKept ?? 0) > 0 || (agentRun.doneSlides ?? 0) > 0) ? effectivePresentationUrl : null)\n  const terminalStopSavedDeckUrl = typeof rawTerminalDeckUrl === 'string' && /^(https?:\\/\\/|\\/)/.test(rawTerminalDeckUrl) ? rawTerminalDeckUrl : null",
+      "  const chatCleanContinue = () => { if (studioStopCapabilityOn && (buildNarration.phase === 'stopped' || buildNarration.control === 'stopped' || buildNarration.control === 'stop_requested') && !effectiveStopCanResume) return; const requestId = sendBuildControl('resume', buildNarration.buildId ?? undefined); if (requestId) markNarrationControl('resume_requested', buildNarration.buildId, requestId) } // CHAT-CLEAN: Continue = resume as planned (the draft stays in the box)\n  const chatCleanSendDirections = () => { if (studioStopCapabilityOn) return; const text = chatCleanInstructions(inputMessage); if (!text || chatCleanComposer.sendMode !== 'instructions') return; flowBus.instructions = text; const requestId = sendBuildControl('resume', buildNarration.buildId ?? undefined); flowBus.instructions = undefined; if (!requestId) { toast({ title: \"Couldn't send your directions\", description: 'Director did not take the request. Your draft is still in the box.' }); return } markNarrationControl('resume_requested', buildNarration.buildId, requestId); chatCleanNotes.addDirections(text); setInputMessage('') } // CHAT-CLEAN: Send with a draft while held ALWAYS goes as build_control resume {instructions} (Director !564: a plain message after a stop never rebuilds); the bus hands the text to this one request, as the flow hook does\n  const studioTerminalStop = studioStopCapabilityOn && !stopAgentPendingCard && (\n    stopAgentTerminal\n    || chatCleanComposer.terminalStop === true\n    || (buildNarration.active && (buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && stopCanResumeVerdict === false)\n  )",
       "  const chatCleanContinue = () => { const requestId = sendBuildControl('resume', buildNarration.buildId ?? undefined); if (requestId) markNarrationControl('resume_requested', buildNarration.buildId, requestId) } // CHAT-CLEAN: Continue = resume as planned (the draft stays in the box)\n  const chatCleanSendDirections = () => { const text = chatCleanInstructions(inputMessage); if (!text || chatCleanComposer.sendMode !== 'instructions') return; flowBus.instructions = text; const requestId = sendBuildControl('resume', buildNarration.buildId ?? undefined); flowBus.instructions = undefined; if (!requestId) { toast({ title: \"Couldn't send your directions\", description: 'Director did not take the request. Your draft is still in the box.' }); return } markNarrationControl('resume_requested', buildNarration.buildId, requestId); chatCleanNotes.addDirections(text); setInputMessage('') } // CHAT-CLEAN: Send with a draft while held ALWAYS goes as build_control resume {instructions} (Director !564: a plain message after a stop never rebuilds); the bus hands the text to this one request, as the flow hook does",
       "page.tsx:057-hunk-3"
     ],
     [
-      "                      {STUDIO_AGENT_MODE_ENABLED && agentRun.status !== 'idle' ? <div ref={agentCardsRef} className=\"space-y-4\"><AgentRunCards state={agentRun} onAnswer={answer => { answerAgentCard(agentRun, answer, sendAgentAnswer, dispatchAgentRun, () => toast(AGENT_WIRE_COPY.answerNotSent)) }} onControl={action => { if (studioStopCapabilityOn && action === 'resume' && (stopAgentTerminal || agentRun.status === 'stopped' || ((buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume))) return; const requestId = sendBuildControl(action, buildNarration.buildId ?? undefined); if (requestId) markNarrationControl(AGENT_WIRE_CONTROL_MARK[action], buildNarration.buildId, requestId); else toast(AGENT_WIRE_COPY.controlNotSent(action)) }} /></div> : null}{/* AGENT-MODE-WIRE (NEXT_PUBLIC_AGENT_MODE and NEXT_PUBLIC_STUDIO_V4_SHELL): the estimate, run and A3 / A4 / A6 cards, in the chat after the messages; a card is answered only by a click, and the answer goes out only on the live socket; off, null */}",
+      "                      {STUDIO_AGENT_MODE_ENABLED && agentRun.status !== 'idle' ? <div ref={agentCardsRef} className=\"space-y-4\"><AgentRunCards state={agentRun} onAnswer={answer => { answerAgentCard(agentRun, answer, sendAgentAnswer, dispatchAgentRun, () => toast(AGENT_WIRE_COPY.answerNotSent)) }} onControl={action => { if (studioStopCapabilityOn && action === 'resume' && (stopAgentTerminal || agentRun.status === 'stopped' || ((buildNarration.phase === 'stopped' || buildNarration.control === 'stopped' || buildNarration.control === 'stop_requested') && !effectiveStopCanResume))) return; const requestId = sendBuildControl(action, buildNarration.buildId ?? undefined); if (requestId) markNarrationControl(AGENT_WIRE_CONTROL_MARK[action], buildNarration.buildId, requestId); else toast(AGENT_WIRE_COPY.controlNotSent(action)) }} /></div> : null}{/* AGENT-MODE-WIRE (NEXT_PUBLIC_AGENT_MODE and NEXT_PUBLIC_STUDIO_V4_SHELL): the estimate, run and A3 / A4 / A6 cards, in the chat after the messages; a card is answered only by a click, and the answer goes out only on the live socket; off, null */}",
       "                      {STUDIO_AGENT_MODE_ENABLED && agentRun.status !== 'idle' ? <div ref={agentCardsRef} className=\"space-y-4\"><AgentRunCards state={agentRun} onAnswer={answer => { answerAgentCard(agentRun, answer, sendAgentAnswer, dispatchAgentRun, () => toast(AGENT_WIRE_COPY.answerNotSent)) }} onControl={action => { const requestId = sendBuildControl(action, buildNarration.buildId ?? undefined); if (requestId) markNarrationControl(AGENT_WIRE_CONTROL_MARK[action], buildNarration.buildId, requestId); else toast(AGENT_WIRE_COPY.controlNotSent(action)) }} /></div> : null}{/* AGENT-MODE-WIRE (NEXT_PUBLIC_AGENT_MODE and NEXT_PUBLIC_STUDIO_V4_SHELL): the estimate, run and A3 / A4 / A6 cards, in the chat after the messages; a card is answered only by a click, and the answer goes out only on the live socket; off, null */}",
       "page.tsx:057-hunk-4"
     ],
@@ -73,22 +73,22 @@ export const STOP_CAPABILITY_057_PAIRS = {
       "page.tsx:057-hunk-5"
     ],
     [
-      "                  {studioTerminalStop ? (\n                    <div data-studio-chat-clean-bar=\"held\" data-studio-stop-terminal=\"true\" role=\"status\" aria-live=\"polite\" className=\"flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/40 px-3 py-2 text-xs\">\n                      <span>\n                        {terminalStopSavedDeckUrl ? (\n                          <>Stopped. <a href={terminalStopSavedDeckUrl} target=\"_blank\" rel=\"noopener noreferrer\" data-studio-stop-saved-slides=\"true\" className=\"underline underline-offset-2\">Open saved slides</a> or start a new deck.</>\n                        ) : (\n                          CHAT_CLEAN_TERMINAL_STOP_TEXT\n                        )}\n                      </span>\n                      <button type=\"button\" onClick={handleNewChatWrapped} data-studio-stop-new-deck=\"true\" className=\"rounded-md border border-border bg-card px-2 py-1 text-xs font-medium hover:bg-muted\">\n                        New deck\n                      </button>\n                    </div>\n                  ) : chatCleanOn ? <StudioChatCleanBar composer={chatCleanComposer} onContinue={chatCleanContinue} /> : null}{/* CHAT-CLEAN: the slim \"Stopped at slide N · slides 1–N kept · Continue\" bar above the composer while the build is held (the flow bar above it is hidden by the stylesheet); off, null */}",
+      "                  {studioTerminalStop ? (\n                    <div data-studio-chat-clean-bar=\"held\" data-studio-stop-terminal=\"true\" role=\"status\" aria-live=\"polite\" className=\"flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/40 px-3 py-2 text-xs\">\n                      <span>\n                        {terminalStopSavedDeckUrl ? (\n                          <>Stopped. <a href={terminalStopSavedDeckUrl} target=\"_blank\" rel=\"noopener noreferrer\" data-studio-stop-saved-slides=\"true\" className=\"underline underline-offset-2\">Open saved slides</a> or start a new deck.</>\n                        ) : (\n                          CHAT_CLEAN_WORDS.stoppedTitle\n                        )}\n                      </span>\n                      <button type=\"button\" onClick={handleNewChatWrapped} data-studio-stop-new-deck=\"true\" className=\"rounded-md border border-border bg-card px-2 py-1 text-xs font-medium hover:bg-muted\">\n                        New deck\n                      </button>\n                    </div>\n                  ) : chatCleanOn ? <StudioChatCleanBar composer={chatCleanComposer} onContinue={chatCleanContinue} /> : null}{/* CHAT-CLEAN: the slim \"Stopped at slide N · slides 1–N kept · Continue\" bar above the composer while the build is held (the flow bar above it is hidden by the stylesheet); off, null */}",
       "                  {chatCleanOn ? <StudioChatCleanBar composer={chatCleanComposer} onContinue={chatCleanContinue} /> : null}{/* CHAT-CLEAN: the slim \"Stopped at slide N · slides 1–N kept · Continue\" bar above the composer while the build is held (the flow bar above it is hidden by the stylesheet); off, null */}",
       "page.tsx:057-hunk-6"
     ],
     [
-      "                      enabled: features.buildControlEnabled && !(studioStopCapabilityOn && (studioTerminalStop || ((buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume))),",
+      "                      enabled: features.buildControlEnabled && !(studioStopCapabilityOn && (studioTerminalStop || (buildNarration.control !== 'stop_requested' && (buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume))),",
       "                      enabled: features.buildControlEnabled,",
       "page.tsx:057-hunk-7"
     ],
     [
-      "                        if (studioStopCapabilityOn && (studioTerminalStop || ((buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') && !effectiveStopCanResume))) return\n",
+      "                        if (studioStopCapabilityOn && (studioTerminalStop || ((buildNarration.phase === 'stopped' || buildNarration.control === 'stopped' || buildNarration.control === 'stop_requested') && !effectiveStopCanResume))) return\n",
       "",
       "page.tsx:057-hunk-8"
     ],
     [
-      "import { CHAT_CLEAN_TERMINAL_STOP_TEXT, STUDIO_CHAT_CLEAN_ENABLED, chatCleanComposerState, chatCleanInstructions, chatCleanRootAttributes } from '@/lib/studio-chat-clean' // CHAT-CLEAN: placed here with the flow import, after the Builder's runners, for the same older proof",
+      "import { CHAT_CLEAN_WORDS, STUDIO_CHAT_CLEAN_ENABLED, chatCleanComposerState, chatCleanInstructions, chatCleanRootAttributes } from '@/lib/studio-chat-clean' // CHAT-CLEAN: placed here with the flow import, after the Builder's runners, for the same older proof",
       "import { STUDIO_CHAT_CLEAN_ENABLED, chatCleanComposerState, chatCleanInstructions, chatCleanRootAttributes } from '@/lib/studio-chat-clean' // CHAT-CLEAN: placed here with the flow import, after the Builder's runners, for the same older proof",
       "page.tsx:057-hunk-9"
     ],
@@ -131,47 +131,52 @@ export const STOP_CAPABILITY_057_PAIRS = {
   ],
   "hooks/use-deckster-websocket-v2.ts": [
     [
-      "  /** Piece 057 (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY): verified stop-resume capability; defaults false. */\n  canResume?: boolean;\n",
+      "  /** Piece 057 (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY): tri-state stop-resume capability (true/false/null=missing); omitted when OFF. */\n  canResume?: boolean | null;\n  /** Piece 057: active buildId associated with canResume; omitted when OFF. */\n  stopCapabilityBuildId?: string | null;\n",
       "",
       "use-deckster-websocket-v2.ts:057-hunk-1"
     ],
     [
-      "function isStudioStopCapabilityEnabled(): boolean {\n  try {\n    return process.env.NEXT_PUBLIC_STUDIO_STOP_CAPABILITY === 'true';\n  } catch {\n    return false;\n  }\n}\n\n",
+      "function isStudioStopCapabilityEnabled(): boolean {\n  try {\n    return process.env.NEXT_PUBLIC_STUDIO_STOP_CAPABILITY === 'true';\n  } catch {\n    return false;\n  }\n}\n\ntype StopCapabilityCanResume = boolean | null;\n\ninterface StopCapabilityTracker {\n  phase: string | null;\n  buildId: string | null;\n  retiredBuildIds: string[];\n  canResume: StopCapabilityCanResume;\n}\n\nfunction initialStopCapabilityTracker(): StopCapabilityTracker {\n  return { phase: null, buildId: null, retiredBuildIds: [], canResume: null };\n}\n\nfunction parseStopCanResume(phase: unknown, value: unknown): StopCapabilityCanResume {\n  if (phase !== 'stopped') return null;\n  if (value === true) return true;\n  if (value === false) return false;\n  return null;\n}\n\nfunction reduceStopCapabilityFrame(\n  prev: StopCapabilityTracker,\n  frame: {\n    source: 'build_phase' | 'sync_response';\n    phase: string | null;\n    buildId: string | null;\n    canResume: unknown;\n  },\n): { accepted: boolean; next: StopCapabilityTracker } {\n  const incomingBuildId = typeof frame.buildId === 'string' && frame.buildId.length > 0 ? frame.buildId : null;\n  if (incomingBuildId && prev.retiredBuildIds.includes(incomingBuildId)) {\n    return { accepted: false, next: prev };\n  }\n  if (\n    frame.source === 'build_phase'\n    && frame.phase === 'stopped'\n    && prev.buildId\n    && (!incomingBuildId || incomingBuildId !== prev.buildId)\n  ) {\n    return { accepted: false, next: prev };\n  }\n  if (frame.source === 'sync_response' && frame.phase === null) {\n    const retiredBuildIds = prev.buildId\n      ? [...prev.retiredBuildIds.filter((id) => id !== prev.buildId), prev.buildId].slice(-16)\n      : prev.retiredBuildIds;\n    return {\n      accepted: true,\n      next: { phase: null, buildId: null, retiredBuildIds, canResume: null },\n    };\n  }\n  let retiredBuildIds = prev.retiredBuildIds;\n  let buildId = prev.buildId;\n  if (incomingBuildId && prev.buildId && incomingBuildId !== prev.buildId) {\n    retiredBuildIds = [...prev.retiredBuildIds.filter((id) => id !== prev.buildId), prev.buildId].slice(-16);\n    buildId = incomingBuildId;\n  } else if (incomingBuildId) {\n    buildId = incomingBuildId;\n  }\n  const canResume = parseStopCanResume(frame.phase, frame.canResume);\n  return {\n    accepted: true,\n    next: { phase: frame.phase, buildId, retiredBuildIds, canResume },\n  };\n}\n\n",
       "",
       "use-deckster-websocket-v2.ts:057-hunk-2"
     ],
     [
-      "        ...(isStudioStopCapabilityEnabled() ? { canResume: false } : {}),\n",
+      "        ...(isStudioStopCapabilityEnabled() ? { canResume: null, stopCapabilityBuildId: null } : {}),\n",
       "",
       "use-deckster-websocket-v2.ts:057-hunk-3"
     ],
     [
-      "      templateIngestJobId: null,\n      ...(isStudioStopCapabilityEnabled() ? { canResume: false } : {}),\n    };",
+      "      templateIngestJobId: null,\n      ...(isStudioStopCapabilityEnabled() ? { canResume: null, stopCapabilityBuildId: null } : {}),\n    };",
       "      templateIngestJobId: null,\n    };",
       "use-deckster-websocket-v2.ts:057-hunk-4"
     ],
     [
-      "  const stopCapabilityRef = useRef<{ phase: string | null; canResume: boolean }>({ phase: null, canResume: false });\n",
+      "  const stopCapabilityRef = useRef<StopCapabilityTracker>(initialStopCapabilityTracker());\n",
       "",
       "use-deckster-websocket-v2.ts:057-hunk-5"
     ],
     [
-      "                  if (isStudioStopCapabilityEnabled()) {\n                    const syncStopState = (message.payload as { build_state?: { phase?: unknown; canResume?: unknown } | null } | null | undefined)?.build_state;\n                    const syncPhase = syncStopState && typeof syncStopState === 'object' && typeof syncStopState.phase === 'string' ? syncStopState.phase : null;\n                    const syncCanResume = Boolean(syncPhase === 'stopped' && syncStopState?.canResume === true);\n                    stopCapabilityRef.current = { phase: syncPhase, canResume: syncCanResume };\n                    newState.canResume = syncCanResume;\n                  }\n",
+      "            let stopCapFrameUpdate: { accepted: boolean; next: StopCapabilityTracker } | null = null;\n            if (isStudioStopCapabilityEnabled() && isCurrentSocket() && (!message.session_id || message.session_id === sessionIdRef.current)) {\n              if (message.type === 'build_phase') {\n                const bp = message.payload as { build_id?: unknown; phase?: unknown; canResume?: unknown } | null | undefined;\n                const bpPhase = bp && typeof bp.phase === 'string' ? bp.phase : null;\n                const bpBuildId = bp && typeof bp.build_id === 'string' ? bp.build_id : null;\n                stopCapFrameUpdate = reduceStopCapabilityFrame(stopCapabilityRef.current, {\n                  source: 'build_phase',\n                  phase: bpPhase,\n                  buildId: bpBuildId,\n                  canResume: bp?.canResume,\n                });\n                if (stopCapFrameUpdate.accepted) {\n                  stopCapabilityRef.current = stopCapFrameUpdate.next;\n                }\n              } else if (message.type === 'sync_response') {\n                const syncStopState = (message.payload as { build_state?: { build_id?: unknown; phase?: unknown; canResume?: unknown } | null } | null | undefined)?.build_state;\n                const syncPhase = syncStopState && typeof syncStopState === 'object' && typeof syncStopState.phase === 'string' && syncStopState.phase.length > 0 ? syncStopState.phase : null;\n                const syncBuildId = syncStopState && typeof syncStopState === 'object' && typeof syncStopState.build_id === 'string' ? syncStopState.build_id : null;\n                stopCapFrameUpdate = reduceStopCapabilityFrame(stopCapabilityRef.current, {\n                  source: 'sync_response',\n                  phase: syncPhase,\n                  buildId: syncBuildId,\n                  canResume: syncStopState?.canResume,\n                });\n                if (stopCapFrameUpdate.accepted) {\n                  stopCapabilityRef.current = stopCapFrameUpdate.next;\n                }\n              } else if (message.type === 'presentation_url' && guardedMessage.ingress?.status === 'allowed' && stopCapabilityRef.current.phase !== 'stopped') {\n                stopCapabilityRef.current = { ...stopCapabilityRef.current, phase: 'complete', canResume: null };\n                stopCapFrameUpdate = { accepted: true, next: stopCapabilityRef.current };\n              }\n            }\n\n",
       "",
+      "use-deckster-websocket-v2.ts:057-hunk-6a"
+    ],
+    [
+      "                  if (stopCapFrameUpdate?.accepted) {\n                    newState.canResume = stopCapFrameUpdate.next.canResume;\n                    newState.stopCapabilityBuildId = stopCapFrameUpdate.next.buildId;\n                  }\n                  break;\n\n                case 'presentation_url':",
+      "                  break;\n\n                case 'presentation_url':",
       "use-deckster-websocket-v2.ts:057-hunk-6"
     ],
     [
-      "                  if (isStudioStopCapabilityEnabled() && stopCapabilityRef.current.phase !== 'stopped') {\n                    stopCapabilityRef.current = { phase: 'complete', canResume: false };\n                    newState.canResume = false;\n                  }\n",
-      "",
+      "                  if (stopCapFrameUpdate?.accepted) {\n                    newState.canResume = stopCapFrameUpdate.next.canResume;\n                    newState.stopCapabilityBuildId = stopCapFrameUpdate.next.buildId;\n                  }\n                  newState.directorWorkflowState = 'CONTENT_GENERATED';",
+      "                  newState.directorWorkflowState = 'CONTENT_GENERATED';",
       "use-deckster-websocket-v2.ts:057-hunk-7"
     ],
     [
-      "                  if (isStudioStopCapabilityEnabled()) {\n                    const bp = message.payload as { phase?: unknown; canResume?: unknown } | null | undefined;\n                    const bpPhase = bp && typeof bp.phase === 'string' ? bp.phase : null;\n                    const bpCanResume = Boolean(bpPhase === 'stopped' && bp?.canResume === true);\n                    stopCapabilityRef.current = { phase: bpPhase, canResume: bpCanResume };\n                    newState.canResume = bpCanResume;\n                  }\n",
-      "",
+      "                  if (stopCapFrameUpdate?.accepted) {\n                    newState.canResume = stopCapFrameUpdate.next.canResume;\n                    newState.stopCapabilityBuildId = stopCapFrameUpdate.next.buildId;\n                  }\n                  break;\n\n                case 'build_event':",
+      "                  break;\n\n                case 'build_event':",
       "use-deckster-websocket-v2.ts:057-hunk-8"
     ],
     [
-      "              const rawPhase = (message as any).payload;\n              if (isStudioStopCapabilityEnabled() && rawPhase && typeof rawPhase === 'object') {\n                const canResume = rawPhase.phase === 'stopped' && rawPhase.canResume === true;\n                options.onBuildPhase?.({ ...rawPhase, canResume }, message.session_id);\n              } else {\n                options.onBuildPhase?.(rawPhase, message.session_id);\n              }",
+      "              const rawPhase = (message as any).payload;\n              if (isStudioStopCapabilityEnabled() && rawPhase && typeof rawPhase === 'object') {\n                if (!stopCapFrameUpdate || stopCapFrameUpdate.accepted) {\n                  const canResume = parseStopCanResume(rawPhase.phase, rawPhase.canResume);\n                  options.onBuildPhase?.({ ...rawPhase, canResume }, message.session_id);\n                }\n              } else {\n                options.onBuildPhase?.(rawPhase, message.session_id);\n              }",
       "              options.onBuildPhase?.((message as any).payload, message.session_id);",
       "use-deckster-websocket-v2.ts:057-hunk-9"
     ],
@@ -181,75 +186,80 @@ export const STOP_CAPABILITY_057_PAIRS = {
       "use-deckster-websocket-v2.ts:057-hunk-10"
     ],
     [
-      "                if (isStudioStopCapabilityEnabled()) {\n                  const canResume = syncBuildState.phase === 'stopped' && syncBuildState.canResume === true;\n                  options.onBuildStateSync?.({ ...syncBuildState, canResume });\n                } else {\n                  options.onBuildStateSync?.(syncBuildState);\n                }",
+      "                if (isStudioStopCapabilityEnabled()) {\n                  if (!stopCapFrameUpdate || stopCapFrameUpdate.accepted) {\n                    const canResume = parseStopCanResume(syncBuildState.phase, syncBuildState.canResume);\n                    options.onBuildStateSync?.({ ...syncBuildState, canResume });\n                  }\n                } else {\n                  options.onBuildStateSync?.(syncBuildState);\n                }",
       "                options.onBuildStateSync?.(syncBuildState);",
       "use-deckster-websocket-v2.ts:057-hunk-11"
     ],
     [
-      "    const rawInstructions = takeFlowInstructions(); // FLOW-CONTROL: what the flow hook left for this one request (a resume with the user's changes), taken once\n    if (isStudioStopCapabilityEnabled() && action === 'resume' && stopCapabilityRef.current.phase === 'stopped' && !stopCapabilityRef.current.canResume) {\n      return null;\n    }\n    const instructions = isStudioStopCapabilityEnabled() && action === 'resume' ? undefined : rawInstructions;",
+      "    const rawInstructions = takeFlowInstructions(); // FLOW-CONTROL: what the flow hook left for this one request (a resume with the user's changes), taken once\n    if (\n      isStudioStopCapabilityEnabled()\n      && action === 'resume'\n      && stopCapabilityRef.current.phase === 'stopped'\n      && (\n        stopCapabilityRef.current.canResume !== true\n        || (Boolean(buildId) && Boolean(stopCapabilityRef.current.buildId) && buildId !== stopCapabilityRef.current.buildId)\n      )\n    ) {\n      return null;\n    }\n    const instructions = isStudioStopCapabilityEnabled() && action === 'resume' ? undefined : rawInstructions;",
       "    const instructions = takeFlowInstructions(); // FLOW-CONTROL: what the flow hook left for this one request (a resume with the user's changes), taken once",
       "use-deckster-websocket-v2.ts:057-hunk-12"
     ],
     [
-      "      templateIngestJobId: null,\n      ...(isStudioStopCapabilityEnabled() ? { canResume: (stopCapabilityRef.current = { phase: null, canResume: false }).canResume } : {}),\n    }));",
+      "      templateIngestJobId: null,\n      ...(isStudioStopCapabilityEnabled() ? { canResume: (stopCapabilityRef.current = initialStopCapabilityTracker()).canResume, stopCapabilityBuildId: null } : {}),\n    }));",
       "      templateIngestJobId: null,\n    }));",
       "use-deckster-websocket-v2.ts:057-hunk-13"
     ],
     [
-      "        ...(isStudioStopCapabilityEnabled() ? { canResume: (stopCapabilityRef.current = { phase: null, canResume: false }).canResume } : {}),\n",
+      "        ...(isStudioStopCapabilityEnabled() ? { canResume: (stopCapabilityRef.current = initialStopCapabilityTracker()).canResume, stopCapabilityBuildId: null } : {}),\n",
       "",
       "use-deckster-websocket-v2.ts:057-hunk-14"
     ]
   ],
   "lib/build-narration-heuristics.ts": [
     [
-      "  /** Piece 057 (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY): verified Director stop-resume capability; defaults false. */\n  canResume?: boolean;\n",
+      "  /** Piece 057 (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY): tri-state Director stop-resume capability (true/false/null=missing); omitted when OFF. */\n  canResume?: boolean | null;\n  /** Piece 057: true when a stopped build arrived via settled sync without an explicit boolean canResume (older server); omitted when OFF. */\n  stopCapabilitySettledSync?: boolean;\n",
       "",
       "build-narration-heuristics.ts:057-hunk-1"
     ],
     [
-      "// Piece 057 (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY, exact \"true\", default off):\n// default canResume to false and accept only explicit boolean true on stopped build_phase / typed_sync.\nexport function isStopCapabilityEnabled(): boolean {\n  try {\n    return process.env.NEXT_PUBLIC_STUDIO_STOP_CAPABILITY === 'true';\n  } catch {\n    return false;\n  }\n}\n\n",
+      "// Piece 057 (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY, exact \"true\", default off):\n// distinguish missing/omitted canResume (null, draining or older-server sync) from explicit boolean true/false.\nexport function isStopCapabilityEnabled(): boolean {\n  try {\n    return process.env.NEXT_PUBLIC_STUDIO_STOP_CAPABILITY === 'true';\n  } catch {\n    return false;\n  }\n}\n\nfunction parseStopCanResume(phase: unknown, value: unknown): boolean | null {\n  if (phase !== 'stopped') return null;\n  if (value === true) return true;\n  if (value === false) return false;\n  return null;\n}\n\n",
       "",
       "build-narration-heuristics.ts:057-hunk-2"
     ],
     [
-      "    ...(isStopCapabilityEnabled() ? { canResume: false } : {}),\n",
+      "    ...(isStopCapabilityEnabled() ? { canResume: null, stopCapabilitySettledSync: false } : {}),\n",
       "",
       "build-narration-heuristics.ts:057-hunk-3"
     ],
     [
-      "  if (state.phase === phase && (!label || state.phaseLabel === label)) {\n    if (isStopCapabilityEnabled() && phase !== 'stopped' && state.canResume) {\n      return { ...state, canResume: false };\n    }\n    return state;\n  }",
+      "  if (state.phase === phase && (!label || state.phaseLabel === label)) {\n    if (isStopCapabilityEnabled() && phase !== 'stopped' && (state.canResume !== null || state.stopCapabilitySettledSync)) {\n      return { ...state, canResume: null, stopCapabilitySettledSync: false };\n    }\n    return state;\n  }",
       "  if (state.phase === phase && (!label || state.phaseLabel === label)) return state;",
       "build-narration-heuristics.ts:057-hunk-4"
     ],
     [
-      "    ...(isStopCapabilityEnabled() && phase !== 'stopped' ? { canResume: false } : {}),\n",
+      "    ...(isStopCapabilityEnabled() && phase !== 'stopped' ? { canResume: null, stopCapabilitySettledSync: false } : {}),\n",
       "",
       "build-narration-heuristics.ts:057-hunk-5"
     ],
     [
-      "    ...(isStopCapabilityEnabled() ? { canResume: cleaned.phase === 'stopped' && cleaned.canResume === true } : {}),\n",
+      "    ...(isStopCapabilityEnabled()\n      ? {\n          canResume: parseStopCanResume(cleaned.phase, cleaned.canResume),\n          stopCapabilitySettledSync:\n            cleaned.phase === 'stopped'\n            && parseStopCanResume(cleaned.phase, cleaned.canResume) === null\n            && cleaned.stopCapabilitySettledSync === true,\n        }\n      : {}),\n",
       "",
       "build-narration-heuristics.ts:057-hunk-6"
     ],
     [
-      "      if (isStopCapabilityEnabled()) {\n        next = { ...next, canResume: false };\n      }\n",
+      "      if (isStopCapabilityEnabled()) {\n        next = { ...next, canResume: null, stopCapabilitySettledSync: false };\n      }\n",
       "",
       "build-narration-heuristics.ts:057-hunk-7"
     ],
     [
-      "      const cleared = clearStopTimeoutRelease(state);\n      const base = isStopCapabilityEnabled() ? { ...cleared, canResume: false } : cleared;",
+      "      const cleared = clearStopTimeoutRelease(state);\n      const base = isStopCapabilityEnabled() ? { ...cleared, canResume: null, stopCapabilitySettledSync: false } : cleared;",
       "      const base = clearStopTimeoutRelease(state);",
       "build-narration-heuristics.ts:057-hunk-8"
     ],
     [
-      "      if (isStopCapabilityEnabled()) {\n        next = {\n          ...next,\n          canResume: p.phase === 'stopped' && (p as { canResume?: unknown }).canResume === true,\n        };\n      }\n",
+      "      if (\n        isStopCapabilityEnabled()\n        && p.phase === 'stopped'\n        && state.buildId\n        && (!p.build_id || p.build_id !== state.buildId)\n      ) {\n        return state;\n      }\n",
+      "",
+      "build-narration-heuristics.ts:057-hunk-9a"
+    ],
+    [
+      "      if (isStopCapabilityEnabled()) {\n        const parsedCanResume = parseStopCanResume(p.phase, (p as { canResume?: unknown }).canResume);\n        const drainingStop = p.phase === 'stopped' && parsedCanResume === null;\n        next = {\n          ...next,\n          control: drainingStop ? 'stop_requested' : next.control,\n          canResume: parsedCanResume,\n          stopCapabilitySettledSync: false,\n        };\n      }\n",
       "",
       "build-narration-heuristics.ts:057-hunk-9"
     ],
     [
-      "      return {\n        ...next,\n        active,\n        slideStates,\n        slidesDone,\n        slideCount,\n        control,\n        ...(isStopCapabilityEnabled()\n          ? { canResume: bs.phase === 'stopped' && (bs as { canResume?: unknown }).canResume === true }\n          : {}),\n      };",
-      "      return { ...next, active, slideStates, slidesDone, slideCount, control };",
+      "      if (isStopCapabilityEnabled()) {\n        const parsedCanResume = parseStopCanResume(bs.phase, (bs as { canResume?: unknown }).canResume);\n        const sameBuild = Boolean(bs.build_id && state.buildId && bs.build_id === state.buildId);\n        const hasInFlightSlide = Object.values(slideStates).some((v) => v === 'building' || v === 'qa');\n        const drainingSync = bs.phase === 'stopped' && parsedCanResume === null && (\n          action.pendingControl === 'stop_requested'\n          || (sameBuild && state.control === 'stop_requested')\n          || hasInFlightSlide\n        );\n        const settledSyncMissing = bs.phase === 'stopped' && parsedCanResume === null && !drainingSync;\n        return {\n          ...next,\n          active,\n          slideStates,\n          slidesDone,\n          slideCount,\n          control: drainingSync ? 'stop_requested' : control,\n          canResume: parsedCanResume,\n          stopCapabilitySettledSync: settledSyncMissing,\n        };\n      }\n",
+      "",
       "build-narration-heuristics.ts:057-hunk-10"
     ]
   ],
@@ -277,7 +287,7 @@ export const STOP_CAPABILITY_057_PAIRS = {
       "studio-chat-clean.ts:057-hunk-1"
     ],
     [
-      "  /** Piece 057: Director-verified stop capability (same property name across Studio; defaults false). */\n  canResume?: boolean\n  /** Piece 057: an Agent run has an unresolved card (e.g. paused cost card A3) — never treat as a stop. */\n  agentPendingCard?: boolean\n  /** Piece 057: an Agent stop is terminal for the composer, with no extra resume path. */\n  agentStopped?: boolean\n",
+      "  /** Piece 057: tri-state Director stop capability (true = resumable, false = final stop, null/undefined = missing/draining). */\n  canResume?: boolean | null\n  /** Piece 057: true when a stopped build arrived via settled sync without an explicit boolean canResume (older server). */\n  stopSettledSync?: boolean\n  /** Piece 057: true only when a saved deck link exists (prevents \"Open saved slides\" guidance without a link). */\n  hasSavedDeck?: boolean\n  /** Piece 057: an Agent run has an unresolved card (e.g. paused cost card A3) — never treat as a stop. */\n  agentPendingCard?: boolean\n  /** Piece 057: an Agent stop is terminal for the composer, with no extra resume path. */\n  agentStopped?: boolean\n",
       "",
       "studio-chat-clean.ts:057-hunk-2"
     ],
@@ -287,14 +297,29 @@ export const STOP_CAPABILITY_057_PAIRS = {
       "studio-chat-clean.ts:057-hunk-3"
     ],
     [
-      "  const stopCap = isStopCapabilityEnabled()\n  if (!input.enabled) return COMPOSER_IDLE\n  if (stopCap) {\n    if (input.agentPendingCard === true) return COMPOSER_IDLE\n    if (input.agentStopped === true) {\n      return {\n        ...COMPOSER_IDLE,\n        mode: 'idle',\n        barText: CHAT_CLEAN_TERMINAL_STOP_TEXT,\n        barDetail: null,\n        showContinue: false,\n        continueEnabled: false,\n        sendMode: 'message',\n        terminalStop: true,\n      }\n    }\n  }\n  if (!input.active) return COMPOSER_IDLE",
+      "  const stopCap = isStopCapabilityEnabled()\n  if (!input.enabled) return COMPOSER_IDLE\n  if (stopCap) {\n    if (input.agentPendingCard === true) return COMPOSER_IDLE\n    if (input.agentStopped === true) {\n      return {\n        ...COMPOSER_IDLE,\n        mode: 'idle',\n        barText: input.hasSavedDeck === true ? CHAT_CLEAN_TERMINAL_STOP_TEXT : CHAT_CLEAN_WORDS.stoppedTitle,\n        barDetail: null,\n        showContinue: false,\n        continueEnabled: false,\n        sendMode: 'message',\n        terminalStop: true,\n      }\n    }\n  }\n  if (!input.active) return COMPOSER_IDLE",
       "  if (!input.enabled || !input.active) return COMPOSER_IDLE",
       "studio-chat-clean.ts:057-hunk-4"
     ],
     [
-      "    if (stopCap) {\n      const canResume = input.canResume === true\n      if (kind === 'stopped') {\n        if (canResume) {\n          return {\n            ...COMPOSER_IDLE,\n            mode: 'held',\n            barText: chatCleanHeldAt('stopped', input.slidesDone, input.slideCount),\n            barDetail: chatCleanSlidesKept(input.slidesDone),\n            showContinue: true,\n            continueEnabled: input.controlEnabled,\n            sendMode: 'message',\n            terminalStop: false,\n          }\n        }\n        return {\n          ...COMPOSER_IDLE,\n          mode: 'idle',\n          barText: CHAT_CLEAN_TERMINAL_STOP_TEXT,\n          barDetail: null,\n          showContinue: false,\n          continueEnabled: false,\n          sendMode: 'message',\n          terminalStop: true,\n        }\n      }\n      return {\n        ...COMPOSER_IDLE,\n        mode: 'held',\n        barText: chatCleanHeldAt('paused', input.slidesDone, input.slideCount),\n        barDetail: chatCleanSlidesKept(input.slidesDone),\n        showContinue: true,\n        continueEnabled: input.controlEnabled,\n        sendMode: 'message',\n        terminalStop: false,\n      }\n    }\n",
+      "      ...(stopCap ? { terminalStop: false } : {}),\n",
+      "",
+      "studio-chat-clean.ts:057-hunk-4b"
+    ],
+    [
+      "    if (stopCap) {\n      if (kind === 'stopped') {\n        if (input.canResume === true) {\n          return {\n            ...COMPOSER_IDLE,\n            mode: 'held',\n            barText: chatCleanHeldAt('stopped', input.slidesDone, input.slideCount),\n            barDetail: chatCleanSlidesKept(input.slidesDone),\n            showContinue: true,\n            continueEnabled: input.controlEnabled,\n            sendMode: 'message',\n            terminalStop: false,\n          }\n        }\n        if (input.canResume === false) {\n          return {\n            ...COMPOSER_IDLE,\n            mode: 'idle',\n            barText: input.hasSavedDeck === true ? CHAT_CLEAN_TERMINAL_STOP_TEXT : CHAT_CLEAN_WORDS.stoppedTitle,\n            barDetail: null,\n            showContinue: false,\n            continueEnabled: false,\n            sendMode: 'message',\n            terminalStop: true,\n          }\n        }\n        if (input.stopSettledSync === true) {\n          return {\n            ...COMPOSER_IDLE,\n            mode: 'idle',\n            barText: CHAT_CLEAN_WORDS.stoppedTitle,\n            barDetail: input.slidesDone > 0 ? chatCleanSlidesKept(input.slidesDone) : null,\n            showContinue: false,\n            continueEnabled: false,\n            sendMode: 'message',\n            terminalStop: false,\n          }\n        }\n        return {\n          ...COMPOSER_IDLE,\n          mode: 'stopping',\n          showStop: true,\n          stopEnabled: false,\n          showContinue: false,\n          continueEnabled: false,\n          sendMode: 'message',\n          placeholder: CHAT_CLEAN_WORDS.placeholderStopping,\n          hint: CHAT_CLEAN_WORDS.hintStopping,\n          terminalStop: false,\n        }\n      }\n      return {\n        ...COMPOSER_IDLE,\n        mode: 'held',\n        barText: chatCleanHeldAt('paused', input.slidesDone, input.slideCount),\n        barDetail: chatCleanSlidesKept(input.slidesDone),\n        showContinue: true,\n        continueEnabled: input.controlEnabled,\n        sendMode: 'message',\n        terminalStop: false,\n      }\n    }\n",
       "",
       "studio-chat-clean.ts:057-hunk-5"
+    ],
+    [
+      "      placeholder: stopCap ? null : CHAT_CLEAN_WORDS.placeholderRunning, hint: input.ackKey && input.ackLine ? input.ackLine : (stopCap ? null : CHAT_CLEAN_WORDS.hintRunning),",
+      "      placeholder: CHAT_CLEAN_WORDS.placeholderRunning, hint: input.ackKey && input.ackLine ? input.ackLine : CHAT_CLEAN_WORDS.hintRunning,",
+      "studio-chat-clean.ts:057-hunk-6"
+    ],
+    [
+      "  if (isStopCapabilityEnabled() && control === 'stop_requested') line = W.hintStopping\n  else if (held && stopped) line = `Stopped while working on slide ${chatCleanDirectionsFrom(done, count)}.`",
+      "  if (held && stopped) line = `Stopped while working on slide ${chatCleanDirectionsFrom(done, count)}.`",
+      "studio-chat-clean.ts:057-hunk-7"
     ]
   ],
   "scripts/studio-later-changes.mjs": [

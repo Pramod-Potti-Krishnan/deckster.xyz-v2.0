@@ -764,8 +764,10 @@ export interface UseDecksterWebSocketV2State {
   templateIngestResult: TemplateIngestReady['payload'] | null;
   templateIngestError: string | null;
   templateIngestJobId: string | null;
-  /** Piece 057 (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY): verified stop-resume capability; defaults false. */
-  canResume?: boolean;
+  /** Piece 057 (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY): tri-state stop-resume capability (true/false/null=missing); omitted when OFF. */
+  canResume?: boolean | null;
+  /** Piece 057: active buildId associated with canResume; omitted when OFF. */
+  stopCapabilityBuildId?: string | null;
 }
 
 // Hook options
@@ -835,6 +837,71 @@ function isStudioStopCapabilityEnabled(): boolean {
   } catch {
     return false;
   }
+}
+
+type StopCapabilityCanResume = boolean | null;
+
+interface StopCapabilityTracker {
+  phase: string | null;
+  buildId: string | null;
+  retiredBuildIds: string[];
+  canResume: StopCapabilityCanResume;
+}
+
+function initialStopCapabilityTracker(): StopCapabilityTracker {
+  return { phase: null, buildId: null, retiredBuildIds: [], canResume: null };
+}
+
+function parseStopCanResume(phase: unknown, value: unknown): StopCapabilityCanResume {
+  if (phase !== 'stopped') return null;
+  if (value === true) return true;
+  if (value === false) return false;
+  return null;
+}
+
+function reduceStopCapabilityFrame(
+  prev: StopCapabilityTracker,
+  frame: {
+    source: 'build_phase' | 'sync_response';
+    phase: string | null;
+    buildId: string | null;
+    canResume: unknown;
+  },
+): { accepted: boolean; next: StopCapabilityTracker } {
+  const incomingBuildId = typeof frame.buildId === 'string' && frame.buildId.length > 0 ? frame.buildId : null;
+  if (incomingBuildId && prev.retiredBuildIds.includes(incomingBuildId)) {
+    return { accepted: false, next: prev };
+  }
+  if (
+    frame.source === 'build_phase'
+    && frame.phase === 'stopped'
+    && prev.buildId
+    && (!incomingBuildId || incomingBuildId !== prev.buildId)
+  ) {
+    return { accepted: false, next: prev };
+  }
+  if (frame.source === 'sync_response' && frame.phase === null) {
+    const retiredBuildIds = prev.buildId
+      ? [...prev.retiredBuildIds.filter((id) => id !== prev.buildId), prev.buildId].slice(-16)
+      : prev.retiredBuildIds;
+    return {
+      accepted: true,
+      next: { phase: null, buildId: null, retiredBuildIds, canResume: null },
+    };
+  }
+  let retiredBuildIds = prev.retiredBuildIds;
+  let buildId = prev.buildId;
+  if (incomingBuildId && prev.buildId && incomingBuildId !== prev.buildId) {
+    retiredBuildIds = [...prev.retiredBuildIds.filter((id) => id !== prev.buildId), prev.buildId].slice(-16);
+    buildId = incomingBuildId;
+  } else if (incomingBuildId) {
+    buildId = incomingBuildId;
+  }
+  const canResume = parseStopCanResume(frame.phase, frame.canResume);
+  return {
+    accepted: true,
+    next: { phase: frame.phase, buildId, retiredBuildIds, canResume },
+  };
 }
 
 // Resolve only at the transport/action boundary; absence never chooses a host.
@@ -1055,7 +1122,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
         templateIngestResult: (cached as any).templateIngestResult || null,
         templateIngestError: null,
         templateIngestJobId: null,
-        ...(isStudioStopCapabilityEnabled() ? { canResume: false } : {}),
+        ...(isStudioStopCapabilityEnabled() ? { canResume: null, stopCapabilityBuildId: null } : {}),
       };
     }
 
@@ -1101,7 +1168,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       templateIngestResult: null,
       templateIngestError: null,
       templateIngestJobId: null,
-      ...(isStudioStopCapabilityEnabled() ? { canResume: false } : {}),
+      ...(isStudioStopCapabilityEnabled() ? { canResume: null, stopCapabilityBuildId: null } : {}),
     };
   };
 
@@ -1285,7 +1352,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
   // Ephemeral per-connection capability. It is intentionally never copied to
   // React state or sessionStorage, and is cleared before every reconnect.
   const buildControlTokenRef = useRef<string | null>(null);
-  const stopCapabilityRef = useRef<{ phase: string | null; canResume: boolean }>({ phase: null, canResume: false });
+  const stopCapabilityRef = useRef<StopCapabilityTracker>(initialStopCapabilityTracker());
   // Round-5 fix (R4-6): monotonically increasing socket-generation counter,
   // incremented on every successful `onopen`. Consumers (the builder's
   // one-shot ingest handoff + mount poller) depend on it so a NEW connection
@@ -2284,6 +2351,40 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
               composerThemeRef.current = { sessionId: sessionIdRef.current, composerAdoption: null, composerThemeResolved: true };
             };
 
+            let stopCapFrameUpdate: { accepted: boolean; next: StopCapabilityTracker } | null = null;
+            if (isStudioStopCapabilityEnabled() && isCurrentSocket() && (!message.session_id || message.session_id === sessionIdRef.current)) {
+              if (message.type === 'build_phase') {
+                const bp = message.payload as { build_id?: unknown; phase?: unknown; canResume?: unknown } | null | undefined;
+                const bpPhase = bp && typeof bp.phase === 'string' ? bp.phase : null;
+                const bpBuildId = bp && typeof bp.build_id === 'string' ? bp.build_id : null;
+                stopCapFrameUpdate = reduceStopCapabilityFrame(stopCapabilityRef.current, {
+                  source: 'build_phase',
+                  phase: bpPhase,
+                  buildId: bpBuildId,
+                  canResume: bp?.canResume,
+                });
+                if (stopCapFrameUpdate.accepted) {
+                  stopCapabilityRef.current = stopCapFrameUpdate.next;
+                }
+              } else if (message.type === 'sync_response') {
+                const syncStopState = (message.payload as { build_state?: { build_id?: unknown; phase?: unknown; canResume?: unknown } | null } | null | undefined)?.build_state;
+                const syncPhase = syncStopState && typeof syncStopState === 'object' && typeof syncStopState.phase === 'string' && syncStopState.phase.length > 0 ? syncStopState.phase : null;
+                const syncBuildId = syncStopState && typeof syncStopState === 'object' && typeof syncStopState.build_id === 'string' ? syncStopState.build_id : null;
+                stopCapFrameUpdate = reduceStopCapabilityFrame(stopCapabilityRef.current, {
+                  source: 'sync_response',
+                  phase: syncPhase,
+                  buildId: syncBuildId,
+                  canResume: syncStopState?.canResume,
+                });
+                if (stopCapFrameUpdate.accepted) {
+                  stopCapabilityRef.current = stopCapFrameUpdate.next;
+                }
+              } else if (message.type === 'presentation_url' && guardedMessage.ingress?.status === 'allowed' && stopCapabilityRef.current.phase !== 'stopped') {
+                stopCapabilityRef.current = { ...stopCapabilityRef.current, phase: 'complete', canResume: null };
+                stopCapFrameUpdate = { accepted: true, next: stopCapabilityRef.current };
+              }
+            }
+
             setStateWithCache(prev => {
               // React can apply this publication after the dispatching socket
               // has retired. Recheck its captured lifetime before any writes.
@@ -2488,12 +2589,9 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
                       }
                     }
                   }
-                  if (isStudioStopCapabilityEnabled()) {
-                    const syncStopState = (message.payload as { build_state?: { phase?: unknown; canResume?: unknown } | null } | null | undefined)?.build_state;
-                    const syncPhase = syncStopState && typeof syncStopState === 'object' && typeof syncStopState.phase === 'string' ? syncStopState.phase : null;
-                    const syncCanResume = Boolean(syncPhase === 'stopped' && syncStopState?.canResume === true);
-                    stopCapabilityRef.current = { phase: syncPhase, canResume: syncCanResume };
-                    newState.canResume = syncCanResume;
+                  if (stopCapFrameUpdate?.accepted) {
+                    newState.canResume = stopCapFrameUpdate.next.canResume;
+                    newState.stopCapabilityBuildId = stopCapFrameUpdate.next.buildId;
                   }
                   break;
 
@@ -2504,9 +2602,9 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
                     newState.currentStatus = null;
                     break;
                   }
-                  if (isStudioStopCapabilityEnabled() && stopCapabilityRef.current.phase !== 'stopped') {
-                    stopCapabilityRef.current = { phase: 'complete', canResume: false };
-                    newState.canResume = false;
+                  if (stopCapFrameUpdate?.accepted) {
+                    newState.canResume = stopCapFrameUpdate.next.canResume;
+                    newState.stopCapabilityBuildId = stopCapFrameUpdate.next.buildId;
                   }
                   newState.directorWorkflowState = 'CONTENT_GENERATED';
                   newState.hasStrawman = true;
@@ -3008,12 +3106,9 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
                     build_id: (message.payload as any).build_id,
                     phase: (message.payload as any).phase,
                   });
-                  if (isStudioStopCapabilityEnabled()) {
-                    const bp = message.payload as { phase?: unknown; canResume?: unknown } | null | undefined;
-                    const bpPhase = bp && typeof bp.phase === 'string' ? bp.phase : null;
-                    const bpCanResume = Boolean(bpPhase === 'stopped' && bp?.canResume === true);
-                    stopCapabilityRef.current = { phase: bpPhase, canResume: bpCanResume };
-                    newState.canResume = bpCanResume;
+                  if (stopCapFrameUpdate?.accepted) {
+                    newState.canResume = stopCapFrameUpdate.next.canResume;
+                    newState.stopCapabilityBuildId = stopCapFrameUpdate.next.buildId;
                   }
                   break;
 
@@ -3076,8 +3171,10 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
             } else if (message.type === 'build_phase') {
               const rawPhase = (message as any).payload;
               if (isStudioStopCapabilityEnabled() && rawPhase && typeof rawPhase === 'object') {
-                const canResume = rawPhase.phase === 'stopped' && rawPhase.canResume === true;
-                options.onBuildPhase?.({ ...rawPhase, canResume }, message.session_id);
+                if (!stopCapFrameUpdate || stopCapFrameUpdate.accepted) {
+                  const canResume = parseStopCanResume(rawPhase.phase, rawPhase.canResume);
+                  options.onBuildPhase?.({ ...rawPhase, canResume }, message.session_id);
+                }
               } else {
                 options.onBuildPhase?.(rawPhase, message.session_id);
               }
@@ -3087,8 +3184,10 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
               const syncBuildState = (message.payload as { build_state?: { phase?: unknown; canResume?: unknown } | null } | null | undefined)?.build_state;
               if (syncBuildState && typeof syncBuildState === 'object' && typeof syncBuildState.phase === 'string' && syncBuildState.phase.length > 0) {
                 if (isStudioStopCapabilityEnabled()) {
-                  const canResume = syncBuildState.phase === 'stopped' && syncBuildState.canResume === true;
-                  options.onBuildStateSync?.({ ...syncBuildState, canResume });
+                  if (!stopCapFrameUpdate || stopCapFrameUpdate.accepted) {
+                    const canResume = parseStopCanResume(syncBuildState.phase, syncBuildState.canResume);
+                    options.onBuildStateSync?.({ ...syncBuildState, canResume });
+                  }
                 } else {
                   options.onBuildStateSync?.(syncBuildState);
                 }
@@ -3918,7 +4017,15 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
   // build_phase frame (paused/building/stopped).
   const sendBuildControl = useCallback((action: BuildControlData['action'], buildId?: string): string | null => {
     const rawInstructions = takeFlowInstructions(); // FLOW-CONTROL: what the flow hook left for this one request (a resume with the user's changes), taken once
-    if (isStudioStopCapabilityEnabled() && action === 'resume' && stopCapabilityRef.current.phase === 'stopped' && !stopCapabilityRef.current.canResume) {
+    if (
+      isStudioStopCapabilityEnabled()
+      && action === 'resume'
+      && stopCapabilityRef.current.phase === 'stopped'
+      && (
+        stopCapabilityRef.current.canResume !== true
+        || (Boolean(buildId) && Boolean(stopCapabilityRef.current.buildId) && buildId !== stopCapabilityRef.current.buildId)
+      )
+    ) {
       return null;
     }
     const instructions = isStudioStopCapabilityEnabled() && action === 'resume' ? undefined : rawInstructions;
@@ -4220,7 +4327,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       templateIngestResult: null,
       templateIngestError: null,
       templateIngestJobId: null,
-      ...(isStudioStopCapabilityEnabled() ? { canResume: (stopCapabilityRef.current = { phase: null, canResume: false }).canResume } : {}),
+      ...(isStudioStopCapabilityEnabled() ? { canResume: (stopCapabilityRef.current = initialStopCapabilityTracker()).canResume, stopCapabilityBuildId: null } : {}),
     }));
   }, [retireDeckMutationOwner, retireHandoffRequest, sessionCache, setStateWithCache, retireVoiceTranscript]);
 
@@ -4437,7 +4544,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
         templateIngestResult: (sessionState as any).templateIngestResult || null,
         templateIngestError: null,
         templateIngestJobId: null,
-        ...(isStudioStopCapabilityEnabled() ? { canResume: (stopCapabilityRef.current = { phase: null, canResume: false }).canResume } : {}),
+        ...(isStudioStopCapabilityEnabled() ? { canResume: (stopCapabilityRef.current = initialStopCapabilityTracker()).canResume, stopCapabilityBuildId: null } : {}),
       };
     });
   }, [retireDeckMutationOwner, retireHandoffRequest, sessionCache, setStateWithCache, retireVoiceTranscript]);
