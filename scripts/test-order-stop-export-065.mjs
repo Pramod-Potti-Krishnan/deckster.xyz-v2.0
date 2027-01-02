@@ -714,6 +714,123 @@ await check('partialDownload: ON keeps delivery controls mounted; stopped at 3 o
   assert.equal(mismatched.downloadDisabled, true, 'mismatched persisted deck ID must keep Download disabled')
 })
 
+await check('partialDownload (Pass-1 verifier regressions 065-D1/D2/D3): 0-slide persisted deck, null buildPresentationId, and deferred planning Download reason', () => {
+  const world = createPresentationAreaWorld({
+    NEXT_PUBLIC_STUDIO_V4_SHELL: 'true',
+    NEXT_PUBLIC_STUDIO_EXPORT_AFTER_BUILD: 'true',
+    [FLAG]: 'true',
+  })
+  const mount = (props) => {
+    world.capturedViewerProps.length = 0
+    const root = new Root()
+    root.setElement(React.createElement(world.PresentationArea, baseAreaProps(props)))
+    root.flush()
+    const dlBtns = hostNodes(root.tree).filter((n) => n.type === 'button' && /download/i.test(textOf(n)))
+    const reasonNodes = hostNodes(root.tree).filter((n) => n.props && 'data-disabled-reason' in n.props)
+    const viewerProps = world.capturedViewerProps[0] || null
+    const out = {
+      downloadDisabled: dlBtns.length ? Boolean(dlBtns[0].props.disabled) : null,
+      disabledReason: reasonNodes.map((n) => n.props['data-disabled-reason']).find((r) => Boolean(r)) || '',
+      viewerProps,
+    }
+    root.unmount()
+    return out
+  }
+
+  // 065-D1: explicit slideCount === 0 (0 persisted slides) must NEVER enable partial Download
+  const zeroPersisted = mount({
+    presentationUrl: 'https://layout.example.test/p/deck-zero',
+    presentationId: 'deck-zero',
+    finalPresentationUrl: null,
+    activeVersion: 'final',
+    slideCount: 0,
+    currentStage: 5,
+    hasFinalDeck: false,
+    studioPartialArtifact: true,
+    buildNarration: makeNarration({
+      phase: 'stopped',
+      control: 'stopped',
+      buildPresentationId: 'deck-zero',
+      slidesDone: 3,
+      slideCount: 8,
+    }),
+  })
+  assert.equal(zeroPersisted.downloadDisabled, true, '065-D1: slideCount=0 must keep Download disabled')
+  assert.equal(zeroPersisted.disabledReason, 'Waiting for finished slides', '065-D1: slideCount=0 explains "Waiting for finished slides"')
+
+  // 065-D2a: buildPresentationId=null must NEVER enable partial Download on an unrelated older deck
+  const nullBuildIdStopped = mount({
+    presentationUrl: 'https://layout.example.test/p/old-deck',
+    presentationId: 'old-deck',
+    finalPresentationUrl: null,
+    activeVersion: 'final',
+    slideCount: 5,
+    currentStage: 4,
+    hasFinalDeck: false,
+    studioPartialArtifact: false,
+    buildNarration: makeNarration({
+      phase: 'stopped',
+      control: 'stopped',
+      buildPresentationId: null,
+      slidesDone: 2,
+      slideCount: 8,
+    }),
+  })
+  assert.equal(nullBuildIdStopped.downloadDisabled, true, '065-D2: null buildPresentationId must NOT enable partial Download on unrelated deck')
+  assert.equal(nullBuildIdStopped.disabledReason, 'Waiting for finished slides')
+
+  // 065-D2b: buildPresentationId=null while filling must NOT leak stageFillingPlanTotal onto strawman/old deck
+  const nullBuildIdFilling = mount({
+    presentationUrl: 'https://layout.example.test/p/straw-1',
+    presentationId: 'straw-1',
+    finalPresentationUrl: null,
+    activeVersion: 'strawman',
+    slideCount: 3,
+    currentStage: 4,
+    hasFinalDeck: false,
+    studioPartialArtifact: false,
+    buildNarration: makeNarration({
+      phase: 'building',
+      control: 'running',
+      buildPresentationId: null,
+      slidesDone: 0,
+      slideCount: 8,
+    }),
+  })
+  assert.equal(nullBuildIdFilling.viewerProps?.stageFillingPlanTotal, null, '065-D2: null buildPresentationId must NOT leak stageFillingPlanTotal onto strawman/old deck')
+
+  // 065-D3: deferred planning branch must explain "Waiting for finished slides" on mounted Download control when ON
+  const deferredPlanning = mount({
+    presentationUrl: null,
+    presentationId: null,
+    studioInitialNativeDeferred: true,
+    awaitingDirectorReply: true,
+    toolbarPortalTarget: {},
+    buildNarration: makeNarration({ phase: 'planning', slidesDone: 0, slideCount: 0 }),
+  })
+  assert.equal(deferredPlanning.downloadDisabled, true, '065-D3: deferred planning Download stays disabled')
+  assert.equal(deferredPlanning.disabledReason, 'Waiting for finished slides', '065-D3: deferred planning Download must explain "Waiting for finished slides"')
+
+  // 065-D3 OFF parity: deferred planning Download preserves pre-065 empty disabled reason when flag is OFF
+  const offWorld = createPresentationAreaWorld({
+    NEXT_PUBLIC_STUDIO_V4_SHELL: 'true',
+    NEXT_PUBLIC_STUDIO_EXPORT_AFTER_BUILD: 'true',
+  })
+  const offRoot = new Root()
+  offRoot.setElement(React.createElement(offWorld.PresentationArea, baseAreaProps({
+    presentationUrl: null,
+    presentationId: null,
+    studioInitialNativeDeferred: true,
+    awaitingDirectorReply: true,
+    toolbarPortalTarget: {},
+    buildNarration: makeNarration({ phase: 'planning', slidesDone: 0, slideCount: 0 }),
+  })))
+  offRoot.flush()
+  const offReasons = hostNodes(offRoot.tree).filter((n) => n.props && 'data-disabled-reason' in n.props).map((n) => n.props['data-disabled-reason']).filter(Boolean)
+  assert.equal(offReasons.includes('Waiting for finished slides'), false, '065-D3 OFF parity: must NOT show 065 reason when OFF')
+  offRoot.unmount()
+})
+
 await check('partialDownload: CA2-2427 OFF parity restores pre-065 PresentationArea downloadControls suppression on stopped partial', () => {
   for (const val of NONLITERAL_FLAG_VALUES) {
     const env = {
