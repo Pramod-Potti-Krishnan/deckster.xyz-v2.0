@@ -12,6 +12,7 @@ import "./studio-shell.css"
 import "./studio-p2-shell.css"
 import "./studio-new-logo.css"
 import { STUDIO_PAGE_CONSISTENCY_ENABLED, studioRailDetailsCurrent } from "@/lib/studio-page-consistency" // PAGE-CONSISTENCY (UX-10, NEXT_PUBLIC_STUDIO_PAGE_CONSISTENCY, default off)
+import { shouldHideStudioTemplatesSurface } from "@/lib/studio-template-guard"
 
 /** Navigation only. Session and workspace ownership remain with the existing pages. */
 export function StudioRail({ studioEntry, homeHref = "/", sessionUsage }: { studioEntry?: ReactElement; homeHref?: string; sessionUsage?: ReactNode }) {
@@ -29,7 +30,7 @@ export function StudioRail({ studioEntry, homeHref = "/", sessionUsage }: { stud
       <nav aria-label="Studio destinations">
         {studioEntry || <StudioNavigationHint enabled label="Studio">{inStudio ? <button type="button" aria-label="Studio" aria-current="page"><Layers className="h-5 w-5" /></button> : <Link href="/builder" aria-label="Studio"><Layers className="h-5 w-5" /></Link>}</StudioNavigationHint>}
         <StudioNavigationHint enabled label={navLabels.decks}><Link href="/dashboard" aria-label={navLabels.decks} aria-current={pathname==='/dashboard' ? 'page' : undefined}><FolderOpen className="h-5 w-5" /></Link></StudioNavigationHint>
-        {[{label:'Templates',href:'/studio/templates',Icon:LayoutTemplate},{label:'Themes & brand',href:'/studio/themes',Icon:Palette}].map(({label,href,Icon}) => <StudioNavigationHint key={label} enabled label={label}><Link href={href} aria-label={label} aria-current={pathname===href ? 'page' : undefined}><Icon className="h-5 w-5" /></Link></StudioNavigationHint>)}
+        {[{label:'Templates',href:'/studio/templates',Icon:LayoutTemplate},{label:'Themes & brand',href:'/studio/themes',Icon:Palette}].filter(({href}) => !(href === '/studio/templates' && shouldHideStudioTemplatesSurface())).map(({label,href,Icon}) => <StudioNavigationHint key={label} enabled label={label}><Link href={href} aria-label={label} aria-current={pathname===href ? 'page' : undefined}><Icon className="h-5 w-5" /></Link></StudioNavigationHint>)}
         <StudioNavigationHint enabled label={navLabels.knowledge}><Link href="/knowledge" aria-label={navLabels.knowledge} aria-current={pathname==='/knowledge' ? 'page' : undefined}><Brain className="h-5 w-5" /></Link></StudioNavigationHint>
         <StudioNavigationHint enabled label="Intelligence"><Link href="/studio/intelligence" aria-label="Intelligence" aria-current={pathname==='/studio/intelligence' ? 'page' : undefined}><Cpu className="h-5 w-5" /></Link></StudioNavigationHint>
         <StudioNavigationHint enabled label="Your details"><Link href="/studio/details" aria-label="Your details" aria-current={pathname==='/studio/details' || studioRailDetailsCurrent(STUDIO_PAGE_CONSISTENCY_ENABLED, pathname) ? 'page' : undefined}><UserRound className="h-5 w-5" /></Link></StudioNavigationHint>{/* PAGE-CONSISTENCY (UX-10): Settings and Billing mark Your details */}

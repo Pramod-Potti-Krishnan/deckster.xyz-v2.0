@@ -115,8 +115,8 @@ export function StudioTemplatePicker({ disabled, triggerClassName, labelClassNam
   const [highlightId, setHighlightId] = useState<string | null>(null)
   const [mode, setMode] = useState<'new_topic' | 'as_is'>('new_topic')
   const [message, setMessage] = useState<string | null>(null)
-  const composerList = useComposerTemplates(Boolean(onComposerTemplateAction && open && userKey))
-  useStudioTemplatePickerRequest(() => setOpen(true)) // STUDIO-TEMPLATE-MATCH: Change on the badge opens this popover (flag off, nothing is requested)
+  const composerList = useComposerTemplates(Boolean(!templateGuardEnabled && onComposerTemplateAction && open && userKey))
+  useStudioTemplatePickerRequest(() => { if (!templateGuardEnabled) setOpen(true) }) // STUDIO-TEMPLATE-MATCH: Change on the badge opens this popover (flag off, nothing is requested)
   const studioTemplateGroupShown = useStudioTemplateGroupShown() // STUDIO-TEMPLATE-MATCH: the "Use with this deck" group is on top, so today's list is the start of a new presentation
 
   const entries: Entry[] = useMemo(() => live
@@ -170,6 +170,8 @@ export function StudioTemplatePicker({ disabled, triggerClassName, labelClassNam
   }
   // A composer template's action is handed to the library dialog, which runs it with its own handlers; the popover then closes, as the composer's does.
   const runComposerAction = (request: ComposerLibraryRequest) => { setOpen(false); onComposerTemplateAction?.(request) }
+
+  if (templateGuardEnabled) return null
 
   return (
     <Popover open={open} onOpenChange={setOpen}>

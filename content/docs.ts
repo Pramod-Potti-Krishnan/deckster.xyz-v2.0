@@ -1,4 +1,7 @@
 import { DocSection } from '@/types/docs';
+import { isStudioTemplateGuardEnabled } from '@/lib/studio-template-guard';
+
+const TEMPLATE_GUARD_ON = isStudioTemplateGuardEnabled();
 
 export const docSections: DocSection[] = [
   {
@@ -71,8 +74,7 @@ When ready:
 
 ## Next Steps
 
-- Explore our [template gallery](/templates)
-- Learn about [each AI agent](/docs/agent-reference)
+${TEMPLATE_GUARD_ON ? '' : '- Explore our [template gallery](/templates)\n'}- Learn about [each AI agent](/docs/agent-reference)
 - Read [best practices](/docs/features) for better results
 
 Need help? Visit our [Help Center](/help) or contact support.
@@ -89,7 +91,14 @@ Let's walk through creating a presentation step-by-step with detailed tips for s
 
 ## Choosing Your Starting Point
 
-You have three options:
+${TEMPLATE_GUARD_ON ? `You have two options:
+
+### 1. Start from Scratch
+Best for: Unique presentations with specific requirements
+
+Click "New deck" and describe your needs in detail to the AI agents.
+
+### 2. Import Existing Content` : `You have three options:
 
 ### 1. Start from Scratch
 Best for: Unique presentations with specific requirements
@@ -103,7 +112,7 @@ Best for: Common presentation types (pitch decks, reports, etc.)
 2. Click "Use Template" on your preferred option
 3. Customize the content to your needs
 
-### 3. Import Existing Content
+### 3. Import Existing Content`}
 Best for: Updating or redesigning existing presentations
 
 Upload your current slides and let our agents redesign them with AI.
@@ -251,7 +260,7 @@ The Scripter creates all written content. This agent:
 **Role**: Visual Designer and Layout Specialist
 
 The Graphic Artist handles visual design. This agent:
-- Selects layouts and templates
+- ${TEMPLATE_GUARD_ON ? 'Selects slide layouts' : 'Selects layouts and templates'}
 - Chooses color schemes
 - Positions elements aesthetically
 - Ensures visual hierarchy
@@ -683,13 +692,13 @@ Edit multiple slides at once:
 1. Select slides (Shift+Click)
 2. Make changes in properties panel
 3. Apply to all selected
-
+${TEMPLATE_GUARD_ON ? '' : `
 ### Custom Templates
 Save your edited slides as templates:
 1. Create your design
 2. Click "Save as Template"
 3. Use in future presentations
-
+`}
 Need help with editing? [Contact support →](/help)
 `,
       },
@@ -1094,15 +1103,13 @@ Agent collaboration: All four agents needed
 ### Free Tier
 - Basic structure planning
 - Essential decision making
-- Works with Scripter only
-- Standard templates
+- Works with Scripter only${TEMPLATE_GUARD_ON ? '' : '\n- Standard templates'}
 
 ### Pro Tier
 - Advanced strategic planning
 - Complex multi-section presentations
 - Coordinates all 4 agents
-- Custom structures
-- Industry-specific templates
+- Custom structures${TEMPLATE_GUARD_ON ? '' : '\n- Industry-specific templates'}
 
 ## Working With Director
 
@@ -1151,14 +1158,14 @@ Director can reorganize mid-creation:
 This flow isn't working. Let's put the case studies before the product details
 to build credibility first.
 \`\`\`
-
+${TEMPLATE_GUARD_ON ? '' : `
 ### Template Blending
 Combine multiple approaches:
 \`\`\`
 Use the startup pitch template structure but add elements from the sales
 deck template for product details.
 \`\`\`
-
+`}
 ## Troubleshooting
 
 ### Director suggests too many slides

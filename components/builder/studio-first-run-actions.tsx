@@ -3,6 +3,7 @@
 import Link from "next/link"
 import { FileUp, LayoutTemplate, RectangleHorizontal } from "lucide-react"
 import { StudioIntroductionButton } from "@/components/builder/studio-introduction"
+import { isStudioTemplateGuardEnabled } from "@/lib/studio-template-guard"
 import "./studio-first-run.css"
 
 /**
@@ -15,7 +16,7 @@ export function StudioFirstRunActions({ onStartBlank }: { onStartBlank?: () => v
   return (
     <div data-studio-first-run-actions="true" role="group" aria-label="More ways to start">
       <StudioIntroductionButton className="studio-first-run-link" />
-      <Link href="/studio/templates" className="studio-first-run-link"><LayoutTemplate size={13} aria-hidden="true" />Explore templates</Link>
+      {!isStudioTemplateGuardEnabled() && <Link href="/studio/templates" className="studio-first-run-link"><LayoutTemplate size={13} aria-hidden="true" />Explore templates</Link>}
       {process.env.NEXT_PUBLIC_STUDIO_DECK_IMPORT === "true" && <Link href="/dashboard?import=pptx" className="studio-first-run-link" data-studio-deck-import-builder="true"><FileUp size={13} aria-hidden="true" />Import a PowerPoint</Link>}
       {onStartBlank && (
         <button type="button" className="studio-first-run-link" data-studio-first-run-blank="true" onClick={onStartBlank}>

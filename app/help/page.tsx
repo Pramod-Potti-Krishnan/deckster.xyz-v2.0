@@ -1,6 +1,7 @@
 "use client"
 
 import { StudioHelpFrame, StudioSupportDraft, supportEmailDraftHref, supportEmailDraftText } from "@/components/help/studio-help"
+import { isStudioTemplateGuardEnabled } from "@/lib/studio-template-guard"
 import { useState } from "react"
 import { useAuth } from "@/hooks/use-auth"
 import { useRouter } from "next/navigation"
@@ -107,11 +108,11 @@ export default function HelpPage() {
       question: "Do I need to install any software?",
       answer: "No! Deckster is entirely web-based. Just sign in through your browser and you're ready to go. Works on Chrome, Firefox, Safari, and Edge."
     },
-    {
+    ...(!isStudioTemplateGuardEnabled() ? [{
       category: "Getting Started",
       question: "Can I use templates instead of starting from scratch?",
       answer: LAUNCH_WORDING ? "Yes. Upload a PowerPoint to turn it into a template, or save a finished deck as a template, then reuse it from the Templates page." : "Absolutely! Visit the Templates page to browse professional starting points, then let the agents shape one into your deck."
-    },
+    }] : []),
     {
       category: "Features",
       question: "How many slides can I create in one presentation?",

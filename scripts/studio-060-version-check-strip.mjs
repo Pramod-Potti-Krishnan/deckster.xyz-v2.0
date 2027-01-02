@@ -12,6 +12,7 @@
 import assert from 'node:assert/strict'
 import { stripNotesSaveV2055Idempotent } from './studio-055-notes-save-v2-strip.mjs'
 import { stripSafeSlideMenu063Later } from './studio-063-safe-slide-menu-strip.mjs'
+import { stripTemplateSurfaces091Later } from './studio-091-template-surfaces-strip.mjs'
 import { stripTemplateGuard090Later } from './studio-090-template-guard-strip.mjs'
 import { stripSafeRefine062Later } from './studio-062-safe-refine-strip.mjs'
 
@@ -260,7 +261,7 @@ export function stripVersionCheck060Later(relPath, text) {
   const pairs = VERSION_CHECK_060_PAIRS[relPath]
   if (!pairs) return preD2
   const out = relPath === VERSION_CHECK_060_VIEWER
-    ? stripNotesSaveV2055Idempotent(relPath, stripSafeRefine062Later(relPath, stripSafeSlideMenu063Later(relPath, stripTemplateGuard090Later(relPath, preD2))))
+    ? stripNotesSaveV2055Idempotent(relPath, stripSafeRefine062Later(relPath, stripSafeSlideMenu063Later(relPath, stripTemplateGuard090Later(relPath, stripTemplateSurfaces091Later(relPath, preD2)))))
     : preD2
   let matched = 0
   for (const [after, , label] of pairs) {

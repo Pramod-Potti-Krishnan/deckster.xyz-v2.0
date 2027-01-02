@@ -115,7 +115,7 @@ export function useChatParityMore(input: ChatParityMoreInput): ChatParityMoreApi
   const templatesAsked = useRef(false)
   const listRef = useRef(input.listTemplates)
   listRef.current = input.listTemplates
-  const askTemplates = open && name === 'delete-template' && input.templateSaved
+  const askTemplates = !isStudioTemplateGuardEnabled() && open && name === 'delete-template' && input.templateSaved
   useEffect(() => {
     if (!askTemplates) { templatesAsked.current = false; return }
     if (templatesAsked.current) return

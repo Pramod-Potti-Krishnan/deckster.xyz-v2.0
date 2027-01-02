@@ -51,8 +51,8 @@ const nextConfig = {
       { source: '/resources', destination: '/learn', permanent: true },
       { source: '/resources/:slug', destination: '/learn/:slug', permanent: true },
       { source: '/v3', destination: '/', permanent: false },
-      { source: '/templates', destination: '/bring#library', permanent: false },
-      { source: '/examples', destination: '/bring#library', permanent: false },
+      { source: '/templates', destination: process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_GUARD_V1 === 'true' ? '/dashboard' : '/bring#library', permanent: false },
+      { source: '/examples', destination: process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_GUARD_V1 === 'true' ? '/bring' : '/bring#library', permanent: false },
       { source: '/integrations', destination: '/bring#inout', permanent: false },
       { source: '/agents', destination: '/experts', permanent: false },
     ];

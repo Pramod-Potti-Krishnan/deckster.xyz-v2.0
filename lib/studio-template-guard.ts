@@ -25,6 +25,26 @@ export const TEMPLATE_GUARD_STALE_SELECTION = "You can't start a new deck from t
 export const TEMPLATE_GUARD_REMOVE_ACTION = 'Remove template'
 export const TEMPLATE_GUARD_BLOCKED_GENERATION = "You can't start a new deck from this template."
 export const TEMPLATE_GUARD_FAILED_CLEAR = 'The template is still selected. Please try again.'
+export const TEMPLATE_GUARD_COMMAND_UNAVAILABLE = "Templates aren't available right now."
+
+// Piece 091 (CA2-2601 §E): Deckster's own future template catalogue (currently empty).
+// Saved user items NEVER count as a Deckster catalogue.
+export const DECKSTER_TEMPLATE_CATALOGUE_ITEMS: readonly { id: string; name: string }[] = Object.freeze([])
+
+export function hasDecksterTemplateCatalogue(): boolean {
+  return DECKSTER_TEMPLATE_CATALOGUE_ITEMS.length > 0
+}
+
+export function shouldHideStudioTemplatesSurface(): boolean {
+  return isStudioTemplateGuardEnabled() && !hasDecksterTemplateCatalogue()
+}
+
+const BLOCKED_TEMPLATE_SLASH_RE = /(?:^|\s)\/(?:template|template-mode|switch-template|delete-template)(?=$|\s)/i
+
+export function isBlockedTemplateSlashCommand(text: string): boolean {
+  if (typeof text !== 'string') return false
+  return BLOCKED_TEMPLATE_SLASH_RE.test(text.trim())
+}
 
 // Wire contract shared with Director (Piece 090, #1601 / #1603)
 export const TEMPLATE_GUARD_SAVE_CLOSED_CODE = 'TEMPLATE_SAVE_CLOSED'

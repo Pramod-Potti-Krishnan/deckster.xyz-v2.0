@@ -338,7 +338,7 @@ function matchRows(arg: string, env: MoreEnv): ParityRow[] {
 export function moreRows(trigger: MoreTrigger, env: MoreEnv): ParityRow[] {
   const name = trigger.name.toLowerCase()
   const available = isStudioTemplateGuardEnabled()
-    ? MORE_COMMANDS.filter(def => def.name !== 'switch-template')
+    ? MORE_COMMANDS.filter(def => def.name !== 'switch-template' && def.name !== 'delete-template')
     : MORE_COMMANDS
   if (trigger.arg === null) {
     const starts = available.filter(def => def.name.startsWith(name))
@@ -429,6 +429,7 @@ export function openPublish(press: () => 'clicked' | 'missing' | 'disabled'): Pa
  * called on the gauge's own hook and then SEEN in its state; nothing here deletes, publishes or asks. Never throws.
  */
 export async function emitMoreCommand(what: MoreRun, options: { scale?: number } = {}): Promise<ParityResult> {
+  if (isStudioTemplateGuardEnabled() && (what.name === 'switch-template' || what.name === 'delete-template')) return failed(W.templateOff)
   const page = live
   if (!page) return failed(W.noPage)
   const env: MoreEnv = { ...page.env(), model: modelNow()?.state ?? null }

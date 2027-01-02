@@ -13,6 +13,7 @@ import { STUDIO_PHONE_COMPOSER_SELECTOR, STUDIO_PHONE_MORE_LINKS, studioPhoneAct
 import "./studio-phone-shell.css"
 import { STUDIO_PHONE_MORE_MENU_PROPS, STUDIO_PHONE_MORE_PROPS } from "@/lib/studio-phone-polish" // PHONE-POLISH
 import "./studio-phone-polish.css" // PHONE-POLISH
+import { shouldHideStudioTemplatesSurface } from "@/lib/studio-template-guard"
 
 const MORE_ICONS = { knowledge: Brain, intelligence: Cpu, details: UserRound, help: HelpCircle } as const
 
@@ -66,7 +67,7 @@ export function StudioPhoneTabBar({ sessionUsage }: { sessionUsage?: ReactNode }
         ? <button type="button" data-studio-phone-tab="studio" aria-current="page"><Layers aria-hidden="true" /><span>Studio</span></button>
         : <button type="button" data-studio-phone-tab="studio" onClick={openStudio}><Layers aria-hidden="true" /><span>Studio</span></button>}
       <Link href="/dashboard" data-studio-phone-tab="decks" aria-current={current("decks")}><FolderOpen aria-hidden="true" /><span>{navLabels.decks}</span></Link>
-      <Link href="/studio/templates" data-studio-phone-tab="templates" aria-current={current("templates")}><LayoutTemplate aria-hidden="true" /><span>Templates</span></Link>
+      {!shouldHideStudioTemplatesSurface() && <Link href="/studio/templates" data-studio-phone-tab="templates" aria-current={current("templates")}><LayoutTemplate aria-hidden="true" /><span>Templates</span></Link>}
       <Link href="/studio/themes" data-studio-phone-tab="themes" aria-label="Themes & brand" aria-current={current("themes")}><Palette aria-hidden="true" /><span>Themes</span></Link>
       <Dialog.Root open={moreOpen} onOpenChange={setMoreOpen}>
         <Dialog.Trigger asChild>

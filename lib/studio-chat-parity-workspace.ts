@@ -211,17 +211,17 @@ export function workspaceBlocked(run: WorkspaceRun, state: WorkspaceState): stri
       return state.kg!.on === run.on ? W.kgAlready(run.on) : null
     }
     case 'template': {
+      if (isStudioTemplateGuardEnabled()) return TEMPLATE_GUARD_BLOCKED_GENERATION
       const held = templateGeneral(state)
       const template = state.template
       if (held || !template) return held ?? W.noPage
       if (run.op === 'stop') return template.running ? null : W.reuseNotRunning
       if (run.op === 'clear') return !template.active ? W.noTemplateChosen : template.locked ? W.templateLocked : null
-      if (isStudioTemplateGuardEnabled()) return TEMPLATE_GUARD_BLOCKED_GENERATION
       if (template.locked) return W.templateLocked
       return template.active?.id === run.pick.id ? W.templateAlready : null
     }
     case 'template-mode': {
-      if (isStudioTemplateGuardEnabled() && run.on) return TEMPLATE_GUARD_BLOCKED_GENERATION
+      if (isStudioTemplateGuardEnabled()) return TEMPLATE_GUARD_BLOCKED_GENERATION
       const held = modeGeneral(state)
       if (held) return held
       const mode = state.mode!
@@ -386,7 +386,7 @@ export function workspaceRows(trigger: WorkspaceTrigger, env: WorkspaceEnv): Par
   const name = trigger.name.toLowerCase()
   const guardOn = isStudioTemplateGuardEnabled()
   const available = guardOn
-    ? WORKSPACE_COMMANDS.filter(def => def.name !== 'template-mode' && (def.name !== 'template' || Boolean(env.state.template?.active)))
+    ? WORKSPACE_COMMANDS.filter(def => def.name !== 'template-mode' && def.name !== 'template')
     : WORKSPACE_COMMANDS
   if (trigger.arg === null) {
     const starts = available.filter(def => def.name.startsWith(name))

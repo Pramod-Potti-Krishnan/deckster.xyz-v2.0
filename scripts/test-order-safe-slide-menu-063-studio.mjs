@@ -30,6 +30,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createEnvironment, installHostNetworkGuard } from './studio-chat-harness/fake-env.mjs'
 import { lucideStub } from './studio-chat-harness/esm-packages.mjs'
+import { stripTemplateSurfaces091Later } from './studio-091-template-surfaces-strip.mjs'
 import { stripTemplateGuard090Later } from './studio-090-template-guard-strip.mjs'
 import { stripSafeSlideErrorToastLater } from './studio-popups-safe-slide-error-toast-strip.mjs'
 
@@ -44,7 +45,7 @@ const { Root, hostNodes, textOf } = await import('./studio-chat-harness/mini-rea
 const { createModuleLoader } = await import('./studio-chat-harness/module-loader.mjs')
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const readFile = (rel) => stripTemplateGuard090Later(rel, stripSafeSlideErrorToastLater(rel, fs.readFileSync(path.join(repo, rel), 'utf8')))
+const readFile = (rel) => stripTemplateGuard090Later(rel, stripSafeSlideErrorToastLater(rel, stripTemplateSurfaces091Later(rel, fs.readFileSync(path.join(repo, rel), 'utf8'))))
 const gitShow = (rev, rel) => execFileSync('git', ['show', `${rev}:${rel}`], {
   cwd: repo,
   env: cleanGitEnv(),

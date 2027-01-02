@@ -196,11 +196,12 @@ await check('4. Real app/builder/page.tsx routes ALL 4 Slide/Refine failed toast
 
 await check('5. studio-popups-safe-slide-error-toast-strip.mjs recovers base byte-for-byte, is idempotent, and catches drift/duplication RED', async () => {
   const stripPopups = await import('./studio-popups-safe-slide-error-toast-strip.mjs')
+  const { stripTemplateSurfaces091Later } = await import('./studio-091-template-surfaces-strip.mjs')
   assert.equal(typeof stripPopups.stripSafeSlideErrorToastLater, 'function')
   assert.equal(stripPopups.stripSafeSlideErrorToastLater.stripFirst, true)
   for (const rel of Object.keys(stripPopups.SAFE_SLIDE_ERROR_TOAST_PAIRS)) {
     const baseText = gitShow(BASE_COMMIT, rel)
-    const cur = readRepo(rel)
+    const cur = stripTemplateSurfaces091Later(rel, readRepo(rel))
     const peeled = stripPopups.stripSafeSlideErrorToastLater(rel, cur)
     assert.equal(peeled, baseText, `stripSafeSlideErrorToastLater(${rel}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
     assert.equal(stripPopups.stripSafeSlideErrorToastLater(rel, baseText), baseText, `idempotent on base for ${rel}`)

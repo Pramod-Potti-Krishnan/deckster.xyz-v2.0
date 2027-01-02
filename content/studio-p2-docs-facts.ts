@@ -6,6 +6,35 @@
 // Where the code does not say which plan has a feature (analytics, link tracking, team sharing, real-time collaboration, style transfer, AI images, export counts), the plan tag is taken out and nothing is put in its place.
 // Sign-in: the product signs in with Google (app/auth/signup and app/auth/signin: "Sign up with Google" / "Continue with Google", lib/auth-options.ts has the Google provider only); there is no password and no verification email.
 import type { StudioDocRule } from "@/lib/studio-p2-docs"
+import { isStudioTemplateGuardEnabled } from "@/lib/studio-template-guard"
+
+const DIRECTOR_PLAN_FROM = isStudioTemplateGuardEnabled()
+  ? `## Free vs. Pro Director
+
+### Free Tier
+- Basic structure planning
+- Essential decision making
+- Works with Content Generator only
+
+### Pro Tier
+- Advanced strategic planning
+- Complex multi-section presentations
+- Coordinates all 8 agents
+- Custom structures`
+  : `## Free vs. Pro Director
+
+### Free Tier
+- Basic structure planning
+- Essential decision making
+- Works with Content Generator only
+- Standard templates
+
+### Pro Tier
+- Advanced strategic planning
+- Complex multi-section presentations
+- Coordinates all 8 agents
+- Custom structures
+- Industry-specific templates`
 
 export const STUDIO_DOCS_FACT_RULES: readonly StudioDocRule[] = [
   {
@@ -29,20 +58,7 @@ export const STUDIO_DOCS_FACT_RULES: readonly StudioDocRule[] = [
   },
   {
     doc: "agent-reference/director-agent",
-    from: `## Free vs. Pro Director
-
-### Free Tier
-- Basic structure planning
-- Essential decision making
-- Works with Content Generator only
-- Standard templates
-
-### Pro Tier
-- Advanced strategic planning
-- Complex multi-section presentations
-- Coordinates all 8 agents
-- Custom structures
-- Industry-specific templates`,
+    from: DIRECTOR_PLAN_FROM,
     to: `## The Director on Every Plan
 
 The Director is part of Starter, Pro and Max. Pro adds the Researcher and the Analyst to the team it works with, and Max adds the Knowledge Graph and a priority generation queue.`,

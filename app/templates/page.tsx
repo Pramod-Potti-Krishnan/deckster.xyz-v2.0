@@ -1,6 +1,8 @@
 'use client';
 
 import { useState, useMemo } from 'react';
+import { redirect } from 'next/navigation';
+import { isStudioTemplateGuardEnabled } from '@/lib/studio-template-guard';
 import { TemplateFilters as TFilters } from '@/types/template';
 import { filterTemplates, getAllTemplates } from '@/lib/templates';
 import { TemplateCard } from '@/components/marketing/TemplateGallery/TemplateCard';
@@ -10,6 +12,9 @@ import { SnapDeck } from '@/components/marketing/SnapDeck/SnapDeck';
 import { SlideNavArrows } from '@/components/marketing/SnapDeck/SlideNavArrows';
 
 export default function TemplatesPage() {
+  if (isStudioTemplateGuardEnabled()) {
+    redirect('/dashboard');
+  }
   const allTemplates = getAllTemplates();
   const [filters, setFilters] = useState<TFilters>({ sortBy: 'newest' });
 

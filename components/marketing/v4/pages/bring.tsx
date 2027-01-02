@@ -5,8 +5,10 @@
 import type { CSSProperties } from "react"
 import Link from "next/link"
 import { BuildCta } from "@/components/marketing/v3-uat/BuildCta"
+import { isStudioTemplateGuardEnabled } from "@/lib/studio-template-guard"
 
 export function V4BringPage() {
+  const hideLibrary = isStudioTemplateGuardEnabled()
   return (
     <main data-page="bring">
       <section className="slide slide--night is-in" id="start" data-snap="slide" data-label="Bring" data-slide-label="Bring">
@@ -216,7 +218,7 @@ export function V4BringPage() {
           {"Template"}
         </div>
       </section>
-      <section className="slide slide--paper" id="library" data-snap="slide" data-label="Library" data-slide-label="Library">
+      {!hideLibrary && <section className="slide slide--paper" id="library" data-snap="slide" data-label="Library" data-slide-label="Library">
         <div className="grain" />
         <div className="slide__inner">
           <div className="center">
@@ -347,7 +349,7 @@ export function V4BringPage() {
           <i />
           {"Library"}
         </div>
-      </section>
+      </section>}
       <section className="slide slide--night tight" id="any" data-snap="slide" data-slide-label="Any design" data-label="Any design">
         <div className="glow glow--violet" style={{ width: "46vw", height: "46vw", left: "27vw", top: "-28vw", opacity: "0.3" } as CSSProperties} />
         <div className="grain" />

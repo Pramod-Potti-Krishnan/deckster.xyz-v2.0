@@ -17,6 +17,7 @@ import {
   type TemplateRules, type TemplatesState, type ThemeChoice,
 } from '@/lib/studio-chat-parity-workspace'
 import type { CommandTrigger } from '@/lib/studio-chat-commands'
+import { isStudioTemplateGuardEnabled } from '@/lib/studio-template-guard'
 
 registerParityRunner(runWorkspace) // a workspace row runs through the viewer commands' own pickParity -> runParity; this is the runner that answers it (a Set: loading this file twice adds nothing)
 
@@ -68,7 +69,7 @@ export function useChatParityWorkspace(input: ChatParityWorkspaceInput): ParityR
   const live = useRef(appearance)
   live.current = appearance
   const trigger = input.enabled ? input.trigger : null
-  const templates = useWorkspaceTemplates(Boolean(trigger && input.menuOpen && trigger.name.toLowerCase() === 'template' && trigger.arg !== null), input.template.saved, input.listTemplates)
+  const templates = useWorkspaceTemplates(Boolean(!isStudioTemplateGuardEnabled() && trigger && input.menuOpen && trigger.name.toLowerCase() === 'template' && trigger.arg !== null), !isStudioTemplateGuardEnabled() && input.template.saved, input.listTemplates)
 
   // the composer's own part: the appearance and the Version history row
   useEffect(() => {

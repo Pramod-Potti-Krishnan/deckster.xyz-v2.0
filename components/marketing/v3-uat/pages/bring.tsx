@@ -5,6 +5,7 @@ import { SlideChip } from "@/components/marketing/v3-uat/SlideChip"
 import { StatusPill } from "@/components/marketing/v3-uat/StatusPill"
 import Link from "next/link"
 import { V3_CONTENT, showcaseAlt } from "@/lib/marketing/v3-uat-view"
+import { isStudioTemplateGuardEnabled } from "@/lib/studio-template-guard"
 
 const copy = V3_CONTENT.pages.bring
 const reveal = (delay: number) => ({ "--d": delay } as CSSProperties)
@@ -48,7 +49,7 @@ const libraryRoles: Record<number, CSSProperties[]> = {
   2: [{ left: "4%", top: "28%", width: "42%", height: "40%" }, { left: "54%", top: "46%", width: "24%", height: "16%" }],
 }
 
-function BringHero() {
+function BringHero({ total = 6 }: { total?: number }) {
   const c = copy.hero
   return <section className="slide slide--night is-in" id="start" data-snap="slide" data-label={c.label} data-slide-label={c.label}>
     <div className="glow glow--coral" style={{ width: "56vw", height: "56vw", left: "-20vw", top: "-24vw", opacity: .32 }} />
@@ -77,11 +78,11 @@ function BringHero() {
       </div>
     </div></div>
     <a className="cue" href="#how" data-next>{c.cue}<i /></a>
-    <SlideChip number={1} total={6} label={c.label} />
+    <SlideChip number={1} total={total} label={c.label} />
   </section>
 }
 
-function Template() {
+function Template({ total = 6 }: { total?: number }) {
   const c = copy.template
   return <section className="slide slide--paper" id="how" data-snap="slide" data-label={c.label} data-slide-label={c.label}>
     <div className="grain" /><div className="slide__inner">
@@ -94,7 +95,7 @@ function Template() {
         <div className="ar">{c.arrows}</div>
         <div className="abs"><img src={slideImage("deck-04")} alt={showcaseAlt(4)} width={1280} height={720} loading="lazy" decoding="async" /><span className="cap">{c.captions[2]}</span></div>
       </div>
-    </div><SlideChip number={2} total={6} label={c.label} />
+    </div><SlideChip number={2} total={total} label={c.label} />
   </section>
 }
 
@@ -108,7 +109,7 @@ function Library() {
   </section>
 }
 
-function Knowledge() {
+function Knowledge({ number = 4, total = 6 }: { number?: number; total?: number }) {
   const c = copy.knowledge
   return <section className="slide slide--night" id="knowledge" data-snap="slide" data-label={c.label} data-slide-label={c.label}>
     <div className="glow glow--violet" style={{ width: "50vw", height: "50vw", right: "-10vw", top: 0, opacity: .35 }} /><div className="grain" />
@@ -119,29 +120,34 @@ function Knowledge() {
       <div data-reveal style={reveal(2)}>
         <div className="steps" style={{ gridTemplateColumns: "1fr", marginTop: 0 }}>{c.rows.map((row) => <div className="step" key={row.kicker}><span className="n">{row.kicker}</span><b>{row.title}</b><p>{row.body}</p><StatusPill feature={row.feature} /></div>)}</div>
       </div>
-    </div></div><SlideChip number={4} total={6} label={c.label} />
+    </div></div><SlideChip number={number} total={total} label={c.label} />
   </section>
 }
 
-function InOut() {
+function InOut({ number = 5, total = 6 }: { number?: number; total?: number }) {
   const c = copy.inout
   const renderList = (items: typeof c.inputs | typeof c.outputs) => <ul>{items.map((item) => <li key={item.name}><div className="file__ic" style={{ background: fileColors[item.kind] }}>{item.kind}</div>{item.name} <span>{item.detail}</span></li>)}</ul>
   return <section className="slide slide--paper" id="inout" data-snap="slide" data-label={c.label} data-slide-label={c.label}>
     <div className="grain" /><div className="slide__inner"><div className="center"><span className="eyebrow" data-reveal>{c.eyebrow}</span><h2 className="h2 balance" data-reveal style={reveal(1)}>{c.title}</h2><p className="lede balance" data-reveal style={reveal(2)}>{c.lede}</p></div>
       <div className="io" data-reveal style={reveal(3)}><div><h4>{c.in}</h4>{renderList(c.inputs)}</div><div><h4 style={{ color: "var(--mint)" }}>{c.out}</h4>{renderList(c.outputs)}</div></div>
-    </div><SlideChip number={5} total={6} label={c.label} />
+    </div><SlideChip number={number} total={total} label={c.label} />
   </section>
 }
 
-function Close() {
+function Close({ number = 6, total = 6 }: { number?: number; total?: number }) {
   const c = copy.close
   return <section className="slide slide--night" id="close" data-snap="slide" data-label={c.label} data-slide-label={c.label}>
     <div className="glow glow--violet" style={{ width: "60vw", height: "60vw", left: "20vw", top: "-20vh", opacity: .4 }} /><div className="dots" /><div className="grain" />
     <div className="slide__inner center"><span className="eyebrow eyebrow--you" data-reveal>{c.eyebrow}</span><h2 className="h1 balance" data-reveal style={reveal(1)}>{c.title[0]}<span className="you">{c.title[1]}</span>{c.title[2]}</h2><p className="lede balance" data-reveal style={reveal(2)}>{c.lede}</p>
       <div className="ctas" style={{ justifyContent: "center", ...reveal(3) }} data-reveal><BuildCta className="btn btn--primary" location="v3_close_build">{c.build} <svg className="arrow" aria-hidden="true"><use href="#arrow" /></svg></BuildCta></div>
       <p className="truthline" data-reveal style={reveal(4)}><Link href="/auth/signin">{c.code}</Link></p>
-    </div><FooterV3 /><SlideChip number={6} total={6} label={c.label} />
+    </div><FooterV3 /><SlideChip number={number} total={total} label={c.label} />
   </section>
 }
 
-export function UatBringPage() { return <main><BringHero /><Template /><Library /><Knowledge /><InOut /><Close /></main> }
+export function UatBringPage() {
+  if (isStudioTemplateGuardEnabled()) {
+    return <main><BringHero total={5} /><Template total={5} /><Knowledge number={3} total={5} /><InOut number={4} total={5} /><Close number={5} total={5} /></main>
+  }
+  return <main><BringHero /><Template /><Library /><Knowledge /><InOut /><Close /></main>
+}

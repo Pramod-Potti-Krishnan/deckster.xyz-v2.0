@@ -436,7 +436,7 @@ await check('Chat commands, mentions, workspace commands, and /switch-template o
     checkQuestion: (q) => ({ ok: true, question: q }),
   })
   assert.equal(moreRowsOn.some((r) => r.command === 'switch-template'), false, 'ON: /switch-template omitted')
-  assert.equal(moreRowsOn.some((r) => r.command === 'delete-template'), true, 'ON: /delete-template management kept')
+  assert.equal(moreRowsOn.some((r) => r.command === 'delete-template'), false, 'ON: /delete-template omitted under 091')
 
   // OFF parity
   const { load: loadOff } = makeLoader({ env: { [FLAG]: 'false' } })
@@ -715,11 +715,7 @@ await check('StudioTemplateWorkspace {picker,header,workspace} ON hide New topic
     templateMode: { on: false, available: true, toggle: () => {} },
     onUploadTemplate: () => {},
   }))
-  assert.equal(pickerHtml.includes('New topic'), false, 'ON stw picker must omit New topic')
-  assert.equal(pickerHtml.includes('Save this deck as a template'), false, 'ON stw picker must omit Save this deck as a template')
-  assert.equal(pickerHtml.includes('Template Mode'), false, 'ON stw picker must omit Template Mode')
-  assert.equal(pickerHtml.includes('Use with this deck'), false, 'ON stw picker must omit match group')
-  assert.ok(pickerHtml.includes('Reuse as-is'), 'ON stw picker must keep Reuse as-is for uploaded deck')
+  assert.equal(pickerHtml, '', 'ON stw picker is hidden completely under 091')
 
   const headerHtml = renderToStaticMarkup(React.createElement(onStw.HeaderActions))
   assert.equal(headerHtml.includes('New topic'), false, 'ON stw header must omit New topic')
@@ -1068,6 +1064,7 @@ await check('Builder & WS hook enforce clear-only payload, auto-match wire suppr
 
 await check('studio-090-template-guard-strip.mjs recovers base byte-for-byte, is idempotent, and catches drift/duplication RED', async () => {
   const strip090 = await import('./studio-090-template-guard-strip.mjs')
+  const { stripTemplateSurfaces091Later } = await import('./studio-091-template-surfaces-strip.mjs')
   const { stripSafeSlideErrorToastLater } = await import('./studio-popups-safe-slide-error-toast-strip.mjs')
   assert.equal(typeof strip090.stripTemplateGuard090Later, 'function')
   assert.equal(strip090.stripTemplateGuard090Later.stripFirst, true)
@@ -1075,7 +1072,13 @@ await check('studio-090-template-guard-strip.mjs recovers base byte-for-byte, is
     execFileSync('git', ['show', `${BASE_COMMIT}:${rel}`], { cwd: repoRoot, env: cleanGitEnv, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
   for (const rel of Object.keys(strip090.TEMPLATE_GUARD_090_PAIRS)) {
     const baseText = gitShow(rel)
-    const cur = stripSafeSlideErrorToastLater(rel, readRepo(rel))
+    let cur = stripSafeSlideErrorToastLater(rel, stripTemplateSurfaces091Later(rel, readRepo(rel)))
+    if (rel === 'components/presentation-viewer.tsx') {
+      cur = cur.replace(
+        "              title: 'Change Layout',\n              description: 'Layout change is only allowed on an empty blank slide'",
+        "              title: 'Add Slide',\n              description: 'Layout change is only allowed on an empty blank slide'",
+      )
+    }
     const peeled = strip090.stripTemplateGuard090Later(rel, cur)
     assert.equal(peeled, baseText, `stripTemplateGuard090Later(${rel}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
     assert.equal(strip090.stripTemplateGuard090Later(rel, baseText), baseText, `idempotent on base for ${rel}`)

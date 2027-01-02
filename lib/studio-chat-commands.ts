@@ -241,7 +241,7 @@ export function resolveCommand(id: ChatCommandId, arg: ExportFormat | null, ctx:
     case 'theme':
       return ctx.themeBlocked ? decline('notice', W.themeLockedTitle, ctx.themeBlocked, 'theme') : { kind: 'run', action: 'theme' }
     case 'template':
-      if (!ctx.template.available) return cantYet(W.templateOffBody, 'template')
+      if (isStudioTemplateGuardEnabled() || !ctx.template.available) return cantYet(W.templateOffBody, 'template')
       return ctx.template.blocked ? decline('notice', W.templateLockedTitle, ctx.template.blocked, 'template') : { kind: 'run', action: 'template' }
     case 'model':
       return ctx.modelOn ? { kind: 'run', action: 'model' } : cantYet(W.modelOffBody, 'model')

@@ -5105,7 +5105,7 @@ export function PresentationViewer({
               {/* Template — "Save as Template" (Template Builder). Enabled once a
                   deck exists and we know the WS session to snapshot. */}
               {/* PASS2-PK-FOUR item 4 (NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE, default off): Template ▾ moves next to Theme, below. */}
-              {studioShell && process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE === 'true' ? null : templateBuilderEnabled && (!templateGuardToolbarEnabled || templateIngestEnabled) ? (
+              {studioShell && process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE === 'true' ? null : templateBuilderEnabled && !templateGuardToolbarEnabled ? (
                 reasonWrap(<DropdownMenu
                   open={toolbarTemplateMenuOpen && !buildMutating}
                   onOpenChange={(open) => {
@@ -5237,7 +5237,7 @@ export function PresentationViewer({
               {/* PASS2-PK-FOUR item 4 (NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE, default off): Template ▾ right after Theme (frame 3b): your
                   templates, a preview, New topic / Reuse as-is and "Upload a template (.pptx)"; the old menu's Save Template and Template
                   Mode stay in its footer. It shares the divider's slot, so with the flag off every element keeps its place (and its ids). */}
-              {studioShell && process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE === 'true' ? <>
+              {studioShell && process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE === 'true' && !templateGuardToolbarEnabled ? <>
                 {tabPausedWrap(<StudioTemplatePicker
                   disabled={!viewerIsReady || tabPaused || buildMutating}
                   triggerClassName={cn(toolbarButtonClass, toolbarBtnBase)}

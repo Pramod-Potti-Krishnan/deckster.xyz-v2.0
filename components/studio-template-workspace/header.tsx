@@ -24,7 +24,7 @@ import {
 import { templateCapabilities, templateWorkspacePill } from '@/lib/studio-template-workspace/state'
 import { Ticks, useTemplateWorkspaceRecords } from './shared'
 import { StudioTemplateWorkspaceHost } from './workspace'
-import { isStudioTemplateGuardEnabled, TEMPLATE_GUARD_BLOCKED_GENERATION } from '@/lib/studio-template-guard'
+import { isStudioTemplateGuardEnabled, shouldHideStudioTemplatesSurface, TEMPLATE_GUARD_BLOCKED_GENERATION } from '@/lib/studio-template-guard'
 
 const none = () => null
 
@@ -43,7 +43,7 @@ export function StudioTemplateWorkspaceHeading() {
   return (
     <span className="stw-crumbs stw-tokens" data-stw-header="true">
       <span className="div" aria-hidden="true" />
-      <Link href="/studio/templates" prefetch={false}>Templates</Link>
+      {shouldHideStudioTemplatesSurface() ? <span>Templates</span> : <Link href="/studio/templates" prefetch={false}>Templates</Link>}
       <span className="sep" aria-hidden="true">/</span>
       <strong title={name}>{name}</strong>
       {snapshot.state.deck && <span className="saved" role="status"><Check aria-hidden="true" />Saved to your templates</span>}

@@ -28,7 +28,7 @@ import { composerThemeSyncBlocked } from '@/lib/composer-theme-policy'
 import React, { useState, useEffect, useRef, useMemo, useCallback, Suspense } from "react"
 import { ThemePanel } from "@/components/theme-panel"
 import { TemplatePickerContent } from "@/components/builder/template-picker"
-import { applyAcknowledgedTemplateClear, buildTemplateGuardClearActionValue, extractTemplateGuardClearExpectedId, isStudioTemplateGuardEnabled, isTemplateGuardClearActionValue, parseTemplateGuardActionRequest, parseTemplateGuardClearConfirmed, TEMPLATE_GUARD_BLOCKED_GENERATION, TEMPLATE_GUARD_REMOVE_ACTION, type TemplateGuardHoldState } from "@/lib/studio-template-guard" // TEMPLATE-GUARD-090
+import { applyAcknowledgedTemplateClear, buildTemplateGuardClearActionValue, extractTemplateGuardClearExpectedId, isBlockedTemplateSlashCommand, isStudioTemplateGuardEnabled, isTemplateGuardClearActionValue, parseTemplateGuardActionRequest, parseTemplateGuardClearConfirmed, TEMPLATE_GUARD_BLOCKED_GENERATION, TEMPLATE_GUARD_COMMAND_UNAVAILABLE, TEMPLATE_GUARD_REMOVE_ACTION, type TemplateGuardHoldState } from "@/lib/studio-template-guard" // TEMPLATE-GUARD-090
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { draftKey, parseStudioWorkflowAction, parseStudioWorkflowDraft } from "@/lib/studio-workflow"
 import { useRouter, useSearchParams } from "next/navigation"
@@ -6813,6 +6813,10 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     if (e) e.preventDefault()
     const messageText = (messageOverride ?? inputMessage).trim()
     if (!messageText) return
+    if (templateGuardEnabled && isBlockedTemplateSlashCommand(messageText)) {
+      toast({ title: TEMPLATE_GUARD_COMMAND_UNAVAILABLE })
+      return
+    }
     const agentModeRef = STUDIO_AGENT_MODE_ENABLED && voiceOriginatedSend(messageText) ? agentVoiceModeRef : agentBuildModeRef // AGENT-MODE-WIRE: PK ruling, a voice turn never starts Agent: asked here, before any await, whether these are the words the voice call armed; the sends below read the mode from this ref
     const submittedDraft = inputMessage
     const submittedAction = pendingActionInput
@@ -8215,7 +8219,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     errorPresent: !!wsError || currentStatus?.status === 'error' || buildNarration.phase === 'error'
       || themeSync.status === 'failed' || !!generationPanel.error || !!manualDeckHandoffError || !!studioViewerSafety?.error,
     modalOpen: showOnboarding || topUpOpen || showComposerLibrary || !!pendingManualDeckBuild
-      || (!effectivePresentationUrl && workflowKey !== dismissedWorkflowKey && !!workflowAction),
+      || (!effectivePresentationUrl && workflowKey !== dismissedWorkflowKey && !!workflowAction && (!templateGuardEnabled || workflowAction !== 'templates')),
     dirtyDraft: !!inputMessage.trim() || uploadedFiles.length > 0 || !!workflowBrief || templateBlueprintDirty
       || !!generationPanel.currentDraft || studioViewerEditing || !!selectedElementId || !!selectedTextBoxId
       || isElementDrawerOpen || isSlideDrawerOpen || isTemplateParamsDrawerOpen || !!studioViewerSafety?.dirty,
@@ -8303,7 +8307,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       {STUDIO_PHONE_HINTS_ENABLED && <StudioPhoneHints deckOnStage={Boolean(effectivePresentationUrl) && !studioWelcome && !session.isLoadingSession} stageVisible={studioOverlayWorkspace && !studioCanvasCovered} editing={studioViewerEditing} slideNumber={currentSlideIndex + 1} slideCount={effectiveSlideCount ?? 0} />}{/* PHONE-HINTS: NEXT_PUBLIC_STUDIO_PHONE_HINTS (default off, needs the landscape flag too); the one-time rotate and swipe hints, Full screen and the swipe's state; drawn in the slide view and the sideways stage only */}
       {studioShell && !effectivePresentationUrl && !session.isLoadingSession && workflowKey !== dismissedWorkflowKey && <>
         <ThemePanel isOpen={workflowAction === 'theme' && !savedThemeWorkflowId && !isBuildMutating} onClose={() => setDismissedWorkflowKey(workflowKey)} presentationId={null} buildThemeSelection={buildThemeSelection} themeSync={themeSync} selectionLocked={generationSelectionsLocked || isBuildMutating} onBuildThemeChange={handleBuildThemeChange} />
-        <Dialog open={workflowAction === 'templates' || workflowAction === 'master'} onOpenChange={open => { if (!open) setDismissedWorkflowKey(workflowKey) }}>
+        <Dialog open={(!templateGuardEnabled && workflowAction === 'templates') || workflowAction === 'master'} onOpenChange={open => { if (!open) setDismissedWorkflowKey(workflowKey) }}>
           <DialogContent data-studio-v4-dialog="workflow"><DialogHeader><DialogTitle>{workflowAction === 'master' ? 'Open a deck to edit its footer and logo' : 'Choose a template'}</DialogTitle><DialogDescription>{workflowAction === 'master' ? 'Footer and logo belong to a presentation. Open an existing deck or build one with Director first.' : 'Choose the saved structure you want to reuse. Your message is sent only when you press Send.'}</DialogDescription></DialogHeader>
             <div data-studio-workflow-body="true">{workflowAction === 'templates' && templateBuilderEnabled ? <TemplatePickerContent mode="generation" standalone preferredTemplateId={searchParams.get('studio_item')} onSelect={template => { handleSelectTemplate(template); setDismissedWorkflowKey(workflowKey) }} /> : workflowAction === 'templates' ? <p>{process.env.NEXT_PUBLIC_STUDIO_LAUNCH_WORDING === 'true' ? "Templates aren't available right now." : 'Templates are not enabled in this environment.'}</p> : <div className="flex gap-3"><button type="button" onClick={() => router.push('/dashboard')}>Open Decks</button><button type="button" onClick={() => setDismissedWorkflowKey(workflowKey)}>Continue in chat</button></div>}</div>
           </DialogContent>
