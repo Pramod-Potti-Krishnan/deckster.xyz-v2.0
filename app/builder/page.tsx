@@ -5097,7 +5097,8 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         if (!isCurrentSession()) return
 
         if (!response.ok || data?.status !== 'accepted') {
-          postRejectedByServer = true
+          postRejectedByServer = (response.status >= 400 && response.status < 500)
+            || (response.ok && (data?.status === 'error' || data?.status === 'rejected'))
           const message = Array.isArray(data?.errors) && data.errors.length > 0
             ? data.errors.join('; ')
             : data?.error ?? 'Slide refinement retry failed.'
@@ -5338,6 +5339,11 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       queueComposeSelectionRestore(current > visualIndex ? current - 1 : current)
       triggerCoalescedSlideComposeReload('compose job dismissed', { force: true })
     },
+    ...(refineRecoveryActive ? {
+      onBuiltRecovered: () => {
+        triggerCoalescedSlideComposeReload('refine job built recovered', { force: true })
+      },
+    } : {}),
     ...(jobHeartbeatRecoveryActive
       ? {
           onLateBuiltRefresh: (job) => {

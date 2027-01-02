@@ -11,6 +11,7 @@ import {
   type ComposeFailsafeJob,
   type ComposeFailsafeViewerApi,
   type ComposeJobFailsafeController,
+  type ComposeJobRecord,
   type ComposeJobStatusPollInput,
   type ComposeJobStorage,
 } from '@/lib/studio-compose-job-failsafe'
@@ -31,6 +32,8 @@ export interface UseStudioComposeJobFailsafeOptions<TJob extends ComposeFailsafe
   disarmJob: (jobId: string) => void
   onFailed: (job: TJob, message: string) => void
   onDismissed: (job: TJob, visualIndex: number) => void
+  /** Piece 068: called when a restored refine job is confirmed built on the server so the viewer refreshes. */
+  onBuiltRecovered?: (job: TJob | ComposeJobRecord, info: { real_slide_id?: string | null }) => void
   onLateBuiltRefresh?: (job: TJob, info: { real_slide_id?: string | null }) => void
 }
 
@@ -60,6 +63,7 @@ export function useStudioComposeJobFailsafe<TJob extends ComposeFailsafeJob>(opt
       disarmJob: jobId => optionsRef.current.disarmJob(jobId),
       onFailed: (job, message) => optionsRef.current.onFailed(job, message),
       onDismissed: (job, visualIndex) => optionsRef.current.onDismissed(job, visualIndex),
+      onBuiltRecovered: (job, info) => optionsRef.current.onBuiltRecovered?.(job, info),
       onLateBuiltRefresh: (job, info) => optionsRef.current.onLateBuiltRefresh?.(job, info),
     })
     controllerRef.current = controller
