@@ -1,6 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useSession } from "next-auth/react"
 import type { TokenUsagePayload } from "@/hooks/use-deckster-websocket-v2"
+import { isBuildBlockedByQuota } from "@/lib/quota/build-quota"
+
+function isStudioBuildQuotaStrictClientOn(): boolean {
+  try {
+    return typeof process !== "undefined" && process.env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED === "true"
+  } catch {
+    return false
+  }
+}
+
+function isStudioServerTurnReceiptsClientOn(): boolean {
+  try {
+    return typeof process !== "undefined" && process.env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED === "true"
+  } catch {
+    return false
+  }
+}
 
 export interface QuotaStatus {
   tier: "free" | "starter" | "pro" | "premium"
@@ -8,9 +25,16 @@ export interface QuotaStatus {
   caps: { monthlyCents: number; weeklyCents: number; dailyCents: number }
   spent: { dailyCents: number; weeklyCents: number; monthlyCents: number }
   remainingPct: { daily: number; weekly: number; monthly: number }
-  flags: { dailyNear: boolean; dailyAt: boolean; weeklyNear: boolean; weeklyAt: boolean }
+  flags: {
+    dailyNear: boolean
+    dailyAt: boolean
+    weeklyNear: boolean
+    weeklyAt: boolean
+    monthlyNear?: boolean
+    monthlyAt?: boolean
+  }
   walletBalanceCents: number
-  resetAt: { daily: string; weekly: string }
+  resetAt: { daily: string; weekly: string; monthly?: string }
   totals: {
     monthTokens: number
     monthSpendCents: number
@@ -27,6 +51,8 @@ export interface QuotaState {
   overflow: boolean
   /** Hit a cap but the reserve couldn't cover it — block further sends. */
   capped: boolean
+  /** Piece 051 (NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED): true when a turn receipt was missing on server refresh. */
+  missingReceipt?: boolean
   refetch: () => Promise<void>
 }
 
@@ -47,21 +73,32 @@ export function useQuota(
   const [lastCostCents, setLastCostCents] = useState<number | null>(null)
   const [overflow, setOverflow] = useState(false)
   const [capped, setCapped] = useState(false)
+  const [missingReceipt, setMissingReceipt] = useState(false)
 
   const processedRef = useRef<Set<string>>(new Set())
   const lastPayloadRef = useRef<string | null>(null)
+  const missingReceiptRef = useRef(false)
 
   const refetch = useCallback(async () => {
     if (!userId) {
       setIsLoading(false)
       return
     }
+    const strictOn = isStudioBuildQuotaStrictClientOn()
+    const receiptsOn = isStudioServerTurnReceiptsClientOn()
     try {
-      const res = await fetch("/api/usage/quota")
+      const res = strictOn || receiptsOn
+        ? await fetch("/api/usage/quota", { cache: "no-store" })
+        : await fetch("/api/usage/quota")
       if (res.ok) {
         const data: QuotaStatus = await res.json()
         setStatus(data)
-        setCapped(data.flags.dailyAt || data.flags.weeklyAt)
+        setCapped(
+          (receiptsOn && missingReceiptRef.current) ||
+            (strictOn
+              ? isBuildBlockedByQuota(data, { strict: true })
+              : data.flags.dailyAt || data.flags.weeklyAt),
+        )
       }
     } catch {
       // Non-fatal: keep the last known status.
@@ -79,6 +116,50 @@ export function useQuota(
       if (processedRef.current.has(msgId)) return
       processedRef.current.add(msgId)
 
+      const strictOn = isStudioBuildQuotaStrictClientOn()
+      const receiptsOn = isStudioServerTurnReceiptsClientOn()
+
+      if (receiptsOn) {
+        try {
+          const res = await fetch("/api/wallet/debit", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            cache: "no-store",
+            body: JSON.stringify({ messageId: msgId, refreshOnly: true }),
+          })
+          const data = await res.json().catch(() => null)
+          if (data?.quota) {
+            setStatus(data.quota as QuotaStatus)
+          }
+          if (!res.ok || data?.receiptFound !== true || data?.blocked === true) {
+            processedRef.current.delete(msgId)
+            missingReceiptRef.current = true
+            setMissingReceipt(true)
+            setCapped(true)
+            if (!data?.quota) void refetch()
+            return
+          }
+          missingReceiptRef.current = false
+          setMissingReceipt(false)
+          if (data.quota) {
+            setCapped(
+              Boolean(data.capped) ||
+                (strictOn
+                  ? isBuildBlockedByQuota(data.quota as QuotaStatus, { strict: true })
+                  : data.quota.flags.dailyAt || data.quota.flags.weeklyAt),
+            )
+          }
+          setLastCostCents(typeof data.costCents === "number" ? data.costCents : null)
+          setOverflow(Boolean(data.deducted))
+        } catch {
+          processedRef.current.delete(msgId)
+          missingReceiptRef.current = true
+          setMissingReceipt(true)
+          setCapped(true)
+        }
+        return
+      }
+
       try {
         const res = await fetch("/api/wallet/debit", {
           method: "POST",
@@ -94,8 +175,9 @@ export function useQuota(
           setStatus(data.quota as QuotaStatus)
           setCapped(
             Boolean(data.capped) ||
-              data.quota.flags.dailyAt ||
-              data.quota.flags.weeklyAt,
+              (strictOn
+                ? isBuildBlockedByQuota(data.quota as QuotaStatus, { strict: true })
+                : data.quota.flags.dailyAt || data.quota.flags.weeklyAt),
           )
         }
         setLastCostCents(typeof data.costCents === "number" ? data.costCents : null)
@@ -105,7 +187,7 @@ export function useQuota(
         processedRef.current.delete(msgId)
       }
     },
-    [],
+    [refetch],
   )
 
   useEffect(() => {
@@ -120,5 +202,13 @@ export function useQuota(
     debit(messageId, turnTokens, tokenUsage.action_type)
   }, [tokenUsage, messageId, debit])
 
-  return { status, isLoading, lastCostCents, overflow, capped, refetch }
+  return {
+    status,
+    isLoading,
+    lastCostCents,
+    overflow,
+    capped: isStudioServerTurnReceiptsClientOn() ? capped || missingReceipt : capped,
+    ...(isStudioServerTurnReceiptsClientOn() ? { missingReceipt } : {}),
+    refetch,
+  }
 }

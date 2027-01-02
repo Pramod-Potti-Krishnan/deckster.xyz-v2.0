@@ -78,7 +78,7 @@ export function studioLandingTiers<T extends { id: string }>(tiers: readonly T[]
 
 // ---------------------------------------------------------------- ACC-12: the usage meters
 
-export type StudioBillingMeterId = 'daily' | 'weekly'
+export type StudioBillingMeterId = 'daily' | 'weekly' | 'monthly'
 
 export interface StudioBillingMeter {
   id: StudioBillingMeterId
@@ -91,8 +91,9 @@ export interface StudioBillingMeter {
 
 /** The part of the quota read the card uses (the shape /api/usage/quota returns and the account menu reads). */
 export interface StudioBillingQuota {
-  remainingPct?: { daily?: unknown; weekly?: unknown } | null
-  resetAt?: { daily?: unknown; weekly?: unknown } | null
+  remainingPct?: { daily?: unknown; weekly?: unknown; monthly?: unknown } | null
+  resetAt?: { daily?: unknown; weekly?: unknown; monthly?: unknown } | null
+  flags?: { dailyNear?: unknown; dailyAt?: unknown; weeklyNear?: unknown; weeklyAt?: unknown; monthlyAt?: unknown; monthlyNear?: unknown } | null
 }
 
 export const STUDIO_BILLING_USAGE_WORDS = {
@@ -114,6 +115,15 @@ export function studioBillingPercent(share: unknown): number | null {
 
 const HOUR_MS = 3_600_000
 const shortDate = (date: Date): string => date.toLocaleDateString([], { month: 'short', day: 'numeric' })
+const shortDateUtc = (date: Date): string => date.toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'UTC' })
+
+function isMonthlyStrictBillingMeterOn(): boolean {
+  try {
+    return typeof process !== 'undefined' && process.env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED === 'true'
+  } catch {
+    return false
+  }
+}
 
 /** When the allowance resets: hours while under a day away, the date after that; empty for a missing or unreadable time. */
 export function studioBillingReset(resetAt: unknown, now: Date, formatDate: (date: Date) => string = shortDate): string {
@@ -127,11 +137,24 @@ export function studioBillingReset(resetAt: unknown, now: Date, formatDate: (dat
   return hours < 24 ? `Resets in ${hours}h` : `Resets ${formatDate(at)}`
 }
 
-/** The card's meters, daily then weekly; a meter whose share is unreadable is left out (none at all when the read has neither). */
+/** The card's meters, daily then weekly (or monthly only under strict flat_strict); a meter whose share is unreadable is left out. */
 export function studioBillingMeters(quota: StudioBillingQuota | null | undefined, now: Date = new Date(), formatDate?: (date: Date) => string): StudioBillingMeter[] {
   if (!quota) return []
+  if (
+    isMonthlyStrictBillingMeterOn() &&
+    (typeof quota.flags?.monthlyAt === 'boolean' ||
+      typeof quota.resetAt?.monthly === 'string' ||
+      (quota.remainingPct?.monthly !== undefined &&
+        quota.remainingPct?.daily === undefined &&
+        quota.remainingPct?.weekly === undefined))
+  ) {
+    const percent = studioBillingPercent(quota.remainingPct?.monthly)
+    if (percent === null) return []
+    return [{ id: 'monthly', label: 'Monthly', percent, reset: studioBillingReset(quota.resetAt?.monthly, now, formatDate ?? shortDateUtc) }]
+  }
   const meters: StudioBillingMeter[] = []
   for (const { id, label } of METERS) {
+    if (id === 'monthly') continue
     const percent = studioBillingPercent(quota.remainingPct?.[id])
     if (percent === null) continue
     meters.push({ id, label, percent, reset: studioBillingReset(quota.resetAt?.[id], now, formatDate) })

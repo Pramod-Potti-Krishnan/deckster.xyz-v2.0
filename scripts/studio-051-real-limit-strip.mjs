@@ -1,0 +1,666 @@
+// Piece 051 First Half ("Stop new paid work at the actual limit") exact-once reverse-hunk strip helper.
+// Reverses ONLY the exact Piece 051 Studio hunks back to verified base ea77bf898c061427e976b52a723fca67541447d2 in memory, so historical
+// base-commit and strip-chain proofs stay 100% green without altering saved fixtures.
+// Plain node, zero disk I/O, zero git subprocesses, fail-closed on drift or duplicate hunks.
+import assert from "node:assert/strict"
+
+export const REAL_LIMIT_051_BASE_COMMIT = "ea77bf898c061427e976b52a723fca67541447d2"
+export const REAL_LIMIT_051_PRODUCT_FILES = [
+  "app/api/wallet/debit/route.ts",
+  "app/api/wallet/precheck/route.ts",
+  "app/builder/page.tsx",
+  "hooks/use-deckster-websocket-v2.ts",
+  "hooks/use-quota.ts",
+  "lib/quota/build-quota.ts",
+  "lib/quota/quota.ts",
+  "lib/studio-billing-usage.ts",
+  "lib/studio-billing.ts",
+  "lib/studio-director-rest-sign.ts",
+  "lib/studio-profile-menu.ts",
+  "lib/wallet.ts"
+]
+export const REAL_LIMIT_051_FILES = [
+  "app/api/wallet/debit/route.ts",
+  "app/api/wallet/precheck/route.ts",
+  "app/builder/page.tsx",
+  "hooks/use-deckster-websocket-v2.ts",
+  "hooks/use-quota.ts",
+  "lib/quota/build-quota.ts",
+  "lib/quota/quota.ts",
+  "lib/studio-billing-usage.ts",
+  "lib/studio-billing.ts",
+  "lib/studio-director-rest-sign.ts",
+  "lib/studio-profile-menu.ts",
+  "lib/wallet.ts",
+  "scripts/studio-app-text-strip.mjs",
+  "scripts/studio-later-changes.mjs",
+  "scripts/test-order-brand-owner-046.mjs",
+  "scripts/test-order-build-guard-054.mjs",
+  "scripts/test-order-director-locks-047.mjs",
+  "scripts/test-order-stop-capability-057.mjs",
+  "scripts/test-order-stop-only-028.mjs",
+  "scripts/test-studio-agent-mode-wire.mjs",
+  "scripts/test-studio-billing-l5.mjs"
+]
+
+export const REAL_LIMIT_051_SCOPE_FILES = new Set([
+  ...REAL_LIMIT_051_FILES,
+  "scripts/studio-051-real-limit-strip.mjs",
+  "scripts/test-order-real-limit-051-studio.mjs",
+])
+
+export const REAL_LIMIT_051_PAIRS = {
+  "app/api/wallet/debit/route.ts": [
+    [
+      "import { createHmac, timingSafeEqual } from \"node:crypto\"\n",
+      "",
+      "route.ts:051-hunk-1"
+    ],
+    [
+      "import { prisma } from \"@/lib/prisma\"\n",
+      "",
+      "route.ts:051-hunk-2"
+    ],
+    [
+      "import {\n  debitWallet,\n  recordPlanUsage,\n  InsufficientFundsError,\n  applyPlanFirstTokenUsageDebit,\n  ReceiptOwnerConflictError,\n} from \"@/lib/wallet\"",
+      "import { debitWallet, recordPlanUsage, InsufficientFundsError } from \"@/lib/wallet\"",
+      "route.ts:051-hunk-3"
+    ],
+    [
+      "import {\n  getQuotaStatus,\n  getQuotaCaps,\n  resolveUatMonthlyCapCents,\n  fitsWithinCaps,\n  type Tier,\n} from \"@/lib/quota/quota\"\nimport { startOfDayEastUtc, startOfWeekEastUtc, startOfMonthEastUtc } from \"@/lib/quota/est-time\"\nimport { flatDebitEnabled, monthlyOnlyCaps, preBuildCapCheck, startOfMonthUtc } from \"@/lib/billing/wallet-debit-source\" // BILLING-F4F6\n\nconst SERVER_TURN_RECEIPTS_MAX_BODY_BYTES = 16384\nconst SERVER_TURN_RECEIPTS_MAX_SKEW_SECONDS = 300\nconst SERVER_TURN_RECEIPTS_MAX_TOKENS = 100_000_000\nconst RECEIPT_TIMESTAMP_RE = /^[0-9]{1,12}$/\nconst RECEIPT_SIGNATURE_RE = /^sha256=[0-9a-f]{64}$/\nconst RECEIPT_SECRET_SHAPE_RE = /^[\\x21-\\x7e]{8,512}$/\nconst RECEIPT_USER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,254}$/\nconst WIDE_TOKEN_USAGE_MESSAGE_ID_RE = /^msg_[0-9a-f]{32}$/\nconst RECEIPT_NO_STORE = { \"Cache-Control\": \"no-store\" }\nconst RECEIPT_TIERS: readonly Tier[] = [\"free\", \"starter\", \"pro\", \"premium\"]\n\nfunction isServerTurnReceiptsEnabled(): boolean {\n  try {\n    return process.env.SERVER_TURN_RECEIPTS_ENABLED === \"true\"\n  } catch {\n    return false\n  }\n}\n\nfunction receiptRespond(status: number, body: Record<string, unknown>) {\n  return NextResponse.json(body, { status, headers: RECEIPT_NO_STORE })\n}\n\nfunction readReceiptSignaturePair(request: NextRequest):\n  | { kind: \"none\" }\n  | { kind: \"invalid\" }\n  | { kind: \"present\"; timestamp: string; signature: string } {\n  const trTs = request.headers.get(\"x-turn-receipt-timestamp\")\n  const trSig = request.headers.get(\"x-turn-receipt-signature\")\n  const mrTs = request.headers.get(\"x-mr-timestamp\")\n  const mrSig = request.headers.get(\"x-mr-signature\")\n  const hasTr = trTs !== null || trSig !== null\n  const hasMr = mrTs !== null || mrSig !== null\n  if (!hasTr && !hasMr) return { kind: \"none\" }\n  if (hasTr && hasMr) return { kind: \"invalid\" }\n  const timestamp = hasTr ? trTs : mrTs\n  const signature = hasTr ? trSig : mrSig\n  if (!timestamp || !signature) return { kind: \"invalid\" }\n  return { kind: \"present\", timestamp, signature }\n}\n\nfunction verifyTurnReceiptSignature(\n  secret: string,\n  timestamp: string,\n  signature: string,\n  raw: Buffer,\n  nowSeconds: number,\n): boolean {\n  if (!RECEIPT_TIMESTAMP_RE.test(timestamp) || !RECEIPT_SIGNATURE_RE.test(signature)) return false\n  if (Math.abs(nowSeconds - Number(timestamp)) > SERVER_TURN_RECEIPTS_MAX_SKEW_SECONDS) return false\n  const expected = createHmac(\"sha256\", secret).update(`${timestamp}.`).update(raw).digest()\n  const given = Buffer.from(signature.slice(\"sha256=\".length), \"hex\")\n  return given.length === expected.length && timingSafeEqual(given, expected)\n}\n\nfunction readPairedStringField(\n  obj: Record<string, unknown>,\n  camelKey: string,\n  snakeKey: string,\n): { ok: true; value: string | null } | { ok: false } {\n  const a = obj[camelKey]\n  const b = obj[snakeKey]\n  if (a !== undefined && typeof a !== \"string\") return { ok: false }\n  if (b !== undefined && typeof b !== \"string\") return { ok: false }\n  if (typeof a === \"string\" && typeof b === \"string\" && a !== b) return { ok: false }\n  const chosen = (typeof a === \"string\" ? a : typeof b === \"string\" ? b : \"\").trim()\n  return { ok: true, value: chosen || null }\n}\n\nasync function handleServerTurnReceiptPost(request: NextRequest, sigPair: { timestamp: string; signature: string }) {\n  const secret = process.env.SERVER_TURN_RECEIPTS_SECRET ?? \"\"\n  if (!RECEIPT_SECRET_SHAPE_RE.test(secret)) {\n    return receiptRespond(503, { error: \"server_turn_receipts_unconfigured\" })\n  }\n  const declared = Number(request.headers.get(\"content-length\") ?? \"0\")\n  if (Number.isFinite(declared) && declared > SERVER_TURN_RECEIPTS_MAX_BODY_BYTES) {\n    return receiptRespond(413, { error: \"request_too_large\" })\n  }\n  const raw = Buffer.from(await request.arrayBuffer())\n  if (raw.length > SERVER_TURN_RECEIPTS_MAX_BODY_BYTES) {\n    return receiptRespond(413, { error: \"request_too_large\" })\n  }\n  if (!verifyTurnReceiptSignature(secret, sigPair.timestamp, sigPair.signature, raw, Math.floor(Date.now() / 1000))) {\n    return receiptRespond(401, { error: \"invalid_signature\" })\n  }\n\n  let parsed: unknown\n  try {\n    parsed = JSON.parse(raw.toString(\"utf8\"))\n  } catch {\n    return receiptRespond(400, { error: \"Invalid JSON body\" })\n  }\n  if (!parsed || typeof parsed !== \"object\" || Array.isArray(parsed)) {\n    return receiptRespond(400, { error: \"Invalid JSON body\" })\n  }\n  const body = parsed as Record<string, unknown>\n\n  const userField = readPairedStringField(body, \"userId\", \"user_id\")\n  if (!userField.ok || !userField.value || !RECEIPT_USER_ID_RE.test(userField.value)) {\n    return receiptRespond(400, { error: \"userId is required\" })\n  }\n  const sessionField = readPairedStringField(body, \"sessionId\", \"session_id\")\n  if (!sessionField.ok || !sessionField.value || sessionField.value.length > 255) {\n    return receiptRespond(400, { error: \"sessionId is required\" })\n  }\n  const msgField = readPairedStringField(body, \"messageId\", \"message_id\")\n  if (!msgField.ok || !msgField.value || !WIDE_TOKEN_USAGE_MESSAGE_ID_RE.test(msgField.value)) {\n    return receiptRespond(400, { error: \"wide token_usage messageId is required\" })\n  }\n  const tokens = body.tokens\n  if (typeof tokens !== \"number\" || !Number.isFinite(tokens) || tokens <= 0 || tokens > SERVER_TURN_RECEIPTS_MAX_TOKENS) {\n    return receiptRespond(400, { error: \"tokens must be a positive number\" })\n  }\n  const actionRaw = body.actionType ?? body.action_type ?? null\n  const actionType = typeof actionRaw === \"string\" ? actionRaw : null\n  const detached = body.detached === true\n\n  const userId = userField.value\n  const sessionId = sessionField.value\n  const messageId = msgField.value\n\n  // Match owner and session in the database (covers detached turns too).\n  const chatSession = await prisma.chatSession.findUnique({\n    where: { id: sessionId },\n    select: { id: true, userId: true, status: true },\n  })\n  if (!chatSession) {\n    return receiptRespond(404, { error: \"Session not found\" })\n  }\n  if (chatSession.userId !== userId) {\n    return receiptRespond(403, { error: \"Session owner mismatch\" })\n  }\n\n  if (!flatDebitEnabled()) {\n    return receiptRespond(200, {\n      costCents: 0,\n      deducted: false,\n      source: \"router\",\n      capped: false,\n      duplicate: false,\n      receipt: \"server\",\n      ignoredClientAmount: true,\n    })\n  }\n\n  const now = new Date()\n  const monthlyOnly = monthlyOnlyCaps()\n  const costCents = tokensToUsdCents(tokens)\n\n  try {\n    const applied = await applyPlanFirstTokenUsageDebit({\n      userId,\n      sessionId,\n      messageId,\n      tokens,\n      costCents,\n      actionType,\n      detached,\n      monthlyOnly,\n      windowStarts: {\n        dayStart: startOfDayEastUtc(now),\n        weekStart: startOfWeekEastUtc(now),\n        monthStart: monthlyOnly ? startOfMonthUtc(now) : startOfMonthEastUtc(now),\n      },\n      resolveCaps: (uid, storedTier) => {\n        const tier: Tier =\n          typeof storedTier === \"string\" && (RECEIPT_TIERS as readonly string[]).includes(storedTier)\n            ? (storedTier as Tier)\n            : \"free\"\n        const baseCaps = getQuotaCaps(tier)\n        const uatMonthly = resolveUatMonthlyCapCents(uid, tier)\n        return {\n          tier,\n          caps: uatMonthly !== null ? { ...baseCaps, monthlyCents: uatMonthly } : baseCaps,\n        }\n      },\n      fitsWithinCaps,\n      onOverCap: ({ userId: uid, costCents: cents }) => {\n        if (preBuildCapCheck()) {\n          console.warn(\n            `[api/wallet/debit] over cap, server turn receipt recorded as capped (WALLET_DEBIT_SOURCE=flat_strict) user=${uid} costCents=${cents}`,\n          )\n        }\n      },\n    })\n\n    const after = await getQuotaStatus(userId, applied.tier)\n    return receiptRespond(200, {\n      costCents: applied.costCents,\n      deducted: applied.deducted,\n      source: applied.source,\n      capped: applied.capped,\n      duplicate: applied.duplicate,\n      receipt: \"server\",\n      messageId,\n      sessionId,\n      balanceCents: after.walletBalanceCents,\n      quota: after,\n    })\n  } catch (error) {\n    if (error instanceof ReceiptOwnerConflictError) {\n      return receiptRespond(409, { error: \"Turn receipt belongs to a different account\", code: \"receipt_owner_conflict\" })\n    }\n    throw error\n  }\n}\n\nasync function handleBrowserRefreshOnlyPost(request: NextRequest, userId: string) {\n  let messageId: string | null = null\n  try {\n    const raw = Buffer.from(await request.arrayBuffer())\n    if (raw.length > 0 && raw.length <= SERVER_TURN_RECEIPTS_MAX_BODY_BYTES) {\n      const parsed = JSON.parse(raw.toString(\"utf8\")) as Record<string, unknown>\n      if (parsed && typeof parsed === \"object\" && !Array.isArray(parsed)) {\n        const msgField = readPairedStringField(parsed, \"messageId\", \"message_id\")\n        if (msgField.ok) messageId = msgField.value\n      }\n    }\n  } catch {\n    messageId = null\n  }\n\n  const tier = await getServerTier(userId)\n  const quota = await getQuotaStatus(userId, tier)\n\n  if (!messageId || !WIDE_TOKEN_USAGE_MESSAGE_ID_RE.test(messageId)) {\n    return receiptRespond(409, {\n      error: \"Server turn receipt missing\",\n      code: \"missing_turn_receipt\",\n      refreshOnly: true,\n      receiptFound: false,\n      blocked: true,\n      balanceCents: quota.walletBalanceCents,\n      quota,\n    })\n  }\n\n  const existing = await prisma.walletTransaction.findUnique({\n    where: { sourceRef: `token_usage:${messageId}` },\n    select: { id: true, userId: true, amountCents: true, balanceAfterCents: true, metadata: true },\n  })\n  if (!existing || existing.userId !== userId) {\n    return receiptRespond(409, {\n      error: \"Server turn receipt missing\",\n      code: \"missing_turn_receipt\",\n      refreshOnly: true,\n      receiptFound: false,\n      blocked: true,\n      balanceCents: quota.walletBalanceCents,\n      quota,\n    })\n  }\n\n  const meta =\n    existing.metadata && typeof existing.metadata === \"object\" && !Array.isArray(existing.metadata)\n      ? (existing.metadata as Record<string, unknown>)\n      : null\n  const isTopup = meta?.source === \"topup\"\n  return receiptRespond(200, {\n    costCents: existing.amountCents,\n    deducted: isTopup,\n    source: isTopup ? \"topup\" : \"plan\",\n    capped: Boolean(meta?.capped),\n    refreshOnly: true,\n    receiptFound: true,\n    blocked: false,\n    balanceCents: quota.walletBalanceCents,\n    quota,\n  })\n}",
+      "import { getQuotaStatus, fitsWithinCaps, type Tier } from \"@/lib/quota/quota\"\nimport { flatDebitEnabled, preBuildCapCheck } from \"@/lib/billing/wallet-debit-source\" // BILLING-F4F6",
+      "route.ts:051-hunk-4"
+    ],
+    [
+      "    if (isServerTurnReceiptsEnabled()) {\n      const sigPair = readReceiptSignaturePair(request)\n      if (sigPair.kind === \"invalid\") {\n        return receiptRespond(401, { error: \"invalid_signature\" })\n      }\n      if (sigPair.kind === \"present\") {\n        return await handleServerTurnReceiptPost(request, sigPair)\n      }\n      const session = await getServerSession(authOptions)\n      if (!session?.user?.id) {\n        return receiptRespond(401, { error: \"Unauthorized\" })\n      }\n      return await handleBrowserRefreshOnlyPost(request, session.user.id)\n    }\n\n",
+      "",
+      "route.ts:051-hunk-5"
+    ]
+  ],
+  "app/api/wallet/precheck/route.ts": [
+    [
+      "import { NextRequest, NextResponse } from \"next/server\"",
+      "import { NextResponse } from \"next/server\"",
+      "route.ts:051-hunk-1"
+    ],
+    [
+      "import { prisma } from \"@/lib/prisma\"\n",
+      "",
+      "route.ts:051-hunk-2"
+    ],
+    [
+      "import { getQuotaStatus, fitsWithinCaps, isStudioBuildQuotaStrictEnabled } from \"@/lib/quota/quota\"\nimport { isBuildBlockedByQuota } from \"@/lib/quota/build-quota\"",
+      "import { getQuotaStatus, fitsWithinCaps } from \"@/lib/quota/quota\"",
+      "route.ts:051-hunk-3"
+    ],
+    [
+      "const NO_STORE_HEADERS = { \"Cache-Control\": \"no-store\" }\nconst WIDE_TOKEN_USAGE_MESSAGE_ID_RE = /^msg_[0-9a-f]{32}$/\n\nfunction isServerTurnReceiptsEnabled(): boolean {\n  try {\n    return process.env.SERVER_TURN_RECEIPTS_ENABLED === \"true\"\n  } catch {\n    return false\n  }\n}\n\nfunction readPrecheckSearchParams(request?: NextRequest): URLSearchParams | null {\n  if (!request) return null\n  if (request.nextUrl?.searchParams) return request.nextUrl.searchParams\n  if (typeof request.url === \"string\" && request.url) {\n    try {\n      return new URL(request.url, \"http://localhost\").searchParams\n    } catch {\n      return null\n    }\n  }\n  return null\n}\n\nexport async function GET(request?: NextRequest) {\n  const strict = isStudioBuildQuotaStrictEnabled()",
+      "export async function GET() {",
+      "route.ts:051-hunk-4"
+    ],
+    [
+      "  if (!session?.user?.id) {\n    return strict\n      ? NextResponse.json({ error: \"Unauthorized\" }, { status: 401, headers: NO_STORE_HEADERS })\n      : NextResponse.json({ error: \"Unauthorized\" }, { status: 401 })\n  }\n  if (isServerTurnReceiptsEnabled()) {\n    const sp = readPrecheckSearchParams(request)\n    if (sp?.has(\"messageId\")) {\n      try {\n        const receiptMessageId = (sp.get(\"messageId\") ?? \"\").trim()\n        const receiptRow = WIDE_TOKEN_USAGE_MESSAGE_ID_RE.test(receiptMessageId)\n          ? await prisma.walletTransaction.findUnique({\n              where: { sourceRef: `token_usage:${receiptMessageId}` },\n              select: { userId: true },\n            })\n          : null\n        if (!receiptRow || receiptRow.userId !== session.user.id) {\n          return NextResponse.json(\n            {\n              error: \"Server turn receipt missing\",\n              code: \"missing_turn_receipt\",\n              ok: false,\n              checked: true,\n              blocked: true,\n            },\n            { status: 409, headers: NO_STORE_HEADERS },\n          )\n        }\n      } catch (error) {\n        console.error(\"[api/wallet/precheck] Error:\", error)\n        return NextResponse.json({ error: \"Internal server error\" }, { status: 500, headers: NO_STORE_HEADERS })\n      }\n    }\n  }",
+      "  if (!session?.user?.id) return NextResponse.json({ error: \"Unauthorized\" }, { status: 401 })",
+      "route.ts:051-hunk-5"
+    ],
+    [
+      "    if (strict) {\n      if (isBuildBlockedByQuota(quota, { strict: true })) {\n        return NextResponse.json(\n          {\n            error: \"Plan credits and top-up balance are used up\",\n            code: CAPPED_CODE,\n            capped: true,\n            ok: false,\n            checked: true,\n            quota,\n          },\n          { status: CAPPED_STATUS, headers: NO_STORE_HEADERS },\n        )\n      }\n      return NextResponse.json({ ok: true, checked: true }, { headers: NO_STORE_HEADERS })\n    }\n",
+      "",
+      "route.ts:051-hunk-6"
+    ],
+    [
+      "    return strict\n      ? NextResponse.json({ error: \"Internal server error\" }, { status: 500, headers: NO_STORE_HEADERS })\n      : NextResponse.json({ error: \"Internal server error\" }, { status: 500 })",
+      "    return NextResponse.json({ error: \"Internal server error\" }, { status: 500 })",
+      "route.ts:051-hunk-7"
+    ]
+  ],
+  "app/builder/page.tsx": [
+    [
+      "import { isBuildBlockedByQuota } from '@/lib/quota/build-quota'\n",
+      "",
+      "page.tsx:051-hunk-1"
+    ],
+    [
+      "    const studioBuildQuotaStrictOn = (() => {\n      try { return process.env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED === 'true' } catch { return false }\n    })()\n    const studioServerTurnReceiptsOn = (() => {\n      try { return process.env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED === 'true' } catch { return false }\n    })()\n    if (studioServerTurnReceiptsOn && quota.missingReceipt) {\n      toast({\n        title: 'Usage unavailable',\n        description: 'We could not read your usage just now.',\n        variant: 'destructive',",
+      "    const q = quota.status\n    if (q && (q.flags.dailyAt || q.flags.weeklyAt) && q.walletBalanceCents <= 0) {\n      const isDaily = q.flags.dailyAt\n      const which = isDaily ? 'daily' : 'weekly'\n      const resetIso = isDaily ? q.resetAt.daily : q.resetAt.weekly\n      const resetLabel = new Date(resetIso).toLocaleString(undefined, {\n        weekday: 'short',\n        hour: 'numeric',\n        minute: '2-digit',",
+      "page.tsx:051-hunk-2"
+    ],
+    [
+      "      return false\n    }\n    const q = quota.status\n    const quotaBlocked = q\n      ? (studioBuildQuotaStrictOn\n          ? isBuildBlockedByQuota(q, { strict: true })\n          : (q.flags.dailyAt || q.flags.weeklyAt) && q.walletBalanceCents <= 0)\n      : false\n    if (q && quotaBlocked) {\n      const isMonthly =\n        studioBuildQuotaStrictOn &&\n        (Boolean(q.flags.monthlyAt) || (typeof q.resetAt.monthly === 'string' && !q.flags.dailyAt && !q.flags.weeklyAt))\n      const isDaily = !isMonthly && q.flags.dailyAt\n      const which = isMonthly ? 'monthly' : isDaily ? 'daily' : 'weekly'\n      const resetIso = isMonthly ? (q.resetAt.monthly ?? q.resetAt.weekly) : isDaily ? q.resetAt.daily : q.resetAt.weekly\n      const resetLabel = isMonthly\n        ? `${new Date(resetIso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' })} (UTC)`\n        : new Date(resetIso).toLocaleString(undefined, {\n            weekday: 'short',\n            hour: 'numeric',\n            minute: '2-digit',\n          })\n",
+      "",
+      "page.tsx:051-hunk-3"
+    ],
+    [
+      "        title: `${isMonthly ? 'Monthly' : isDaily ? 'Daily' : 'Weekly'} limit reached`,",
+      "        title: `${isDaily ? 'Daily' : 'Weekly'} limit reached`,",
+      "page.tsx:051-hunk-4"
+    ],
+    [
+      "          { which: which as 'daily' | 'weekly', resetLabel, caps: q.caps }, source)))",
+      "          { which, resetLabel, caps: q.caps }, source)))",
+      "page.tsx:051-hunk-5"
+    ],
+    [
+      "    isGeneratingFinal, uploadedFiles, quota.status, quota.missingReceipt, toast])",
+      "    isGeneratingFinal, uploadedFiles, quota.status, toast])",
+      "page.tsx:051-hunk-6"
+    ]
+  ],
+  "hooks/use-deckster-websocket-v2.ts": [
+    [
+      "function isStudioBuildQuotaStrictClientOn(): boolean {\n  try {\n    return typeof process !== 'undefined' && process.env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED === 'true';\n  } catch {\n    return false;\n  }\n}\n\nfunction isStudioServerTurnReceiptsClientOn(): boolean {\n  try {\n    return typeof process !== 'undefined' && process.env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED === 'true';\n  } catch {\n    return false;\n  }\n}\n\n",
+      "",
+      "use-deckster-websocket-v2.ts:051-hunk-1"
+    ],
+    [
+      "  const lastTokenUsageMessageIdRef = useRef<string | null>(null);\n",
+      "",
+      "use-deckster-websocket-v2.ts:051-hunk-2"
+    ],
+    [
+      "                  if (isStudioServerTurnReceiptsClientOn()) {\n                    lastTokenUsageMessageIdRef.current = message.message_id;\n                  }\n",
+      "",
+      "use-deckster-websocket-v2.ts:051-hunk-3"
+    ],
+    [
+      "    if (isStudioBuildQuotaStrictClientOn()) {\n      const receiptOpts = isStudioServerTurnReceiptsClientOn()\n        ? { receiptMessageId: lastTokenUsageMessageIdRef.current }\n        : undefined;\n      if (!(await walletPrecheckAllows(fetch, receiptOpts))) return false;\n    } else if (isStudioQuotaScreensOn() && !(await walletPrecheckAllows())) return false; // BILLING-F5-USAGE: F4 pre-build check (404 = allowed)",
+      "    if (isStudioQuotaScreensOn() && !(await walletPrecheckAllows())) return false; // BILLING-F5-USAGE: F4 pre-build check (404 = allowed)",
+      "use-deckster-websocket-v2.ts:051-hunk-4"
+    ],
+    [
+      "    const sendTurnWithStrictBqRefresh = async (socket: WebSocket) => {\n      const isCurrentSocket = () => isCurrentTurn() && wsRef.current === socket &&\n        socket.readyState === WebSocket.OPEN && socketSessionRef.current === origin.sessionId;\n      const abort = new AbortController();\n      const timeout = setTimeout(() => abort.abort(), RESEARCHER_PROOF_TIMEOUT_MS);\n      try {\n        const response = await fetch(\n          `/api/director/ws-token?session_id=${encodeURIComponent(origin.sessionId)}`,\n          { cache: 'no-store', signal: abort.signal },\n        );\n        if (!response.ok || !isCurrentSocket()) return false;\n        const tokenData = await response.json();\n        if (!isCurrentSocket()) return false;\n        if (tokenData?.auth_enabled !== false) {\n          if (typeof tokenData?.auth_token !== 'string' || !tokenData.auth_token) return false;\n          const proofExtra = STUDIO_RESEARCHER_OWNER_PROOF ? researcherProofField(tokenData) : {};\n          socket.send(JSON.stringify({\n            type: 'auth_refresh',\n            payload: { token: tokenData.auth_token, ...proofExtra },\n          }));\n        }\n      } catch {\n        return false;\n      } finally {\n        clearTimeout(timeout);\n      }\n      return isCurrentSocket() && sendMessage(text, storeName, fileCount, options);\n    };\n",
+      "",
+      "use-deckster-websocket-v2.ts:051-hunk-5"
+    ],
+    [
+      "      if (isStudioBuildQuotaStrictClientOn()) return sendTurnWithStrictBqRefresh(wsRef.current);\n",
+      "",
+      "use-deckster-websocket-v2.ts:051-hunk-6"
+    ],
+    [
+      "        if (isStudioBuildQuotaStrictClientOn()) return sendTurnWithStrictBqRefresh(readySocket);\n",
+      "",
+      "use-deckster-websocket-v2.ts:051-hunk-7"
+    ],
+    [
+      "    if (type === 'job_retry' && isStudioBuildQuotaStrictClientOn()) {\n      const socket = wsRef.current;\n      const retrySessionId = sessionIdRef.current;\n      const retryUserId = userIdRef.current;\n      const retryGen = connectionAttemptGenerationRef.current;\n      const isSameOpenSocket = () => Boolean(\n        socket && wsRef.current === socket && socket.readyState === WebSocket.OPEN &&\n        sessionIdRef.current === retrySessionId && userIdRef.current === retryUserId &&\n        connectionAttemptGenerationRef.current === retryGen,\n      );\n      void (async () => {\n        try {\n          const receiptOpts = isStudioServerTurnReceiptsClientOn()\n            ? { receiptMessageId: lastTokenUsageMessageIdRef.current }\n            : undefined;\n          if (!(await walletPrecheckAllows(fetch, receiptOpts))) return;\n          if (!isSameOpenSocket()) return;\n          const resp = await fetch(\n            `/api/director/ws-token?session_id=${encodeURIComponent(retrySessionId)}`,\n            { cache: 'no-store' },\n          );\n          if (!resp.ok || !isSameOpenSocket()) return;\n          const tokenData = await resp.json();\n          if (!isSameOpenSocket()) return;\n          if (tokenData?.auth_enabled !== false) {\n            if (typeof tokenData?.auth_token !== 'string' || !tokenData.auth_token) return;\n            socket.send(JSON.stringify({ type: 'auth_refresh', payload: { token: tokenData.auth_token } }));\n          }\n          if (!isSameOpenSocket()) return;\n          const message = (data ? { type, data } : { type }) as ControlMessage;\n          debugLog('📤 Sending control message:', type);\n          socket.send(JSON.stringify(message));\n        } catch (error) {\n          console.error('Failed to refresh quota before job_retry:', error);\n        }\n      })();\n      return true;\n    }\n\n",
+      "",
+      "use-deckster-websocket-v2.ts:051-hunk-8"
+    ],
+    [
+      "      ...(isStudioServerTurnReceiptsClientOn() ? ((lastTokenUsageMessageIdRef.current = null), {}) : {}),\n",
+      "",
+      "use-deckster-websocket-v2.ts:051-hunk-9"
+    ],
+    [
+      "        ...(isStudioServerTurnReceiptsClientOn() ? ((lastTokenUsageMessageIdRef.current = (sessionState as any).tokenUsageMessageId || null), {}) : {}),\n",
+      "",
+      "use-deckster-websocket-v2.ts:051-hunk-10"
+    ]
+  ],
+  "hooks/use-quota.ts": [
+    [
+      "import { isBuildBlockedByQuota } from \"@/lib/quota/build-quota\"\n\nfunction isStudioBuildQuotaStrictClientOn(): boolean {\n  try {\n    return typeof process !== \"undefined\" && process.env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED === \"true\"\n  } catch {\n    return false\n  }\n}\n\nfunction isStudioServerTurnReceiptsClientOn(): boolean {\n  try {\n    return typeof process !== \"undefined\" && process.env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED === \"true\"\n  } catch {\n    return false\n  }\n}\n",
+      "",
+      "use-quota.ts:051-hunk-1"
+    ],
+    [
+      "  flags: {\n    dailyNear: boolean\n    dailyAt: boolean\n    weeklyNear: boolean\n    weeklyAt: boolean\n    monthlyNear?: boolean\n    monthlyAt?: boolean\n  }",
+      "  flags: { dailyNear: boolean; dailyAt: boolean; weeklyNear: boolean; weeklyAt: boolean }",
+      "use-quota.ts:051-hunk-2"
+    ],
+    [
+      "  resetAt: { daily: string; weekly: string; monthly?: string }",
+      "  resetAt: { daily: string; weekly: string }",
+      "use-quota.ts:051-hunk-3"
+    ],
+    [
+      "  /** Piece 051 (NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED): true when a turn receipt was missing on server refresh. */\n  missingReceipt?: boolean\n",
+      "",
+      "use-quota.ts:051-hunk-4"
+    ],
+    [
+      "  const [missingReceipt, setMissingReceipt] = useState(false)\n",
+      "",
+      "use-quota.ts:051-hunk-5"
+    ],
+    [
+      "  const missingReceiptRef = useRef(false)\n",
+      "",
+      "use-quota.ts:051-hunk-6"
+    ],
+    [
+      "    const strictOn = isStudioBuildQuotaStrictClientOn()\n    const receiptsOn = isStudioServerTurnReceiptsClientOn()\n",
+      "",
+      "use-quota.ts:051-hunk-7"
+    ],
+    [
+      "      const res = strictOn || receiptsOn\n        ? await fetch(\"/api/usage/quota\", { cache: \"no-store\" })\n        : await fetch(\"/api/usage/quota\")",
+      "      const res = await fetch(\"/api/usage/quota\")",
+      "use-quota.ts:051-hunk-8"
+    ],
+    [
+      "        setCapped(\n          (receiptsOn && missingReceiptRef.current) ||\n            (strictOn\n              ? isBuildBlockedByQuota(data, { strict: true })\n              : data.flags.dailyAt || data.flags.weeklyAt),\n        )",
+      "        setCapped(data.flags.dailyAt || data.flags.weeklyAt)",
+      "use-quota.ts:051-hunk-9"
+    ],
+    [
+      "      const strictOn = isStudioBuildQuotaStrictClientOn()\n      const receiptsOn = isStudioServerTurnReceiptsClientOn()\n\n      if (receiptsOn) {\n        try {\n          const res = await fetch(\"/api/wallet/debit\", {\n            method: \"POST\",\n            headers: { \"Content-Type\": \"application/json\" },\n            cache: \"no-store\",\n            body: JSON.stringify({ messageId: msgId, refreshOnly: true }),\n          })\n          const data = await res.json().catch(() => null)\n          if (data?.quota) {\n            setStatus(data.quota as QuotaStatus)\n          }\n          if (!res.ok || data?.receiptFound !== true || data?.blocked === true) {\n            processedRef.current.delete(msgId)\n            missingReceiptRef.current = true\n            setMissingReceipt(true)\n            setCapped(true)\n            if (!data?.quota) void refetch()\n            return\n          }\n          missingReceiptRef.current = false\n          setMissingReceipt(false)\n          if (data.quota) {\n            setCapped(\n              Boolean(data.capped) ||\n                (strictOn\n                  ? isBuildBlockedByQuota(data.quota as QuotaStatus, { strict: true })\n                  : data.quota.flags.dailyAt || data.quota.flags.weeklyAt),\n            )\n          }\n          setLastCostCents(typeof data.costCents === \"number\" ? data.costCents : null)\n          setOverflow(Boolean(data.deducted))\n        } catch {\n          processedRef.current.delete(msgId)\n          missingReceiptRef.current = true\n          setMissingReceipt(true)\n          setCapped(true)\n        }\n        return\n      }\n\n",
+      "",
+      "use-quota.ts:051-hunk-10"
+    ],
+    [
+      "              (strictOn\n                ? isBuildBlockedByQuota(data.quota as QuotaStatus, { strict: true })\n                : data.quota.flags.dailyAt || data.quota.flags.weeklyAt),",
+      "              data.quota.flags.dailyAt ||\n              data.quota.flags.weeklyAt,",
+      "use-quota.ts:051-hunk-11"
+    ],
+    [
+      "    [refetch],",
+      "    [],",
+      "use-quota.ts:051-hunk-12"
+    ],
+    [
+      "  return {\n    status,\n    isLoading,\n    lastCostCents,\n    overflow,\n    capped: isStudioServerTurnReceiptsClientOn() ? capped || missingReceipt : capped,\n    ...(isStudioServerTurnReceiptsClientOn() ? { missingReceipt } : {}),\n    refetch,\n  }",
+      "  return { status, isLoading, lastCostCents, overflow, capped, refetch }",
+      "use-quota.ts:051-hunk-13"
+    ]
+  ],
+  "lib/quota/build-quota.ts": [
+    [
+      "export const STUDIO_BUILD_QUOTA_STRICT_FLAG = 'STUDIO_BUILD_QUOTA_STRICT_ENABLED'\nexport const STUDIO_BUILD_QUOTA_STRICT_CLIENT_FLAG = 'NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED'\n\nexport function isBuildQuotaStrictEnabled(): boolean {\n  try {\n    return (\n      typeof process !== 'undefined' &&\n      (process.env.STUDIO_BUILD_QUOTA_STRICT_ENABLED === 'true' ||\n        process.env.DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED === 'true')\n    )\n  } catch {\n    return false\n  }\n}\n\nexport function isBuildQuotaStrictClientEnabled(): boolean {\n  try {\n    return typeof process !== 'undefined' && process.env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED === 'true'\n  } catch {\n    return false\n  }\n}\n\nexport type BuildQuotaReason = 'plan_required' | 'daily_limit' | 'weekly_limit' | 'monthly_limit' | 'unverified'",
+      "export type BuildQuotaReason = 'plan_required' | 'daily_limit' | 'weekly_limit' | 'unverified'",
+      "build-quota.ts:051-hunk-1"
+    ],
+    [
+      "> & {\n  caps: Pick<QuotaStatus['caps'], 'monthlyCents'> &\n    Partial<Pick<QuotaStatus['caps'], 'dailyCents' | 'weeklyCents'>>\n  spent?: QuotaStatus['spent']\n}\n\n/** Pure cap check mirroring fitsWithinCaps (kept dependency-free for client & server callers). */\nexport function fitsWithinStrictCaps(\n  caps: { dailyCents?: number; weeklyCents?: number; monthlyCents: number },\n  spent: { dailyCents?: number; weeklyCents?: number; monthlyCents: number },\n  costCents: number,\n  monthlyOnly: boolean,\n): boolean {\n  if (!(caps.monthlyCents > 0)) return false\n  if (monthlyOnly) return spent.monthlyCents + costCents <= caps.monthlyCents\n  const dailyOk =\n    typeof caps.dailyCents === 'number' && typeof spent.dailyCents === 'number'\n      ? spent.dailyCents + costCents <= caps.dailyCents\n      : true\n  const weeklyOk =\n    typeof caps.weeklyCents === 'number' && typeof spent.weeklyCents === 'number'\n      ? spent.weeklyCents + costCents <= caps.weeklyCents\n      : true\n  return dailyOk && weeklyOk && spent.monthlyCents + costCents <= caps.monthlyCents\n}",
+      "> & { caps: Pick<QuotaStatus['caps'], 'monthlyCents'> }",
+      "build-quota.ts:051-hunk-2"
+    ],
+    [
+      "  q: Pick<BuildQuotaInput, 'flags' | 'walletBalanceCents'> &\n    Partial<Pick<BuildQuotaInput, 'caps' | 'spent' | 'resetAt'>>,\n  options?: { strict?: boolean; monthlyOnly?: boolean },",
+      "  q: Pick<BuildQuotaInput, 'flags' | 'walletBalanceCents'>,",
+      "build-quota.ts:051-hunk-3"
+    ],
+    [
+      "  const strict =\n    options?.strict ??\n    (isBuildQuotaStrictEnabled() || isBuildQuotaStrictClientEnabled())\n  if (!strict) {\n    return (q.flags.dailyAt || q.flags.weeklyAt) && q.walletBalanceCents <= 0\n  }\n  const hasPositiveReserve =\n    typeof q.walletBalanceCents === 'number' &&\n    Number.isFinite(q.walletBalanceCents) &&\n    q.walletBalanceCents > 0\n  if (hasPositiveReserve) return false\n\n  let envMonthlyOnly = false\n  try {\n    envMonthlyOnly = typeof process !== 'undefined' && process.env.WALLET_DEBIT_SOURCE === 'flat_strict'\n  } catch {\n    envMonthlyOnly = false\n  }\n  const monthlyOnly =\n    options?.monthlyOnly === true ||\n    envMonthlyOnly ||\n    ((typeof q.flags.monthlyAt === 'boolean' || typeof q.resetAt?.monthly === 'string') &&\n      !q.flags.dailyAt &&\n      !q.flags.weeklyAt)\n\n  if (monthlyOnly) {\n    if (q.caps && q.spent && typeof q.spent.monthlyCents === 'number') {\n      return !fitsWithinStrictCaps(q.caps, q.spent, 1, true)\n    }\n    return Boolean(q.flags.monthlyAt) || (q.caps ? q.caps.monthlyCents <= 0 : false)\n  }\n\n  if (q.flags.dailyAt || q.flags.weeklyAt || q.flags.monthlyAt) return true\n  if (q.caps && q.spent && typeof q.spent.monthlyCents === 'number') {\n    return !fitsWithinStrictCaps(q.caps, q.spent, 1, false)\n  }\n  return false",
+      "  return (q.flags.dailyAt || q.flags.weeklyAt) && q.walletBalanceCents <= 0",
+      "build-quota.ts:051-hunk-4"
+    ],
+    [
+      " *  - blocked, monthly window used up  -> ok:false, monthly_limit (reset = next UTC month; flat_strict when strict flag ON)\n",
+      "",
+      "build-quota.ts:051-hunk-5"
+    ],
+    [
+      "  const strict = isBuildQuotaStrictEnabled()\n  if (!strict) {\n    if (!isBuildBlockedByQuota(q, { strict: false })) {\n      return { v: BQ_CLAIM_VERSION, ok: true, r: null, tier, reset: null }\n    }\n    if (q.caps.monthlyCents <= 0) {\n      return { v: BQ_CLAIM_VERSION, ok: false, r: 'plan_required', tier, reset: null }\n    }\n    if (q.flags.dailyAt) {\n      return { v: BQ_CLAIM_VERSION, ok: false, r: 'daily_limit', tier, reset: q.resetAt.daily }\n    }\n    return { v: BQ_CLAIM_VERSION, ok: false, r: 'weekly_limit', tier, reset: q.resetAt.weekly }\n  }\n  if (!isBuildBlockedByQuota(q, { strict: true })) {",
+      "  if (!isBuildBlockedByQuota(q)) {",
+      "build-quota.ts:051-hunk-6"
+    ],
+    [
+      "  if (q.flags.monthlyAt || (typeof q.resetAt?.monthly === 'string' && !q.flags.dailyAt && !q.flags.weeklyAt)) {\n    return { v: BQ_CLAIM_VERSION, ok: false, r: 'monthly_limit', tier, reset: q.resetAt.monthly ?? null }\n  }\n  if (\n    q.flags.dailyAt ||\n    (q.spent && typeof q.caps.dailyCents === 'number' && q.spent.dailyCents + 1 > q.caps.dailyCents)\n  ) {",
+      "  if (q.flags.dailyAt) {",
+      "build-quota.ts:051-hunk-7"
+    ],
+    [
+      "  if (\n    q.flags.weeklyAt ||\n    (q.spent && typeof q.caps.weeklyCents === 'number' && q.spent.weeklyCents + 1 > q.caps.weeklyCents)\n  ) {\n    return { v: BQ_CLAIM_VERSION, ok: false, r: 'weekly_limit', tier, reset: q.resetAt.weekly }\n  }\n  return { v: BQ_CLAIM_VERSION, ok: false, r: 'monthly_limit', tier, reset: q.resetAt.monthly ?? null }",
+      "  return { v: BQ_CLAIM_VERSION, ok: false, r: 'weekly_limit', tier, reset: q.resetAt.weekly }",
+      "build-quota.ts:051-hunk-8"
+    ]
+  ],
+  "lib/quota/quota.ts": [
+    [
+      "export function isStudioBuildQuotaStrictEnabled(env: Record<string, string | undefined> = process.env): boolean {\n  try {\n    return (\n      env.STUDIO_BUILD_QUOTA_STRICT_ENABLED === \"true\" ||\n      env.DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED === \"true\"\n    )\n  } catch {\n    return false\n  }\n}\n\nexport function nextMonthResetUtc(now: Date = new Date()): Date {\n  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1))\n}\n\n",
+      "",
+      "quota.ts:051-hunk-1"
+    ],
+    [
+      "    monthlyNear?: boolean\n    monthlyAt?: boolean\n",
+      "",
+      "quota.ts:051-hunk-2"
+    ],
+    [
+      "  resetAt: { daily: string; weekly: string; monthly?: string }",
+      "  resetAt: { daily: string; weekly: string }",
+      "quota.ts:051-hunk-3"
+    ],
+    [
+      "    ...(monthlyOnlyCaps() && isStudioBuildQuotaStrictEnabled()\n      ? (() => {\n          const monthlyAt = !fitsWithinCaps(caps, { dailyCents, weeklyCents, monthlyCents }, 1)\n          const monthlyNear =\n            !monthlyAt && caps.monthlyCents > 0 && monthlyCents >= caps.monthlyCents * NEAR_THRESHOLD\n          const monthlyPct = remaining(monthlyCents, caps.monthlyCents)\n          const monthlyReset = nextMonthResetUtc(now).toISOString()\n          return {\n            flags: {\n              dailyNear: false,\n              dailyAt: false,\n              weeklyNear: false,\n              weeklyAt: false,\n              monthlyNear,\n              monthlyAt,\n            },\n            remainingPct: { daily: monthlyPct, weekly: monthlyPct, monthly: monthlyPct },\n            resetAt: { daily: monthlyReset, weekly: monthlyReset, monthly: monthlyReset },\n          }\n        })()\n      : {}),\n",
+      "",
+      "quota.ts:051-hunk-4"
+    ]
+  ],
+  "lib/studio-billing-usage.ts": [
+    [
+      "export const STUDIO_BUILD_QUOTA_STRICT_CLIENT_FLAG = \"NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED\"\n",
+      "",
+      "studio-billing-usage.ts:051-hunk-1"
+    ],
+    [
+      "export function isStudioUsagePageOn(value: unknown = (() => { try { return typeof process !== \"undefined\" ? process.env.NEXT_PUBLIC_STUDIO_USAGE_PAGE : undefined } catch { return undefined } })()): boolean {",
+      "export function isStudioUsagePageOn(value: unknown = process.env.NEXT_PUBLIC_STUDIO_USAGE_PAGE): boolean {",
+      "studio-billing-usage.ts:051-hunk-2"
+    ],
+    [
+      "export function isStudioQuotaScreensOn(value: unknown = (() => { try { return typeof process !== \"undefined\" ? process.env.NEXT_PUBLIC_STUDIO_QUOTA_SCREENS : undefined } catch { return undefined } })()): boolean {\n  return value === \"true\"\n}\n\n/** Piece 051 strict precheck & monthly quota enforcement (client): on only for the exact string \"true\". */\nexport function isStudioBuildQuotaStrictOn(value: unknown = (() => { try { return typeof process !== \"undefined\" ? process.env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED : undefined } catch { return undefined } })()): boolean {",
+      "export function isStudioQuotaScreensOn(value: unknown = process.env.NEXT_PUBLIC_STUDIO_QUOTA_SCREENS): boolean {",
+      "studio-billing-usage.ts:051-hunk-3"
+    ],
+    [
+      "/** Pure (Piece 051 strict mode): requires HTTP 200 with checked === true and ok === true; fails closed otherwise. */\nexport function strictPrecheckAllows(status: number, body: unknown): { ok: boolean; code?: string } {\n  if (status === 200 && body && typeof body === \"object\") {\n    const rec = body as { checked?: unknown; ok?: unknown }\n    if (rec.checked === true && rec.ok === true) return { ok: true }\n  }\n  const code = body && typeof body === \"object\" ? (body as { code?: unknown }).code : undefined\n  return typeof code === \"string\" && code ? { ok: false, code } : { ok: false }\n}\n\n/** Before a send: POST /api/wallet/precheck (legacy) or uncached GET requiring 200 + checked + ok (Piece 051 strict). */\nexport async function walletPrecheckAllows(\n  fetcher: typeof fetch = fetch,\n  options?: { receiptMessageId?: string | null },\n): Promise<boolean> {\n  if (isStudioBuildQuotaStrictOn()) {\n    try {\n      const receiptId =\n        typeof options?.receiptMessageId === \"string\" && options.receiptMessageId.trim()\n          ? options.receiptMessageId.trim()\n          : null\n      const url = receiptId\n        ? `/api/wallet/precheck?messageId=${encodeURIComponent(receiptId)}`\n        : \"/api/wallet/precheck\"\n      const res = await fetcher(url, { method: \"GET\", cache: \"no-store\" })\n      const body = await res.json().catch(() => null)\n      const verdict = strictPrecheckAllows(res.status, body)\n      if (!verdict.ok) {\n        if (verdict.code) announceQuotaRefusal(verdict.code)\n        return false\n      }\n      return true\n    } catch {\n      return false\n    }\n  }",
+      "/** Before a send: POST /api/wallet/precheck. Off: true without a call. A 404 or network failure is allowed. A refusal is announced and returns false. */\nexport async function walletPrecheckAllows(fetcher: typeof fetch = fetch): Promise<boolean> {",
+      "studio-billing-usage.ts:051-hunk-4"
+    ]
+  ],
+  "lib/studio-billing.ts": [
+    [
+      "export type StudioBillingMeterId = 'daily' | 'weekly' | 'monthly'",
+      "export type StudioBillingMeterId = 'daily' | 'weekly'",
+      "studio-billing.ts:051-hunk-1"
+    ],
+    [
+      "  remainingPct?: { daily?: unknown; weekly?: unknown; monthly?: unknown } | null\n  resetAt?: { daily?: unknown; weekly?: unknown; monthly?: unknown } | null\n  flags?: { dailyNear?: unknown; dailyAt?: unknown; weeklyNear?: unknown; weeklyAt?: unknown; monthlyAt?: unknown; monthlyNear?: unknown } | null",
+      "  remainingPct?: { daily?: unknown; weekly?: unknown } | null\n  resetAt?: { daily?: unknown; weekly?: unknown } | null",
+      "studio-billing.ts:051-hunk-2"
+    ],
+    [
+      "const shortDateUtc = (date: Date): string => date.toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'UTC' })\n\nfunction isMonthlyStrictBillingMeterOn(): boolean {\n  try {\n    return typeof process !== 'undefined' && process.env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED === 'true'\n  } catch {\n    return false\n  }\n}\n",
+      "",
+      "studio-billing.ts:051-hunk-3"
+    ],
+    [
+      "/** The card's meters, daily then weekly (or monthly only under strict flat_strict); a meter whose share is unreadable is left out. */",
+      "/** The card's meters, daily then weekly; a meter whose share is unreadable is left out (none at all when the read has neither). */",
+      "studio-billing.ts:051-hunk-4"
+    ],
+    [
+      "  if (\n    isMonthlyStrictBillingMeterOn() &&\n    (typeof quota.flags?.monthlyAt === 'boolean' ||\n      typeof quota.resetAt?.monthly === 'string' ||\n      (quota.remainingPct?.monthly !== undefined &&\n        quota.remainingPct?.daily === undefined &&\n        quota.remainingPct?.weekly === undefined))\n  ) {\n    const percent = studioBillingPercent(quota.remainingPct?.monthly)\n    if (percent === null) return []\n    return [{ id: 'monthly', label: 'Monthly', percent, reset: studioBillingReset(quota.resetAt?.monthly, now, formatDate ?? shortDateUtc) }]\n  }\n",
+      "",
+      "studio-billing.ts:051-hunk-5"
+    ],
+    [
+      "    if (id === 'monthly') continue\n",
+      "",
+      "studio-billing.ts:051-hunk-6"
+    ]
+  ],
+  "lib/studio-director-rest-sign.ts": [
+    [
+      "export const DIRECTOR_REST_BUILD_QUOTA_ENFORCED_FLAG = 'DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED'\n",
+      "",
+      "studio-director-rest-sign.ts:051-hunk-1"
+    ],
+    [
+      "export function isDirectorRestBqClaimEnabled(): boolean {\n  try {\n    return (\n      process.env.STUDIO_BUILD_QUOTA_STRICT_ENABLED === 'true' ||\n      process.env.DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED === 'true'\n    )\n  } catch {\n    return false\n  }\n}\n\nconst PAID_DIRECTOR_REST_POST_PATTERNS: readonly RegExp[] = [\n  /^\\/api\\/v1\\/slides\\/compose-one$/,\n  /^\\/api\\/v1\\/slides\\/refine-one$/,\n  /^\\/api\\/users\\/[^/]+\\/templates\\/[^/]+\\/enrich$/,\n  /^\\/api\\/sessions\\/[^/]+\\/handoff$/,\n  /^\\/api\\/template-ingest\\/stage\\/import-reference$/,\n]\n\nexport function isPaidDirectorRestPost(method: string, path?: string): boolean {\n  if (typeof method !== 'string' || method.toUpperCase() !== 'POST') return false\n  if (typeof path !== 'string' || !path) return false\n  return PAID_DIRECTOR_REST_POST_PATTERNS.some((pattern) => pattern.test(path))\n}\n\n",
+      "",
+      "studio-director-rest-sign.ts:051-hunk-2"
+    ],
+    [
+      "  /** Optional explicit signed build-quota claim; paid POSTs mint live from DB when strict/REST quota is ON. */\n  bq?: object | null\n  /** Optional live claim minter override (tests only). */\n  mintBq?: (userId: string) => Promise<object>\n",
+      "",
+      "studio-director-rest-sign.ts:051-hunk-3"
+    ],
+    [
+      "  bq?: object | null,\n",
+      "",
+      "studio-director-rest-sign.ts:051-hunk-4"
+    ],
+    [
+      "  if (!isStudioDirectorRestSignAllEnabled() && !(isDirectorRestBqClaimEnabled() && isPaidDirectorRestPost(method, path))) {\n    return { ok: true, headers: {} }\n  }",
+      "  if (!isStudioDirectorRestSignAllEnabled()) return { ok: true, headers: {} }",
+      "studio-director-rest-sign.ts:051-hunk-5"
+    ],
+    [
+      "    const value = mintRestEntitlement({ sub: verifiedUserId, method, ...(bq ? { bq } : {}), ...(path ? { path } : {}) })",
+      "    const value = mintRestEntitlement({ sub: verifiedUserId, method, ...(path ? { path } : {}) })",
+      "studio-director-rest-sign.ts:051-hunk-6"
+    ],
+    [
+      "  const attachLiveBq = isDirectorRestBqClaimEnabled() && isPaidDirectorRestPost(method, options.path)\n  if (!isStudioDirectorRestSignAllEnabled() && !attachLiveBq) return { ok: true, headers: {} }",
+      "  if (!isStudioDirectorRestSignAllEnabled()) return { ok: true, headers: {} }",
+      "studio-director-rest-sign.ts:051-hunk-7"
+    ],
+    [
+      "    let bq: object | null = options.bq ?? null\n    if (attachLiveBq && !bq) {\n      const mintBq = options.mintBq ?? (await import('@/lib/quota/build-quota-claim')).mintBuildQuotaClaim\n      bq = await mintBq(sentUserId)\n    }\n    const value = mintRestEntitlement({ sub: sentUserId, method, ...(bq ? { bq } : {}), ...(options.path ? { path: options.path } : {}) })",
+      "    const value = mintRestEntitlement({ sub: sentUserId, method, ...(options.path ? { path: options.path } : {}) })",
+      "studio-director-rest-sign.ts:051-hunk-8"
+    ]
+  ],
+  "lib/studio-profile-menu.ts": [
+    [
+      "export type StudioUsageMeterId = 'daily' | 'weekly' | 'monthly'",
+      "export type StudioUsageMeterId = 'daily' | 'weekly'",
+      "studio-profile-menu.ts:051-hunk-1"
+    ],
+    [
+      "  remainingPct?: { daily?: unknown; weekly?: unknown; monthly?: unknown } | null\n  resetAt?: { daily?: unknown; weekly?: unknown; monthly?: unknown } | null\n  flags?: { dailyNear?: unknown; dailyAt?: unknown; weeklyNear?: unknown; weeklyAt?: unknown; monthlyAt?: unknown; monthlyNear?: unknown } | null",
+      "  remainingPct?: { daily?: unknown; weekly?: unknown } | null\n  resetAt?: { daily?: unknown; weekly?: unknown } | null",
+      "studio-profile-menu.ts:051-hunk-2"
+    ],
+    [
+      "const shortDateUtc = (date: Date): string => date.toLocaleDateString([], { month: 'short', day: 'numeric', timeZone: 'UTC' })\n\nfunction isMonthlyStrictUsageMeterOn(): boolean {\n  try {\n    return typeof process !== 'undefined' && process.env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED === 'true'\n  } catch {\n    return false\n  }\n}\n",
+      "",
+      "studio-profile-menu.ts:051-hunk-3"
+    ],
+    [
+      "/** The card's meters, daily then weekly (or monthly only under strict flat_strict); a meter whose share is unreadable is left out. */",
+      "/** The card's meters, daily then weekly; a meter whose share is unreadable is left out (none at all when the read has neither). */",
+      "studio-profile-menu.ts:051-hunk-4"
+    ],
+    [
+      "  if (\n    isMonthlyStrictUsageMeterOn() &&\n    (typeof quota.flags?.monthlyAt === 'boolean' ||\n      typeof quota.resetAt?.monthly === 'string' ||\n      (quota.remainingPct?.monthly !== undefined &&\n        quota.remainingPct?.daily === undefined &&\n        quota.remainingPct?.weekly === undefined))\n  ) {\n    const percent = studioUsagePercent(quota.remainingPct?.monthly)\n    if (percent === null) return []\n    return [{ id: 'monthly', label: 'Monthly', percent, reset: studioUsageResetText(quota.resetAt?.monthly, now, formatDate ?? shortDateUtc) }]\n  }\n",
+      "",
+      "studio-profile-menu.ts:051-hunk-5"
+    ],
+    [
+      "    if (id === 'monthly') continue\n",
+      "",
+      "studio-profile-menu.ts:051-hunk-6"
+    ]
+  ],
+  "lib/wallet.ts": [
+    [
+      "\nexport class ReceiptOwnerConflictError extends Error {\n  public readonly sourceRef: string\n\n  constructor(sourceRef: string) {\n    super(`Receipt sourceRef belongs to a different owner: ${sourceRef}`)\n    this.name = \"ReceiptOwnerConflictError\"\n    this.sourceRef = sourceRef\n  }\n}\n\nexport interface PlanFirstTokenUsageParams {\n  userId: string\n  sessionId: string\n  messageId: string\n  tokens: number\n  costCents: number\n  actionType?: string | null\n  detached?: boolean\n  monthlyOnly: boolean\n  windowStarts: { dayStart: Date; weekStart: Date; monthStart: Date }\n  resolveCaps: (userId: string, storedTier: unknown) => {\n    tier: \"free\" | \"starter\" | \"pro\" | \"premium\"\n    caps: { dailyCents: number; weeklyCents: number; monthlyCents: number }\n  }\n  fitsWithinCaps: (\n    caps: { dailyCents: number; weeklyCents: number; monthlyCents: number },\n    spent: { dailyCents: number; weeklyCents: number; monthlyCents: number },\n    costCents: number,\n  ) => boolean\n  onOverCap?: (info: { userId: string; costCents: number }) => void\n}\n\nexport interface PlanFirstTokenUsageResult {\n  duplicate: boolean\n  tier: \"free\" | \"starter\" | \"pro\" | \"premium\"\n  costCents: number\n  deducted: boolean\n  source: \"plan\" | \"topup\"\n  capped: boolean\n  balanceAfterCents: number\n  transactionId: string\n}\n\nfunction readExistingReceiptOutcome(\n  existing: { id: string; userId: string; amountCents: number; balanceAfterCents: number; metadata: unknown },\n  userId: string,\n  tier: \"free\" | \"starter\" | \"pro\" | \"premium\",\n  sourceRef: string,\n): PlanFirstTokenUsageResult {\n  if (existing.userId !== userId) {\n    throw new ReceiptOwnerConflictError(sourceRef)\n  }\n  const meta =\n    existing.metadata && typeof existing.metadata === \"object\" && !Array.isArray(existing.metadata)\n      ? (existing.metadata as Record<string, unknown>)\n      : null\n  const isTopup = meta?.source === \"topup\"\n  return {\n    duplicate: true,\n    tier,\n    costCents: existing.amountCents,\n    deducted: isTopup,\n    source: isTopup ? \"topup\" : \"plan\",\n    capped: Boolean(meta?.capped),\n    balanceAfterCents: existing.balanceAfterCents,\n    transactionId: existing.id,\n  }\n}\n\n/**\n * Piece 051 (SERVER_TURN_RECEIPTS_ENABLED): apply a server-delivered turn receipt\n * once per wide `token_usage` message ID, under the owner's row lock (`auth_users`),\n * using plan-first accounting before overflowing to prepaid reserve.\n */\nexport async function applyPlanFirstTokenUsageDebit(\n  params: PlanFirstTokenUsageParams,\n): Promise<PlanFirstTokenUsageResult> {\n  const {\n    userId,\n    sessionId,\n    messageId,\n    tokens,\n    costCents,\n    actionType,\n    detached,\n    monthlyOnly,\n    windowStarts,\n    resolveCaps,\n    fitsWithinCaps,\n    onOverCap,\n  } = params\n  const sourceRef = `token_usage:${messageId}`\n\n  let resolvedTier: \"free\" | \"starter\" | \"pro\" | \"premium\" = \"free\"\n\n  try {\n    return await prisma.$transaction(async (tx) => {\n      // Acquire exclusive PostgreSQL row lock on the owner before reading caps/balance/receipts.\n      const lockedUser = await tx.user.update({\n        where: { id: userId },\n        data: { walletBalanceCents: { increment: 0 } },\n        select: { id: true, tier: true, walletBalanceCents: true },\n      })\n\n      const { tier, caps } = resolveCaps(userId, lockedUser.tier)\n      resolvedTier = tier\n\n      const existing = await tx.walletTransaction.findUnique({\n        where: { sourceRef },\n        select: { id: true, userId: true, amountCents: true, balanceAfterCents: true, metadata: true },\n      })\n      if (existing) {\n        return readExistingReceiptOutcome(existing, userId, tier, sourceRef)\n      }\n\n      if (costCents <= 0) {\n        return {\n          duplicate: false,\n          tier,\n          costCents: 0,\n          deducted: false,\n          source: \"plan\",\n          capped: false,\n          balanceAfterCents: lockedUser.walletBalanceCents,\n          transactionId: \"\",\n        }\n      }\n\n      const sumSince = (gte: Date) =>\n        tx.walletTransaction.aggregate({\n          where: { userId, reason: \"token_usage\", createdAt: { gte } },\n          _sum: { amountCents: true },\n        })\n\n      let dailyCents = 0\n      let weeklyCents = 0\n      let monthlyCents = 0\n      if (monthlyOnly) {\n        const monthSum = await sumSince(windowStarts.monthStart)\n        monthlyCents = monthSum._sum.amountCents ?? 0\n      } else {\n        const [daySum, weekSum, monthSum] = await Promise.all([\n          sumSince(windowStarts.dayStart),\n          sumSince(windowStarts.weekStart),\n          sumSince(windowStarts.monthStart),\n        ])\n        dailyCents = daySum._sum.amountCents ?? 0\n        weeklyCents = weekSum._sum.amountCents ?? 0\n        monthlyCents = monthSum._sum.amountCents ?? 0\n      }\n\n      const baseMeta = {\n        messageId,\n        sessionId,\n        tokens,\n        actionType: actionType ?? null,\n        costCents,\n        receiptSource: \"server\",\n        ...(detached ? { detached: true } : {}),\n      }\n\n      if (fitsWithinCaps(caps, { dailyCents, weeklyCents, monthlyCents }, costCents)) {\n        const recorded = await recordPlanUsage({\n          userId,\n          amountCents: costCents,\n          tokens,\n          sourceRef,\n          metadata: { ...baseMeta, source: \"plan\" },\n          tx,\n        })\n        return {\n          duplicate: false,\n          tier,\n          costCents,\n          deducted: false,\n          source: \"plan\",\n          capped: false,\n          balanceAfterCents: recorded.balanceAfterCents,\n          transactionId: recorded.transactionId,\n        }\n      }\n\n      if (lockedUser.walletBalanceCents >= costCents) {\n        const debited = await debitWallet({\n          userId,\n          amountCents: costCents,\n          reason: \"token_usage\",\n          sourceRef,\n          tokens,\n          metadata: { ...baseMeta, source: \"topup\" },\n          tx,\n        })\n        return {\n          duplicate: false,\n          tier,\n          costCents,\n          deducted: true,\n          source: \"topup\",\n          capped: false,\n          balanceAfterCents: debited.balanceAfterCents,\n          transactionId: debited.transactionId,\n        }\n      }\n\n      onOverCap?.({ userId, costCents })\n      const recorded = await recordPlanUsage({\n        userId,\n        amountCents: costCents,\n        tokens,\n        sourceRef,\n        metadata: { ...baseMeta, source: \"plan\", capped: true },\n        tx,\n      })\n      return {\n        duplicate: false,\n        tier,\n        costCents,\n        deducted: false,\n        source: \"plan\",\n        capped: true,\n        balanceAfterCents: recorded.balanceAfterCents,\n        transactionId: recorded.transactionId,\n      }\n    })\n  } catch (error) {\n    if (isUniqueViolation(error)) {\n      const existing = await prisma.walletTransaction.findUnique({\n        where: { sourceRef },\n        select: { id: true, userId: true, amountCents: true, balanceAfterCents: true, metadata: true },\n      })\n      if (existing) {\n        return readExistingReceiptOutcome(existing, userId, resolvedTier, sourceRef)\n      }\n    }\n    throw error\n  }\n}\n",
+      "",
+      "wallet.ts:051-hunk-1"
+    ]
+  ],
+  "scripts/studio-app-text-strip.mjs": [
+    [
+      "import { stripRealLimit051Later } from './studio-051-real-limit-strip.mjs' // PIECE-051-REAL-LIMIT\n",
+      "",
+      "studio-app-text-strip.mjs:051-hunk-1"
+    ],
+    [
+      "  if (rel === REGISTRY) text = text.replace(/^.*import\\('\\.\\/studio-051-real-limit-strip\\.mjs'\\).*\\n/gm, '') // PIECE-051-REAL-LIMIT\n",
+      "",
+      "studio-app-text-strip.mjs:051-hunk-2"
+    ],
+    [
+      "  text = stripRealLimit051Later(rel, text) // PIECE-051-REAL-LIMIT\n",
+      "",
+      "studio-app-text-strip.mjs:051-hunk-3"
+    ]
+  ],
+  "scripts/studio-later-changes.mjs": [
+    [
+      "  ...(await import('./studio-051-real-limit-strip.mjs')).REAL_LIMIT_051_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 051 real limit (STUDIO_BUILD_QUOTA_STRICT_ENABLED / SERVER_TURN_RECEIPTS_ENABLED)\n",
+      "",
+      "studio-later-changes.mjs:051-hunk-1"
+    ],
+    [
+      "  (await import('./studio-051-real-limit-strip.mjs')).stripRealLimit051Later, // LATER-CHANGE: BUILD-LEAD, Piece 051 real limit (STUDIO_BUILD_QUOTA_STRICT_ENABLED / SERVER_TURN_RECEIPTS_ENABLED)\n",
+      "",
+      "studio-later-changes.mjs:051-hunk-2"
+    ]
+  ],
+  "scripts/test-order-brand-owner-046.mjs": [
+    [
+      "    const { stripRealLimit051Later } = await import('./studio-051-real-limit-strip.mjs')\n",
+      "",
+      "test-order-brand-owner-046.mjs:051-hunk-1"
+    ],
+    [
+      "      const current = undo047DirectorLocks(rel, peel053On054Test(rel, stripStopCapability057Later(rel, stripRealLimit051Later(rel, readRaw(rel)))))",
+      "      const current = undo047DirectorLocks(rel, peel053On054Test(rel, stripStopCapability057Later(rel, readRaw(rel))))",
+      "test-order-brand-owner-046.mjs:051-hunk-2"
+    ],
+    [
+      "      stripJoinStudio3(BUILDER_PAGE, undo046BrandOwner(BUILDER_PAGE, stripStopCapability057Later(BUILDER_PAGE, stripRealLimit051Later(BUILDER_PAGE, rawPage)))),",
+      "      stripJoinStudio3(BUILDER_PAGE, undo046BrandOwner(BUILDER_PAGE, stripStopCapability057Later(BUILDER_PAGE, rawPage))),",
+      "test-order-brand-owner-046.mjs:051-hunk-3"
+    ]
+  ],
+  "scripts/test-order-build-guard-054.mjs": [
+    [
+      "import { stripRealLimit051Later } from './studio-051-real-limit-strip.mjs'\n",
+      "",
+      "test-order-build-guard-054.mjs:051-hunk-1"
+    ],
+    [
+      "    return BUILD_GUARD_054_FILES.includes(rel) ? stripBuildGuard054(rel, stripFinishedDecks053(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, text)))) : text",
+      "    return BUILD_GUARD_054_FILES.includes(rel) ? stripBuildGuard054(rel, stripFinishedDecks053(rel, stripStopCapability057(rel, text))) : text",
+      "test-order-build-guard-054.mjs:051-hunk-2"
+    ],
+    [
+      "    const after054 = stripVersionCheck060(rel, undo046BrandOwner(rel, stripFinishedDecks053(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, readFile(rel))))))",
+      "    const after054 = stripVersionCheck060(rel, undo046BrandOwner(rel, stripFinishedDecks053(rel, stripStopCapability057(rel, readFile(rel)))))",
+      "test-order-build-guard-054.mjs:051-hunk-3"
+    ],
+    [
+      "  const composedPeeled = stripStopOnly028(BUILD_GUARD_054_PAGE, stripBuildGuard054(BUILD_GUARD_054_PAGE, undo046BrandOwner(BUILD_GUARD_054_PAGE, stripStopCapability057(BUILD_GUARD_054_PAGE, stripRealLimit051Later(BUILD_GUARD_054_PAGE, readFile(BUILD_GUARD_054_PAGE))))))",
+      "  const composedPeeled = stripStopOnly028(BUILD_GUARD_054_PAGE, stripBuildGuard054(BUILD_GUARD_054_PAGE, undo046BrandOwner(BUILD_GUARD_054_PAGE, stripStopCapability057(BUILD_GUARD_054_PAGE, readFile(BUILD_GUARD_054_PAGE)))))",
+      "test-order-build-guard-054.mjs:051-hunk-4"
+    ],
+    [
+      "    const current = stripVersionCheck060(rel, undo046BrandOwner(rel, stripFinishedDecks053(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, readFile(rel))))))\n    for (const [after, _before, label] of pairs) {",
+      "    const current = stripVersionCheck060(rel, undo046BrandOwner(rel, stripFinishedDecks053(rel, stripStopCapability057(rel, readFile(rel)))))\n    for (const [after, _before, label] of pairs) {",
+      "test-order-build-guard-054.mjs:051-hunk-5"
+    ],
+    [
+      "  for (const rel of BUILD_GUARD_054_FILES) {\n    const current = stripVersionCheck060(rel, undo046BrandOwner(rel, stripFinishedDecks053(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, readFile(rel))))))",
+      "  for (const rel of BUILD_GUARD_054_FILES) {\n    const current = stripVersionCheck060(rel, undo046BrandOwner(rel, stripFinishedDecks053(rel, stripStopCapability057(rel, readFile(rel)))))",
+      "test-order-build-guard-054.mjs:051-hunk-6"
+    ]
+  ],
+  "scripts/test-order-director-locks-047.mjs": [
+    [
+      "  const { stripRealLimit051Later } = await import('./studio-051-real-limit-strip.mjs')\n  // 1. lib/director-rest-entitlement.ts and app/builder/page.tsx match base da118b13 byte-for-byte",
+      "  // 1. lib/director-rest-entitlement.ts and app/builder/page.tsx match base da118b13 byte-for-byte",
+      "test-order-director-locks-047.mjs:051-hunk-1"
+    ],
+    [
+      "    stripStopCapability057Later('app/builder/page.tsx', stripRealLimit051Later('app/builder/page.tsx', readRaw('app/builder/page.tsx'))),",
+      "    stripStopCapability057Later('app/builder/page.tsx', readRaw('app/builder/page.tsx')),",
+      "test-order-director-locks-047.mjs:051-hunk-2"
+    ],
+    [
+      "  const { stripRealLimit051Later } = await import('./studio-051-real-limit-strip.mjs')\n  const { stripLaterChanges } = await import('./studio-later-changes.mjs')",
+      "  const { stripLaterChanges } = await import('./studio-later-changes.mjs')",
+      "test-order-director-locks-047.mjs:051-hunk-3"
+    ],
+    [
+      "    const current = stripStopCapability057Later(rel, stripRealLimit051Later(rel, readRaw(rel)))",
+      "    const current = stripStopCapability057Later(rel, readRaw(rel))",
+      "test-order-director-locks-047.mjs:051-hunk-4"
+    ]
+  ],
+  "scripts/test-order-stop-capability-057.mjs": [
+    [
+      "import { stripRealLimit051Later } from './studio-051-real-limit-strip.mjs'\n",
+      "",
+      "test-order-stop-capability-057.mjs:051-hunk-1"
+    ],
+    [
+      "    const cur = stripRealLimit051Later(rel, readFile(rel))",
+      "    const cur = readFile(rel)",
+      "test-order-stop-capability-057.mjs:051-hunk-2"
+    ]
+  ],
+  "scripts/test-order-stop-only-028.mjs": [
+    [
+      "import { stripRealLimit051Later } from './studio-051-real-limit-strip.mjs'\n",
+      "",
+      "test-order-stop-only-028.mjs:051-hunk-1"
+    ],
+    [
+      "  const rawPage = ts.createSourceFile(pageFile, stripStopCapability057(STOP_ONLY_028_PAGE, stripRealLimit051Later(STOP_ONLY_028_PAGE, fs.readFileSync(pageFile, 'utf8'))), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)",
+      "  const rawPage = ts.createSourceFile(pageFile, stripStopCapability057(STOP_ONLY_028_PAGE, fs.readFileSync(pageFile, 'utf8')), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)",
+      "test-order-stop-only-028.mjs:051-hunk-2"
+    ],
+    [
+      "const pageSource = stripStopCapability057(STOP_ONLY_028_PAGE, stripRealLimit051Later(STOP_ONLY_028_PAGE, readFile(STOP_ONLY_028_PAGE)))",
+      "const pageSource = stripStopCapability057(STOP_ONLY_028_PAGE, readFile(STOP_ONLY_028_PAGE))",
+      "test-order-stop-only-028.mjs:051-hunk-3"
+    ],
+    [
+      "    const after028 = stripBuildGuard054(rel, undo046BrandOwner(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, readFile(rel)))))",
+      "    const after028 = stripBuildGuard054(rel, undo046BrandOwner(rel, stripStopCapability057(rel, readFile(rel))))",
+      "test-order-stop-only-028.mjs:051-hunk-4"
+    ],
+    [
+      "    const current = stripBuildGuard054(rel, undo046BrandOwner(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, readFile(rel)))))",
+      "    const current = stripBuildGuard054(rel, undo046BrandOwner(rel, stripStopCapability057(rel, readFile(rel))))",
+      "test-order-stop-only-028.mjs:051-hunk-5"
+    ]
+  ],
+  "scripts/test-studio-agent-mode-wire.mjs": [
+    [
+      "import { stripRealLimit051Later, REAL_LIMIT_051_PRODUCT_FILES } from './studio-051-real-limit-strip.mjs' // LATER-CHANGES: registry read (PIECE-051)\n",
+      "",
+      "test-studio-agent-mode-wire.mjs:051-hunk-1"
+    ],
+    [
+      "{ const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(root, file) : ''; return typeof out === 'string' && REAL_LIMIT_051_PRODUCT_FILES.includes(rel) ? stripRealLimit051Later(rel, out) : out } } // LATER-CHANGES: registry read (PIECE-051)\n",
+      "",
+      "test-studio-agent-mode-wire.mjs:051-hunk-2"
+    ]
+  ],
+  "scripts/test-studio-billing-l5.mjs": [
+    [
+      "  assert.equal(readNow(S.BILLING_L5_WALLET_DEBIT_ALREADY.file).split('\\n')[S.BILLING_L5_WALLET_DEBIT_ALREADY.line - 1].includes(S.BILLING_L5_WALLET_DEBIT_ALREADY.has), true, 'no wallet-debit draft is needed: dev already switches on WALLET_DEBIT_SOURCE there')",
+      "  assert.equal(read(S.BILLING_L5_WALLET_DEBIT_ALREADY.file).split('\\n')[S.BILLING_L5_WALLET_DEBIT_ALREADY.line - 1].includes(S.BILLING_L5_WALLET_DEBIT_ALREADY.has), true, 'no wallet-debit draft is needed: dev already switches on WALLET_DEBIT_SOURCE there')",
+      "test-studio-billing-l5.mjs:051-hunk-1"
+    ]
+  ]
+}
+
+function countOccurrences(haystack, needle) {
+  let n = 0
+  let i = 0
+  while ((i = haystack.indexOf(needle, i)) !== -1) {
+    n += 1
+    i += needle.length
+  }
+  return n
+}
+
+export function stripRealLimit051(rel, text) {
+  const pairs = REAL_LIMIT_051_PAIRS[rel]
+  if (!pairs) return text
+  let out = text
+  for (const [after, before, label] of pairs) {
+    const matches = countOccurrences(out, after)
+    assert.equal(
+      matches,
+      1,
+      `studio-051-real-limit-strip (${rel} :: ${label}): expected exact 1 match, found ${matches}`,
+    )
+    out = out.replace(after, () => before)
+  }
+  return out
+}
+
+export function stripRealLimit051Later(rel, text) {
+  const pairs = REAL_LIMIT_051_PAIRS[rel]
+  if (!pairs) return text
+  const counts = pairs.map(([after]) => countOccurrences(text, after))
+  if (counts.every(c => c === 0)) return text
+  for (let i = 0; i < pairs.length; i += 1) {
+    const [, , label] = pairs[i]
+    const c = counts[i]
+    assert.equal(c, 1, `stripRealLimit051Later (${rel} :: ${label}): expected exact 1 match, found ${c}`)
+  }
+  return stripRealLimit051(rel, text)
+}
+
+stripRealLimit051Later.stripFirst = true

@@ -802,12 +802,89 @@ async function checkStrictMonth() {
   assert.equal(pmMid.length, 1)
   assert.equal(pmMid[0].percent, 75)
 
-  // 3f. Builder page.tsx uses shared isBuildBlockedByQuota in preflightDirectorTurn (and handles monthly reset + missingReceipt)
+  // 3f. Builder page.tsx uses shared isBuildBlockedByQuota in preflightDirectorTurn (real AST execution!)
   const pageSrc = readHead('app/builder/page.tsx')
   assert.match(pageSrc, /import\s*\{[^}]*isBuildBlockedByQuota[^}]*\}\s*from\s*['"]@\/lib\/quota\/build-quota['"]/, 'page.tsx imports shared isBuildBlockedByQuota')
-  assert.match(pageSrc, /isBuildBlockedByQuota\(/, 'page.tsx calls shared isBuildBlockedByQuota')
-  assert.match(pageSrc, /NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED/, 'page.tsx gates strict quota behind NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED')
-  assert.match(pageSrc, /missingReceipt/, 'page.tsx blocks when server turn receipt is missing')
+  const pageAst = ts.createSourceFile('page.tsx', pageSrc, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  let preflightDecl = null
+  const walkPage = n => {
+    if (preflightDecl) return
+    if (ts.isVariableDeclaration(n) && n.name.getText(pageAst) === 'preflightDirectorTurn') { preflightDecl = n; return }
+    ts.forEachChild(n, walkPage)
+  }
+  walkPage(pageAst)
+  assert.ok(preflightDecl, 'preflightDirectorTurn exists in app/builder/page.tsx')
+  const preflightJs = transpile(`globalThis.preflightDirectorTurn = ${preflightDecl.initializer.arguments[0].getText(pageAst)};`, 'preflight.ts')
+  const runPreflight = ({ env, quotaObj }) => {
+    const toasts = []
+    let topUpOpen = false
+    let topUpReason = null
+    const bqLib = createWorld({ env }).load('lib/quota/build-quota')
+    const ctx = {
+      process: { env },
+      Date,
+      Boolean,
+      user: { id: USER_A },
+      oneLiveTabSuperseded: false,
+      SUPERSEDED_NOTICE_TITLE: 'Paused',
+      SUPERSEDED_NOTICE_DETAIL: 'Paused',
+      session: { isLoadingSession: false },
+      awaitingDirectorReply: false,
+      isExecutingSendRef: { current: false },
+      questionSubmissionPendingRef: { current: false },
+      activeTemplate: null,
+      isGeneratingFinal: false,
+      uploadedFiles: [],
+      quota: quotaObj,
+      isBuildBlockedByQuota: bqLib.isBuildBlockedByQuota,
+      setTopUpReason: v => { topUpReason = v },
+      setTopUpOpen: v => { topUpOpen = v },
+      toast: t => { toasts.push(t) },
+      STUDIO_BLOCKED_SEND_FEEDBACK_ENABLED: false,
+      setBlockedSendNotice: () => {},
+      nextBlockedSendNotice: (_p, c) => c,
+      quotaBlockedSendNotice: c => c,
+      uploadBlockedSendNotice: c => c,
+      templateBlockedSendNotice: c => c,
+      isTemplateGenerationReady: () => true,
+      templateGenerationUnavailableReason: () => '',
+      console: { warn: () => {}, log: () => {}, error: () => {} },
+    }
+    vm.runInNewContext(preflightJs, ctx)
+    const allowed = ctx.preflightDirectorTurn('typed')
+    return { allowed, toasts, topUpOpen, topUpReason }
+  }
+  // OFF: flat_strict monthly exhaustion (dailyAt=false, weeklyAt=false) NOT blocked (CA2-2427 parity)
+  assert.equal(runPreflight({ env: {}, quotaObj: { status: stNov15, missingReceipt: false } }).allowed, true, 'preflightDirectorTurn OFF parity')
+  // ON: 2000/2000 monthly + $0 reserve -> BLOCKED with Monthly limit reached + UTC reset date!
+  const pfBlocked = runPreflight({ env: clientEnv, quotaObj: { status: stNov15, missingReceipt: false } })
+  assert.equal(pfBlocked.allowed, false, 'preflightDirectorTurn ON blocks monthly exhaustion')
+  assert.equal(pfBlocked.topUpOpen, true)
+  assert.equal(pfBlocked.toasts[0]?.title, 'Monthly limit reached')
+  assert.match(pfBlocked.toasts[0]?.description ?? '', /Dec 1, 2026 \(UTC\)/, 'toast shows next UTC month reset')
+  // ON: 1999/2000 (1 cent fits) -> ALLOWED!
+  const st1999 = { ...stNov15, spent: { ...stNov15.spent, monthlyCents: 1999 }, flags: { ...stNov15.flags, monthlyAt: false } }
+  assert.equal(runPreflight({ env: clientEnv, quotaObj: { status: st1999, missingReceipt: false } }).allowed, true, 'preflightDirectorTurn ON allows 1999/2000')
+  // ON: 2000/2000 + 1-cent positive reserve -> ALLOWED!
+  assert.equal(runPreflight({ env: clientEnv, quotaObj: { status: stWithReserve, missingReceipt: false } }).allowed, true, 'preflightDirectorTurn ON allows 1c reserve')
+  // ON (server turn receipts): missingReceipt=true -> BLOCKED!
+  const pfMissing = runPreflight({ env: { ...clientEnv, NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'true' }, quotaObj: { status: st1999, missingReceipt: true } })
+  assert.equal(pfMissing.allowed, false, 'preflightDirectorTurn blocks when missingReceipt=true')
+  assert.equal(pfMissing.toasts[0]?.title, 'Usage unavailable')
+
+  // Non-flat_strict (daily/weekly caps active): dailyAt=true still blocks even if flags.monthlyAt=false!
+  const flatDailyAt = {
+    tier: 'starter',
+    caps: { dailyCents: 250, weeklyCents: 500, monthlyCents: 2000 },
+    spent: { dailyCents: 250, weeklyCents: 250, monthlyCents: 250 },
+    flags: { dailyNear: false, dailyAt: true, weeklyNear: false, weeklyAt: false, monthlyAt: false },
+    walletBalanceCents: 0,
+    resetAt: { daily: '2026-11-16T05:00:00.000Z', weekly: '2026-11-23T05:00:00.000Z' },
+  }
+  const wFlatStrict = createWorld({ env: { WALLET_DEBIT_SOURCE: 'flat', STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'true' } })
+  const bqFlat = wFlatStrict.load('lib/quota/build-quota')
+  assert.equal(bqFlat.isBuildBlockedByQuota(flatDailyAt, { strict: true }), true, 'dailyAt=true still blocks in non-flat_strict mode')
+  assert.equal(bqFlat.buildQuotaClaimFromStatus(flatDailyAt).r, 'daily_limit', 'daily_limit wins when daily cap hit first')
 }
 
 // -----------------------------------------------------------------------------
@@ -976,6 +1053,10 @@ async function checkLiveBqRestAndWsRefresh() {
       ensureConnected: () => {},
       takeFlowInstructions: () => undefined,
       createBuildControlRequestId: () => 'req-stop-1',
+      getDirectorWsUrl: () => 'wss://director.test/ws',
+      ServiceUrlConfigError: class ServiceUrlConfigError extends Error {},
+      reportConfigurationError: () => {},
+      BUILD_CONTROL_HTTP_TIMEOUT_MS: 4000,
       buildControlEndpointFromWsUrl: () => null,
       isCurrentBuildControlTransportSnapshot: () => true,
       researcherProofField: () => ({}),
@@ -1232,10 +1313,17 @@ async function checkServerTurnReceiptsAndRace() {
     assert.equal(db.state.transactions.length, 0, 'browser CANNOT debit wallet under SERVER_TURN_RECEIPTS_ENABLED=true')
     assert.equal(db.state.users.get(USER_A).walletBalanceCents, 100)
 
-    // Precheck with missing receipt messageId -> 409 missing_turn_receipt!
+    // Browser POSTs non-wide messageId -> 409 missing_turn_receipt without ledger write!
+    const rBadId = await debitRoute.POST(makeMockRequest({ body: { messageId: 'short-client-id', refreshOnly: true } }))
+    assert.equal(rBadId.status, 409, 'non-wide browser messageId rejected 409')
+
+    // Precheck with missing receipt messageId (including plain Request without nextUrl & whitespace-only param) -> 409!
     const pMissing = await precheckRoute.GET(makeMockRequest({ method: 'GET', url: `http://localhost/api/wallet/precheck?messageId=${WIDE_ID_1}` }))
     assert.equal(pMissing.status, 409, 'precheck blocks on missing server receipt')
     assert.equal((await pMissing.json()).code, 'missing_turn_receipt')
+    const pBlank = await precheckRoute.GET({ url: 'http://localhost/api/wallet/precheck?messageId=%20%20' })
+    assert.equal(pBlank.status, 409, 'precheck blocks on whitespace-only messageId on plain Request')
+    assert.equal((await pBlank.json()).code, 'missing_turn_receipt')
 
     // Now Director posts the signed server receipt -> 200!
     const rServer = await debitRoute.POST(makeSignedReceiptReq({ userId: USER_A, sessionId: SESSION_A, messageId: WIDE_ID_1, tokens: 1000 }))

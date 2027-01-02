@@ -180,3 +180,241 @@ export class InsufficientFundsError extends Error {
     this.requestedCents = requestedCents
   }
 }
+
+export class ReceiptOwnerConflictError extends Error {
+  public readonly sourceRef: string
+
+  constructor(sourceRef: string) {
+    super(`Receipt sourceRef belongs to a different owner: ${sourceRef}`)
+    this.name = "ReceiptOwnerConflictError"
+    this.sourceRef = sourceRef
+  }
+}
+
+export interface PlanFirstTokenUsageParams {
+  userId: string
+  sessionId: string
+  messageId: string
+  tokens: number
+  costCents: number
+  actionType?: string | null
+  detached?: boolean
+  monthlyOnly: boolean
+  windowStarts: { dayStart: Date; weekStart: Date; monthStart: Date }
+  resolveCaps: (userId: string, storedTier: unknown) => {
+    tier: "free" | "starter" | "pro" | "premium"
+    caps: { dailyCents: number; weeklyCents: number; monthlyCents: number }
+  }
+  fitsWithinCaps: (
+    caps: { dailyCents: number; weeklyCents: number; monthlyCents: number },
+    spent: { dailyCents: number; weeklyCents: number; monthlyCents: number },
+    costCents: number,
+  ) => boolean
+  onOverCap?: (info: { userId: string; costCents: number }) => void
+}
+
+export interface PlanFirstTokenUsageResult {
+  duplicate: boolean
+  tier: "free" | "starter" | "pro" | "premium"
+  costCents: number
+  deducted: boolean
+  source: "plan" | "topup"
+  capped: boolean
+  balanceAfterCents: number
+  transactionId: string
+}
+
+function readExistingReceiptOutcome(
+  existing: { id: string; userId: string; amountCents: number; balanceAfterCents: number; metadata: unknown },
+  userId: string,
+  tier: "free" | "starter" | "pro" | "premium",
+  sourceRef: string,
+): PlanFirstTokenUsageResult {
+  if (existing.userId !== userId) {
+    throw new ReceiptOwnerConflictError(sourceRef)
+  }
+  const meta =
+    existing.metadata && typeof existing.metadata === "object" && !Array.isArray(existing.metadata)
+      ? (existing.metadata as Record<string, unknown>)
+      : null
+  const isTopup = meta?.source === "topup"
+  return {
+    duplicate: true,
+    tier,
+    costCents: existing.amountCents,
+    deducted: isTopup,
+    source: isTopup ? "topup" : "plan",
+    capped: Boolean(meta?.capped),
+    balanceAfterCents: existing.balanceAfterCents,
+    transactionId: existing.id,
+  }
+}
+
+/**
+ * Piece 051 (SERVER_TURN_RECEIPTS_ENABLED): apply a server-delivered turn receipt
+ * once per wide `token_usage` message ID, under the owner's row lock (`auth_users`),
+ * using plan-first accounting before overflowing to prepaid reserve.
+ */
+export async function applyPlanFirstTokenUsageDebit(
+  params: PlanFirstTokenUsageParams,
+): Promise<PlanFirstTokenUsageResult> {
+  const {
+    userId,
+    sessionId,
+    messageId,
+    tokens,
+    costCents,
+    actionType,
+    detached,
+    monthlyOnly,
+    windowStarts,
+    resolveCaps,
+    fitsWithinCaps,
+    onOverCap,
+  } = params
+  const sourceRef = `token_usage:${messageId}`
+
+  let resolvedTier: "free" | "starter" | "pro" | "premium" = "free"
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      // Acquire exclusive PostgreSQL row lock on the owner before reading caps/balance/receipts.
+      const lockedUser = await tx.user.update({
+        where: { id: userId },
+        data: { walletBalanceCents: { increment: 0 } },
+        select: { id: true, tier: true, walletBalanceCents: true },
+      })
+
+      const { tier, caps } = resolveCaps(userId, lockedUser.tier)
+      resolvedTier = tier
+
+      const existing = await tx.walletTransaction.findUnique({
+        where: { sourceRef },
+        select: { id: true, userId: true, amountCents: true, balanceAfterCents: true, metadata: true },
+      })
+      if (existing) {
+        return readExistingReceiptOutcome(existing, userId, tier, sourceRef)
+      }
+
+      if (costCents <= 0) {
+        return {
+          duplicate: false,
+          tier,
+          costCents: 0,
+          deducted: false,
+          source: "plan",
+          capped: false,
+          balanceAfterCents: lockedUser.walletBalanceCents,
+          transactionId: "",
+        }
+      }
+
+      const sumSince = (gte: Date) =>
+        tx.walletTransaction.aggregate({
+          where: { userId, reason: "token_usage", createdAt: { gte } },
+          _sum: { amountCents: true },
+        })
+
+      let dailyCents = 0
+      let weeklyCents = 0
+      let monthlyCents = 0
+      if (monthlyOnly) {
+        const monthSum = await sumSince(windowStarts.monthStart)
+        monthlyCents = monthSum._sum.amountCents ?? 0
+      } else {
+        const [daySum, weekSum, monthSum] = await Promise.all([
+          sumSince(windowStarts.dayStart),
+          sumSince(windowStarts.weekStart),
+          sumSince(windowStarts.monthStart),
+        ])
+        dailyCents = daySum._sum.amountCents ?? 0
+        weeklyCents = weekSum._sum.amountCents ?? 0
+        monthlyCents = monthSum._sum.amountCents ?? 0
+      }
+
+      const baseMeta = {
+        messageId,
+        sessionId,
+        tokens,
+        actionType: actionType ?? null,
+        costCents,
+        receiptSource: "server",
+        ...(detached ? { detached: true } : {}),
+      }
+
+      if (fitsWithinCaps(caps, { dailyCents, weeklyCents, monthlyCents }, costCents)) {
+        const recorded = await recordPlanUsage({
+          userId,
+          amountCents: costCents,
+          tokens,
+          sourceRef,
+          metadata: { ...baseMeta, source: "plan" },
+          tx,
+        })
+        return {
+          duplicate: false,
+          tier,
+          costCents,
+          deducted: false,
+          source: "plan",
+          capped: false,
+          balanceAfterCents: recorded.balanceAfterCents,
+          transactionId: recorded.transactionId,
+        }
+      }
+
+      if (lockedUser.walletBalanceCents >= costCents) {
+        const debited = await debitWallet({
+          userId,
+          amountCents: costCents,
+          reason: "token_usage",
+          sourceRef,
+          tokens,
+          metadata: { ...baseMeta, source: "topup" },
+          tx,
+        })
+        return {
+          duplicate: false,
+          tier,
+          costCents,
+          deducted: true,
+          source: "topup",
+          capped: false,
+          balanceAfterCents: debited.balanceAfterCents,
+          transactionId: debited.transactionId,
+        }
+      }
+
+      onOverCap?.({ userId, costCents })
+      const recorded = await recordPlanUsage({
+        userId,
+        amountCents: costCents,
+        tokens,
+        sourceRef,
+        metadata: { ...baseMeta, source: "plan", capped: true },
+        tx,
+      })
+      return {
+        duplicate: false,
+        tier,
+        costCents,
+        deducted: false,
+        source: "plan",
+        capped: true,
+        balanceAfterCents: recorded.balanceAfterCents,
+        transactionId: recorded.transactionId,
+      }
+    })
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      const existing = await prisma.walletTransaction.findUnique({
+        where: { sourceRef },
+        select: { id: true, userId: true, amountCents: true, balanceAfterCents: true, metadata: true },
+      })
+      if (existing) {
+        return readExistingReceiptOutcome(existing, userId, resolvedTier, sourceRef)
+      }
+    }
+    throw error
+  }
+}

@@ -762,7 +762,7 @@ function proveDrafts(drafts = S.BILLING_L5_DRAFTS, readNow = rel => laterStrips(
     byFile.get(d.file).push(d)
   }
   assert.deepEqual([...byFile.keys()].sort(), ['app/(app)/billing/page.tsx', 'app/api/account/route.ts', 'app/api/stripe/create-checkout-session/route.ts', 'app/api/webhooks/stripe/route.ts', 'lib/auth-options.ts'], 'drafts for the billing page, the checkout route, the webhook, sign-up and the cancel path')
-  assert.equal(read(S.BILLING_L5_WALLET_DEBIT_ALREADY.file).split('\n')[S.BILLING_L5_WALLET_DEBIT_ALREADY.line - 1].includes(S.BILLING_L5_WALLET_DEBIT_ALREADY.has), true, 'no wallet-debit draft is needed: dev already switches on WALLET_DEBIT_SOURCE there')
+  assert.equal(readNow(S.BILLING_L5_WALLET_DEBIT_ALREADY.file).split('\n')[S.BILLING_L5_WALLET_DEBIT_ALREADY.line - 1].includes(S.BILLING_L5_WALLET_DEBIT_ALREADY.has), true, 'no wallet-debit draft is needed: dev already switches on WALLET_DEBIT_SOURCE there')
   for (const [file, list] of byFile) {
     const base = baseText(file), lines = base.split('\n')
     for (const d of [...list].sort((a, b) => b.line - a.line)) lines.splice(d.after !== undefined ? d.line : d.line - 1, 0, d.add)

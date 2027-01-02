@@ -6,14 +6,20 @@ import { PRICING_TIERS } from "@/lib/marketing/homepage-v2-pricing"
 export const STUDIO_USAGE_PAGE_FLAG = "NEXT_PUBLIC_STUDIO_USAGE_PAGE"
 /** PK ruling 4 Nov: the quota/refusal screens (QuotaRefusal, the Builder overlay, the hook lines, the precheck) have their own flag. */
 export const STUDIO_QUOTA_SCREENS_FLAG = "NEXT_PUBLIC_STUDIO_QUOTA_SCREENS"
+export const STUDIO_BUILD_QUOTA_STRICT_CLIENT_FLAG = "NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED"
 
 /** On only for the exact string "true". */
-export function isStudioUsagePageOn(value: unknown = process.env.NEXT_PUBLIC_STUDIO_USAGE_PAGE): boolean {
+export function isStudioUsagePageOn(value: unknown = (() => { try { return typeof process !== "undefined" ? process.env.NEXT_PUBLIC_STUDIO_USAGE_PAGE : undefined } catch { return undefined } })()): boolean {
   return value === "true"
 }
 
 /** Quota/refusal screens: on only for the exact string "true". */
-export function isStudioQuotaScreensOn(value: unknown = process.env.NEXT_PUBLIC_STUDIO_QUOTA_SCREENS): boolean {
+export function isStudioQuotaScreensOn(value: unknown = (() => { try { return typeof process !== "undefined" ? process.env.NEXT_PUBLIC_STUDIO_QUOTA_SCREENS : undefined } catch { return undefined } })()): boolean {
+  return value === "true"
+}
+
+/** Piece 051 strict precheck & monthly quota enforcement (client): on only for the exact string "true". */
+export function isStudioBuildQuotaStrictOn(value: unknown = (() => { try { return typeof process !== "undefined" ? process.env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED : undefined } catch { return undefined } })()): boolean {
   return value === "true"
 }
 
@@ -130,8 +136,42 @@ export function precheckAllows(status: number, body: unknown): { ok: boolean; co
   return { ok: true }
 }
 
-/** Before a send: POST /api/wallet/precheck. Off: true without a call. A 404 or network failure is allowed. A refusal is announced and returns false. */
-export async function walletPrecheckAllows(fetcher: typeof fetch = fetch): Promise<boolean> {
+/** Pure (Piece 051 strict mode): requires HTTP 200 with checked === true and ok === true; fails closed otherwise. */
+export function strictPrecheckAllows(status: number, body: unknown): { ok: boolean; code?: string } {
+  if (status === 200 && body && typeof body === "object") {
+    const rec = body as { checked?: unknown; ok?: unknown }
+    if (rec.checked === true && rec.ok === true) return { ok: true }
+  }
+  const code = body && typeof body === "object" ? (body as { code?: unknown }).code : undefined
+  return typeof code === "string" && code ? { ok: false, code } : { ok: false }
+}
+
+/** Before a send: POST /api/wallet/precheck (legacy) or uncached GET requiring 200 + checked + ok (Piece 051 strict). */
+export async function walletPrecheckAllows(
+  fetcher: typeof fetch = fetch,
+  options?: { receiptMessageId?: string | null },
+): Promise<boolean> {
+  if (isStudioBuildQuotaStrictOn()) {
+    try {
+      const receiptId =
+        typeof options?.receiptMessageId === "string" && options.receiptMessageId.trim()
+          ? options.receiptMessageId.trim()
+          : null
+      const url = receiptId
+        ? `/api/wallet/precheck?messageId=${encodeURIComponent(receiptId)}`
+        : "/api/wallet/precheck"
+      const res = await fetcher(url, { method: "GET", cache: "no-store" })
+      const body = await res.json().catch(() => null)
+      const verdict = strictPrecheckAllows(res.status, body)
+      if (!verdict.ok) {
+        if (verdict.code) announceQuotaRefusal(verdict.code)
+        return false
+      }
+      return true
+    } catch {
+      return false
+    }
+  }
   if (!isStudioQuotaScreensOn()) return true
   try {
     const res = await fetcher("/api/wallet/precheck", { method: "POST" })

@@ -47,6 +47,7 @@ import {
 import { stripBuildGuard054 } from './studio-054-build-guard-strip.mjs'
 import { undo046BrandOwner } from './studio-046-brand-owner-strip.mjs'
 import { stripStopCapability057 } from './studio-057-stop-capability-strip.mjs'
+import { stripRealLimit051Later } from './studio-051-real-limit-strip.mjs'
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const release = installHostNetworkGuard(net, dns)
@@ -401,7 +402,7 @@ console.log('3. app/builder/page.tsx buildNarrationApi wiring & real hook E2E re
 
 await check('page.tsx AST buildNarrationApi.control passes NO onPause and preserves onResume + onStop cleanly', () => {
   const pageFile = path.join(repo, STOP_ONLY_028_PAGE)
-  const rawPage = ts.createSourceFile(pageFile, stripStopCapability057(STOP_ONLY_028_PAGE, fs.readFileSync(pageFile, 'utf8')), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const rawPage = ts.createSourceFile(pageFile, stripStopCapability057(STOP_ONLY_028_PAGE, stripRealLimit051Later(STOP_ONLY_028_PAGE, fs.readFileSync(pageFile, 'utf8'))), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
   assert.equal(rawPage.parseDiagnostics.length, 0, 'raw app/builder/page.tsx parses cleanly')
   const area = pageExtract.jsxAttributes(rawPage, 'PresentationArea')
   assert.ok(area.buildNarrationApi?.node, '<PresentationArea buildNarrationApi> exists in raw app/builder/page.tsx')
@@ -575,7 +576,7 @@ await check('end-to-end real WS + narration + page.tsx wiring + StageRibbon: act
 console.log('4. Negative controls (mutants)')
 
 const controlSource = readFile(STOP_ONLY_028_CONTROL)
-const pageSource = stripStopCapability057(STOP_ONLY_028_PAGE, readFile(STOP_ONLY_028_PAGE))
+const pageSource = stripStopCapability057(STOP_ONLY_028_PAGE, stripRealLimit051Later(STOP_ONLY_028_PAGE, readFile(STOP_ONLY_028_PAGE)))
 
 await check('mutant 1 caught: re-adding Pause button to PauseStopControl is rejected', async () => {
   const mutant = controlSource.replace(
@@ -653,7 +654,7 @@ await check('stripStopOnly028 recovers pre/join-studio-2 (bd57f184) byte-for-byt
   const baseCommit = 'bd57f1848d905888092839ace0a77f4b85b9231f'
   for (const rel of STOP_ONLY_028_FILES) {
     const baseText = execFileSync('git', ['show', `${baseCommit}:${rel}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
-    const after028 = stripBuildGuard054(rel, undo046BrandOwner(rel, stripStopCapability057(rel, readFile(rel))))
+    const after028 = stripBuildGuard054(rel, undo046BrandOwner(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, readFile(rel)))))
     const peeled = stripStopOnly028(rel, after028)
     assert.equal(peeled, baseText, `${rel} must recover bd57f184 byte-for-byte`)
     // Unrelated edits outside 028 hunks are preserved verbatim (so comparison against base catches them RED)
@@ -668,7 +669,7 @@ await check('stripStopOnly028 recovers pre/join-studio-2 (bd57f184) byte-for-byt
 
 await check('every hunk in STOP_ONLY_028_PAIRS throws ERR_ASSERTION on 0-match drift and on 2-match duplication', () => {
   for (const [rel, pairs] of Object.entries(STOP_ONLY_028_PAIRS)) {
-    const current = stripBuildGuard054(rel, undo046BrandOwner(rel, stripStopCapability057(rel, readFile(rel))))
+    const current = stripBuildGuard054(rel, undo046BrandOwner(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, readFile(rel)))))
     for (const [after, _before, label] of pairs) {
       const mid = Math.max(1, Math.floor(after.length / 2))
       const broken = `${after.slice(0, mid)}/*DRIFT*/${after.slice(mid)}`

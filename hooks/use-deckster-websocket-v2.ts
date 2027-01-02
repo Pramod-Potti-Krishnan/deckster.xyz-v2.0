@@ -915,6 +915,22 @@ function reduceStopCapabilityFrame(
   };
 }
 
+function isStudioBuildQuotaStrictClientOn(): boolean {
+  try {
+    return typeof process !== 'undefined' && process.env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function isStudioServerTurnReceiptsClientOn(): boolean {
+  try {
+    return typeof process !== 'undefined' && process.env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED === 'true';
+  } catch {
+    return false;
+  }
+}
+
 // Resolve only at the transport/action boundary; absence never chooses a host.
 const getDirectorWsUrl = () => requireServiceUrl('Director', [
   { name: 'NEXT_PUBLIC_WS_URL', value: process.env.NEXT_PUBLIC_WS_URL },
@@ -1424,6 +1440,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
   const bqClaimActiveRef = useRef(false); // WS-BQ-CLAIM
   const forceAuthRefreshRef = useRef<(() => void) | null>(null); // WS-BQ-CLAIM
   const forcedAuthRefreshInFlightRef = useRef(false); // WS-BQ-CLAIM
+  const lastTokenUsageMessageIdRef = useRef<string | null>(null);
   const pongDeadlineTimeoutRef = useRef<NodeJS.Timeout | undefined>(undefined);
   const awaitingPongRef = useRef(false);
   const lastCloseDiagnosticAtRef = useRef(0);
@@ -2959,6 +2976,9 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
                 case 'token_usage':
                   newState.tokenUsage = message.payload;
                   newState.tokenUsageMessageId = message.message_id;
+                  if (isStudioServerTurnReceiptsClientOn()) {
+                    lastTokenUsageMessageIdRef.current = message.message_id;
+                  }
                   debugLog('🧮 token_usage received:', {
                     action: message.payload.action_type,
                     turnTotal: message.payload.turn?.total_tokens,
@@ -3866,7 +3886,12 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     timeoutMs: number = SEND_RECONNECT_TIMEOUT_MS,
     isCurrentRequest?: () => boolean,
   ): Promise<boolean> => {
-    if (isStudioQuotaScreensOn() && !(await walletPrecheckAllows())) return false; // BILLING-F5-USAGE: F4 pre-build check (404 = allowed)
+    if (isStudioBuildQuotaStrictClientOn()) {
+      const receiptOpts = isStudioServerTurnReceiptsClientOn()
+        ? { receiptMessageId: lastTokenUsageMessageIdRef.current }
+        : undefined;
+      if (!(await walletPrecheckAllows(fetch, receiptOpts))) return false;
+    } else if (isStudioQuotaScreensOn() && !(await walletPrecheckAllows())) return false; // BILLING-F5-USAGE: F4 pre-build check (404 = allowed)
     const origin = { ...turnSubmissionLifecycleRef.current };
     const isCurrentTurn = () => (
       turnSubmissionLifecycleRef.current.active &&
@@ -3881,6 +3906,34 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     );
     if (!origin.active || !origin.userId || !isCurrentTurn()) return false;
     if (STUDIO_KNOWLEDGE_SEARCH_ON) options = await (await import('@/lib/knowledge-local')).withKnowledgeLocalDocs(text, options, origin.sessionId); // KNOWLEDGE-SEARCH: a typed message first reads the browser's folder (never longer than 4.5 s, any failure = as today). Off: nothing.
+    const sendTurnWithStrictBqRefresh = async (socket: WebSocket) => {
+      const isCurrentSocket = () => isCurrentTurn() && wsRef.current === socket &&
+        socket.readyState === WebSocket.OPEN && socketSessionRef.current === origin.sessionId;
+      const abort = new AbortController();
+      const timeout = setTimeout(() => abort.abort(), RESEARCHER_PROOF_TIMEOUT_MS);
+      try {
+        const response = await fetch(
+          `/api/director/ws-token?session_id=${encodeURIComponent(origin.sessionId)}`,
+          { cache: 'no-store', signal: abort.signal },
+        );
+        if (!response.ok || !isCurrentSocket()) return false;
+        const tokenData = await response.json();
+        if (!isCurrentSocket()) return false;
+        if (tokenData?.auth_enabled !== false) {
+          if (typeof tokenData?.auth_token !== 'string' || !tokenData.auth_token) return false;
+          const proofExtra = STUDIO_RESEARCHER_OWNER_PROOF ? researcherProofField(tokenData) : {};
+          socket.send(JSON.stringify({
+            type: 'auth_refresh',
+            payload: { token: tokenData.auth_token, ...proofExtra },
+          }));
+        }
+      } catch {
+        return false;
+      } finally {
+        clearTimeout(timeout);
+      }
+      return isCurrentSocket() && sendMessage(text, storeName, fileCount, options);
+    };
     const sendTurnWithOwnerProof = async (socket: WebSocket) => { // D16-OWNER-PROOF
       const isCurrentSocket = () => isCurrentTurn() && wsRef.current === socket && // D16-OWNER-PROOF
         socket.readyState === WebSocket.OPEN && socketSessionRef.current === origin.sessionId; // D16-OWNER-PROOF
@@ -3912,6 +3965,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     }; // D16-OWNER-PROOF
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       if (socketSessionRef.current !== origin.sessionId) return false;
+      if (isStudioBuildQuotaStrictClientOn()) return sendTurnWithStrictBqRefresh(wsRef.current);
       if (STUDIO_RESEARCHER_OWNER_PROOF) return sendTurnWithOwnerProof(wsRef.current); // D16-OWNER-PROOF
       return sendMessage(text, storeName, fileCount, options);
     }
@@ -3934,6 +3988,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
         await new Promise(resolve => setTimeout(resolve, 250));
         if (!isCurrentTurn() || wsRef.current !== readySocket ||
           readySocket.readyState !== WebSocket.OPEN || socketSessionRef.current !== origin.sessionId) return false;
+        if (isStudioBuildQuotaStrictClientOn()) return sendTurnWithStrictBqRefresh(readySocket);
         if (STUDIO_RESEARCHER_OWNER_PROOF) return sendTurnWithOwnerProof(readySocket); // D16-OWNER-PROOF
         return sendMessage(text, storeName, fileCount, options);
       }
@@ -3989,6 +4044,45 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
       console.error('❌ Cannot send control message: WebSocket not connected');
       return false;
+    }
+
+    if (type === 'job_retry' && isStudioBuildQuotaStrictClientOn()) {
+      const socket = wsRef.current;
+      const retrySessionId = sessionIdRef.current;
+      const retryUserId = userIdRef.current;
+      const retryGen = connectionAttemptGenerationRef.current;
+      const isSameOpenSocket = () => Boolean(
+        socket && wsRef.current === socket && socket.readyState === WebSocket.OPEN &&
+        sessionIdRef.current === retrySessionId && userIdRef.current === retryUserId &&
+        connectionAttemptGenerationRef.current === retryGen,
+      );
+      void (async () => {
+        try {
+          const receiptOpts = isStudioServerTurnReceiptsClientOn()
+            ? { receiptMessageId: lastTokenUsageMessageIdRef.current }
+            : undefined;
+          if (!(await walletPrecheckAllows(fetch, receiptOpts))) return;
+          if (!isSameOpenSocket()) return;
+          const resp = await fetch(
+            `/api/director/ws-token?session_id=${encodeURIComponent(retrySessionId)}`,
+            { cache: 'no-store' },
+          );
+          if (!resp.ok || !isSameOpenSocket()) return;
+          const tokenData = await resp.json();
+          if (!isSameOpenSocket()) return;
+          if (tokenData?.auth_enabled !== false) {
+            if (typeof tokenData?.auth_token !== 'string' || !tokenData.auth_token) return;
+            socket.send(JSON.stringify({ type: 'auth_refresh', payload: { token: tokenData.auth_token } }));
+          }
+          if (!isSameOpenSocket()) return;
+          const message = (data ? { type, data } : { type }) as ControlMessage;
+          debugLog('📤 Sending control message:', type);
+          socket.send(JSON.stringify(message));
+        } catch (error) {
+          console.error('Failed to refresh quota before job_retry:', error);
+        }
+      })();
+      return true;
     }
 
     try {
@@ -4341,6 +4435,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       ephemeralFadeToken: 0,
       tokenUsage: null,
       tokenUsageMessageId: null,
+      ...(isStudioServerTurnReceiptsClientOn() ? ((lastTokenUsageMessageIdRef.current = null), {}) : {}),
       templateIngestResult: null,
       templateIngestError: null,
       templateIngestJobId: null,
@@ -4559,6 +4654,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
         ephemeralFadeToken: 0,
         tokenUsage: (sessionState as any).tokenUsage || null,
         tokenUsageMessageId: (sessionState as any).tokenUsageMessageId || null,
+        ...(isStudioServerTurnReceiptsClientOn() ? ((lastTokenUsageMessageIdRef.current = (sessionState as any).tokenUsageMessageId || null), {}) : {}),
         templateIngestResult: (sessionState as any).templateIngestResult || null,
         templateIngestError: null,
         templateIngestJobId: null,
