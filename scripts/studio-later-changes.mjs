@@ -203,6 +203,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-047-director-locks-strip.mjs')).PIECE_047_DIRECTOR_LOCKS_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 047 Director locks after Studio signs (STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED)
   ...(await import('./studio-057-stop-capability-strip.mjs')).STOP_CAPABILITY_057_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 057 stop capability (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY)
   ...(await import('./studio-051-real-limit-strip.mjs')).REAL_LIMIT_051_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 051 real limit (STUDIO_BUILD_QUOTA_STRICT_ENABLED / SERVER_TURN_RECEIPTS_ENABLED)
+  ...(await import('./studio-076-spendable-credits-strip.mjs')).SPENDABLE_CREDITS_076_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 076 spendable credits (NEXT_PUBLIC_STUDIO_USAGE_PAGE)
   ...(await import('./studio-block-a-strip.mjs')).BLOCK_A_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Block A Studio join (001/002/003/004/005/009/010/012/013)
   ...(await import('./studio-join3-strip.mjs')).JOIN3_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Studio join-3 (020/028/036/052/054/056/060/070/074/075/111/112/116/118/119/139)
   // one line per later change, above this comment
@@ -498,6 +499,7 @@ export const LATER_STRIPS = [
   (await import('./studio-app-text-strip.mjs')).stripAppText, // LATER-CHANGE: DECK-1, Studio app text mark (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
   (await import('./studio-mai-voice-21-strip.mjs')).stripMaiVoice21, // LATER-CHANGE: DECK-1, Studio MAI voice 2.1 (STUDIO_MAI_VOICE_21_ENABLED)
   (await import('./studio-narration-extra-strip.mjs')).stripNarrationExtra, // LATER-CHANGE: OWNER-ROUTER, narration extra facts and notes once (NARRATION_EXTRA_FACTS_ENABLED / NARRATION_NOTES_ONCE_ENABLED)
+  (await import('./studio-076-spendable-credits-strip.mjs')).stripSpendableCredits076Later, // LATER-CHANGE: BUILD-LEAD, Piece 076 spendable credits (NEXT_PUBLIC_STUDIO_USAGE_PAGE)
   (await import('./studio-051-real-limit-strip.mjs')).stripRealLimit051Later, // LATER-CHANGE: BUILD-LEAD, Piece 051 real limit (STUDIO_BUILD_QUOTA_STRICT_ENABLED / SERVER_TURN_RECEIPTS_ENABLED)
   (await import('./studio-057-stop-capability-strip.mjs')).stripStopCapability057Later, // LATER-CHANGE: BUILD-LEAD, Piece 057 stop capability (NEXT_PUBLIC_STUDIO_STOP_CAPABILITY)
   (await import('./studio-053-finished-decks-strip.mjs')).stripFinishedDecks053Later, // LATER-CHANGE: BUILD-LEAD, Piece 053 finished decks (NEXT_PUBLIC_STUDIO_FINISHED_BUILD_GUARD)

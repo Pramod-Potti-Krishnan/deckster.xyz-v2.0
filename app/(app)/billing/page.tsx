@@ -16,6 +16,13 @@ import { features } from "@/lib/config"
 import { requestBqClaimRefresh } from "@/lib/ws-bq-refresh"
 import { PRICING_TIERS, TOPUP_PACKS } from "@/lib/marketing/homepage-v2-pricing" // BILLING-F4F6
 import { studioBillingPriceLine, studioNextPlan, studioPlanForTier, studioPlanLines, type StudioBillingQuota } from "@/lib/studio-billing"
+import {
+  formatCreditsWithUnit,
+  isStudioUsagePageOn,
+  refusalCopy,
+  spendableCreditsView,
+  type SpendableQuotaInput,
+} from "@/lib/studio-billing-usage"
 import { StudioBillingCapacity } from "@/components/billing/studio-billing-capacity"
 import "@/components/billing/studio-billing.css"
 import "@/components/settings/studio-p2-account.css"
@@ -58,6 +65,7 @@ export default function BillingPage() {
 
 function BillingPageContent() {
   const studioShell = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === "true"
+  const usagePageOn = isStudioUsagePageOn()
   const { user, isLoading } = useAuth()
   const router = useRouter()
   const searchParams = useSearchParams()
@@ -65,7 +73,7 @@ function BillingPageContent() {
 
   const [invoices, setInvoices] = useState<Invoice[]>([])
   const [usage, setUsage] = useState<Usage | null>(null)
-  const [quota, setQuota] = useState<StudioBillingQuota | null | undefined>(undefined) // ACC-12: undefined while the read is in flight, null when it failed
+  const [quota, setQuota] = useState<(StudioBillingQuota & SpendableQuotaInput) | null | undefined>(undefined) // ACC-12: undefined while the read is in flight, null when it failed
   const wallet = useWallet()
   const [topUpLoading, setTopUpLoading] = useState<string | null>(null)
 
@@ -94,11 +102,12 @@ function BillingPageContent() {
     }
   }, [])
 
-  // ACC-12: the same quota read the account menu makes (read-only).
+  // ACC-12 / Piece 076: the same quota read the account menu and /usage make (read-only).
   useEffect(() => {
-    if (!STUDIO_P2_ACCOUNT) return
+    if (!STUDIO_P2_ACCOUNT && !usagePageOn) return
     let cancelled = false
-    fetch("/api/usage/quota")
+    const req = usagePageOn ? fetch("/api/usage/quota", { cache: "no-store" }) : fetch("/api/usage/quota")
+    req
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (!cancelled) setQuota(d)
@@ -109,7 +118,15 @@ function BillingPageContent() {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [usagePageOn])
+
+  const retryQuota = () => {
+    setQuota(undefined)
+    fetch("/api/usage/quota", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setQuota(d))
+      .catch(() => setQuota(null))
+  }
 
   // Real invoice history (from Payment rows) for paying users only.
   useEffect(() => {
@@ -145,6 +162,7 @@ function BillingPageContent() {
   // UX-06 (honesty, no flag): the plan words always come from the shared plan list (PRICING_TIERS, pricing v2), so Billing never states a plan fact that list does not.
   const plan = studioPlanForTier(PRICING_TIERS, user.tier)
   const nextPlan = studioNextPlan(PRICING_TIERS, plan)
+  const creditView = usagePageOn && quota !== undefined ? spendableCreditsView(quota) : null
 
   const handleTopUp = async (packId: string) => {
     setTopUpLoading(packId)
@@ -300,12 +318,52 @@ function BillingPageContent() {
               )}
 
               <div className="flex items-center justify-between rounded-lg bg-gradient-to-r from-purple-50 to-blue-50 dark:from-purple-950/30 dark:to-blue-950/30 p-4" data-studio-billing-balance={studioShell ? "true" : undefined}>
-                <div>
-                  <p className="text-sm text-muted-foreground">Available Balance</p>
-                  <p className="text-3xl font-bold">
-                    {wallet.isLoading ? "…" : `$${(wallet.balanceCents / 100).toFixed(2)}`}
-                  </p>
-                </div>
+                {usagePageOn ? (
+                  quota === undefined ? (
+                    <div>
+                      <p className="text-sm text-muted-foreground">Top-up credits</p>
+                      <p className="text-3xl font-bold">…</p>
+                    </div>
+                  ) : !creditView ? (
+                    <div className="flex w-full items-center justify-between gap-2" role="status" data-testid="billing-balance-unavailable">
+                      <p className="text-sm font-medium">Usage unavailable</p>
+                      <button
+                        type="button"
+                        onClick={retryQuota}
+                        className="rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-accent"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="w-full space-y-2">
+                      <div>
+                        <p className="text-sm text-muted-foreground">Top-up credits</p>
+                        <p className="text-3xl font-bold" data-testid="billing-wallet-credits">
+                          {formatCreditsWithUnit(creditView.walletCents)}
+                        </p>
+                      </div>
+                      {creditView.hasAllowanceCap && (
+                        <div className="flex items-center justify-between text-sm text-muted-foreground">
+                          <span>Plan credits left</span>
+                          <span className="font-medium text-foreground" data-testid="billing-plan-credits">
+                            {formatCreditsWithUnit(creditView.allowanceRemainingCents)}
+                          </span>
+                        </div>
+                      )}
+                      {creditView.hasAllowanceCap && creditView.resetLabel && (
+                        <p className="text-xs text-muted-foreground">{creditView.resetLabel}</p>
+                      )}
+                    </div>
+                  )
+                ) : (
+                  <div>
+                    <p className="text-sm text-muted-foreground">Available Balance</p>
+                    <p className="text-3xl font-bold">
+                      {wallet.isLoading ? "…" : `$${(wallet.balanceCents / 100).toFixed(2)}`}
+                    </p>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -349,15 +407,27 @@ function BillingPageContent() {
                             {new Date(txn.createdAt).toLocaleDateString()}
                           </span>
                         </div>
-                        <span
-                          className={
-                            txn.type === "credit"
-                              ? "text-green-600 font-medium"
-                              : "text-red-600 font-medium"
-                          }
-                        >
-                          {txn.type === "credit" ? "+" : "-"}${(txn.amountCents / 100).toFixed(2)}
-                        </span>
+                        {usagePageOn ? (
+                          <span
+                            className={
+                              txn.type === "credit"
+                                ? "text-green-600 font-medium"
+                                : "text-red-600 font-medium"
+                            }
+                          >
+                            {txn.type === "credit" ? "+" : "-"}{formatCreditsWithUnit(txn.amountCents)}
+                          </span>
+                        ) : (
+                          <span
+                            className={
+                              txn.type === "credit"
+                                ? "text-green-600 font-medium"
+                                : "text-red-600 font-medium"
+                            }
+                          >
+                            {txn.type === "credit" ? "+" : "-"}${(txn.amountCents / 100).toFixed(2)}
+                          </span>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -464,6 +534,11 @@ function BillingPageContent() {
           <CardHeader data-studio-billing-header={studioShell ? "true" : undefined}>
             <CardTitle>Usage</CardTitle>
             <CardDescription>Your usage this billing period</CardDescription>
+            {usagePageOn && (
+              <a href="/usage" data-testid="billing-usage-link" className="text-sm underline underline-offset-2">
+                View usage
+              </a>
+            )}
           </CardHeader>
           <CardContent data-studio-billing-body={studioShell ? "true" : undefined}>
             <div className="space-y-4" data-studio-billing-usage={studioShell ? "true" : undefined}>
@@ -471,11 +546,15 @@ function BillingPageContent() {
                 <div className="mb-1 flex justify-between text-sm">
                   <span>Presentations</span>
                   <span className="font-medium">
-                    {usage
-                      ? user.tier === "free"
-                        ? `${usage.presentationCount} / 3`
-                        : `${usage.presentationCount} / Unlimited`
-                      : "…"}
+                    {usagePageOn
+                      ? usage
+                        ? `${usage.presentationCount}`
+                        : "…"
+                      : usage
+                        ? user.tier === "free"
+                          ? `${usage.presentationCount} / 3`
+                          : `${usage.presentationCount} / Unlimited`
+                        : "…"}
                   </span>
                 </div>
                 <p className="text-xs text-muted-foreground">
@@ -486,7 +565,62 @@ function BillingPageContent() {
                 </p>
               </div>
 
-              {STUDIO_P2_ACCOUNT ? (
+              {usagePageOn ? (
+                <div className="space-y-2" data-testid="billing-credits-summary">
+                  {quota === undefined ? (
+                    <p className="text-sm text-muted-foreground">…</p>
+                  ) : !creditView ? (
+                    <div className="flex items-center justify-between gap-2 text-sm" role="status" data-testid="billing-usage-unavailable">
+                      <span>Usage unavailable</span>
+                      <button
+                        type="button"
+                        onClick={retryQuota}
+                        className="rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-accent"
+                      >
+                        Retry
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      {creditView.hasAllowanceCap && (
+                        <div>
+                          <div className="mb-1 flex justify-between text-sm">
+                            <span>Plan credits left</span>
+                            <span className="font-medium">
+                              {formatCreditsWithUnit(creditView.allowanceRemainingCents)}
+                            </span>
+                          </div>
+                          <div
+                            className="h-2 rounded bg-muted overflow-hidden"
+                            role="progressbar"
+                            aria-label="Plan credits left"
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={Math.round((creditView.allowanceRemainingFraction ?? 0) * 100)}
+                          >
+                            <div
+                              className="h-full bg-primary"
+                              style={{ width: `${Math.round((creditView.allowanceRemainingFraction ?? 0) * 100)}%` }}
+                            />
+                          </div>
+                          {creditView.resetLabel && (
+                            <p className="mt-1 text-xs text-muted-foreground">{creditView.resetLabel}</p>
+                          )}
+                        </div>
+                      )}
+                      <div className="flex justify-between text-sm">
+                        <span>Top-up credits</span>
+                        <span className="font-medium">{formatCreditsWithUnit(creditView.walletCents)}</span>
+                      </div>
+                      {creditView.blocked && creditView.refusalKind && (
+                        <p className="text-xs text-destructive" data-refusal-reason={creditView.refusalReason ?? undefined}>
+                          {refusalCopy(creditView.refusalKind, creditView.tier).title}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
+              ) : STUDIO_P2_ACCOUNT ? (
                 <StudioBillingCapacity quota={quota} />
               ) : LAUNCH_WORDING ? null : (
                 <div className="flex justify-between text-sm">

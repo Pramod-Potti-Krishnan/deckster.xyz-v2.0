@@ -120,6 +120,7 @@ const PIECE_076_ALLOWED_FILES = new Set([
   'scripts/studio-later-changes.mjs',
   'scripts/studio-app-text-strip.mjs',
   'scripts/test-order-real-limit-051-studio.mjs',
+  'scripts/test-order-stop-capability-057.mjs',
 ])
 const changedSince076Base = git('diff', '--name-only', `${PIECE_076_BASE}..${HEAD}`).split('\n').filter(Boolean)
 const stray = changedSince076Base.filter(f => !PIECE_076_ALLOWED_FILES.has(f))

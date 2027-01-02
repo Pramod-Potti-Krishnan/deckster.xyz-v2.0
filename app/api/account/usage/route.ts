@@ -19,8 +19,23 @@ export async function GET() {
 
     const userId = session.user.id
 
+    const usagePageEnabled =
+      typeof process !== "undefined" && process.env.NEXT_PUBLIC_STUDIO_USAGE_PAGE === "true"
+
+    const presentationWhere = usagePageEnabled
+      ? {
+          userId,
+          status: { not: "deleted" },
+          currentStage: { gte: 4 },
+          AND: [
+            { finalPresentationId: { not: null } },
+            { finalPresentationId: { not: "" } },
+          ],
+        }
+      : { userId }
+
     const [presentationCount, storageAgg] = await Promise.all([
-      prisma.chatSession.count({ where: { userId } }),
+      prisma.chatSession.count({ where: presentationWhere }),
       prisma.uploadedFile.aggregate({
         where: { userId },
         _sum: { fileSize: true },
