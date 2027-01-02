@@ -3335,7 +3335,7 @@ await check('strip helpers recover 3b037fa0 byte-for-byte (clean GIT_* env) and 
     }
     return out
   }
-  for (const rel of MANUAL_GEOMETRY_111_R2_PRODUCT_FILES) {
+  for (const rel of MANUAL_GEOMETRY_111_R2_FILES.filter(f => !f.startsWith('scripts/'))) {
     const head = fs.readFileSync(path.join(root, rel), 'utf8')
     const base = execFileSync('/opt/homebrew/bin/git', ['show', `${MANUAL_GEOMETRY_111_R2_BASE_COMMIT}:${rel}`], {
       cwd: root,
