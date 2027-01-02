@@ -32,6 +32,12 @@ import { ZIndexInput } from '../shared/z-index-input'
 import { ThemeSourceSelector } from '../shared/theme-source-selector'
 import { useThemeSourceState } from '../shared/use-theme-source-state'
 import { STUDIO_EMPTY_PROMPT_GUARD_ENABLED } from '@/lib/studio-empty-prompt-guard'
+import {
+  MANUAL_GEOMETRY_ALL_FIELDS,
+  orderedManualFields,
+  type ManualGeometryBox,
+  type ManualGeometryField,
+} from '@/lib/manual-geometry'
 
 import './studio-content-fields.css'
 
@@ -160,9 +166,44 @@ export function InfographicForm({
   const [geometryEdited, setGeometryEdited] = useState(
     controlsDraft?.geometryEdited ?? controlsDraft?.positionModified ?? false,
   )
+  const [editedFields, setEditedFields] = useState<ManualGeometryField[]>([])
+  const editedFieldsRef = useRef<ManualGeometryField[]>([])
   const geometryContextRef = useRef<ElementContext | null>(controlsDraft?.geometryContext ?? null)
   const geometryContextInitializedRef = useRef(false)
+  const openingPositionRef = useRef<ManualGeometryBox | null>(elementContext ? {
+    start_col: elementContext.startCol,
+    start_row: elementContext.startRow,
+    position_width: elementContext.width,
+    position_height: elementContext.height,
+    auto_position: false,
+  } : null)
+  const currentTargetKey = `${typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : ''}:${targetElementId ?? elementContext?.elementId ?? ''}`
   const previousTargetIdRef = useRef<string | null | undefined>(targetElementId)
+  const previousTargetKeyRef = useRef<string>(currentTargetKey)
+
+  const recordEditedFields = useCallback((...fields: ManualGeometryField[]) => {
+    const next = orderedManualFields([...editedFieldsRef.current, ...fields])
+    editedFieldsRef.current = next
+    setEditedFields(next)
+  }, [])
+
+  const replaceEditedFields = useCallback((fields: readonly ManualGeometryField[]) => {
+    const next = orderedManualFields(fields)
+    editedFieldsRef.current = next
+    setEditedFields(next)
+  }, [])
+
+  const clearManualGeometryTracking = useCallback((ctx?: ElementContext | null) => {
+    editedFieldsRef.current = []
+    setEditedFields([])
+    openingPositionRef.current = ctx ? {
+      start_col: ctx.startCol,
+      start_row: ctx.startRow,
+      position_width: ctx.width,
+      position_height: ctx.height,
+      auto_position: false,
+    } : null
+  }, [])
   const [zIndex, setZIndex] = useState(controlsDraft?.zIndex ?? DEFAULTS.zIndex)
   const { themeSource, updateThemeSource, useDeckTheme, themeOverrides } = useThemeSourceState(presentationId, controlsDraft?.themeSource)
 
@@ -178,9 +219,15 @@ export function InfographicForm({
 
   useEffect(() => {
     const manualEnabled = isManualGeometryEnabled()
-    if (manualEnabled && previousTargetIdRef.current !== targetElementId) {
+    const targetChanged = manualEnabled && (
+      previousTargetIdRef.current !== targetElementId
+      || previousTargetKeyRef.current !== currentTargetKey
+    )
+    if (targetChanged) {
       previousTargetIdRef.current = targetElementId
+      previousTargetKeyRef.current = currentTargetKey
       setGeometryEdited(false)
+      clearManualGeometryTracking(elementContext)
     }
     if (!elementContext) return
     if (STUDIO_CONTENT_FIELDS || manualEnabled) {
@@ -191,6 +238,7 @@ export function InfographicForm({
       const firstContext = !geometryContextInitializedRef.current
       const sameOwner = !previous?.elementId || !elementContext.elementId
         || previous.elementId === elementContext.elementId
+      const sameSlide = previous?.slideIndex === elementContext.slideIndex
       const sameBounds = previous?.startCol === elementContext.startCol
         && previous?.startRow === elementContext.startRow
         && previous?.width === elementContext.width
@@ -198,21 +246,40 @@ export function InfographicForm({
       geometryContextInitializedRef.current = true
       geometryContextRef.current = {
         elementId: elementContext.elementId,
+        slideIndex: elementContext.slideIndex,
         startCol: elementContext.startCol, startRow: elementContext.startRow,
         width: elementContext.width, height: elementContext.height,
+      }
+      if (manualEnabled && (!openingPositionRef.current || !sameOwner || !sameSlide)) {
+        openingPositionRef.current = {
+          start_col: elementContext.startCol,
+          start_row: elementContext.startRow,
+          position_width: elementContext.width,
+          position_height: elementContext.height,
+          auto_position: false,
+        }
       }
       // A target-local unsent override wins over an unchanged native context.
       // A real move/replacement owns new bounds. Older in-memory drafts have no
       // context witness, so retain their explicit geometry on the first handoff.
-      if (geometryEdited && sameOwner && (sameBounds || (firstContext && !previous))) return
+      if (geometryEdited && sameOwner && sameSlide && (sameBounds || (firstContext && !previous))) return
+      if (manualEnabled && sameOwner && sameSlide && !targetChanged && geometryEdited && editedFieldsRef.current.length > 0) {
+        const editedSet = new Set(editedFieldsRef.current)
+        if (!editedSet.has('start_col')) setStartCol(elementContext.startCol)
+        if (!editedSet.has('start_row')) setStartRow(elementContext.startRow)
+        if (!editedSet.has('position_width')) setWidth(elementContext.width)
+        if (!editedSet.has('position_height')) setHeight(elementContext.height)
+        return
+      }
       setGeometryEdited(false)
+      if (manualEnabled) clearManualGeometryTracking(elementContext)
     }
     setStartCol(elementContext.startCol)
     setStartRow(elementContext.startRow)
     setWidth(elementContext.width)
     setHeight(elementContext.height)
     setPositionPreset('custom')
-  }, [elementContext, STUDIO_CONTENT_FIELDS || isManualGeometryEnabled() ? targetElementId : null])
+  }, [clearManualGeometryTracking, currentTargetKey, elementContext, STUDIO_CONTENT_FIELDS || isManualGeometryEnabled() ? targetElementId : null])
 
   // A refine target can be a raster V1 image or V2 HTML persisted through the
   // diagram renderer. Preserve that path instead of silently reverting V2 to V1.
@@ -461,6 +528,7 @@ export function InfographicForm({
     setSegmentColorsInput('')
     if (isManualGeometryEnabled()) {
       setGeometryEdited(false)
+      clearManualGeometryTracking(elementContext)
       setPositionModified(false)
       setPositionPreset('custom')
       setStartCol(elementContext?.startCol ?? 2)
@@ -468,7 +536,7 @@ export function InfographicForm({
       setWidth(elementContext?.width ?? DEFAULTS.width)
       setHeight(elementContext?.height ?? DEFAULTS.height)
     }
-  }, [elementContext])
+  }, [clearManualGeometryTracking, elementContext])
 
   const setManualMode = useCallback(() => {
     setSegmentCount(undefined)
@@ -497,8 +565,9 @@ export function InfographicForm({
     setWidth(preset.width)
     setHeight(preset.height)
     setPositionModified(true)
+    if (isManualGeometryEnabled()) replaceEditedFields(MANUAL_GEOMETRY_ALL_FIELDS)
     if (STUDIO_CONTENT_FIELDS || isManualGeometryEnabled()) setGeometryEdited(true)
-  }, [])
+  }, [replaceEditedFields])
 
   useEffect(() => {
     if (!STUDIO_CONTENT_FIELDS || !onDraftChange) return
@@ -567,7 +636,7 @@ export function InfographicForm({
       useDeckTheme,
       themeOverrides,
       infographicConfig,
-      ...(isManualGeometryEnabled() && geometryEdited ? {
+      ...(isManualGeometryEnabled() && geometryEdited && editedFieldsRef.current.length > 0 ? {
         uiManualPosition: {
           start_col: startCol,
           start_row: startRow,
@@ -575,12 +644,27 @@ export function InfographicForm({
           position_height: height,
           auto_position: false,
         },
+        uiManualGeometry: {
+          targetElementId: targetElementId ?? existingTarget?.elementId ?? elementContext?.elementId ?? null,
+          targetSlideIndex: typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : null,
+          openingPosition: openingPositionRef.current ?? {
+            start_col: elementContext?.startCol ?? startCol,
+            start_row: elementContext?.startRow ?? startRow,
+            position_width: elementContext?.width ?? width,
+            position_height: elementContext?.height ?? height,
+            auto_position: false,
+          },
+          editedFields: orderedManualFields(editedFieldsRef.current),
+        },
       } : {}),
       referenceImage: submitMode === 'v1' ? referenceImage : null,
     })
   }, [
     contentMode,
+    editedFields,
+    elementContext,
     existingMode,
+    existingTarget?.elementId,
     geometryEdited,
     height,
     mode,
@@ -597,6 +681,7 @@ export function InfographicForm({
     segmentRows,
     startCol,
     startRow,
+    targetElementId,
     themeOverrides,
     useDeckTheme,
     width,
@@ -1026,11 +1111,11 @@ export function InfographicForm({
               </div>
               <div className="grid grid-cols-2 gap-2">
                 {[
-                  { label: 'Col', value: startCol, setter: setStartCol, min: 1, max: 32 },
-                  { label: 'Row', value: startRow, setter: setStartRow, min: 1, max: 18 },
-                  { label: 'Width', value: width, setter: setWidth, min: 0.2, max: 32 },
-                  { label: 'Height', value: height, setter: setHeight, min: 0.2, max: 18 },
-                ].map(({ label, value, setter, min, max }) => (
+                  { label: 'Col', field: 'start_col' as const, value: startCol, setter: setStartCol, min: 1, max: 32 },
+                  { label: 'Row', field: 'start_row' as const, value: startRow, setter: setStartRow, min: 1, max: 18 },
+                  { label: 'Width', field: 'position_width' as const, value: width, setter: setWidth, min: 0.2, max: 32 },
+                  { label: 'Height', field: 'position_height' as const, value: height, setter: setHeight, min: 0.2, max: 18 },
+                ].map(({ label, field, value, setter, min, max }) => (
                   <label key={label} className="space-y-1">
                     <span className="text-[10px] text-slate-400 dark:text-slate-500">{label}</span>
                     <input
@@ -1043,6 +1128,7 @@ export function InfographicForm({
                         setter(Number(event.target.value))
                         setPositionPreset('custom')
                         setPositionModified(true)
+                        if (isManualGeometryEnabled()) recordEditedFields(field)
                         if (STUDIO_CONTENT_FIELDS || isManualGeometryEnabled()) setGeometryEdited(true)
                       }}
                       className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-600 dark:bg-slate-800"

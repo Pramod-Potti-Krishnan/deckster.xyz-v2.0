@@ -70,6 +70,7 @@ import { undo046BrandOwner } from './studio-046-brand-owner-strip.mjs'
 import { stripFinishedDecks053 } from './studio-053-finished-decks-strip.mjs'
 import { stripStopCapability057 } from './studio-057-stop-capability-strip.mjs'
 import { stripRealLimit051Later } from './studio-051-real-limit-strip.mjs'
+import { stripManualGeometry111R2Later } from './studio-111-geometry-r2-strip.mjs'
 import { stripBlockA } from './studio-block-a-strip.mjs'
 import { LATER_CHANGE_FILES, LATER_ENV_BLOCKS, LATER_STRIPS } from './studio-later-changes.mjs'
 
@@ -2735,7 +2736,7 @@ await check('accepted writes & Stop/Resume controls of model-free build transcri
     const text = fsReal.call(fs, file, ...rest)
     if (typeof file !== 'string') return text
     const rel = path.relative(repo, file)
-    return BUILD_GUARD_054_FILES.includes(rel) ? stripBuildGuard054(rel, stripFinishedDecks053(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, text)))) : text
+    return BUILD_GUARD_054_FILES.includes(rel) ? stripBuildGuard054(rel, stripFinishedDecks053(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, stripManualGeometry111R2Later(rel, text))))) : text
   }
   try {
     for (const scenario of scenarios) {
@@ -3016,7 +3017,7 @@ console.log('7. studio-054-build-guard-strip.mjs exact recovery & drift/duplicat
 await check('stripBuildGuard054 recovers ecdeff44 byte-for-byte for all 8 modified files and composes with stripStopOnly028 to recover bd57f184', () => {
   for (const rel of BUILD_GUARD_054_FILES) {
     const baseText = execFileSync('git', ['show', `${BUILD_GUARD_054_BASE_COMMIT}:${rel}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
-    const after054 = stripVersionCheck060(rel, stripFinishedDecks053(rel, stripNotesSaveV2055(rel, undo046BrandOwner(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, readFile(rel)))))))
+    const after054 = stripVersionCheck060(rel, stripFinishedDecks053(rel, stripNotesSaveV2055(rel, undo046BrandOwner(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, stripManualGeometry111R2Later(rel, readFile(rel))))))))
     const peeled = stripBuildGuard054(rel, after054)
     assert.equal(peeled, baseText, `${rel} must recover ${BUILD_GUARD_054_BASE_COMMIT.slice(0, 8)} byte-for-byte`)
     // Unrelated edits preserved verbatim
@@ -3031,13 +3032,13 @@ await check('stripBuildGuard054 recovers ecdeff44 byte-for-byte for all 8 modifi
   // Composition with stripStopOnly028 recovers pre/join-studio-2 (bd57f184) byte-for-byte for app/builder/page.tsx
   const join2Commit = 'bd57f1848d905888092839ace0a77f4b85b9231f'
   const join2Page = execFileSync('git', ['show', `${join2Commit}:${BUILD_GUARD_054_PAGE}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
-  const composedPeeled = stripStopOnly028(BUILD_GUARD_054_PAGE, stripBuildGuard054(BUILD_GUARD_054_PAGE, undo046BrandOwner(BUILD_GUARD_054_PAGE, stripStopCapability057(BUILD_GUARD_054_PAGE, stripRealLimit051Later(BUILD_GUARD_054_PAGE, readFile(BUILD_GUARD_054_PAGE))))))
+  const composedPeeled = stripStopOnly028(BUILD_GUARD_054_PAGE, stripBuildGuard054(BUILD_GUARD_054_PAGE, undo046BrandOwner(BUILD_GUARD_054_PAGE, stripStopCapability057(BUILD_GUARD_054_PAGE, stripRealLimit051Later(BUILD_GUARD_054_PAGE, stripManualGeometry111R2Later(BUILD_GUARD_054_PAGE, readFile(BUILD_GUARD_054_PAGE)))))))
   assert.equal(composedPeeled, join2Page, 'stripStopOnly028(stripBuildGuard054(page.tsx)) must recover bd57f184 byte-for-byte')
 })
 
 await check('every hunk in BUILD_GUARD_054_PAIRS throws ERR_ASSERTION on 0-match drift and on 2-match duplication', () => {
   for (const [rel, pairs] of Object.entries(BUILD_GUARD_054_PAIRS)) {
-    const current = stripVersionCheck060(rel, stripFinishedDecks053(rel, stripNotesSaveV2055(rel, undo046BrandOwner(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, readFile(rel)))))))
+    const current = stripVersionCheck060(rel, stripFinishedDecks053(rel, stripNotesSaveV2055(rel, undo046BrandOwner(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, stripManualGeometry111R2Later(rel, readFile(rel))))))))
     for (const [after, _before, label] of pairs) {
       const mid = Math.max(1, Math.floor(after.length / 2))
       const broken = `${after.slice(0, mid)}/*DRIFT*/${after.slice(mid)}`
@@ -3082,7 +3083,7 @@ await check('join-registry readiness (#711): BUILD_GUARD_054_SCOPE_FILES, BUILD_
 
   // 3. Base-tolerant stripBuildGuard054Later: recovers ecdeff44 on current (after 060), no-op on 0/N (base & 2nd pass), throws on partial 1..N-1 & >1 duplicate
   for (const rel of BUILD_GUARD_054_FILES) {
-    const current = stripVersionCheck060(rel, stripFinishedDecks053(rel, stripNotesSaveV2055(rel, undo046BrandOwner(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, readFile(rel)))))))
+    const current = stripVersionCheck060(rel, stripFinishedDecks053(rel, stripNotesSaveV2055(rel, undo046BrandOwner(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, stripManualGeometry111R2Later(rel, readFile(rel))))))))
     const baseText = execFileSync('git', ['show', `${BUILD_GUARD_054_BASE_COMMIT}:${rel}`], { cwd: repo, encoding: 'utf8', maxBuffer: 1 << 26 })
     const peeled = stripBuildGuard054Later(rel, current)
     assert.equal(peeled, baseText, `stripBuildGuard054Later(${rel}, current) must recover ecdeff44 byte-for-byte`)

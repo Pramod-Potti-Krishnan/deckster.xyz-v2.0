@@ -832,6 +832,7 @@ async function checkInvariants() {
   const { stripStopCapability057Later } = await import('./studio-057-stop-capability-strip.mjs')
   const { stripCloseDeck058Later } = await import('./studio-058-delete-deck-strip.mjs')
   const { stripRealLimit051Later } = await import('./studio-051-real-limit-strip.mjs')
+  const { stripManualGeometry111R2Later } = await import('./studio-111-geometry-r2-strip.mjs')
   // 1. lib/director-rest-entitlement.ts and app/builder/page.tsx match base da118b13 byte-for-byte
   assert.equal(
     readRaw('lib/director-rest-entitlement.ts'),
@@ -839,7 +840,7 @@ async function checkInvariants() {
     'lib/director-rest-entitlement.ts untouched (PR #312 blob preserved)',
   )
   assert.equal(
-    stripStopCapability057Later('app/builder/page.tsx', stripRealLimit051Later('app/builder/page.tsx', readRaw('app/builder/page.tsx'))),
+    stripStopCapability057Later('app/builder/page.tsx', stripRealLimit051Later('app/builder/page.tsx', stripManualGeometry111R2Later('app/builder/page.tsx', readRaw('app/builder/page.tsx')))),
     readBase('app/builder/page.tsx'),
     'app/builder/page.tsx untouched (exact da118b13 blob preserved)',
   )
@@ -918,13 +919,14 @@ async function checkStripHelper() {
   const { stripStopCapability057Later } = await import('./studio-057-stop-capability-strip.mjs')
   const { stripCloseDeck058Later } = await import('./studio-058-delete-deck-strip.mjs')
   const { stripRealLimit051Later } = await import('./studio-051-real-limit-strip.mjs')
+  const { stripManualGeometry111R2Later } = await import('./studio-111-geometry-r2-strip.mjs')
   const { stripLaterChanges } = await import('./studio-later-changes.mjs')
 
   assert.equal(PIECE_047_BASE_COMMIT, BASE_COMMIT)
   assert.equal(undo047DirectorLocks.stripFirst, true)
 
   for (const rel of PIECE_047_STRIP_FILES) {
-    const current = stripStopCapability057Later(rel, stripRealLimit051Later(rel, stripCloseDeck058Later(rel, readRaw(rel))))
+    const current = stripStopCapability057Later(rel, stripRealLimit051Later(rel, stripManualGeometry111R2Later(rel, stripCloseDeck058Later(rel, readRaw(rel)))))
     const base = readBase(rel)
     const stripped = undo047DirectorLocks(rel, current)
     assert.equal(stripped, base, `${rel}: strip restores exact da118b13 bytes`)

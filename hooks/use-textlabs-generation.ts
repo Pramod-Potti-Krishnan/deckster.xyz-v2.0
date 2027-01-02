@@ -121,6 +121,18 @@ import { CHAT_ADD_TARGETED_SAVE_ENABLED, openChatAddScope, type ChatAddScope } f
 import { CHAT_STALE_VIEWER_GUARD_ENABLED, confirmChatDeckUnchanged, requireChatAddSaved, type AddSaveWatch } from '@/lib/chat-stale-viewer-guard' // CHAT-STALE-VIEWER-GUARD CHAT-ADD-TARGETED
 import { watchViewerSave } from '@/lib/chat-element-edit-save' // CHAT-STALE-VIEWER-GUARD CHAT-ADD-TARGETED
 import { CHAT_ADD_STACKING_ENABLED, chatAddStackedZIndex } from '@/lib/chat-add-stacking' // CHAT-ADD-STACKING
+import {
+  isManualGeometryEnabled,
+  overlayManualGeometryOnLive,
+  planCaptionedInfographicGeometry,
+  readCaptionSummaryBoxes,
+  snapManualGrid,
+  validateManualGeometryBox,
+  validateManualGeometryEditedFields,
+  withUpdatedCaptionSummary,
+  type ManualGeometryBox,
+  type UiManualGeometryState,
+} from '@/lib/manual-geometry'
 
 export type TextLabsGenerationResult =
   | { status: 'inserted'; presentationId: string | null; slideIndex: number; elementIds: string[] }
@@ -580,13 +592,15 @@ export function useTextLabsGeneration({
     // same refine branch the Element panel uses. Only that runner passes kind 'chat-refine', and only with the flag on.
     const refineContext = invocation?.kind === 'chat-refine' && process.env.NEXT_PUBLIC_CHAT_ELEMENT_REFINE === 'true' ? invocation.refineContext
       : !invocation && generationPanel.mode === 'refine' ? generationPanel.refineContext : null
-    const manualGeometryEnabled = process.env.NEXT_PUBLIC_STUDIO_MANUAL_GEOMETRY_ENABLED === 'true'
+    const manualGeometryEnabled = isManualGeometryEnabled()
     const rawUiManualPosition = formData.uiManualPosition
+    const rawUiManualGeometry: UiManualGeometryState | null = formData.uiManualGeometry ?? null
     if ('uiManualPosition' in formData) delete formData.uiManualPosition
+    if ('uiManualGeometry' in formData) delete formData.uiManualGeometry
     // Chart's explicit Manual control is request intent. Preserve that snapshot
     // while still reading the original native element for identity and metadata.
     // Other forms use auto_position:false by default and do not prove an edit.
-    const chartManualPosition = studio
+    const rawChartManualPosition = studio
       && formData.componentType === 'CHART' && formData.slotKind !== 'accessory'
       && formData.positionConfig?.auto_position === false
       ? { ...formData.positionConfig } : null
@@ -597,8 +611,20 @@ export function useTextLabsGeneration({
       && (formData.count > 1 || Boolean('elements' in formData && formData.elements && formData.elements.length > 1))
     const isFixedTextSlot = formData.componentType === 'TEXT_BOX'
       && Boolean(effectiveSlotKind && effectiveSlotKind !== 'body')
-    const explicitManualPosition = manualGeometryEnabled
-      && formData.componentType !== 'CHART'
+    const uiManualGeometry: UiManualGeometryState | null = manualGeometryEnabled
+      && effectiveSlotKind !== 'accessory'
+      && !isFixedTextSlot
+      && !isMultiInstanceManualGeometry
+      && rawUiManualGeometry != null
+      && typeof rawUiManualGeometry === 'object'
+      ? rawUiManualGeometry
+      : null
+    const chartUsesUiManualGeometry = Boolean(
+      manualGeometryEnabled && formData.componentType === 'CHART' && uiManualGeometry,
+    )
+    const chartManualPosition = chartUsesUiManualGeometry ? null : rawChartManualPosition
+    const explicitManualPosition: ManualGeometryBox | null = manualGeometryEnabled
+      && (formData.componentType !== 'CHART' || chartUsesUiManualGeometry)
       && effectiveSlotKind !== 'accessory'
       && !isFixedTextSlot
       && !isMultiInstanceManualGeometry
@@ -612,29 +638,52 @@ export function useTextLabsGeneration({
           auto_position: false,
         }
       : null
-    const manualPosition = chartManualPosition ?? explicitManualPosition
-    if (manualPosition) {
-      const values = [manualPosition.start_col, manualPosition.start_row,
-        manualPosition.position_width, manualPosition.position_height]
-      const valid = values.every(value => Number.isFinite(value)
-        && Math.abs(value * 5 - Math.round(value * 5)) < 0.000001)
-        && manualPosition.start_col >= 1 && manualPosition.start_row >= 1
-        && manualPosition.position_width >= 0.2 && manualPosition.position_height >= 0.2
-        && Math.round(manualPosition.start_col * 5) + Math.round(manualPosition.position_width * 5) <= 33 * 5
-        && Math.round(manualPosition.start_row * 5) + Math.round(manualPosition.position_height * 5) <= 19 * 5
-      if (!valid) {
-        setGenerationError(
-          chartManualPosition
-            ? 'The Manual chart position is outside the slide grid. Use valid bounds in 0.2-cell steps and try again. Your element and settings were kept.'
-            : 'The Manual element position is outside the slide grid. Use valid bounds in 0.2-cell steps and try again. Your element and settings were kept.',
-        )
+    if (uiManualGeometry) {
+      const expectedBlankId = invocation ? null : generationPanel.blankElementId
+      const activeTargetElementId = refineContext?.elementId ?? expectedBlankId
+      if (
+        uiManualGeometry.targetElementId
+        && activeTargetElementId
+        && uiManualGeometry.targetElementId !== activeTargetElementId
+      ) {
+        setGenerationError('The selected element changed before generation started. Reopen the element and try again.')
         return failureOutcome()
       }
-      if (explicitManualPosition) {
-        explicitManualPosition.start_col = snapGridLine(explicitManualPosition.start_col)
-        explicitManualPosition.start_row = snapGridLine(explicitManualPosition.start_row)
-        explicitManualPosition.position_width = snapGridLine(explicitManualPosition.position_width)
-        explicitManualPosition.position_height = snapGridLine(explicitManualPosition.position_height)
+      const expectedBlankSlide = expectedBlankId ? blankElements.getElement(expectedBlankId)?.slideIndex : undefined
+      const activeTargetSlideIndex = invocation?.slideIndex
+        ?? refineContext?.slideIndex
+        ?? (typeof expectedBlankSlide === 'number' ? expectedBlankSlide : null)
+      if (
+        typeof uiManualGeometry.targetSlideIndex === 'number'
+        && typeof activeTargetSlideIndex === 'number'
+        && uiManualGeometry.targetSlideIndex !== activeTargetSlideIndex
+      ) {
+        setGenerationError('The active slide changed before generation started. Return to that slide and try again.')
+        return failureOutcome()
+      }
+    }
+    let resolvedManualPosition: ManualGeometryBox | null = chartManualPosition ?? explicitManualPosition
+    const manualGeometryErrorMessage = (formData.componentType === 'CHART' && (chartManualPosition || chartUsesUiManualGeometry))
+      ? 'The Manual chart position is outside the slide grid. Use valid bounds in 0.2-cell steps and try again. Your element and settings were kept.'
+      : 'The Manual element position is outside the slide grid. Use valid bounds in 0.2-cell steps and try again. Your element and settings were kept.'
+    if (resolvedManualPosition) {
+      const hasPartialOverlay = Boolean(
+        explicitManualPosition
+        && uiManualGeometry
+        && (refineContext || (!invocation && generationPanel.blankElementId)),
+      )
+      const valid = hasPartialOverlay
+        ? validateManualGeometryEditedFields(resolvedManualPosition, uiManualGeometry!.editedFields)
+        : validateManualGeometryBox(resolvedManualPosition)
+      if (!valid) {
+        setGenerationError(manualGeometryErrorMessage)
+        return failureOutcome()
+      }
+      if (explicitManualPosition && !hasPartialOverlay) {
+        explicitManualPosition.start_col = snapManualGrid(explicitManualPosition.start_col)
+        explicitManualPosition.start_row = snapManualGrid(explicitManualPosition.start_row)
+        explicitManualPosition.position_width = snapManualGrid(explicitManualPosition.position_width)
+        explicitManualPosition.position_height = snapManualGrid(explicitManualPosition.position_height)
       }
     }
     const generationKey = refineContext
@@ -663,6 +712,7 @@ export function useTextLabsGeneration({
     let refineElementDeleted = false
     // R14 (flag NEXT_PUBLIC_INFOGRAPHIC_CAPTION_ROW_ENABLED): a refined picture's caption row, and what to tell the user about it.
     let captionRefineState: CaptionRowRefineState | null = null
+    let captionedInfographicPlan: Extract<ReturnType<typeof planCaptionedInfographicGeometry>, { ok: true }> | null = null
     let captionRowInserted = false
     let captionRowInsertFailed = false
     // IMAGE-PENDING-WRITE begin (NEXT_PUBLIC_STUDIO_IMAGE_PENDING_WRITE): the stored "image job pending" state of a hero-background image job, and how the job ended.
@@ -1173,21 +1223,74 @@ export function useTextLabsGeneration({
 
         // R14: the picture of a captioned pair sits in a box shrunk to make room for its caption row. A variation is asked for the
         // ORIGINAL area (persisted with the picture), otherwise the picture would shrink again on every variation.
-        if (INFOGRAPHIC_CAPTION_ROW_ENABLED && formData.componentType === 'INFOGRAPHIC') {
+        if ((INFOGRAPHIC_CAPTION_ROW_ENABLED || manualGeometryEnabled) && formData.componentType === 'INFOGRAPHIC') {
           captionRefineState = captionRowRefineState(
             formData.infographicConfig?.operation,
             snapshot.generationConfig ?? refineContext.existingElement?.generation_config ?? refineContext.generationConfig,
           )
         }
+        if (manualGeometryEnabled && captionRefineState?.area && formData.componentType === 'INFOGRAPHIC') {
+          const savedBoxes = readCaptionSummaryBoxes(captionRefineState.summary)
+          let liveCaptionBox: ManualGeometryBox | null = null
+          if (captionRefineState.captionElementId) {
+            try {
+              const capResp = await generationLayoutServiceApis.sendElementCommand('getElementGeometry', {
+                elementId: captionRefineState.captionElementId,
+              })
+              const capGeom = capResp && typeof capResp === 'object' ? (capResp.geometry ?? capResp) : null
+              const capRow = parseGridSpan(capGeom?.gridRow ?? capGeom?.grid_row)
+              const capCol = parseGridSpan(capGeom?.gridColumn ?? capGeom?.grid_column)
+              if (capRow && capCol && capRow[1] > capRow[0] && capCol[1] > capCol[0]) {
+                liveCaptionBox = {
+                  start_col: capCol[0],
+                  start_row: capRow[0],
+                  position_width: snapManualGrid(capCol[1] - capCol[0]),
+                  position_height: snapManualGrid(capRow[1] - capRow[0]),
+                  auto_position: false,
+                }
+              }
+            } catch {
+              // Linked caption row may have been deleted by the user; fall back to saved height.
+            }
+          }
+          const planned = planCaptionedInfographicGeometry({
+            operation: captionRefineState.operation,
+            savedArea: captionRefineState.area,
+            savedImageBox: savedBoxes.imagePosition,
+            savedCaptionBox: savedBoxes.captionPosition,
+            liveImageBox: liveGridPosition,
+            liveCaptionBox,
+            manualPosition: explicitManualPosition,
+            uiManualGeometry,
+            summary: captionRefineState.summary,
+          })
+          if (!planned.ok) {
+            setGenerationError(planned.error)
+            return failureOutcome()
+          }
+          captionedInfographicPlan = planned
+          resolvedManualPosition = planned.requestPosition
+        } else if (explicitManualPosition) {
+          resolvedManualPosition = overlayManualGeometryOnLive(
+            liveGridPosition,
+            explicitManualPosition,
+            uiManualGeometry,
+          )
+          if (!validateManualGeometryBox(resolvedManualPosition)) {
+            setGenerationError(manualGeometryErrorMessage)
+            return failureOutcome()
+          }
+        }
         const captionVariationArea = captionRefineState?.operation === 'variation' && captionRefineState.area
           ? { ...captionRefineState.area, auto_position: false }
           : null
+        const preserveRatio = Boolean(!uiManualGeometry || uiManualGeometry.aspectRatioPreset)
         applyPositionToFormData(
           formData,
-          manualPosition ?? captionVariationArea ?? liveGridPosition,
+          resolvedManualPosition ?? captionVariationArea ?? liveGridPosition,
           formData.slotKind !== 'accessory',
-          explicitManualPosition
-            ? { preserveSelectedAspectRatio: true, syncManualGeometry: true }
+          (explicitManualPosition || captionedInfographicPlan)
+            ? { preserveSelectedAspectRatio: preserveRatio, syncManualGeometry: true }
             : undefined,
         )
         if (snapshot.zIndex !== null) formData.z_index = snapshot.zIndex
@@ -1307,25 +1410,46 @@ export function useTextLabsGeneration({
       formData.themeBindings = formData.useDeckTheme === true
         ? blankInfo.themeBindings ?? null
         : null
+      if (explicitManualPosition) {
+        resolvedManualPosition = overlayManualGeometryOnLive(
+          livePosition,
+          explicitManualPosition,
+          uiManualGeometry,
+        )
+        if (!validateManualGeometryBox(resolvedManualPosition)) {
+          setGenerationError(manualGeometryErrorMessage)
+          return failureOutcome()
+        }
+      }
+      const preserveRatio = Boolean(!uiManualGeometry || uiManualGeometry.aspectRatioPreset)
       applyPositionToFormData(
         formData,
-        manualPosition ?? {
+        resolvedManualPosition ?? {
           ...livePosition,
           auto_position: false,
         },
         formData.slotKind !== 'accessory',
         explicitManualPosition
-          ? { preserveSelectedAspectRatio: true, syncManualGeometry: true }
+          ? { preserveSelectedAspectRatio: preserveRatio, syncManualGeometry: true }
           : undefined,
       )
     }
 
     if (explicitManualPosition && !refineContext && !blankInfo) {
+      const directPosition = uiManualGeometry
+        ? overlayManualGeometryOnLive(uiManualGeometry.openingPosition, explicitManualPosition, uiManualGeometry)
+        : explicitManualPosition
+      if (!validateManualGeometryBox(directPosition)) {
+        setGenerationError(manualGeometryErrorMessage)
+        return failureOutcome()
+      }
+      resolvedManualPosition = directPosition
+      const preserveRatio = Boolean(!uiManualGeometry || uiManualGeometry.aspectRatioPreset)
       applyPositionToFormData(
         formData,
-        explicitManualPosition,
+        directPosition,
         formData.slotKind !== 'accessory',
-        { preserveSelectedAspectRatio: true, syncManualGeometry: true },
+        { preserveSelectedAspectRatio: preserveRatio, syncManualGeometry: true },
       )
     }
 
@@ -1810,11 +1934,11 @@ export function useTextLabsGeneration({
         start_row: formData.positionConfig.start_row,
         position_width: formData.positionConfig.position_width,
         position_height: formData.positionConfig.position_height,
-      } : explicitManualPosition && elements.length === 1 ? {
-        start_col: explicitManualPosition.start_col,
-        start_row: explicitManualPosition.start_row,
-        position_width: explicitManualPosition.position_width,
-        position_height: explicitManualPosition.position_height,
+      } : explicitManualPosition && resolvedManualPosition && elements.length === 1 ? {
+        start_col: resolvedManualPosition.start_col,
+        start_row: resolvedManualPosition.start_row,
+        position_width: resolvedManualPosition.position_width,
+        position_height: resolvedManualPosition.position_height,
       } : currentBlankInfo && formData.count <= 1 ? {
         start_col: currentBlankInfo.startCol,
         start_row: currentBlankInfo.startRow,
@@ -1936,9 +2060,24 @@ export function useTextLabsGeneration({
         const captionPlan = captionRead?.kind === 'applied' ? captionRead.plan : null
         let captionInsertParams: Record<string, unknown> | null = null
         if (captionPlan) {
+          const planMatchesArea = !captionedInfographicPlan || (
+            Math.abs(captionPlan.area.start_col - captionedInfographicPlan.area.start_col) < 0.0001
+            && Math.abs(captionPlan.area.start_row - captionedInfographicPlan.area.start_row) < 0.0001
+            && Math.abs(captionPlan.area.position_width - captionedInfographicPlan.area.position_width) < 0.0001
+            && Math.abs(captionPlan.area.position_height - captionedInfographicPlan.area.position_height) < 0.0001
+          )
+          const effectiveCaptionPlan = (manualGeometryEnabled && captionedInfographicPlan && !planMatchesArea)
+            ? {
+                ...captionPlan,
+                area: captionedInfographicPlan.area,
+                imagePosition: captionedInfographicPlan.imagePosition,
+                captionPosition: captionedInfographicPlan.captionPosition,
+                summary: captionedInfographicPlan.updatedSummary,
+              }
+            : captionPlan
           const captionParams = buildInsertionParams(
             'TEXT_BOX',
-            captionRowElementForInsertion(captionPlan),
+            captionRowElementForInsertion(effectiveCaptionPlan),
             undefined,
             CAPTION_ROW_PADDING,
             (formData.z_index ?? getDefaultSize('INFOGRAPHIC').zIndex) + 1,
@@ -1949,10 +2088,12 @@ export function useTextLabsGeneration({
           const captionElementId = String(captionParams.elementId)
           captionInsertParams = { ...captionParams, id: captionElementId }
           // The link is persisted next to the picture's generationConfig (the part of the element Layout stores and returns).
-          const linkedConfig = withCaptionLink(effectiveGenerationConfig, captionElementId, captionPlan.summary)
+          const linkedConfig = (manualGeometryEnabled && captionedInfographicPlan)
+            ? withUpdatedCaptionSummary(effectiveGenerationConfig, captionElementId, effectiveCaptionPlan.summary)
+            : withCaptionLink(effectiveGenerationConfig, captionElementId, effectiveCaptionPlan.summary)
           elementWithPosition = {
             ...elementWithPosition,
-            grid_position: captionPlan.imagePosition,
+            grid_position: effectiveCaptionPlan.imagePosition,
             generation_config: linkedConfig,
             generationConfig: linkedConfig,
             captionElementId,
@@ -1960,11 +2101,23 @@ export function useTextLabsGeneration({
         } else if (captionRead) {
           const skipNotice = captionRowSkipNotice(captionRead, response.warnings)
           if (skipNotice) captionNotices.push(skipNotice)
-        } else if (captionRefineState?.operation === 'edit' && captionRefineState.captionElementId) {
+        } else if (
+          (captionRefineState?.operation === 'edit' && captionRefineState.captionElementId)
+          || (manualGeometryEnabled && !INFOGRAPHIC_CAPTION_ROW_ENABLED && captionedInfographicPlan && captionRefineState?.captionElementId)
+        ) {
           // An edit keeps the caption row; the replacement picture must still point at it.
-          const carriedConfig = carryCaptionLink(effectiveGenerationConfig, captionRefineState)
+          const carriedConfig = (manualGeometryEnabled && captionedInfographicPlan)
+            ? withUpdatedCaptionSummary(
+                effectiveGenerationConfig,
+                captionRefineState.captionElementId,
+                captionedInfographicPlan.updatedSummary,
+              )
+            : carryCaptionLink(effectiveGenerationConfig, captionRefineState)
           elementWithPosition = {
             ...elementWithPosition,
+            ...(manualGeometryEnabled && captionedInfographicPlan
+              ? { grid_position: captionedInfographicPlan.imagePosition }
+              : {}),
             generation_config: carriedConfig as typeof effectiveGenerationConfig,
             generationConfig: carriedConfig as typeof effectiveGenerationConfig,
             captionElementId: captionRefineState.captionElementId,
@@ -2317,7 +2470,8 @@ export function useTextLabsGeneration({
       // R14: a variation replaces the whole pair. The previous caption row goes once the new picture is in and the old one is gone.
       // If the new row could not be inserted the old one stays: never delete the only copy of the user's stage names.
       if (
-        captionRefineState?.operation === 'variation'
+        INFOGRAPHIC_CAPTION_ROW_ENABLED
+        && captionRefineState?.operation === 'variation'
         && captionRefineState.captionElementId
         && refineElementDeleted
         && !captionRowInsertFailed
@@ -2340,6 +2494,36 @@ export function useTextLabsGeneration({
           if (!(previousCaptionError instanceof Error && /not found/i.test(previousCaptionError.message))) {
             console.warn('[TextLabs] Previous caption row could not be removed:', previousCaptionError)
             captionNotices.push('The previous stage-name row could not be removed; delete it by hand.')
+          }
+        }
+      } else if (
+        manualGeometryEnabled
+        && captionedInfographicPlan
+        && captionedInfographicPlan.hasGeometryChange
+        && captionRefineState?.captionElementId
+        && (captionRefineState.operation === 'edit' || !INFOGRAPHIC_CAPTION_ROW_ENABLED)
+        && refineElementDeleted
+        && generationLayoutServiceApis?.sendElementCommand
+      ) {
+        // CA2-2436.B #4: Move ONLY the linked stage-name row directly below the updated picture.
+        const nextCap = captionedInfographicPlan.captionPosition
+        try {
+          assertGenerationTargetIsStillAuthoritative()
+          await sendLayoutMutationWithReconciliation(
+            generationLayoutServiceApis.sendElementCommand,
+            'resizeTextBox',
+            {
+              elementId: captionRefineState.captionElementId,
+              gridRow: `${nextCap.start_row}/${snapManualGrid(nextCap.start_row + nextCap.position_height)}`,
+              gridColumn: `${nextCap.start_col}/${snapManualGrid(nextCap.start_col + nextCap.position_width)}`,
+            },
+            `${lifecycleMutationId}:move-linked-caption`,
+          )
+        } catch (moveCaptionError) {
+          if (generationTargetError()) throw moveCaptionError
+          if (!(moveCaptionError instanceof Error && /not found/i.test(moveCaptionError.message))) {
+            console.warn('[TextLabs] Linked caption row could not be moved:', moveCaptionError)
+            captionNotices.push('The linked stage-name row could not be moved under the picture; adjust it by hand.')
           }
         }
       }

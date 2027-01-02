@@ -9,7 +9,7 @@ import type {
   TextLabsPaddingConfig,
   TextLabsPositionConfig,
 } from '@/types/textlabs'
-import { TEXT_LABS_ELEMENT_DEFAULTS } from '@/types/textlabs'
+import { POSITION_PRESETS, TEXT_LABS_ELEMENT_DEFAULTS } from '@/types/textlabs'
 import type { ElementContext, GenerationPanelDraft, MandatoryConfig } from '../types'
 import { CollapsibleSection } from '../shared/collapsible-section'
 import { PaddingControl } from '../shared/padding-control'
@@ -27,10 +27,17 @@ import {
   type MetricsCardColorChoice,
 } from '@/lib/metrics-card-design'
 import { TEXTBOX_REQUEST_FIDELITY_ENABLED } from '@/lib/textbox-request-fidelity'
+import {
+  detectEditedPositionFields,
+  orderedManualFields,
+  type ManualGeometryBox,
+  type ManualGeometryField,
+} from '@/lib/manual-geometry'
 
 import './studio-specialist-forms.css'
 
 const STUDIO_SPECIALIST_FORMS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+const isManualGeometryEnabled = () => process.env.NEXT_PUBLIC_STUDIO_MANUAL_GEOMETRY_ENABLED === 'true'
 
 const DEFAULTS = TEXT_LABS_ELEMENT_DEFAULTS.METRICS
 const PRIMARY_SURFACES: Array<{ value: '' | MetricsConfig['color_scheme']; label: string }> = [
@@ -284,6 +291,8 @@ export function MetricsForm({
   const [fitMode, setFitMode] = useState<MetricsFitMode>(initialControls?.fitMode ?? initialSaved?.fitMode ?? 'AUTO')
   const [manualOverrides, setManualOverrides] = useState<MetricsManualOverrides>(initialControls?.manualOverrides ?? initialSaved?.manualOverrides ?? {})
   const [geometryEdited, setGeometryEdited] = useState(initialControls?.geometryEdited ?? false)
+  const [editedFields, setEditedFields] = useState<ManualGeometryField[]>([])
+  const editedFieldsRef = useRef<ManualGeometryField[]>([])
   const [positionModified, setPositionModified] = useState(initialControls?.positionModified ?? initialSaved?.positionModified ?? false)
   const [paddingModified, setPaddingModified] = useState(initialControls?.paddingModified ?? initialSaved?.paddingModified ?? false)
   const [zIndex, setZIndex] = useState(initialControls?.zIndex ?? initialSaved?.zIndex ?? DEFAULTS.zIndex)
@@ -313,7 +322,34 @@ export function MetricsForm({
     left: 0,
   })
   const geometryContextRef = useRef<ElementContext | null>(initialControls?.geometryContext ?? null)
+  const openingPositionRef = useRef<ManualGeometryBox | null>(elementContext ? {
+    start_col: elementContext.startCol,
+    start_row: elementContext.startRow,
+    position_width: elementContext.width,
+    position_height: elementContext.height,
+    auto_position: false,
+  } : null)
+  const currentTargetKey = `${typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : ''}:${activeTargetId ?? elementContext?.elementId ?? ''}`
+  const previousTargetKeyRef = useRef<string>(currentTargetKey)
   const previousTargetIdentity = useRef<string | null>(null)
+
+  const recordEditedFields = useCallback((...fields: ManualGeometryField[]) => {
+    const next = orderedManualFields([...editedFieldsRef.current, ...fields])
+    editedFieldsRef.current = next
+    setEditedFields(next)
+  }, [])
+
+  const clearManualGeometryTracking = useCallback((ctx?: ElementContext | null) => {
+    editedFieldsRef.current = []
+    setEditedFields([])
+    openingPositionRef.current = ctx ? {
+      start_col: ctx.startCol,
+      start_row: ctx.startRow,
+      position_width: ctx.width,
+      position_height: ctx.height,
+      auto_position: false,
+    } : null
+  }, [])
 
   const draftGenerationConfig = asRecord(initialDraft?.formData?.generationConfig)
     ?? asRecord(initialDraft?.formData)
@@ -334,7 +370,8 @@ export function MetricsForm({
         previousTargetIdentity.current = targetResetKey
         return
       }
-      if (STUDIO_SPECIALIST_FORMS) setGeometryEdited(false)
+      if (STUDIO_SPECIALIST_FORMS || isManualGeometryEnabled()) setGeometryEdited(false)
+      if (isManualGeometryEnabled()) clearManualGeometryTracking(elementContext)
       const saved = readSavedMetricsGenerationConfig(savedGenerationConfig)
       setCount(saved?.count ?? 1)
       setCountAuto(saved?.countAuto ?? TEXTBOX_REQUEST_FIDELITY_ENABLED)
@@ -360,16 +397,45 @@ export function MetricsForm({
   }, [initialControls, savedGenerationConfig, targetResetKey])
 
   useEffect(() => {
+    const manualEnabled = isManualGeometryEnabled()
+    const targetChanged = manualEnabled && previousTargetKeyRef.current !== currentTargetKey
+    if (targetChanged) {
+      previousTargetKeyRef.current = currentTargetKey
+      setGeometryEdited(false)
+      clearManualGeometryTracking(elementContext)
+    }
     if (!elementContext) return
-    if (STUDIO_SPECIALIST_FORMS) {
+    if (STUDIO_SPECIALIST_FORMS || manualEnabled) {
       if (activeTargetId && elementContext.elementId && activeTargetId !== elementContext.elementId) return
       const previous = geometryContextRef.current
       const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
+      const sameSlide = previous?.slideIndex === elementContext.slideIndex
       const sameBounds = previous?.startCol === elementContext.startCol && previous?.startRow === elementContext.startRow
         && previous?.width === elementContext.width && previous?.height === elementContext.height
       geometryContextRef.current = { ...elementContext }
-      if (geometryEdited && sameOwner && sameBounds) return
+      if (manualEnabled && (!openingPositionRef.current || !sameOwner || !sameSlide)) {
+        openingPositionRef.current = {
+          start_col: elementContext.startCol,
+          start_row: elementContext.startRow,
+          position_width: elementContext.width,
+          position_height: elementContext.height,
+          auto_position: false,
+        }
+      }
+      if (geometryEdited && sameOwner && sameSlide && sameBounds) return
+      if (manualEnabled && sameOwner && sameSlide && !targetChanged && geometryEdited && editedFieldsRef.current.length > 0) {
+        const editedSet = new Set(editedFieldsRef.current)
+        setPositionConfig(previousConfig => ({
+          ...previousConfig,
+          start_col: editedSet.has('start_col') ? previousConfig.start_col : elementContext.startCol,
+          start_row: editedSet.has('start_row') ? previousConfig.start_row : elementContext.startRow,
+          position_width: editedSet.has('position_width') ? previousConfig.position_width : elementContext.width,
+          position_height: editedSet.has('position_height') ? previousConfig.position_height : elementContext.height,
+        }))
+        return
+      }
       setGeometryEdited(false)
+      if (manualEnabled) clearManualGeometryTracking(elementContext)
     }
     setPositionConfig(previous => ({
       ...previous,
@@ -378,24 +444,54 @@ export function MetricsForm({
       position_width: elementContext.width,
       position_height: elementContext.height,
     }))
-  }, [elementContext, STUDIO_SPECIALIST_FORMS ? activeTargetId : null])
+  }, [clearManualGeometryTracking, currentTargetKey, elementContext, STUDIO_SPECIALIST_FORMS || isManualGeometryEnabled() ? activeTargetId : null])
 
   const updatePositionConfig = useCallback((next: TextLabsPositionConfig) => {
-    if (STUDIO_SPECIALIST_FORMS) {
-      setGeometryEdited(!next.auto_position)
-      if (next.auto_position && elementContext
-        && (!activeTargetId || !elementContext.elementId || activeTargetId === elementContext.elementId)) {
-        geometryContextRef.current = { ...elementContext }
-        setPositionConfig({
-          ...next,
-          start_col: elementContext.startCol, start_row: elementContext.startRow,
-          position_width: elementContext.width, position_height: elementContext.height,
-        })
+    const manualEnabled = isManualGeometryEnabled()
+    if (STUDIO_SPECIALIST_FORMS || manualEnabled) {
+      const changedFields = manualEnabled
+        ? detectEditedPositionFields(positionConfig, next, POSITION_PRESETS)
+        : []
+      const editedSizeWhileAuto = manualEnabled
+        && next.auto_position
+        && positionConfig.auto_position
+        && (
+          next.position_width !== positionConfig.position_width
+          || next.position_height !== positionConfig.position_height
+        )
+      if (editedSizeWhileAuto) {
+        if (changedFields.length > 0) recordEditedFields(...changedFields)
+        setGeometryEdited(true)
+        setPositionConfig({ ...next, auto_position: false })
         return
+      }
+      if (next.auto_position) {
+        setGeometryEdited(false)
+        if (manualEnabled) clearManualGeometryTracking(elementContext)
+        if (elementContext
+          && (!activeTargetId || !elementContext.elementId || activeTargetId === elementContext.elementId)) {
+          geometryContextRef.current = { ...elementContext }
+          setPositionConfig({
+            ...next,
+            start_col: elementContext.startCol, start_row: elementContext.startRow,
+            position_width: elementContext.width, position_height: elementContext.height,
+          })
+          return
+        }
+        setPositionConfig(next)
+        return
+      }
+      if (manualEnabled) {
+        if (changedFields.length > 0) {
+          recordEditedFields(...changedFields)
+          setGeometryEdited(true)
+        }
+      } else {
+        setGeometryEdited(!next.auto_position)
       }
     }
     setPositionConfig(next)
-  }, [activeTargetId, elementContext])
+  }, [activeTargetId, clearManualGeometryTracking, elementContext, positionConfig, recordEditedFields])
 
   const area = useMemo(() => ({
     start_col: positionConfig.start_col,
@@ -534,19 +630,42 @@ export function MetricsForm({
   // config would route the request around prompt extraction entirely.
   // handleSubmit itself is untouched.
   const onSubmit = useCallback((formData: MetricsFormData) => {
+    const activeEditedFields = orderedManualFields(editedFieldsRef.current)
+    const manualPosition = isManualGeometryEnabled()
+      && geometryEdited
+      && activeEditedFields.length > 0
+      && formData.count <= 1
+      && formData.positionConfig
+      ? { ...formData.positionConfig, auto_position: false }
+      : undefined
+    const manualGeometry = manualPosition
+      ? {
+          targetElementId: activeTargetId ?? elementContext?.elementId ?? null,
+          targetSlideIndex: typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : null,
+          openingPosition: openingPositionRef.current ?? {
+            start_col: elementContext?.startCol ?? manualPosition.start_col,
+            start_row: elementContext?.startRow ?? manualPosition.start_row,
+            position_width: elementContext?.width ?? manualPosition.position_width,
+            position_height: elementContext?.height ?? manualPosition.position_height,
+            auto_position: false,
+          },
+          editedFields: activeEditedFields,
+        }
+      : undefined
     if (!TEXTBOX_REQUEST_FIDELITY_ENABLED) {
-      onSubmitDirect(formData)
+      onSubmitDirect(manualPosition ? { ...formData, uiManualPosition: manualPosition, uiManualGeometry: manualGeometry } : formData)
       return
     }
     const metricsConfig = { ...formData.metricsConfig }
     if (countAuto) delete metricsConfig.layout
     onSubmitDirect({
       ...formData,
+      ...(manualPosition ? { uiManualPosition: manualPosition, uiManualGeometry: manualGeometry } : {}),
       ...(countAuto ? { countAuto: true } : {}),
       metricsConfig,
       generationConfig: { ...formData.generationConfig, countAuto },
     })
-  }, [countAuto, onSubmitDirect])
+  }, [activeTargetId, countAuto, editedFields, elementContext, geometryEdited, onSubmitDirect])
 
   const handleSubmit = useCallback(() => {
     const metricsConfig: Partial<MetricsConfig> = { ...sparseMetricsConfig }

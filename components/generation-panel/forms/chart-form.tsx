@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ChartConfig,
   ChartDataSourceMode,
@@ -8,6 +8,7 @@ import {
   ChartLegendMode,
   ChartMetadataMode,
   ChartOperationMode,
+  POSITION_PRESETS,
   TextLabsChartType,
   TextLabsPositionConfig,
   TEXT_LABS_ELEMENT_DEFAULTS,
@@ -31,10 +32,17 @@ import { PositionPresets } from '../shared/position-presets'
 import { ZIndexInput } from '../shared/z-index-input'
 import { ThemeSourceSelector } from '../shared/theme-source-selector'
 import { useThemeSourceState } from '../shared/use-theme-source-state'
+import {
+  detectEditedPositionFields,
+  orderedManualFields,
+  type ManualGeometryBox,
+  type ManualGeometryField,
+} from '@/lib/manual-geometry'
 import './studio-chart-diagram.css'
 
 const DEFAULTS = TEXT_LABS_ELEMENT_DEFAULTS.CHART
 const STUDIO_SPECIALIST_FORMS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+const isManualGeometryEnabled = () => process.env.NEXT_PUBLIC_STUDIO_MANUAL_GEOMETRY_ENABLED === 'true'
 const isSimpleElementFormsEnabled = () => process.env.NEXT_PUBLIC_STUDIO_SIMPLE_ELEMENT_FORMS_ENABLED === 'true'
 
 export const CHART_TYPE_GROUPS: { group: string; types: { value: TextLabsChartType; label: string }[] }[] = [
@@ -165,14 +173,87 @@ export function ChartForm({
   const liveStartRow = elementContext?.startRow
   const liveWidth = elementContext?.width
   const liveHeight = elementContext?.height
+  const [editedFields, setEditedFields] = useState<ManualGeometryField[]>([])
+  const editedFieldsRef = useRef<ManualGeometryField[]>([])
+  const geometryContextRef = useRef<ElementContext | null>(null)
+  const openingPositionRef = useRef<ManualGeometryBox | null>(elementContext ? {
+    start_col: elementContext.startCol,
+    start_row: elementContext.startRow,
+    position_width: elementContext.width,
+    position_height: elementContext.height,
+    auto_position: false,
+  } : null)
+  const currentTargetKey = `${typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : ''}:${elementContext?.elementId ?? ''}`
+  const previousTargetKeyRef = useRef<string>(currentTargetKey)
+
+  const recordEditedFields = useCallback((...fields: ManualGeometryField[]) => {
+    const next = orderedManualFields([...editedFieldsRef.current, ...fields])
+    editedFieldsRef.current = next
+    setEditedFields(next)
+  }, [])
+
+  const clearManualGeometryTracking = useCallback((ctx?: ElementContext | null) => {
+    editedFieldsRef.current = []
+    setEditedFields([])
+    openingPositionRef.current = ctx ? {
+      start_col: ctx.startCol,
+      start_row: ctx.startRow,
+      position_width: ctx.width,
+      position_height: ctx.height,
+      auto_position: false,
+    } : null
+  }, [])
 
   useEffect(() => {
+    const manualEnabled = isManualGeometryEnabled()
+    const targetChanged = manualEnabled && previousTargetKeyRef.current !== currentTargetKey
+    if (targetChanged) {
+      previousTargetKeyRef.current = currentTargetKey
+      clearManualGeometryTracking(elementContext)
+    }
     if (
       liveStartCol === undefined
       || liveStartRow === undefined
       || liveWidth === undefined
       || liveHeight === undefined
     ) return
+    if (manualEnabled && elementContext) {
+      const previous = geometryContextRef.current
+      const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
+      const sameSlide = previous?.slideIndex === elementContext.slideIndex
+      geometryContextRef.current = { ...elementContext }
+      if (!openingPositionRef.current || !sameOwner || !sameSlide) {
+        openingPositionRef.current = {
+          start_col: liveStartCol,
+          start_row: liveStartRow,
+          position_width: liveWidth,
+          position_height: liveHeight,
+          auto_position: false,
+        }
+      }
+      if (targetChanged || !sameOwner || !sameSlide) {
+        clearManualGeometryTracking(elementContext)
+        setPositionConfig({
+          start_col: liveStartCol,
+          start_row: liveStartRow,
+          position_width: liveWidth,
+          position_height: liveHeight,
+          auto_position: true,
+        })
+        return
+      }
+      if (editedFieldsRef.current.length > 0) {
+        const editedSet = new Set(editedFieldsRef.current)
+        setPositionConfig(previousConfig => ({
+          ...previousConfig,
+          start_col: editedSet.has('start_col') ? previousConfig.start_col : liveStartCol,
+          start_row: editedSet.has('start_row') ? previousConfig.start_row : liveStartRow,
+          position_width: editedSet.has('position_width') ? previousConfig.position_width : liveWidth,
+          position_height: editedSet.has('position_height') ? previousConfig.position_height : liveHeight,
+        }))
+        return
+      }
+    }
     setPositionConfig(previous => {
       if (!previous.auto_position) return previous
       if (
@@ -189,9 +270,46 @@ export function ChartForm({
         auto_position: true,
       }
     })
-  }, [liveHeight, liveStartCol, liveStartRow, liveWidth])
+  }, [clearManualGeometryTracking, currentTargetKey, elementContext, liveHeight, liveStartCol, liveStartRow, liveWidth])
 
   const updatePositionConfig = useCallback((next: TextLabsPositionConfig) => {
+    if (isManualGeometryEnabled()) {
+      const changedFields = detectEditedPositionFields(positionConfig, next, POSITION_PRESETS)
+      const editedSizeWhileAuto = next.auto_position
+        && positionConfig.auto_position
+        && (
+          next.position_width !== positionConfig.position_width
+          || next.position_height !== positionConfig.position_height
+        )
+      if (editedSizeWhileAuto) {
+        if (changedFields.length > 0) recordEditedFields(...changedFields)
+        setPositionConfig({ ...next, auto_position: false })
+        return
+      }
+      if (next.auto_position) {
+        clearManualGeometryTracking(elementContext)
+        if (
+          liveStartCol !== undefined
+          && liveStartRow !== undefined
+          && liveWidth !== undefined
+          && liveHeight !== undefined
+        ) {
+          setPositionConfig({
+            start_col: liveStartCol,
+            start_row: liveStartRow,
+            position_width: liveWidth,
+            position_height: liveHeight,
+            auto_position: true,
+          })
+          return
+        }
+        setPositionConfig(next)
+        return
+      }
+      if (changedFields.length > 0) recordEditedFields(...changedFields)
+      setPositionConfig(next)
+      return
+    }
     if (
       next.auto_position
       && liveStartCol !== undefined
@@ -209,7 +327,7 @@ export function ChartForm({
       return
     }
     setPositionConfig(next)
-  }, [liveHeight, liveStartCol, liveStartRow, liveWidth])
+  }, [clearManualGeometryTracking, elementContext, liveHeight, liveStartCol, liveStartRow, liveWidth, positionConfig, recordEditedFields])
 
   const parsedCustomData = useMemo(() => {
     if (!customDataInput.trim()) return null
@@ -461,14 +579,37 @@ export function ChartForm({
     setDataError(null)
     setAxisError(null)
     setTitleError(null)
-    onSubmit(buildChartFormData(data, axes, title))
+    const submittedFormData = buildChartFormData(data, axes, title)
+    const activeEditedFields = orderedManualFields(editedFieldsRef.current)
+    if (isManualGeometryEnabled() && activeEditedFields.length > 0) {
+      submittedFormData.uiManualPosition = {
+        ...positionConfig,
+        auto_position: false,
+      }
+      submittedFormData.uiManualGeometry = {
+        targetElementId: elementContext?.elementId ?? null,
+        targetSlideIndex: typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : null,
+        openingPosition: openingPositionRef.current ?? {
+          start_col: elementContext?.startCol ?? positionConfig.start_col,
+          start_row: elementContext?.startRow ?? positionConfig.start_row,
+          position_width: elementContext?.width ?? positionConfig.position_width,
+          position_height: elementContext?.height ?? positionConfig.position_height,
+          auto_position: false,
+        },
+        editedFields: activeEditedFields,
+      }
+    }
+    onSubmit(submittedFormData)
   }, [
     buildChartFormData,
     chartType,
     chartTitle,
     customDataInput,
     dataSource,
+    editedFields,
+    elementContext,
     onSubmit,
+    positionConfig,
     axisLabelMode,
     titleMode,
     xAxisLabel,

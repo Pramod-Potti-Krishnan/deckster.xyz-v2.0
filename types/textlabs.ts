@@ -712,6 +712,20 @@ export interface CustomDiagramConfig {
 // FORM DATA UNION TYPE
 // ============================================================================
 
+export type ManualGeometryField =
+  | 'start_col'
+  | 'start_row'
+  | 'position_width'
+  | 'position_height'
+
+export interface UiManualGeometryState {
+  targetElementId?: string | null
+  targetSlideIndex?: number | null
+  openingPosition: TextLabsPositionConfig
+  editedFields: ManualGeometryField[]
+  aspectRatioPreset?: string | null
+}
+
 export interface TextLabsBaseFormData {
   prompt: string
   count: number
@@ -737,6 +751,12 @@ export interface TextLabsBaseFormData {
    * use-textlabs-generation before network submission; never sent on the wire.
    */
   uiManualPosition?: TextLabsPositionConfig
+  /**
+   * Panel-only opening rectangle and user-edited field mask (gated behind
+   * NEXT_PUBLIC_STUDIO_MANUAL_GEOMETRY_ENABLED). Consumed and stripped in
+   * use-textlabs-generation before network submission; never sent on the wire.
+   */
+  uiManualGeometry?: UiManualGeometryState
   paddingConfig?: TextLabsPaddingConfig
   refine?: boolean
   existingElement?: Record<string, unknown> | null

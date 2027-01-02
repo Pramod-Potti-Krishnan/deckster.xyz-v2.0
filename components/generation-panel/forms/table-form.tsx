@@ -12,7 +12,13 @@ import type {
   TextLabsPaddingConfig,
   TextLabsPositionConfig,
 } from '@/types/textlabs'
-import { TEXT_LABS_ELEMENT_DEFAULTS } from '@/types/textlabs'
+import { POSITION_PRESETS, TEXT_LABS_ELEMENT_DEFAULTS } from '@/types/textlabs'
+import {
+  detectEditedPositionFields,
+  orderedManualFields,
+  type ManualGeometryBox,
+  type ManualGeometryField,
+} from '@/lib/manual-geometry'
 import type { ElementContext, GenerationPanelDraft, MandatoryConfig } from '../types'
 import { CollapsibleSection } from '../shared/collapsible-section'
 import { PositionPresets } from '../shared/position-presets'
@@ -220,29 +226,88 @@ export function TableForm({
     auto_position: false,
   })
   const [geometryEdited, setGeometryEdited] = useState(false)
+  const [editedFields, setEditedFields] = useState<ManualGeometryField[]>([])
+  const editedFieldsRef = useRef<ManualGeometryField[]>([])
   const geometryContextRef = useRef<ElementContext | null>(null)
+  const openingPositionRef = useRef<ManualGeometryBox | null>(elementContext ? {
+    start_col: elementContext.startCol,
+    start_row: elementContext.startRow,
+    position_width: elementContext.width,
+    position_height: elementContext.height,
+    auto_position: false,
+  } : null)
+  const currentTargetKey = `${typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : ''}:${elementContext?.elementId ?? ''}`
+  const previousTargetKeyRef = useRef<string>(currentTargetKey)
   const [paddingConfig, setPaddingConfig] = useState<TextLabsPaddingConfig>(() => initialTableFormData?.paddingConfig ?? { top: 0, right: 0, bottom: 0, left: 0 })
+
+  const recordEditedFields = useCallback((...fields: ManualGeometryField[]) => {
+    const next = orderedManualFields([...editedFieldsRef.current, ...fields])
+    editedFieldsRef.current = next
+    setEditedFields(next)
+  }, [])
+
+  const clearManualGeometryTracking = useCallback((ctx?: ElementContext | null) => {
+    editedFieldsRef.current = []
+    setEditedFields([])
+    openingPositionRef.current = ctx ? {
+      start_col: ctx.startCol,
+      start_row: ctx.startRow,
+      position_width: ctx.width,
+      position_height: ctx.height,
+      auto_position: false,
+    } : null
+  }, [])
 
   useEffect(() => registerMandatoryConfig(null), [registerMandatoryConfig])
 
   useEffect(() => {
+    const manualEnabled = isManualGeometryEnabled()
+    const targetChanged = manualEnabled && previousTargetKeyRef.current !== currentTargetKey
+    if (targetChanged) {
+      previousTargetKeyRef.current = currentTargetKey
+      setGeometryEdited(false)
+      clearManualGeometryTracking(elementContext)
+    }
     if (!elementContext) {
-      if (isManualGeometryEnabled() && geometryContextRef.current !== null) {
+      if (manualEnabled && geometryContextRef.current !== null) {
         geometryContextRef.current = null
         setGeometryEdited(false)
+        clearManualGeometryTracking(null)
       }
       return
     }
-    if (isManualGeometryEnabled()) {
+    if (manualEnabled) {
       const previous = geometryContextRef.current
       const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
+      const sameSlide = previous?.slideIndex === elementContext.slideIndex
       const sameBounds = previous?.startCol === elementContext.startCol
         && previous?.startRow === elementContext.startRow
         && previous?.width === elementContext.width
         && previous?.height === elementContext.height
       geometryContextRef.current = { ...elementContext }
-      if (geometryEdited && sameOwner && sameBounds) return
+      if (!openingPositionRef.current || !sameOwner || !sameSlide) {
+        openingPositionRef.current = {
+          start_col: elementContext.startCol,
+          start_row: elementContext.startRow,
+          position_width: elementContext.width,
+          position_height: elementContext.height,
+          auto_position: false,
+        }
+      }
+      if (geometryEdited && sameOwner && sameSlide && sameBounds) return
+      if (sameOwner && sameSlide && !targetChanged && geometryEdited && editedFieldsRef.current.length > 0) {
+        const editedSet = new Set(editedFieldsRef.current)
+        setPositionConfig(previousConfig => ({
+          ...previousConfig,
+          start_col: editedSet.has('start_col') ? previousConfig.start_col : elementContext.startCol,
+          start_row: editedSet.has('start_row') ? previousConfig.start_row : elementContext.startRow,
+          position_width: editedSet.has('position_width') ? previousConfig.position_width : elementContext.width,
+          position_height: editedSet.has('position_height') ? previousConfig.position_height : elementContext.height,
+        }))
+        return
+      }
       setGeometryEdited(false)
+      clearManualGeometryTracking(elementContext)
     }
     setPositionConfig(previous => ({
       ...previous,
@@ -251,13 +316,14 @@ export function TableForm({
       position_width: elementContext.width,
       position_height: elementContext.height,
     }))
-  }, [elementContext])
+  }, [clearManualGeometryTracking, currentTargetKey, elementContext])
 
   const updatePositionConfig = useCallback((next: TextLabsPositionConfig) => {
     if (!isManualGeometryEnabled()) {
       setPositionConfig(next)
       return
     }
+    const changedFields = detectEditedPositionFields(positionConfig, next, POSITION_PRESETS)
     const editedSizeWhileAuto = next.auto_position
       && positionConfig.auto_position
       && (
@@ -265,24 +331,34 @@ export function TableForm({
         || next.position_height !== positionConfig.position_height
       )
     if (editedSizeWhileAuto) {
+      if (changedFields.length > 0) recordEditedFields(...changedFields)
       setGeometryEdited(true)
       setPositionConfig({ ...next, auto_position: false })
       return
     }
-    setGeometryEdited(!next.auto_position)
-    if (next.auto_position && elementContext) {
-      geometryContextRef.current = { ...elementContext }
-      setPositionConfig({
-        ...next,
-        start_col: elementContext.startCol,
-        start_row: elementContext.startRow,
-        position_width: elementContext.width,
-        position_height: elementContext.height,
-      })
+    if (next.auto_position) {
+      setGeometryEdited(false)
+      clearManualGeometryTracking(elementContext)
+      if (elementContext) {
+        geometryContextRef.current = { ...elementContext }
+        setPositionConfig({
+          ...next,
+          start_col: elementContext.startCol,
+          start_row: elementContext.startRow,
+          position_width: elementContext.width,
+          position_height: elementContext.height,
+        })
+        return
+      }
+      setPositionConfig(next)
       return
     }
+    if (changedFields.length > 0) {
+      recordEditedFields(...changedFields)
+      setGeometryEdited(true)
+    }
     setPositionConfig(next)
-  }, [elementContext, positionConfig.auto_position, positionConfig.position_height, positionConfig.position_width])
+  }, [clearManualGeometryTracking, elementContext, positionConfig, recordEditedFields])
 
   const updatePatch = useCallback(<K extends keyof TableConfig>(field: K, value: TableConfig[K] | undefined) => {
     setPatch(previous => {
@@ -415,12 +491,24 @@ export function TableForm({
       generationConfig,
       tableConfig,
       positionConfig: positionModified ? positionConfig : undefined,
-      ...(isManualGeometryEnabled() && geometryEdited ? {
+      ...(isManualGeometryEnabled() && geometryEdited && editedFieldsRef.current.length > 0 ? {
         uiManualPosition: { ...positionConfig, auto_position: false },
+        uiManualGeometry: {
+          targetElementId: elementContext?.elementId ?? null,
+          targetSlideIndex: typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : null,
+          openingPosition: openingPositionRef.current ?? {
+            start_col: elementContext?.startCol ?? positionConfig.start_col,
+            start_row: elementContext?.startRow ?? positionConfig.start_row,
+            position_width: elementContext?.width ?? positionConfig.position_width,
+            position_height: elementContext?.height ?? positionConfig.position_height,
+            auto_position: false,
+          },
+          editedFields: orderedManualFields(editedFieldsRef.current),
+        },
       } : {}),
       paddingConfig: paddingModified ? paddingConfig : undefined,
     })
-  }, [advancedModified, effectiveCount, generationConfig, geometryEdited, onSubmit, paddingConfig, paddingModified, positionConfig, positionModified, presentationId, prompt, tableConfig, themeOverrides, useDeckTheme, zIndex, zIndexModified])
+  }, [advancedModified, editedFields, effectiveCount, elementContext, generationConfig, geometryEdited, onSubmit, paddingConfig, paddingModified, positionConfig, positionModified, presentationId, prompt, tableConfig, themeOverrides, useDeckTheme, zIndex, zIndexModified])
 
   useEffect(() => {
     onDraftChange?.({

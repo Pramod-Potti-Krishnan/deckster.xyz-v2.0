@@ -23,6 +23,7 @@ import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import { installHostNetworkGuard } from './studio-chat-harness/fake-env.mjs'
+import { stripManualGeometry111R2Later } from './studio-111-geometry-r2-strip.mjs'
 
 const require = createRequire(import.meta.url)
 const ts = require('typescript')
@@ -1493,7 +1494,7 @@ async function checkStripAndMutants() {
   assert.ok(registry.LATER_STRIPS.includes(mod.stripRealLimit051Later), 'registered in LATER_STRIPS')
 
   for (const rel of mod.REAL_LIMIT_051_FILES) {
-    const headRaw = readHead(rel)
+    const headRaw = stripManualGeometry111R2Later(rel, readHead(rel))
     const head = mod076 ? mod076.stripSpendableCredits076Later(rel, headRaw) : headRaw
     const base = readBase(rel)
     assert.notEqual(head, base, `${rel} is actually modified`)

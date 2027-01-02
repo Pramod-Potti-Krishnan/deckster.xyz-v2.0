@@ -5432,14 +5432,36 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   })
 
   const generationElementContext = useMemo(() => {
+    const manualGeometryEnabled = typeof process !== 'undefined'
+      && Boolean(process.env)
+      && process.env.NEXT_PUBLIC_STUDIO_MANUAL_GEOMETRY_ENABLED === 'true'
     const target = generationPanel.refineContext
-    if (!studioShell || generationPanel.mode !== 'refine'
-      || (generationPanel.elementType !== 'METRICS' && generationPanel.elementType !== 'TABLE' && generationPanel.elementType !== 'IMAGE' && generationPanel.elementType !== 'CHART' && generationPanel.elementType !== 'TEXT_BOX')
-      || !target?.gridPosition) return blankElements.activePosition
+    if (!studioShell || generationPanel.mode !== 'refine') return blankElements.activePosition
+    const isBaseRefineGeometryType = generationPanel.elementType === 'METRICS'
+      || generationPanel.elementType === 'TABLE'
+      || generationPanel.elementType === 'IMAGE'
+      || generationPanel.elementType === 'CHART'
+      || generationPanel.elementType === 'TEXT_BOX'
+    const isManualRefineGeometryType = manualGeometryEnabled && (
+      generationPanel.elementType === 'ICON_LABEL'
+      || generationPanel.elementType === 'SHAPE'
+      || generationPanel.elementType === 'INFOGRAPHIC'
+    )
+    if (!isBaseRefineGeometryType && !isManualRefineGeometryType) return blankElements.activePosition
+    if (manualGeometryEnabled) {
+      if (
+        !target?.gridPosition
+        || !target.elementId
+        || (generationPanel.editElementId && generationPanel.editElementId !== target.elementId)
+      ) return null
+    } else if (!target?.gridPosition) {
+      return blankElements.activePosition
+    }
 
     const position = target.gridPosition
     return {
       elementId: target.elementId,
+      ...(manualGeometryEnabled && typeof target.slideIndex === 'number' ? { slideIndex: target.slideIndex } : {}),
       startCol: position.start_col,
       startRow: position.start_row,
       width: position.position_width,

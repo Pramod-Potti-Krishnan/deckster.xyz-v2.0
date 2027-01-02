@@ -13,6 +13,7 @@ import { undo118UploadFormats } from './studio-118-upload-formats-strip.mjs' // 
 import { stripStopCapability057Later } from './studio-057-stop-capability-strip.mjs' // PIECE-057-STOP-CAPABILITY
 import { stripRealLimit051Later } from './studio-051-real-limit-strip.mjs' // PIECE-051-REAL-LIMIT
 import { stripSpendableCredits076Later } from './studio-076-spendable-credits-strip.mjs' // PIECE-076-SPENDABLE-CREDITS
+import { stripManualGeometry111R2Later } from './studio-111-geometry-r2-strip.mjs' // PIECE-111-GEOMETRY-R2
 
 export const APP_TEXT_FLAG = 'NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED'
 export const APP_TEXT_MARKER = 'APP-TEXT-MARK'
@@ -157,7 +158,9 @@ export function stripAppText(rel, text) {
   if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-057-stop-capability-strip\.mjs'\).*\n/gm, '') // PIECE-057-STOP-CAPABILITY
   if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-051-real-limit-strip\.mjs'\).*\n/gm, '') // PIECE-051-REAL-LIMIT
   if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-076-spendable-credits-strip\.mjs'\).*\n/gm, '') // PIECE-076-SPENDABLE-CREDITS
+  if (rel === REGISTRY) text = text.replace(/^.*import\('\.\/studio-111-geometry-r2-strip\.mjs'\).*\n/gm, '') // PIECE-111-GEOMETRY-R2
   if (rel === 'scripts/test-studio-chat-v2.mjs') text = undo118UploadFormats(rel, text) // PIECE-118-UPLOAD-FORMATS
+  text = stripManualGeometry111R2Later(rel, text) // PIECE-111-GEOMETRY-R2
   text = stripSpendableCredits076Later(rel, text) // PIECE-076-SPENDABLE-CREDITS
   text = stripRealLimit051Later(rel, text) // PIECE-051-REAL-LIMIT
   text = stripStopCapability057Later(rel, text) // PIECE-057-STOP-CAPABILITY
