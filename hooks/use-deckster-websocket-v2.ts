@@ -818,6 +818,8 @@ export interface UseDecksterWebSocketV2Options {
   onBuildEvent?: (payload: BuildEventSocketMessage['payload']) => void;
   // sync_response.build_state (mid-flight/paused build re-hydration).
   onBuildStateSync?: (buildState: unknown) => void;
+  /** Piece 051 (CA2-2563 §B.2): notifies whether strict Resume quota/auth_refreshed check is currently in flight. */
+  onBuildControlResumeCheckingChange?: (checking: boolean) => void;
   /** Piece 051 (CA2-2529 §A.2): called once strict Resume finishes auth_refreshed and actually dispatches. */
   onBuildControlResumeDispatched?: (buildId: string | null, requestId: string) => void;
   /** Piece 051 (CA2-2529 §A.2): called when strict Resume is refused before dispatch. */
@@ -840,6 +842,9 @@ function isStudioStopCapabilityEnabled(): boolean {
     return false;
   }
 }
+
+/** Piece 051 (CA2-2563 §B.2): distinct return marker from sendBuildControl while strict Resume check is in flight. */
+export const BUILD_CONTROL_CHECKING = 'checking' as const;
 
 function isStudioBuildQuotaStrictClientOn(): boolean {
   try {
@@ -1469,6 +1474,14 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
   }>>(new Set());
   const resumeAuthRefreshNonceRef = useRef(0);
   const resumeAuthRefreshInFlightNonceRef = useRef<number | null>(null);
+  const resumeCheckingStateRef = useRef(false);
+  const setResumeChecking = useCallback((checking: boolean) => {
+    if (resumeCheckingStateRef.current === checking) return;
+    resumeCheckingStateRef.current = checking;
+    if (isStudioBuildQuotaStrictClientOn() || isStudioServerTurnReceiptsClientOn()) {
+      transportCallbacksRef.current.onBuildControlResumeCheckingChange?.(checking);
+    }
+  }, []);
   const settleAuthRefreshAckWaiters = useCallback((
     matcher: (w: { socket: WebSocket; sessionId: string; generation: number }) => boolean,
     result: { ok: boolean; code?: string },
@@ -1725,6 +1738,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     connectionAttemptGenerationRef.current += 1;
     resumeAuthRefreshNonceRef.current += 1;
     resumeAuthRefreshInFlightNonceRef.current = null;
+    setResumeChecking(false);
     settleAuthRefreshAckWaiters(() => true, { ok: false, code: 'socket_closed' });
     const retiredSocket = wsRef.current;
     wsRef.current = null;
@@ -3434,6 +3448,8 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
           socketSessionRef.current = null;
           wsRef.current = null;
           buildControlTokenRef.current = null;
+          resumeAuthRefreshInFlightNonceRef.current = null;
+          setResumeChecking(false);
           clearAuthRefreshTimer();
           // NEXT_PUBLIC_STUDIO_ONE_LIVE_TAB (default off): Director keeps one live socket per session and closed this one
           // (4000 "New connection opened") because the session was opened in another tab. Reconnecting would only evict that
@@ -3609,6 +3625,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       wsRef.current = null;
       resumeAuthRefreshNonceRef.current += 1;
       resumeAuthRefreshInFlightNonceRef.current = null;
+      setResumeChecking(false);
       settleAuthRefreshAckWaiters(() => true, { ok: false, code: 'socket_closed' });
       if (socket) {
         try {
@@ -3682,6 +3699,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     wsRef.current = null;
     resumeAuthRefreshNonceRef.current += 1;
     resumeAuthRefreshInFlightNonceRef.current = null;
+    setResumeChecking(false);
     settleAuthRefreshAckWaiters(() => true, { ok: false, code: 'socket_closed' });
     if (previousSocket) previousSocket.close();
     isConnectingRef.current = false;
@@ -3744,6 +3762,7 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
     wsRef.current = null;
     resumeAuthRefreshNonceRef.current += 1;
     resumeAuthRefreshInFlightNonceRef.current = null;
+    setResumeChecking(false);
     settleAuthRefreshAckWaiters(() => true, { ok: false, code: 'socket_closed' });
     if (socket) {
       socket.close();
@@ -4206,6 +4225,9 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
       if (typeof resumeAuthRefreshInFlightNonceRef !== 'undefined') {
         resumeAuthRefreshInFlightNonceRef.current = null;
       }
+      if (typeof setResumeChecking === 'function') {
+        setResumeChecking(false);
+      }
       if (typeof settleAuthRefreshAckWaiters === 'function') {
         settleAuthRefreshAckWaiters(() => true, { ok: false, code: 'cancelled_by_control' });
       }
@@ -4333,11 +4355,12 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
         return null;
       }
       if (resumeAuthRefreshInFlightNonceRef.current !== null) {
-        return null;
+        return BUILD_CONTROL_CHECKING;
       }
       const requestGen = connectionAttemptGenerationRef.current;
       const myNonce = ++resumeAuthRefreshNonceRef.current;
       resumeAuthRefreshInFlightNonceRef.current = myNonce;
+      setResumeChecking(true);
       const isSameLiveResumeSocket = () => Boolean(
         requestSocket &&
         wsRef.current === requestSocket &&
@@ -4461,13 +4484,14 @@ export function useDecksterWebSocketV2(options: UseDecksterWebSocketV2Options = 
           clearTimeout(fetchTimeout);
           if (resumeAuthRefreshInFlightNonceRef.current === myNonce) {
             resumeAuthRefreshInFlightNonceRef.current = null;
+            setResumeChecking(false);
           }
         }
       })();
-      return null;
+      return BUILD_CONTROL_CHECKING;
     }
     return dispatchBuildControlNow() ? requestId : null
-  }, [reportConfigurationError, settleAuthRefreshAckWaiters]);
+  }, [reportConfigurationError, setResumeChecking, settleAuthRefreshAckWaiters]);
 
   // Template Ingest (C-5): apply a completed ingest job fetched via the REST
   // reconnect-polling path exactly as if the template_ingest_ready WS frame had

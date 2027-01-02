@@ -18,7 +18,7 @@ const STATUS_WORDS: Partial<Record<AgentRunStatus, string>> = {
  * AGENT-MODE-SHELL: the run card. The steps in plain words, a credit meter (used of the cap, never drawn past the cap), and Pause / Resume / Stop. Stop and Pause are the existing build control's,
  * handed in as onControl; a Stop keeps every built slide. Credits only: no currency, tokens, provider or model. Drawn from the reducer's state alone; off (flag, or no run yet), null.
  */
-export function AgentRunCard({ state, onControl }: { state: AgentRunState; onControl?: (action: AgentControl) => void }) {
+export function AgentRunCard({ state, onControl, resumeDisabled }: { state: AgentRunState; onControl?: (action: AgentControl) => void; resumeDisabled?: boolean }) {
   if (!STUDIO_AGENT_MODE_ENABLED || state.runId === null || state.status === "idle" || state.status === "estimate") return null
   const cap = state.capCredits, shown = cap === null ? state.usedCredits : Math.min(state.usedCredits, cap)
   const live = state.status === "running" || state.status === "paused" || state.status === "stopped"
@@ -51,7 +51,7 @@ export function AgentRunCard({ state, onControl }: { state: AgentRunState; onCon
       {STATUS_WORDS[state.status] ? <AgentCardText part="status">{STATUS_WORDS[state.status]}</AgentCardText> : null}
       {live && !stopCapHideStopped ? (
         <AgentActions>
-          {state.status === "running" ? <AgentControlButton control="pause" onClick={() => onControl?.("pause")}>{AGENT_COPY.pause}</AgentControlButton> : <AgentControlButton control="resume" primary onClick={() => onControl?.("resume")}>{AGENT_COPY.resume}</AgentControlButton>}
+          {state.status === "running" ? <AgentControlButton control="pause" onClick={() => onControl?.("pause")}>{AGENT_COPY.pause}</AgentControlButton> : <AgentControlButton control="resume" primary {...(resumeDisabled ? { disabled: true } : {})} onClick={() => onControl?.("resume")}>{AGENT_COPY.resume}</AgentControlButton>}
           {state.status === "stopped" ? null : <AgentControlButton control="stop" onClick={() => onControl?.("stop")}>{AGENT_COPY.stop}</AgentControlButton>}
         </AgentActions>
       ) : null}
