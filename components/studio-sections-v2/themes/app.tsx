@@ -49,7 +49,7 @@ export function Sv2ThemesApp({ api, kit, features, openInStudio, dark, owner, fi
   const [brands, setBrands] = useState<Record<string, BrandRecord | null>>(fixture?.brands || {})
   const [hidden, setHidden] = useState<string[]>([])
   const [deleting, setDeleting] = useState<{ id: string; name: string }[]>([])
-  const [deleteError, setDeleteError] = useState<{ id: string; name: string; text: string } | null>(null)
+  const [deleteErrors, setDeleteErrors] = useState<{ id: string; name: string; text: string }[]>([])
   const [busy, setBusy] = useState(false)
   const [loadNote, setLoadNote] = useState('')
   const toast = useSv2Toast()
@@ -81,7 +81,7 @@ export function Sv2ThemesApp({ api, kit, features, openInStudio, dark, owner, fi
     sessionEpochRef.current += 1
     deletingIdsRef.current.clear()
     setDeleting([])
-    setDeleteError(null)
+    setDeleteErrors([])
     return () => {
       sessionEpochRef.current += 1
       deletingIdsRef.current.clear()
@@ -213,19 +213,19 @@ export function Sv2ThemesApp({ api, kit, features, openInStudio, dark, owner, fi
       const requestOwner = ownerRef.current
       const requestEpoch = sessionEpochRef.current
       if (!requestCanStart() || typeof requestRemove !== 'function') {
-        setDeleteError({ id, name, text: deleteFailedText('theme', name) })
+        setDeleteErrors(cur => [...cur.filter(x => x.id !== id), { id, name, text: deleteFailedText('theme', name) }])
         return
       }
       deletingIdsRef.current.add(id)
       setDeleting(cur => (cur.some(x => x.id === id) ? cur : [...cur, { id, name }]))
-      setDeleteError(cur => (cur?.id === id ? null : cur))
+      setDeleteErrors(cur => (cur.some(x => x.id === id) ? cur.filter(x => x.id !== id) : cur))
       let ok = false
       try { ok = (await requestRemove(id)) === true } catch { ok = false }
       if (!mounted.current || sessionEpochRef.current !== requestEpoch || ownerRef.current !== requestOwner) return
       deletingIdsRef.current.delete(id)
       setDeleting(cur => cur.filter(x => x.id !== id))
-      if (ok !== true) { setDeleteError({ id, name, text: deleteFailedText('theme', name) }); return }
-      setDeleteError(cur => (cur?.id === id ? null : cur))
+      if (ok !== true) { setDeleteErrors(cur => [...cur.filter(x => x.id !== id), { id, name, text: deleteFailedText('theme', name) }]); return }
+      setDeleteErrors(cur => (cur.some(x => x.id === id) ? cur.filter(x => x.id !== id) : cur))
       setSaved(cur => (cur || []).filter(p => p.id !== id))
       setSt(s => (s.view === 'theme' && s.id === id ? { ...s, view: 'themes', dlg: '', part: '' } : s))
       toast.say('Deleted')
@@ -239,7 +239,7 @@ export function Sv2ThemesApp({ api, kit, features, openInStudio, dark, owner, fi
   }
   const retryDelete = (id: string, name: string) => {
     if (!STUDIO_THEME_ACTIONS_V1_ENABLED) return
-    if (!savedRef.current?.some(p => p.id === id)) { setDeleteError(null); return }
+    if (!savedRef.current?.some(p => p.id === id)) { setDeleteErrors(cur => (cur.some(x => x.id === id) ? cur.filter(x => x.id !== id) : cur)); return }
     void commitDelete(id, name)
   }
   const askDelete = () => {
@@ -278,10 +278,10 @@ export function Sv2ThemesApp({ api, kit, features, openInStudio, dark, owner, fi
   const deletingIdSet = STUDIO_THEME_ACTIONS_V1_ENABLED && deleting.length ? new Set(deleting.map(x => x.id)) : null
   const libraryMine = deletingIdSet ? mine.map(t => (t.savedId && deletingIdSet.has(t.savedId) ? { ...t, desc: 'Deleting…' } : t)) : mine
   const openDeleting = Boolean(deletingIdSet && open?.savedId && deletingIdSet.has(open.savedId))
-  const activeDeleteError = STUDIO_THEME_ACTIONS_V1_ENABLED && deleteError && (saved || []).some(p => p.id === deleteError.id) ? deleteError : null
-  const deleteNotices: ReactNode = STUDIO_THEME_ACTIONS_V1_ENABLED && (deleting.length || activeDeleteError) ? <>
+  const activeDeleteErrors = STUDIO_THEME_ACTIONS_V1_ENABLED && deleteErrors.length ? deleteErrors.filter(err => (saved || []).some(p => p.id === err.id)) : []
+  const deleteNotices: ReactNode = STUDIO_THEME_ACTIONS_V1_ENABLED && (deleting.length || activeDeleteErrors.length) ? <>
     {deleting.map(item => <div key={item.id} className="msg" role="status"><Ic n="warn" /><span>Deleting “{item.name}”…</span></div>)}
-    {activeDeleteError ? <div className="msg e" role="alert"><Ic n="warn" /><span>{activeDeleteError.text}</span><button type="button" className="lk" onClick={() => { retryDelete(activeDeleteError.id, activeDeleteError.name) }}>Retry</button></div> : null}
+    {activeDeleteErrors.map(err => <div key={err.id} className="msg e" role="alert"><Ic n="warn" /><span>{err.text}</span><button type="button" className="lk" onClick={() => { retryDelete(err.id, err.name) }}>Retry</button></div>)}
   </> : null
 
   let page: ReactNode
