@@ -53,6 +53,8 @@ const WS_HOOK_REL = 'hooks/use-deckster-websocket-v2.ts'
 const HEURISTICS_REL = 'lib/build-narration-heuristics.ts'
 const AGENT_WIRE_REL = 'lib/studio-agent-mode-wire.ts'
 const CHAT_CLEAN_REL = 'lib/studio-chat-clean.ts'
+const AGENT_RUN_CARD_REL = 'components/builder/agent-mode/agent-run-card.tsx'
+const CHAT_V2_AGENT_CARDS_REL = 'components/builder/chat-v2/studio-chat-v2-agent-cards.tsx'
 
 const UAT_OTHER_FLAGS = {
   NEXT_PUBLIC_STUDIO_CHAT_CLEAN: 'true',
@@ -382,6 +384,12 @@ function loadWsHookBehavior(wsSrc, { env = {}, bareVm = false } = {}) {
           const bp = message.payload;
           newState.canResume = Boolean(bp && bp.phase === 'stopped' && bp.canResume === true);
         }` : ''}
+      } else if (message.type === 'presentation_url') {
+        ${wsSrc.includes("stopCapabilityRef.current = { phase: 'complete', canResume: false };") ? `
+        if (message.ingress?.status === 'allowed' && isStudioStopCapabilityEnabled()) {
+          newState.canResume = false;
+          newState._stopCapRef = { phase: 'complete', canResume: false };
+        }` : ''}
       }
       ${callbackSlice}
       return newState;
@@ -419,6 +427,8 @@ const currentWs = readFile(WS_HOOK_REL)
 const currentHeuristics = readFile(HEURISTICS_REL)
 const currentAgentWire = readFile(AGENT_WIRE_REL)
 const currentChatClean = readFile(CHAT_CLEAN_REL)
+const currentAgentRunCard = readFile(AGENT_RUN_CARD_REL)
+const currentChatV2AgentCards = readFile(CHAT_V2_AGENT_CARDS_REL)
 
 const basePage = gitShow(BASE_COMMIT, PAGE_REL)
 const baseChatInput = gitShow(BASE_COMMIT, CHAT_INPUT_REL)
@@ -426,6 +436,147 @@ const baseWs = gitShow(BASE_COMMIT, WS_HOOK_REL)
 const baseHeuristics = gitShow(BASE_COMMIT, HEURISTICS_REL)
 const baseAgentWire = gitShow(BASE_COMMIT, AGENT_WIRE_REL)
 const baseChatClean = gitShow(BASE_COMMIT, CHAT_CLEAN_REL)
+const baseAgentRunCard = gitShow(BASE_COMMIT, AGENT_RUN_CARD_REL)
+const baseChatV2AgentCards = gitShow(BASE_COMMIT, CHAT_V2_AGENT_CARDS_REL)
+
+const iconStub = new Proxy({}, {
+  get: (_t, name) => (name === '__esModule' ? true : (props) => React.createElement('svg', { 'data-icon': String(name), ...props })),
+})
+
+function loadAgentRunCard(source, { env = {}, bareVm = false } = {}) {
+  const agentMode = evalTsModule(readFile('lib/studio-agent-mode.ts'), 'lib/studio-agent-mode.ts', {
+    env: bareVm ? {} : env,
+    bareVm: false,
+  })
+  const parts = evalTsModule(readFile('components/builder/agent-mode/agent-card-parts.tsx'), 'components/builder/agent-mode/agent-card-parts.tsx', {
+    env: bareVm ? {} : env,
+    bareVm: false,
+    stubs: {
+      react: React,
+      'lucide-react': iconStub,
+      '@/components/ui/button': { Button: ({ variant, size, ...p }) => React.createElement('button', p) },
+      '@/lib/studio-agent-mode': agentMode,
+    },
+  })
+  return evalTsModule(source, AGENT_RUN_CARD_REL, {
+    env,
+    bareVm,
+    stubs: {
+      react: React,
+      'lucide-react': iconStub,
+      '@/lib/studio-agent-mode': agentMode,
+      './agent-card-parts': parts,
+    },
+  })
+}
+
+function loadChatV2AgentCards(source, { env = {}, bareVm = false } = {}) {
+  const agentMode = evalTsModule(readFile('lib/studio-agent-mode.ts'), 'lib/studio-agent-mode.ts', {
+    env: bareVm ? {} : env,
+    bareVm: false,
+  })
+  const thinkingLevels = evalTsModule(readFile('lib/studio-thinking-levels.ts'), 'lib/studio-thinking-levels.ts', {
+    env: bareVm ? {} : env,
+    bareVm: false,
+    stubs: { '@/lib/studio-agent-mode': agentMode },
+  })
+  const chatV2 = evalTsModule(readFile('lib/studio-chat-v2.ts'), 'lib/studio-chat-v2.ts', {
+    env: bareVm ? {} : env,
+    bareVm: false,
+    stubs: {
+      '@/lib/studio-thinking-levels': thinkingLevels,
+      '@/lib/studio-agent-mode': agentMode,
+    },
+  })
+  const v2Cards = evalTsModule(readFile('lib/studio-chat-v2-cards.ts'), 'lib/studio-chat-v2-cards.ts', {
+    env: bareVm ? {} : env,
+    bareVm: false,
+    stubs: {
+      '@/lib/studio-agent-mode': agentMode,
+      '@/lib/studio-chat-v2': chatV2,
+      '@/lib/studio-thinking-levels': thinkingLevels,
+      '@/lib/studio-bulk-edit-wire': { isBulkEditConfirmFrame: () => false },
+    },
+  })
+  const v2Parts = evalTsModule(readFile('components/builder/chat-v2/studio-chat-v2-card-parts.tsx'), 'components/builder/chat-v2/studio-chat-v2-card-parts.tsx', {
+    env: bareVm ? {} : env,
+    bareVm: false,
+    stubs: {
+      react: React,
+      'react-dom': { createPortal: (children) => children },
+      'lucide-react': iconStub,
+      '@/lib/studio-chat-v2-cards': v2Cards,
+    },
+  })
+  return evalTsModule(source, CHAT_V2_AGENT_CARDS_REL, {
+    env,
+    bareVm,
+    stubs: {
+      react: React,
+      'lucide-react': iconStub,
+      '@/lib/studio-agent-mode': agentMode,
+      '@/lib/studio-chat-v2-cards': v2Cards,
+      './studio-chat-v2-card-facts': { useChatV2CardFacts: () => ({}), chatV2RunLevel: () => null },
+      './studio-chat-v2-card-parts': v2Parts,
+    },
+  })
+}
+
+function evaluatePageAgentOnControl(pageSrc, ctxArgs) {
+  const line = extractLine(pageSrc, '<AgentRunCards state={agentRun}')
+  const marker = 'onControl={'
+  const idx = line.indexOf(marker)
+  assert.notEqual(idx, -1, 'page.tsx must contain AgentRunCards onControl')
+  const rest = line.slice(idx + marker.length)
+  const endIdx = rest.indexOf('} /></div>')
+  assert.notEqual(endIdx, -1, 'page.tsx AgentRunCards onControl must close cleanly')
+  const expr = rest.slice(0, endIdx)
+  const harnessTs = `
+    export function runOnControl(ctx: any, action: 'pause' | 'resume' | 'stop') {
+      const { studioStopCapabilityOn, stopAgentTerminal, agentRun, buildNarration, effectiveStopCanResume, sendBuildControl, markNarrationControl, AGENT_WIRE_CONTROL_MARK, toast, AGENT_WIRE_COPY } = ctx;
+      const fn = ${expr};
+      fn(action);
+    }
+  `
+  const mod = evalTsModule(harnessTs, 'page-agent-oncontrol.ts', { env: {} })
+  const sent = []
+  const marked = []
+  const toasts = []
+  mod.runOnControl({
+    AGENT_WIRE_CONTROL_MARK: { pause: 'pause_requested', resume: 'resume_requested', stop: 'stop_requested' },
+    AGENT_WIRE_COPY: { controlNotSent: (a) => ({ title: `not-sent-${a}` }) },
+    sendBuildControl: (action, buildId) => { sent.push({ action, buildId }); return `req-${sent.length}` },
+    markNarrationControl: (kind, bid, reqId) => marked.push({ kind, bid, reqId }),
+    toast: (t) => toasts.push(t),
+    ...ctxArgs,
+  }, ctxArgs.action)
+  return { sent, marked, toasts }
+}
+
+function evaluatePageBuildNarrationControl(pageSrc, ctxArgs) {
+  const start = pageSrc.indexOf('buildNarrationApi={')
+  assert.notEqual(start, -1, 'page.tsx must contain buildNarrationApi')
+  const controlIdx = pageSrc.indexOf('control: {', start)
+  assert.notEqual(controlIdx, -1, 'page.tsx buildNarrationApi must contain control')
+  const block = extractBraceBlock(pageSrc.slice(controlIdx), 'control:')
+  const expr = block.replace(/^control:\s*/, '')
+  const harnessTs = `
+    export function makeControl(ctx: any) {
+      const { features, studioStopCapabilityOn, studioTerminalStop, buildNarration, effectiveStopCanResume, sendBuildControl, markNarrationControl } = ctx;
+      return (${expr});
+    }
+  `
+  const mod = evalTsModule(harnessTs, 'page-bn-control.ts', { env: {} })
+  const sent = []
+  const marked = []
+  const control = mod.makeControl({
+    features: { buildControlEnabled: true },
+    sendBuildControl: (action, buildId) => { sent.push({ action, buildId }); return `req-${sent.length}` },
+    markNarrationControl: (kind, bid, reqId) => marked.push({ kind, bid, reqId }),
+    ...ctxArgs,
+  })
+  return { control, sent, marked }
+}
 
 // ---------------------------------------------------------------------------
 // 1. Switch strictness & bare-VM safety
@@ -881,6 +1032,187 @@ check('4d. Levels 3 & 4 (Best / Direct & Max / Direct) + Live Paused + 053/054 c
   })
   assert.equal(afterStaleSync.phase, 'complete', 'Piece 053 keeps finished deck complete even with 057 ON')
   assert.equal(afterStaleSync.canResume, false)
+})
+
+check('4e. S1: AgentRunCard (v1), ChatV2AgentRunCards (v2), and page.tsx onControl suppress Resume on stopped Agent runs while keeping paused + A3/A4 live', () => {
+  const stoppedAgentState = {
+    runId: 'agr_s1_stop',
+    status: 'stopped',
+    capCredits: 600,
+    usedCredits: 240,
+    estimate: null,
+    steps: [{ n: 1, label: 'Researching slides', stepState: 'done' }],
+    pending: null,
+    failure: null,
+    doneSlides: 2,
+  }
+  const pausedAgentState = { ...stoppedAgentState, status: 'paused' }
+  const pausedCostCardState = {
+    ...stoppedAgentState,
+    pending: { kind: 'checkpoint', usedCredits: 340, moreCredits: 260, capCredits: 600, answered: null },
+  }
+
+  // OFF parity & bare-VM safety on both v1 and v2 Agent run cards
+  for (const raw of [undefined, 'false', '1', 'TRUE']) {
+    const envOff = { ...UAT_OTHER_FLAGS, NEXT_PUBLIC_STUDIO_CHAT_V2: 'true' }
+    if (raw !== undefined) envOff[FLAG] = raw
+    const v1Now = loadAgentRunCard(currentAgentRunCard, { env: envOff })
+    const v1Base = loadAgentRunCard(baseAgentRunCard, { env: envOff })
+    assert.equal(
+      renderToStaticMarkup(React.createElement(v1Now.AgentRunCard, { state: stoppedAgentState })),
+      renderToStaticMarkup(React.createElement(v1Base.AgentRunCard, { state: stoppedAgentState })),
+      `v1 AgentRunCard OFF parity (${raw})`,
+    )
+    assert.match(renderToStaticMarkup(React.createElement(v1Now.AgentRunCard, { state: stoppedAgentState })), /data-agent-control="resume"/)
+
+    const v2Now = loadChatV2AgentCards(currentChatV2AgentCards, { env: envOff })
+    const v2Base = loadChatV2AgentCards(baseChatV2AgentCards, { env: envOff })
+    assert.equal(
+      renderToStaticMarkup(React.createElement(v2Now.ChatV2AgentRunCards, { state: stoppedAgentState })),
+      renderToStaticMarkup(React.createElement(v2Base.ChatV2AgentRunCards, { state: stoppedAgentState })),
+      `v2 ChatV2AgentRunCards OFF parity (${raw})`,
+    )
+    assert.match(renderToStaticMarkup(React.createElement(v2Now.ChatV2AgentRunCards, { state: stoppedAgentState })), /data-agent-control="resume"/)
+  }
+
+  // Bare VM (no process global) does not throw
+  assert.doesNotThrow(() => {
+    const v1Bare = loadAgentRunCard(currentAgentRunCard, { bareVm: true })
+    renderToStaticMarkup(React.createElement(v1Bare.AgentRunCard, { state: stoppedAgentState }))
+    const v2Bare = loadChatV2AgentCards(currentChatV2AgentCards, { bareVm: true })
+    renderToStaticMarkup(React.createElement(v2Bare.ChatV2AgentRunCards, { state: stoppedAgentState }))
+  })
+
+  // ON: stopped Agent run suppresses Resume on BOTH v1 & v2 while keeping Stopped text, paused Resume+Stop, and A3 checkpoint live
+  const envOn = { ...UAT_OTHER_FLAGS, NEXT_PUBLIC_STUDIO_CHAT_V2: 'true', [FLAG]: 'true' }
+  const v1On = loadAgentRunCard(currentAgentRunCard, { env: envOn })
+  const v2On = loadChatV2AgentCards(currentChatV2AgentCards, { env: envOn })
+
+  const v1StoppedHtml = renderToStaticMarkup(React.createElement(v1On.AgentRunCard, { state: stoppedAgentState }))
+  assert.doesNotMatch(v1StoppedHtml, /data-agent-control="resume"/, 'v1 ON: stopped AgentRunCard must NOT render Resume')
+  assert.match(v1StoppedHtml, /Stopped\. Your slides are kept\./, 'v1 ON: keeps Stopped status text')
+
+  const v1PausedHtml = renderToStaticMarkup(React.createElement(v1On.AgentRunCard, { state: pausedAgentState }))
+  assert.match(v1PausedHtml, /data-agent-control="resume"/, 'v1 ON: paused AgentRunCard keeps Resume')
+  assert.match(v1PausedHtml, /data-agent-control="stop"/, 'v1 ON: paused AgentRunCard keeps Stop')
+
+  const v2StoppedHtml = renderToStaticMarkup(React.createElement(v2On.ChatV2AgentRunCards, { state: stoppedAgentState }))
+  assert.doesNotMatch(v2StoppedHtml, /data-agent-control="resume"/, 'v2 ON: stopped ChatV2AgentRunCards must NOT render Resume')
+  assert.match(v2StoppedHtml, /Stopped\. Your slides are kept\./, 'v2 ON: keeps Stopped status text')
+
+  const v2PausedHtml = renderToStaticMarkup(React.createElement(v2On.ChatV2AgentRunCards, { state: pausedAgentState }))
+  assert.match(v2PausedHtml, /data-agent-control="resume"/, 'v2 ON: paused ChatV2AgentRunCards keeps Resume')
+  assert.match(v2PausedHtml, /data-agent-control="stop"/, 'v2 ON: paused ChatV2AgentRunCards keeps Stop')
+
+  const v2CostHtml = renderToStaticMarkup(React.createElement(v2On.ChatV2AgentRunCards, { state: pausedCostCardState }))
+  assert.match(v2CostHtml, /data-cv2-agent="checkpoint"/, 'v2 ON: paused cost card A3 stays live')
+  assert.match(v2CostHtml, /data-agent-choice="continue"/, 'v2 ON: A3 Continue stays clickable')
+  assert.doesNotMatch(v2CostHtml, /data-agent-control="resume"/, 'v2 ON: no stray run-card Resume button alongside A3')
+
+  // page.tsx:8517 onControl guard
+  const blockedAgent = evaluatePageAgentOnControl(currentPage, {
+    studioStopCapabilityOn: true,
+    stopAgentTerminal: true,
+    agentRun: stoppedAgentState,
+    buildNarration: { buildId: 'bld_ag_1', phase: 'stopped', control: 'stopped' },
+    effectiveStopCanResume: false,
+    action: 'resume',
+  })
+  assert.equal(blockedAgent.sent.length, 0, 'page.tsx onControl blocks resume on stopped Agent run')
+  assert.equal(blockedAgent.toasts.length, 0, 'page.tsx onControl does not fire error toast when suppressed')
+
+  const allowedPaused = evaluatePageAgentOnControl(currentPage, {
+    studioStopCapabilityOn: true,
+    stopAgentTerminal: false,
+    agentRun: pausedAgentState,
+    buildNarration: { buildId: 'bld_ag_2', phase: 'paused', control: 'paused' },
+    effectiveStopCanResume: false,
+    action: 'resume',
+  })
+  assert.deepEqual(plain(allowedPaused.sent), [{ action: 'resume', buildId: 'bld_ag_2' }], 'page.tsx onControl preserves resume on live paused Agent run')
+})
+
+check('4f. S2: page.tsx buildNarrationApi.control disables PauseStopControl & guards onResume when chatClean is OFF', () => {
+  // Non-resumable stopped Fast build -> control.enabled=false and onResume is a no-op
+  const nonResumable = evaluatePageBuildNarrationControl(currentPage, {
+    studioStopCapabilityOn: true,
+    studioTerminalStop: true,
+    buildNarration: { buildId: 'bld_s2_0', phase: 'stopped', control: 'stopped' },
+    effectiveStopCanResume: false,
+  })
+  assert.equal(nonResumable.control.enabled, false, 'PauseStopControl disabled on non-resumable stopped build')
+  nonResumable.control.onResume()
+  assert.equal(nonResumable.sent.length, 0, 'buildNarrationApi.control.onResume refuses non-resumable stop')
+
+  // Verified partial Fast build (canResume=true) -> control.enabled=true and onResume sends resume
+  const resumable = evaluatePageBuildNarrationControl(currentPage, {
+    studioStopCapabilityOn: true,
+    studioTerminalStop: false,
+    buildNarration: { buildId: 'bld_s2_ok', phase: 'stopped', control: 'stopped' },
+    effectiveStopCanResume: true,
+  })
+  assert.equal(resumable.control.enabled, true, 'PauseStopControl stays enabled on verified partial Fast build')
+  resumable.control.onResume()
+  assert.deepEqual(plain(resumable.sent), [{ action: 'resume', buildId: 'bld_s2_ok' }])
+
+  // Live paused build -> control.enabled=true and onResume sends resume
+  const paused = evaluatePageBuildNarrationControl(currentPage, {
+    studioStopCapabilityOn: true,
+    studioTerminalStop: false,
+    buildNarration: { buildId: 'bld_s2_p', phase: 'paused', control: 'paused' },
+    effectiveStopCanResume: false,
+  })
+  assert.equal(paused.control.enabled, true)
+  paused.control.onResume()
+  assert.deepEqual(plain(paused.sent), [{ action: 'resume', buildId: 'bld_s2_p' }])
+
+  // OFF parity: PauseStopControl remains enabled even when stopped + !effectiveStopCanResume
+  const off = evaluatePageBuildNarrationControl(currentPage, {
+    studioStopCapabilityOn: false,
+    studioTerminalStop: false,
+    buildNarration: { buildId: 'bld_s2_off', phase: 'stopped', control: 'stopped' },
+    effectiveStopCanResume: false,
+  })
+  assert.equal(off.control.enabled, true)
+  off.control.onResume()
+  assert.deepEqual(plain(off.sent), [{ action: 'resume', buildId: 'bld_s2_off' }])
+})
+
+check('4g. S3: non-stopped transitions (final_url, accepted, sync_no_active_build, presentation_url) clear stale canResume', () => {
+  const env = { ...UAT_OTHER_FLAGS, [FLAG]: 'true' }
+  const h = loadHeuristics(currentHeuristics, { env })
+  const ws = loadWsHookBehavior(currentWs, { env })
+
+  const stoppedTrue = h.narrationReducer(h.initialNarrationState(), {
+    type: 'typed_phase',
+    payload: { build_id: 'b_s3', phase: 'stopped', label: 'Stopped', canResume: true },
+    ts: 100,
+  })
+  assert.equal(stoppedTrue.canResume, true)
+
+  const afterFinalUrl = h.narrationReducer(stoppedTrue, { type: 'final_url', ts: 200 })
+  assert.equal(afterFinalUrl.phase, 'complete')
+  assert.equal(afterFinalUrl.canResume, false, 'final_url must clear stale canResume')
+
+  const afterAccepted = h.narrationReducer(stoppedTrue, { type: 'accepted', ts: 201 })
+  assert.equal(afterAccepted.phase, 'building')
+  assert.equal(afterAccepted.canResume, false, 'accepted must clear stale canResume')
+
+  const afterNoActive = h.narrationReducer(stoppedTrue, { type: 'sync_no_active_build', ts: 202 })
+  assert.equal(afterNoActive.canResume, false, 'sync_no_active_build must clear stale canResume')
+
+  // Socket hook: allowed presentation_url clears stopCapabilityRef and newState.canResume
+  let st = ws.reduceMessage(
+    ws.initialState(),
+    { type: 'build_phase', payload: { build_id: 'b_s3', phase: 'stopped', canResume: true } },
+    {},
+  )
+  assert.equal(st.canResume, true)
+  const stBlocked = ws.reduceMessage(st, { type: 'presentation_url', ingress: { status: 'blocked' }, payload: { url: 'https://layout.invalid/p/x' } }, {})
+  assert.equal(stBlocked.canResume, true, 'blocked presentation_url leaves canResume untouched')
+  const stAllowed = ws.reduceMessage(st, { type: 'presentation_url', ingress: { status: 'allowed' }, payload: { url: 'https://layout.invalid/p/x' } }, {})
+  assert.equal(stAllowed.canResume, false, 'allowed presentation_url clears newState.canResume')
+  assert.deepEqual(plain(stAllowed._stopCapRef), { phase: 'complete', canResume: false })
 })
 
 // ---------------------------------------------------------------------------

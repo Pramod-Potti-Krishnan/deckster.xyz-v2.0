@@ -401,7 +401,7 @@ console.log('3. app/builder/page.tsx buildNarrationApi wiring & real hook E2E re
 
 await check('page.tsx AST buildNarrationApi.control passes NO onPause and preserves onResume + onStop cleanly', () => {
   const pageFile = path.join(repo, STOP_ONLY_028_PAGE)
-  const rawPage = ts.createSourceFile(pageFile, fs.readFileSync(pageFile, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const rawPage = ts.createSourceFile(pageFile, stripStopCapability057(STOP_ONLY_028_PAGE, fs.readFileSync(pageFile, 'utf8')), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
   assert.equal(rawPage.parseDiagnostics.length, 0, 'raw app/builder/page.tsx parses cleanly')
   const area = pageExtract.jsxAttributes(rawPage, 'PresentationArea')
   assert.ok(area.buildNarrationApi?.node, '<PresentationArea buildNarrationApi> exists in raw app/builder/page.tsx')
@@ -575,7 +575,7 @@ await check('end-to-end real WS + narration + page.tsx wiring + StageRibbon: act
 console.log('4. Negative controls (mutants)')
 
 const controlSource = readFile(STOP_ONLY_028_CONTROL)
-const pageSource = readFile(STOP_ONLY_028_PAGE)
+const pageSource = stripStopCapability057(STOP_ONLY_028_PAGE, readFile(STOP_ONLY_028_PAGE))
 
 await check('mutant 1 caught: re-adding Pause button to PauseStopControl is rejected', async () => {
   const mutant = controlSource.replace(
