@@ -39,6 +39,11 @@ export const NOTES_V2_SAVED_INDICATOR_MS = 2000
 export const NOTES_V2_CONFLICT_BACKOFF_BASE_MS = 600
 export const NOTES_V2_ERROR_BACKOFF_BASE_MS = 1000
 export const NOTES_V2_MAX_BACKOFF_MS = 30_000
+// CA2-2646 §C: Layout paints the slides first and gives them their ids about 0.3 s later, without a signal.
+// While the picture is right apart from the missing ids, ask again after these waits (the last one repeats) ...
+export const NOTES_V2_ASK_AGAIN_MS: readonly number[] = [300, 600, 1200, 2400, 4800, 5000]
+// ... and give up with the ordinary error and Retry this long after the first unfinished answer.
+export const NOTES_V2_ASK_AGAIN_LIMIT_MS = 30_000
 
 export interface NotesV2FrameState {
   realSlideCount: number
@@ -182,6 +187,41 @@ export function parseNotesV2FrameState(receipt: unknown): NotesV2FrameState | nu
     activeIsPlaceholder: false,
     activePlaceholderJobId: null,
   }
+}
+
+/**
+ * True ONLY for an answer that is right apart from missing slide ids, or that has no slide painted yet.
+ * Everything else `parseNotesV2FrameState` refuses stays an error at once.
+ */
+export function isNotesV2FrameStillPainting(receipt: unknown): boolean {
+  const value = frameRecord(receipt)
+  if (!value || !Array.isArray(value.slides) || !Array.isArray(value.placeholders)) return false
+  if (parseNotesV2FrameState(value)) return false
+  if (value.visual_section_count === 0) {
+    return (
+      value.success === true
+      && value.action === 'composeGetState'
+      && value.real_slide_count === 0
+      && (value.total_visual_sections === undefined || value.total_visual_sections === 0)
+      && value.slides.length === 0
+      && value.placeholders.length === 0
+      && value.current_visual_index === 0
+      && (value.current_placeholder_job_id === null || value.current_placeholder_job_id === undefined)
+    )
+  }
+  const known = new Set(value.slides.map((slide) => frameRecord(slide)?.slide_id))
+  let missing = 0
+  const slides = value.slides.map((slide, index) => {
+    const record = frameRecord(slide)
+    const sid = record?.slide_id
+    if (!record || (sid !== null && sid !== undefined && sid !== '')) return slide
+    missing += 1
+    let standIn = `no-id-yet-${index}`
+    while (known.has(standIn)) standIn = `${standIn}-`
+    known.add(standIn)
+    return { ...record, slide_id: standIn }
+  })
+  return missing > 0 && parseNotesV2FrameState({ ...value, slides }) !== null
 }
 
 export type NotesFieldKey = 'script' | 'speaker_notes' | 'references'
@@ -644,6 +684,18 @@ export function reconcileFieldAgainstStored(
   return 'conflict'
 }
 
+const NOTES_V2_FRAME_UNCONFIRMED_MESSAGE =
+  'Could not confirm which slide is on screen. Retry to continue editing.'
+
+/** One question to the picture; only the newest one for the same deck and the same frame counts. */
+interface FrameQuestion {
+  deckId: string
+  frameGen: number
+  requestSeq: number
+  /** The deck GET already went out with the first ask. */
+  deckReadRequested: boolean
+}
+
 export class NotesSaveV2Controller {
   private readonly deps: NotesSaveV2ControllerDeps
   private readonly setTimer: (fn: () => void, ms: number) => ReturnType<typeof setTimeout>
@@ -661,6 +713,11 @@ export class NotesSaveV2Controller {
   private frameGen = 0
   private frameReady = false
   private confirmSeq = 0
+  // Waiting for a picture that has no ids yet (CA2-2646 §C). Both timers belong to the newest question only.
+  private askAgainTimer: ReturnType<typeof setTimeout> | null = null
+  private askAgainLimitTimer: ReturnType<typeof setTimeout> | null = null
+  private askAgainWhenOpened = false
+  private notesPanelOpen = true
   private selectionStatus: SelectionStatus = 'idle'
   private selectionError: string | null = null
   private confirmedOrder: NotesV2FrameState | null = null
@@ -1059,6 +1116,7 @@ export class NotesSaveV2Controller {
     this.activeDeckId = nextDeckId
     this.frameGen += 1
     this.confirmSeq += 1
+    this.stopAskingAgain()
     this.confirmedOrder = null
     this.selectionError = null
     this.structuralInFlightCount = 0
@@ -1096,6 +1154,7 @@ export class NotesSaveV2Controller {
     this.frameReady = true
     this.frameGen += 1
     this.confirmSeq += 1
+    this.stopAskingAgain()
     this.confirmedOrder = null
     this.selectionError = null
     this.structuralInFlightCount = 0
@@ -1124,6 +1183,7 @@ export class NotesSaveV2Controller {
     if (this.disposed) return
     this.frameGen += 1
     this.confirmSeq += 1
+    this.stopAskingAgain()
     this.confirmedOrder = null
     this.selectionError = null
     this.structuralInFlightCount = 0
@@ -1174,6 +1234,7 @@ export class NotesSaveV2Controller {
     const token = this.pendingNavigationToken
     this.activeNavigationToken = token
     this.confirmSeq += 1
+    this.stopAskingAgain()
     if (this.activeDeckId) {
       this.selectionStatus = 'confirming'
       this.selectionError = null
@@ -1220,10 +1281,12 @@ export class NotesSaveV2Controller {
       : null
     const previousStatus = this.selectionStatus
     const previousError = this.selectionError
+    const wasAskingAgain = this.isAskingAgain()
     let settled = false
 
     this.structuralInFlightCount += 1
     this.confirmSeq += 1
+    this.stopAskingAgain()
     const startConfirmSeq = this.confirmSeq
 
     if (this.activeDeckId) {
@@ -1252,6 +1315,11 @@ export class NotesSaveV2Controller {
         if (this.structuralInFlightCount > 0 || this.confirmSeq !== startConfirmSeq) return
 
         if (refused && !ambiguous) {
+          if (wasAskingAgain) {
+            // The picture had no ids yet when the command started: go on asking instead of giving up.
+            void this.confirmFrame(`${kind}-recovery`, { alsoReadDeck: false })
+            return
+          }
           // Rule 1: On refusal retain previous confirmed selection if frame is unchanged.
           // Never claim confirmed if selection was NOT previously confirmed!
           if ((previousStatus === 'confirmed' || previousStatus === 'placeholder') && previousConfirmed) {
@@ -1290,6 +1358,7 @@ export class NotesSaveV2Controller {
     const deckId = this.activeDeckId
     const frameGen = this.frameGen
     const requestSeq = ++this.confirmSeq
+    this.stopAskingAgain()
 
     const keepCurrentWithoutLocking =
       options?.lockWhileConfirming === false
@@ -1310,6 +1379,17 @@ export class NotesSaveV2Controller {
       })
     }
 
+    return this.askFrame(
+      { deckId, frameGen, requestSeq, deckReadRequested: Boolean(options?.alsoReadDeck) },
+      0,
+    )
+  }
+
+  /**
+   * One question to the picture. `attempt` counts the unfinished answers this question already got;
+   * asking again never reads the deck from Layout a second time.
+   */
+  private async askFrame(question: FrameQuestion, attempt: number): Promise<boolean> {
     let receipt: unknown = null
     let failedMessage: string | null = null
     try {
@@ -1318,37 +1398,110 @@ export class NotesSaveV2Controller {
       failedMessage = error instanceof Error ? error.message : 'Slide identity request failed'
     }
 
-    if (this.disposed) return false
     // Ignore late or retired replies (different deck, frame generation, or superseded request number).
-    if (
-      this.activeDeckId !== deckId
-      || this.frameGen !== frameGen
-      || this.confirmSeq !== requestSeq
-    ) {
-      return false
-    }
+    if (!this.isNewestQuestion(question)) return false
 
     const order = parseNotesV2FrameState(receipt)
     if (!order) {
-      this.confirmedOrder = null
-      this.selectionStatus = 'error'
-      this.selectionError = failedMessage
-        ? `Could not confirm the slide on screen (${failedMessage}).`
-        : 'Could not confirm which slide is on screen. Retry to continue editing.'
-      this.emit()
+      if (failedMessage === null && isNotesV2FrameStillPainting(receipt)) {
+        this.askAgainLater(question, attempt)
+        return false
+      }
+      this.giveUpOnFrame(
+        failedMessage
+          ? `Could not confirm the slide on screen (${failedMessage}).`
+          : NOTES_V2_FRAME_UNCONFIRMED_MESSAGE,
+      )
       return false
     }
 
+    this.stopAskingAgain()
     this.confirmedOrder = order
     this.selectionStatus = order.activeIsPlaceholder ? 'placeholder' : 'confirmed'
     this.selectionError = null
     this.emit()
 
     // Ensure at least one initial deck GET has been requested for this deck.
-    if (!deck.hasCompletedRead && !deck.reloading && !deck.deckMissing && !options?.alsoReadDeck) {
-      void this.fetchDeck(deckId, { reason: 'after-confirm' })
+    const deck = this.getOrCreateDeck(question.deckId)
+    if (!deck.hasCompletedRead && !deck.reloading && !deck.deckMissing && !question.deckReadRequested) {
+      void this.fetchDeck(question.deckId, { reason: 'after-confirm' })
     }
     return true
+  }
+
+  private isNewestQuestion(question: FrameQuestion): boolean {
+    return (
+      !this.disposed
+      && this.activeDeckId === question.deckId
+      && this.frameGen === question.frameGen
+      && this.confirmSeq === question.requestSeq
+    )
+  }
+
+  private giveUpOnFrame(message: string): void {
+    this.stopAskingAgain()
+    this.confirmedOrder = null
+    this.selectionStatus = 'error'
+    this.selectionError = message
+    this.emit()
+  }
+
+  /** The picture has no ids yet: keep the field locked and the text, and ask the same question again later. */
+  private askAgainLater(question: FrameQuestion, attempt: number): void {
+    const alreadyWaiting = this.selectionStatus === 'confirming' && this.confirmedOrder === null
+    this.confirmedOrder = null
+    this.selectionStatus = 'confirming'
+    this.selectionError = null
+    if (!alreadyWaiting) this.emit()
+
+    if (!this.notesPanelOpen) {
+      this.stopAskingAgain()
+      this.askAgainWhenOpened = true
+      return
+    }
+    if (this.askAgainLimitTimer === null) {
+      this.askAgainLimitTimer = this.setTimer(() => {
+        this.askAgainLimitTimer = null
+        if (!this.isNewestQuestion(question)) return
+        this.confirmSeq += 1 // an answer still on its way no longer counts
+        this.giveUpOnFrame(NOTES_V2_FRAME_UNCONFIRMED_MESSAGE)
+      }, NOTES_V2_ASK_AGAIN_LIMIT_MS)
+    }
+    this.askAgainTimer = this.setTimer(() => {
+      this.askAgainTimer = null
+      if (!this.isNewestQuestion(question)) return
+      void this.askFrame(question, attempt + 1)
+    }, NOTES_V2_ASK_AGAIN_MS[Math.min(attempt, NOTES_V2_ASK_AGAIN_MS.length - 1)])
+  }
+
+  private isAskingAgain(): boolean {
+    return this.askAgainLimitTimer !== null || this.askAgainWhenOpened
+  }
+
+  private stopAskingAgain(): void {
+    this.askAgainWhenOpened = false
+    if (this.askAgainTimer !== null) {
+      this.clearTimer(this.askAgainTimer)
+      this.askAgainTimer = null
+    }
+    if (this.askAgainLimitTimer !== null) {
+      this.clearTimer(this.askAgainLimitTimer)
+      this.askAgainLimitTimer = null
+    }
+  }
+
+  /** A closed notes panel asks nothing again; opening it takes the question up once more. */
+  public setNotesPanelOpen(open: boolean): void {
+    if (this.disposed || this.notesPanelOpen === open) return
+    this.notesPanelOpen = open
+    if (!this.isAskingAgain()) return
+    if (!open) {
+      this.confirmSeq += 1
+      this.stopAskingAgain()
+      this.askAgainWhenOpened = true
+    } else {
+      void this.confirmFrame('panel-open', { alsoReadDeck: false })
+    }
   }
 
   public retryFrameConfirmation(): void {
@@ -2985,6 +3138,7 @@ export class NotesSaveV2Controller {
   public dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.stopAskingAgain()
     for (const deck of this.decks.values()) {
       if (deck.debounceTimer !== null) {
         this.clearTimer(deck.debounceTimer)

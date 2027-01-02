@@ -3572,6 +3572,356 @@ await check('CHIEF CA2-2542 §A (showReloadAction & 3-conflict scroll): ordinary
 })
 
 // ============================================================================
+// 8d. CA2-2646 §C: Layout paints the slides first and gives them their ids later
+// ============================================================================
+console.log('8d. CA2-2646 §C (a picture without slide ids yet is asked again, everything else stays an error at once)')
+
+const withoutIds = (ids, idx = 0) => makeComposeReceipt(ids.map(() => null), idx)
+const nothingPainted = () => makeComposeReceipt([], 0)
+const ASK_AGAIN_WAITS = [300, 600, 1200, 2400, 4800, 5000, 5000, 5000, 5000]
+const box = (h, label = 'Speaker notes') => h.textareaByLabel(label).props
+const locked = (h) => Boolean(box(h).disabled || box(h).readOnly)
+/** The picture answers `answers[n]` to question n; after the list it answers normally. */
+const pictureAnswers = (answers) => {
+  let asked = 0
+  return {
+    asked: () => asked,
+    onSendCommand: (action, _params, { frame }) => {
+      if (action !== 'composeGetState') return undefined
+      const answer = answers === 'never' ? withoutIds : answers[asked]
+      asked += 1
+      return typeof answer === 'function' ? answer(frame.ids, frame.idx) : answer
+    },
+  }
+}
+
+await check('CA2-2646 §C.1 + §C.2 + §C.4 + §C.6: no ids in the first two answers -> field locked with the calm line, asked again after 0.3 s and 0.6 s, then open; the deck is read once', async () => {
+  for (const first of [withoutIds, nothingPainted]) {
+    const picture = pictureAnswers([first, withoutIds])
+    const h = createMountedNotesV2Harness({ slides: threeSimpleSlides(), onSendCommand: picture.onSendCommand })
+    h.render()
+    await settle()
+    assert.equal(h.snapshot.selectionStatus, 'confirming')
+    assert.equal(locked(h), true)
+    assert.equal(h.orderRetryButton(), null, 'no Retry and no error while it is still painting')
+    assert.equal(h.typeIn('Speaker notes', 'too early'), false)
+    const help = JSON.stringify(h.tabContentNode('notes').children ?? h.tabContentNode('notes').props.children ?? '')
+    assert.ok(!/Could not confirm/.test(help))
+    assert.equal(picture.asked(), 1)
+    await h.clock.advance(299)
+    assert.equal(picture.asked(), 1)
+    await h.clock.advance(1)
+    assert.equal(picture.asked(), 2)
+    await h.clock.advance(599)
+    assert.equal(picture.asked(), 2)
+    await h.clock.advance(1)
+    assert.equal(picture.asked(), 3)
+    assert.equal(h.snapshot.selectionStatus, 'confirmed')
+    assert.equal(h.snapshot.activeSlideId, 'slide_a')
+    assert.equal(locked(h), false)
+    assert.equal(T(h), 'Note A')
+    assert.equal(h.gets().length, 1, 'the deck is read from Layout once, not with every question')
+    assert.equal(h.clock.count(), 0, 'no timer is left behind')
+    await sec(h, 60)
+    assert.equal(picture.asked(), 3, 'nothing is asked after the answer')
+    h.typeIn('Speaker notes', 'After the ids came')
+    await h.clock.advance(800)
+    assert.equal(slideById(h.stored, 'slide_a').speaker_notes, 'After the ids came')
+    h.unmount()
+  }
+})
+
+await check('CA2-2646 §C.2: a picture that never gives ids -> exact waits, 30 s in all, then the same error with Retry; Retry starts afresh', async () => {
+  let never = true
+  let asked = 0
+  const h = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    onSendCommand: (action, _params, { frame }) => {
+      if (action !== 'composeGetState') return undefined
+      asked += 1
+      return never ? withoutIds(frame.ids, frame.idx) : undefined
+    },
+  })
+  h.render()
+  await settle()
+  let at = 0
+  for (const [n, wait] of ASK_AGAIN_WAITS.entries()) {
+    await h.clock.advance(wait - 1)
+    assert.equal(asked, n + 1, `question ${n + 2} is not early`)
+    await h.clock.advance(1)
+    assert.equal(asked, n + 2, `question ${n + 2} after ${wait} ms`)
+    at += wait
+    assert.equal(h.snapshot.selectionStatus, 'confirming')
+  }
+  assert.equal(at, 29_300)
+  await h.clock.advance(699)
+  assert.equal(h.snapshot.selectionStatus, 'confirming')
+  await h.clock.advance(1)
+  assert.equal(h.snapshot.selectionStatus, 'error')
+  assert.equal(h.snapshot.selectionError, 'Could not confirm which slide is on screen. Retry to continue editing.')
+  assert.ok(h.orderRetryButton())
+  assert.equal(h.gets().length, 1)
+  assert.equal(h.clock.count(), 0)
+  await sec(h, 60)
+  assert.equal(asked, 10, 'after giving up nothing is asked')
+  never = false
+  h.orderRetryButton().props.onClick()
+  await settle()
+  assert.equal(h.snapshot.selectionStatus, 'confirmed')
+  assert.equal(locked(h), false)
+  h.unmount()
+})
+
+await check('CA2-2646 §C.2: 30 s count even when an answer is still on its way; the late answer no longer counts', async () => {
+  let asked = 0
+  let late = null
+  const h = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    onSendCommand: (action, _params, { frame }) => {
+      if (action !== 'composeGetState') return undefined
+      asked += 1
+      if (asked === 1) return withoutIds(frame.ids, frame.idx)
+      return new Promise((resolve) => { late = () => resolve(makeComposeReceipt(frame.ids, frame.idx)) })
+    },
+  })
+  h.render()
+  await settle()
+  await h.clock.advance(30_000)
+  assert.equal(asked, 2)
+  assert.equal(h.snapshot.selectionStatus, 'error')
+  late()
+  await settle()
+  assert.equal(h.snapshot.selectionStatus, 'error')
+  h.unmount()
+})
+
+await check('CA2-2646 §C.1: every other answer that is wrong stays an error at once and is never asked again', async () => {
+  const change = (fn) => (ids, idx) => { const r = withoutIds(ids, idx); return fn(r) ?? r }
+  const wrong = {
+    'not successful': change((r) => { r.success = false }),
+    'another action': change((r) => { r.action = 'getState' }),
+    'no slides list': change((r) => { delete r.slides }),
+    'count does not fit': change((r) => { r.real_slide_count = 2 }),
+    'sections do not fit': change((r) => { r.total_visual_sections = 9 }),
+    'position outside': change((r) => { r.current_visual_index = 3 }),
+    'wrong layout place': change((r) => { r.slides[1].layout_index = 2 }),
+    'two slides in one place': change((r) => { r.slides[1].visual_index = 0 }),
+    'an id that is a number': change((r) => { r.slides[1].slide_id = 7 }),
+    'an id with a space': change((r) => { r.slides[1].slide_id = ' x' }),
+    'the same id twice': change((r) => { r.slides[1].slide_id = 'x'; r.slides[2].slide_id = 'x' }),
+    'a building job where a slide stands': change((r) => { r.current_placeholder_job_id = 'job-1' }),
+    'nothing painted, but a position': () => makeComposeReceipt([], 2),
+    'nothing painted, but not successful': () => ({ ...makeComposeReceipt([], 0), success: false }),
+    'no answer': () => null,
+    'the command fails': () => { throw new Error('composeGetState timeout') },
+  }
+  for (const [name, answer] of Object.entries(wrong)) {
+    let asked = 0
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      onSendCommand: (action, _params, { frame }) => {
+        if (action !== 'composeGetState') return undefined
+        asked += 1
+        return answer(frame.ids, frame.idx)
+      },
+    })
+    h.render()
+    await settle()
+    assert.equal(h.snapshot.selectionStatus, 'error', name)
+    assert.ok(h.orderRetryButton(), name)
+    await sec(h, 35)
+    assert.equal(asked, 1, `${name}: asked once`)
+    h.unmount()
+  }
+})
+
+await check('CA2-2646 §C.3: a deck change, a new frame, a slide change, closing the panel and leaving each stop the old question', async () => {
+  // Deck change while waiting: only the new deck's question goes on, and nothing of the old one arrives.
+  {
+    const asked = []
+    const other = { id: 'deck-two', updated_at: '2027-01-01T12:00:00.000Z', slides: [{ slide_id: 'two_a', script: '', speaker_notes: 'Two A', references: [] }] }
+    let currentDeck = 'deck-055'
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      extraDecks: { 'deck-two': other },
+      onSendCommand: (action, _params, { frame }) => {
+        if (action !== 'composeGetState') return undefined
+        asked.push(currentDeck)
+        return currentDeck === 'deck-055' ? withoutIds(frame.ids, frame.idx) : makeComposeReceipt(['two_a'], 0)
+      },
+    })
+    h.render()
+    await settle()
+    await h.clock.advance(300)
+    assert.deepEqual(asked, ['deck-055', 'deck-055'])
+    currentDeck = 'deck-two'
+    h.render({ presentationId: 'deck-two', approvedIframeNavigationUrl: 'https://layout.example/p/deck-two', slideStructure: null })
+    await settle()
+    assert.equal(h.snapshot.activeSlideId, 'two_a')
+    assert.equal(T(h), 'Two A')
+    const before = asked.length
+    await sec(h, 40)
+    assert.equal(asked.length, before, 'the old deck is not asked again')
+    assert.equal(h.snapshot.selectionStatus, 'confirmed')
+    assert.equal(h.clock.count(), 0)
+    h.unmount()
+  }
+  // New frame on the same deck: one chain of questions, not two.
+  {
+    const picture = pictureAnswers('never')
+    const h = createMountedNotesV2Harness({ slides: threeSimpleSlides(), onSendCommand: picture.onSendCommand })
+    h.render()
+    await settle()
+    await h.clock.advance(200)
+    h.v2.bridge.onFrameLoaded()
+    await settle()
+    const asked = picture.asked()
+    await h.clock.advance(299)
+    assert.equal(picture.asked(), asked, 'the old frame timer is gone')
+    await h.clock.advance(1)
+    assert.equal(picture.asked(), asked + 1)
+    assert.equal(h.clock.count(), 2, 'one wait and one limit')
+    h.unmount()
+    assert.equal(h.clock.count(), 0, 'leaving stops both timers')
+  }
+  // Slide change while waiting: the newest question counts and ends on the new slide.
+  {
+    const picture = pictureAnswers([withoutIds])
+    const h = createMountedNotesV2Harness({ slides: threeSimpleSlides(), onSendCommand: picture.onSendCommand })
+    h.render()
+    await settle()
+    h.frame.idx = 2
+    h.render({ currentSlideIndex: 2 })
+    await settle()
+    assert.equal(h.snapshot.activeSlideId, 'slide_c')
+    const asked = picture.asked()
+    await sec(h, 40)
+    assert.equal(picture.asked(), asked)
+    assert.equal(h.clock.count(), 0)
+    h.unmount()
+  }
+  // Closing the panel stops the questions; opening it asks once more.
+  {
+    const picture = pictureAnswers([withoutIds, withoutIds])
+    const h = createMountedNotesV2Harness({ slides: threeSimpleSlides(), onSendCommand: picture.onSendCommand })
+    h.render()
+    await settle()
+    h.handleButton().props.onClick()
+    h.render()
+    await settle()
+    assert.equal(h.clock.count(), 0)
+    await sec(h, 60)
+    assert.equal(picture.asked(), 1)
+    assert.notEqual(h.snapshot.selectionStatus, 'error')
+    h.handleButton().props.onClick()
+    h.render()
+    await settle()
+    assert.equal(picture.asked(), 2)
+    await h.clock.advance(300)
+    assert.equal(h.snapshot.selectionStatus, 'confirmed')
+    assert.equal(h.snapshot.activeSlideId, 'slide_a')
+    h.unmount()
+  }
+  // A panel that is closed from the start asks once; opening it takes the question up.
+  {
+    const picture = pictureAnswers([withoutIds])
+    const h = createMountedNotesV2Harness({ slides: threeSimpleSlides(), initialExpanded: false, onSendCommand: picture.onSendCommand })
+    h.render()
+    await settle()
+    await sec(h, 60)
+    assert.equal(picture.asked(), 1)
+    assert.equal(h.clock.count(), 0)
+    h.handleButton().props.onClick()
+    h.render()
+    await settle()
+    assert.equal(picture.asked(), 2)
+    assert.equal(h.snapshot.selectionStatus, 'confirmed')
+    assert.equal(T(h), 'Note A')
+    h.unmount()
+  }
+})
+
+await check('CA2-2646 §C.5: text typed before the picture is painted anew stays, is locked while waiting and is saved on its own slide', async () => {
+  let painting = false
+  const h = createMountedNotesV2Harness({
+    slides: threeSimpleSlides(),
+    onSendCommand: (action, _params, { frame }) =>
+      action === 'composeGetState' && painting ? withoutIds(frame.ids, frame.idx) : undefined,
+  })
+  h.render()
+  await settle()
+  h.typeIn('Speaker notes', 'Typed just before')
+  painting = true
+  h.v2.bridge.onFrameLoaded()
+  await settle()
+  h.render()
+  assert.equal(h.snapshot.selectionStatus, 'confirming')
+  assert.equal(locked(h), true)
+  await h.clock.advance(300)
+  assert.equal(h.snapshot.selectionStatus, 'confirming')
+  painting = false
+  await h.clock.advance(600)
+  assert.equal(h.snapshot.selectionStatus, 'confirmed')
+  assert.equal(T(h), 'Typed just before')
+  await h.clock.advance(2_000)
+  assert.equal(slideById(h.stored, 'slide_a').speaker_notes, 'Typed just before')
+  assert.ok(patchIds(h).every((id) => id === 'slide_a'))
+  h.unmount()
+})
+
+await check('CA2-2646 §C: a refused move while the picture still has no ids goes on asking instead of ending in an error', async () => {
+  const picture = pictureAnswers([withoutIds, withoutIds])
+  const h = createMountedNotesV2Harness({ slides: threeSimpleSlides(), onSendCommand: picture.onSendCommand })
+  h.render()
+  await settle()
+  const move = h.controller.beginStructuralChange('move')
+  assert.equal(h.clock.count(), 0, 'nothing is asked during the move')
+  move.failed({ refused: true, ambiguous: false })
+  await settle()
+  assert.equal(h.snapshot.selectionStatus, 'confirming')
+  await h.clock.advance(300)
+  assert.equal(h.snapshot.selectionStatus, 'confirmed')
+  assert.equal(h.snapshot.activeSlideId, 'slide_a')
+  h.unmount()
+})
+
+await check('CA2-2646 §C negative controls: without asking again the field stays shut; without the limit it never ends; asking on every wrong answer is caught', async () => {
+  const src = readRepoFile('lib/studio-notes-save-v2.ts')
+  const mutate = (from, to) => {
+    assert.equal(src.split(from).length, 2, from)
+    return { 'lib/studio-notes-save-v2.ts': src.replace(from, to) }
+  }
+  const run = async (sourceOverrides, answer, ms) => {
+    let asked = 0
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      sourceOverrides,
+      onSendCommand: (action, _params, { frame }) => {
+        if (action !== 'composeGetState') return undefined
+        asked += 1
+        return answer(asked, frame)
+      },
+    })
+    h.render()
+    await settle()
+    for (let t = 0; t < ms; t += 1000) await h.clock.advance(1000)
+    const result = { status: h.snapshot.selectionStatus, asked }
+    h.unmount()
+    return result
+  }
+  const twoWithout = (n, frame) => (n <= 2 ? withoutIds(frame.ids, frame.idx) : undefined)
+  const neverIds = (_n, frame) => withoutIds(frame.ids, frame.idx)
+  const wrongCount = (_n, frame) => ({ ...withoutIds(frame.ids, frame.idx), real_slide_count: 2 })
+  const askAgain = 'if (failedMessage === null && isNotesV2FrameStillPainting(receipt)) {'
+  assert.equal((await run(null, twoWithout, 2_000)).status, 'confirmed')
+  assert.equal((await run(mutate(askAgain, 'if (false) {'), twoWithout, 2_000)).status, 'error')
+  assert.equal((await run(null, neverIds, 31_000)).status, 'error')
+  assert.equal((await run(mutate('}, NOTES_V2_ASK_AGAIN_LIMIT_MS)', '}, 9e9)'), neverIds, 31_000)).status, 'confirming')
+  assert.equal((await run(null, wrongCount, 3_000)).asked, 1)
+  assert.ok((await run(mutate(askAgain, 'if (failedMessage === null) {'), wrongCount, 3_000)).asked > 1)
+})
+
+// ============================================================================
 // 9. CA2-2427 OFF Parity vs e3b918cf, Byte-Identical Panel, Strip & Mutants
 // ============================================================================
 console.log('9. CA2-2427 OFF parity (unset / false / 1), byte-identical panel & native-slide-order, strip & mutants')

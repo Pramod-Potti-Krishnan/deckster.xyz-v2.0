@@ -60,6 +60,12 @@ export function SlideNotesPanelV2({
   const [confirmingReload, setConfirmingReload] = useState(false)
   const [slowSaveWaiting, setSlowSaveWaiting] = useState(false)
 
+  // A closed panel doesn't keep asking the picture for its slide ids; opening it asks once more.
+  useEffect(() => {
+    controller.setNotesPanelOpen(expanded)
+    return () => controller.setNotesPanelOpen(false)
+  }, [controller, expanded])
+
   // Reset inline reload confirmation prompt if user switches decks.
   useEffect(() => {
     setConfirmingReload(false)
