@@ -224,7 +224,6 @@ export function Sv2ThemesApp({ api, kit, features, openInStudio, dark, owner, fi
       if (!mounted.current || sessionEpochRef.current !== requestEpoch || ownerRef.current !== requestOwner) return
       deletingIdsRef.current.delete(id)
       setDeleting(cur => cur.filter(x => x.id !== id))
-      if (!requestCanStart() || !apiRef.current.canStart()) return
       if (ok !== true) { setDeleteError({ id, name, text: deleteFailedText('theme', name) }); return }
       setDeleteError(cur => (cur?.id === id ? null : cur))
       setSaved(cur => (cur || []).filter(p => p.id !== id))

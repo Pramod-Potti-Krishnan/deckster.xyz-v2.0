@@ -869,8 +869,8 @@ await okAsync('135 ON: Rename keeps its Undo action untouched', async () => {
   assert.ok(textOf(w.toast()).includes('Back as it was'), 'Rename Undo announces restoration')
 })
 
-// 6.5 ON: late reply NEVER changes another user's list (unmount, canStart flip, owner change)
-await okAsync('135 ON: late delete reply never mutates another user list (unmount, canStart flip, owner switch)', async () => {
+// 6.5 ON: late reply NEVER changes another user's list (unmount, owner change)
+await okAsync('135 ON: late delete reply never mutates another user list (unmount, owner switch)', async () => {
   // (a) Unmount User A, mount User B with same theme ID -> resolving User A promise touches neither
   const gateA = deferred()
   const wA = createThemesWorld({
@@ -900,37 +900,7 @@ await okAsync('135 ON: late delete reply never mutates another user list (unmoun
   assert.ok(wB.cardByName('User B Theme'), 'User B list is untouched by User A late reply')
   assert.equal(wB.toast(), undefined, 'User B gets no spurious Deleted toast')
 
-  // (b) Same mounted instance: transient canStart() === false during auth revalidation clears "Deleting…" state without mutating list or wedging controls (Probe f)
-  const gateSignOut = deferred()
-  let userACurrent = true
-  const wC = createThemesWorld({
-    env: { [FLAG_135]: 'true' },
-    isReadyFn: () => userACurrent,
-    savedInitial: [{ id: 'th-shared', name: 'Account Theme', is_standard: false, theme_payload: { mode: 'preset', preset_id: 'minimal' } }],
-    removeImpl: async () => gateSignOut.promise,
-  })
-  await wC.mountScreen()
-  wC.cardByName('Account Theme').props.onClick(); await wC.host.settle()
-  wC.buttonByAria('More').props.onClick(); await wC.host.settle()
-  wC.buttonContaining('Delete').props.onClick(); await wC.host.settle()
-  flat(wC.dialog()).find(el => el.type === 'button' && textOf(el).trim() === 'Delete').props.onClick()
-  await wC.host.settle()
-  assert.ok(textOf(wC.cardByName('Account Theme')).includes('Deleting…'), 'card enters Deleting… state while in flight')
-  userACurrent = false
-  gateSignOut.resolve(true)
-  await wC.host.settle()
-  assert.ok(wC.cardByName('Account Theme'), 'signed-out late reply does not mutate list')
-  assert.equal(wC.toast(), undefined, 'signed-out late reply shows no Deleted toast')
-  assert.equal(textOf(wC.cardByName('Account Theme')).includes('Deleting…'), false, 'transient canStart=false clears Deleting… card state on settle')
-  assert.equal(wC.statuses().some(s => textOf(s).includes('Deleting')), false, 'transient canStart=false clears Deleting banner on settle')
-  // Auth recovers -> controls are NOT wedged and user can interact again
-  userACurrent = true
-  wC.cardByName('Account Theme').props.onClick(); await wC.host.settle()
-  wC.buttonByAria('More').props.onClick(); await wC.host.settle()
-  const recoveredDelBtn = flat(wC.dialog()).find(el => el.type === 'button' && textOf(el).trim() === 'Delete')
-  assert.ok(recoveredDelBtn && !recoveredDelBtn.props.disabled, 'controls recover cleanly after transient canStart=false')
-
-  // (c) Same mounted Sv2ThemesApp instance: owner prop changes from user-a to user-b -> late reply ignored AND never clobbers User B's pending lock (Probe e)
+  // (b) Same mounted Sv2ThemesApp instance: owner prop changes from user-a to user-b -> late reply ignored AND never clobbers User B's pending lock (Probe e)
   const gateOwnerA = deferred()
   const gateOwnerB = deferred()
   let ownerCalls = 0
@@ -973,6 +943,104 @@ await okAsync('135 ON: late delete reply never mutates another user list (unmoun
   await wD.host.settle()
   assert.equal(wD.cardByName('Shared ID Theme'), undefined, 'User B own true reply removes card')
   assert.equal(textOf(wD.toast()), 'Deleted', 'User B own true reply announces Deleted')
+})
+
+// 6.5b ON (CA2-2509 §G): true delete answer arriving while canStart() is false ONLY during arrival still removes card and announces "Deleted"
+await okAsync('135 ON (CA2-2509 §G): true answer with canStart false only while answer arrives removes card and announces "Deleted"', async () => {
+  const gate = deferred()
+  let canStartNow = true
+  const w = createThemesWorld({
+    env: { [FLAG_135]: 'true' },
+    isReadyFn: () => canStartNow,
+    removeImpl: async id => {
+      const res = await gate.promise
+      if (res === true) w.serverSaved = w.serverSaved.filter(x => x.id !== id)
+      return res
+    },
+  })
+  await w.mountScreen()
+  w.cardByName('Northwind Brand').props.onClick(); await w.host.settle()
+  w.buttonByAria('More').props.onClick(); await w.host.settle()
+  w.buttonContaining('Delete').props.onClick(); await w.host.settle()
+  flat(w.dialog()).find(el => el.type === 'button' && textOf(el).trim() === 'Delete').props.onClick()
+  await w.host.settle()
+  assert.deepEqual(w.calls.remove, ['th-1'], 'delete request dispatched while canStart is true')
+  assert.ok(textOf(w.cardByName('Northwind Brand')).includes('Deleting…'), 'card shows Deleting… while in flight')
+
+  // Flip canStart false ONLY while the true answer arrives (same mounted user/owner/epoch)
+  canStartNow = false
+  w.host.setProps({ ready: false })
+  await w.host.settle()
+  gate.resolve(true)
+  await w.host.settle()
+
+  assert.equal(w.cardByName('Northwind Brand'), undefined, 'true answer arriving while canStart is false must remove card')
+  assert.ok(w.cardByName('Boardroom Slate'), 'other saved theme stays intact')
+  assert.equal(w.statuses().some(s => textOf(s).includes('Deleting')), false, 'Deleting status banner clears on true answer')
+  assert.equal(w.alerts().length, 0, 'no error alert after true answer')
+  assert.ok(w.toast() && textOf(w.toast()) === 'Deleted', 'true answer arriving while canStart is false must announce exact "Deleted"')
+  assert.equal(flat(w.toast()).filter(el => el.type === 'button').length, 0, 'no Undo button on deletion')
+  assert.ok(textOf(w.host.tree).includes('New decks start with Corporate Light.'), 'default falls back to Corporate Light after confirmed removal')
+
+  // canStart returns to true right after arrival -> remaining library stays healthy
+  canStartNow = true
+  w.host.setProps({ ready: true })
+  await w.host.settle()
+  assert.equal(w.cardByName('Northwind Brand'), undefined, 'deleted card remains gone once canStart returns to true')
+  assert.ok(w.cardByName('Boardroom Slate'), 'remaining saved theme stays visible once canStart returns to true')
+  assert.deepEqual(w.calls.remove, ['th-1'], 'no duplicate remove requests sent')
+})
+
+// 6.5c ON (CA2-2509 §G): false delete answer arriving while canStart() is false ONLY during arrival keeps card with Retry
+await okAsync('135 ON (CA2-2509 §G): false answer with canStart false only while answer arrives keeps card and shows Retry', async () => {
+  const gateFail = deferred()
+  let attempt = 0
+  let canStartNow = true
+  const w = createThemesWorld({
+    env: { [FLAG_135]: 'true' },
+    isReadyFn: () => canStartNow,
+    removeImpl: async id => {
+      attempt += 1
+      if (attempt === 1) return gateFail.promise
+      w.serverSaved = w.serverSaved.filter(x => x.id !== id)
+      return true
+    },
+  })
+  await w.mountScreen()
+  w.cardByName('Northwind Brand').props.onClick(); await w.host.settle()
+  w.buttonByAria('More').props.onClick(); await w.host.settle()
+  w.buttonContaining('Delete').props.onClick(); await w.host.settle()
+  flat(w.dialog()).find(el => el.type === 'button' && textOf(el).trim() === 'Delete').props.onClick()
+  await w.host.settle()
+  assert.deepEqual(w.calls.remove, ['th-1'], 'delete request dispatched while canStart is true')
+  assert.ok(textOf(w.cardByName('Northwind Brand')).includes('Deleting…'), 'card shows Deleting… while in flight')
+
+  // Flip canStart false ONLY while the false answer arrives (same mounted user/owner/epoch)
+  canStartNow = false
+  w.host.setProps({ ready: false })
+  await w.host.settle()
+  gateFail.resolve(false)
+  await w.host.settle()
+
+  assert.ok(w.cardByName('Northwind Brand'), 'false answer arriving while canStart is false must keep card visible')
+  assert.equal(textOf(w.cardByName('Northwind Brand')).includes('Deleting…'), false, 'Deleting… subtitle clears on false answer')
+  assert.ok(textOf(w.cardByName('Northwind Brand')).includes('Your default'), 'default badge preserved when deletion fails')
+  assert.equal(w.statuses().some(s => textOf(s).includes('Deleting')), false, 'Deleting status banner clears on false answer')
+  assert.equal(w.toast(), undefined, 'false answer announces no Deleted toast')
+  assert.ok(w.alerts().some(a => textOf(a).includes('was not deleted')), 'false answer arriving while canStart is false must show failure alert')
+  const retryBtn = w.buttonByText('Retry')
+  assert.ok(retryBtn, 'false answer arriving while canStart is false must show Retry button')
+
+  // canStart returns to true right after arrival -> Retry succeeds and removes the card
+  canStartNow = true
+  w.host.setProps({ ready: true })
+  await w.host.settle()
+  w.buttonByText('Retry').props.onClick()
+  await w.host.settle()
+  assert.deepEqual(w.calls.remove, ['th-1', 'th-1'], 'Retry dispatches second remove request once canStart is true again')
+  assert.equal(w.cardByName('Northwind Brand'), undefined, 'card removed once Retry returns true')
+  assert.equal(w.alerts().length, 0, 'failure alert clears once Retry succeeds')
+  assert.ok(w.toast() && textOf(w.toast()) === 'Deleted', 'Retry true announces exact "Deleted"')
 })
 
 // 6.6 RED-FIRST #2 & ON: openInStudio never reads last session, preserves savedThemeId, presets open picker
