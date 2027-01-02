@@ -52,6 +52,7 @@ import {
 import { ADD_SLIDE_V2_REGENERATE_IDLE, reduceAddSlideV2Regenerate } from '@/lib/studio-add-slide-v2-regenerate'
 import { slidePanelEyebrow } from '@/lib/studio-panel-eyebrow'
 import { StudioPanelEyebrow } from '@/components/studio-panel-eyebrow'
+import { STUDIO_VERSION_HISTORY_V2_ENABLED, versionHistoryBridge } from '@/lib/studio-version-history-v2'
 import type { AddSlideStatus, AddSlideV2StatusSettings } from '@/lib/studio-add-slide-status'
 
 export interface AddSlideV2PanelProps<TTheme = unknown> {
@@ -124,6 +125,14 @@ export function AddSlideV2Panel<TTheme = unknown>({
   // nothing changed, which is what stops this settling.
   const [tracked, setTracked] = useState<{ jobId: string; status: AddSlideStatus | null } | null>(null)
   const [retrySent, setRetrySent] = useState<string | null>(null)
+  const [versionHistoryAvailable, setVersionHistoryAvailable] = useState(() =>
+    STUDIO_VERSION_HISTORY_V2_ENABLED ? versionHistoryBridge.isAvailable() : false,
+  )
+  useEffect(() => {
+    if (!STUDIO_VERSION_HISTORY_V2_ENABLED) return
+    setVersionHistoryAvailable(versionHistoryBridge.isAvailable())
+    return versionHistoryBridge.subscribe(() => setVersionHistoryAvailable(versionHistoryBridge.isAvailable()))
+  }, [])
   const addStatus = statusSettings && tracked ? statusSettings.read(tracked.jobId, tracked.status) : null
   if (tracked && addStatus !== tracked.status) setTracked({ jobId: tracked.jobId, status: addStatus })
   const ids = useId()
@@ -418,6 +427,12 @@ export function AddSlideV2Panel<TTheme = unknown>({
               {regenRun.status === 'ready' && target.slideNumber === runSlideNumber && (
                 <p className="asv2-queued asv2-regenerated" role="status">
                   {`Regenerated. The new slide replaced slide ${runSlideNumber}. `}
+                  {STUDIO_VERSION_HISTORY_V2_ENABLED && versionHistoryAvailable && (
+                    <>
+                      <button type="button" className="asv2-discard" disabled={disabled} onClick={() => { versionHistoryBridge.open() }}>Restore previous deck</button>
+                      {' · '}
+                    </>
+                  )}
                   <button type="button" className="asv2-discard" onClick={() => dispatchRegenRun({ type: 'dismiss' })}>Dismiss</button>
                 </p>
               )}
@@ -514,6 +529,12 @@ export function AddSlideV2Panel<TTheme = unknown>({
               <p className="asv2-queued asv2-status" role="status" data-add-slide-status="added">
                 {`Added as slide ${addStatus.slideNumber} · `}
                 <button type="button" className="asv2-discard" disabled={disabled} onClick={() => statusSettings?.goToSlide(addStatus.slideNumber - 1)}>Go to slide</button>
+                {STUDIO_VERSION_HISTORY_V2_ENABLED && versionHistoryAvailable && (
+                  <>
+                    {' · '}
+                    <button type="button" className="asv2-discard" disabled={disabled} onClick={() => { versionHistoryBridge.open() }}>Restore previous deck</button>
+                  </>
+                )}
               </p>
             )}
             {addStatus?.kind === 'failed' && (

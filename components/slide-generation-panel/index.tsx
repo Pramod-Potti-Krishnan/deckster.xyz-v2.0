@@ -47,6 +47,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { SlideLayoutType } from '@/types/elements'
 import { slidePanelEyebrow } from '@/lib/studio-panel-eyebrow'
 import { StudioPanelEyebrow } from '@/components/studio-panel-eyebrow'
+import { STUDIO_VERSION_HISTORY_V2_ENABLED, versionHistoryBridge } from '@/lib/studio-version-history-v2'
 import {
   AUTO_VALUE,
   SHAPE_OPTIONS,
@@ -247,6 +248,15 @@ export function SlideGenerationPanel({
   const [isGenerating, setIsGenerating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
+  const [canRestorePreviousDeck, setCanRestorePreviousDeck] = useState(false)
+  const [versionHistoryAvailable, setVersionHistoryAvailable] = useState(() =>
+    STUDIO_VERSION_HISTORY_V2_ENABLED ? versionHistoryBridge.isAvailable() : false,
+  )
+  useEffect(() => {
+    if (!STUDIO_VERSION_HISTORY_V2_ENABLED) return
+    setVersionHistoryAvailable(versionHistoryBridge.isAvailable())
+    return versionHistoryBridge.subscribe(() => setVersionHistoryAvailable(versionHistoryBridge.isAvailable()))
+  }, [])
   const [acceptedJobId, setAcceptedJobId] = useState<string | null>(null)
   const [needsInput, setNeedsInput] = useState<SlideComposeNeedsInputResult | null>(null)
   const [answers, setAnswers] = useState<Record<string, string>>({})
@@ -332,6 +342,7 @@ export function SlideGenerationPanel({
     setKeyMessage('')
     setError(null)
     setSuccessMessage(null)
+    setCanRestorePreviousDeck(false)
     setAcceptedJobId(null)
     setNeedsInput(null)
     setAnswers({})
@@ -368,10 +379,12 @@ export function SlideGenerationPanel({
     if (jobEvent.status === 'built') {
       setError(null)
       setSuccessMessage(jobEvent.message || 'Slide built.')
+      setCanRestorePreviousDeck(true)
       return
     }
     if (jobEvent.status === 'error') {
       setSuccessMessage(null)
+      setCanRestorePreviousDeck(false)
       setError(jobEvent.message || 'Slide generation failed.')
     }
   }, [acceptedJobId, jobEvent])
@@ -448,6 +461,7 @@ export function SlideGenerationPanel({
     setHeroBackground('solid_dark')
     setError(null)
     setSuccessMessage(null)
+    setCanRestorePreviousDeck(false)
     setAcceptedJobId(null)
   }
 
@@ -465,6 +479,7 @@ export function SlideGenerationPanel({
     }
     setError(null)
     setSuccessMessage(null)
+    setCanRestorePreviousDeck(false)
   }
 
   function handleShapeChange(value: OptionalChoice<ShapeSubtype>) {
@@ -480,6 +495,7 @@ export function SlideGenerationPanel({
     }
     setError(null)
     setSuccessMessage(null)
+    setCanRestorePreviousDeck(false)
   }
 
   // Studio keeps a pending request attached to its original draft/context.
@@ -618,6 +634,7 @@ export function SlideGenerationPanel({
 
     setError(null)
     setSuccessMessage(null)
+    setCanRestorePreviousDeck(false)
     setAcceptedJobId(null)
 
     if (!enabled) {
@@ -710,6 +727,7 @@ export function SlideGenerationPanel({
               ? `Refining slide ${refineSlideNumber} in the background.`
               : `Building slide ${data.target_index + 1} in the background.`
             )
+            setCanRestorePreviousDeck(false)
             setAcceptedJobId(data.job_id)
           }
           onAccepted?.({
@@ -766,6 +784,7 @@ export function SlideGenerationPanel({
           setPrompt('')
           setKeyMessage('')
           setSuccessMessage(isRefineMode ? `Updated slide ${data.slide_index + 1}.` : `Built slide ${data.slide_index + 1}.`)
+          setCanRestorePreviousDeck(true)
         }
         if (studioPanel) onBuilt(data, { proof: selectionProof, draftStillCurrent })
         else onBuilt(data)
@@ -901,6 +920,7 @@ export function SlideGenerationPanel({
             setNeedsInput(null)
             setError(null)
             setSuccessMessage(null)
+            setCanRestorePreviousDeck(false)
             setAcceptedJobId(null)
           }}
           mandatoryConfig={null}
@@ -924,6 +944,15 @@ export function SlideGenerationPanel({
           <div data-studio-slide-generation-part={process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' ? 'result' : undefined} role={process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' ? 'status' : undefined} className="mx-3 mb-2 flex items-center gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-xs text-emerald-700">
             <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
             <span>{successMessage}</span>
+            {STUDIO_VERSION_HISTORY_V2_ENABLED && canRestorePreviousDeck && versionHistoryAvailable && (
+              <button
+                type="button"
+                onClick={() => { versionHistoryBridge.open() }}
+                className="ml-auto flex-shrink-0 font-medium underline underline-offset-2 hover:text-emerald-900"
+              >
+                Restore previous deck
+              </button>
+            )}
           </div>
         )}
 

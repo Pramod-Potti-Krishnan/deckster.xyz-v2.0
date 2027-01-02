@@ -30,6 +30,7 @@ import {
   stripNotesSaveV2055Idempotent,
 } from './studio-055-notes-save-v2-strip.mjs'
 import { stripVersionCheck060R2Notice } from './studio-060-version-check-strip.mjs'
+import { stripSafeRefine062Later } from './studio-062-safe-refine-strip.mjs'
 
 const releaseNetwork = installLoopbackOnlyNetworkGuard(net, dns)
 
@@ -3652,7 +3653,7 @@ await check('studio-055-notes-save-v2-strip.mjs restores presentation-viewer.tsx
       encoding: 'utf8',
       maxBuffer: 1 << 26,
     })
-    const peeled = stripNotesSaveV2055(rel, stripVersionCheck060R2Notice(rel, cur))
+    const peeled = stripNotesSaveV2055(rel, stripVersionCheck060R2Notice(rel, stripSafeRefine062Later(rel, cur)))
     assert.equal(peeled, base, `${rel} must recover e3b918cf byte-for-byte`)
     assert.equal(stripNotesSaveV2055Idempotent(rel, peeled), base, `${rel} strip must be idempotent`)
     const pairs = NOTES_SAVE_V2_055_PAIRS[rel]

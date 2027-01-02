@@ -159,6 +159,7 @@ function ssrPanel(source, libs, props) {
     'lucide-react': { Layout: icon('layout'), Plus: icon('plus'), RefreshCw: icon('refresh'), Sparkles: icon('sparkles'), Square: icon('square'), X: icon('x') },
     '@/lib/utils': { cn: (...a) => a.filter(Boolean).join(' ') }, '@/lib/theme-builder': { FALLBACK_THEME_PRESETS: [] },
     '@/lib/studio-add-slide-v2': libs.add, '@/lib/studio-add-slide-v2-regenerate': libs.regenerate,
+    '@/lib/studio-version-history-v2': libs.versionHistoryV2,
     '@/lib/studio-panel-eyebrow': { slidePanelEyebrow: () => ({ label: '', detail: '' }) }, '@/components/studio-panel-eyebrow': { StudioPanelEyebrow: () => null }, // PASS2B G29: off here
     '@/components/builder/studio-panels.css': {}, './studio-add-slide-v2.css': {},
   } })

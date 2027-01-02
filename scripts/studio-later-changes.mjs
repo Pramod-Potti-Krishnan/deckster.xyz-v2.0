@@ -209,6 +209,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-block-a-strip.mjs')).BLOCK_A_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Block A Studio join (001/002/003/004/005/009/010/012/013)
   ...(await import('./studio-join3-strip.mjs')).JOIN3_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Studio join-3 (020/028/036/052/054/056/060/070/074/075/111/112/116/118/119/139)
   ...(await import('./studio-055-notes-save-v2-strip.mjs')).NOTES_SAVE_V2_055_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 055 V2 notes save (NEXT_PUBLIC_STUDIO_NOTES_SAVE_V2_ENABLED)
+  ...(await import('./studio-062-safe-refine-strip.mjs')).SAFE_REFINE_062_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 062 safe refine Studio half (NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2)
   // one line per later change, above this comment
 ])
 
@@ -512,6 +513,7 @@ export const LATER_STRIPS = [
   (await import('./studio-046-brand-owner-strip.mjs')).undo046BrandOwner, // LATER-CHANGE: BUILD-LEAD, Piece 046 chosen theme brand owner (DIRECTOR_SELECTED_BRAND_ENABLED)
   (await import('./studio-118-upload-formats-strip.mjs')).undo118UploadFormats, // LATER-CHANGE: BUILD-LEAD, Piece 118 upload formats (NEXT_PUBLIC_STUDIO_UPLOAD_FORMATS_NARROW)
   (await import('./studio-060-version-check-strip.mjs')).stripVersionCheck060D2Idempotent, // LATER-CHANGE: BUILD-LEAD, Piece 060 CA2-2564 §D.2 pendingDraftRetained
+  (await import('./studio-062-safe-refine-strip.mjs')).stripSafeRefine062Later, // LATER-CHANGE: BUILD-LEAD, Piece 062 safe refine Studio half (NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2)
   (await import('./studio-055-notes-save-v2-strip.mjs')).stripNotesSaveV2055Idempotent, // LATER-CHANGE: BUILD-LEAD, Piece 055 V2 notes save (NEXT_PUBLIC_STUDIO_NOTES_SAVE_V2_ENABLED)
   (await import('./studio-join3-strip.mjs')).stripJoinStudio3, // LATER-CHANGE: BUILD-LEAD, Studio join-3 (020/028/036/052/054/056/060/070/074/075/111/112/116/118/119/139)
   (await import('./studio-054-build-guard-strip.mjs')).stripBuildGuard054Later, // LATER-CHANGE: BUILD-LEAD, Piece 054 build guard (NEXT_PUBLIC_STUDIO_BUILD_GUARD_ENABLED)
