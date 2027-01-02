@@ -1484,13 +1484,17 @@ async function checkStripAndMutants() {
   assert.ok(fs.existsSync(stripPath), 'scripts/studio-051-real-limit-strip.mjs exists')
   const mod = await import('./studio-051-real-limit-strip.mjs')
   const registry = await import('./studio-later-changes.mjs')
+  const mod076 = fs.existsSync(path.join(ROOT, 'scripts/studio-076-spendable-credits-strip.mjs'))
+    ? await import('./studio-076-spendable-credits-strip.mjs')
+    : null
 
   assert.equal(mod.REAL_LIMIT_051_BASE_COMMIT, BASE_COMMIT)
   assert.equal(mod.stripRealLimit051Later.stripFirst, true, 'stripRealLimit051Later has stripFirst=true')
   assert.ok(registry.LATER_STRIPS.includes(mod.stripRealLimit051Later), 'registered in LATER_STRIPS')
 
   for (const rel of mod.REAL_LIMIT_051_FILES) {
-    const head = readHead(rel)
+    const headRaw = readHead(rel)
+    const head = mod076 ? mod076.stripSpendableCredits076Later(rel, headRaw) : headRaw
     const base = readBase(rel)
     assert.notEqual(head, base, `${rel} is actually modified`)
     const restored = mod.stripRealLimit051(rel, head)

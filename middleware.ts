@@ -69,6 +69,11 @@ export default function middleware(req: NextRequestWithAuth, event: NextFetchEve
   if (pathname === "/admin" || pathname.startsWith("/admin/")) {
     return adminGuarded(req, event)
   }
+  if (pathname === "/usage" || pathname.startsWith("/usage/")) {
+    return typeof process !== "undefined" && process.env.NEXT_PUBLIC_STUDIO_USAGE_PAGE === "true"
+      ? guarded(req, event)
+      : NextResponse.next()
+  }
   return guarded(req, event)
 }
 
@@ -79,6 +84,7 @@ export const config = {
     "/studio/:path*",
     "/knowledge/:path*",
     "/billing/:path*",
+    "/usage/:path*",
     "/settings/:path*",
     "/redeem",
     "/admin/:path*",

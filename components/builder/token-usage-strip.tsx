@@ -1,9 +1,16 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Coins, AlertTriangle, Plus } from "lucide-react"
 import type { TokenUsagePayload } from "@/hooks/use-deckster-websocket-v2"
 import type { QuotaState } from "@/hooks/use-quota"
+import {
+  formatCreditsWithUnit,
+  isStudioUsagePageOn,
+  spendableCreditsView,
+  spendableRefusalHeadline,
+  type SpendableQuotaInput,
+} from "@/lib/studio-billing-usage"
 import { cn } from "@/lib/utils"
 import "@/components/builder/studio-usage-topup.css"
 
@@ -33,6 +40,7 @@ function formatResetIn(iso: string | undefined): string {
 }
 
 export function TokenUsageStrip({ tokenUsage, quota, onTopUp, displayMode = "all" }: TokenUsageStripProps) {
+  const usagePageOn = isStudioUsagePageOn()
   const studioShell = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === "true"
   const sessionTotal = tokenUsage?.session?.total_tokens ?? 0
   const turnTotal = tokenUsage?.turn?.total_tokens ?? 0
@@ -58,9 +66,48 @@ export function TokenUsageStrip({ tokenUsage, quota, onTopUp, displayMode = "all
   // Animated session counter
   const [displayTotal, setDisplayTotal] = useState(sessionTotal)
   const [showDelta, setShowDelta] = useState(false)
+  const [fetchedQuota, setFetchedQuota] = useState<SpendableQuotaInput | null>(null)
+  const [fetchedLoading, setFetchedLoading] = useState(false)
+  const [fetchedFailed, setFetchedFailed] = useState(false)
   const animationFrameRef = useRef<number | null>(null)
   const hideDeltaTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const displayTotalRef = useRef(sessionTotal)
+  const mountedRef = useRef(true)
+
+  const loadQuotaFallback = useCallback(async () => {
+    setFetchedLoading(true)
+    setFetchedFailed(false)
+    try {
+      const res = await fetch("/api/usage/quota", { cache: "no-store" })
+      if (!mountedRef.current) return
+      if (!res.ok) {
+        setFetchedQuota(null)
+        setFetchedFailed(true)
+        setFetchedLoading(false)
+        return
+      }
+      const data = (await res.json()) as SpendableQuotaInput | null
+      if (!mountedRef.current) return
+      setFetchedQuota(data)
+      setFetchedFailed(!spendableCreditsView(data))
+      setFetchedLoading(false)
+    } catch {
+      if (!mountedRef.current) return
+      setFetchedQuota(null)
+      setFetchedFailed(true)
+      setFetchedLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    if (usagePageOn && quota === undefined) {
+      void loadQuotaFallback()
+    }
+    return () => {
+      mountedRef.current = false
+    }
+  }, [usagePageOn, quota, loadQuotaFallback])
 
   useEffect(() => {
     displayTotalRef.current = displayTotal
@@ -118,6 +165,122 @@ export function TokenUsageStrip({ tokenUsage, quota, onTopUp, displayMode = "all
       }
     }
   }, [tokenUsage?.action_type, sessionTotal, turnTotal])
+
+  if (usagePageOn) {
+    const effectiveStatus = quota !== undefined ? quota.status : fetchedQuota
+    const effectiveLoading = quota !== undefined ? quota.isLoading : fetchedLoading
+    const missingReceipt = Boolean(quota?.missingReceipt)
+    const creditView = !effectiveLoading && !(quota === undefined && fetchedFailed)
+      ? spendableCreditsView(effectiveStatus, { missingReceipt })
+      : null
+    const isUnavailable = !effectiveLoading && (!creditView || missingReceipt)
+    const handleRetry = () => {
+      if (quota !== undefined) {
+        void quota.refetch()
+      } else {
+        void loadQuotaFallback()
+      }
+    }
+
+    const showCreditWarning = Boolean(
+      creditView && (creditView.blocked || (creditView.runningOnWallet && creditView.hasAllowanceCap) || creditView.nearLimit),
+    )
+
+    if (studioShell && displayMode === "warning") {
+      if (effectiveLoading) return null
+      if (!isUnavailable && !showCreditWarning) return null
+    }
+
+    return (
+      <div
+        className="border-b border-gray-100 bg-white dark:border-slate-800 dark:bg-slate-900"
+        data-studio-token-usage={studioShell ? "true" : undefined}
+        data-studio-token-mode={studioShell ? displayMode : undefined}
+        data-studio-credits-strip="true"
+      >
+        {isUnavailable ? (
+          <div
+            className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] font-medium bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-400"
+            role="status"
+            data-testid="builder-usage-unavailable"
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <AlertTriangle className="h-3 w-3 shrink-0" />
+              <span>Usage unavailable</span>
+            </div>
+            <button
+              type="button"
+              onClick={handleRetry}
+              className="shrink-0 rounded border border-current px-2 py-0.5 text-[10px] font-semibold hover:opacity-80"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <>
+            {(!studioShell || displayMode !== "warning") && creditView && (
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 text-[11px]"
+                data-studio-token-counter={studioShell ? "true" : undefined}
+              >
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                  <Coins className="h-3 w-3 shrink-0 text-gray-400 dark:text-slate-500" />
+                  {creditView.hasAllowanceCap && (
+                    <span className="tabular-nums text-gray-600 dark:text-slate-300" data-testid="builder-plan-credits">
+                      Plan credits left: {formatCreditsWithUnit(creditView.allowanceRemainingCents)}
+                    </span>
+                  )}
+                  <span className="tabular-nums text-gray-600 dark:text-slate-300" data-testid="builder-wallet-credits">
+                    Top-up credits: {formatCreditsWithUnit(creditView.walletCents)}
+                  </span>
+                </div>
+                {creditView.hasAllowanceCap && creditView.resetLabel && (
+                  <span className="text-[10px] text-gray-400 dark:text-slate-500" data-testid="builder-credits-reset">
+                    {creditView.resetLabel}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {showCreditWarning && creditView && (!studioShell || displayMode !== "counter") && (
+              <div
+                data-studio-token-warning={studioShell ? (creditView.blocked ? "hard" : "near-or-reserve") : undefined}
+                data-refusal-reason={creditView.refusalReason ?? undefined}
+                role="status"
+                className={cn(
+                  "flex items-center justify-between gap-2 px-3 py-1.5 text-[11px] font-medium",
+                  creditView.blocked
+                    ? "bg-red-50 text-red-700 dark:bg-red-950/30 dark:text-red-400"
+                    : "bg-amber-50 text-amber-700 dark:bg-amber-950/30 dark:text-amber-400",
+                )}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <AlertTriangle className="h-3 w-3 shrink-0" />
+                  <span className="truncate">
+                    {creditView.blocked
+                      ? spendableRefusalHeadline(creditView)
+                      : creditView.runningOnWallet && creditView.hasAllowanceCap
+                        ? `Using top-up credits (${formatCreditsWithUnit(creditView.walletCents)} left)${creditView.resetLabel ? ` — ${creditView.resetLabel}` : ""}`
+                        : `Approaching plan limit — ${formatCreditsWithUnit(creditView.allowanceRemainingCents)} left${creditView.resetLabel ? ` (${creditView.resetLabel})` : ""}`}
+                  </span>
+                </div>
+                {onTopUp && !creditView.runningOnWallet && (
+                  <button
+                    type="button"
+                    onClick={onTopUp}
+                    className="flex shrink-0 items-center gap-1 rounded-full bg-purple-600 px-2 py-0.5 text-[10px] font-semibold text-white transition-colors hover:bg-purple-700"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Top up
+                  </button>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    )
+  }
 
   // Preserve hook order even when the native warning-only leaf has nothing to show.
   if (studioShell && displayMode === "warning" && !showWarning) return null

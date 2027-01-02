@@ -36,6 +36,13 @@ import { cn } from "@/lib/utils"
 import { StudioNavigationHint } from "@/components/layout/studio-navigation-hint"
 import { StudioProfileMenuP2 } from "@/components/user-profile-menu-p2"
 import { STUDIO_P2_POLISH_ENABLED } from "@/lib/studio-p2-polish"
+import {
+  formatCreditsWithUnit,
+  isStudioUsagePageOn,
+  refusalCopy,
+  spendableCreditsView,
+  type SpendableQuotaInput,
+} from "@/lib/studio-billing-usage"
 import "./user-profile-studio-v4.css"
 import { studioPhoneMenuCloseFocus } from "@/lib/studio-phone-polish" // PHONE-POLISH
 
@@ -43,13 +50,15 @@ import { studioPhoneMenuCloseFocus } from "@/lib/studio-phone-polish" // PHONE-P
 // Inline quota bar — shows daily + weekly remaining % as thin progress bars
 // ---------------------------------------------------------------------------
 
-interface QuotaSnapshot {
+interface QuotaSnapshot extends SpendableQuotaInput {
+  tier?: string
   tierLabel: string
-  remainingPct: { daily: number; weekly: number }
-  flags: { dailyNear: boolean; dailyAt: boolean; weeklyNear: boolean; weeklyAt: boolean }
-  resetAt?: { daily: string; weekly: string }
-  caps?: { dailyCents: number; weeklyCents: number }
-  spent?: { dailyCents: number; weeklyCents: number }
+  remainingPct: { daily: number; weekly: number; monthly?: number }
+  flags: { dailyNear: boolean; dailyAt: boolean; weeklyNear: boolean; weeklyAt: boolean; monthlyNear?: boolean; monthlyAt?: boolean }
+  walletBalanceCents?: number
+  resetAt?: { daily: string; weekly: string; monthly?: string }
+  caps?: { dailyCents: number; weeklyCents: number; monthlyCents?: number }
+  spent?: { dailyCents: number; weeklyCents: number; monthlyCents?: number }
 }
 
 function formatResetTime(isoString: string): string {
@@ -119,6 +128,116 @@ function UsageRemaining({ data, isExpanded, onToggle }: { data: QuotaSnapshot; i
   )
 }
 
+function UsageRemainingCredits({
+  data,
+  failed,
+  isExpanded,
+  onToggle,
+  onRetry,
+  onNavigate,
+}: {
+  data: QuotaSnapshot | null
+  failed: boolean
+  isExpanded: boolean
+  onToggle: () => void
+  onRetry: () => void
+  onNavigate: (path: string) => void
+}) {
+  const creditView = !failed && data ? spendableCreditsView(data) : null
+  if (failed || (data && !creditView)) {
+    return (
+      <div className="px-2 py-1.5 text-sm" data-testid="account-menu-usage-unavailable" role="status">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-muted-foreground">Usage unavailable</span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
+              onRetry()
+            }}
+            className="rounded border px-2 py-0.5 text-xs font-medium hover:bg-accent"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    )
+  }
+  if (!creditView) return null
+  const remainingPct = creditView.allowanceRemainingFraction !== null ? Math.round(creditView.allowanceRemainingFraction * 100) : 0
+  return (
+    <div>
+      <button
+        data-studio-v4-profile-role="usage"
+        onClick={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          onToggle()
+        }}
+        className="flex w-full items-center gap-2 px-2 py-1.5 text-sm hover:bg-accent hover:text-accent-foreground rounded-sm cursor-pointer"
+      >
+        <Clock className="h-4 w-4 text-muted-foreground" />
+        <span>Usage remaining</span>
+        <span className="ml-auto">
+          {isExpanded ? <ChevronDown className="h-4 w-4 text-muted-foreground" /> : <ChevronRight className="h-4 w-4 text-muted-foreground" />}
+        </span>
+      </button>
+      {isExpanded && (
+        <div className="pl-8 pr-3 pb-1 space-y-1.5">
+          {creditView.hasAllowanceCap && (
+            <div>
+              <div className="flex items-center justify-between py-1 text-xs">
+                <span className="text-muted-foreground">Plan credits left</span>
+                <span className="tabular-nums font-medium">{formatCreditsWithUnit(creditView.allowanceRemainingCents)}</span>
+              </div>
+              <div
+                className="h-1.5 rounded bg-muted overflow-hidden"
+                role="progressbar"
+                aria-label="Plan credits left"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={remainingPct}
+              >
+                <div className="h-full bg-primary" style={{ width: `${remainingPct}%` }} />
+              </div>
+              {creditView.resetLabel && <p className="mt-0.5 text-[11px] text-muted-foreground">{creditView.resetLabel}</p>}
+            </div>
+          )}
+          <div className="flex items-center justify-between py-1 text-xs">
+            <span className="text-muted-foreground">Top-up credits</span>
+            <span className="tabular-nums font-medium">{formatCreditsWithUnit(creditView.walletCents)}</span>
+          </div>
+          {creditView.blocked && creditView.refusalKind && (
+            <p className="text-xs text-destructive" data-refusal-reason={creditView.refusalReason ?? undefined}>
+              {refusalCopy(creditView.refusalKind, creditView.tier).title}
+            </p>
+          )}
+          <a
+            href="/usage"
+            onClick={(e) => {
+              e.preventDefault()
+              onNavigate("/usage")
+            }}
+            className="flex items-center justify-between py-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
+          >
+            <span>View usage</span>
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+          <a
+            data-studio-v4-profile-role="upgrade"
+            href="/billing"
+            className="flex items-center justify-between py-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
+          >
+            <span>Upgrade for more usage</span>
+            <ExternalLink className="h-3.5 w-3.5" />
+          </a>
+        </div>
+      )}
+    </div>
+  )
+}
+
 // ---------------------------------------------------------------------------
 // Main component
 // ---------------------------------------------------------------------------
@@ -136,6 +255,7 @@ export function UserProfileMenu({ studioLabels = false, studioPalette = false, s
   // NEXT_PUBLIC_STUDIO_P2_POLISH (PP-6): the last quota read failed. Only set with the flag on, so the capacity card can say "Usage unavailable" instead of silently not being there.
   const [quotaFailed, setQuotaFailed] = useState(false)
   const [isUsageExpanded, setIsUsageExpanded] = useState(false)
+  const usagePageOn = isStudioUsagePageOn()
   const studioProfile = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && studioPalette
   // PASS2 PRO-02/03/04/05/06/07/08/10 (NEXT_PUBLIC_STUDIO_P2_PROFILE_MENU, default off, only where the Studio account presentation is on): the mockup's menu body.
   const p2Menu = studioProfile && process.env.NEXT_PUBLIC_STUDIO_P2_PROFILE_MENU === 'true'
@@ -144,24 +264,44 @@ export function UserProfileMenu({ studioLabels = false, studioPalette = false, s
   // Fetch quota when dropdown opens (lightweight GET, cached by React state)
   const fetchQuota = useCallback(async () => {
     try {
-      const res = await fetch("/api/usage/quota")
+      const res = usagePageOn ? await fetch("/api/usage/quota", { cache: "no-store" }) : await fetch("/api/usage/quota")
       if (res.ok) {
         const data = await res.json()
-        setQuota({
-          tierLabel: data.tierLabel,
-          remainingPct: data.remainingPct,
-          flags: data.flags,
-          resetAt: data.resetAt,
-          caps: data.caps,
-          spent: data.spent,
-        })
-        if (STUDIO_P2_POLISH_ENABLED) setQuotaFailed(false)
+        if (usagePageOn) {
+          setQuota({
+            tier: data.tier,
+            tierLabel: data.tierLabel,
+            remainingPct: data.remainingPct,
+            flags: data.flags,
+            walletBalanceCents: data.walletBalanceCents,
+            resetAt: data.resetAt,
+            caps: data.caps,
+            spent: data.spent,
+          })
+          setQuotaFailed(false)
+        } else {
+          setQuota({
+            tierLabel: data.tierLabel,
+            remainingPct: data.remainingPct,
+            flags: data.flags,
+            resetAt: data.resetAt,
+            caps: data.caps,
+            spent: data.spent,
+          })
+          if (STUDIO_P2_POLISH_ENABLED) setQuotaFailed(false)
+        }
+      } else if (usagePageOn) {
+        setQuota(null)
+        setQuotaFailed(true)
       } else if (STUDIO_P2_POLISH_ENABLED) setQuotaFailed(true)
     } catch {
       // Non-fatal — dropdown still works without bars
-      if (STUDIO_P2_POLISH_ENABLED) setQuotaFailed(true)
+      if (usagePageOn) {
+        setQuota(null)
+        setQuotaFailed(true)
+      } else if (STUDIO_P2_POLISH_ENABLED) setQuotaFailed(true)
     }
-  }, [])
+  }, [usagePageOn])
 
   useEffect(() => {
     if (isOpen) fetchQuota()
@@ -217,7 +357,7 @@ export function UserProfileMenu({ studioLabels = false, studioPalette = false, s
           </Button>
         </DropdownMenuTrigger>
       </StudioNavigationHint>
-      {p2Menu ? <StudioProfileMenuP2 name={user.name} email={user.email} image={user.image} initials={userInitials} tierLabel={quota?.tierLabel} sessionTier={user.tier} quotaFailed={quotaFailed} sessionUsage={sessionUsage} quota={quota} theme={theme} onTheme={setTheme} onNavigate={handleNavigation} onAbout={() => { setIsOpen(false); setAboutOpen(true) }} onLogout={handleLogout} {...(versionHistoryRow ? { versionHistoryRow /* VERSION-HISTORY-V2 */ } : {})} {...(menuCloseFocus ? { onCloseAutoFocus: menuCloseFocus } : {}) /* PHONE-POLISH */} /> : (
+      {p2Menu ? <StudioProfileMenuP2 name={user.name} email={user.email} image={user.image} initials={userInitials} tierLabel={quota?.tierLabel} sessionTier={user.tier} quotaFailed={quotaFailed} sessionUsage={sessionUsage} quota={quota} theme={theme} onTheme={setTheme} onNavigate={handleNavigation} onAbout={() => { setIsOpen(false); setAboutOpen(true) }} onLogout={handleLogout} {...(usagePageOn ? { onRetryQuota: fetchQuota } : {})} {...(versionHistoryRow ? { versionHistoryRow /* VERSION-HISTORY-V2 */ } : {})} {...(menuCloseFocus ? { onCloseAutoFocus: menuCloseFocus } : {}) /* PHONE-POLISH */} /> : (
       <DropdownMenuContent data-studio-v4-profile={studioPalette ? "true" : undefined} data-studio-profile-fidelity={studioProfile ? "true" : undefined} side={studioProfile ? "right" : undefined} sideOffset={studioProfile ? 8 : undefined} align="end" className="w-64" {...(menuCloseFocus ? { onCloseAutoFocus: menuCloseFocus } : {}) /* PHONE-POLISH */}>
         <DropdownMenuLabel data-studio-profile-identity={studioProfile ? "true" : undefined} className="font-normal">
           <div className="flex flex-col space-y-1">
@@ -256,6 +396,12 @@ export function UserProfileMenu({ studioLabels = false, studioPalette = false, s
           <Settings className="mr-2 h-4 w-4" />
           <span>Settings</span>
         </DropdownMenuItem>
+        {usagePageOn && (
+          <DropdownMenuItem data-studio-v4-profile-role="item" data-testid="account-menu-usage-link" onClick={() => handleNavigation("/usage")}>
+            <Clock className="mr-2 h-4 w-4" />
+            <span>Usage</span>
+          </DropdownMenuItem>
+        )}
         {versionHistoryRow}{/* VERSION-HISTORY-V2: null with the flag off, so no node */}
 
         <DropdownMenuItem data-studio-v4-profile-role="item" onClick={toggleTheme}>
@@ -279,11 +425,30 @@ export function UserProfileMenu({ studioLabels = false, studioPalette = false, s
 
         {process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true' && <DropdownMenuItem data-studio-v4-profile-role="item" onSelect={event => { event.preventDefault(); setIsOpen(false); setAboutOpen(true) }}><Info className="mr-2 h-4 w-4" /><span>About Studio</span></DropdownMenuItem>}
 
-        {quota && (
-          <>
-            <DropdownMenuSeparator data-studio-v4-profile-role="separator" />
-            <UsageRemaining data={quota} isExpanded={isUsageExpanded} onToggle={() => setIsUsageExpanded(v => !v)} />
-          </>
+        {usagePageOn ? (
+          (quota || quotaFailed) && (
+            <>
+              <DropdownMenuSeparator data-studio-v4-profile-role="separator" />
+              <UsageRemainingCredits
+                data={quota}
+                failed={quotaFailed}
+                isExpanded={isUsageExpanded}
+                onToggle={() => setIsUsageExpanded(v => !v)}
+                onRetry={() => {
+                  setIsUsageExpanded(true)
+                  void fetchQuota()
+                }}
+                onNavigate={handleNavigation}
+              />
+            </>
+          )
+        ) : (
+          quota && (
+            <>
+              <DropdownMenuSeparator data-studio-v4-profile-role="separator" />
+              <UsageRemaining data={quota} isExpanded={isUsageExpanded} onToggle={() => setIsUsageExpanded(v => !v)} />
+            </>
+          )
         )}
 
         <DropdownMenuSeparator data-studio-v4-profile-role="separator" />

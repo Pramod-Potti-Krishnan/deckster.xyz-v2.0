@@ -25,6 +25,13 @@ import {
   type StudioQuotaForMeters,
 } from "@/lib/studio-profile-menu"
 import { polishTierLabel, polishUsageState, POLISH_USAGE_UNAVAILABLE, STUDIO_P2_POLISH_ATTR, STUDIO_P2_POLISH_ENABLED } from "@/lib/studio-p2-polish"
+import {
+  formatCreditsWithUnit,
+  isStudioUsagePageOn,
+  refusalCopy,
+  spendableCreditsView,
+  type SpendableQuotaInput,
+} from "@/lib/studio-billing-usage"
 import "./user-profile-menu-p2.css"
 
 // PASS2 PRO-02/03/04/05/06/07/08/10 (NEXT_PUBLIC_STUDIO_P2_PROFILE_MENU, default off): the Studio account menu as the accepted v4 mockup has it.
@@ -53,7 +60,9 @@ export interface StudioProfileMenuP2Props {
   quotaFailed?: boolean
   sessionUsage?: ReactNode
   /** The quota read the menu already makes on open; the usage card appears once it returns (and has a readable share). */
-  quota?: StudioQuotaForMeters | null
+  quota?: (StudioQuotaForMeters & SpendableQuotaInput) | null
+  /** Optional retry handler when NEXT_PUBLIC_STUDIO_USAGE_PAGE is "true". */
+  onRetryQuota?: () => void | Promise<void>
   /** The stored next-themes value. */
   theme?: string
   onTheme: (next: StudioAppearance) => void
@@ -65,7 +74,87 @@ export interface StudioProfileMenuP2Props {
 }
 
 /** PRO-03: the mockup's capacity card with the real daily and weekly shares, always open (no disclosure). */
-function usageCard(quota: StudioQuotaForMeters | null | undefined, onNavigate: (path: string) => void, failed?: boolean) {
+function usageCard(
+  quota: (StudioQuotaForMeters & SpendableQuotaInput) | null | undefined,
+  onNavigate: (path: string) => void,
+  failed?: boolean,
+  onRetryQuota?: () => void | Promise<void>,
+) {
+  if (isStudioUsagePageOn()) {
+    const creditView = !failed && quota ? spendableCreditsView(quota) : null
+    if (failed || (quota && !creditView)) {
+      return (
+        <div
+          data-studio-p2-usage="true"
+          data-studio-p2-usage-unavailable="true"
+          {...(STUDIO_P2_POLISH_ENABLED ? { [STUDIO_P2_POLISH_ATTR]: "true" } : {})}
+          role="group"
+          aria-label={STUDIO_USAGE_WORDS.title}
+        >
+          <p data-studio-p2-usage-title="true">{STUDIO_USAGE_WORDS.title}</p>
+          <div data-studio-p2-usage-unavailable-line="true" role="status">
+            <strong>Usage unavailable</strong>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                void onRetryQuota?.()
+              }}
+              className="mt-1 inline-flex w-fit rounded border px-2 py-0.5 text-[10px] font-medium hover:bg-accent"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )
+    }
+    if (!creditView) return null
+    const remainingPct = creditView.allowanceRemainingFraction !== null ? Math.round(creditView.allowanceRemainingFraction * 100) : 0
+    return (
+      <div data-studio-p2-usage="true" role="group" aria-label={STUDIO_USAGE_WORDS.title}>
+        <p data-studio-p2-usage-title="true">{STUDIO_USAGE_WORDS.title}</p>
+        {creditView.hasAllowanceCap && (
+          <div data-studio-p2-meter="allowance">
+            <div data-studio-p2-meter-head="true">
+              <span>Plan credits left</span>
+              <span>{formatCreditsWithUnit(creditView.allowanceRemainingCents)}</span>
+            </div>
+            <div
+              data-studio-p2-meter-bar="true"
+              role="progressbar"
+              aria-label="Plan credits left"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={remainingPct}
+            >
+              <i style={{ width: `${remainingPct}%` }} />
+            </div>
+            {creditView.resetLabel && <small>{creditView.resetLabel}</small>}
+          </div>
+        )}
+        <div data-studio-p2-meter="wallet">
+          <div data-studio-p2-meter-head="true">
+            <span>Top-up credits</span>
+            <span>{formatCreditsWithUnit(creditView.walletCents)}</span>
+          </div>
+        </div>
+        {creditView.blocked && creditView.refusalKind && (
+          <small data-refusal-reason={creditView.refusalReason ?? undefined}>
+            {refusalCopy(creditView.refusalKind, creditView.tier).title}
+          </small>
+        )}
+        <DropdownMenuItem data-studio-v4-profile-role="item" data-studio-p2-row="usage" data-studio-p2-upgrade="true" onClick={() => onNavigate("/usage")}>
+          <span>View usage</span>
+          <ChevronRight data-studio-p2-chevron="true" />
+        </DropdownMenuItem>
+        <DropdownMenuItem data-studio-v4-profile-role="upgrade" data-studio-p2-upgrade="true" onClick={() => onNavigate(STUDIO_USAGE_WORDS.upgradeHref)}>
+          <span>{STUDIO_USAGE_WORDS.upgrade}</span>
+          <ChevronRight data-studio-p2-chevron="true" />
+        </DropdownMenuItem>
+      </div>
+    )
+  }
   const meters = studioUsageMeters(quota)
   if (STUDIO_P2_POLISH_ENABLED && polishUsageState({ meters: meters.length, hasQuota: Boolean(quota), failed: Boolean(failed) }) === "unavailable") {
     // PP-6: a read that failed (or had no readable share) is said, not left as a card that is simply not there.
@@ -100,7 +189,8 @@ function usageCard(quota: StudioQuotaForMeters | null | undefined, onNavigate: (
   )
 }
 
-export function StudioProfileMenuP2({ name, email, image, initials, tierLabel, sessionTier, quotaFailed, sessionUsage, quota, theme, onTheme, onNavigate, onAbout, onLogout, versionHistoryRow, onCloseAutoFocus /* PHONE-POLISH */ }: StudioProfileMenuP2Props) { // VERSION-HISTORY-V2
+export function StudioProfileMenuP2({ name, email, image, initials, tierLabel, sessionTier, quotaFailed, sessionUsage, quota, onRetryQuota, theme, onTheme, onNavigate, onAbout, onLogout, versionHistoryRow, onCloseAutoFocus /* PHONE-POLISH */ }: StudioProfileMenuP2Props) { // VERSION-HISTORY-V2
+  const usagePageOn = isStudioUsagePageOn()
   // PP-6: the plan badge no longer waits on (or dies with) the quota read; the session's tier, which that route reads too, stands in.
   const badgeLabel = STUDIO_P2_POLISH_ENABLED ? polishTierLabel(tierLabel, sessionTier) : tierLabel
   return (
@@ -125,7 +215,7 @@ export function StudioProfileMenuP2({ name, email, image, initials, tierLabel, s
           </Badge>
         )}
       </DropdownMenuLabel>
-      {usageCard(quota, onNavigate, quotaFailed)}
+      {usageCard(quota, onNavigate, quotaFailed, onRetryQuota)}
       {sessionUsage && <div data-studio-session-usage="true" role="group" aria-label="Current session token usage">{sessionUsage}</div>}
 
       <DropdownMenuSeparator data-studio-v4-profile-role="separator" />
@@ -173,6 +263,16 @@ export function StudioProfileMenuP2({ name, email, image, initials, tierLabel, s
             <ChevronRight data-studio-p2-chevron="true" />
           </DropdownMenuItem>
         )
+        if (entry.id === "billing" && usagePageOn) {
+          return [
+            row,
+            <DropdownMenuItem key="usage-nav" data-studio-v4-profile-role="item" data-studio-p2-row="usage-nav" onClick={() => onNavigate("/usage")}>
+              <CreditCard className="mr-2 h-4 w-4" />
+              <span>Usage</span>
+              <ChevronRight data-studio-p2-chevron="true" />
+            </DropdownMenuItem>,
+          ]
+        }
         return entry.id === "settings" && versionHistoryRow ? [row, versionHistoryRow] : row // VERSION-HISTORY-V2: the mockup's order, Settings then Version history
       })}
 

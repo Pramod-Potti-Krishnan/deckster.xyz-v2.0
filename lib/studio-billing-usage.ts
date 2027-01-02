@@ -47,11 +47,291 @@ export function formatCredits(cents: unknown): string {
   return Math.floor(n).toLocaleString("en-US")
 }
 
+/** Labelled credit count using formatCredits (1 credit = $0.01). */
+export function formatCreditsWithUnit(cents: unknown): string {
+  const text = formatCredits(cents)
+  return text === "1" || text === "under 1" ? `${text} credit` : `${text} credits`
+}
+
+/** Format an enforced-period ISO reset timestamp in UTC (never shifts across local timezones). */
+export function formatEnforcedReset(resetAtIso: unknown, now: Date = new Date()): string {
+  if (typeof resetAtIso !== "string" || !resetAtIso.trim()) return ""
+  const at = new Date(resetAtIso)
+  const ms = at.getTime() - now.getTime()
+  if (!Number.isFinite(ms)) return ""
+  if (ms <= 0) return "Resets now"
+  const hours = Math.floor(ms / 3_600_000)
+  if (hours < 1) return "Resets in under 1h"
+  if (hours < 24) return `Resets in ${hours}h`
+  const dateLabel = at.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })
+  return `Resets ${dateLabel} (UTC)`
+}
+
 export interface UsageQuotaInput {
   tier?: string
   tierLabel?: string
   caps?: { monthlyCents?: number }
   spent?: { monthlyCents?: number }
+}
+
+export interface SpendableQuotaInput {
+  tier?: string
+  tierLabel?: string
+  caps?: { monthlyCents?: unknown; weeklyCents?: unknown; dailyCents?: unknown } | null
+  spent?: { monthlyCents?: unknown; weeklyCents?: unknown; dailyCents?: unknown } | null
+  remainingPct?: { monthly?: unknown; weekly?: unknown; daily?: unknown } | null
+  flags?: {
+    dailyNear?: unknown
+    dailyAt?: unknown
+    weeklyNear?: unknown
+    weeklyAt?: unknown
+    monthlyNear?: unknown
+    monthlyAt?: unknown
+  } | null
+  walletBalanceCents?: unknown
+  resetAt?: { daily?: unknown; weekly?: unknown; monthly?: unknown } | null
+}
+
+export type EnforcedQuotaPeriod = "monthly" | "weekly" | "daily" | "none"
+
+export type QuotaRefusalReason =
+  | "plan_required"
+  | "monthly_limit"
+  | "weekly_limit"
+  | "daily_limit"
+  | "wallet_capped"
+  | "image_cap_reached"
+  | "missing_turn_receipt"
+  | null
+
+export interface SpendableCreditsView {
+  tier: string
+  planLabel: string
+  enforcedPeriod: EnforcedQuotaPeriod
+  hasAllowanceCap: boolean
+  allowanceCapCents: number
+  allowanceUsedCents: number
+  allowanceRemainingCents: number
+  allowanceRemainingFraction: number | null
+  allowanceUsedFraction: number | null
+  walletCents: number
+  allowanceCapText: string
+  allowanceUsedText: string
+  allowanceRemainingText: string
+  walletText: string
+  resetAtIso: string | null
+  resetLabel: string
+  blocked: boolean
+  runningOnWallet: boolean
+  nearLimit: boolean
+  refusalReason: QuotaRefusalReason
+  refusalKind: RefusalKind | null
+  state: "ok" | "low" | "exhausted"
+}
+
+function positiveFinite(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0
+}
+
+function normalizeExplicitRefusal(code: unknown): QuotaRefusalReason {
+  switch (code) {
+    case "plan_required":
+    case "PLAN_REQUIRED":
+    case "model_not_in_plan":
+    case "feature_not_in_plan":
+      return "plan_required"
+    case "monthly_limit":
+    case "credits_exhausted":
+    case "QUOTA_EXCEEDED":
+      return "monthly_limit"
+    case "weekly_limit":
+      return "weekly_limit"
+    case "daily_limit":
+      return "daily_limit"
+    case "wallet_capped":
+      return "wallet_capped"
+    case "image_cap_reached":
+      return "image_cap_reached"
+    case "missing_turn_receipt":
+      return "missing_turn_receipt"
+    default:
+      return null
+  }
+}
+
+function reasonToRefusalKind(reason: QuotaRefusalReason): RefusalKind | null {
+  switch (reason) {
+    case "plan_required":
+      return "plan_required"
+    case "wallet_capped":
+      return "wallet_capped"
+    case "image_cap_reached":
+      return "image_cap_reached"
+    case "monthly_limit":
+    case "weekly_limit":
+    case "daily_limit":
+      return "credits_exhausted"
+    default:
+      return null
+  }
+}
+
+/**
+ * Piece 076 single-source-of-truth view over GET /api/usage/quota.
+ * Keeps period allowance and wallet strictly separate, hides allowance when cap is 0,
+ * formats all cents via formatCredits, uses the enforced period reset only, and matches
+ * admission without ever inferring permission by adding two balances.
+ */
+export function spendableCreditsView(
+  quota: SpendableQuotaInput | null | undefined,
+  options?: { now?: Date; refusalCode?: unknown; missingReceipt?: boolean },
+): SpendableCreditsView | null {
+  if (!quota || typeof quota !== "object") return null
+  const hasCapsObject = Boolean(quota.caps && typeof quota.caps === "object")
+  const hasWalletField = typeof quota.walletBalanceCents === "number" && Number.isFinite(quota.walletBalanceCents)
+  if (!hasCapsObject && !hasWalletField) return null
+
+  const now = options?.now ?? new Date()
+  const tier = typeof quota.tier === "string" && quota.tier.trim() ? quota.tier.trim() : "free"
+  const planLabel = typeof quota.tierLabel === "string" && quota.tierLabel.trim() ? quota.tierLabel.trim() : "Free"
+  const walletCents = positiveFinite(quota.walletBalanceCents)
+  const hasWallet = walletCents > 0
+  const monthlyCap = positiveFinite(quota.caps?.monthlyCents)
+  const monthlySpent = positiveFinite(quota.spent?.monthlyCents)
+  const missingReceipt = options?.missingReceipt === true
+  const explicitReason = normalizeExplicitRefusal(options?.refusalCode)
+
+  if (monthlyCap <= 0) {
+    const blocked = !hasWallet || missingReceipt
+    const refusalReason: QuotaRefusalReason = missingReceipt
+      ? "missing_turn_receipt"
+      : explicitReason ?? (blocked ? "plan_required" : null)
+    const kind = reasonToRefusalKind(refusalReason)
+    return {
+      tier,
+      planLabel,
+      enforcedPeriod: "none",
+      hasAllowanceCap: false,
+      allowanceCapCents: 0,
+      allowanceUsedCents: 0,
+      allowanceRemainingCents: 0,
+      allowanceRemainingFraction: null,
+      allowanceUsedFraction: null,
+      walletCents,
+      allowanceCapText: formatCredits(0),
+      allowanceUsedText: formatCredits(0),
+      allowanceRemainingText: formatCredits(0),
+      walletText: formatCredits(walletCents),
+      resetAtIso: null,
+      resetLabel: "",
+      blocked,
+      runningOnWallet: !blocked && hasWallet,
+      nearLimit: false,
+      refusalReason,
+      refusalKind: kind,
+      state: blocked ? "exhausted" : "ok",
+    }
+  }
+
+  const isMonthlyStrict =
+    typeof quota.flags?.monthlyAt === "boolean" || typeof quota.resetAt?.monthly === "string"
+  const dailyBlocked = !isMonthlyStrict && quota.flags?.dailyAt === true
+  const weeklyBlocked = !isMonthlyStrict && !dailyBlocked && quota.flags?.weeklyAt === true
+  const dailyNear = !isMonthlyStrict && !dailyBlocked && !weeklyBlocked && quota.flags?.dailyNear === true
+  const weeklyNear = !isMonthlyStrict && !dailyBlocked && !weeklyBlocked && !dailyNear && quota.flags?.weeklyNear === true
+
+  let enforcedPeriod: EnforcedQuotaPeriod = "monthly"
+  let capCents = monthlyCap
+  let spentCents = Math.min(monthlySpent, capCents)
+  let resetAtIso: string | null =
+    typeof quota.resetAt?.monthly === "string" && quota.resetAt.monthly.trim()
+      ? quota.resetAt.monthly
+      : utcMonthPeriod(now).end.toISOString()
+  let planFits = quota.flags?.monthlyAt !== true && monthlySpent + 1 <= monthlyCap
+
+  if (dailyBlocked) {
+    enforcedPeriod = "daily"
+    capCents = positiveFinite(quota.caps?.dailyCents) || monthlyCap
+    spentCents = Math.min(positiveFinite(quota.spent?.dailyCents), capCents)
+    resetAtIso = typeof quota.resetAt?.daily === "string" && quota.resetAt.daily.trim() ? quota.resetAt.daily : null
+    planFits = false
+  } else if (weeklyBlocked) {
+    enforcedPeriod = "weekly"
+    capCents = positiveFinite(quota.caps?.weeklyCents) || monthlyCap
+    spentCents = Math.min(positiveFinite(quota.spent?.weeklyCents), capCents)
+    resetAtIso = typeof quota.resetAt?.weekly === "string" && quota.resetAt.weekly.trim() ? quota.resetAt.weekly : null
+    planFits = false
+  }
+
+  const remainingCents = Math.max(0, capCents - spentCents)
+  const usedFraction = capCents > 0 ? Math.min(1, spentCents / capCents) : 0
+  const remainingFraction = capCents > 0 ? Math.max(0, Math.min(1, remainingCents / capCents)) : 0
+  const blocked = (!planFits && !hasWallet) || missingReceipt
+  const runningOnWallet = !missingReceipt && !planFits && hasWallet
+  const nearLimit =
+    !blocked &&
+    !runningOnWallet &&
+    (quota.flags?.monthlyNear === true || dailyNear || weeklyNear || (capCents > 0 && remainingCents / capCents < 0.2))
+
+  const refusalReason: QuotaRefusalReason = missingReceipt
+    ? "missing_turn_receipt"
+    : explicitReason ??
+      (blocked
+        ? enforcedPeriod === "daily"
+          ? "daily_limit"
+          : enforcedPeriod === "weekly"
+            ? "weekly_limit"
+            : "monthly_limit"
+        : null)
+  const kind = reasonToRefusalKind(refusalReason)
+  const resetLabel = formatEnforcedReset(resetAtIso, now)
+
+  return {
+    tier,
+    planLabel,
+    enforcedPeriod,
+    hasAllowanceCap: true,
+    allowanceCapCents: capCents,
+    allowanceUsedCents: spentCents,
+    allowanceRemainingCents: remainingCents,
+    allowanceRemainingFraction: remainingFraction,
+    allowanceUsedFraction: usedFraction,
+    walletCents,
+    allowanceCapText: formatCredits(capCents),
+    allowanceUsedText: formatCredits(spentCents),
+    allowanceRemainingText: formatCredits(remainingCents),
+    walletText: formatCredits(walletCents),
+    resetAtIso,
+    resetLabel,
+    blocked,
+    runningOnWallet,
+    nearLimit,
+    refusalReason,
+    refusalKind: kind,
+    state: blocked ? "exhausted" : nearLimit ? "low" : "ok",
+  }
+}
+
+/** Short single-line refusal banner text derived from the actual admission refusal reason. */
+export function spendableRefusalHeadline(view: SpendableCreditsView): string {
+  switch (view.refusalReason) {
+    case "missing_turn_receipt":
+      return "Usage unavailable"
+    case "plan_required":
+      return refusalCopy("plan_required", view.tier).title
+    case "wallet_capped":
+      return refusalCopy("wallet_capped", view.tier).title
+    case "image_cap_reached":
+      return refusalCopy("image_cap_reached", view.tier).title
+    case "monthly_limit":
+      return view.resetLabel ? `Monthly limit reached — ${view.resetLabel}` : "Monthly limit reached"
+    case "weekly_limit":
+      return view.resetLabel ? `Weekly limit reached — ${view.resetLabel}` : "Weekly limit reached"
+    case "daily_limit":
+      return view.resetLabel ? `Daily limit reached — ${view.resetLabel}` : "Daily limit reached"
+    default:
+      return refusalCopy("credits_exhausted", view.tier).title
+  }
 }
 
 export interface UsageView {
@@ -72,6 +352,12 @@ export function usageView(quota: UsageQuotaInput | null | undefined, walletBalan
   const leftCredits = Math.max(0, planCredits - usedCredits)
   const topUpCredits = num(walletBalanceCents)
   const usedFraction = planCredits > 0 ? Math.min(1, usedCredits / planCredits) : 1
+  if (isStudioUsagePageOn()) {
+    const planFits = planCredits > 0 && usedCredits + 1 <= planCredits
+    const hasWallet = topUpCredits > 0
+    const state = !planFits && !hasWallet ? "exhausted" : planCredits > 0 && leftCredits / planCredits < 0.2 ? "low" : "ok"
+    return { planLabel: quota?.tierLabel || "Free", planCredits, usedCredits, leftCredits, topUpCredits, usedFraction, state }
+  }
   const total = leftCredits + topUpCredits
   const state = total < 1 ? "exhausted" : planCredits > 0 && leftCredits / planCredits < 0.2 ? "low" : "ok"
   return { planLabel: quota?.tierLabel || "Free", planCredits, usedCredits, leftCredits, topUpCredits, usedFraction, state }
