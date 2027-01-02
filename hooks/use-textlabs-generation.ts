@@ -2074,7 +2074,9 @@ export function useTextLabsGeneration({
             && Math.abs(captionPlan.area.position_width - captionedInfographicPlan.area.position_width) < 0.0001
             && Math.abs(captionPlan.area.position_height - captionedInfographicPlan.area.position_height) < 0.0001
           )
-          const effectiveCaptionPlan = (manualGeometryEnabled && captionedInfographicPlan && !planMatchesArea)
+          const planMatchesImageHeight = !captionedInfographicPlan?.exactImageHeight
+            || Math.abs(captionPlan.imagePosition.position_height - captionedInfographicPlan.imagePosition.position_height) < 0.0001
+          const effectiveCaptionPlan = (manualGeometryEnabled && captionedInfographicPlan && (!planMatchesArea || !planMatchesImageHeight))
             ? {
                 ...captionPlan,
                 area: captionedInfographicPlan.area,

@@ -2341,12 +2341,12 @@ await check('CA2-2436.B #4: linked stage-name row — repeated variation twice (
   assert.deepEqual(await genEdit.reloadElementGeometry('cap-edit-1'), { startCol: 4, startRow: 12, width: 20, height: 1 }, 'linked caption placed directly below resized image')
   assert.deepEqual(await genEdit.reloadElementGeometry('unrelated-row-88'), { startCol: 4, startRow: 16, width: 16, height: 1 }, 'unrelated row never moved')
 
-  // 11c. Impossible fits (too short for image+row, or overflows bottom of slide) rejected BEFORE ANY request!
+  // 11c. Impossible fits (typed height + linked caption overflows slide bottom, or row + height overflows) rejected BEFORE ANY request!
   for (const [label, editFn] of [
-    ['height too short for image + linked row (1.2 <= 1.2 reserved)', h => {
-      findInputUnderLabel(h.getTree(), 'Height').props.onChange({ target: { value: '1.2' } })
+    ['typed picture height + linked caption overflows slide bottom (start_row 4 + height 14 + reserved 1.2 = 19.2 > 19)', h => {
+      findInputUnderLabel(h.getTree(), 'Height').props.onChange({ target: { value: '14' } })
     }],
-    ['combined pair overflows slide bottom (start_row 17 + height 3 = 20 > 19)', h => {
+    ['combined pair overflows slide bottom (start_row 17 + height 3 + reserved 1.2 = 21.2 > 19)', h => {
       findInputUnderLabel(h.getTree(), 'Row').props.onChange({ target: { value: '17' } })
       findInputUnderLabel(h.getTree(), 'Height').props.onChange({ target: { value: '3' } })
     }],
@@ -2492,7 +2492,8 @@ await check('Defect 1 regression: linked caption live geometry reads real getEle
   })
 
   // 1a. Live caption resized on canvas to height 2.4 (gridRow 10.8/13.2 -> reserved = 2.6):
-  //     Requesting Height = 2.4 MUST fail BEFORE any request (0 requests, 0 session calls, 0 mutating Layout commands).
+  //     Requesting typed picture Height = 12.6 at start_row 4 -> 4 + 12.6 + 2.6 = 19.2 > 19 MUST fail BEFORE any request
+  //     (would have fit with stale saved height 1.0: 4 + 12.6 + 1.2 = 17.8 <= 19!).
   const genTooShort = createGenerationHarness({
     manualFlag: 'true',
     captionFlag: 'true',
@@ -2515,9 +2516,10 @@ await check('Defect 1 regression: linked caption live geometry reads real getEle
       existingTarget: { elementId: 'info-tall-cap', rendererType: 'image', mode: 'v1', generationConfig: genTooShort.panel.refineContext.generationConfig },
     },
   })
-  findInputUnderLabel(tooShortForm.getTree(), 'Height').props.onChange({ target: { value: '2.4' } })
+  findInputUnderLabel(tooShortForm.getTree(), 'Height').props.onChange({ target: { value: '12.6' } })
   const tooShortRes = await genTooShort.handleGenerate(tooShortForm.submit())
-  assert.equal(tooShortRes.status, 'failed', 'height 2.4 <= live reserved 2.6 must fail before request')
+  assert.equal(tooShortRes.status, 'failed', 'typed height 12.6 + live reserved 2.6 at row 4 (19.2 > 19) must fail before request')
+  assert.match(genTooShort.panel.error, /do not fit inside the slide grid/i)
   assert.equal(genTooShort.requests.length, 0, 'zero Text Labs requests on live caption overflow')
   assert.equal(genTooShort.getSessionCalls(), 0, 'zero session calls on live caption overflow')
   assert.equal(
@@ -2906,6 +2908,413 @@ await check('Defect 4 regression: stale uiManualGeometry.targetElementId fails c
   assert.equal(genNoTarget.requests.length, 0, 'zero network requests when active target is null')
   assert.equal(genNoTarget.commands.length, 0, 'zero Layout commands when active target is null')
   assert.equal(genNoTarget.getSessionCalls(), 0, 'zero session calls when active target is null')
+})
+
+// ===========================================================================
+// 14. CA2-2547 §B — Captioned infographic typed height = picture's own height
+//     with caption directly below (Edit & Variation), overflow rejected pre-request,
+//     ONLY position presets reserve caption inside combined area, width-only unchanged, OFF parity
+// ===========================================================================
+await check('CA2-2547 §B: typed Height (10.6, 11, 12, 13) is picture height with caption below on Edit & Variation, overflow rejected pre-request, position preset reserves caption inside combined area, width-only & OFF parity preserved', async () => {
+  const savedArea = { grid_row: '4/15.2', grid_column: '2/18', start_col: 2, start_row: 4, width: 16, height: 11.2 }
+  const savedImg = { grid_row: '4/14', grid_column: '2/18', start_col: 2, start_row: 4, width: 16, height: 10 }
+  const savedCap = { grid_row: '14.2/15.2', grid_column: '2/18', start_col: 2, start_row: 14.2, width: 16, height: 1 }
+  const captionHtml = '<div data-infographic-caption-row><div data-caption-label data-stage-index="1">Plan</div><div data-caption-label data-stage-index="2">Build</div></div>'
+  const baseSummary = {
+    version: 1,
+    status: 'applied',
+    labels: ['Plan', 'Build'],
+    label_source: 'colon_list',
+    segment_count: 2,
+    layout: 'equal',
+    layout_basis: 'equal_columns_no_segment_geometry',
+    area: savedArea,
+    image_position: savedImg,
+    caption_position: savedCap,
+    component_type: 'TEXT_BOX',
+  }
+  const makeCaptionedCtx = (id, capId) => ({
+    elementId: id,
+    elementType: 'INFOGRAPHIC',
+    slideIndex: 2,
+    gridPosition: { start_col: 2, start_row: 4, position_width: 16, position_height: 10, auto_position: false },
+    generationConfig: {
+      captionElementId: capId,
+      infographic: { mode: 'v1', caption_row: clone(baseSummary) },
+    },
+    existingElement: {
+      element_id: id,
+      component_type: 'INFOGRAPHIC',
+      renderer_type: 'image',
+      mode: 'v1',
+      content: '<img src="https://offline.invalid/infographic-10.png">',
+      generation_config: {
+        captionElementId: capId,
+        infographic: { mode: 'v1', caption_row: clone(baseSummary) },
+      },
+    },
+    research: { store_name: null, session_id: null },
+  })
+  const makeVariationResolver = (overrideShrink = 0) => body => {
+    const req = body.infographic_config
+    const reqCol = req.start_col
+    const reqRow = req.start_row
+    const reqW = req.width
+    const reqH = req.height
+    const imgH = Number((reqH - 1.2 - overrideShrink).toFixed(1))
+    const capStart = Number((reqRow + imgH + 0.2).toFixed(1))
+    const areaBox = { start_col: reqCol, start_row: reqRow, width: reqW, height: reqH, grid_row: `${reqRow}/${Number((reqRow + reqH).toFixed(1))}`, grid_column: `${reqCol}/${Number((reqCol + reqW).toFixed(1))}` }
+    const imgBox = { start_col: reqCol, start_row: reqRow, width: reqW, height: imgH, grid_row: `${reqRow}/${Number((reqRow + imgH).toFixed(1))}`, grid_column: `${reqCol}/${Number((reqCol + reqW).toFixed(1))}` }
+    const capBox = { start_col: reqCol, start_row: capStart, width: reqW, height: 1, grid_row: `${capStart}/${Number((capStart + 1).toFixed(1))}`, grid_column: `${reqCol}/${Number((reqCol + reqW).toFixed(1))}` }
+    return {
+      success: true,
+      elements: [{
+        component_type: 'INFOGRAPHIC',
+        mode: 'v1',
+        image_url: 'https://offline.invalid/infographic-var.png',
+        grid_position: areaBox,
+        generation_config: { infographic: { mode: 'v1', caption_row: { ...baseSummary, area: areaBox, image_position: imgBox, caption_position: capBox } } },
+        caption_row: { ...baseSummary, html: captionHtml, area: areaBox, image_position: imgBox, caption_position: capBox },
+      }],
+    }
+  }
+
+  // 14a. Typed heights 10.6, 11, 12, 13 on BOTH Edit AND Variation:
+  //      picture gets EXACT typed height (NOT H - 1.2!), caption sits directly below it (row = 4 + H + 0.2, height = 1)!
+  for (const typedH of [10.6, 11, 12, 13]) {
+    const expectedCapRow = Number((4 + typedH + 0.2).toFixed(1))
+    const expectedAreaH = Number((typedH + 1.2).toFixed(1))
+
+    // Edit
+    const genEdit = createGenerationHarness({
+      manualFlag: 'true',
+      captionFlag: 'true',
+      type: 'INFOGRAPHIC',
+      mode: 'refine',
+      blankBounds: null,
+      refineContext: makeCaptionedCtx(`info-e-${typedH}`, `cap-e-${typedH}`),
+      extraLayoutElements: [
+        { elementId: `cap-e-${typedH}`, componentType: 'TEXT_BOX', gridRow: '14.2/15.2', gridColumn: '2/18', zIndex: 1001 },
+      ],
+    })
+    const editForm = createFormHarness({
+      file: 'components/generation-panel/forms/infographic-form.tsx',
+      component: 'InfographicForm',
+      manualFlag: 'true',
+      initialProps: {
+        panelMode: 'refine',
+        elementContext: { elementId: `info-e-${typedH}`, slideIndex: 2, startCol: 2, startRow: 4, width: 16, height: 10 },
+        targetElementId: `info-e-${typedH}`,
+        existingTarget: { elementId: `info-e-${typedH}`, rendererType: 'image', mode: 'v1', generationConfig: genEdit.panel.refineContext.generationConfig },
+      },
+    })
+    findInputUnderLabel(editForm.getTree(), 'Height').props.onChange({ target: { value: String(typedH) } })
+    const editRes = await genEdit.handleGenerate(editForm.submit())
+    assert.equal(editRes.status, 'inserted', `Edit typed Height=${typedH}: inserted`)
+    assert.deepEqual(genEdit.requests[0].body.position_config, {
+      start_col: 2, start_row: 4, position_width: 16, position_height: typedH, auto_position: false,
+    }, `Edit typed Height=${typedH}: request picture height equals exact ${typedH}`)
+    assert.deepEqual(
+      await genEdit.reloadElementGeometry(editRes.elementIds[0]),
+      { startCol: 2, startRow: 4, width: 16, height: typedH },
+      `Edit typed Height=${typedH}: inserted picture height equals exact ${typedH} (never shrunk!)`,
+    )
+    assert.deepEqual(
+      await genEdit.reloadElementGeometry(`cap-e-${typedH}`),
+      { startCol: 2, startRow: expectedCapRow, width: 16, height: 1 },
+      `Edit typed Height=${typedH}: linked caption sits directly below at row ${expectedCapRow} with height 1`,
+    )
+
+    // Variation (normal Text Labs response AND aspect-shrunk response both preserve exact typed picture height!)
+    for (const shrink of [0, 0.8]) {
+      const genVar = createGenerationHarness({
+        manualFlag: 'true',
+        captionFlag: 'true',
+        type: 'INFOGRAPHIC',
+        mode: 'refine',
+        blankBounds: null,
+        refineContext: makeCaptionedCtx(`info-v-${typedH}-${shrink}`, `cap-v-${typedH}-${shrink}`),
+        extraLayoutElements: [
+          { elementId: `cap-v-${typedH}-${shrink}`, componentType: 'TEXT_BOX', gridRow: '14.2/15.2', gridColumn: '2/18', zIndex: 1001 },
+        ],
+        responseResolver: makeVariationResolver(shrink),
+      })
+      const varForm = createFormHarness({
+        file: 'components/generation-panel/forms/infographic-form.tsx',
+        component: 'InfographicForm',
+        manualFlag: 'true',
+        initialProps: {
+          panelMode: 'refine',
+          elementContext: { elementId: `info-v-${typedH}-${shrink}`, slideIndex: 2, startCol: 2, startRow: 4, width: 16, height: 10 },
+          targetElementId: `info-v-${typedH}-${shrink}`,
+          existingTarget: { elementId: `info-v-${typedH}-${shrink}`, rendererType: 'image', mode: 'v1', generationConfig: genVar.panel.refineContext.generationConfig },
+        },
+      })
+      varForm.getMandatory().find(c => c.fieldLabel === 'Infographic operation').onChange('variation')
+      varForm.render()
+      findInputUnderLabel(varForm.getTree(), 'Height').props.onChange({ target: { value: String(typedH) } })
+      const varRes = await genVar.handleGenerate(varForm.submit())
+      assert.equal(varRes.status, 'inserted', `Variation typed Height=${typedH} (shrink=${shrink}): inserted`)
+      assert.deepEqual(genVar.requests[0].body.position_config, {
+        start_col: 2, start_row: 4, position_width: 16, position_height: expectedAreaH, auto_position: false,
+      }, `Variation typed Height=${typedH}: requests combined area ${expectedAreaH} (${typedH} + 1.2)`)
+      assert.deepEqual(
+        await genVar.reloadElementGeometry(varRes.elementIds[0]),
+        { startCol: 2, startRow: 4, width: 16, height: typedH },
+        `Variation typed Height=${typedH} (shrink=${shrink}): inserted picture height equals exact ${typedH}`,
+      )
+      assert.deepEqual(
+        await genVar.reloadElementGeometry(varRes.elementIds[1]),
+        { startCol: 2, startRow: expectedCapRow, width: 16, height: 1 },
+        `Variation typed Height=${typedH} (shrink=${shrink}): caption sits directly below at row ${expectedCapRow} with height 1`,
+      )
+
+      // Follow-up Variation #2 with NO edits keeps exact typed height (never shrinks!)
+      if (shrink === 0 && typedH === 10.6) {
+        genVar.renderHook()
+        const nextId = varRes.elementIds[0]
+        const nextForm = createFormHarness({
+          file: 'components/generation-panel/forms/infographic-form.tsx',
+          component: 'InfographicForm',
+          manualFlag: 'true',
+          initialProps: {
+            panelMode: 'refine',
+            elementContext: { elementId: nextId, slideIndex: 2, startCol: 2, startRow: 4, width: 16, height: 10.6 },
+            targetElementId: nextId,
+            existingTarget: { elementId: nextId, rendererType: 'image', mode: 'v1', generationConfig: genVar.panel.refineContext.generationConfig },
+          },
+        })
+        nextForm.getMandatory().find(c => c.fieldLabel === 'Infographic operation').onChange('variation')
+        nextForm.render()
+        const nextRes = await genVar.handleGenerate(nextForm.submit())
+        assert.equal(nextRes.status, 'inserted')
+        assert.deepEqual(
+          await genVar.reloadElementGeometry(nextRes.elementIds[0]),
+          { startCol: 2, startRow: 4, width: 16, height: 10.6 },
+          'follow-up variation after typed 10.6 keeps exact 10.6 (zero drift)',
+        )
+      }
+    }
+  }
+
+  // 14b. Overflow pre-request rejection on BOTH Edit AND Variation (0 requests, 0 session calls, 0 mutating Layout commands!)
+  for (const op of ['edit', 'variation']) {
+    for (const [label, applyEdits] of [
+      ['row 4 + typed Height 14 + caption 1.2 = 19.2 > 19', h => {
+        findInputUnderLabel(h.getTree(), 'Height').props.onChange({ target: { value: '14' } })
+      }],
+      ['Row 16 + typed Height 2.4 + caption 1.2 = 19.6 > 19 (picture alone fits at 18.4, caption overflows)', h => {
+        findInputUnderLabel(h.getTree(), 'Row').props.onChange({ target: { value: '16' } })
+        findInputUnderLabel(h.getTree(), 'Height').props.onChange({ target: { value: '2.4' } })
+      }],
+    ]) {
+      const genOvf = createGenerationHarness({
+        manualFlag: 'true',
+        captionFlag: 'true',
+        type: 'INFOGRAPHIC',
+        mode: 'refine',
+        blankBounds: null,
+        refineContext: makeCaptionedCtx(`info-ovf-${op}`, `cap-ovf-${op}`),
+        extraLayoutElements: [
+          { elementId: `cap-ovf-${op}`, componentType: 'TEXT_BOX', gridRow: '14.2/15.2', gridColumn: '2/18', zIndex: 1001 },
+        ],
+      })
+      const ovfForm = createFormHarness({
+        file: 'components/generation-panel/forms/infographic-form.tsx',
+        component: 'InfographicForm',
+        manualFlag: 'true',
+        initialProps: {
+          panelMode: 'refine',
+          elementContext: { elementId: `info-ovf-${op}`, slideIndex: 2, startCol: 2, startRow: 4, width: 16, height: 10 },
+          targetElementId: `info-ovf-${op}`,
+          existingTarget: { elementId: `info-ovf-${op}`, rendererType: 'image', mode: 'v1', generationConfig: genOvf.panel.refineContext.generationConfig },
+        },
+      })
+      if (op === 'variation') {
+        ovfForm.getMandatory().find(c => c.fieldLabel === 'Infographic operation').onChange('variation')
+        ovfForm.render()
+      }
+      applyEdits(ovfForm)
+      const res = await genOvf.handleGenerate(ovfForm.submit())
+      assert.equal(res.status, 'failed', `${op} ${label}: must fail pre-request`)
+      assert.match(genOvf.panel.error, /do not fit inside the slide grid/i, `${op} ${label}: uses existing impossible-fit message`)
+      assert.equal(genOvf.requests.length, 0, `${op} ${label}: 0 Text Labs requests`)
+      assert.equal(genOvf.getSessionCalls(), 0, `${op} ${label}: 0 session calls`)
+      assert.equal(
+        genOvf.commands.filter(c => ['insertImage', 'insertTextBox', 'deleteElement', 'resizeTextBox'].includes(c.action)).length,
+        0,
+        `${op} ${label}: 0 mutating Layout commands`,
+      )
+      assert.deepEqual(await genOvf.reloadElementGeometry(`info-ovf-${op}`), { startCol: 2, startRow: 4, width: 16, height: 10 })
+      assert.deepEqual(await genOvf.reloadElementGeometry(`cap-ovf-${op}`), { startCol: 2, startRow: 14.2, width: 16, height: 1 })
+    }
+  }
+
+  // 14c. Position presets (Full, Left Half, Bottom Left) STILL reserve caption INSIDE preset combined area!
+  //      And typing a custom height AFTER clicking a preset switches to typed picture height!
+  for (const [presetLabel, expectedArea, expectedImg, expectedCap] of [
+    ['Full', { start_col: 2, start_row: 4, position_width: 30, position_height: 14 }, { startCol: 2, startRow: 4, width: 30, height: 12.8 }, { startCol: 2, startRow: 17, width: 30, height: 1 }],
+    ['Left Half', { start_col: 2, start_row: 4, position_width: 15, position_height: 14 }, { startCol: 2, startRow: 4, width: 15, height: 12.8 }, { startCol: 2, startRow: 17, width: 15, height: 1 }],
+    ['Bottom Left', { start_col: 2, start_row: 11, position_width: 15, position_height: 7 }, { startCol: 2, startRow: 11, width: 15, height: 5.8 }, { startCol: 2, startRow: 17, width: 15, height: 1 }],
+  ]) {
+    for (const op of ['edit', 'variation']) {
+      const genPreset = createGenerationHarness({
+        manualFlag: 'true',
+        captionFlag: 'true',
+        type: 'INFOGRAPHIC',
+        mode: 'refine',
+        blankBounds: null,
+        refineContext: makeCaptionedCtx(`info-pre-${presetLabel}-${op}`, `cap-pre-${presetLabel}-${op}`),
+        extraLayoutElements: [
+          { elementId: `cap-pre-${presetLabel}-${op}`, componentType: 'TEXT_BOX', gridRow: '14.2/15.2', gridColumn: '2/18', zIndex: 1001 },
+        ],
+        responseResolver: op === 'variation' ? makeVariationResolver(0) : null,
+      })
+      const presetForm = createFormHarness({
+        file: 'components/generation-panel/forms/infographic-form.tsx',
+        component: 'InfographicForm',
+        manualFlag: 'true',
+        initialProps: {
+          panelMode: 'refine',
+          elementContext: { elementId: `info-pre-${presetLabel}-${op}`, slideIndex: 2, startCol: 2, startRow: 4, width: 16, height: 10 },
+          targetElementId: `info-pre-${presetLabel}-${op}`,
+          existingTarget: { elementId: `info-pre-${presetLabel}-${op}`, rendererType: 'image', mode: 'v1', generationConfig: genPreset.panel.refineContext.generationConfig },
+        },
+      })
+      if (op === 'variation') {
+        presetForm.getMandatory().find(c => c.fieldLabel === 'Infographic operation').onChange('variation')
+        presetForm.render()
+      }
+      findButton(presetForm.getTree(), presetLabel).props.onClick()
+      const pRes = await genPreset.handleGenerate(presetForm.submit())
+      assert.equal(pRes.status, 'inserted', `${op} preset "${presetLabel}": inserted inside slide`)
+      if (op === 'variation') {
+        assert.deepEqual(genPreset.requests[0].body.position_config, { ...expectedArea, auto_position: false }, `variation preset "${presetLabel}": requests combined preset area`)
+        assert.deepEqual(await genPreset.reloadElementGeometry(pRes.elementIds[0]), expectedImg, `variation preset "${presetLabel}": caption reserved inside`)
+        assert.deepEqual(await genPreset.reloadElementGeometry(pRes.elementIds[1]), expectedCap, `variation preset "${presetLabel}": caption inside bottom of preset`)
+      } else {
+        assert.deepEqual(await genPreset.reloadElementGeometry(pRes.elementIds[0]), expectedImg, `edit preset "${presetLabel}": caption reserved inside`)
+        assert.deepEqual(await genPreset.reloadElementGeometry(`cap-pre-${presetLabel}-${op}`), expectedCap, `edit preset "${presetLabel}": caption moved inside bottom of preset`)
+      }
+    }
+  }
+
+  // Clicking Full preset THEN typing custom Height = 10.6 -> typed picture height 10.6 wins!
+  {
+    const genPresetThenType = createGenerationHarness({
+      manualFlag: 'true',
+      captionFlag: 'true',
+      type: 'INFOGRAPHIC',
+      mode: 'refine',
+      blankBounds: null,
+      refineContext: makeCaptionedCtx('info-pre-override', 'cap-pre-override'),
+      extraLayoutElements: [
+        { elementId: 'cap-pre-override', componentType: 'TEXT_BOX', gridRow: '14.2/15.2', gridColumn: '2/18', zIndex: 1001 },
+      ],
+    })
+    const f = createFormHarness({
+      file: 'components/generation-panel/forms/infographic-form.tsx',
+      component: 'InfographicForm',
+      manualFlag: 'true',
+      initialProps: {
+        panelMode: 'refine',
+        elementContext: { elementId: 'info-pre-override', slideIndex: 2, startCol: 2, startRow: 4, width: 16, height: 10 },
+        targetElementId: 'info-pre-override',
+        existingTarget: { elementId: 'info-pre-override', rendererType: 'image', mode: 'v1', generationConfig: genPresetThenType.panel.refineContext.generationConfig },
+      },
+    })
+    findButton(f.getTree(), 'Full').props.onClick()
+    f.render()
+    findInputUnderLabel(f.getTree(), 'Height').props.onChange({ target: { value: '10.6' } })
+    const r = await genPresetThenType.handleGenerate(f.submit())
+    assert.equal(r.status, 'inserted')
+    assert.deepEqual(await genPresetThenType.reloadElementGeometry(r.elementIds[0]), { startCol: 2, startRow: 4, width: 30, height: 10.6 })
+    assert.deepEqual(await genPresetThenType.reloadElementGeometry('cap-pre-override'), { startCol: 2, startRow: 14.8, width: 30, height: 1 })
+  }
+
+  // Clicking Full preset THEN changing ONLY Width = 24 (without typing Height) keeps Full's combined height 14!
+  {
+    const genPresetThenWidth = createGenerationHarness({
+      manualFlag: 'true',
+      captionFlag: 'true',
+      type: 'INFOGRAPHIC',
+      mode: 'refine',
+      blankBounds: null,
+      refineContext: makeCaptionedCtx('info-pre-width', 'cap-pre-width'),
+      extraLayoutElements: [
+        { elementId: 'cap-pre-width', componentType: 'TEXT_BOX', gridRow: '14.2/15.2', gridColumn: '2/18', zIndex: 1001 },
+      ],
+    })
+    const f = createFormHarness({
+      file: 'components/generation-panel/forms/infographic-form.tsx',
+      component: 'InfographicForm',
+      manualFlag: 'true',
+      initialProps: {
+        panelMode: 'refine',
+        elementContext: { elementId: 'info-pre-width', slideIndex: 2, startCol: 2, startRow: 4, width: 16, height: 10 },
+        targetElementId: 'info-pre-width',
+        existingTarget: { elementId: 'info-pre-width', rendererType: 'image', mode: 'v1', generationConfig: genPresetThenWidth.panel.refineContext.generationConfig },
+      },
+    })
+    findButton(f.getTree(), 'Full').props.onClick()
+    f.render()
+    findInputUnderLabel(f.getTree(), 'Width').props.onChange({ target: { value: '24' } })
+    const r = await genPresetThenWidth.handleGenerate(f.submit())
+    assert.equal(r.status, 'inserted', 'Full preset + Width-only edit keeps preset combined area height 14 without overflowing')
+    assert.deepEqual(await genPresetThenWidth.reloadElementGeometry(r.elementIds[0]), { startCol: 2, startRow: 4, width: 24, height: 12.8 })
+    assert.deepEqual(await genPresetThenWidth.reloadElementGeometry('cap-pre-width'), { startCol: 2, startRow: 17, width: 24, height: 1 })
+  }
+
+  // 14d. Width-only edit stays right as it is (keeps picture height 10 & caption at 14.2)!
+  {
+    const genW = createGenerationHarness({
+      manualFlag: 'true',
+      captionFlag: 'true',
+      type: 'INFOGRAPHIC',
+      mode: 'refine',
+      blankBounds: null,
+      refineContext: makeCaptionedCtx('info-w-only', 'cap-w-only'),
+      extraLayoutElements: [
+        { elementId: 'cap-w-only', componentType: 'TEXT_BOX', gridRow: '14.2/15.2', gridColumn: '2/18', zIndex: 1001 },
+      ],
+    })
+    const f = createFormHarness({
+      file: 'components/generation-panel/forms/infographic-form.tsx',
+      component: 'InfographicForm',
+      manualFlag: 'true',
+      initialProps: {
+        panelMode: 'refine',
+        elementContext: { elementId: 'info-w-only', slideIndex: 2, startCol: 2, startRow: 4, width: 16, height: 10 },
+        targetElementId: 'info-w-only',
+        existingTarget: { elementId: 'info-w-only', rendererType: 'image', mode: 'v1', generationConfig: genW.panel.refineContext.generationConfig },
+      },
+    })
+    findInputUnderLabel(f.getTree(), 'Width').props.onChange({ target: { value: '22' } })
+    const r = await genW.handleGenerate(f.submit())
+    assert.equal(r.status, 'inserted')
+    assert.deepEqual(await genW.reloadElementGeometry(r.elementIds[0]), { startCol: 2, startRow: 4, width: 22, height: 10 })
+    assert.deepEqual(await genW.reloadElementGeometry('cap-w-only'), { startCol: 2, startRow: 14.2, width: 22, height: 1 })
+  }
+
+  // 14e. CA2-2427 OFF parity: with switch OFF, typing Height or clicking preset omits uiManualPosition & uiManualGeometry
+  for (const offFlag of [undefined, 'false']) {
+    const fOff = createFormHarness({
+      file: 'components/generation-panel/forms/infographic-form.tsx',
+      component: 'InfographicForm',
+      manualFlag: offFlag,
+      initialProps: {
+        panelMode: 'refine',
+        elementContext: { elementId: 'info-off', slideIndex: 2, startCol: 2, startRow: 4, width: 16, height: 10 },
+        targetElementId: 'info-off',
+      },
+    })
+    findButton(fOff.getTree(), 'Full').props.onClick()
+    fOff.render()
+    findInputUnderLabel(fOff.getTree(), 'Height').props.onChange({ target: { value: '10.6' } })
+    const offSub = fOff.submit()
+    assert.equal(offSub.uiManualPosition, undefined, `OFF (${String(offFlag)}): omits uiManualPosition`)
+    assert.equal(offSub.uiManualGeometry, undefined, `OFF (${String(offFlag)}): omits uiManualGeometry`)
+  }
 })
 
 // ===========================================================================

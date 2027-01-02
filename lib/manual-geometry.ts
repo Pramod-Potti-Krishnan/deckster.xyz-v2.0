@@ -29,6 +29,7 @@ export interface UiManualGeometryState {
   openingPosition: ManualGeometryBox
   editedFields: ManualGeometryField[]
   aspectRatioPreset?: string | null
+  positionPreset?: string | null
 }
 
 export interface GridPositionPresetLike {
@@ -54,6 +55,7 @@ export type CaptionedInfographicPlanResult =
   | {
       ok: true
       hasGeometryChange: boolean
+      exactImageHeight?: boolean
       area: ManualGeometryBox
       requestPosition: ManualGeometryBox
       imagePosition: ManualGeometryBox
@@ -398,26 +400,56 @@ export function planCaptionedInfographicGeometry(
     auto_position: false,
   }
 
-  const targetArea = manualPosition
+  const editedFields = new Set<ManualGeometryField>(uiManualGeometry?.editedFields ?? [])
+  const hasPositionPreset = typeof uiManualGeometry?.positionPreset === 'string'
+    && uiManualGeometry.positionPreset.trim().length > 0
+    && uiManualGeometry.positionPreset.trim().toLowerCase() !== 'custom'
+  // CA2-2547 §B: A typed Height is the picture's own height with the linked caption
+  // directly below it. ONLY a position preset (where no custom height was typed)
+  // represents the whole combined area with the caption reserved inside it.
+  const usesTypedPictureHeight = Boolean(
+    manualPosition
+    && editedFields.has('position_height')
+    && !hasPositionPreset,
+  )
+
+  const overlaid = manualPosition
     ? overlayManualGeometryOnLive(baseCombinedArea, manualPosition, uiManualGeometry)
     : baseCombinedArea
 
+  let targetArea: ManualGeometryBox
+  let imageHeight: number
+  if (usesTypedPictureHeight) {
+    const typedPictureHeight = overlaid.position_height
+    if (!isManualGridStep(typedPictureHeight) || typedPictureHeight < 0.2) {
+      return {
+        ok: false,
+        error: 'The Manual element position is outside the slide grid. Use valid bounds in 0.2-cell steps and try again. Your element and settings were kept.',
+      }
+    }
+    imageHeight = snapManualGrid(typedPictureHeight)
+    targetArea = {
+      ...overlaid,
+      position_height: snapManualGrid(imageHeight + reservedHeight),
+    }
+  } else {
+    targetArea = overlaid
+    if (!validateManualGeometryBox(targetArea)) {
+      return {
+        ok: false,
+        error: 'The Manual element position is outside the slide grid. Use valid bounds in 0.2-cell steps and try again. Your element and settings were kept.',
+      }
+    }
+    imageHeight = snapManualGrid(targetArea.position_height - reservedHeight)
+    if (imageHeight < 0.2) {
+      return {
+        ok: false,
+        error: 'The requested height is too small for both the infographic and its stage-name row. Increase the height and try again. Your element and settings were kept.',
+      }
+    }
+  }
+
   const hasGeometryChange = Boolean(manualPosition) || draggedOrResized || !boxesEqual(targetArea, savedArea)
-
-  if (!validateManualGeometryBox(targetArea)) {
-    return {
-      ok: false,
-      error: 'The Manual element position is outside the slide grid. Use valid bounds in 0.2-cell steps and try again. Your element and settings were kept.',
-    }
-  }
-
-  const imageHeight = snapManualGrid(targetArea.position_height - reservedHeight)
-  if (imageHeight < 0.2) {
-    return {
-      ok: false,
-      error: 'The requested height is too small for both the infographic and its stage-name row. Increase the height and try again. Your element and settings were kept.',
-    }
-  }
 
   const imagePosition: ManualGeometryBox = {
     start_col: targetArea.start_col,
@@ -434,7 +466,11 @@ export function planCaptionedInfographicGeometry(
     auto_position: false,
   }
 
-  if (!validateManualGeometryBox(imagePosition) || !validateManualGeometryBox(captionPosition)) {
+  if (
+    !validateManualGeometryBox(targetArea)
+    || !validateManualGeometryBox(imagePosition)
+    || !validateManualGeometryBox(captionPosition)
+  ) {
     return {
       ok: false,
       error: 'The requested infographic and its stage-name row do not fit inside the slide grid. Adjust the size or position and try again. Your element and settings were kept.',
@@ -463,6 +499,7 @@ export function planCaptionedInfographicGeometry(
     return {
       ok: true,
       hasGeometryChange: false,
+      exactImageHeight: false,
       area: targetArea,
       requestPosition: unchangedImage,
       imagePosition: unchangedImage,
@@ -474,6 +511,7 @@ export function planCaptionedInfographicGeometry(
   return {
     ok: true,
     hasGeometryChange,
+    exactImageHeight: usesTypedPictureHeight,
     area: targetArea,
     requestPosition: operation === 'variation' ? targetArea : imagePosition,
     imagePosition,

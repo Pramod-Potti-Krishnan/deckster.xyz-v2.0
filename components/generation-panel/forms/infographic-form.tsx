@@ -168,6 +168,11 @@ export function InfographicForm({
   )
   const [editedFields, setEditedFields] = useState<ManualGeometryField[]>([])
   const editedFieldsRef = useRef<ManualGeometryField[]>([])
+  const positionPresetRef = useRef<string | null>(
+    controlsDraft?.positionPreset && controlsDraft.positionPreset !== 'custom'
+      ? controlsDraft.positionPreset
+      : null,
+  )
   const geometryContextRef = useRef<ElementContext | null>(controlsDraft?.geometryContext ?? null)
   const geometryContextInitializedRef = useRef(false)
   const openingPositionRef = useRef<ManualGeometryBox | null>(elementContext ? {
@@ -200,6 +205,7 @@ export function InfographicForm({
   const clearManualGeometryTracking = useCallback((ctx?: ElementContext | null) => {
     editedFieldsRef.current = []
     setEditedFields([])
+    positionPresetRef.current = null
     openingPositionRef.current = ctx ? {
       start_col: ctx.startCol,
       start_row: ctx.startRow,
@@ -579,7 +585,10 @@ export function InfographicForm({
     setWidth(preset.width)
     setHeight(preset.height)
     setPositionModified(true)
-    if (isManualGeometryEnabled()) replaceEditedFields(MANUAL_GEOMETRY_ALL_FIELDS)
+    if (isManualGeometryEnabled()) {
+      positionPresetRef.current = key
+      replaceEditedFields(MANUAL_GEOMETRY_ALL_FIELDS)
+    }
     if (STUDIO_CONTENT_FIELDS || isManualGeometryEnabled()) setGeometryEdited(true)
   }, [replaceEditedFields])
 
@@ -669,6 +678,7 @@ export function InfographicForm({
             auto_position: false,
           },
           editedFields: orderedManualFields(editedFieldsRef.current),
+          ...(positionPresetRef.current ? { positionPreset: positionPresetRef.current } : {}),
         },
       } : {}),
       referenceImage: submitMode === 'v1' ? referenceImage : null,
@@ -1142,7 +1152,10 @@ export function InfographicForm({
                         setter(Number(event.target.value))
                         setPositionPreset('custom')
                         setPositionModified(true)
-                        if (isManualGeometryEnabled()) recordEditedFields(field)
+                        if (isManualGeometryEnabled()) {
+                          if (field === 'position_height') positionPresetRef.current = null
+                          recordEditedFields(field)
+                        }
                         if (STUDIO_CONTENT_FIELDS || isManualGeometryEnabled()) setGeometryEdited(true)
                       }}
                       className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-600 dark:bg-slate-800"
