@@ -9,7 +9,7 @@ import {
   retryDeleteStaleSnapshots,
 } from '@/lib/publish/layout';
 import { isLegacyCorpusStatus } from '@/lib/publish/qa-corpus';
-import { deleteQaCorpus } from '@/lib/publish/qa';
+import { getResearcherBaseUrl } from '@/lib/publish/service-urls';
 
 export const STUDIO_CLOSE_DECK_FLAG = 'STUDIO_CLOSE_DECK_ENABLED';
 
@@ -225,15 +225,60 @@ export async function settleClosingOrphanSnapshot(
 
 export function hasPendingQaCorpus(deck: {
   qaEnabled?: boolean | null;
+  qaAutoAnswer?: boolean | null;
   qaCorpusStatus?: string | null;
   qaCorpusVersion?: number | null;
 }): boolean {
   const status = typeof deck.qaCorpusStatus === 'string' ? deck.qaCorpusStatus.trim() : '';
   return Boolean(
     deck.qaEnabled === true ||
+    deck.qaAutoAnswer === true ||
     (status && status !== 'none') ||
     (deck.qaCorpusVersion !== null && deck.qaCorpusVersion !== undefined),
   );
+}
+
+/**
+ * Strict Researcher Q&A corpus deletion for the close-deck path (CA2-2552 §B):
+ * - Always sends DELETE /api/v1/qa/corpus/{qaCorpusId} for any PublishedDeck row.
+ * - Requires HTTP 2xx AND parsed JSON `{ deleted: true }` to confirm removal.
+ * - Only when the deck row shows NO Q&A signs (`allowNotFound: true`) does HTTP 404
+ *   count as "nothing there" (service without Q&A routes); every other failure
+ *   (500/503/network/missing config/200 {deleted: false}/missing field/non-JSON) fails closed.
+ */
+async function deleteQaCorpusForClose(
+  qaCorpusId: string,
+  { allowNotFound }: { allowNotFound: boolean },
+): Promise<boolean> {
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const apiKey = process.env.KNOWLEDGE_API_KEY;
+    if (apiKey) headers['X-API-Key'] = apiKey;
+    const response = await fetch(
+      `${getResearcherBaseUrl()}/api/v1/qa/corpus/${encodeURIComponent(qaCorpusId)}`,
+      { method: 'DELETE', headers, cache: 'no-store' },
+    );
+    if (response.status === 404) {
+      return allowNotFound;
+    }
+    if (!response.ok) {
+      return false;
+    }
+    let data: unknown = null;
+    try {
+      data = await response.json();
+    } catch {
+      return false;
+    }
+    return Boolean(
+      data &&
+      typeof data === 'object' &&
+      !Array.isArray(data) &&
+      (data as { deleted?: unknown }).deleted === true,
+    );
+  } catch {
+    return false;
+  }
 }
 
 export interface RevokePublishedDeckInput {
@@ -244,6 +289,7 @@ export interface RevokePublishedDeckInput {
     snapshotPresentationId: string;
     staleSnapshotIds: string[];
     qaEnabled?: boolean;
+    qaAutoAnswer?: boolean;
     qaCorpusStatus: string;
     qaCorpusVersion?: number | null;
     revokedAt?: Date | null;
@@ -362,16 +408,14 @@ export async function revokePublishedDeck({
 
   let qaTornDown = true;
   let finalDeck = revoked;
-  if (awaitQaTeardown && hasPendingQaCorpus(revoked)) {
-    let deletedCorpus = false;
-    try {
-      deletedCorpus = (await deleteQaCorpus(revoked.id)) === true;
-    } catch {
-      deletedCorpus = false;
-    }
+  if (awaitQaTeardown) {
+    const hadQaSigns = hasPendingQaCorpus(deck) || hasPendingQaCorpus(revoked);
+    const deletedCorpus = await deleteQaCorpusForClose(revoked.id, {
+      allowNotFound: !hadQaSigns,
+    });
     if (!deletedCorpus) {
       qaTornDown = false;
-    } else {
+    } else if (hadQaSigns) {
       let savedCompletion = false;
       let qaCurrent = revoked;
       try {

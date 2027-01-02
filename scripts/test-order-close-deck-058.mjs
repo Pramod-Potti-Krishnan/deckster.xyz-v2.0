@@ -131,6 +131,7 @@ function makeServerWorld({
   authorDecks = {},
   qaCorpora = {},
   directorHandler = null,
+  qaDeleteHandler = null,
   layoutDeleteFailIds = new Set(),
   qaDeleteFailIds = new Set(),
 } = {}) {
@@ -460,6 +461,7 @@ function makeServerWorld({
       const m = /\/api\/v1\/qa\/corpus\/([^/?]+)$/.exec(u)
       if (m && method === 'DELETE') {
         const cid = decodeURIComponent(m[1])
+        if (qaDeleteHandler) return qaDeleteHandler(cid, u, init)
         if (qaDeleteFailIds.has(cid)) {
           return { ok: false, status: 500, json: async () => ({ error: 'qa down' }), text: async () => 'qa down' }
         }
@@ -2263,13 +2265,12 @@ await check('15. CA2-2539 §D.3 & CA2-2538 §C.4: Q&A teardown ignores PUBLIC_QA
     assert.equal(w.deckMap.get('pub-qa-sf').qaCorpusVersion, 1)
   }
 
-  // --- 15e. Healthy never-indexed control (no Q&A work, PUBLIC_QA_ENABLED='false', no Researcher config) -> 0 Q&A calls, 200 deleted ---
+  // --- 15e. Session with NO PublishedDeck row at all -> 0 Q&A calls, 200 deleted ---
   {
     const w = makeServerWorld({
       env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false' },
-      sessions: [{ id: 'sess-qa-never', userId: OWNER_A, title: 'Never QA', status: 'active', currentStage: 6, finalPresentationId: 'author-qa-never' }],
-      decks: [{ id: 'pub-qa-never', slug: 'slug-qa-never', userId: OWNER_A, sessionId: 'sess-qa-never', sourcePresentationId: 'author-qa-never', snapshotPresentationId: 'snap-qa-never', title: 'Never QA', slideCount: 2, visibility: 'public', version: 0, revokedAt: null, staleSnapshotIds: [], qaEnabled: false, qaCorpusStatus: 'none', qaCorpusVersion: null }],
-      layoutSnapshots: { 'snap-qa-never': { id: 'snap-qa-never', slides: [{}, {}] } },
+      sessions: [{ id: 'sess-qa-never', userId: OWNER_A, title: 'No Published Row', status: 'active', currentStage: 6, finalPresentationId: 'author-qa-never' }],
+      decks: [],
     })
     let researcherConfigRead = 0
     const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts', {
@@ -2285,7 +2286,7 @@ await check('15. CA2-2539 §D.3 & CA2-2538 §C.4: Q&A teardown ignores PUBLIC_QA
     assert.equal(res.body.deleted, true)
     assert.equal(res.body.qaTornDown, true)
     assert.equal(w.sessionMap.get('sess-qa-never').status, 'deleted')
-    assert.equal(researcherConfigRead, 0, 'never-indexed deck must make 0 Q&A calls')
+    assert.equal(researcherConfigRead, 0, 'session with no PublishedDeck row must make 0 Q&A calls')
     assert.equal(w.events.filter((e) => e[0] === 'fetch' && e[2].includes('/qa/corpus/')).length, 0)
   }
 
@@ -2518,6 +2519,7 @@ await check('16. CA2-2539 §D.4: mixed versions header & deleted:true contract, 
       )
       assert.equal(markedRes.status, 503, `OFF (${raw}, ${hdrName}) must refuse marked close-deck request`)
       assert.equal(markedRes.body.code, 'CLOSE_DECK_UNAVAILABLE')
+      assert.equal(markedRes.body.error, 'Could not confirm deletion. Please try again.')
       assert.equal(w.sessionMap.get('sess-mv-marked').status, 'active', 'marked refusal must NOT legacy-delete session')
       assert.equal(w.deckMap.get('pub-mv-m').revokedAt, null)
       assert.equal(w.snapshots.has('snap-mv-m'), true)
@@ -2579,7 +2581,7 @@ await check('16. CA2-2539 §D.4: mixed versions header & deleted:true contract, 
       { ok: true, status: 200, statusText: 'OK', json: async () => ({ deleted: 'true', session: { id: 's-mv', status: 'deleted' } }) }, // non-boolean deleted
       { ok: true, status: 200, statusText: 'OK', json: async () => ({}) }, // empty 200
       { ok: true, status: 200, statusText: 'OK', json: async () => ({ deleted: true, session: { id: 's-mv', status: 'deleted' } }) }, // paired server
-      { ok: false, status: 503, statusText: 'Service Unavailable', json: async () => ({ error: 'Deck deletion requires an updated server. Please try again later.', code: 'CLOSE_DECK_UNAVAILABLE' }) }, // OFF server refusal
+      { ok: false, status: 503, statusText: 'Service Unavailable', json: async () => ({ error: 'Could not confirm deletion. Please try again.', code: 'CLOSE_DECK_UNAVAILABLE' }) }, // OFF server refusal
       { ok: true, status: 200, statusText: 'OK', json: async () => ({ session: { id: 's-leg', status: 'deleted' } }) }, // legacy deleteSession
     ]
     const makeHook = (uiEnabled) =>
@@ -2614,6 +2616,7 @@ await check('16. CA2-2539 §D.4: mixed versions header & deleted:true contract, 
     const rOffRefused = await hookOn.closeSession('s-mv')
     assert.equal(rOffRefused.kind, 'error')
     assert.equal(rOffRefused.status, 503)
+    assert.equal(rOffRefused.message, 'Could not confirm deletion. Please try again.')
 
     // Legacy deleteSession must remain unmarked (no X-Studio-Close-Deck header)
     const legOk = await hookOff.deleteSession('s-leg')
@@ -2713,6 +2716,222 @@ await check('16. CA2-2539 §D.4: mixed versions header & deleted:true contract, 
     assert.deepEqual(plain(closingFromExplicit.messages), [])
     // Neither call passed any closing row into applyDeckBindingsToSessionList!
     assert.deepEqual(plain(bindingInputIds), [['sess-live-active'], []])
+  }
+})
+
+// ===========================================================================
+// 17. CA2-2552 §B: Strict deleted === true on close path, unconditional Q&A
+//     removal call for any PublishedDeck row (404 allowed ONLY without Q&A signs),
+//     0 Q&A calls when no PublishedDeck row exists, and plain OFF refusal copy
+// ===========================================================================
+await check('17. CA2-2552 §B: close path requires deleted === true (rejects 200 false/{}/non-JSON), always calls Q&A removal for any PublishedDeck row (404 OK only with no Q&A signs), 0 calls without PublishedDeck, plain OFF copy', async () => {
+  const QA_RETRY_COPY = "We couldn't remove the saved questions yet. Try again."
+  const OFF_REFUSAL_COPY = 'Could not confirm deletion. Please try again.'
+
+  // B.3: old technical sentence must not appear anywhere in product code
+  for (const rel of [
+    'app/api/sessions/[id]/route.ts',
+    'hooks/use-chat-sessions.ts',
+    'app/(app)/dashboard/page.tsx',
+    'components/chat-history-sidebar.tsx',
+    'lib/publish/revoke.ts',
+  ]) {
+    assert.equal(read(rel).includes('Deck deletion requires an updated server'), false, `${rel} must not contain old technical server copy`)
+  }
+  assert.equal(read('app/api/sessions/[id]/route.ts').includes(OFF_REFUSAL_COPY), true, 'sessions/[id] must use plain OFF refusal copy')
+
+  // --- 17a. PublishedDeck WITH Q&A signs: 200 {deleted:false}, 200 {}, 200 {deleted:'true'}, 200 non-JSON, AND 404 ALL fail closed! ---
+  const badResponsesWithSigns = [
+    ['200 {deleted: false}', () => ({ ok: true, status: 200, json: async () => ({ deleted: false }), text: async () => '{"deleted":false}' })],
+    ['200 {} (missing deleted)', () => ({ ok: true, status: 200, json: async () => ({}), text: async () => '{}' })],
+    ['200 {deleted: "true"} (non-boolean)', () => ({ ok: true, status: 200, json: async () => ({ deleted: 'true' }), text: async () => '{"deleted":"true"}' })],
+    ['200 non-JSON body', () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token n in JSON') }, text: async () => 'not-json' })],
+    ['404 with Q&A signs present', () => ({ ok: false, status: 404, json: async () => ({ detail: 'Not Found' }), text: async () => 'Not Found' })],
+    ['500 {deleted: true}', () => ({ ok: false, status: 500, json: async () => ({ deleted: true }), text: async () => '{"deleted":true}' })],
+  ]
+
+  for (const [label, responder] of badResponsesWithSigns) {
+    let mode = 'bad'
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false' },
+      sessions: [{ id: 'sess-b1', userId: OWNER_A, title: 'QA Signs Deck', status: 'active', currentStage: 6, finalPresentationId: 'author-b1' }],
+      decks: [{ id: 'pub-b1', slug: 'slug-b1', userId: OWNER_A, sessionId: 'sess-b1', sourcePresentationId: 'author-b1', snapshotPresentationId: 'snap-b1', title: 'QA Signs Deck', slideCount: 2, visibility: 'public', version: 1, revokedAt: null, staleSnapshotIds: [], qaEnabled: true, qaCorpusStatus: 'consent_ready', qaCorpusVersion: 3 }],
+      layoutSnapshots: { 'snap-b1': { id: 'snap-b1', slides: [{}, {}] } },
+      qaCorpora: { 'pub-b1': { ready: true } },
+      qaDeleteHandler: async (cid) => {
+        if (mode === 'bad') return responder()
+        w.corpora.delete(cid)
+        return { ok: true, status: 200, json: async () => ({ deleted: true }), text: async () => '{"deleted":true}' }
+      },
+    })
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+    const failRes = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-b1' }) })
+    assert.equal(failRes.status, 503, `${label}: must fail closed with 503`)
+    assert.equal(failRes.body.code, 'CLEANUP_INCOMPLETE', `${label}: code CLEANUP_INCOMPLETE`)
+    assert.equal(failRes.body.qaTornDown, false, `${label}: qaTornDown=false`)
+    assert.equal(failRes.body.snapshotDeleted, true, `${label}: snapshot reaped`)
+    assert.equal(failRes.body.retryCleanup, true, `${label}: retry card kept`)
+    assert.equal(failRes.body.error, QA_RETRY_COPY, `${label}: exact CHIEF retry copy`)
+    assert.equal(w.sessionMap.get('sess-b1').status, 'closing', `${label}: session stays closing`)
+    assert.equal(w.corpora.has('pub-b1'), true, `${label}: corpus not lost`)
+    assert.equal(w.deckMap.get('pub-b1').qaCorpusStatus, 'consent_ready', `${label}: pending Q&A evidence retained`)
+    assert.equal(w.deckMap.get('pub-b1').qaCorpusVersion, 3, `${label}: pending Q&A version retained`)
+
+    // Retry once Researcher confirms deleted === true -> clears pending evidence and marks deleted!
+    mode = 'ok'
+    const okRes = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-b1' }) })
+    assert.equal(okRes.status, 200, `${label}: retry with deleted:true succeeds`)
+    assert.equal(okRes.body.deleted, true)
+    assert.equal(okRes.body.qaTornDown, true)
+    assert.equal(w.sessionMap.get('sess-b1').status, 'deleted')
+    assert.equal(w.corpora.has('pub-b1'), false)
+    assert.equal(w.deckMap.get('pub-b1').qaCorpusStatus, 'none')
+    assert.equal(w.deckMap.get('pub-b1').qaCorpusVersion, null)
+    assert.equal(w.deckMap.get('pub-b1').qaEnabled, false)
+  }
+
+  // --- 17b. PublishedDeck with NO Q&A signs (incl. after PATCH qaEnabled=false): ALWAYS makes 1 Q&A call! ---
+  // 17b-1: Real PATCH qaEnabled=false cleared row signs while corpus stayed on Researcher -> DELETE still calls Researcher & removes it!
+  {
+    let qaCalls = 0
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false' },
+      sessions: [{ id: 'sess-b2-patch', userId: OWNER_A, title: 'QA Turned Off Earlier', status: 'active', currentStage: 6, finalPresentationId: 'author-b2p' }],
+      decks: [{ id: 'pub-b2p', slug: 'slug-b2p', userId: OWNER_A, sessionId: 'sess-b2-patch', sourcePresentationId: 'author-b2p', snapshotPresentationId: 'snap-b2p', title: 'QA Turned Off Earlier', slideCount: 2, visibility: 'public', version: 2, revokedAt: null, staleSnapshotIds: [], qaEnabled: true, qaAutoAnswer: true, qaCorpusStatus: 'consent_ready', qaCorpusVersion: 2 }],
+      layoutSnapshots: { 'snap-b2p': { id: 'snap-b2p', slides: [{}, {}] } },
+      qaCorpora: { 'pub-b2p': { ready: true } },
+      qaDeleteHandler: async (cid) => {
+        qaCalls += 1
+        w.corpora.delete(cid)
+        return { ok: true, status: 200, json: async () => ({ deleted: true }), text: async () => '{"deleted":true}' }
+      },
+    })
+    const slugRoute = w.loadRoute('app/api/publish/[slug]/route.ts')
+    const patchRes = await slugRoute.PATCH(
+      { headers: new Headers(), json: async () => ({ qaEnabled: false }) },
+      { params: Promise.resolve({ slug: 'slug-b2p' }) },
+    )
+    assert.equal(patchRes.status, 200)
+    const rowAfterPatch = w.deckMap.get('pub-b2p')
+    assert.equal(rowAfterPatch.qaEnabled, false)
+    assert.equal(rowAfterPatch.qaCorpusStatus, 'none')
+    assert.equal(rowAfterPatch.qaCorpusVersion, null)
+    assert.equal(w.corpora.has('pub-b2p'), true, 'PATCH qaEnabled=false left old corpus on Researcher')
+
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+    const delRes = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-b2-patch' }) })
+    assert.equal(delRes.status, 200)
+    assert.equal(delRes.body.deleted, true)
+    assert.equal(delRes.body.qaTornDown, true)
+    assert.equal(qaCalls, 1, 'close path MUST still make the 1 Q&A removal call after PATCH qaEnabled=false')
+    assert.equal(w.corpora.has('pub-b2p'), false, 'old corpus removed on close')
+    assert.equal(w.sessionMap.get('sess-b2-patch').status, 'deleted')
+  }
+
+  // 17b-2: PublishedDeck with NO Q&A signs: 404 counts as "nothing there" (OK) AND 200 {deleted: true} counts as OK!
+  for (const [label, status, body] of [
+    ['404 (service without Q&A route)', 404, { detail: 'Not Found' }],
+    ['200 {deleted: true}', 200, { deleted: true }],
+  ]) {
+    let qaCalls = 0
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false' },
+      sessions: [{ id: 'sess-b2-ok', userId: OWNER_A, title: 'No QA Signs', status: 'active', currentStage: 6, finalPresentationId: 'author-b2ok' }],
+      decks: [{ id: 'pub-b2ok', slug: 'slug-b2ok', userId: OWNER_A, sessionId: 'sess-b2-ok', sourcePresentationId: 'author-b2ok', snapshotPresentationId: 'snap-b2ok', title: 'No QA Signs', slideCount: 2, visibility: 'public', version: 1, revokedAt: null, staleSnapshotIds: [], qaEnabled: false, qaCorpusStatus: 'none', qaCorpusVersion: null }],
+      layoutSnapshots: { 'snap-b2ok': { id: 'snap-b2ok', slides: [{}, {}] } },
+      qaDeleteHandler: async () => {
+        qaCalls += 1
+        return { ok: status === 200, status, json: async () => body, text: async () => JSON.stringify(body) }
+      },
+    })
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+    const res = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-b2-ok' }) })
+    assert.equal(res.status, 200, `${label}: no-signs PublishedDeck succeeds`)
+    assert.equal(res.body.deleted, true)
+    assert.equal(res.body.qaTornDown, true)
+    assert.equal(qaCalls, 1, `${label}: always makes exactly 1 Q&A removal call`)
+    assert.equal(w.sessionMap.get('sess-b2-ok').status, 'deleted')
+  }
+
+  // 17b-3: PublishedDeck with NO Q&A signs: every other failure (500, 503, network, 200 {deleted:false}, 200 {}, 200 non-JSON, missing config) -> 503 CLEANUP_INCOMPLETE + retry card kept!
+  const noSignFailures = [
+    ['500 error', () => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }), text: async () => 'boom' })],
+    ['503 error', () => ({ ok: false, status: 503, json: async () => ({ error: 'unavailable' }), text: async () => 'unavailable' })],
+    ['network error', () => { throw new Error('ECONNREFUSED') }],
+    ['200 {deleted: false}', () => ({ ok: true, status: 200, json: async () => ({ deleted: false }), text: async () => '{"deleted":false}' })],
+    ['200 {} (missing deleted)', () => ({ ok: true, status: 200, json: async () => ({}), text: async () => '{}' })],
+    ['200 non-JSON', () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('bad json') }, text: async () => 'not-json' })],
+  ]
+  for (const [label, responder] of noSignFailures) {
+    let qaCalls = 0
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false' },
+      sessions: [{ id: 'sess-b2-fail', userId: OWNER_A, title: 'No Signs Fail', status: 'active', currentStage: 6, finalPresentationId: 'author-b2f' }],
+      decks: [{ id: 'pub-b2f', slug: 'slug-b2f', userId: OWNER_A, sessionId: 'sess-b2-fail', sourcePresentationId: 'author-b2f', snapshotPresentationId: 'snap-b2f', title: 'No Signs Fail', slideCount: 2, visibility: 'public', version: 1, revokedAt: null, staleSnapshotIds: [], qaEnabled: false, qaCorpusStatus: 'none', qaCorpusVersion: null }],
+      layoutSnapshots: { 'snap-b2f': { id: 'snap-b2f', slides: [{}, {}] } },
+      qaDeleteHandler: async () => {
+        qaCalls += 1
+        return responder()
+      },
+    })
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts')
+    const res = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-b2-fail' }) })
+    assert.equal(res.status, 503, `no-signs ${label}: must fail closed with 503`)
+    assert.equal(res.body.code, 'CLEANUP_INCOMPLETE')
+    assert.equal(res.body.qaTornDown, false)
+    assert.equal(res.body.retryCleanup, true)
+    assert.equal(res.body.error, QA_RETRY_COPY)
+    assert.equal(qaCalls, 1, `no-signs ${label}: attempted 1 Q&A call`)
+    assert.equal(w.sessionMap.get('sess-b2-fail').status, 'closing', `no-signs ${label}: retry card kept`)
+  }
+
+  // Missing Researcher config on PublishedDeck with NO Q&A signs -> 503 CLEANUP_INCOMPLETE, retry card kept!
+  {
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false', RESEARCHER_SERVICE_URL: '', KNOWLEDGE_SERVICE_URL: '' },
+      sessions: [{ id: 'sess-b2-nocfg', userId: OWNER_A, title: 'No Signs NoCfg', status: 'active', currentStage: 6, finalPresentationId: 'author-b2nc' }],
+      decks: [{ id: 'pub-b2nc', slug: 'slug-b2nc', userId: OWNER_A, sessionId: 'sess-b2-nocfg', sourcePresentationId: 'author-b2nc', snapshotPresentationId: 'snap-b2nc', title: 'No Signs NoCfg', slideCount: 2, visibility: 'public', version: 1, revokedAt: null, staleSnapshotIds: [], qaEnabled: false, qaCorpusStatus: 'none', qaCorpusVersion: null }],
+      layoutSnapshots: { 'snap-b2nc': { id: 'snap-b2nc', slides: [{}, {}] } },
+    })
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts', {
+      '@/lib/publish/service-urls': {
+        getLayoutServiceBaseUrl: () => LAYOUT_URL,
+        getPublicLayoutBaseUrl: () => LAYOUT_URL,
+        getDownloadServiceUrl: () => 'https://downloads.example.test',
+        getResearcherBaseUrl: () => { throw new Error('RESEARCHER_SERVICE_URL missing') },
+      },
+    })
+    const res = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-b2-nocfg' }) })
+    assert.equal(res.status, 503, 'no-signs missing Researcher config must fail closed with 503')
+    assert.equal(res.body.code, 'CLEANUP_INCOMPLETE')
+    assert.equal(res.body.qaTornDown, false)
+    assert.equal(res.body.retryCleanup, true)
+    assert.equal(res.body.error, QA_RETRY_COPY)
+    assert.equal(w.sessionMap.get('sess-b2-nocfg').status, 'closing')
+  }
+
+  // --- 17c. Session with NO PublishedDeck row at all STILL makes 0 Q&A calls even with Researcher config missing ---
+  {
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false' },
+      sessions: [{ id: 'sess-no-pub', userId: OWNER_A, title: 'Unpublished Deck', status: 'active', currentStage: 6, finalPresentationId: 'author-np' }],
+      decks: [],
+    })
+    let researcherRead = 0
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts', {
+      '@/lib/publish/service-urls': {
+        getLayoutServiceBaseUrl: () => LAYOUT_URL,
+        getPublicLayoutBaseUrl: () => LAYOUT_URL,
+        getDownloadServiceUrl: () => 'https://downloads.example.test',
+        getResearcherBaseUrl: () => { researcherRead += 1; throw new Error('must not be called') },
+      },
+    })
+    const res = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-no-pub' }) })
+    assert.equal(res.status, 200)
+    assert.equal(res.body.deleted, true)
+    assert.equal(res.body.qaTornDown, true)
+    assert.equal(researcherRead, 0, 'session without PublishedDeck row makes 0 Q&A calls')
+    assert.equal(w.events.filter((e) => e[0] === 'fetch' && e[2].includes('/qa/corpus/')).length, 0)
   }
 })
 
