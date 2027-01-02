@@ -22,7 +22,20 @@ const cleanGitEnv = () =>
 const git = (...args) =>
   execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', env: cleanGitEnv(), maxBuffer: 64 * 1024 * 1024 })
 
-const CONFIRM_COPY = 'Delete this deck? If it has a public link, the link stops working too.'
+const CONFIRM_ONE = {
+  title: 'Delete this deck?',
+  description:
+    "You can't get it back here. If it has a public link, that link stops working too. Files you've already downloaded stay.",
+  action: 'Delete deck',
+}
+const CONFIRM_THREE = {
+  title: 'Delete 3 decks?',
+  description:
+    "You can't get them back here. Their public links stop working too. Files you've already downloaded stay.",
+  action: 'Delete decks',
+}
+const CONFIRM_COPY = CONFIRM_ONE.description
+const WITHDRAWN_CONFIRM_COPY = 'Delete this deck? If it has a public link, the link stops working too.'
 const OWNER_A = 'user-alpha-058'
 const OWNER_EMAIL = 'alpha058@example.test'
 const OTHER_USER = 'user-other-058'
@@ -585,7 +598,16 @@ await check('1. Switch strictness (exact "true", bare-VM safe) and CA2-2427 OFF 
     },
   })
   assert.equal(bareHookMod.isCloseDeckUiEnabled(), false)
-  assert.equal(bareHookMod.CLOSE_DECK_CONFIRM_COPY, CONFIRM_COPY)
+  assert.equal(bareHookMod.CLOSE_DECK_CONFIRM_COPY, CONFIRM_ONE.description)
+  assert.equal(typeof bareHookMod.getCloseDeckConfirmContent, 'function', 'must export shared count-based confirm helper')
+  assert.deepEqual(plain(bareHookMod.getCloseDeckConfirmContent(1)), CONFIRM_ONE)
+  assert.deepEqual(plain(bareHookMod.getCloseDeckConfirmContent(3)), CONFIRM_THREE)
+  assert.deepEqual(plain(bareHookMod.getCloseDeckConfirmContent(2)), {
+    title: 'Delete 2 decks?',
+    description: CONFIRM_THREE.description,
+    action: 'Delete decks',
+  })
+  assert.deepEqual(plain(bareHookMod.getCloseDeckConfirmContent(0)), CONFIRM_ONE)
 
   for (const raw of [undefined, '', 'false', '1', 'TRUE', ' true ']) {
     const w = makeServerWorld({
@@ -1122,6 +1144,7 @@ await check('7. UI unified confirmation, live-build Open deck + Stop, Stop from 
       'lucide-react': Object.fromEntries(['X', 'Plus', 'Search', 'CheckSquare', 'Trash2', 'Check', 'Loader2', 'MessageSquare'].map((n) => [n, n])),
       '@/hooks/use-chat-sessions': {
         CLOSE_DECK_CONFIRM_COPY: CONFIRM_COPY,
+        getCloseDeckConfirmContent: hookMod.getCloseDeckConfirmContent,
         isCloseDeckUiEnabled: () => true,
         useChatSessions: () => ({
           loading: false,
@@ -1159,13 +1182,15 @@ await check('7. UI unified confirmation, live-build Open deck + Stop, Stop from 
     { id: 'sb-idle', title: 'Idle Deck', createdAt: '2027-01-01T00:00:00Z', updatedAt: '2027-01-01T00:00:00Z', lastMessageAt: null, currentStage: 6, status: 'active', isFavorite: false, messages: [] },
     { id: 'sb-closing', title: 'Closing Deck', createdAt: '2027-01-01T00:00:00Z', updatedAt: '2027-01-01T00:00:00Z', lastMessageAt: null, currentStage: 6, status: 'closing', isFavorite: false, messages: [] },
   ]
-  // Bulk delete opens unified confirmation with EXACT copy
+  // Bulk delete (2 selected) opens unified confirmation with EXACT plural CA2-2569 §A copy
   let sbTree = renderSb({ sessions: sbSessions, totalSessionCount: 3, isSelectionMode: true, selectedIds: new Set(['sb-run', 'sb-idle']) })
   nodes(sbTree).find((n) => n.type === 'Button' && textOf(n).includes('Delete Selected')).props.onClick()
   sbTree = renderSb()
-  assert.ok(textOf(sbTree).includes(CONFIRM_COPY), 'Sidebar bulk delete must display exact 058 confirmation copy')
+  assert.ok(textOf(sbTree).includes('Delete 2 decks?'), 'Sidebar bulk delete must display count-based plural title')
+  assert.ok(textOf(sbTree).includes(CONFIRM_THREE.description), 'Sidebar bulk delete must display exact CA2-2569 §A plural description')
   const sbConfirmBtn = nodes(sbTree).find((n) => n.props?.['data-studio-close-deck-confirm'] === 'true')
   assert.ok(sbConfirmBtn, 'Sidebar unified confirm button must exist')
+  assert.equal(textOf(sbConfirmBtn), 'Delete decks', 'Sidebar bulk confirm button must say Delete decks')
   await sbConfirmBtn.props.onClick({ preventDefault() {} })
   sbTree = renderSb()
   // sb-idle disappeared (terminal + deleted); sb-run STAYED with Open deck and Stop!
@@ -1181,11 +1206,15 @@ await check('7. UI unified confirmation, live-build Open deck + Stop, Stop from 
   assert.equal(sbStopCalls.length, 1)
   assert.deepEqual(plain(sbState.sessions.map((s) => s.id)), ['sb-closing'], 'Card disappears ONLY after terminal Stop + delete')
 
-  // Verify Dashboard & Sidebar source use exact CA2-2566 §C CONFIRM_COPY when ON and preserve OFF text when OFF
+  // Verify Dashboard & Sidebar source use shared getCloseDeckConfirmContent & CA2-2569 §A fallback copy when ON and preserve OFF text when OFF
   const dashSrc = read('app/(app)/dashboard/page.tsx')
-  assert.ok(dashSrc.includes('CLOSE_DECK_CONFIRM_COPY'), 'Dashboard must use CLOSE_DECK_CONFIRM_COPY')
-  assert.ok(dashSrc.includes(CONFIRM_COPY), 'Dashboard fallback copy must match CHIEF CA2-2566 §C CONFIRM_COPY')
-  assert.ok(sidebarSrc.includes(CONFIRM_COPY), 'Sidebar fallback copy must match CHIEF CA2-2566 §C CONFIRM_COPY')
+  assert.ok(dashSrc.includes('getCloseDeckConfirmContent'), 'Dashboard must use getCloseDeckConfirmContent')
+  assert.ok(sidebarSrc.includes('getCloseDeckConfirmContent'), 'Sidebar must use getCloseDeckConfirmContent')
+  assert.ok(dashSrc.includes(CONFIRM_ONE.description), 'Dashboard fallback copy must match CHIEF CA2-2569 §A description')
+  assert.ok(sidebarSrc.includes(CONFIRM_ONE.description), 'Sidebar singular fallback copy must match CHIEF CA2-2569 §A description')
+  assert.ok(sidebarSrc.includes(CONFIRM_THREE.description), 'Sidebar plural fallback copy must match CHIEF CA2-2569 §A description')
+  assert.equal(dashSrc.includes(WITHDRAWN_CONFIRM_COPY), false, 'Dashboard must not keep withdrawn CA2-2566 §C copy')
+  assert.equal(sidebarSrc.includes(WITHDRAWN_CONFIRM_COPY), false, 'Sidebar must not keep withdrawn CA2-2566 §C copy')
   assert.ok(
     dashSrc.includes('This removes the session and its presentation from your Decks library and session history.'),
     'Dashboard OFF copy must remain preserved when NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED is OFF',
@@ -1194,7 +1223,7 @@ await check('7. UI unified confirmation, live-build Open deck + Stop, Stop from 
   assert.ok(dashSrc.includes('Open deck'), 'Dashboard must offer Open deck on live build')
   assert.ok(dashSrc.includes('data-studio-deck-stop'), 'Dashboard must offer Stop button on live build')
 
-  // Verify Sidebar with NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED OFF never renders 058 CONFIRM_COPY
+  // Verify Sidebar with NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED OFF never renders 058 CA2-2569 §A copy
   const sbOffState = {}
   let sbOffCursor = 0
   const sbOffMod = loadModule('components/chat-history-sidebar.tsx', {
@@ -1212,6 +1241,7 @@ await check('7. UI unified confirmation, live-build Open deck + Stop, Stop from 
       'lucide-react': Object.fromEntries(['X', 'Plus', 'Search', 'CheckSquare', 'Trash2', 'Check', 'Loader2', 'MessageSquare'].map((n) => [n, n])),
       '@/hooks/use-chat-sessions': {
         CLOSE_DECK_CONFIRM_COPY: CONFIRM_COPY,
+        getCloseDeckConfirmContent: hookMod.getCloseDeckConfirmContent,
         isCloseDeckUiEnabled: () => false,
         useChatSessions: () => ({
           loading: false,
@@ -1238,7 +1268,8 @@ await check('7. UI unified confirmation, live-build Open deck + Stop, Stop from 
   sbOffCursor = 0
   Object.assign(sbOffState, { sessions: sbSessions, totalSessionCount: 3, isSelectionMode: true, selectedIds: new Set(['sb-idle']), showBulkDeleteModal: true })
   const sbOffTree = sbOffMod.ChatHistorySidebar(sbProps)
-  assert.equal(textOf(sbOffTree).includes(CONFIRM_COPY), false, 'Sidebar OFF must NOT show 058 CONFIRM_COPY')
+  assert.equal(textOf(sbOffTree).includes(CONFIRM_ONE.description), false, 'Sidebar OFF must NOT show 058 singular description')
+  assert.equal(textOf(sbOffTree).includes(CONFIRM_THREE.description), false, 'Sidebar OFF must NOT show 058 plural description')
   assert.ok(nodes(sbOffTree).some((n) => n.type === 'DeleteConfirmModal'), 'Sidebar OFF keeps original DeleteConfirmModal')
 })
 
@@ -1368,8 +1399,13 @@ await check('9. delete_race ordering 2 (publish wins first -> delete revokes & r
   assert.ok(rowTrigger, 'Sidebar single delete must render unified close-deck trigger button')
   rowTrigger.props.onClick({ stopPropagation() {} })
   sTree = renderSingle()
-  assert.ok(textOf(sTree).includes(CONFIRM_COPY), 'Sidebar single delete must display exact 058 confirmation copy')
+  assert.equal(textOf(nodes(sTree).find((n) => n.type === 'AlertDialogTitle')), CONFIRM_ONE.title)
+  assert.equal(
+    textOf(nodes(sTree).find((n) => n.props?.['data-studio-close-deck-description'] === 'true')),
+    CONFIRM_ONE.description,
+  )
   const confirmOne = nodes(sTree).find((n) => n.props?.['data-studio-close-deck-confirm'] === 'true')
+  assert.equal(textOf(confirmOne), CONFIRM_ONE.action)
   await confirmOne.props.onClick({ preventDefault() {} })
   assert.deepEqual(closedIds, ['sb-one'])
   assert.deepEqual(plain(sState.sessions), [])
@@ -3244,6 +3280,427 @@ await check('19. CA2-2563 §B.1: deleteQaCorpusForClose aborts hanging Researche
     assert.equal(res.body.code, 'CLEANUP_INCOMPLETE')
     assert.equal(res.body.error, QA_RETRY_COPY)
     assert.equal(clock.activeTimers(), 0, 'missing Researcher config leaks 0 timers')
+  }
+})
+
+// ===========================================================================
+// 20. CA2-2569 §A (REPAIR-GEMINI-C.md L22-31): count-based delete dialog
+//     (1 & 3 in Sidebar, 1 on Dashboard, BOTH fallbacks, exact OFF controls,
+//      Cancel = 0 requests, pending lock, Confirm once per selected deck)
+// ===========================================================================
+await check('20. CA2-2569 §A: count-based delete dialog (Sidebar 1 & 3, Dashboard 1, fallbacks, exact OFF controls, Cancel = 0 requests, pending lock, Confirm once per selected deck)', async () => {
+  // Obsolete CA2-2566 §C & original copy must not appear in any of the 3 UI files
+  for (const rel of ['hooks/use-chat-sessions.ts', 'components/chat-history-sidebar.tsx', 'app/(app)/dashboard/page.tsx']) {
+    const src = read(rel)
+    assert.equal(src.includes(WITHDRAWN_CONFIRM_COPY), false, `${rel} must not contain withdrawn CA2-2566 §C wording`)
+    assert.equal(
+      src.includes('Delete this deck and end its public link? Stop any active build first.'),
+      false,
+      `${rel} must not contain obsolete pre-CA2-2566 wording`,
+    )
+  }
+
+  const realHookMod = loadModule('hooks/use-chat-sessions.ts', {
+    env: { NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED: 'true' },
+    deps: {
+      react: { useState: (v) => [typeof v === 'function' ? v() : v, () => {}], useCallback: (fn) => fn },
+      '@/lib/studio-session-hygiene': { sessionLoadKindForStatus: () => 'error' },
+      '@/lib/studio-blank-start-new-session': {
+        STUDIO_BLANK_START_NEW_SESSION_ENABLED: false,
+        browserBlankStartStorage: () => null,
+        forgetBlankStartEverywhere: () => {},
+      },
+    },
+  })
+  assert.deepEqual(plain(realHookMod.getCloseDeckConfirmContent(1)), CONFIRM_ONE)
+  assert.deepEqual(plain(realHookMod.getCloseDeckConfirmContent(3)), CONFIRM_THREE)
+
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key })
+  const nodes = (v) => (Array.isArray(v) ? v.flatMap(nodes) : !v || typeof v !== 'object' ? [] : [v, ...nodes(v.props?.children)])
+  const textOf = (v) => (Array.isArray(v) ? v.map(textOf).join('') : v === null || v === undefined || typeof v === 'boolean' ? '' : typeof v === 'object' ? textOf(v.props?.children) : String(v))
+
+  const sidebarSrc = read('components/chat-history-sidebar.tsx')
+  const sidebarStateNames = [...sidebarSrc.matchAll(/const \[(\w+),\s*\w+\]\s*=\s*useState/g)].map((m) => m[1])
+  const dashSrc = read('app/(app)/dashboard/page.tsx')
+  const dashStateNames = [...dashSrc.matchAll(/const \[(\w+),\s*\w+\]\s*=\s*useState/g)].map((m) => m[1])
+  const stubComp = (name) => name
+
+  const mountSidebar = ({ flagValue, omitHelper = false }) => {
+    const state = {}
+    let cur = 0
+    const closeCalls = []
+    const deleteCalls = []
+    const env = { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', ...(flagValue !== undefined ? { NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED: flagValue } : {}) }
+    const mod = loadModule('components/chat-history-sidebar.tsx', {
+      env,
+      deps: {
+        react: {
+          useState(initial) {
+            const name = sidebarStateNames[cur++]
+            if (!(name in state)) state[name] = typeof initial === 'function' ? initial() : initial
+            return [state[name], (v) => { state[name] = typeof v === 'function' ? v(state[name]) : v }]
+          },
+          useEffect() {},
+        },
+        'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+        'lucide-react': Object.fromEntries(['X', 'Plus', 'Search', 'CheckSquare', 'Trash2', 'Check', 'Loader2', 'MessageSquare'].map((n) => [n, n])),
+        '@/hooks/use-chat-sessions': {
+          ...(omitHelper
+            ? {}
+            : {
+                CLOSE_DECK_CONFIRM_COPY: realHookMod.CLOSE_DECK_CONFIRM_COPY,
+                getCloseDeckConfirmContent: realHookMod.getCloseDeckConfirmContent,
+              }),
+          useChatSessions: () => ({
+            loading: false,
+            loadSessions: async () => null,
+            deleteSession: async (id) => {
+              deleteCalls.push(id)
+              return true
+            },
+            closeSession: async (id) => {
+              closeCalls.push(id)
+              return { kind: 'deleted', session: { id, status: 'deleted' } }
+            },
+            stopAndCloseSession: async () => ({ kind: 'deleted' }),
+          }),
+        },
+        '@/hooks/use-auth': { useAuth: () => ({ user: { id: OWNER_A } }) },
+        '@/hooks/use-toast': { useToast: () => ({ toast() {} }) },
+        '@/hooks/use-session-cache': { sessionCacheKey: (o, i) => `${o}:${i}`, sessionMetadataCacheKey: (o, i) => `${o}:m:${i}` },
+        './session-list-item': { SessionListItem: 'SessionListItem' },
+        './ui/button': { Button: 'Button' },
+        './ui/input': { Input: 'Input' },
+        './ui/checkbox': { Checkbox: 'Checkbox' },
+        './delete-confirm-modal': { DeleteConfirmModal: 'DeleteConfirmModal' },
+        '@/lib/studio-create-word': { studioCreateLabel: (_u, o) => o },
+        './ui/alert-dialog': Object.fromEntries(['AlertDialog', 'AlertDialogAction', 'AlertDialogCancel', 'AlertDialogContent', 'AlertDialogDescription', 'AlertDialogFooter', 'AlertDialogHeader', 'AlertDialogTitle'].map((n) => [n, n])),
+        './studio-session-history.css': {},
+      },
+      globals: { sessionStorage: { removeItem() {} } },
+    })
+    const render = (overrides) => {
+      if (overrides) Object.assign(state, overrides)
+      cur = 0
+      return mod.ChatHistorySidebar({ isOpen: true, currentSessionId: 'other', onClose() {}, onSessionSelect() {}, onNewChat() {} })
+    }
+    return { state, closeCalls, deleteCalls, render }
+  }
+
+  const mountDashboard = ({ flagValue, omitHelper = false }) => {
+    const state = {}
+    const refs = {}
+    let sCur = 0
+    let rCur = 0
+    const closeCalls = []
+    const deleteCalls = []
+    const env = { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', ...(flagValue !== undefined ? { NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED: flagValue } : {}) }
+    const mod = loadModule('app/(app)/dashboard/page.tsx', {
+      env,
+      deps: {
+        react: {
+          useState(initial) {
+            const name = dashStateNames[sCur++]
+            if (!(name in state)) state[name] = typeof initial === 'function' ? initial() : initial
+            return [state[name], (v) => { state[name] = typeof v === 'function' ? v(state[name]) : v }]
+          },
+          useEffect() {},
+          useCallback: (fn) => fn,
+          useRef(initial) {
+            const idx = rCur++
+            if (!(idx in refs)) refs[idx] = { current: initial }
+            return refs[idx]
+          },
+        },
+        'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+        '@/hooks/use-auth': { useAuth: () => ({ user: { id: OWNER_A, email: OWNER_EMAIL, name: 'Alpha', tier: 'pro' }, isLoading: false }) },
+        '@/hooks/use-chat-sessions': {
+          ...(omitHelper
+            ? {}
+            : {
+                CLOSE_DECK_CONFIRM_COPY: realHookMod.CLOSE_DECK_CONFIRM_COPY,
+                getCloseDeckConfirmContent: realHookMod.getCloseDeckConfirmContent,
+              }),
+          useChatSessions: () => ({
+            loadSessions: async () => null,
+            deleteSession: async (id) => {
+              deleteCalls.push(id)
+              return true
+            },
+            closeSession: async (id) => {
+              closeCalls.push(id)
+              return { kind: 'deleted', session: { id, status: 'deleted' } }
+            },
+            stopAndCloseSession: async () => ({ kind: 'deleted' }),
+          }),
+        },
+        '@/hooks/use-session-cache': { sessionCacheKey: (o, i) => `${o}:${i}`, sessionMetadataCacheKey: (o, i) => `${o}:m:${i}` },
+        '@/lib/last-builder-session': { lastBuilderSessionKey: (o) => `last:${o}` },
+        '@/components/ui/alert-dialog': Object.fromEntries(['AlertDialog', 'AlertDialogAction', 'AlertDialogCancel', 'AlertDialogContent', 'AlertDialogDescription', 'AlertDialogFooter', 'AlertDialogHeader', 'AlertDialogTitle'].map((n) => [n, stubComp(n)])),
+        '@/components/ui/button': { Button: 'Button' },
+        '@/components/ui/card': Object.fromEntries(['Card', 'CardContent', 'CardDescription', 'CardHeader', 'CardTitle'].map((n) => [n, stubComp(n)])),
+        '@/components/ui/badge': { Badge: 'Badge' },
+        '@/components/ui/input': { Input: 'Input' },
+        '@/components/ui/dropdown-menu': Object.fromEntries(['DropdownMenu', 'DropdownMenuContent', 'DropdownMenuItem', 'DropdownMenuTrigger'].map((n) => [n, stubComp(n)])),
+        '@/components/ui/tabs': Object.fromEntries(['Tabs', 'TabsList', 'TabsTrigger', 'TabsContent'].map((n) => [n, stubComp(n)])),
+        'lucide-react': Object.fromEntries(['Plus', 'Search', 'Filter', 'MoreVertical', 'Sparkles', 'Calendar', 'Users', 'Crown', 'Folder', 'Tag', 'X', 'ChevronDown', 'LayoutGrid', 'List', 'Loader2', 'RefreshCw'].map((n) => [n, stubComp(n)])),
+        'next/link': { default: 'Link' },
+        '@/components/studio-intro-replay': { StudioIntroReplay: 'StudioIntroReplay' },
+        'next/navigation': { useRouter: () => ({ push() {} }) },
+        '@/lib/layout-service-client': { LAYOUT_VIEWER_URL_POLICY: {}, getLayoutServiceUrl: () => LAYOUT_URL },
+        '@/lib/layout-viewer-url-policy': { evaluateLayoutViewerUrl: () => ({ status: 'allowed', url: `${LAYOUT_URL}/p/x` }) },
+        '@/lib/present-view-only': { viewOnlyIfEnabled: (u) => u },
+        '@/lib/studio-deck-cards': { deckCardDescription: (_t, d) => d, deckCardStatusLabel: (p) => p.status },
+        '@/lib/studio-deck-card-count': { studioDeckCardCountLabel: (c) => `${c} slides`, studioDeckCardPreviewUrl: (p) => p.finalPresentationUrl },
+        '@/lib/studio-create-word': { studioCreateLabel: (_u, o) => o },
+        '@/lib/studio-deck-title': { studioDeckShownTitle: (t) => t, studioDeckTitleProps: () => ({}) },
+        '@/lib/studio-template-display-name': { studioTemplateDisplayName: (t) => t },
+        '@/hooks/use-toast': { toast() {} },
+        '@/lib/studio-duplicate-deck': { duplicateTargetFor: () => ({ ok: false, reason: 'off' }), runDuplicateDeck: async () => null },
+        '@/lib/studio-layout-viewer-ticket': { isStudioLayoutTicketEnabled: () => false },
+        '@/hooks/use-studio-deck-card-thumbnail': { useStudioDeckCardThumbnail: () => null },
+        '@/lib/studio-deck-tabs-honest': { STUDIO_DECK_TABS_HONEST_ENABLED: false, deckBuiltTabLabel: () => 'Completed' },
+        '@/hooks/use-studio-deck-card-rehome': { useStudioDeckCardRehome: () => ({ url: null, pending: false, boxRef: null }), useStudioDeckRehomeVersion: () => 0, studioDeckRehomeDecision: () => ({ status: 'allowed' }) },
+      },
+      globals: { sessionStorage: { removeItem() {} }, localStorage: { getItem: () => null, removeItem() {} } },
+    })
+    const render = (overrides) => {
+      if (overrides) Object.assign(state, overrides)
+      sCur = 0
+      rCur = 0
+      const rootEl = mod.default()
+      return rootEl.type(rootEl.props)
+    }
+    return { state, refs, closeCalls, deleteCalls, render }
+  }
+
+  const threeSessions = [
+    { id: 's-1', title: 'Deck 1', createdAt: '2027-01-01T00:00:00Z', updatedAt: '2027-01-01T00:00:00Z', lastMessageAt: null, currentStage: 6, status: 'active', isFavorite: false, messages: [] },
+    { id: 's-2', title: 'Deck 2', createdAt: '2027-01-01T00:00:00Z', updatedAt: '2027-01-01T00:00:00Z', lastMessageAt: null, currentStage: 6, status: 'active', isFavorite: false, messages: [] },
+    { id: 's-3', title: 'Deck 3', createdAt: '2027-01-01T00:00:00Z', updatedAt: '2027-01-01T00:00:00Z', lastMessageAt: null, currentStage: 6, status: 'active', isFavorite: false, messages: [] },
+  ]
+
+  // --- 20a. Sidebar ON (both real shared helper & fallback) for count 1 and count 3 ---
+  for (const omitHelper of [false, true]) {
+    const mode = omitHelper ? 'fallback' : 'shared'
+    const sb = mountSidebar({ flagValue: 'true', omitHelper })
+
+    // Count 1 (single-row delete)
+    let tree = sb.render({ sessions: threeSessions.map((s) => ({ ...s })), totalSessionCount: 3 })
+    const triggers = nodes(tree).filter((n) => n.props?.['data-studio-close-deck-trigger'] === 'true')
+    assert.equal(triggers.length, 3, `Sidebar (${mode}): 3 row delete triggers`)
+    triggers[0].props.onClick({ stopPropagation() {} })
+    tree = sb.render()
+
+    const dlg = nodes(tree).find((n) => n.type === 'AlertDialog' && n.props?.open === true)
+    assert.ok(dlg, `Sidebar count=1 (${mode}): dialog open`)
+    assert.equal(textOf(nodes(dlg).find((n) => n.type === 'AlertDialogTitle')), CONFIRM_ONE.title, `Sidebar count=1 (${mode}) title`)
+    assert.equal(
+      textOf(nodes(dlg).find((n) => n.props?.['data-studio-close-deck-description'] === 'true')),
+      CONFIRM_ONE.description,
+      `Sidebar count=1 (${mode}) description`,
+    )
+    const confirmBtn1 = nodes(dlg).find((n) => n.props?.['data-studio-close-deck-confirm'] === 'true')
+    const cancelBtn1 = nodes(dlg).find((n) => n.type === 'Button' && textOf(n) === 'Cancel')
+    assert.equal(textOf(confirmBtn1), CONFIRM_ONE.action, `Sidebar count=1 (${mode}) action`)
+    assert.ok(cancelBtn1, `Sidebar count=1 (${mode}) Cancel button`)
+
+    // Cancel makes 0 requests and closes dialog
+    cancelBtn1.props.onClick()
+    assert.equal(sb.state.closeConfirmIds, null, `Sidebar count=1 (${mode}) Cancel closes dialog`)
+    assert.equal(sb.closeCalls.length, 0, `Sidebar count=1 (${mode}) Cancel makes 0 close requests`)
+    assert.equal(sb.deleteCalls.length, 0, `Sidebar count=1 (${mode}) Cancel makes 0 legacy delete requests`)
+
+    // Re-open count=1 -> pending lock disables Cancel & Confirm and shows Deleting…
+    tree = sb.render({ closeConfirmIds: ['s-1'], isClosingConfirm: true, deletionProgress: { current: 1, total: 1 } })
+    const dlgPending1 = nodes(tree).find((n) => n.type === 'AlertDialog' && n.props?.open === true)
+    assert.equal(nodes(dlgPending1).find((n) => n.type === 'Button' && textOf(n) === 'Cancel').props.disabled, true, `Sidebar count=1 (${mode}) pending locks Cancel`)
+    const confirmPending1 = nodes(dlgPending1).find((n) => n.props?.['data-studio-close-deck-confirm'] === 'true')
+    assert.equal(confirmPending1.props.disabled, true, `Sidebar count=1 (${mode}) pending locks Confirm`)
+    assert.equal(textOf(confirmPending1), 'Deleting…', `Sidebar count=1 (${mode}) pending label`)
+    dlgPending1.props.onOpenChange(false)
+    assert.deepEqual(plain(sb.state.closeConfirmIds), ['s-1'], `Sidebar count=1 (${mode}) pending blocks dismiss`)
+
+    // Confirm once for count=1 -> exactly 1 closeSession call
+    tree = sb.render({ closeConfirmIds: ['s-1'], isClosingConfirm: false })
+    await nodes(tree).find((n) => n.props?.['data-studio-close-deck-confirm'] === 'true').props.onClick({ preventDefault() {} })
+    assert.deepEqual(sb.closeCalls, ['s-1'], `Sidebar count=1 (${mode}) Confirm calls closeSession once`)
+    assert.equal(sb.deleteCalls.length, 0)
+
+    // Count 3 (bulk selection)
+    const sb3 = mountSidebar({ flagValue: 'true', omitHelper })
+    tree = sb3.render({
+      sessions: threeSessions.map((s) => ({ ...s })),
+      totalSessionCount: 3,
+      isSelectionMode: true,
+      selectedIds: new Set(['s-1', 's-2', 's-3']),
+    })
+    nodes(tree).find((n) => n.type === 'Button' && textOf(n).includes('Delete Selected')).props.onClick()
+    tree = sb3.render()
+
+    const dlg3 = nodes(tree).find((n) => n.type === 'AlertDialog' && n.props?.open === true)
+    assert.ok(dlg3, `Sidebar count=3 (${mode}): dialog open`)
+    assert.equal(textOf(nodes(dlg3).find((n) => n.type === 'AlertDialogTitle')), CONFIRM_THREE.title, `Sidebar count=3 (${mode}) title`)
+    assert.equal(
+      textOf(nodes(dlg3).find((n) => n.props?.['data-studio-close-deck-description'] === 'true')),
+      CONFIRM_THREE.description,
+      `Sidebar count=3 (${mode}) description`,
+    )
+    const confirmBtn3 = nodes(dlg3).find((n) => n.props?.['data-studio-close-deck-confirm'] === 'true')
+    const cancelBtn3 = nodes(dlg3).find((n) => n.type === 'Button' && textOf(n) === 'Cancel')
+    assert.equal(textOf(confirmBtn3), CONFIRM_THREE.action, `Sidebar count=3 (${mode}) action`)
+    assert.ok(cancelBtn3, `Sidebar count=3 (${mode}) Cancel button`)
+
+    // Cancel makes 0 requests
+    cancelBtn3.props.onClick()
+    assert.equal(sb3.state.closeConfirmIds, null)
+    assert.equal(sb3.closeCalls.length, 0, `Sidebar count=3 (${mode}) Cancel makes 0 requests`)
+    assert.equal(sb3.deleteCalls.length, 0)
+
+    // Pending lock on count=3
+    tree = sb3.render({ closeConfirmIds: ['s-1', 's-2', 's-3'], isClosingConfirm: true, deletionProgress: { current: 2, total: 3 } })
+    const dlgPending3 = nodes(tree).find((n) => n.type === 'AlertDialog' && n.props?.open === true)
+    assert.equal(nodes(dlgPending3).find((n) => n.type === 'Button' && textOf(n) === 'Cancel').props.disabled, true)
+    const confirmPending3 = nodes(dlgPending3).find((n) => n.props?.['data-studio-close-deck-confirm'] === 'true')
+    assert.equal(confirmPending3.props.disabled, true)
+    assert.equal(textOf(confirmPending3), 'Deleting 2/3…')
+
+    // Confirm once per selected deck -> exact 3 closeSession calls
+    tree = sb3.render({ closeConfirmIds: ['s-1', 's-2', 's-3'], isClosingConfirm: false })
+    await nodes(tree).find((n) => n.props?.['data-studio-close-deck-confirm'] === 'true').props.onClick({ preventDefault() {} })
+    assert.deepEqual(sb3.closeCalls, ['s-1', 's-2', 's-3'], `Sidebar count=3 (${mode}) Confirm calls closeSession once per deck`)
+    assert.equal(sb3.deleteCalls.length, 0)
+  }
+
+  // --- 20b. Sidebar OFF (exact OFF controls preserved for undefined / false / nonliteral values) ---
+  for (const raw of [undefined, '', 'false', '1', 'TRUE', ' true ']) {
+    const sbOff = mountSidebar({ flagValue: raw })
+    const tree = sbOff.render({
+      sessions: threeSessions.map((s) => ({ ...s })),
+      totalSessionCount: 3,
+      isSelectionMode: true,
+      selectedIds: new Set(['s-1', 's-2', 's-3']),
+      showBulkDeleteModal: true,
+    })
+    assert.ok(nodes(tree).some((n) => n.type === 'DeleteConfirmModal'), `Sidebar OFF (${raw}) keeps DeleteConfirmModal`)
+    assert.equal(nodes(tree).some((n) => n.props?.['data-studio-close-deck-description'] === 'true'), false, `Sidebar OFF (${raw}) never renders 058 dialog`)
+    assert.equal(textOf(tree).includes(CONFIRM_ONE.description), false)
+    assert.equal(textOf(tree).includes(CONFIRM_THREE.description), false)
+    assert.equal(textOf(tree).includes('Delete deck'), false)
+  }
+
+  const dashDeck = {
+    id: 'dash-1',
+    title: 'Q4 Deck',
+    description: 'Board presentation',
+    createdAt: '2027-01-01T00:00:00Z',
+    updatedAt: '2027-01-01T00:00:00Z',
+    slideCount: 5,
+    status: 'completed',
+    thumbnail: '/placeholder.svg',
+    folder: 'general',
+    tags: [],
+    strawmanPreviewUrl: null,
+    finalPresentationUrl: `${LAYOUT_URL}/p/dash-1`,
+    currentStage: 6,
+    sessionStatus: 'active',
+  }
+
+  // --- 20c. Dashboard ON (both real shared helper & fallback) for count 1 ---
+  for (const omitHelper of [false, true]) {
+    const mode = omitHelper ? 'fallback' : 'shared'
+    const db = mountDashboard({ flagValue: 'true', omitHelper })
+    let tree = db.render({
+      presentations: [{ ...dashDeck }],
+      isLoadingSessions: false,
+      loadedOwner: OWNER_A,
+      activeTab: 'completed',
+      deleteTarget: { presentation: { ...dashDeck }, owner: OWNER_A },
+    })
+    const dlg = nodes(tree).find((n) => n.type === 'AlertDialog' && n.props?.open === true)
+    assert.ok(dlg, `Dashboard ON (${mode}): dialog open`)
+    assert.equal(textOf(nodes(dlg).find((n) => n.type === 'AlertDialogTitle')), CONFIRM_ONE.title, `Dashboard ON (${mode}) title`)
+    assert.equal(
+      textOf(nodes(dlg).find((n) => n.props?.['data-studio-deck-delete-description'] === 'true')),
+      CONFIRM_ONE.description,
+      `Dashboard ON (${mode}) description`,
+    )
+    const cancelBtn = nodes(dlg).find((n) => n.type === 'AlertDialogCancel')
+    const confirmBtn = nodes(dlg).find((n) => n.props?.['data-studio-deck-delete-confirm'] === 'true')
+    assert.equal(textOf(cancelBtn), 'Cancel', `Dashboard ON (${mode}) Cancel label`)
+    assert.equal(textOf(confirmBtn), CONFIRM_ONE.action, `Dashboard ON (${mode}) action`)
+
+    // Cancel makes 0 requests and closes dialog
+    dlg.props.onOpenChange(false)
+    assert.equal(db.state.deleteTarget, null, `Dashboard ON (${mode}) Cancel closes dialog`)
+    assert.equal(db.closeCalls.length, 0, `Dashboard ON (${mode}) Cancel makes 0 close requests`)
+    assert.equal(db.deleteCalls.length, 0, `Dashboard ON (${mode}) Cancel makes 0 legacy delete requests`)
+
+    // Pending lock disables Cancel & Confirm and shows Deleting…
+    tree = db.render({ deleteTarget: { presentation: { ...dashDeck }, owner: OWNER_A }, isDeletingSession: true })
+    const dlgPending = nodes(tree).find((n) => n.type === 'AlertDialog' && n.props?.open === true)
+    assert.equal(nodes(dlgPending).find((n) => n.type === 'AlertDialogCancel').props.disabled, true, `Dashboard ON (${mode}) pending locks Cancel`)
+    const confirmPending = nodes(dlgPending).find((n) => n.props?.['data-studio-deck-delete-confirm'] === 'true')
+    assert.equal(confirmPending.props.disabled, true, `Dashboard ON (${mode}) pending locks Confirm`)
+    assert.ok(textOf(confirmPending).includes('Deleting…'), `Dashboard ON (${mode}) pending label`)
+
+    // Error state preserves Retry deletion label
+    tree = db.render({ isDeletingSession: false, deleteError: 'Temporary failure' })
+    assert.equal(textOf(nodes(tree).find((n) => n.props?.['data-studio-deck-delete-confirm'] === 'true')), 'Retry deletion')
+
+    // Confirm calls closeSession once (0 legacy delete calls)
+    tree = db.render({ deleteError: '', isDeletingSession: false })
+    await nodes(tree).find((n) => n.props?.['data-studio-deck-delete-confirm'] === 'true').props.onClick({ preventDefault() {} })
+    await new Promise((r) => setTimeout(r, 10))
+    assert.deepEqual(db.closeCalls, ['dash-1'], `Dashboard ON (${mode}) Confirm calls closeSession once`)
+    assert.equal(db.deleteCalls.length, 0)
+  }
+
+  // --- 20d. Dashboard OFF (exact OFF text, actions, Cancel, pending lock, legacy deleteSession) ---
+  const OFF_DASH_DESCRIPTION =
+    'This removes the session and its presentation from your Decks library and session history. There is no restore option here. Exported files and shared presentation links are not deleted.'
+  for (const raw of [undefined, '', 'false', '1', 'TRUE', ' true ']) {
+    const dbOff = mountDashboard({ flagValue: raw })
+    let tree = dbOff.render({
+      presentations: [{ ...dashDeck }],
+      isLoadingSessions: false,
+      loadedOwner: OWNER_A,
+      activeTab: 'completed',
+      deleteTarget: { presentation: { ...dashDeck }, owner: OWNER_A },
+    })
+    const dlg = nodes(tree).find((n) => n.type === 'AlertDialog' && n.props?.open === true)
+    assert.ok(dlg, `Dashboard OFF (${raw}): dialog open`)
+    assert.equal(textOf(nodes(dlg).find((n) => n.type === 'AlertDialogTitle')), 'Delete this session?', `Dashboard OFF (${raw}) title`)
+    assert.equal(
+      textOf(nodes(dlg).find((n) => n.props?.['data-studio-deck-delete-description'] === 'true')),
+      OFF_DASH_DESCRIPTION,
+      `Dashboard OFF (${raw}) description`,
+    )
+    assert.equal(textOf(nodes(dlg).find((n) => n.type === 'AlertDialogCancel')), 'Cancel', `Dashboard OFF (${raw}) Cancel`)
+    assert.equal(
+      textOf(nodes(dlg).find((n) => n.props?.['data-studio-deck-delete-confirm'] === 'true')),
+      'Delete session',
+      `Dashboard OFF (${raw}) action`,
+    )
+
+    // Cancel = 0 requests
+    dlg.props.onOpenChange(false)
+    assert.equal(dbOff.state.deleteTarget, null)
+    assert.equal(dbOff.closeCalls.length, 0)
+    assert.equal(dbOff.deleteCalls.length, 0)
+
+    // Pending lock OFF
+    tree = dbOff.render({ deleteTarget: { presentation: { ...dashDeck }, owner: OWNER_A }, isDeletingSession: true })
+    const dlgPending = nodes(tree).find((n) => n.type === 'AlertDialog' && n.props?.open === true)
+    assert.equal(nodes(dlgPending).find((n) => n.type === 'AlertDialogCancel').props.disabled, true)
+    assert.equal(nodes(dlgPending).find((n) => n.props?.['data-studio-deck-delete-confirm'] === 'true').props.disabled, true)
+
+    // Confirm OFF -> legacy deleteSession once, 0 closeSession
+    tree = dbOff.render({ isDeletingSession: false })
+    await nodes(tree).find((n) => n.props?.['data-studio-deck-delete-confirm'] === 'true').props.onClick({ preventDefault() {} })
+    await new Promise((r) => setTimeout(r, 10))
+    assert.deepEqual(dbOff.deleteCalls, ['dash-1'], `Dashboard OFF (${raw}) uses legacy deleteSession once`)
+    assert.equal(dbOff.closeCalls.length, 0, `Dashboard OFF (${raw}) never calls closeSession`)
   }
 })
 
