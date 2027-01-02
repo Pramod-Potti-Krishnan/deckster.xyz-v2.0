@@ -144,6 +144,9 @@ interface SpeechItem {
   audio: Promise<Blob | null> | null
   callId?: number
   speechTurn?: number
+  ctl?: AbortController
+  audioSettled?: boolean
+  prepared?: boolean
   startAudio?: (ctl: AbortController) => Promise<Blob | null>
   behavior?: {
     queued: QueuedAvatarBehavior
@@ -219,6 +222,7 @@ export class VoiceCallController {
   private readingQuestions = false // VOICE-CALL-CC
   private callId = 0
   private speechTurn = 0
+  private speechFetching: SpeechItem | null = null
   private lastUserInputAt = 0
   private recordingStartedAt: number | null = null
   private submittingRecording = false
@@ -368,6 +372,7 @@ export class VoiceCallController {
     if (callLifetimeOn()) {
       this.callId++
       this.speechTurn++
+      this.speechFetching = null
       this.speechOff = false
       this.lastUserInputAt = this.quietSince
       this.recordingStartedAt = null
@@ -484,6 +489,7 @@ export class VoiceCallController {
     if (callLifetimeOn() && !this.isConnected()) {
       recording.cancel()
       this.dispatch({ type: 'talk_end', source: 'ptt', keep: false })
+      this.setTurnNotice('not_sent')
       this.emit()
       return
     }
@@ -505,6 +511,7 @@ export class VoiceCallController {
     if (this.disposed || !this.active || this.cs.phase !== 'listening' || (callLifetimeOn() && callIdAtStart !== this.callId)) return
     if (callLifetimeOn() && !this.isConnected()) {
       this.dispatch({ type: 'talk_end', source: 'ptt', keep: false })
+      this.setTurnNotice('not_sent')
       this.emit()
       return
     }
@@ -632,10 +639,7 @@ export class VoiceCallController {
     }
     if (this.awaiting?.turn !== turn) return
     if (callLifetimeOn() && !this.isConnected()) {
-      this.awaiting = null
-      if (this.turnCtl === ctl) this.turnCtl = null
-      this.dispatch({ type: 'turn_failed', turn })
-      this.emit()
+      this.failTurn(turn, 'not_sent')
       return
     }
     if (!text) { this.failTurn(turn, 'no_words'); return }
@@ -875,8 +879,12 @@ export class VoiceCallController {
             if (!this.speechOff) {
               this.speechOff = true
               this.notice = { kind: 'turn', ...describeSpeechProblem(error instanceof VoiceRouterError && error.kind === 'limit' ? 'limit' : 'not_connected'), retry: false }
-              this.stopSpeech()
-              this.afterSpeech()
+              if (this.playing === item) {
+                this.stopSpeech()
+                this.afterSpeech()
+              } else {
+                this.queue = []
+              }
               this.emit()
             }
             return null
@@ -921,52 +929,126 @@ export class VoiceCallController {
     } // VOICE-CALL-CC
   }
 
-  private pump(): void {
-    if (this.playing || !this.queue.length || !this.active) { this.afterSpeech(); return }
-    if (this.queue[0]!.kind === 'reply' && this.env.now() < this.replyLeadUntil) return // the tick tries again: the gesture is seen first
-    if (callLifetimeOn()) {
-      while (this.queue.length) {
-        const item = this.queue.shift()!
-        if (!item.startAudio || item.callId === undefined || item.speechTurn === undefined) continue
-        if (!this.isCurrentSpeech(item.callId, item.speechTurn, item.turn)) continue
-        if (this.speechOff) { this.queue = []; this.afterSpeech(); return }
-        const ctl = (this.speechCtl ??= new AbortController())
-        const { callId, speechTurn, turn } = item
-        this.playing = item
-        const audio = item.startAudio(ctl)
-        item.audio = audio
-        void audio.then(blob => {
-          if (this.playing !== item || !this.isCurrentSpeech(callId, speechTurn, turn, ctl.signal)) return
-          if (!blob) { this.playing = null; this.pump(); return }
-          if (this.ownsHumanBehavior()) this.player.prepareHumanSpeech?.(blob, item.text, ctl.signal)
-          if (this.env.prepareSpeech) {
-            try { void Promise.resolve(this.env.prepareSpeech(blob, item.text)).catch(() => {}) } catch {}
-          }
-          this.player.play(blob, {
-            text: item.text,
-            alignHumanSpeech: this.ownsHumanBehavior(),
-            onStart: () => {
-              if (this.playing !== item || !this.isCurrentSpeech(callId, speechTurn, turn, ctl.signal)) return
-              this.speakingNow = true
-              if (item.behavior) item.behavior.utteranceId = this.player.timingSignal?.()?.utteranceId
-              this.showCaption(item.text)
-              this.transcript = appendTranscript(this.transcript, 'director', item.text, undefined, item.kind === 'reply' && this.joinTurn === item.turn)
-              this.joinTurn = item.kind === 'reply' ? item.turn : null
-              if (item.phased && this.audioStartedFor !== item.turn) {
-                this.audioStartedFor = item.turn
-                this.dispatch({ type: 'audio_started', turn: item.turn })
-              }
-              this.emit()
-            },
-            onEnd: () => { this.spoken(item) },
-            onError: () => { this.spoken(item) },
-          })
-        })
-        return
+  private prepareLifetimeSpeech(item: SpeechItem, blob: Blob, ctl: AbortController): void {
+    if (item.prepared) return
+    item.prepared = true
+    if (this.ownsHumanBehavior()) this.player.prepareHumanSpeech?.(blob, item.text, ctl.signal)
+    if (this.env.prepareSpeech) {
+      try { void Promise.resolve(this.env.prepareSpeech(blob, item.text)).catch(() => {}) } catch {}
+    }
+  }
+
+  private dropStaleSpeechItem(item: SpeechItem): void {
+    if (this.speechFetching === item) {
+      this.speechFetching = null
+      if (this.speechCtl === item.ctl) this.speechCtl = null
+      item.ctl?.abort()
+    }
+  }
+
+  private beginItemAudio(item: SpeechItem): Promise<Blob | null> {
+    if (item.audio) return item.audio
+    const ctl = new AbortController()
+    item.ctl = ctl
+    this.speechCtl = ctl
+    item.audioSettled = false
+    this.speechFetching = item
+    const audio = item.startAudio!(ctl).then(blob => {
+      item.audioSettled = true
+      if (this.speechFetching === item) this.speechFetching = null
+      if (this.speechCtl === ctl) this.speechCtl = null
+      return blob
+    })
+    item.audio = audio
+    return audio
+  }
+
+  private prefetchNext(): void {
+    if (!this.active || this.disposed || this.speechOff) return
+    if (!this.playing || !this.playing.audioSettled || this.speechFetching) return
+    while (this.queue.length) {
+      const next = this.queue[0]!
+      if (!next.startAudio || next.callId === undefined || next.speechTurn === undefined
+        || !this.isCurrentSpeech(next.callId, next.speechTurn, next.turn)) {
+        this.dropStaleSpeechItem(this.queue.shift()!)
+        continue
       }
-      this.afterSpeech()
+      if (next.kind === 'reply' && this.env.now() < this.replyLeadUntil) return
+      if (next.audio) return
+      const audio = this.beginItemAudio(next)
+      const ctl = next.ctl!
+      void audio.then(blob => {
+        if (!blob || !this.isCurrentSpeech(next.callId!, next.speechTurn!, next.turn, ctl.signal)) return
+        this.prepareLifetimeSpeech(next, blob, ctl)
+      })
       return
     }
+  }
+
+  private pumpLifetime(): void {
+    if (!this.active || this.disposed) { this.afterSpeech(); return }
+    if (this.playing) { this.prefetchNext(); return }
+    if (!this.queue.length) { this.afterSpeech(); return }
+    while (this.queue.length) {
+      const item = this.queue.shift()!
+      if (!item.startAudio || item.callId === undefined || item.speechTurn === undefined
+        || !this.isCurrentSpeech(item.callId, item.speechTurn, item.turn)) {
+        this.dropStaleSpeechItem(item)
+        continue
+      }
+      if (this.speechOff) { this.dropStaleSpeechItem(item); this.queue = []; this.afterSpeech(); return }
+      if (item.kind === 'reply' && this.env.now() < this.replyLeadUntil) { this.queue.unshift(item); return }
+      if (this.speechFetching && this.speechFetching !== item) this.dropStaleSpeechItem(this.speechFetching)
+      const { callId, speechTurn, turn } = item
+      this.playing = item
+      const audio = this.beginItemAudio(item)
+      const ctl = item.ctl!
+      void audio.then(blob => {
+        if (this.playing !== item) return
+        if (!this.isCurrentSpeech(callId, speechTurn, turn, ctl.signal) || !blob) {
+          this.playing = null
+          this.speakingNow = false
+          if (this.active && !this.disposed) { this.pump(); this.emit() }
+          return
+        }
+        this.prepareLifetimeSpeech(item, blob, ctl)
+        this.player.play(blob, {
+          text: item.text,
+          alignHumanSpeech: this.ownsHumanBehavior(),
+          onStart: () => {
+            if (this.playing !== item) return
+            if (!this.isCurrentSpeech(callId, speechTurn, turn, ctl.signal)) {
+              this.playing = null
+              this.speakingNow = false
+              this.player.stop()
+              if (this.active && !this.disposed) { this.pump(); this.emit() }
+              return
+            }
+            this.speakingNow = true
+            if (item.behavior) item.behavior.utteranceId = this.player.timingSignal?.()?.utteranceId
+            this.showCaption(item.text)
+            this.transcript = appendTranscript(this.transcript, 'director', item.text, undefined, item.kind === 'reply' && this.joinTurn === item.turn)
+            this.joinTurn = item.kind === 'reply' ? item.turn : null
+            if (item.phased && this.audioStartedFor !== item.turn) {
+              this.audioStartedFor = item.turn
+              this.dispatch({ type: 'audio_started', turn: item.turn })
+            }
+            this.emit()
+          },
+          onEnd: () => { this.spoken(item) },
+          onError: () => { this.spoken(item) },
+        })
+        if (this.playing === item) this.prefetchNext()
+      })
+      return
+    }
+    this.afterSpeech()
+  }
+
+  private pump(): void {
+    if (callLifetimeOn()) { this.pumpLifetime(); return }
+    if (this.playing || !this.queue.length || !this.active) { this.afterSpeech(); return }
+    if (this.queue[0]!.kind === 'reply' && this.env.now() < this.replyLeadUntil) return // the tick tries again: the gesture is seen first
     const item = this.queue.shift()!
     this.playing = item
     void item.audio?.then(blob => {
@@ -996,9 +1078,9 @@ export class VoiceCallController {
 
   private spoken(item: SpeechItem): void {
     if (this.playing !== item) return
-    if (callLifetimeOn() && item.callId !== undefined && item.speechTurn !== undefined && !this.isCurrentSpeech(item.callId, item.speechTurn, item.turn)) return
     this.playing = null
     this.speakingNow = false
+    if (callLifetimeOn() && (!this.active || this.disposed || (item.callId !== undefined && item.callId !== this.callId))) return
     this.quietSince = this.env.now()
     this.captionUntil = this.env.now() + CAPTION_HOLD_MS
     if (this.beatHidden && !this.queue.length) { this.track = rearmBeat(this.track, this.env.now()); this.beatHidden = false }
@@ -1016,12 +1098,17 @@ export class VoiceCallController {
   private stopSpeech(): void {
     if (callLifetimeOn()) {
       this.speechTurn++
+      const playingCtl = this.playing?.ctl
+      const fetchingCtl = this.speechFetching?.ctl
+      const ctl = this.speechCtl
       this.queue = []
       this.playing = null
-      this.speakingNow = false
-      const ctl = this.speechCtl
+      this.speechFetching = null
       this.speechCtl = null
+      this.speakingNow = false
       ctl?.abort()
+      if (fetchingCtl && fetchingCtl !== ctl) fetchingCtl.abort()
+      if (playingCtl && playingCtl !== ctl && playingCtl !== fetchingCtl) playingCtl.abort()
       this.player.stop()
       return
     }
@@ -1102,7 +1189,7 @@ export class VoiceCallController {
     if (this.latched && now - this.pressedAt >= LATCH_MAX_MS) { void this.pttUp(); return } // a tap-latched microphone left on is sent after a minute
     if (STUDIO_VOICE_CALL_CC_ENABLED && this.activeQuestion && !this.speakingNow && !this.playing && now >= this.captionUntil) this.captionUntil = now + CAPTION_HOLD_MS // VOICE-CALL-CC
     if (this.caption && !this.speakingNow && !this.playing && now >= this.captionUntil) this.caption = null
-    if (!this.playing && this.queue.length) this.pump()
+    if ((callLifetimeOn() || !this.playing) && this.queue.length) this.pump()
     const awaiting = this.awaiting
     if (awaiting && awaiting.transcribedAt !== null && this.cs.phase === 'thinking') {
       if (now - awaiting.lastActivity > REPLY_TIMEOUT_MS) { this.failTurn(awaiting.turn, 'no_answer'); return }

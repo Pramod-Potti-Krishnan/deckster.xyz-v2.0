@@ -452,8 +452,31 @@ await test('1a. Red-first: 3 sentences queued, hold first response, Stop -> stri
   w.ctl.dispose()
 })
 
-await test('1b. Sequential 3-sentence completion: pump starts sentence N+1 only after sentence N ends', async () => {
-  const w = makeCallWorld({ env: ON_ENV })
+await test('1b. 1-sentence lookahead while playing: <=1 concurrent request, 0ms gap between sentences, Stop costs <=1 sentence', async () => {
+  // Part A: 900ms voice, 3 sentences -> never >1 in-flight request, 0ms gap between sentences, NOT all 3 fetched eagerly
+  let clockA
+  let inFlightA = 0
+  let maxInFlightA = 0
+  const w = makeCallWorld({
+    env: ON_ENV,
+    speakImpl: (text, opts, routerMod) => {
+      if (opts?.signal?.aborted) return Promise.reject(new routerMod.VoiceRouterError('aborted', 'aborted'))
+      inFlightA++
+      maxInFlightA = Math.max(maxInFlightA, inFlightA)
+      return new Promise((resolve, reject) => {
+        const timer = clockA.set(() => {
+          inFlightA--
+          resolve({ audio: new Blob([`a:${text}`]), costUsd: 0.001 })
+        }, 900)
+        opts?.signal?.addEventListener('abort', () => {
+          clockA.clear(timer)
+          inFlightA--
+          reject(new routerMod.VoiceRouterError('aborted', 'aborted'))
+        }, { once: true })
+      })
+    },
+  })
+  clockA = w.clock
   await w.start()
   await w.talk()
   const threeSentences = 'First sentence about the slide. Second sentence about the chart. Third sentence about the layout.'
@@ -463,19 +486,119 @@ await test('1b. Sequential 3-sentence completion: pump starts sentence N+1 only 
     ephemeral: false,
   })
   assert.equal(w.log.speakCalls.length, 0, '0 speak requests before REPLY_LEAD_MS')
-  await w.clock.advance(750)
-  assert.equal(w.log.speakCalls.length, 1, 'only sentence 1 requested when pump starts')
+
+  // First tick at/after REPLY_LEAD_MS (500ms -> tick at +550ms): pump starts ONLY sentence 1 (still fetching -> sentence 2 NOT started yet!)
+  await w.clock.advance(550)
+  assert.equal(w.log.speakCalls.length, 1, 'pump starts strictly sentence 1 first')
+  assert.equal(inFlightA, 1, '1 in-flight speak request while sentence 1 fetches')
+  assert.equal(maxInFlightA, 1, 'max concurrent requests = 1')
+
+  // 900ms later: sentence 1 arrives & enters player -> pump prefetches ONLY sentence 2 (NOT sentence 3!)
+  await w.clock.advance(900)
+  assert.equal(w.log.plays.length, 1, 'sentence 1 starts playing')
+  assert.equal(w.log.speakCalls.length, 2, 'exact 1 lookahead: sentence 2 prefetched while sentence 1 plays')
+  assert.equal(w.log.speakCalls[1].text, 'Second sentence about the chart.')
+  assert.equal(inFlightA, 1, 'only sentence 2 in-flight after sentence 1 resolves')
+  assert.equal(maxInFlightA, 1, 'never >1 concurrent speak request')
+
+  // 900ms later: sentence 2 finishes prefetching; sentence 3 MUST STILL NOT be requested while sentence 1 plays
+  await w.clock.advance(900)
+  assert.equal(inFlightA, 0, 'sentence 2 ready before sentence 1 ends')
+  assert.equal(w.log.speakCalls.length, 2, 'sentence 3 NOT eagerly prefetched while sentence 1 plays')
+
+  // Sentence 1 plays and ends -> 0ms gap to sentence 2, chip/scene/stop stay steady, sentence 3 prefetched now
   await w.playStart(0)
-  assert.equal(w.log.speakCalls.length, 1, 'still 1 request while sentence 1 is playing')
+  await w.clock.advance(2000)
+  assert.equal(w.log.speakCalls.length, 2, 'still only 2 requests before sentence 1 ends')
   await w.playEnd(0)
-  assert.equal(w.log.speakCalls.length, 2, 'sentence 2 requested only after sentence 1 ends')
+  const snapAfterS1 = w.snap()
+  assert.equal(w.log.plays.length, 2, '0ms gap: sentence 2 starts immediately when sentence 1 ends')
+  assert.equal(snapAfterS1.chip, 'Speaking', 'chip stays Speaking across sentence boundary')
+  assert.equal(snapAfterS1.scene, 'speaking', 'scene stays speaking across sentence boundary')
+  assert.equal(snapAfterS1.controls.stop, true, 'Stop control stays active across sentence boundary')
+  assert.equal(w.log.speakCalls.length, 3, 'sentence 3 prefetched once sentence 2 begins playing')
+  assert.equal(maxInFlightA, 1, 'max concurrent requests remains 1')
+
+  // Sentence 2 plays and ends -> 0ms gap to sentence 3
   await w.playStart(1)
+  await w.clock.advance(2000)
   await w.playEnd(1)
-  assert.equal(w.log.speakCalls.length, 3, 'sentence 3 requested only after sentence 2 ends')
+  assert.equal(w.log.plays.length, 3, '0ms gap: sentence 3 starts immediately when sentence 2 ends')
   await w.playStart(2)
   await w.playEnd(2)
   assert.equal(w.snap().phase, 'idle', 'returns to idle after sentence 3 drains')
+  assert.equal(maxInFlightA, 1, 'strictly <=1 concurrent speak request across entire 3-sentence reply')
   w.ctl.dispose()
+
+  // Part B: Stop while sentence 1 plays & sentence 2 prefetches -> aborts sentence 2, NEVER requests sentence 3 (<=1 sentence cost)
+  let clockB
+  const wb = makeCallWorld({
+    env: ON_ENV,
+    speakImpl: (text, opts, routerMod) => new Promise((resolve, reject) => {
+      if (opts?.signal?.aborted) { reject(new routerMod.VoiceRouterError('aborted', 'aborted')); return }
+      const timer = clockB.set(() => resolve({ audio: new Blob([`b:${text}`]), costUsd: 0.001 }), 900)
+      opts?.signal?.addEventListener('abort', () => {
+        clockB.clear(timer)
+        reject(new routerMod.VoiceRouterError('aborted', 'aborted'))
+      }, { once: true })
+    }),
+  })
+  clockB = wb.clock
+  await wb.start()
+  await wb.talk()
+  await wb.frame('chat_message', { text: threeSentences, spoken: threeSentences, ephemeral: false })
+  await wb.clock.advance(1500) // S1 ready & playing (at +1450ms), S2 prefetch in flight
+  await wb.playStart(0)
+  assert.equal(wb.log.speakCalls.length, 2, 'S1 played + S2 prefetching')
+  assert.equal(wb.log.speakCalls[1].signal.aborted, false, 'S2 active before Stop')
+  wb.ctl.stop()
+  await settle()
+  assert.equal(wb.log.speakCalls[1].signal.aborted, true, 'Stop immediately aborts prefetched S2')
+  assert.equal(wb.snap().phase, 'idle', 'Stop returns to idle')
+  await wb.clock.advance(3000)
+  assert.equal(wb.log.plays.length, 1, 'S2 never plays after Stop')
+  assert.equal(wb.log.speakCalls.length, 2, 'S3 never requested after Stop (costs <=1 sentence)')
+  wb.ctl.dispose()
+
+  // Part C: Sentence 1 ends BEFORE sentence 2 prefetch resolves -> reuses in-flight S2 request (no duplicate), maxInFlight === 1
+  let clockC
+  let inFlightC = 0
+  let maxInFlightC = 0
+  const wc = makeCallWorld({
+    env: ON_ENV,
+    speakImpl: (text, opts, routerMod) => {
+      if (opts?.signal?.aborted) return Promise.reject(new routerMod.VoiceRouterError('aborted', 'aborted'))
+      inFlightC++
+      maxInFlightC = Math.max(maxInFlightC, inFlightC)
+      return new Promise((resolve, reject) => {
+        const timer = clockC.set(() => {
+          inFlightC--
+          resolve({ audio: new Blob([`c:${text}`]), costUsd: 0.001 })
+        }, 900)
+        opts?.signal?.addEventListener('abort', () => {
+          clockC.clear(timer)
+          inFlightC--
+          reject(new routerMod.VoiceRouterError('aborted', 'aborted'))
+        }, { once: true })
+      })
+    },
+  })
+  clockC = wc.clock
+  await wc.start()
+  await wc.talk()
+  await wc.frame('chat_message', { text: threeSentences, spoken: threeSentences, ephemeral: false })
+  await wc.clock.advance(1500) // S1 ready & playing (at +1450ms), S2 prefetch started (needs 900ms -> ready at +2350ms)
+  await wc.playStart(0)
+  await wc.clock.advance(300) // +1800ms: S2 still has 550ms left
+  await wc.playEnd(0) // S1 ends while S2 is still in flight!
+  assert.equal(wc.log.speakCalls.length, 2, 'reuses in-flight S2 request without duplicating')
+  assert.equal(wc.log.plays.length, 1, 'waiting only for remaining time of S2')
+  assert.equal(maxInFlightC, 1, 'S3 not started while S2 still fetching')
+  await wc.clock.advance(600) // +2400ms: S2 finishes!
+  assert.equal(wc.log.plays.length, 2, 'S2 starts playing as soon as its in-flight fetch finishes')
+  assert.equal(wc.log.speakCalls.length, 3, 'S3 prefetches only after S2 finishes fetching')
+  assert.equal(maxInFlightC, 1, 'max concurrent requests strictly 1 even on early S1 end')
+  wc.ctl.dispose()
 })
 
 await test('1c. Interrupted call with a new turn: barge-in aborts speech & transcription, ignores late completions, new turn succeeds', async () => {
@@ -820,6 +943,105 @@ await test('1f. Late sendTurn and late recording.stop() rejection from ended cal
   w3.ctl.dispose()
 })
 
+await test('1g. Ended, failed, or dropped line ALWAYS frees the player even when turn changed (CHIEF CA2-2516 §C.1)', async () => {
+  // Case A (CHIEF P1): filler playing -> silent reply ends turn -> two spoken messages arrive -> filler ends -> both play cleanly
+  const w1 = makeCallWorld({ env: ON_ENV })
+  await w1.start()
+  await w1.talk()
+  for (let i = 0; i < 40 && !w1.log.plays.length; i++) await w1.clock.advance(250)
+  const fillerCount = w1.log.speakCalls.length
+  assert.equal(fillerCount, 1, 'filler started')
+  await w1.playStart(0)
+  await w1.frame('chat_message', { text: 'In the chat only.', ephemeral: false })
+  assert.equal(w1.snap().phase, 'idle', 'silent reply returns phase to idle')
+  await w1.frame('chat_message', { text: 'Here is your outline.', spoken: 'Here is your outline.', ephemeral: false })
+  await w1.clock.advance(1000)
+  await w1.playEnd(0) // filler ends after turn already changed!
+  await w1.clock.advance(5000)
+  assert.equal(w1.log.plays.length, 2, 'filler end frees player so next spoken line plays')
+  assert.equal(w1.snap().chip, 'Your turn', 'chip does not stay stuck on Speaking')
+  await w1.frame('chat_message', { text: 'And one more.', spoken: 'And one more line.', ephemeral: false })
+  await w1.clock.advance(5000)
+  assert.deepEqual(
+    w1.log.speakCalls.slice(fillerCount).map(c => c.text),
+    ['Here is your outline.', 'And one more line.'],
+    'both subsequent lines are requested cleanly',
+  )
+  await w1.playStart(1)
+  await w1.playEnd(1)
+  assert.equal(w1.log.plays.length, 3, 'second subsequent line plays after first ends')
+  await w1.playStart(2)
+  await w1.playEnd(2)
+  assert.equal(w1.snap().phase, 'idle', 'drains back to idle')
+  assert.equal(w1.snap().chip, 'Your turn', 'chip settles to Your turn')
+  w1.ctl.dispose()
+
+  // Case B: filler fails via onError after turn changed -> player still freed and next message plays
+  const w2 = makeCallWorld({ env: ON_ENV })
+  await w2.start()
+  await w2.talk()
+  for (let i = 0; i < 40 && !w2.log.plays.length; i++) await w2.clock.advance(250)
+  await w2.playStart(0)
+  await w2.frame('chat_message', { text: 'In the chat only.', ephemeral: false })
+  await w2.frame('chat_message', { text: 'After error line.', spoken: 'After error line.', ephemeral: false })
+  await w2.clock.advance(1000)
+  w2.log.plays[0].hooks.onError()
+  await settle()
+  assert.equal(w2.log.plays.length, 2, 'onError after turn change frees player and plays queued line')
+  await w2.playStart(1)
+  await w2.playEnd(1)
+  assert.equal(w2.snap().phase, 'idle')
+  assert.equal(w2.snap().chip, 'Your turn')
+  w2.ctl.dispose()
+
+  // Case C: filler dropped while still FETCHING when turn changed -> stale blob dropped AND player freed for next line
+  const holdFiller = deferred()
+  let callsC = 0
+  const w3 = makeCallWorld({
+    env: ON_ENV,
+    speakImpl: async text => {
+      callsC++
+      if (callsC === 1) return { audio: await holdFiller.promise, costUsd: 0.001 }
+      return { audio: new Blob([`c:${text}`]), costUsd: 0.001 }
+    },
+  })
+  await w3.start()
+  await w3.talk()
+  await w3.clock.advance(1400) // filler fetch started and held open
+  assert.equal(w3.log.speakCalls.length, 1)
+  assert.equal(w3.log.plays.length, 0)
+  await w3.frame('chat_message', { text: 'In the chat only.', ephemeral: false })
+  await w3.frame('chat_message', { text: 'After dropped filler.', spoken: 'After dropped filler.', ephemeral: false })
+  await w3.clock.advance(1000)
+  holdFiller.resolve(new Blob(['stale-filler']))
+  await settle()
+  await w3.clock.advance(1000)
+  assert.equal(w3.log.plays.length, 1, 'dropped filler frees player so new line plays (stale filler skipped)')
+  assert.equal(w3.log.speakCalls[1]?.text, 'After dropped filler.')
+  await w3.playStart(0)
+  await w3.playEnd(0)
+  assert.equal(w3.snap().phase, 'idle')
+  assert.equal(w3.snap().chip, 'Your turn')
+  w3.ctl.dispose()
+
+  // Case D: filler dropped at late onStart after turn changed -> player stopped & freed for next line
+  const w4 = makeCallWorld({ env: ON_ENV })
+  await w4.start()
+  await w4.talk()
+  for (let i = 0; i < 40 && !w4.log.plays.length; i++) await w4.clock.advance(250)
+  await w4.frame('chat_message', { text: 'In the chat only.', ephemeral: false })
+  await w4.frame('chat_message', { text: 'After late onStart.', spoken: 'After late onStart.', ephemeral: false })
+  await w4.clock.advance(1000)
+  await w4.playStart(0) // stale onStart fires after turn already changed!
+  await w4.clock.advance(1000)
+  assert.equal(w4.log.plays.length, 2, 'dropped late onStart frees player and advances to queued line')
+  await w4.playStart(1)
+  await w4.playEnd(1)
+  assert.equal(w4.snap().phase, 'idle')
+  assert.equal(w4.snap().chip, 'Your turn')
+  w4.ctl.dispose()
+})
+
 // =================================================================================================
 // 2. 30-SECOND RECORDING CAP & 25-SECOND COUNTDOWN IN BOTH PRESS MODES (ON)
 // =================================================================================================
@@ -967,8 +1189,24 @@ await test('3b. Disconnected shows "Reconnecting", blocks new recordings and sen
   await settle()
   assert.equal(w.log.transcribeCalls.length, 0, 'disconnect during recording blocks transcribe')
   assert.equal(w.log.sentTurns.length, 0, 'disconnect during recording blocks send')
+  assert.equal(w.snap().notice?.title, "That didn't reach the Director", 'disconnect during recording shows exact existing not_sent notice')
 
-  // Mid-transcribe disconnect -> sendTurn MUST be blocked
+  // Mid-recording-stop disconnect (as recording ends) -> blocks transcribe/send AND shows exact existing notice
+  const wStop = makeCallWorld({ env: ON_ENV, deferRecordingStop: true })
+  await wStop.start()
+  wStop.ctl.pttDown()
+  await settle()
+  const pttEnd = wStop.ctl.pttUp()
+  await settle()
+  wStop.state.connected = false
+  wStop.log.recordings[0].stopDef.resolve()
+  await pttEnd
+  await settle()
+  assert.equal(wStop.log.transcribeCalls.length, 0, 'disconnect as recording ends blocks transcribe')
+  assert.equal(wStop.log.sentTurns.length, 0, 'disconnect as recording ends blocks send')
+  assert.equal(wStop.snap().notice?.title, "That didn't reach the Director", 'disconnect as recording ends shows exact existing not_sent notice')
+
+  // Mid-transcribe disconnect (CHIEF P3) -> sendTurn MUST be blocked AND show exact existing notice (retained after reconnect)
   const holdStt = deferred()
   const w2 = makeCallWorld({
     env: ON_ENV,
@@ -979,20 +1217,27 @@ await test('3b. Disconnected shows "Reconnecting", blocks new recordings and sen
   assert.equal(w2.log.transcribeCalls.length, 1)
   w2.state.connected = false
   await w2.clock.advance(250)
-  holdStt.resolve('do not send offline')
+  holdStt.resolve('make slide four shorter')
   await settle()
+  await w2.clock.advance(250)
   assert.equal(w2.log.sentTurns.length, 0, 'disconnect during transcribe blocks sendTurn')
   assert.equal(w2.snap().phase, 'idle')
+  assert.deepEqual(w2.snap().transcript, [], 'lost turn is not falsely appended to transcript')
+  assert.equal(w2.snap().notice?.title, "That didn't reach the Director", 'disconnect during transcribe shows exact existing not_sent notice')
+  w2.state.connected = true
+  await w2.clock.advance(500)
+  assert.equal(w2.snap().notice?.title, "That didn't reach the Director", 'notice remains visible after reconnect until user acts')
 
-  // Reconnect -> new recording and send succeed cleanly
+  // Reconnect -> new recording and send succeed cleanly (and clears prior turn notice)
   w.state.connected = true
   await w.clock.advance(250)
   assert.equal(w.snap().disconnected, false)
   assert.equal(w.snap().controls.talk, true)
   await w.talk()
+  assert.equal(w.snap().notice, null, 'starting a new turn clears prior turn notice')
   assert.equal(w.log.sentTurns.length, 1)
   assert.equal(w.log.sentTurns[0].text, 'after reconnect')
-  w.ctl.dispose(); w2.ctl.dispose()
+  w.ctl.dispose(); wStop.ctl.dispose(); w2.ctl.dispose()
 })
 
 // =================================================================================================
