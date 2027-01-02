@@ -21,7 +21,9 @@ import { isQaBackendConfigured } from '@/lib/publish/qa';
 import type { QaCorpusBuildClaim } from '@/lib/publish/qa-corpus';
 import {
   isStudioCloseDeckEnabled,
+  parkClosingOrphanSnapshot,
   revokePublishedDeck,
+  settleClosingOrphanSnapshot,
   withSessionRowLock,
 } from '@/lib/publish/revoke';
 
@@ -360,40 +362,28 @@ export async function PATCH(
       if (closeDeckEnabled) {
         const lockedOutcome = await withSessionRowLock(prisma, existing.sessionId, async (tx, locked) => {
           if (locked && (locked.status === 'closing' || locked.status === 'deleted')) {
-            const curDeck = await tx.publishedDeck.findUnique({ where: { id: existing.id } });
-            if (curDeck) {
-              const curStale = Array.isArray(curDeck.staleSnapshotIds) ? curDeck.staleSnapshotIds : [];
-              if (!curStale.includes(copied.snapshotId)) {
-                await tx.publishedDeck.update({
-                  where: { id: existing.id },
-                  data: { staleSnapshotIds: { push: copied.snapshotId }, version: { increment: 1 } },
-                }).catch(() => {});
-              }
-            }
-            return { closing: true as const, count: 0 };
+            const parkedDeckId =
+              locked.userId === user.id
+                ? await parkClosingOrphanSnapshot(tx, {
+                    sessionId: existing.sessionId,
+                    snapshotId: copied.snapshotId,
+                  })
+                : null;
+            return { closing: true as const, parkedDeckId, count: 0 };
           }
           const r = await tx.publishedDeck.updateMany({
             where: { id: existing.id, version: existing.version },
             data: { ...attemptData, version: { increment: 1 } },
           });
-          return { closing: false as const, count: r.count };
+          return { closing: false as const, parkedDeckId: null as string | null, count: r.count };
         });
         if (lockedOutcome.closing) {
-          const { ok } = await deletePresentationSnapshot(copied.snapshotId, user.id);
-          if (ok) {
-            await withSessionRowLock(prisma, existing.sessionId, async (tx) => {
-              const fresh = await tx.publishedDeck.findUnique({ where: { id: existing.id } });
-              if (fresh && Array.isArray(fresh.staleSnapshotIds) && fresh.staleSnapshotIds.includes(copied.snapshotId)) {
-                await tx.publishedDeck.updateMany({
-                  where: { id: existing.id, version: fresh.version },
-                  data: {
-                    staleSnapshotIds: fresh.staleSnapshotIds.filter((sid: string) => sid !== copied.snapshotId),
-                    version: { increment: 1 },
-                  },
-                }).catch(() => {});
-              }
-            }).catch(() => {});
-          }
+          await settleClosingOrphanSnapshot(prisma, {
+            sessionId: existing.sessionId,
+            userId: user.id,
+            snapshotId: copied.snapshotId,
+            parkedDeckId: lockedOutcome.parkedDeckId,
+          });
           return NextResponse.json(
             { error: 'This deck is being deleted and cannot be updated.', code: 'SESSION_CLOSING' },
             { status: 409 }
@@ -410,11 +400,17 @@ export async function PATCH(
         const { ok } = await deletePresentationSnapshot(copied.snapshotId, user.id);
         if (!ok) {
           if (closeDeckEnabled) {
-            await withSessionRowLock(prisma, existing.sessionId, async (tx) => {
-              await tx.publishedDeck.update({
-                where: { id: existing.id },
-                data: { staleSnapshotIds: { push: copied.snapshotId }, version: { increment: 1 } },
-              }).catch(() => {});
+            await withSessionRowLock(prisma, existing.sessionId, async (tx, locked) => {
+              const parkedDeckId = await parkClosingOrphanSnapshot(tx, {
+                sessionId: existing.sessionId,
+                snapshotId: copied.snapshotId,
+              });
+              if (parkedDeckId && locked && locked.userId === user.id && locked.status === 'deleted') {
+                await tx.chatSession.update({
+                  where: { id: existing.sessionId },
+                  data: { status: 'closing', updatedAt: new Date() },
+                });
+              }
             }).catch(() => {});
           } else {
             await prisma.publishedDeck.update({

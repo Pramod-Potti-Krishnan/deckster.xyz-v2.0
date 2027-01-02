@@ -62,6 +62,167 @@ export async function withSessionRowLock<T>(
   });
 }
 
+export interface ParkedDeckCreateData {
+  slug: string;
+  userId: string;
+  sessionId: string;
+  sourcePresentationId: string;
+  snapshotPresentationId: string;
+  title: string;
+  slideCount: number;
+  sourceUpdatedAt: string | null;
+}
+
+/**
+ * Park an orphan publish snapshot on the owned closing/deleted session while
+ * holding the shared `fe_chat_sessions` row lock (CA2-2539 §D.2).
+ *
+ * - If no `PublishedDeck` row exists yet and `createParkedRow` is supplied
+ *   (first publish racing Delete), creates a revoked, unlisted, no-passcode,
+ *   downloads-and-Q&A-disabled, no-corpus row with `staleSnapshotIds: [snapshotId]`
+ *   and hands out no link.
+ * - If a `PublishedDeck` row already exists, preserves its contents and appends
+ *   `snapshotId` once under the existing 052 optimistic `version` check.
+ */
+export async function parkClosingOrphanSnapshot(
+  tx: any,
+  {
+    sessionId,
+    snapshotId,
+    createParkedRow,
+  }: {
+    sessionId: string;
+    snapshotId: string;
+    createParkedRow?: ParkedDeckCreateData;
+  },
+): Promise<string | null> {
+  const curDeck = await tx.publishedDeck.findUnique({ where: { sessionId } });
+  if (!curDeck) {
+    if (!createParkedRow) return null;
+    const created = await tx.publishedDeck.create({
+      data: {
+        slug: createParkedRow.slug,
+        userId: createParkedRow.userId,
+        sessionId: createParkedRow.sessionId,
+        sourcePresentationId: createParkedRow.sourcePresentationId,
+        snapshotPresentationId: createParkedRow.snapshotPresentationId,
+        title: createParkedRow.title,
+        slideCount: createParkedRow.slideCount,
+        sourceUpdatedAt: createParkedRow.sourceUpdatedAt,
+        visibility: 'unlisted',
+        passcodeHash: null,
+        allowPdf: false,
+        allowPptx: false,
+        qaEnabled: false,
+        qaAutoAnswer: false,
+        qaCorpusStatus: 'none',
+        qaCorpusVersion: null,
+        revokedAt: new Date(),
+        staleSnapshotIds: [snapshotId],
+      },
+    });
+    return created.id as string;
+  }
+
+  let current = curDeck;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const curStale = Array.isArray(current.staleSnapshotIds) ? current.staleSnapshotIds : [];
+    if (curStale.includes(snapshotId)) {
+      return current.id as string;
+    }
+    const res = await tx.publishedDeck.updateMany({
+      where: { id: current.id, version: current.version },
+      data: {
+        staleSnapshotIds: [...curStale, snapshotId],
+        version: { increment: 1 },
+      },
+    });
+    if (res.count > 0) {
+      return current.id as string;
+    }
+    const fresh = await tx.publishedDeck.findUnique({ where: { id: current.id } });
+    if (!fresh) return null;
+    current = fresh;
+  }
+  throw new Error('Could not park orphan snapshot under version check');
+}
+
+/**
+ * Attempt external Layout removal of a previously committed parked orphan
+ * snapshot after releasing the row lock (CA2-2539 §D.2):
+ *
+ * - On confirmed removal: clear ONLY `snapshotId` under the 052 version check.
+ * - On failure or uncertain removal: re-lock the session and re-read its
+ *   publication. If `snapshotId` is still pending and the session is `deleted`,
+ *   restore `closing` so the owner sees "Retry deletion". Leave `closing` as it
+ *   is, and never resurrect a card whose ID was already cleared by another retry.
+ */
+export async function settleClosingOrphanSnapshot(
+  prismaClient: SessionRowLockClient,
+  {
+    sessionId,
+    userId,
+    snapshotId,
+    parkedDeckId,
+  }: {
+    sessionId: string;
+    userId: string;
+    snapshotId: string;
+    parkedDeckId: string | null;
+  },
+): Promise<{ removed: boolean }> {
+  let removed = false;
+  try {
+    const res = await deletePresentationSnapshot(snapshotId, userId);
+    removed = res?.ok === true;
+  } catch {
+    removed = false;
+  }
+
+  if (!parkedDeckId) {
+    return { removed };
+  }
+
+  if (removed) {
+    await withSessionRowLock(prismaClient, sessionId, async (tx) => {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const fresh = await tx.publishedDeck.findUnique({ where: { id: parkedDeckId } });
+        if (!fresh || !Array.isArray(fresh.staleSnapshotIds) || !fresh.staleSnapshotIds.includes(snapshotId)) {
+          return;
+        }
+        const res = await tx.publishedDeck.updateMany({
+          where: { id: fresh.id, version: fresh.version },
+          data: {
+            staleSnapshotIds: fresh.staleSnapshotIds.filter((sid: string) => sid !== snapshotId),
+            version: { increment: 1 },
+          },
+        });
+        if (res.count > 0) return;
+      }
+    }).catch(() => {});
+    return { removed: true };
+  }
+
+  await withSessionRowLock(prismaClient, sessionId, async (tx, locked) => {
+    if (!locked || locked.userId !== userId || locked.status !== 'deleted') {
+      return;
+    }
+    const fresh = await tx.publishedDeck.findUnique({ where: { sessionId } });
+    const stillPending = Boolean(
+      fresh &&
+      Array.isArray(fresh.staleSnapshotIds) &&
+      fresh.staleSnapshotIds.includes(snapshotId),
+    );
+    if (stillPending) {
+      await tx.chatSession.update({
+        where: { id: sessionId },
+        data: { status: 'closing', updatedAt: new Date() },
+      });
+    }
+  });
+  return { removed: false };
+}
+
 export interface RevokePublishedDeckInput {
   prismaClient?: any;
   deck: {
