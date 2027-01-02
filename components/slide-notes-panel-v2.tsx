@@ -217,7 +217,7 @@ export function SlideNotesPanelV2({
       data-studio-notes-field-conflict={inStatusArea ? undefined : conflict.tab}
       data-studio-notes-status-conflict={inStatusArea ? conflict.slideId : undefined}
       role="alert"
-      className="shrink-0 mb-2 rounded-md border border-amber-300 bg-amber-50/90 p-2 text-xs text-slate-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-slate-100"
+      className="shrink-0 mt-2 mb-2 rounded-md border border-amber-300 bg-amber-50/90 p-2 text-xs text-slate-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-slate-100"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
         <span>{conflict.title}</span>
@@ -463,7 +463,7 @@ export function SlideNotesPanelV2({
 
             {/* Rule 4: Conflicts on other slides (Go to slide by ID, or full choices in status area if absent from frame). */}
             {activeTab !== 'qa' && otherSlideConflicts.length > 0 && (
-              <div data-studio-notes-other-conflicts="true" className="shrink-0 mt-1.5 space-y-1.5">
+              <div data-studio-notes-other-conflicts="true" className="shrink-0 mt-2 space-y-1.5">
                 {otherSlideConflicts.map((conflict) =>
                   conflict.frameVisualIndex !== null ? (
                     <div
