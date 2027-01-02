@@ -11,6 +11,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import ts from 'typescript'
+import { stripThemeActions135, THEME_ACTIONS_135_APP } from './studio-135-theme-actions-strip.mjs'
 
 const root = new URL('../', import.meta.url)
 const read = name => fs.readFileSync(new URL(name, root), 'utf8')
@@ -641,19 +642,30 @@ await okAsync('135 ON: confirm Delete dispatches immediately (no timer/Undo), ke
   assert.ok(w.statuses().some(s => textOf(s).includes('Deleting') && textOf(s).includes('Northwind Brand')), 'status notice announces deleting state')
   assert.equal(serverRemoved, false, 'server has not completed yet')
 
-  // Re-opening waiting card -> More / Delete disables repeat confirmation
+  // Re-opening waiting card -> More / Delete disables repeat confirmation; DeleteDialog also disables repeat confirmation directly
   waitingCard.props.onClick()
   await w.host.settle()
   w.buttonByAria('More').props.onClick()
   await w.host.settle()
   const moreDeleteBtn = flat(w.dialog()).find(el => el.type === 'button' && textOf(el).includes('Deleting'))
-  assert.ok(moreDeleteBtn && moreDeleteBtn.props.disabled === true, 'repeat Delete disabled while request is running')
+  assert.ok(moreDeleteBtn && moreDeleteBtn.props.disabled === true, 'repeat Delete disabled in MoreDialog while request is running')
+  const directDelDialog = w.dialogsMod.DeleteDialog({
+    t: { id: 'th-1', savedId: 'th-1', name: 'Northwind Brand', desc: '', own: true, dk: false, df: 'Inter', hf: 'Inter', bf: 'Inter', p: { bg: '#fff', sf: '#fff', bd: '#ccc', ink: '#111', mu: '#555', hb: '#111', hi: '#fff', hs: '#ddd', pr: '#111', ac: '#222', sc: '#333', ch: ['#111'] } },
+    isDefault: true,
+    deleting: true,
+    onKeep() {},
+    onDelete() {},
+    onClose() {},
+  })
+  const directDelBtn = flat(directDelDialog.props.footer).find(el => el.props?.c === 'b d')
+  assert.ok(directDelBtn && directDelBtn.props.disabled === true && textOf(directDelBtn).trim() === 'Deleting…', 'DeleteDialog disables repeat confirmation button while deleting')
 
   // Resolve remove promise with true -> card disappears now, "Deleted" announced with NO Undo
   gate.resolve(true)
   await w.host.settle()
   assert.equal(w.cardByName('Northwind Brand'), undefined, 'card is removed only after true response')
   assert.ok(w.cardByName('Boardroom Slate'), 'other saved theme stays intact')
+  assert.ok(textOf(w.host.tree).includes('New decks start with Corporate Light.'), 'standard theme falls back to Corporate Light only after confirmed removal')
   assert.ok(w.toast(), 'success toast appears after true')
   assert.equal(textOf(w.toast()), 'Deleted', 'toast announces exact "Deleted" with no Undo button')
   assert.equal(flat(w.toast()).filter(el => el.type === 'button').length, 0, 'no Undo button on deletion')
@@ -780,7 +792,7 @@ await okAsync('135 ON: refusal, non-true return, thrown error, and unavailable A
     isReadyFn: () => available,
   })
   await w2.mountScreen()
-  w2.cardByName('Boardroom Slate').props.onClick()
+  w2.cardByName('Northwind Brand').props.onClick()
   await w2.host.settle()
   w2.buttonByAria('More').props.onClick()
   await w2.host.settle()
@@ -790,16 +802,45 @@ await okAsync('135 ON: refusal, non-true return, thrown error, and unavailable A
   flat(w2.dialog()).find(el => el.type === 'button' && textOf(el).trim() === 'Delete').props.onClick()
   await w2.host.settle()
   assert.deepEqual(w2.calls.remove, [], 'unavailable API does not call remove')
-  assert.ok(w2.cardByName('Boardroom Slate'), 'unavailable API keeps card visible')
+  assert.ok(w2.cardByName('Northwind Brand'), 'unavailable API keeps card visible')
+  assert.ok(textOf(w2.cardByName('Northwind Brand')).includes('Your default'), 'failed deletion of standard theme preserves its default badge')
   assert.equal(w2.toast(), undefined, 'unavailable API shows no Deleted toast')
   const retryUnavail = w2.buttonByText('Retry')
   assert.ok(retryUnavail, 'unavailable API offers Retry')
   available = true
   retryUnavail.props.onClick()
   await w2.host.settle()
-  assert.deepEqual(w2.calls.remove, ['th-2'], 'Retry dispatches remove once API is available')
-  assert.equal(w2.cardByName('Boardroom Slate'), undefined, 'card removed after Retry succeeds')
+  assert.deepEqual(w2.calls.remove, ['th-1'], 'Retry dispatches remove once API is available')
+  assert.equal(w2.cardByName('Northwind Brand'), undefined, 'card removed after Retry succeeds')
   assert.equal(textOf(w2.toast()), 'Deleted', 'Deleted announced after Retry succeeds')
+
+  // (c) Unavailable API (remove method missing) keeps card visible & offers Retry without crashing
+  const w3 = createThemesWorld({ env: { [FLAG_135]: 'true' } })
+  const badApi = {
+    canStart: () => true,
+    list: async () => w3.serverSaved.slice(),
+    save: async () => null,
+    setStandard: async () => null,
+    clearStandard: async () => true,
+    rename: async () => null,
+    remove: undefined,
+    brandOf: async () => null,
+  }
+  await w3.mountApp({ api: badApi, fixture: { saved: w3.serverSaved.slice() } })
+  w3.cardByName('Boardroom Slate').props.onClick(); await w3.host.settle()
+  w3.buttonByAria('More').props.onClick(); await w3.host.settle()
+  w3.buttonContaining('Delete').props.onClick(); await w3.host.settle()
+  flat(w3.dialog()).find(el => el.type === 'button' && textOf(el).trim() === 'Delete').props.onClick()
+  await w3.host.settle()
+  assert.ok(w3.cardByName('Boardroom Slate'), 'missing remove method keeps card visible')
+  assert.ok(w3.buttonByText('Retry'), 'missing remove method allows Retry')
+  assert.equal(w3.toast(), undefined, 'missing remove method announces no Deleted toast')
+  badApi.remove = async id => { w3.calls.remove.push(id); return true }
+  w3.buttonByText('Retry').props.onClick()
+  await w3.host.settle()
+  assert.deepEqual(w3.calls.remove, ['th-2'], 'Retry succeeds once remove API is restored')
+  assert.equal(w3.cardByName('Boardroom Slate'), undefined, 'card removed once restored API returns true')
+  assert.equal(textOf(w3.toast()), 'Deleted', 'Deleted announced once restored API returns true')
 })
 
 // 6.4 ON: Rename Undo preserved untouched
@@ -1068,6 +1109,22 @@ await okAsync('135 OFF (CA2-2427): unset/false/1/TRUE/whitespace all match exact
       assert.deepEqual(actual, expected, `OFF parity (${label}, canon=${canonVal ?? 'unset'}) must match base ${BASE_135} exactly`)
     }
   }
+})
+
+// 6.8 Strip helper self-test (exact-once reversal, idempotence, drift detection)
+await okAsync('135 strip helper: reverses themes/app.tsx to base byte-for-byte, is idempotent, and rejects drift', async () => {
+  const live = read(THEME_ACTIONS_135_APP)
+  const baseApp = gitShow(BASE_135, THEME_ACTIONS_135_APP)
+  assert.ok(baseApp !== null, 'base app.tsx readable from git')
+  const stripped = stripThemeActions135(THEME_ACTIONS_135_APP, live)
+  assert.equal(stripped, baseApp, 'stripThemeActions135 restores exact base themes/app.tsx')
+  assert.equal(stripThemeActions135(THEME_ACTIONS_135_APP, stripped), baseApp, 'stripThemeActions135 is idempotent on base')
+  assert.equal(stripThemeActions135('other/file.tsx', 'unchanged'), 'unchanged', 'non-135 files pass through untouched')
+  assert.throws(
+    () => stripThemeActions135(THEME_ACTIONS_135_APP, live.replace('deletingIdsRef.current.has(id)', 'deletingIdsRef.current.has(id) /* drifted */')),
+    /partial match|drifted|expected exact 1/,
+    'drifted hunk throws RED',
+  )
 })
 
 if (failures.length) {
