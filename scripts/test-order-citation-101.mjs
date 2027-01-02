@@ -174,6 +174,8 @@ function createViewerHarness({
   search = '',
   sourceOverrides = {},
   autoLoad = true,
+  fireLoadEvent = true,
+  ssrLoadedBeforeMount = false,
   revealReadyOnLoad = true,
   autoRespond = true,
   slideCountForIframe = 3,
@@ -298,16 +300,18 @@ function createViewerHarness({
   }
 
   function advanceTimers(ms) {
-    nowMs += ms
-    for (let guard = 0; guard < 100; guard += 1) {
+    const targetMs = nowMs + ms
+    for (let guard = 0; guard < 200; guard += 1) {
       const due = [...timers.values()]
-        .filter((t) => t.runAt <= nowMs)
+        .filter((t) => t.runAt <= targetMs)
         .sort((a, b) => a.runAt - b.runAt || a.id - b.id)
       if (due.length === 0) break
       const next = due[0]
       timers.delete(next.id)
+      nowMs = Math.max(nowMs, next.runAt)
       next.fn()
     }
+    nowMs = targetMs
   }
 
   const windowObj = {
@@ -356,6 +360,10 @@ function createViewerHarness({
         if (!entry.delivered) return
 
         const respond = () => {
+          // A frame that has not finished loading has no message listener yet -> no answer.
+          if (!currentIframe || currentIframe.contentWindow !== contentWin || !currentIframe.loaded) {
+            return
+          }
           const { action, params, requestId } = payload || {}
           if (action === 'getCurrentSlideInfo') {
             if (!isRevealReady) {
@@ -426,9 +434,12 @@ function createViewerHarness({
     return contentWin
   }
 
-  function syncIframeNode(iframeNode) {
+  let pendingAutoLoad = false
+
+  function commitIframeNode(iframeNode) {
     if (!iframeNode) {
       currentIframe = null
+      pendingAutoLoad = false
       return
     }
     const nextSrc = iframeNode.props?.src
@@ -447,16 +458,13 @@ function createViewerHarness({
         windowId,
         contentWindow,
         visibleSlide: initialSlide !== null && initialSlide < activeSlideCount ? initialSlide : 0,
-        loaded: false,
+        loaded: ssrLoadedBeforeMount,
         onLoad: iframeNode.props?.onLoad,
       }
       frameLoads += 1
       srcChanges.push({ from: null, to: nextSrc, kind: 'initial-load' })
       if (refObj && typeof refObj === 'object') refObj.current = currentIframe
-      if (autoLoad) {
-        currentIframe.loaded = true
-        currentIframe.onLoad?.({ currentTarget: currentIframe, target: currentIframe })
-      }
+      pendingAutoLoad = !ssrLoadedBeforeMount && autoLoad
       return
     }
 
@@ -481,10 +489,7 @@ function createViewerHarness({
         currentIframe.loaded = false
         frameLoads += 1
         srcChanges.push({ from: prevSrc, to: nextSrc, kind: 'reload-base-change' })
-        if (autoLoad) {
-          currentIframe.loaded = true
-          currentIframe.onLoad?.({ currentTarget: currentIframe, target: currentIframe })
-        }
+        pendingAutoLoad = autoLoad
       } else {
         // Hash-only change on iframe src (original OFF behavior)
         const nextIdx = extractRevealHashIndex(parts.hash)
@@ -493,6 +498,15 @@ function createViewerHarness({
         }
         srcChanges.push({ from: prevSrc, to: nextSrc, kind: 'hash-src-change' })
       }
+    }
+  }
+
+  function flushPendingIframeLoad() {
+    if (!pendingAutoLoad || !currentIframe) return
+    pendingAutoLoad = false
+    currentIframe.loaded = true
+    if (fireLoadEvent) {
+      currentIframe.onLoad?.({ currentTarget: currentIframe, target: currentIframe })
     }
   }
 
@@ -685,16 +699,17 @@ function createViewerHarness({
             }
           }
         }
-        // Run effects first (React commits refs, then passive effects, then cross-origin iframe load fires)
+        // React commits DOM & refs before passive effects; cross-origin iframe load fires afterwards
+        // (unless SSR already finished loading the frame before hydration, in which case onLoad never fires).
         if (iframeNode) ownsIframe = true
-        if (iframeNode?.props?.ref && typeof iframeNode.props.ref === 'object' && currentIframe) {
-          iframeNode.props.ref.current = currentIframe
+        if (ownsIframe) {
+          commitIframeNode(iframeNode)
         }
         while (pendingEffects.length) {
           pendingEffects.shift()()
         }
         if (ownsIframe) {
-          syncIframeNode(iframeNode)
+          flushPendingIframeLoad()
         }
         activeScope = null
         renders += 1
@@ -789,6 +804,11 @@ function createViewerHarness({
       assert.ok(currentIframe, 'No iframe mounted to complete load')
       currentIframe.loaded = true
       currentIframe.onLoad?.({ currentTarget: currentIframe, target: currentIframe })
+    },
+    setFrameReadyWithoutLoadEvent() {
+      assert.ok(currentIframe, 'No iframe mounted')
+      currentIframe.loaded = true
+      isRevealReady = true
     },
     userMoveToSlide(index) {
       assert.ok(currentIframe, 'No iframe mounted')
@@ -1047,7 +1067,6 @@ await section('3. Slow frame load: queues latest valid target, replaces on newer
     const v = h.mount(PublishedViewer, makeViewerProps())
     await v.settle()
 
-    eq(h.slideInfoMessages().length, 0, 'no getCurrentSlideInfo before iframe load')
     eq(h.goToSlideMessages().length, 0, 'no goToSlide before iframe load')
     eq(h.visibleSlide, 0, 'iframe still at default slide 0 before load')
 
@@ -1057,7 +1076,7 @@ await section('3. Slow frame load: queues latest valid target, replaces on newer
     eq(h.goToSlideMessages().length, 0, 'still zero goToSlide before iframe load')
 
     h.completeIframeLoad()
-    eq(h.slideInfoMessages().length, 1, 'getCurrentSlideInfo sent after iframe load')
+    ok(h.slideInfoMessages().length >= 1, 'getCurrentSlideInfo sent to confirm readiness')
     eq(h.goToSlideMessages().length, 1, 'flushes strictly 1 goToSlide (latest target only)')
     deepEq(h.goToSlideMessages()[0].payload.params, { index: 1 }, 'flushed target is replaced index 1, not stale index 2')
     eq(h.visibleSlide, 1, 'visible slide landed on replaced target index 1')
@@ -1078,14 +1097,15 @@ await section('3. Slow frame load: queues latest valid target, replaces on newer
     await v.settle()
 
     h.completeIframeLoad()
-    eq(h.slideInfoMessages().length, 1, 'initial getCurrentSlideInfo probe sent on load')
+    const probesAfterLoad = h.slideInfoMessages().length
+    ok(probesAfterLoad >= 1, 'getCurrentSlideInfo probe sent on load')
     eq(h.goToSlideMessages().length, 0, 'must NOT send goToSlide while getCurrentSlideInfo reports not ready')
     eq(h.visibleSlide, 0, 'still on slide 0 before Reveal readiness confirmed')
 
     // Reveal finishes initializing before next retry tick
     h.setRevealReady(true)
     h.advanceTimers(500)
-    ok(h.slideInfoMessages().length >= 2, 'readiness probe retried after initial failure')
+    ok(h.slideInfoMessages().length > probesAfterLoad, 'readiness probe retried after initial failure')
     eq(h.goToSlideMessages().length, 1, 'pending target flushed once Reveal confirmed ready')
     deepEq(h.goToSlideMessages()[0].payload.params, { index: 2 }, 'flushed index 2 after Reveal became ready')
     eq(h.visibleSlide, 2, 'visible slide moved to index 2')
@@ -1106,7 +1126,7 @@ await section('3. Slow frame load: queues latest valid target, replaces on newer
 
     h.navigateHash(badHash)
     h.completeIframeLoad()
-    eq(h.slideInfoMessages().length, 1, `readiness checked on load after hashchange(${JSON.stringify(badHash)})`)
+    ok(h.slideInfoMessages().length >= 1, `readiness checked on load after hashchange(${JSON.stringify(badHash)})`)
     eq(h.goToSlideMessages().length, 0, `pending target cleared by invalid/empty hash ${JSON.stringify(badHash)}`)
     eq(h.visibleSlide, 0, `visible slide untouched after cleared hash ${JSON.stringify(badHash)}`)
     v.unmount()
@@ -1124,7 +1144,7 @@ await section('3. Slow frame load: queues latest valid target, replaces on newer
     const v = h.mount(PublishedViewer, makeViewerProps())
     await v.settle()
     h.completeIframeLoad()
-    const probeReqId = h.slideInfoMessages()[0].payload.requestId
+    const probeReqId = h.slideInfoMessages().at(-1).payload.requestId
     const oldWin = h.iframe.contentWindow
 
     v.unmount()
@@ -1245,7 +1265,7 @@ await section('5. Swapped snapshot/slug/origin: narrationOwner retires in-flight
     const staleCiteA = v.find((n) => n.type === PublishedQaPanel).props.onCiteSlide
     h.completeIframeLoad() // fires getCurrentSlideInfo for snap-A (queued, not replied yet)
     const snapAWindow = h.iframe.contentWindow
-    const snapAProbeReqId = h.slideInfoMessages()[0].payload.requestId
+    const snapAProbeReqId = h.slideInfoMessages().at(-1).payload.requestId
     eq(h.frameLoads, 1, '1 load for snap-A')
 
     // Swap to snap-B BEFORE snap-A replies!
@@ -1297,12 +1317,12 @@ await section('5. Swapped snapshot/slug/origin: narrationOwner retires in-flight
     await v.settle()
     h.completeIframeLoad()
     eq(
-      h.slideInfoMessages()[0].targetOrigin,
+      h.slideInfoMessages().at(-1).targetOrigin,
       'https://layout-old.synthetic.invalid',
       'configured Layout origin strips path prefix for postMessage targetOrigin',
     )
     const oldWin = h.iframe.contentWindow
-    const oldReqId = h.slideInfoMessages()[0].payload.requestId
+    const oldReqId = h.slideInfoMessages().at(-1).payload.requestId
 
     // Change configured Layout origin
     v.render(makeViewerProps({ layoutBaseUrl: 'https://layout-new.synthetic.invalid/prefix-b' }))
@@ -1364,8 +1384,9 @@ await section('6. Reply validation: ignores wrong-origin, wrong-window, wrong-ac
   await v.settle()
 
   h.completeIframeLoad()
-  eq(h.slideInfoMessages().length, 1, 'readiness probe posted')
-  const probeReqId = h.slideInfoMessages()[0].payload.requestId
+  const probesOnLoad = h.slideInfoMessages().length
+  ok(probesOnLoad >= 1, 'readiness probe posted')
+  const probeReqId = h.slideInfoMessages().at(-1).payload.requestId
   const activeWin = h.iframe.contentWindow
   const rogueWin = { __windowId: 9999, postMessage() {} }
 
@@ -1411,7 +1432,7 @@ await section('6. Reply validation: ignores wrong-origin, wrong-window, wrong-ac
 
   // 6. Advance timer so retry issues a NEW requestId; late reply for OLD probeReqId MUST be ignored
   h.advanceTimers(500)
-  ok(h.slideInfoMessages().length >= 2, 'retry sent a second getCurrentSlideInfo probe')
+  ok(h.slideInfoMessages().length > probesOnLoad, 'retry sent a new getCurrentSlideInfo probe')
   const latestProbeReqId = h.slideInfoMessages()[h.slideInfoMessages().length - 1].payload.requestId
   ok(latestProbeReqId !== probeReqId, 'retry probe uses a distinct new requestId')
 
@@ -1674,6 +1695,417 @@ await section('9. CA2-2427 OFF parity vs exact base b842a39f (all 11 OFF values,
         )
       }
     }
+  }
+})
+
+// ===========================================================================
+// 10. CA2-2513 §B: SSR frame ready before mounting (no onLoad reaches React),
+//     with and without #/2, click & hashchange after it, slow frames, and
+//     zero asks after leaving the page
+// ===========================================================================
+await section('10. CA2-2513 §B: SSR frame ready before mount (with & without #/2, click & hashchange after, no onLoad)', async () => {
+  // 10a. Exact CHIEF measured scenario: SSR frame already ready before mount, WITH #/2, no onLoad reaches page.
+  {
+    const h = createViewerHarness({
+      env: { [FLAG]: 'true' },
+      initialHash: '#/2',
+      ssrLoadedBeforeMount: true,
+      revealReadyOnLoad: true,
+    })
+    const { PublishedViewer } = h.load(VIEWER_FILE)
+    const { PublishedQaPanel } = h.load(QA_PANEL_FILE)
+    const v = h.mount(PublishedViewer, makeViewerProps())
+    await v.settle()
+
+    // Wait 9 seconds (exact CHIEF measurement window)
+    h.advanceTimers(9000)
+    const after9s = {
+      questions: h.slideInfoMessages().length,
+      moves: h.goToSlideMessages().length,
+      visibleSlide: h.visibleSlide,
+      frameLoads: h.frameLoads,
+      timersCount: h.timersCount,
+    }
+
+    // Move away (if already moved) and click Slide 3
+    h.userMoveToSlide(0)
+    const onCiteSlide = v.find((n) => n.type === PublishedQaPanel).props.onCiteSlide
+    onCiteSlide(3)
+    const afterClickSlide3 = {
+      questions: h.slideInfoMessages().length,
+      moves: h.goToSlideMessages().length,
+      visibleSlide: h.visibleSlide,
+      frameLoads: h.frameLoads,
+    }
+
+    console.log(
+      '  CA2-2513 SSR #/2 MEASUREMENT:',
+      JSON.stringify({ after9s, afterClickSlide3 }),
+    )
+
+    eq(after9s.questions, 1, 'SSR pre-loaded #/2 asks once after listeners are in place (no runaway polling over 9s)')
+    eq(after9s.moves, 1, 'SSR pre-loaded #/2 moves once to Slide 3 without waiting for onLoad')
+    eq(after9s.visibleSlide, 2, 'SSR pre-loaded #/2 lands on index 2 (Slide 3)')
+    eq(after9s.frameLoads, 1, 'SSR pre-loaded #/2 keeps strictly 1 frame load')
+    eq(after9s.timersCount, 0, 'SSR pre-loaded #/2 leaves 0 dangling timers')
+    eq(h.pushStateCalls.length, 0, 'initial #/2 does not call pushState')
+
+    eq(afterClickSlide3.questions, 1, 'click after ready does not re-probe')
+    eq(afterClickSlide3.moves, 2, 'click on Slide 3 produces strictly 1 move (total 2)')
+    eq(afterClickSlide3.visibleSlide, 2, 'click on Slide 3 lands on index 2')
+    eq(afterClickSlide3.frameLoads, 1, 'click does not reload iframe (still 1 frame load)')
+
+    // Second click after moving away again -> still 1 move per click, 1 frame load
+    h.userMoveToSlide(1)
+    onCiteSlide(3)
+    eq(h.goToSlideMessages().length, 3, '2nd click on Slide 3 produces strictly 1 move (total 3)')
+    eq(h.visibleSlide, 2, '2nd click on Slide 3 lands on index 2')
+    eq(h.frameLoads, 1, 'still strictly 1 frame load')
+
+    v.unmount()
+    h.advanceTimers(9000)
+    h.navigateHash('#/0')
+    eq(h.slideInfoMessages().length, 1, 'nothing asked after leaving the page (10a)')
+    eq(h.goToSlideMessages().length, 3, 'no moves after leaving the page (10a)')
+    eq(h.windowListenerCount, 0, '0 window listeners after leaving the page (10a)')
+    eq(h.timersCount, 0, '0 timers after leaving the page (10a)')
+  }
+
+  // 10b. SSR frame ready before mount, WITHOUT #/2 -> 0 questions on mount, then click asks & moves (1 move/click, 1 load)
+  {
+    const h = createViewerHarness({
+      env: { [FLAG]: 'true' },
+      initialHash: '',
+      ssrLoadedBeforeMount: true,
+      revealReadyOnLoad: true,
+    })
+    const { PublishedViewer } = h.load(VIEWER_FILE)
+    const { PublishedQaPanel } = h.load(QA_PANEL_FILE)
+    const v = h.mount(PublishedViewer, makeViewerProps())
+    await v.settle()
+    h.advanceTimers(3000)
+
+    eq(h.slideInfoMessages().length, 0, 'SSR pre-loaded without #/2 asks 0 questions when no target is waiting')
+    eq(h.goToSlideMessages().length, 0, 'SSR pre-loaded without #/2 performs 0 moves on mount')
+    eq(h.visibleSlide, 0, 'SSR pre-loaded without #/2 stays on slide 0')
+    eq(h.frameLoads, 1, 'strictly 1 frame load on mount')
+    eq(h.timersCount, 0, '0 timers when no target is waiting')
+
+    // Click Slide 3 without any prior onLoad
+    const onCiteSlide = v.find((n) => n.type === PublishedQaPanel).props.onCiteSlide
+    onCiteSlide(3)
+    eq(h.slideInfoMessages().length, 1, 'click asks readiness even when onLoad was never seen')
+    eq(h.goToSlideMessages().length, 1, 'click moves once to Slide 3')
+    eq(h.visibleSlide, 2, 'visible slide moved to index 2 (Slide 3)')
+    eq(h.location.hash, '#/2', 'parent hash updated to #/2')
+    eq(h.pushStateCalls.length, 1, 'pushState called once')
+    eq(h.frameLoads, 1, 'still strictly 1 frame load')
+
+    // Move away & click Slide 3 again -> 1 move per click, no re-probe
+    h.userMoveToSlide(0)
+    onCiteSlide(3)
+    eq(h.slideInfoMessages().length, 1, 'already ready after first click -> no extra probe')
+    eq(h.goToSlideMessages().length, 2, '2nd click moves once (total 2)')
+    eq(h.visibleSlide, 2, 'visible slide back on index 2')
+    eq(h.pushStateCalls.length, 1, 'pushState not duplicated for same hash')
+    eq(h.frameLoads, 1, 'still strictly 1 frame load')
+
+    // Click Slide 2 -> 1 move per click
+    onCiteSlide(2)
+    eq(h.goToSlideMessages().length, 3, '3rd click moves once (total 3)')
+    eq(h.visibleSlide, 1, 'visible slide moved to index 1')
+    eq(h.location.hash, '#/1', 'parent hash updated to #/1')
+    eq(h.frameLoads, 1, 'still strictly 1 frame load')
+
+    v.unmount()
+    h.advanceTimers(9000)
+    eq(h.slideInfoMessages().length, 1, 'nothing asked after leaving the page (10b)')
+    eq(h.goToSlideMessages().length, 3, 'no moves after leaving the page (10b)')
+    eq(h.windowListenerCount, 0, '0 window listeners after unmount (10b)')
+    eq(h.timersCount, 0, '0 timers after unmount (10b)')
+  }
+
+  // 10c. SSR frame ready before mount, WITHOUT #/2 -> hashchange asks & moves even when onLoad was never seen
+  {
+    const h = createViewerHarness({
+      env: { [FLAG]: 'true' },
+      initialHash: '',
+      ssrLoadedBeforeMount: true,
+      revealReadyOnLoad: true,
+    })
+    const { PublishedViewer } = h.load(VIEWER_FILE)
+    const v = h.mount(PublishedViewer, makeViewerProps())
+    await v.settle()
+    eq(h.slideInfoMessages().length, 0, 'no initial probe without #/2')
+
+    h.navigateHash('#/2')
+    eq(h.slideInfoMessages().length, 1, 'hashchange asks readiness even when onLoad was never seen')
+    eq(h.goToSlideMessages().length, 1, 'hashchange moves once to index 2')
+    eq(h.visibleSlide, 2, 'visible slide moved to index 2 via hashchange')
+    eq(h.pushStateCalls.length, 0, 'hashchange does not call pushState')
+    eq(h.frameLoads, 1, 'strictly 1 frame load')
+
+    // Subsequent hashchange uses known ready window directly
+    h.navigateHash('#/1')
+    eq(h.slideInfoMessages().length, 1, '2nd hashchange reuses ready window (no extra probe)')
+    eq(h.goToSlideMessages().length, 2, '2nd hashchange moves once to index 1')
+    eq(h.visibleSlide, 1, 'visible slide moved to index 1')
+    eq(h.frameLoads, 1, 'still strictly 1 frame load')
+
+    v.unmount()
+    h.advanceTimers(9000)
+    h.navigateHash('#/0')
+    eq(h.slideInfoMessages().length, 1, 'nothing asked after leaving the page (10c)')
+    eq(h.goToSlideMessages().length, 2, 'no moves after leaving the page (10c)')
+    eq(h.windowListenerCount, 0, '0 listeners after unmount (10c)')
+  }
+})
+
+// ===========================================================================
+// 11. CA2-2513 §B: Slow frame (unanswered probes covered by 40 tries & onLoad
+//     as second way), with & without #/2, click & hashchange, and unmount safety
+// ===========================================================================
+await section('11. CA2-2513 §B: Slow frame (with & without #/2, click, hashchange, 40-try retry, onLoad second way, unmount)', async () => {
+  // 11a. Slow frame WITH #/2, NO onLoad ever fires: initial questions get no answer, retry succeeds once ready, then click works
+  {
+    const h = createViewerHarness({
+      env: { [FLAG]: 'true' },
+      initialHash: '#/2',
+      autoLoad: false,
+      revealReadyOnLoad: false,
+    })
+    const { PublishedViewer } = h.load(VIEWER_FILE)
+    const { PublishedQaPanel } = h.load(QA_PANEL_FILE)
+    const v = h.mount(PublishedViewer, makeViewerProps())
+    await v.settle()
+
+    eq(h.slideInfoMessages().length, 1, 'slow frame #/2 asks once immediately after listeners are in place')
+    eq(h.goToSlideMessages().length, 0, 'unanswered question to slow frame causes 0 moves')
+    eq(h.visibleSlide, 0, 'still on slide 0 while slow frame is not ready')
+    eq(h.timersCount, 1, 'single retry timer scheduled while frame is silent')
+
+    // 450ms passes while frame is still not answering -> 3 more tries, still 0 moves, still 1 timer
+    h.advanceTimers(450)
+    eq(h.slideInfoMessages().length, 4, 'bounded 150ms retry loop asks 3 more times over 450ms')
+    eq(h.goToSlideMessages().length, 0, 'still 0 moves while slow frame does not answer')
+    eq(h.visibleSlide, 0, 'still on slide 0')
+    eq(h.timersCount, 1, 'no parallel retry timers')
+
+    // Frame becomes ready WITHOUT firing onLoad
+    h.setFrameReadyWithoutLoadEvent()
+    h.advanceTimers(150)
+    eq(h.slideInfoMessages().length, 5, 'next retry reaches now-ready frame')
+    eq(h.goToSlideMessages().length, 1, 'flushes strictly 1 move for #/2 once slow frame answers')
+    eq(h.visibleSlide, 2, 'visible slide landed on index 2 (Slide 3)')
+    eq(h.timersCount, 0, 'retry timer cleared once ready')
+    eq(h.frameLoads, 1, 'strictly 1 frame load')
+
+    // Waiting 9s more asks nothing and moves nothing
+    h.advanceTimers(9000)
+    eq(h.slideInfoMessages().length, 5, 'no further questions after slow frame became ready')
+    eq(h.goToSlideMessages().length, 1, 'no extra moves over 9s idle')
+
+    // Click after slow frame became ready -> strictly 1 move per click, 1 frame load
+    h.userMoveToSlide(0)
+    const onCiteSlide = v.find((n) => n.type === PublishedQaPanel).props.onCiteSlide
+    onCiteSlide(3)
+    eq(h.goToSlideMessages().length, 2, 'click after slow frame ready produces strictly 1 move')
+    eq(h.visibleSlide, 2, 'click moved back to index 2')
+    onCiteSlide(2)
+    eq(h.goToSlideMessages().length, 3, '2nd click produces strictly 1 move')
+    eq(h.visibleSlide, 1, '2nd click moved to index 1')
+    eq(h.frameLoads, 1, 'still strictly 1 frame load')
+
+    v.unmount()
+    eq(h.windowListenerCount, 0, '0 listeners after unmount (11a)')
+    eq(h.timersCount, 0, '0 timers after unmount (11a)')
+  }
+
+  // 11b. Slow frame WITHOUT #/2, NO onLoad: 0 asks on mount; click starts single retry loop, newer click replaces target without parallel loop
+  {
+    const h = createViewerHarness({
+      env: { [FLAG]: 'true' },
+      initialHash: '',
+      autoLoad: false,
+      revealReadyOnLoad: false,
+    })
+    const { PublishedViewer } = h.load(VIEWER_FILE)
+    const { PublishedQaPanel } = h.load(QA_PANEL_FILE)
+    const v = h.mount(PublishedViewer, makeViewerProps())
+    await v.settle()
+    h.advanceTimers(2000)
+
+    eq(h.slideInfoMessages().length, 0, 'slow frame without #/2 asks 0 questions on mount')
+    eq(h.goToSlideMessages().length, 0, '0 moves on mount')
+    eq(h.timersCount, 0, '0 timers on mount')
+
+    const onCiteSlide = v.find((n) => n.type === PublishedQaPanel).props.onCiteSlide
+    onCiteSlide(3)
+    eq(h.location.hash, '#/2', 'parent hash set to #/2 on click')
+    eq(h.slideInfoMessages().length, 1, 'click on slow frame asks immediately')
+    eq(h.goToSlideMessages().length, 0, '0 moves while frame does not answer')
+    eq(h.timersCount, 1, '1 retry timer active')
+
+    // Second click before next retry replaces target without starting a duplicate parallel probe
+    onCiteSlide(2)
+    eq(h.location.hash, '#/1', 'parent hash updated to #/1')
+    eq(h.slideInfoMessages().length, 1, '2nd click while probe is running does not spawn duplicate probe')
+    eq(h.timersCount, 1, 'still strictly 1 retry timer')
+
+    h.advanceTimers(300)
+    eq(h.slideInfoMessages().length, 3, 'single retry loop retried twice')
+    eq(h.goToSlideMessages().length, 0, 'still 0 moves before ready')
+
+    // Frame becomes ready without onLoad -> flushes latest target (index 1) strictly once
+    h.setFrameReadyWithoutLoadEvent()
+    h.advanceTimers(150)
+    eq(h.goToSlideMessages().length, 1, 'flushes strictly 1 move (latest target only)')
+    deepEq(h.goToSlideMessages()[0].payload.params, { index: 1 }, 'flushed target is replaced index 1')
+    eq(h.visibleSlide, 1, 'visible slide landed on index 1')
+    eq(h.timersCount, 0, 'retry timer cleared once ready')
+    eq(h.frameLoads, 1, 'strictly 1 frame load')
+
+    // Click Slide 3 after ready -> strictly 1 move
+    onCiteSlide(3)
+    eq(h.goToSlideMessages().length, 2, 'click after ready moves strictly once')
+    eq(h.visibleSlide, 2, 'visible slide moved to index 2')
+    eq(h.frameLoads, 1, 'still strictly 1 frame load')
+
+    v.unmount()
+    eq(h.windowListenerCount, 0, '0 listeners after unmount (11b)')
+    eq(h.timersCount, 0, '0 timers after unmount (11b)')
+  }
+
+  // 11c. Slow frame WITHOUT #/2, NO onLoad: hashchange starts retry loop and flushes once ready
+  {
+    const h = createViewerHarness({
+      env: { [FLAG]: 'true' },
+      initialHash: '',
+      autoLoad: false,
+      revealReadyOnLoad: false,
+    })
+    const { PublishedViewer } = h.load(VIEWER_FILE)
+    const v = h.mount(PublishedViewer, makeViewerProps())
+    await v.settle()
+    eq(h.slideInfoMessages().length, 0, '0 questions on mount without #/2')
+
+    h.navigateHash('#/2')
+    eq(h.slideInfoMessages().length, 1, 'hashchange on slow frame starts readiness probe')
+    eq(h.goToSlideMessages().length, 0, '0 moves while silent')
+    h.advanceTimers(300)
+    eq(h.slideInfoMessages().length, 3, 'retries run cleanly during slow frame')
+
+    h.setFrameReadyWithoutLoadEvent()
+    h.advanceTimers(150)
+    eq(h.goToSlideMessages().length, 1, 'hashchange target flushed strictly once when ready')
+    eq(h.visibleSlide, 2, 'visible slide landed on index 2')
+    eq(h.timersCount, 0, 'retry timer cleared')
+    eq(h.frameLoads, 1, 'strictly 1 frame load')
+
+    v.unmount()
+    eq(h.windowListenerCount, 0, '0 listeners after unmount (11c)')
+  }
+
+  // 11d. Very slow frame (> 6s): 40 initial tries stop cleanly, then onLoad arrives at 9s as the second way!
+  //      Also verify late onLoad arriving AFTER retry already succeeded causes 0 duplicate moves.
+  {
+    const h = createViewerHarness({
+      env: { [FLAG]: 'true' },
+      initialHash: '#/2',
+      autoLoad: false,
+      revealReadyOnLoad: false,
+    })
+    const { PublishedViewer } = h.load(VIEWER_FILE)
+    const { PublishedQaPanel } = h.load(QA_PANEL_FILE)
+    const v = h.mount(PublishedViewer, makeViewerProps())
+    await v.settle()
+
+    h.advanceTimers(9000)
+    eq(h.slideInfoMessages().length, 40, 'unanswered probe stops cleanly after exactly 40 tries')
+    eq(h.goToSlideMessages().length, 0, '0 moves before frame is ready')
+    eq(h.timersCount, 0, '0 dangling timers after 40 tries exhausted')
+
+    // Now at 9s, frame finishes loading and onLoad fires (the second way)
+    h.setRevealReady(true)
+    h.completeIframeLoad()
+    eq(h.slideInfoMessages().length, 41, 'onLoad fires as second way after 40 tries exhausted')
+    eq(h.goToSlideMessages().length, 1, 'pending #/2 flushed strictly once via onLoad second way')
+    eq(h.visibleSlide, 2, 'visible slide landed on index 2')
+    eq(h.frameLoads, 1, 'strictly 1 frame load')
+
+    // Clicking afterwards still moves once per click
+    const onCiteSlide = v.find((n) => n.type === PublishedQaPanel).props.onCiteSlide
+    onCiteSlide(1)
+    eq(h.goToSlideMessages().length, 2, '1 move on subsequent click')
+    eq(h.visibleSlide, 0, 'moved to index 0')
+    eq(h.frameLoads, 1, 'still strictly 1 frame load')
+    v.unmount()
+  }
+
+  {
+    // Late onLoad AFTER retry already succeeded -> still strictly 1 move, 1 frame load
+    const h = createViewerHarness({
+      env: { [FLAG]: 'true' },
+      initialHash: '#/2',
+      autoLoad: false,
+      revealReadyOnLoad: false,
+    })
+    const { PublishedViewer } = h.load(VIEWER_FILE)
+    const v = h.mount(PublishedViewer, makeViewerProps())
+    await v.settle()
+
+    h.advanceTimers(300)
+    h.setFrameReadyWithoutLoadEvent()
+    h.advanceTimers(150)
+    eq(h.goToSlideMessages().length, 1, 'initial #/2 moved once via retry')
+    eq(h.visibleSlide, 2, 'visible slide on index 2')
+
+    // Now late onLoad arrives
+    h.completeIframeLoad()
+    eq(h.goToSlideMessages().length, 1, 'late onLoad after retry succeeded causes 0 duplicate moves')
+    eq(h.visibleSlide, 2, 'visible slide stays on index 2')
+    eq(h.frameLoads, 1, 'strictly 1 frame load')
+    v.unmount()
+  }
+
+  // 11e. Leaving the page (unmount) while slow-frame probe is running -> NOTHING asked or moved afterwards
+  {
+    const h = createViewerHarness({
+      env: { [FLAG]: 'true' },
+      initialHash: '#/2',
+      autoLoad: false,
+      revealReadyOnLoad: false,
+    })
+    const { PublishedViewer } = h.load(VIEWER_FILE)
+    const v = h.mount(PublishedViewer, makeViewerProps())
+    await v.settle()
+
+    h.advanceTimers(450)
+    const askedBeforeLeave = h.slideInfoMessages().length
+    const movesBeforeLeave = h.goToSlideMessages().length
+    const lastProbeReqId = h.slideInfoMessages().at(-1).payload.requestId
+    const oldWin = h.iframe.contentWindow
+    ok(askedBeforeLeave >= 4, 'probe loop was actively retrying before leaving page')
+    eq(movesBeforeLeave, 0, '0 moves before leaving page')
+
+    v.unmount()
+    eq(h.windowListenerCount, 0, 'all window listeners removed on leaving page')
+    eq(h.timersCount, 0, 'retry timer cancelled on leaving page')
+
+    // Frame becomes ready, 10s passes, late ready message & hashchange arrive after unmount
+    h.setFrameReadyWithoutLoadEvent()
+    h.advanceTimers(10000)
+    h.emitWindow('message', {
+      origin: 'https://layout.synthetic.invalid',
+      source: oldWin,
+      data: { success: true, action: 'getCurrentSlideInfo', requestId: lastProbeReqId, data: { index: 0, total: 3 } },
+    })
+    h.navigateHash('#/1')
+
+    eq(h.slideInfoMessages().length, askedBeforeLeave, '0 questions asked after leaving the page')
+    eq(h.goToSlideMessages().length, 0, '0 moves after leaving the page')
+    eq(h.timersCount, 0, '0 timers after leaving the page')
+    eq(h.windowListenerCount, 0, '0 listeners after leaving the page')
   }
 })
 

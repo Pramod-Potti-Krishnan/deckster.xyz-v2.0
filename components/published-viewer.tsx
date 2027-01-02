@@ -99,7 +99,6 @@ interface CitationNavRequest {
 
 interface CitationNavState {
   owner: { key: string }
-  loadedWindow: Window | null
   readyWindow: Window | null
   pendingTarget: number | null
   readyProbe: (CitationNavRequest & { attempt: number }) | null
@@ -118,7 +117,6 @@ function clearCitationReadyTimer(nav: CitationNavState) {
 function resetCitationNavState(nav: CitationNavState, nextOwner: { key: string }) {
   clearCitationReadyTimer(nav)
   nav.owner = nextOwner
-  nav.loadedWindow = null
   nav.readyWindow = null
   nav.pendingTarget = null
   nav.readyProbe = null
@@ -279,14 +277,12 @@ export function PublishedViewer({
   const slideHash = !STUDIO_CITATION_NAV_ENABLED && slideNavigation?.owner === narrationOwner ? slideNavigation.hash : ''
   const layoutOrigin = STUDIO_CITATION_NAV_ENABLED ? parseConfiguredLayoutOrigin(layoutBaseUrl) : null
   const iframeRef = useRef<HTMLIFrameElement>(null)
-  const loadedFrameRef = useRef<{ url: string; window: Window } | null>(null)
   const slideCountRef = useRef(slideCount)
   slideCountRef.current = slideCount
   const initialCitationOwnerRef = useRef(narrationOwner)
   const citationRequestSeqRef = useRef(0)
   const citationNavRef = useRef<CitationNavState>({
     owner: narrationOwner,
-    loadedWindow: null,
     readyWindow: null,
     pendingTarget: null,
     readyProbe: null,
@@ -386,7 +382,10 @@ export function PublishedViewer({
       if (!mountedRef.current || narrationOwnerRef.current !== owner || nav.owner !== owner) return
       if (nav.readyWindow === targetWindow) return
       const activeWindow = iframeRef.current?.contentWindow ?? null
-      if (!activeWindow || activeWindow !== targetWindow) return
+      if (!activeWindow || activeWindow !== targetWindow) {
+        if (nav.readyProbe?.requestId === requestId) nav.readyProbe = null
+        return
+      }
       if (attempt < MAX_CITATION_READY_ATTEMPTS) {
         probeCitationFrameReadiness(owner, targetWindow, origin, attempt + 1)
       } else if (nav.readyProbe?.requestId === requestId) {
@@ -475,18 +474,7 @@ export function PublishedViewer({
         dispatchCitationGoToSlide(currentNav, activeWindow, layoutOrigin, index)
       } else {
         currentNav.pendingTarget = index
-        const frameAlreadyLoaded =
-          activeWindow !== null &&
-          (currentNav.loadedWindow === activeWindow ||
-            (loadedFrameRef.current?.window === activeWindow &&
-              loadedFrameRef.current?.url === viewerUrlRef.current))
-        if (
-          frameAlreadyLoaded &&
-          activeWindow &&
-          !currentNav.readyProbe &&
-          currentNav.readyRetryTimer === null
-        ) {
-          currentNav.loadedWindow = activeWindow
+        if (activeWindow && !currentNav.readyProbe && currentNav.readyRetryTimer === null) {
           probeCitationFrameReadiness(narrationOwner, activeWindow, layoutOrigin, 1)
         }
       }
@@ -494,6 +482,16 @@ export function PublishedViewer({
 
     window.addEventListener('message', handleMessage)
     window.addEventListener('hashchange', handleHashChange)
+    const activeWindow = iframeRef.current?.contentWindow ?? null
+    if (
+      nav.pendingTarget !== null &&
+      activeWindow &&
+      nav.readyWindow !== activeWindow &&
+      !nav.readyProbe &&
+      nav.readyRetryTimer === null
+    ) {
+      probeCitationFrameReadiness(narrationOwner, activeWindow, layoutOrigin, 1)
+    }
     return () => {
       window.removeEventListener('message', handleMessage)
       window.removeEventListener('hashchange', handleHashChange)
@@ -509,10 +507,6 @@ export function PublishedViewer({
     const activeWindow = iframeRef.current?.contentWindow ?? null
     if (!activeWindow) return
     clearCitationReadyTimer(nav)
-    nav.loadedWindow = activeWindow
-    if (viewerUrlRef.current) {
-      loadedFrameRef.current = { url: viewerUrlRef.current, window: activeWindow }
-    }
     nav.readyWindow = null
     nav.readyProbe = null
     nav.inFlightNav = null
@@ -556,13 +550,7 @@ export function PublishedViewer({
       dispatchCitationGoToSlide(nav, activeWindow, layoutOrigin, index)
     } else {
       nav.pendingTarget = index
-      const frameAlreadyLoaded =
-        activeWindow !== null &&
-        (nav.loadedWindow === activeWindow ||
-          (loadedFrameRef.current?.window === activeWindow &&
-            loadedFrameRef.current?.url === viewerUrlRef.current))
-      if (frameAlreadyLoaded && activeWindow && !nav.readyProbe && nav.readyRetryTimer === null) {
-        nav.loadedWindow = activeWindow
+      if (activeWindow && !nav.readyProbe && nav.readyRetryTimer === null) {
         probeCitationFrameReadiness(narrationOwner, activeWindow, layoutOrigin, 1)
       }
     }
@@ -575,8 +563,6 @@ export function PublishedViewer({
   const viewerUrl = layoutBaseUrl
     ? `${layoutBaseUrl}/p/${snapshotPresentationId}?viewOnly=true${slideHash}`
     : null
-  const viewerUrlRef = useRef(viewerUrl)
-  viewerUrlRef.current = viewerUrl
   const downloadHref = (format: 'pdf' | 'pptx') => `/api/publish/${slug}/download/${format}`
 
   const canDownload = allowPdf || allowPptx
