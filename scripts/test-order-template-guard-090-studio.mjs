@@ -898,7 +898,7 @@ await check('lib/studio-template-guard.ts clear/refusal state machine covers cac
     type: 'status_update',
     payload: { status: 'idle', message: '', code: 'TEMPLATE_CLEAR_CONFIRMED', cleared_template_id: 'tpl-srv' },
   })
-  same(confirmed, { confirmed: true, clearedTemplateId: 'tpl-srv' })
+  same(confirmed, { confirmed: true, clearedTemplateId: 'tpl-srv', hasClearedTemplateIdField: true })
 
   // 4. Changed ID mismatch MUST NOT clear active template or pending handoff
   const changedRes = g.applyAcknowledgedTemplateClear({
@@ -955,13 +955,13 @@ await check('Builder & WS hook enforce clear-only payload, auto-match wire suppr
   assert.ok(wsSrc.includes('template_clear_expected_id: options.templateClearExpectedId'), 'WS hook must send template_clear_expected_id with template_mode: false and template_id: null')
 
   const pageSrc = readRepo('app/builder/page.tsx')
-  // Verify cached selection is refused before sending in preflightDirectorTurn, manual handoff, AND pendingHandoff auto-submit
-  const preflightStart = pageSrc.indexOf('if (templateGuardEnabled && activeTemplate && !templateSelectionLockedRef.current)')
+  // Verify cached selection / server hold / staged handoff / in-flight clear is refused before readiness check or dispatch
+  const preflightStart = pageSrc.indexOf('else if (isTemplateGuardTurnHeld({')
   const preflightReadyCheck = pageSrc.indexOf('if (activeTemplate && !isTemplateGenerationReady(activeTemplate))')
-  assert.ok(preflightStart > 0 && preflightStart < preflightReadyCheck, 'preflightDirectorTurn must refuse cached selection before readiness check or dispatch')
-  assert.ok(pageSrc.includes('if (templateGuardEnabled && (pending.template_mode || pending.template_id))'), 'pendingHandoff auto-submit must hold stale template without sending')
+  assert.ok(preflightStart > 0 && preflightStart < preflightReadyCheck, 'preflightDirectorTurn must refuse guarded/held state before readiness check or dispatch')
+  assert.ok(pageSrc.includes('stagedPendingHandoff: pending'), 'pendingHandoff auto-submit must hold stale template via isTemplateGuardTurnHeld without sending')
   assert.ok(pageSrc.includes('if (templateGuardEnabled && request.action !== \'use\')'), 'runComposerTemplateAction must refuse non-original actions')
-  assert.ok(pageSrc.includes('if (templateGuardEnabled && isTemplateGuardClearActionValue(action.value))'), 'handleActionClick must route Remove template to clear-only handler without user chat bubble')
+  assert.ok(pageSrc.includes('if (isTemplateGuardClearActionValue(action.value))'), 'handleActionClick must route Remove template to clear-only handler without user chat bubble')
 
   // Simulate full cached-selection -> refuse -> failed clear -> changed ID -> confirmed clear -> reload -> fresh submit across all 4 Quality levels
   const { load } = makeLoader({ env: { [FLAG]: 'true' } })
@@ -1063,6 +1063,967 @@ await check('Builder & WS hook enforce clear-only payload, auto-match wire suppr
     })
     assert.equal(state.sentFrames[1].data.thinking_level, quality)
     assert.equal('template_id' in state.sentFrames[1].data, false)
+  }
+})
+
+// ============================================================================
+// 7. Before-ON R2 Repairs (CA2-2618 §A 1-6, ORDER-LEAD 83773b660, REPAIR-GEMINI-C L29-37)
+//    Real page handlers, storage, timers, sv2-templates, POST /api/templates, Director parser
+// ============================================================================
+console.log('7. Before-ON R2 repairs (sv2-templates, POST /api/templates 403, ID-less colon vs Director, real builder handlers & timers)')
+
+await check('R2.1: sv2-templates (live UAT page) hides "use a deck you built in Studio", "From a Studio deck", and "Use with a new topic" across page/dialogs/empty state while keeping upload, Use original, and manage; OFF parity', async () => {
+  const mkSv2Env = (guardVal, hookStates = null) => {
+    let createSessionCalls = 0
+    let composerCalls = 0
+    let saveTemplateCalls = 0
+    const reactOverride = hookStates
+      ? {
+          ...React,
+          useState: (init) => {
+            const val = hookStates.idx < hookStates.vals.length
+              ? hookStates.vals[hookStates.idx++]
+              : (typeof init === 'function' ? init() : init)
+            return [val, () => {}]
+          },
+          useEffect: () => {},
+          useRef: (v) => ({ current: v }),
+          useCallback: (fn) => fn,
+          useMemo: (fn) => fn(),
+        }
+      : React
+    const { load } = makeLoader({
+      env: {
+        [FLAG]: guardVal,
+        NEXT_PUBLIC_TEMPLATE_BUILDER_ENABLED: 'true',
+        NEXT_PUBLIC_COMPOSER_LIBRARY_ENABLED: 'true',
+        NEXT_PUBLIC_COMPOSER_STAGE1B_NEW_TOPIC_ENABLED: 'true',
+        NEXT_PUBLIC_STUDIO_TEMPLATE_LIBRARY_MANAGE: 'true',
+      },
+      stubs: {
+        react: reactOverride,
+        'next/navigation': { useRouter: () => ({ push() {} }) },
+        '@/hooks/use-auth': { useAuth: () => ({ user: { id: 'u1', email: 'u1@test.example' } }) },
+        '@/hooks/use-chat-sessions': {
+          useChatSessions: () => ({
+            createSession: async () => { createSessionCalls += 1; return { id: 'sess-new' } },
+            loadSessions: async () => ({ sessions: [] }),
+          }),
+        },
+        '@/hooks/use-templates': {
+          useTemplates: () => ({
+            listTemplates: async () => ({ templates: [] }),
+            getTemplate: async () => null,
+            deleteTemplate: async () => true,
+            renameTemplate: async () => ({ ok: true }),
+            reoptimizeTemplate: async () => null,
+            watchTemplateStatus: () => () => {},
+            saveTemplate: async () => { saveTemplateCalls += 1; return { id: 't-new', name: 'New' } },
+            updateTemplateBlueprint: async () => null,
+          }),
+        },
+        '@/components/studio-libraries/library-account-boundary': { useStudioLibraryAccount: () => ({ ready: true }) },
+        '@/lib/composer-library': {
+          COMPOSER_READY_KEY_PREFIX: 'deckster_composer_ready_',
+          composerReadyResult: () => ({ presentation_id: 'p1', presentation_url: '/p/p1', slide_count: 3 }),
+          composerRequest: async () => { composerCalls += 1; return { job_id: 'j1', status: 'queued' } },
+          requireComposerServiceUrl: () => 'https://service.test',
+          validateComposerFile: () => null,
+          waitForComposerJob: async () => ({ status: 'completed' }),
+        },
+        '@/lib/composer-long-brief': {
+          composerBriefMax: () => 2000,
+          composerBriefLengthValid: () => true,
+          composerBriefLimitMessage: () => 'Too long',
+        },
+        '@/lib/layout-viewer-url-policy': { evaluateLayoutViewerUrl: () => ({ ok: true, normalizedUrl: '/p/p1' }) },
+        '@/lib/layout-service-client': { LAYOUT_VIEWER_URL_POLICY: {} },
+        '@/lib/researcher-upload': { uploadFileToResearcher: async () => ({ store_name: 's' }) },
+        '@/lib/studio-template-progress': {
+          TEMPLATE_STALLED_LINE: 'Stalled',
+          parseTrackedTemplateJob: () => null,
+          templateProgressKey: () => 'k',
+          templateProgressView: () => ({}),
+          watchTemplateJob: () => () => {},
+          templateActionHeld: () => false,
+        },
+        '@/lib/studio-templates-live': { studioTemplatesLiveOn: () => false },
+        '@/lib/last-builder-session': { lastBuilderSessionKey: () => 'last' },
+        '@/lib/studio-library-manage': { COMPOSER_TEMPLATE_DELETE_REASON: null, TEMPLATE_RENAME_UNAVAILABLE_REASON: 'nope' },
+        '@/lib/studio-template-admission-report': { templateDetailReport: () => null, parseAdmissionReport: () => null },
+        '@/lib/studio-workflow': { getStudioWorkflowHref: () => '/builder' },
+        '../frame/primitives': {
+          Sv2Page: ({ children }) => React.createElement('div', { 'data-sv2-page': 'templates' }, children),
+          Sv2Tabs: ({ tabs }) => React.createElement('nav', null, tabs.map((t) => React.createElement('button', { key: t.id, type: 'button' }, t.label))),
+          Sv2Dialog: ({ title, children, footer }) => React.createElement('div', { 'data-dialog': title }, React.createElement('h2', null, title), children, footer),
+          Sv2ComingSoon: ({ what }) => React.createElement('span', { 'data-coming-soon': what }, `Coming soon: ${what}`),
+          useSv2Toast: () => ({ say: () => {}, node: null }),
+        },
+      },
+    })
+    return {
+      screens: load('components/studio-sections-v2/templates/screens.tsx'),
+      sv2: load('components/studio-sections-v2/templates/sv2-templates.tsx'),
+      useJob: load('components/studio-sections-v2/templates/use-template-job.ts'),
+      counts: () => ({ createSessionCalls, composerCalls, saveTemplateCalls }),
+    }
+  }
+
+  const sampleTpl = {
+    id: 'tpl-pptx-1',
+    name: 'Board Deck',
+    composer: true,
+    slides: 5,
+    readiness: 'ready',
+    raw: { id: 'tpl-pptx-1', name: 'Board Deck', template_purity_status: 'clean' },
+  }
+
+  // ON: Hero empty state & Sv2Templates empty state
+  const onEmpty = mkSv2Env('true', {
+    idx: 0,
+    vals: [
+      false, // useDark
+      'templates', // view
+      [], // list (empty)
+      null, // id
+      '', // q
+      0, // slideAt
+      null, // place
+      null, // dlg
+      null, // bad
+      '', // topic
+      '', // name
+      false, // busy
+      null, // openError
+      null, // detail
+      { state: 'loading', rows: [] }, // decks
+      null, // deckBusy
+      false, // light
+      true, // keep
+      false, // choosing
+    ],
+  })
+  const onEmptyHtml = renderToStaticMarkup(React.createElement(onEmpty.sv2.Sv2Templates))
+  assert.equal(onEmptyHtml.includes('use a deck you built in Studio'), false, 'ON sv2 empty state must remove "use a deck you built in Studio"')
+  assert.equal(onEmptyHtml.includes('From a Studio deck'), false, 'ON sv2 tabs must hide "From a Studio deck"')
+  assert.equal(onEmptyHtml.includes('new topic'), false, 'ON sv2 empty state must remove new-topic copy')
+  assert.ok(onEmptyHtml.includes('Drop a presentation here'), 'ON sv2 empty state keeps PowerPoint upload')
+  assert.ok(onEmptyHtml.includes('Upload a deck'), 'ON sv2 keeps Upload a deck tab')
+
+  // ON: OneScreen + guarded dlg === 'use' (UseDialog suppressed!) + view === 'studiodeck' suppressed
+  const onOne = mkSv2Env('true', {
+    idx: 0,
+    vals: [
+      false,
+      'one', // view
+      [sampleTpl], // list
+      'tpl-pptx-1', // id
+      '',
+      0,
+      null,
+      'use', // dlg === 'use' must STILL NOT render UseDialog when guard ON!
+      null,
+      '',
+      '',
+      false,
+      null,
+      null,
+      { state: 'ok', rows: [] },
+      null,
+      false,
+      true,
+      false,
+    ],
+  })
+  const onOneHtml = renderToStaticMarkup(React.createElement(onOne.sv2.Sv2Templates))
+  assert.equal(onOneHtml.includes('Use with a new topic'), false, 'ON sv2 OneScreen & dialogs must omit "Use with a new topic"')
+  assert.equal(onOneHtml.includes('data-dialog="Use with a new topic"'), false, 'ON sv2 must never mount UseDialog')
+  assert.ok(onOneHtml.includes('Use the original'), 'ON sv2 OneScreen must keep "Use the original"')
+  assert.ok(onOneHtml.includes('See what was read'), 'ON sv2 OneScreen must keep managing/inspecting')
+
+  // ON: studiodeck view suppressed
+  const onStudioDeck = mkSv2Env('true', {
+    idx: 0,
+    vals: [false, 'studiodeck', [sampleTpl], null, '', 0, null, null, null, '', '', false, null, null, { state: 'ok', rows: [{ id: 'd1', title: 'My Deck', slides: 5, date: 'Jan 1', presentationId: 'p1' }] }, null, false, true, false],
+  })
+  const onStudioDeckHtml = renderToStaticMarkup(React.createElement(onStudioDeck.sv2.Sv2Templates))
+  assert.equal(onStudioDeckHtml.includes('A deck you built can become a template'), false, 'ON sv2 studiodeck view must not render StudioDecks')
+
+  // ON: useOpenTemplate blocks brief BEFORE createSession, keeps Use original (brief === undefined)
+  const onHook = mkSv2Env('true', { idx: 0, vals: [null] })
+  const openerOn = onHook.useJob.useOpenTemplate()
+  const blockedOpen = await openerOn.open({ id: 'tpl-pptx-1', name: 'Board Deck' }, 'Build a brand new deck about Q4 revenue results.')
+  assert.equal(blockedOpen.ok, false)
+  assert.equal(blockedOpen.message, EXACT_WORDS.blockedAction)
+  assert.equal(onHook.counts().createSessionCalls, 0, 'ON sv2 useOpenTemplate(brief) must refuse BEFORE createSession')
+  assert.equal(onHook.counts().composerCalls, 0, 'ON sv2 useOpenTemplate(brief) must make 0 composer calls')
+  const origOpen = await openerOn.open({ id: 'tpl-pptx-1', name: 'Board Deck' }, undefined)
+  assert.equal(onHook.counts().createSessionCalls, 1, 'ON sv2 Use original must still create session')
+  assert.equal(onHook.counts().composerCalls, 1, 'ON sv2 Use original must still invoke composerRequest')
+  assert.equal(typeof origOpen.ok, 'boolean')
+
+  // OFF parity: preserves "use a deck you built in Studio", "From a Studio deck", "Use with a new topic"
+  const offEmpty = mkSv2Env('false', {
+    idx: 0,
+    vals: [false, 'templates', [], null, '', 0, null, null, null, '', '', false, null, null, { state: 'loading', rows: [] }, null, false, true, false],
+  })
+  const offEmptyHtml = renderToStaticMarkup(React.createElement(offEmpty.sv2.Sv2Templates))
+  assert.ok(offEmptyHtml.includes('use a deck you built in Studio'), 'OFF sv2 preserves "use a deck you built in Studio"')
+  assert.ok(offEmptyHtml.includes('From a Studio deck'), 'OFF sv2 preserves "From a Studio deck" tab')
+  const offOne = mkSv2Env('false', {
+    idx: 0,
+    vals: [false, 'one', [sampleTpl], 'tpl-pptx-1', '', 0, null, null, null, '', '', false, null, null, { state: 'ok', rows: [] }, null, false, true, false],
+  })
+  const offOneHtml = renderToStaticMarkup(React.createElement(offOne.sv2.Sv2Templates))
+  assert.ok(offOneHtml.includes('Use with a new topic'), 'OFF sv2 preserves "Use with a new topic"')
+})
+
+await check('R2.2: Studio POST /api/templates returns 403 TEMPLATE_SAVE_CLOSED when guard ON (after auth/approval, 0 Director calls), keeps GET working, and preserves OFF parity', async () => {
+  const makeTemplatesRoute = ({ env, session = { user: { id: 'u1', email: 'u1@test.example' } }, approvedRes = null } = {}) => {
+    let fetchCalls = 0
+    let jsonReads = 0
+    const { load } = makeLoader({
+      env: { DIRECTOR_API_URL: 'https://director.test', ...env },
+      globals: {
+        fetch: async () => {
+          fetchCalls += 1
+          return new Response(JSON.stringify({ templates: [], id: 'tpl-1' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        },
+      },
+      stubs: {
+        'next/server': {
+          NextResponse: {
+            json: (body, init = {}) => ({ status: init.status ?? 200, headers: new Headers(init.headers), json: async () => body }),
+          },
+        },
+        'next-auth': { getServerSession: async () => session },
+        '@/lib/auth-options': { authOptions: {} },
+        '@/lib/api-hardening': { requireApprovedUser: async () => approvedRes },
+        '@/lib/studio-director-rest-sign': {
+          resolveDirectorUserId: async (id) => id || null,
+          requireDirectorRestSignHeaders: async () => ({ ok: true, headers: {} }),
+          directorRestSignRefusalBody: () => ({ error: 'refused' }),
+        },
+        '@/lib/studio-director-email-fallback': {
+          directorEmailFallbackRead: async () => null,
+          missOnEmpty: () => () => false,
+        },
+      },
+    })
+    const route = load('app/api/templates/route.ts')
+    const fakeReq = { json: async () => { jsonReads += 1; return { name: 'Deck', source_session_id: 's1', source_presentation_id: 'p1' } } }
+    return { route, fakeReq, counts: () => ({ fetchCalls, jsonReads }) }
+  }
+
+  // ON: approved user POST -> 403 TEMPLATE_SAVE_CLOSED, exact PK message, 0 req.json, 0 Director calls
+  const onPost = makeTemplatesRoute({ env: { [FLAG]: 'true' } })
+  const rOn = await onPost.route.POST(onPost.fakeReq)
+  assert.equal(rOn.status, 403)
+  assert.equal(rOn.headers.get('cache-control'), 'no-store')
+  const bOn = await rOn.json()
+  assert.equal(bOn.code, 'TEMPLATE_SAVE_CLOSED')
+  assert.equal(bOn.error, EXACT_WORDS.staleSave)
+  assert.equal(bOn.detail?.code, 'TEMPLATE_SAVE_CLOSED')
+  assert.equal(bOn.detail?.message, EXACT_WORDS.staleSave)
+  assert.equal(onPost.counts().jsonReads, 0, 'ON POST /api/templates must refuse before req.json()')
+  assert.equal(onPost.counts().fetchCalls, 0, 'ON POST /api/templates must make 0 Director calls')
+
+  // ON: unauthenticated POST still returns 401 first
+  const onUnauth = makeTemplatesRoute({ env: { [FLAG]: 'true' }, session: null })
+  assert.equal((await onUnauth.route.POST(onUnauth.fakeReq)).status, 401)
+  assert.equal(onUnauth.counts().fetchCalls, 0)
+
+  // ON: unapproved POST still returns approval refusal first
+  const onUnapproved = makeTemplatesRoute({
+    env: { [FLAG]: 'true' },
+    approvedRes: { status: 403, headers: new Headers(), json: async () => ({ error: 'Account pending approval' }) },
+  })
+  const rUnapp = await onUnapproved.route.POST(onUnapproved.fakeReq)
+  assert.equal(rUnapp.status, 403)
+  assert.equal((await rUnapp.json()).error, 'Account pending approval')
+  assert.equal(onUnapproved.counts().fetchCalls, 0)
+
+  // ON: GET /api/templates STILL works
+  const rGet = await onPost.route.GET()
+  assert.equal(rGet.status, 200)
+  assert.equal(onPost.counts().fetchCalls, 1, 'ON GET /api/templates must still forward to Director')
+
+  // OFF: POST /api/templates forwards to Director
+  const offPost = makeTemplatesRoute({ env: { [FLAG]: 'false' } })
+  const rOff = await offPost.route.POST(offPost.fakeReq)
+  assert.equal(rOff.status, 200)
+  assert.equal(offPost.counts().fetchCalls, 1)
+})
+
+await check('R2.3: ID-less clear emits "template_guard_clear:" with trailing colon and passes Director real template_guard.py parser', async () => {
+  const { load } = makeLoader({ env: { [FLAG]: 'true' } })
+  const g = load('lib/studio-template-guard.ts')
+  assert.equal(g.buildTemplateGuardClearActionValue(null), 'template_guard_clear:')
+  assert.equal(g.buildTemplateGuardClearActionValue(undefined), 'template_guard_clear:')
+  assert.equal(g.buildTemplateGuardClearActionValue('   '), 'template_guard_clear:')
+  assert.equal(g.buildTemplateGuardClearActionValue('tpl-1'), 'template_guard_clear:tpl-1')
+  assert.equal(g.isTemplateGuardClearActionValue('template_guard_clear:'), true)
+  assert.equal(g.extractTemplateGuardClearExpectedId('template_guard_clear:'), null)
+  assert.equal(g.extractTemplateGuardClearExpectedId('template_guard_clear:tpl-1'), 'tpl-1')
+
+  const directorGuardPath = '/Users/pramodkrishnan/Software/pre-release-build/wt/dir-line/director/src/utils/template_guard.py'
+  if (fs.existsSync(directorGuardPath)) {
+    const pyCheck = execFileSync(
+      'python3',
+      [
+        '-c',
+        `import importlib.util, sys
+spec = importlib.util.spec_from_file_location("tg", sys.argv[1])
+tg = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tg)
+idless = sys.argv[2]
+with_id = sys.argv[3]
+assert tg.is_remove_action(idless) is True, f"Director rejected idless action: {idless!r}"
+assert tg.parse_expected_clear_id(idless, {"template_clear_expected_id": None}) == (True, None)
+assert tg.is_remove_action(with_id) is True, f"Director rejected with_id action: {with_id!r}"
+assert tg.parse_expected_clear_id(with_id, {"template_clear_expected_id": "tpl-1"}) == (True, "tpl-1")
+print("DIRECTOR_PARSER_OK")`,
+        directorGuardPath,
+        g.buildTemplateGuardClearActionValue(null),
+        g.buildTemplateGuardClearActionValue('tpl-1'),
+      ],
+      { env: cleanGitEnv, encoding: 'utf8' },
+    )
+    assert.ok(pyCheck.includes('DIRECTOR_PARSER_OK'), 'Director template_guard.py must accept Studio clear action values')
+  }
+})
+
+await check('R2.4: REAL app/builder/page.tsx handlers + fake storage + fake timers prove hold-no-send (activeTemplate=null), synchronous in-flight guard, stopAwaitingReply(), 10s timeout, disconnect, scoped acks (never substituting missing ID), pendingHandoff restore across reload without auto-submit, and existing-content drop', async () => {
+  const pageSrc = readRepo('app/builder/page.tsx')
+  const { load } = makeLoader({ env: { [FLAG]: 'true' } })
+  const tg = load('lib/studio-template-guard.ts')
+  const mdw = load('lib/manual-deck-workflow.ts')
+  const uma = load('lib/user-message-attachments.ts')
+
+  const extractBalanced = (src, anchor, openCh, closeCh) => {
+    const start = src.indexOf(anchor)
+    assert.notEqual(start, -1, `Could not locate ${anchor} in app/builder/page.tsx`)
+    const openIdx = src.indexOf(openCh, start)
+    assert.notEqual(openIdx, -1, `Could not locate ${openCh} after ${anchor}`)
+    let depth = 0
+    let inStr = null
+    let inLineComment = false
+    let inBlockComment = false
+    for (let i = openIdx; i < src.length; i++) {
+      const ch = src[i]
+      const next = src[i + 1]
+      if (inLineComment) { if (ch === '\n') inLineComment = false; continue }
+      if (inBlockComment) { if (ch === '*' && next === '/') { inBlockComment = false; i++ } continue }
+      if (inStr) {
+        if (ch === '\\') { i++; continue }
+        if (ch === inStr) inStr = null
+        continue
+      }
+      if (ch === '/' && next === '/') { inLineComment = true; i++; continue }
+      if (ch === '/' && next === '*') { inBlockComment = true; i++; continue }
+      if (ch === '"' || ch === "'" || ch === '`') { inStr = ch; continue }
+      if (ch === openCh) depth++
+      else if (ch === closeCh) {
+        depth--
+        if (depth === 0) return src.slice(start, i + 1)
+      }
+    }
+    throw new Error(`Unbalanced block for ${anchor}`)
+  }
+
+  // Extract REAL handlers & effects verbatim from app/builder/page.tsx
+  const clearTimerSrc = extractBalanced(pageSrc, 'const clearTemplateGuardTimer = useCallback(', '(', ')')
+  const resetClearSrc = extractBalanced(pageSrc, 'const resetTemplateGuardClearState = useCallback(', '(', ')')
+  const onMessageBlock = extractBalanced(pageSrc, 'onMessage: (message) => {', '{', '}')
+  const disconnectEffectSrc = extractBalanced(pageSrc, 'useEffect(() => { // TEMPLATE-GUARD-090\n    if (!templateGuardEnabled || !templateGuardClearInFlightRef.current)', '(', ')')
+  const existingDropEffectSrc = extractBalanced(pageSrc, 'useEffect(() => { // TEMPLATE-GUARD-090\n    if (!templateGuardEnabled || !hasExistingDeckContent)', '(', ')')
+  const restoreEffectSrc = extractBalanced(pageSrc, 'useEffect(() => {\n    if (!templateGuardEnabled || isAuthLoading || !builderCacheOwner', '(', ')')
+  const preflightSrc = extractBalanced(pageSrc, 'const preflightDirectorTurn = useCallback(', '(', ')')
+  const removeHandlerSrc = extractBalanced(pageSrc, 'const handleRemoveGuardedTemplate = useCallback(', '(', ')')
+  const actionClickSrc = extractBalanced(pageSrc, 'const handleActionClick = useCallback(', '(', ')')
+  const startHandoffSrc = extractBalanced(pageSrc, 'const handleStartHandoffSession = useCallback(', '(', ')')
+  const pendingHandoffEffectSrc = extractBalanced(pageSrc, 'useEffect(() => {\n    if (!isReady || !currentSessionId || typeof window === \'undefined\') return\n    const pending =', '(', ')')
+
+  const makePageHarness = ({
+    userId = 'user-1',
+    sessionId = 'sess-1',
+    activeTemplate = null,
+    hold = null,
+    connected = true,
+    connectionGeneration = 1,
+    hasExistingDeckContent = false,
+    thinkingLevel = 'best',
+    sessionStorageMap = new Map(),
+    sendWhenConnectedImpl = async () => true,
+    sendMessageImpl = () => true,
+  } = {}) => {
+    let nowMs = 1_000_000
+    let nextTimerId = 1
+    const timers = new Map()
+    const fakeSetTimeout = (fn, ms = 0) => {
+      const id = nextTimerId++
+      timers.set(id, { fn, fireAt: nowMs + ms })
+      return id
+    }
+    const fakeClearTimeout = (id) => { timers.delete(id) }
+    const advanceTimers = (ms) => {
+      nowMs += ms
+      while (true) {
+        const due = [...timers.entries()].filter(([, t]) => t.fireAt <= nowMs).sort((a, b) => a[1].fireAt - b[1].fireAt)
+        if (!due.length) break
+        const [id, entry] = due[0]
+        timers.delete(id)
+        entry.fn()
+      }
+    }
+
+    const fakeSessionStorage = {
+      getItem: (k) => (sessionStorageMap.has(k) ? sessionStorageMap.get(k) : null),
+      setItem: (k, v) => { sessionStorageMap.set(k, String(v)) },
+      removeItem: (k) => { sessionStorageMap.delete(k) },
+    }
+
+    const state = {
+      templateGuardEnabled: true,
+      user: { id: userId, email: `${userId}@test.example` },
+      authScopeUserId: userId,
+      builderCacheOwner: userId,
+      currentSessionId: sessionId,
+      wsSessionId: sessionId,
+      isAuthLoading: false,
+      isReady: true,
+      connected,
+      connectionGeneration,
+      hasExistingDeckContent,
+      studioShell: false,
+      oneLiveTabSuperseded: false,
+      awaitingDirectorReply: false,
+      isGeneratingFinal: false,
+      isGeneratingStrawman: false,
+      templateReuseAwaitingInput: false,
+      activeTemplate,
+      templateModeOn: Boolean(activeTemplate),
+      templateOverrides: activeTemplate ? { '0': { text: 'override' } } : {},
+      templateGuardHold: hold,
+      templateGuardClearing: false,
+      inputMessage: '',
+      sessionStoreName: null,
+      restoredHandoffFiles: [],
+      buildThemeSelection: { mode: 'auto' },
+      activeBuildThemeProfile: null,
+      researchEnabled: false,
+      webSearchEnabled: false,
+      extendedGenerationEnabled: true,
+      knowledgeGraphEnabled: false,
+      canUseKnowledgeGraph: true,
+      showKnowledgeGraphToggle: true,
+      pickedThinkingLevels: [],
+      uploadedFiles: [],
+      pendingManualDeckBuild: null,
+      isUnsavedSession: false,
+      writtenOptions: [],
+      sentWhenConnected: [],
+      sentMessages: [],
+      fetchCalls: [],
+      toasts: [],
+      stopAwaitingReplyCalls: 0,
+      userMessages: [],
+      answeredActions: new Set(),
+      queuedMessages: [],
+    }
+
+    const refs = {
+      templateGuardHoldRef: { current: hold },
+      templateGuardClearingRef: { current: false },
+      templateGuardClearInFlightRef: { current: false },
+      templateGuardPendingClearRef: { current: null },
+      templateGuardClearTimeoutRef: { current: null },
+      stopAwaitingReplyRef: { current: () => { state.stopAwaitingReplyCalls += 1 } },
+      connectionGenerationRef: { current: connectionGeneration },
+      wsSessionIdRef: { current: sessionId },
+      currentSessionIdRef: { current: sessionId },
+      authScopeUserIdRef: { current: userId },
+      builderCacheOwnerRef: { current: userId },
+      hasExistingDeckContentRef: { current: hasExistingDeckContent },
+      activeTemplateRef: { current: activeTemplate },
+      templateOverridesRef: { current: state.templateOverrides },
+      templateSelectionLockedRef: { current: false },
+      lastSubmittedDraftRef: { current: '' },
+      pendingHandoffMemoryRef: { current: null },
+      buildThemeSelectionRef: { current: state.buildThemeSelection },
+      activeBuildThemeProfileRef: { current: null },
+      thinkingLevelRef: { current: thinkingLevel },
+      restoredHandoffFilesRef: { current: [] },
+      isExecutingSendRef: { current: false },
+      questionSubmissionPendingRef: { current: false },
+      questionSubmissionScopeRef: { current: { active: true, generation: 1, sessionId, userId } },
+      studioManualHandoffRequestRef: { current: null },
+      handoffSubmissionInFlightRef: { current: new Set() },
+      actionSubmissionPendingRef: { current: new Set() },
+      agentVoiceModeRef: { current: undefined },
+      agentBuildModeRef: { current: undefined },
+      gdriveLinkedIdsRef: { current: undefined },
+      researchLevelRef: { current: {} },
+      latestThemeSyncRequestRef: { current: null },
+      themeSyncRef: { current: { status: 'idle' } },
+      themeSelectionChangedLocallyRef: { current: false },
+      textareaRef: { current: { focus: () => {} } },
+    }
+
+    const effects = []
+    const applySetter = (field, refKey) => (next) => {
+      const val = typeof next === 'function' ? next(state[field]) : next
+      state[field] = val
+      if (refKey) refs[refKey].current = val
+    }
+
+    const wrapperTs = `
+      const useCallback = (fn) => fn;
+      const useEffect = (fn) => { __effects.push(fn); };
+      ${clearTimerSrc}
+      ${resetClearSrc}
+      const __onMessage = ${onMessageBlock.replace(/^onMessage:\s*/, '')};
+      ${disconnectEffectSrc}
+      ${existingDropEffectSrc}
+      ${restoreEffectSrc}
+      ${preflightSrc}
+      ${removeHandlerSrc}
+      ${actionClickSrc}
+      ${startHandoffSrc}
+      ${pendingHandoffEffectSrc}
+      module.exports = {
+        clearTemplateGuardTimer,
+        resetTemplateGuardClearState,
+        onMessage: __onMessage,
+        runDisconnectEffect: __effects[0],
+        runExistingDropEffect: __effects[1],
+        runRestoreEffect: __effects[2],
+        preflightDirectorTurn,
+        handleRemoveGuardedTemplate,
+        handleActionClick,
+        handleStartHandoffSession,
+        runPendingHandoffEffect: __effects[3],
+      };
+    `
+    const compiled = compileTs('builder-090-real-handlers.tsx', wrapperTs)
+    const mod = { exports: {} }
+    const sandbox = {
+      module: mod,
+      exports: mod.exports,
+      __effects: effects,
+      process: { env: { [FLAG]: 'true' } },
+      console,
+      window: { sessionStorage: fakeSessionStorage },
+      crypto: { randomUUID: () => 'uuid-test-1' },
+      setTimeout: fakeSetTimeout,
+      clearTimeout: fakeClearTimeout,
+      Date,
+      JSON,
+      Map,
+      Set,
+      Object,
+      Array,
+      Boolean,
+      String,
+      Number,
+      encodeURIComponent,
+      ...tg,
+      ...mdw,
+      ...uma,
+      ...refs,
+      get templateGuardEnabled() { return state.templateGuardEnabled },
+      get user() { return state.user },
+      get authScopeUserId() { return state.authScopeUserId },
+      get builderCacheOwner() { return state.builderCacheOwner },
+      get currentSessionId() { return state.currentSessionId },
+      get wsSessionId() { return state.wsSessionId },
+      get isAuthLoading() { return state.isAuthLoading },
+      get isReady() { return state.isReady },
+      get connected() { return state.connected },
+      get connectionGeneration() { return state.connectionGeneration },
+      get hasExistingDeckContent() { return state.hasExistingDeckContent },
+      get studioShell() { return state.studioShell },
+      get oneLiveTabSuperseded() { return state.oneLiveTabSuperseded },
+      get awaitingDirectorReply() { return state.awaitingDirectorReply },
+      get isGeneratingFinal() { return state.isGeneratingFinal },
+      get isGeneratingStrawman() { return state.isGeneratingStrawman },
+      get activeTemplate() { return state.activeTemplate },
+      get templateOverrides() { return state.templateOverrides },
+      get templateGuardHold() { return state.templateGuardHold },
+      get uploadedFiles() { return state.uploadedFiles },
+      get pendingManualDeckBuild() { return state.pendingManualDeckBuild },
+      get isUnsavedSession() { return state.isUnsavedSession },
+      get sessionStoreName() { return state.sessionStoreName },
+      get buildThemeSelection() { return state.buildThemeSelection },
+      get activeBuildThemeProfileForSelection() { return state.activeBuildThemeProfile },
+      get researchEnabled() { return state.researchEnabled },
+      get webSearchEnabled() { return state.webSearchEnabled },
+      get extendedGenerationEnabled() { return state.extendedGenerationEnabled },
+      get knowledgeGraphEnabled() { return state.knowledgeGraphEnabled },
+      get canUseKnowledgeGraph() { return state.canUseKnowledgeGraph },
+      get showKnowledgeGraphToggle() { return state.showKnowledgeGraphToggle },
+      get hasTemplateOverrides() { return Object.keys(state.templateOverrides || {}).length > 0 },
+      get manualDeckHandoffBusy() { return false },
+      get buildSendOptions() { return {} },
+      get deckIdentity() { return undefined },
+      get pendingHandoffRevision() { return 0 },
+      STUDIO_BLOCKED_SEND_FEEDBACK_ENABLED: false,
+      STUDIO_AGENT_MODE_ENABLED: false,
+      STUDIO_APP_TEXT_MARK_ENABLED: false,
+      STUDIO_RESEARCH_DEFAULT_BY_LEVEL: false,
+      SUPERSEDED_NOTICE_TITLE: 'Superseded',
+      SUPERSEDED_NOTICE_DETAIL: 'Detail',
+      quota: { status: null, missingReceipt: false },
+      isTemplateGenerationReady: () => true,
+      templateGenerationUnavailableReason: () => 'unavailable',
+      normalizeStoredBuildThemeSelection: (t) => t,
+      buildThemeProfileMatchesSelection: () => false,
+      attachThemeProfileId: (t) => t,
+      writeBuilderSessionOptions: (owner, sid, tpl, theme, prof) => { state.writtenOptions.push({ owner, sid, tpl, theme, prof }) },
+      isAttachedUpload: () => true,
+      readCurrentStudioHandoff: (sid) => mdw.readPendingHandoff(fakeSessionStorage, sid),
+      canAutomaticallySubmitStudioHandoff: () => true,
+      markStudioHandoffSubmitted: (p) => ({ ...p, submission_state: 'submitted' }),
+      appTextHandoff: () => {},
+      appTextForSend: () => undefined,
+      clearAppText: () => {},
+      clearAllFiles: () => {},
+      createSession: async () => ({ id: 'new-sess' }),
+      disconnect: () => {},
+      retireStudioVoiceOwner: () => {},
+      clearMessages: () => {},
+      router: { push: () => {} },
+      persistence: { generateTitle: (t) => t, queueMessage: (m) => state.queuedMessages.push(m) },
+      fetch: async (...args) => { state.fetchCalls.push(args); throw new Error('unexpected fetch during held turn') },
+      toast: (t) => state.toasts.push(t),
+      pickThinkingLevel: (lvl) => { state.pickedThinkingLevels.push(lvl); refs.thinkingLevelRef.current = lvl },
+      setActiveTemplate: applySetter('activeTemplate', 'activeTemplateRef'),
+      setTemplateModeOn: applySetter('templateModeOn'),
+      setTemplateSnapshot: () => {},
+      setTemplateSnapshotLoading: () => {},
+      setTemplateBlueprintDirty: () => {},
+      setTemplateBlueprintSaving: () => {},
+      setTemplateParamsCollapsed: () => {},
+      setTemplateOverrides: applySetter('templateOverrides', 'templateOverridesRef'),
+      setSelectedTemplateElementId: () => {},
+      setTemplateSourceSlideIndex: () => {},
+      setTemplateReuseAwaitingInput: applySetter('templateReuseAwaitingInput'),
+      setIsGeneratingFinal: applySetter('isGeneratingFinal'),
+      setIsGeneratingStrawman: applySetter('isGeneratingStrawman'),
+      setTemplateGuardHold: applySetter('templateGuardHold', 'templateGuardHoldRef'),
+      setTemplateGuardClearing: applySetter('templateGuardClearing', 'templateGuardClearingRef'),
+      setInputMessage: applySetter('inputMessage'),
+      setSessionStoreName: applySetter('sessionStoreName'),
+      setRestoredHandoffFiles: applySetter('restoredHandoffFiles', 'restoredHandoffFilesRef'),
+      setBuildThemeSelection: applySetter('buildThemeSelection', 'buildThemeSelectionRef'),
+      setResearchEnabled: applySetter('researchEnabled'),
+      setWebSearchEnabled: applySetter('webSearchEnabled'),
+      setExtendedGenerationEnabled: applySetter('extendedGenerationEnabled'),
+      setKnowledgeGraphEnabled: applySetter('knowledgeGraphEnabled'),
+      setPendingManualDeckBuild: applySetter('pendingManualDeckBuild'),
+      setManualDeckHandoffBusy: () => {},
+      setManualDeckHandoffError: () => {},
+      setIsUnsavedSession: applySetter('isUnsavedSession'),
+      setCurrentSessionId: applySetter('currentSessionId', 'currentSessionIdRef'),
+      setPendingActionInput: () => {},
+      setPendingHandoffRevision: () => {},
+      setHandoffStorageWarning: () => {},
+      removeGuardedTemplateRef: { current: null },
+      session: {
+        isLoadingSession: false,
+        answeredActionsRef: { current: state.answeredActions },
+        userMessageIdsRef: { current: new Set() },
+        userMessageContentMapRef: { current: new Map() },
+        lastLoadedSessionRef: { current: null },
+        hasTitleFromUserMessageRef: { current: false },
+        hasTitleFromPresentationRef: { current: false },
+        justCreatedSessionRef: { current: null },
+        markStudioUserIntent: () => {},
+        setUserMessages: (u) => { state.userMessages = typeof u === 'function' ? u(state.userMessages) : u },
+      },
+      sendMessageWhenConnected: async (...args) => {
+        state.sentWhenConnected.push(args)
+        return sendWhenConnectedImpl(...args)
+      },
+      sendMessage: (...args) => {
+        state.sentMessages.push(args)
+        return sendMessageImpl(...args)
+      },
+      captureRestoredThemeProfile: () => {},
+      observeThemeRestoreFrame: () => false,
+      isThemeSyncTerminal: () => true,
+      clearThemeSyncTimeout: () => {},
+      applyThemeSyncResponse: (c) => c,
+      commitThemeSync: () => {},
+      isBuildBlockedByQuota: () => false,
+      voiceOriginatedSend: () => false,
+      researchByLevel: (s) => ({ state: s }),
+      setBlockedSendNotice: () => {},
+      nextBlockedSendNotice: () => null,
+      uploadBlockedSendNotice: () => null,
+      quotaBlockedSendNotice: () => null,
+      setTopUpReason: () => {},
+      setTopUpOpen: () => {},
+    }
+    vm.runInNewContext(compiled, sandbox, { filename: 'builder-090-real-handlers.tsx' })
+    return { h: mod.exports, state, refs, timers, advanceTimers, sessionStorage: fakeSessionStorage }
+  }
+
+  // (a) Server-only hold with activeTemplate === null blocks typed, answers, action button, manual handoff, AND pendingHandoff while keeping Remove template working
+  {
+    const env = makePageHarness({
+      activeTemplate: null,
+      hold: { expectedTemplateId: 'tpl-srv', failed: false, source: 'server' },
+    })
+    env.state.inputMessage = 'Keep my draft safe'
+    assert.equal(env.h.preflightDirectorTurn('typed'), false, 'Server-only hold (activeTemplate=null) must block typed turn')
+    assert.equal(env.h.preflightDirectorTurn('answers'), false, 'Server-only hold (activeTemplate=null) must block structured answers')
+    await env.h.handleActionClick({ label: 'Yes, build', value: 'accept_plan' }, 'msg-1')
+    assert.equal(env.state.sentWhenConnected.length, 0, 'Server-only hold must block non-clear action clicks')
+    env.state.pendingManualDeckBuild = { operationId: 'op-1', messageText: 'Manual draft', presentationId: 'p1', presentationUrl: '/p/p1', summary: { slide_count: 2 } }
+    await env.h.handleStartHandoffSession()
+    assert.equal(env.state.fetchCalls.length, 0, 'Server-only hold must block manual handoff')
+    assert.equal(env.state.inputMessage, 'Keep my draft safe', 'Hold must preserve draft')
+
+    // Explicit Remove template via handleActionClick STILL works!
+    await env.h.handleActionClick({ label: EXACT_WORDS.removeAction, value: 'template_guard_clear:tpl-srv' }, 'msg-hold')
+    assert.equal(env.state.sentWhenConnected.length, 1, 'Explicit Remove template must still send clear action')
+    assert.equal(env.state.sentWhenConnected[0][3].actionValue, 'template_guard_clear:tpl-srv')
+    assert.equal(env.state.sentWhenConnected[0][3].templateClearExpectedId, 'tpl-srv')
+  }
+
+  // (b) Two rapid clicks send ONLY 1 clear; send-alone is NOT confirmation; confirm calls stopAwaitingReply(); duplicate confirm ignored
+  {
+    let resolveSend
+    const sendPromise = new Promise((r) => { resolveSend = r })
+    const env = makePageHarness({
+      activeTemplate: { id: 'tpl-1', name: 'Old' },
+      hold: { expectedTemplateId: 'tpl-1', failed: false, source: 'local' },
+      sendWhenConnectedImpl: () => sendPromise,
+    })
+    const p1 = env.h.handleRemoveGuardedTemplate()
+    const p2 = env.h.handleRemoveGuardedTemplate() // synchronous double-click
+    assert.equal(env.state.sentWhenConnected.length, 1, 'Synchronous in-flight guard must prevent duplicate clear sends')
+    assert.equal(env.state.templateGuardClearing, true)
+    assert.equal(env.h.preflightDirectorTurn('typed'), false, 'Outstanding removal in flight must block ordinary turns')
+    resolveSend(true)
+    await Promise.all([p1, p2])
+    // Send alone is NOT confirmation!
+    assert.equal(env.state.templateGuardClearing, true, 'Successful send alone must NOT clear templateGuardClearing')
+    assert.equal(env.state.activeTemplate.id, 'tpl-1', 'Successful send alone must NOT drop activeTemplate')
+    assert.equal(env.state.stopAwaitingReplyCalls, 0)
+    // Matching TEMPLATE_CLEAR_CONFIRMED -> clears hold/template/timer AND calls stopAwaitingReply()!
+    env.h.onMessage({ type: 'status_update', session_id: 'sess-1', payload: { status: 'idle', message: '', code: 'TEMPLATE_CLEAR_CONFIRMED', cleared_template_id: 'tpl-1' } })
+    assert.equal(env.state.templateGuardClearing, false)
+    assert.equal(env.state.templateGuardHold, null)
+    assert.equal(env.state.activeTemplate, null)
+    assert.equal(env.timers.size, 0, 'Confirmed clear must cancel the 10s timeout timer')
+    assert.equal(env.state.stopAwaitingReplyCalls, 1, 'Confirmed clear MUST call stopAwaitingReply()')
+    // Duplicate / unsolicited confirmation -> ignored
+    env.h.onMessage({ type: 'status_update', session_id: 'sess-1', payload: { status: 'idle', message: '', code: 'TEMPLATE_CLEAR_CONFIRMED', cleared_template_id: 'tpl-1' } })
+    assert.equal(env.state.stopAwaitingReplyCalls, 1, 'Duplicate confirmation must be ignored')
+  }
+
+  // (c) Missing ack ID is NEVER substituted; changed ID rejected; ID-less mode (both null) succeeds
+  {
+    const env = makePageHarness({
+      activeTemplate: { id: 'tpl-1', name: 'Old' },
+      hold: { expectedTemplateId: 'tpl-1', failed: false, source: 'server' },
+    })
+    // Unsolicited confirm without outstanding clear -> ignored
+    env.h.onMessage({ type: 'status_update', session_id: 'sess-1', payload: { code: 'TEMPLATE_CLEAR_CONFIRMED', cleared_template_id: 'tpl-1' } })
+    assert.equal(env.state.activeTemplate.id, 'tpl-1', 'Confirmation without outstanding clear must be ignored')
+
+    // Missing ack ID (cleared_template_id: null) when expected 'tpl-1' -> mismatch, NOT substituted!
+    await env.h.handleRemoveGuardedTemplate('tpl-1')
+    env.h.onMessage({ type: 'status_update', session_id: 'sess-1', payload: { code: 'TEMPLATE_CLEAR_CONFIRMED', cleared_template_id: null } })
+    assert.equal(env.state.activeTemplate.id, 'tpl-1', 'Missing ack ID must NOT substitute requested ID')
+    assert.equal(env.state.templateGuardHold.failed, true, 'Missing ack ID must transition to failed hold')
+    assert.equal(env.state.templateGuardClearing, false)
+    assert.equal(env.state.stopAwaitingReplyCalls, 1)
+
+    // Changed ID ('tpl-other') -> mismatch, keeps hold & template
+    await env.h.handleRemoveGuardedTemplate('tpl-1')
+    env.h.onMessage({ type: 'status_update', session_id: 'sess-1', payload: { code: 'TEMPLATE_CLEAR_CONFIRMED', cleared_template_id: 'tpl-other' } })
+    assert.equal(env.state.activeTemplate.id, 'tpl-1', 'Changed ack ID must keep template')
+    assert.equal(env.state.templateGuardHold.failed, true)
+    assert.equal(env.state.stopAwaitingReplyCalls, 2)
+
+    // ID-less server-only hold (both expected & ack null, activeTemplate=null) -> emits trailing colon & clears!
+    const idless = makePageHarness({
+      activeTemplate: null,
+      hold: { expectedTemplateId: null, failed: false, source: 'server' },
+    })
+    await idless.h.handleRemoveGuardedTemplate(null)
+    assert.equal(idless.state.sentWhenConnected[0][3].actionValue, 'template_guard_clear:', 'ID-less clear must emit trailing colon')
+    assert.equal(idless.state.sentWhenConnected[0][3].templateClearExpectedId, null)
+    idless.h.onMessage({ type: 'status_update', session_id: 'sess-1', payload: { code: 'TEMPLATE_CLEAR_CONFIRMED', cleared_template_id: null } })
+    assert.equal(idless.state.templateGuardHold, null, 'Both-null ID-less confirmation must clear hold')
+    assert.equal(idless.state.stopAwaitingReplyCalls, 1)
+  }
+
+  // (d) Lost reply -> 10-second timeout fires -> failed hold, re-enables removal, calls stopAwaitingReply(); disconnect & navigation scope
+  {
+    const env = makePageHarness({
+      activeTemplate: { id: 'tpl-t', name: 'T' },
+      hold: { expectedTemplateId: 'tpl-t', failed: false, source: 'server' },
+    })
+    await env.h.handleRemoveGuardedTemplate('tpl-t')
+    env.advanceTimers(9999)
+    assert.equal(env.state.templateGuardClearing, true, 'Must still wait at 9999ms')
+    assert.equal(env.state.stopAwaitingReplyCalls, 0)
+    env.advanceTimers(1)
+    assert.equal(env.state.templateGuardClearing, false, '10s timeout must clear templateGuardClearing')
+    assert.equal(env.state.templateGuardHold.failed, true, '10s timeout must transition hold to failed')
+    assert.equal(env.state.stopAwaitingReplyCalls, 1, '10s timeout MUST call stopAwaitingReply()')
+    // Removal is re-enabled and can be retried now!
+    await env.h.handleRemoveGuardedTemplate('tpl-t')
+    assert.equal(env.state.sentWhenConnected.length, 2, 'Removal must be re-enabled after 10s timeout')
+
+    // Disconnect during removal -> fails & re-enables removal & calls stopAwaitingReply()
+    env.state.connected = false
+    env.h.runDisconnectEffect()
+    assert.equal(env.state.templateGuardClearing, false, 'Disconnect during clear must reset clearing')
+    assert.equal(env.state.templateGuardHold.failed, true, 'Disconnect during clear must mark hold failed')
+    assert.equal(env.state.stopAwaitingReplyCalls, 2)
+    assert.equal(env.timers.size, 0, 'Disconnect must cancel timeout timer')
+
+    // Navigate to another session while removal in flight -> late reply from old session ignored, prior failure NOT carried
+    env.state.connected = true
+    await env.h.handleRemoveGuardedTemplate('tpl-t')
+    env.state.currentSessionId = 'sess-2'
+    env.refs.currentSessionIdRef.current = 'sess-2'
+    env.state.wsSessionId = 'sess-2'
+    env.refs.wsSessionIdRef.current = 'sess-2'
+    env.h.onMessage({ type: 'status_update', session_id: 'sess-1', payload: { code: 'TEMPLATE_CLEAR_CONFIRMED', cleared_template_id: 'tpl-t' } })
+    assert.equal(env.state.activeTemplate.id, 'tpl-t', 'Late ack from old session must be ignored')
+    env.h.onMessage({ type: 'action_request', session_id: 'sess-1', payload: { code: 'TEMPLATE_CLEAR_FAILED', expected_template_id: 'tpl-t' } })
+    assert.equal(env.state.stopAwaitingReplyCalls, 2, 'Late failure from old session must be ignored')
+  }
+
+  // (e) Staged pendingHandoff (activeTemplate=null!) with attachment, store, theme, options, Quality -> hold -> clear -> reload -> manual submit (NO auto-submit!)
+  {
+    const sharedStorage = new Map()
+    const env = makePageHarness({
+      activeTemplate: null,
+      hold: null,
+      thinkingLevel: 'best',
+      sessionStorageMap: sharedStorage,
+    })
+    const staged = {
+      version: 1,
+      owner_user_id: 'user-1',
+      submission_state: 'staged',
+      source_session_id: 'sess-0',
+      new_session_id: 'sess-1',
+      idempotency_key: 'idem-1',
+      text: 'Q4 Board Strategy',
+      store_name: 'store-q4',
+      file_count: 1,
+      attachments: [{ id: 'att-1', name: 'q4-numbers.pdf', size: 2048, type: 'application/pdf' }],
+      deep_research: true,
+      web_search: true,
+      extended_generation: true,
+      use_knowledge_graph: true,
+      theme: { mode: 'preset', preset_id: 'editorial' },
+      template_mode: true,
+      template_id: 'tpl-handoff',
+      element_overrides: { '0': { headline: 'old' } },
+    }
+    mdw.savePendingHandoff(env.sessionStorage, staged)
+
+    // Staged template handoff blocks BOTH preflight AND pendingHandoff auto-submit even when activeTemplate === null!
+    assert.equal(env.h.preflightDirectorTurn('typed'), false, 'Staged template handoff must block preflight even with activeTemplate=null')
+    env.h.runPendingHandoffEffect()
+    assert.equal(env.state.sentMessages.length, 0, 'Staged template handoff must NOT auto-submit')
+    assert.equal(env.state.inputMessage, 'Q4 Board Strategy', 'Staged handoff hold preserves draft')
+
+    // Click Remove template & receive matching confirmation -> restores all non-template work, retires pendingHandoff, writes restored manual-submit record
+    await env.h.handleRemoveGuardedTemplate('tpl-handoff')
+    env.h.onMessage({ type: 'status_update', session_id: 'sess-1', payload: { code: 'TEMPLATE_CLEAR_CONFIRMED', cleared_template_id: 'tpl-handoff' } })
+    assert.equal(mdw.readPendingHandoff(env.sessionStorage, 'sess-1'), null, 'Confirmed clear must retire pendingHandoff so reconnect cannot auto-submit')
+    assert.equal(env.state.inputMessage, 'Q4 Board Strategy')
+    assert.equal(env.state.sessionStoreName, 'store-q4')
+    assert.equal(env.state.restoredHandoffFiles.length, 1)
+    assert.equal(env.state.restoredHandoffFiles[0].name, 'q4-numbers.pdf')
+    assert.equal(env.state.buildThemeSelection.preset_id, 'editorial')
+    assert.equal(env.state.researchEnabled, true)
+    assert.equal(env.state.webSearchEnabled, true)
+    assert.equal(env.state.knowledgeGraphEnabled, true)
+
+    // Reconnect (re-running pendingHandoff effect) -> 0 auto-submits!
+    env.h.runPendingHandoffEffect()
+    assert.equal(env.state.sentMessages.length, 0, 'Reconnect after clear must NOT auto-submit')
+
+    // Simulate reload into fresh in-memory state sharing the same sessionStorage -> restores draft, attachment, theme, options, Quality in manual-submit state!
+    const reloaded = makePageHarness({
+      activeTemplate: null,
+      hold: null,
+      thinkingLevel: 'auto',
+      sessionStorageMap: sharedStorage,
+    })
+    reloaded.h.runRestoreEffect()
+    assert.equal(reloaded.state.inputMessage, 'Q4 Board Strategy', 'Reload restores draft')
+    assert.equal(reloaded.state.sessionStoreName, 'store-q4', 'Reload restores store_name')
+    assert.equal(reloaded.state.restoredHandoffFiles[0]?.name, 'q4-numbers.pdf', 'Reload restores attachment')
+    assert.equal(reloaded.state.buildThemeSelection.preset_id, 'editorial', 'Reload restores theme')
+    assert.equal(reloaded.state.researchEnabled, true, 'Reload restores deep_research')
+    assert.equal(reloaded.state.webSearchEnabled, true, 'Reload restores web_search')
+    assert.equal(reloaded.state.knowledgeGraphEnabled, true, 'Reload restores use_knowledge_graph')
+    assert.deepEqual(reloaded.state.pickedThinkingLevels, ['best'], 'Reload restores original Quality (thinkingLevel)')
+    reloaded.h.runPendingHandoffEffect()
+    assert.equal(reloaded.state.sentMessages.length, 0, 'Reload MUST require manual submit (0 auto-builds)')
+    assert.equal(reloaded.h.preflightDirectorTurn('typed'), true, 'Manual submit is unblocked after clear & reload')
+
+    // Already-admitted work (submission_state: 'submitted') is NOT held by isTemplateGuardTurnHeld
+    assert.equal(
+      tg.isTemplateGuardTurnHeld({
+        guardEnabled: true,
+        hasExistingDeckContent: false,
+        activeTemplate: null,
+        templateGuardHold: null,
+        clearInFlight: false,
+        stagedPendingHandoff: { template_mode: true, template_id: 'tpl-h', submission_state: 'submitted' },
+      }),
+      false,
+      'Already-admitted submitted handoff must remain unblocked',
+    )
+  }
+
+  // (f) Existing-content deck (including 1-slide final deck!) does NOT hold and drops stale selection locally without sending
+  {
+    assert.equal(
+      tg.hasExistingDeckContentForTemplateGuard({
+        templateSelectionLocked: false,
+        finalPresentationId: 'pres-1-slide',
+        isBlankPresentation: false,
+        activeVersion: 'final',
+      }),
+      true,
+      '1-slide final deck counts as existing deck content',
+    )
+    assert.equal(
+      tg.hasExistingDeckContentForTemplateGuard({
+        templateSelectionLocked: false,
+        presentationId: 'blank-1',
+        blankPresentationId: 'blank-1',
+        isBlankPresentation: true,
+        activeVersion: 'blank',
+      }),
+      false,
+      'Blank canvas is NOT existing deck content',
+    )
+    const existing = makePageHarness({
+      activeTemplate: { id: 'tpl-old', name: 'Old' },
+      hold: null,
+      hasExistingDeckContent: true,
+    })
+    existing.h.runExistingDropEffect()
+    assert.equal(existing.state.activeTemplate, null, 'Existing-content deck must drop stale activeTemplate locally')
+    assert.equal(existing.state.templateGuardHold, null, 'Existing-content deck must NOT enter hold')
+    assert.equal(existing.state.sentWhenConnected.length, 0, 'Existing-content deck must NOT send clear frame')
+    assert.equal(existing.state.writtenOptions.at(-1)?.tpl, null, 'Existing-content drop must persist null template to options storage')
+    assert.equal(existing.h.preflightDirectorTurn('typed'), true, 'Existing-content deck turns remain unblocked')
   }
 })
 

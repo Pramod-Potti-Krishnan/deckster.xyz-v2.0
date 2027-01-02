@@ -44,10 +44,10 @@ export function Drop({ onFile, disabled }: { onFile: (f: File) => void; disabled
   </div>
 }
 
-export function Hero({ onFile, onStudioDeck, disabled }: { onFile: (f: File) => void; onStudioDeck: () => void; disabled?: boolean }) {
-  return <div className="hero"><div><h3>Turn a deck you like into a template</h3><p className="mu">Upload it once. Deckster reads the look of it, and finds the place for every text, chart and picture. Next time you give only a new topic.</p>
+export function Hero({ onFile, onStudioDeck, disabled, hideStudioDeck }: { onFile: (f: File) => void; onStudioDeck: () => void; disabled?: boolean; hideStudioDeck?: boolean }) {
+  return <div className="hero"><div><h3>Turn a deck you like into a template</h3><p className="mu">Upload it once. Deckster reads the look of it, and finds the place for every text, chart and picture.{hideStudioDeck ? '' : ' Next time you give only a new topic.'}</p>
     <p className="foot"><Ic n="lock" z={17} />You decide whether the old words are kept.</p></div>
-    <div><Drop onFile={onFile} disabled={disabled} /><p className="mu" style={{ marginTop: 14, textAlign: 'center' }}>or <button type="button" className="lk" onClick={onStudioDeck}>use a deck you built in Studio</button></p></div></div>
+    <div><Drop onFile={onFile} disabled={disabled} />{hideStudioDeck ? null : <p className="mu" style={{ marginTop: 14, textAlign: 'center' }}>or <button type="button" className="lk" onClick={onStudioDeck}>use a deck you built in Studio</button></p>}</div></div>
 }
 
 export function TemplateCard({ t, onOpen, reading, onBad }: { t: Tpl; onOpen: () => void; reading?: string | null; onBad?: () => void }) {
@@ -245,7 +245,7 @@ export function SaveScreen({ name, onName, canRename, onBack, onSave, saving, li
 // ---- One template (TP2-18 to 21, 28, 30 to 32) -----------------------------------------------------------------------------------------
 
 export interface OneProps {
-  t: Tpl; slides: SlideInfo[]; canUse: boolean; useHeld: string | null; useOriginal: boolean; newTopic: boolean; busy: boolean
+  t: Tpl; slides: SlideInfo[]; canUse: boolean; useHeld: string | null; useOriginal: boolean; newTopic: boolean; hideNewTopicSoon?: boolean; busy: boolean
   onBack: () => void; onUse: () => void; onCopy: () => void; onMore: () => void; onRedraw: () => void; onRead: () => void; reading: string | null
   /** Live only: the picture of slide n (small size), or null. */
   thumb?: (n: number) => LiveSrc | null; onBad?: () => void
@@ -261,7 +261,7 @@ export function OneScreen(p: OneProps) {
       {p.newTopic ? <Btn cls="pr" onClick={p.onUse} disabled={!p.canUse || p.busy}>Use with a new topic</Btn> : null}
       {p.useOriginal ? <Btn icon="copy" onClick={p.onCopy} disabled={!!p.useHeld || p.busy}>Use the original</Btn> : null}
       <button type="button" className="ib" onClick={p.onMore} aria-label="More"><Ic n="dots" /></button></div>
-    {!p.newTopic && !w && !f ? <div style={{ marginBottom: 16 }}><Soon what="Use with a new topic" /></div> : null}
+    {!p.newTopic && !p.hideNewTopicSoon && !w && !f ? <div style={{ marginBottom: 16 }}><Soon what="Use with a new topic" /></div> : null}
     {w ? <div className="msg q"><Ic n="eye" z={20} /><span>Deckster draws every slide once and looks at it.</span></div>
       : f ? <div className="msg e"><Ic n="warn" z={20} /><span>The preview could not be drawn, so this template is not ready.</span><Btn cls="lk" onClick={p.onRedraw}>Draw it again</Btn></div> : null}
     <p style={{ margin: '0 0 14px' }}><button type="button" className="lk" onClick={p.onRead}>See what was read</button></p>

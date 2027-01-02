@@ -196,16 +196,17 @@ await check('4. Real app/builder/page.tsx routes ALL 4 Slide/Refine failed toast
 
 await check('5. studio-popups-safe-slide-error-toast-strip.mjs recovers base byte-for-byte, is idempotent, and catches drift/duplication RED', async () => {
   const stripPopups = await import('./studio-popups-safe-slide-error-toast-strip.mjs')
+  const { stripTemplateGuard090Later, TEMPLATE_GUARD_090_BASE_COMMIT } = await import('./studio-090-template-guard-strip.mjs')
   assert.equal(typeof stripPopups.stripSafeSlideErrorToastLater, 'function')
   assert.equal(stripPopups.stripSafeSlideErrorToastLater.stripFirst, true)
   for (const rel of Object.keys(stripPopups.SAFE_SLIDE_ERROR_TOAST_PAIRS)) {
-    const baseText = gitShow(BASE_COMMIT, rel)
+    const baseText = gitShow(TEMPLATE_GUARD_090_BASE_COMMIT, rel)
     const cur = readRepo(rel)
     const peeled = stripPopups.stripSafeSlideErrorToastLater(rel, cur)
-    assert.equal(peeled, baseText, `stripSafeSlideErrorToastLater(${rel}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
-    assert.equal(stripPopups.stripSafeSlideErrorToastLater(rel, baseText), baseText, `idempotent on base for ${rel}`)
+    assert.equal(stripTemplateGuard090Later(rel, peeled), baseText, `stripSafeSlideErrorToastLater(${rel}) + 090 strip must recover ${TEMPLATE_GUARD_090_BASE_COMMIT.slice(0, 8)} byte-for-byte`)
+    assert.equal(stripPopups.stripSafeSlideErrorToastLater(rel, peeled), peeled, `idempotent on peeled base for ${rel}`)
     const sentinel = '\n// unrelated-popups-sentinel\n'
-    assert.equal(stripPopups.stripSafeSlideErrorToastLater(rel, cur + sentinel), baseText + sentinel, `preserves unrelated edit on ${rel}`)
+    assert.equal(stripPopups.stripSafeSlideErrorToastLater(rel, cur + sentinel), peeled + sentinel, `preserves unrelated edit on ${rel}`)
     const [firstAfter] = stripPopups.SAFE_SLIDE_ERROR_TOAST_PAIRS[rel][0]
     const mid = Math.max(1, Math.floor(firstAfter.length / 2))
     const drifted = cur.replace(firstAfter, () => `${firstAfter.slice(0, mid)}/*DRIFT_POPUPS*/${firstAfter.slice(mid)}`)

@@ -28,7 +28,7 @@ import { composerThemeSyncBlocked } from '@/lib/composer-theme-policy'
 import React, { useState, useEffect, useRef, useMemo, useCallback, Suspense } from "react"
 import { ThemePanel } from "@/components/theme-panel"
 import { TemplatePickerContent } from "@/components/builder/template-picker"
-import { applyAcknowledgedTemplateClear, buildTemplateGuardClearActionValue, extractTemplateGuardClearExpectedId, isStudioTemplateGuardEnabled, isTemplateGuardClearActionValue, parseTemplateGuardActionRequest, parseTemplateGuardClearConfirmed, TEMPLATE_GUARD_BLOCKED_GENERATION, TEMPLATE_GUARD_REMOVE_ACTION, type TemplateGuardHoldState } from "@/lib/studio-template-guard" // TEMPLATE-GUARD-090
+import { applyAcknowledgedTemplateClear, buildTemplateGuardClearActionValue, buildTemplateGuardRestoredSession, clearTemplateGuardRestoredSession, evaluateTemplateGuardClearAck, extractTemplateGuardClearExpectedId, hasExistingDeckContentForTemplateGuard, isStudioTemplateGuardEnabled, isTemplateGuardClearActionValue, isTemplateGuardTurnHeld, normalizeTemplateGuardId, parseTemplateGuardActionRequest, parseTemplateGuardClearConfirmed, readTemplateGuardRestoredSession, TEMPLATE_GUARD_BLOCKED_GENERATION, TEMPLATE_GUARD_CLEAR_TIMEOUT_MS, TEMPLATE_GUARD_REMOVE_ACTION, writeTemplateGuardRestoredSession, type PendingTemplateGuardClear, type TemplateGuardHoldState } from "@/lib/studio-template-guard" // TEMPLATE-GUARD-090
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { draftKey, parseStudioWorkflowAction, parseStudioWorkflowDraft } from "@/lib/studio-workflow"
 import { useRouter, useSearchParams } from "next/navigation"
@@ -743,14 +743,40 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const [activeTemplate, setActiveTemplate] = useState<BuilderTemplateSelection | null>(null)
   const templateGuardEnabled = isStudioTemplateGuardEnabled() // TEMPLATE-GUARD-090
   const [templateGuardHold, setTemplateGuardHold] = useState<TemplateGuardHoldState | null>(null) // TEMPLATE-GUARD-090
+  const templateGuardHoldRef = useRef<TemplateGuardHoldState | null>(null) // TEMPLATE-GUARD-090
+  templateGuardHoldRef.current = templateGuardHold // TEMPLATE-GUARD-090
   const [templateGuardClearing, setTemplateGuardClearing] = useState(false) // TEMPLATE-GUARD-090
-  const templateGuardPendingClearIdRef = useRef<string | null>(null) // TEMPLATE-GUARD-090
+  const templateGuardPendingClearRef = useRef<PendingTemplateGuardClear | null>(null) // TEMPLATE-GUARD-090
+  const templateGuardClearInFlightRef = useRef(false) // TEMPLATE-GUARD-090
+  const templateGuardClearTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null) // TEMPLATE-GUARD-090
+  const [restoredHandoffFiles, setRestoredHandoffFiles] = useState<UploadedFile[]>([]) // TEMPLATE-GUARD-090
+  const restoredHandoffFilesRef = useRef<UploadedFile[]>([]) // TEMPLATE-GUARD-090
+  restoredHandoffFilesRef.current = restoredHandoffFiles // TEMPLATE-GUARD-090
+  const stopAwaitingReplyRef = useRef<(() => void) | null>(null) // TEMPLATE-GUARD-090
+  const connectionGenerationRef = useRef(0) // TEMPLATE-GUARD-090
+  const wsSessionIdRef = useRef<string | null>(null) // TEMPLATE-GUARD-090
+  const authScopeUserIdRef = useRef<string | null>(authScopeUserId ?? null) // TEMPLATE-GUARD-090
+  authScopeUserIdRef.current = authScopeUserId ?? null // TEMPLATE-GUARD-090
+  const hasExistingDeckContentRef = useRef(false) // TEMPLATE-GUARD-090
   const activeTemplateRef = useRef<BuilderTemplateSelection | null>(null) // TEMPLATE-GUARD-090
   activeTemplateRef.current = activeTemplate // TEMPLATE-GUARD-090
   const lastSubmittedDraftRef = useRef<string>('') // TEMPLATE-GUARD-090
   const removeGuardedTemplateRef = useRef<((expectedIdOverride?: string | null) => Promise<void>) | null>(null) // TEMPLATE-GUARD-090
   const builderCacheOwnerRef = useRef<string | null>(null) // TEMPLATE-GUARD-090
   builderCacheOwnerRef.current = builderCacheOwner // TEMPLATE-GUARD-090
+  const clearTemplateGuardTimer = useCallback(() => { // TEMPLATE-GUARD-090
+    if (templateGuardClearTimeoutRef.current !== null) { // TEMPLATE-GUARD-090
+      clearTimeout(templateGuardClearTimeoutRef.current) // TEMPLATE-GUARD-090
+      templateGuardClearTimeoutRef.current = null // TEMPLATE-GUARD-090
+    } // TEMPLATE-GUARD-090
+  }, []) // TEMPLATE-GUARD-090
+  const resetTemplateGuardClearState = useCallback(() => { // TEMPLATE-GUARD-090
+    clearTemplateGuardTimer() // TEMPLATE-GUARD-090
+    templateGuardClearInFlightRef.current = false // TEMPLATE-GUARD-090
+    templateGuardPendingClearRef.current = null // TEMPLATE-GUARD-090
+    setTemplateGuardClearing(false) // TEMPLATE-GUARD-090
+  }, [clearTemplateGuardTimer]) // TEMPLATE-GUARD-090
+  useEffect(() => () => { clearTemplateGuardTimer() }, [clearTemplateGuardTimer]) // TEMPLATE-GUARD-090
   // MDC P4: late-bound handle so the WS hook options (declared earlier) can
   // trigger the New Chat flow defined further down.
   const handleNewChatWrappedRef = useRef<(() => void) | null>(null)
@@ -892,14 +918,14 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     [activeBuildThemeProfile, buildThemeSelection],
   )
   const templateSendOptions = useMemo(() => {
-    if (!activeTemplate) return {}
+    if (!activeTemplate || (templateGuardEnabled && hasExistingDeckContentRef.current)) return {}
 
     return {
       templateMode: true as const,
       templateId: activeTemplate.id,
       ...(hasTemplateOverrides ? { elementOverrides: templateOverrides } : {}),
     }
-  }, [activeTemplate, hasTemplateOverrides, templateOverrides])
+  }, [activeTemplate, hasTemplateOverrides, templateGuardEnabled, templateOverrides])
   // Contract G3: who is presenting. Null when NEXT_PUBLIC_DECK_IDENTITY_ENABLED
   // is off or nothing is known, so spreading it emits no `deck_identity` key.
   const deckIdentity = useDeckIdentity()
@@ -2304,9 +2330,9 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     setSelectedTemplateElementId(null)
     setTemplateSourceSlideIndex(0)
     if (templateGuardEnabled) {
+      resetTemplateGuardClearState()
       setTemplateGuardHold(null)
-      setTemplateGuardClearing(false)
-      templateGuardPendingClearIdRef.current = null
+      setRestoredHandoffFiles([])
       lastSubmittedDraftRef.current = ''
     }
   }, [clearSlideComposerWork, currentSessionId])
@@ -2373,6 +2399,35 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     isAuthLoading,
     themeSearchOverride,
   ])
+
+  useEffect(() => {
+    if (!templateGuardEnabled || isAuthLoading || !builderCacheOwner || !currentSessionId || currentSessionId === 'new' || typeof window === 'undefined') return
+    const restored = readTemplateGuardRestoredSession(window.sessionStorage, builderCacheOwner, currentSessionId)
+    if (!restored) return
+    if (restored.text) setInputMessage((current) => current.trim() ? current : restored.text)
+    if (restored.store_name) setSessionStoreName(restored.store_name)
+    if (restored.attachments.length > 0) {
+      setRestoredHandoffFiles(restored.attachments.map((att) => ({
+        id: att.id,
+        name: att.name,
+        size: att.size,
+        type: att.type,
+        status: 'success' as const,
+        uploadProgress: 100,
+      })))
+    }
+    if (restored.theme) {
+      setBuildThemeSelection(normalizeStoredBuildThemeSelection(restored.theme))
+    }
+    setResearchEnabled(restored.deep_research)
+    setWebSearchEnabled(restored.web_search || restored.deep_research)
+    setExtendedGenerationEnabled(restored.extended_generation)
+    setKnowledgeGraphEnabled(restored.use_knowledge_graph)
+    if (restored.thinking_level && ['auto', 'fast', 'balanced', 'best', 'max'].includes(restored.thinking_level)) {
+      pickThinkingLevel(restored.thinking_level as ThinkingLevel)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [builderCacheOwner, currentSessionId, isAuthLoading, templateGuardEnabled])
 
   useEffect(() => {
     if (!builderCacheOwner || !builderOptionsScope || !currentSessionId) return
@@ -2913,13 +2968,16 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       }
 
       if (templateGuardEnabled) {
+        const msgSid = normalizeTemplateGuardId((message as { session_id?: unknown }).session_id)
+        const liveSid = normalizeTemplateGuardId(currentSessionIdRef.current ?? wsSessionIdRef.current)
         const guardAction = parseTemplateGuardActionRequest(message)
         if (guardAction) {
+          if (msgSid && liveSid && msgSid !== liveSid) return
           setIsGeneratingFinal(false)
           setIsGeneratingStrawman(false)
           setTemplateReuseAwaitingInput(false)
-          setTemplateGuardClearing(false)
-          templateGuardPendingClearIdRef.current = null
+          resetTemplateGuardClearState()
+          stopAwaitingReplyRef.current?.()
           setTemplateGuardHold({
             expectedTemplateId: guardAction.expectedTemplateId ?? activeTemplateRef.current?.id ?? null,
             failed: guardAction.failed,
@@ -2933,19 +2991,45 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         }
         const guardCleared = parseTemplateGuardClearConfirmed(message)
         if (guardCleared) {
-          const sid = currentSessionIdRef.current ?? ''
-          const pending =
+          const pendingClear = templateGuardPendingClearRef.current
+          const ackVerdict = evaluateTemplateGuardClearAck({
+            pendingClear,
+            inFlight: templateGuardClearInFlightRef.current,
+            currentUserId: authScopeUserIdRef.current,
+            currentSessionId: liveSid,
+            currentConnectionGeneration: connectionGenerationRef.current,
+            messageSessionId: msgSid,
+            ack: guardCleared,
+          })
+          if (ackVerdict === 'ignore') return
+          if (ackVerdict === 'mismatch') {
+            resetTemplateGuardClearState()
+            stopAwaitingReplyRef.current?.()
+            setTemplateGuardHold({
+              expectedTemplateId: activeTemplateRef.current?.id ?? pendingClear?.expectedTemplateId ?? null,
+              failed: true,
+              source: 'server',
+            })
+            return
+          }
+          const sid = liveSid ?? ''
+          const rawPending =
             pendingHandoffMemoryRef.current?.new_session_id === sid
               ? pendingHandoffMemoryRef.current
               : (typeof window !== 'undefined' && sid ? readPendingHandoff(window.sessionStorage, sid) : null)
+          const pending =
+            rawPending && (!rawPending.owner_user_id || !authScopeUserIdRef.current || rawPending.owner_user_id === authScopeUserIdRef.current)
+              ? rawPending
+              : null
           const clearResult = applyAcknowledgedTemplateClear({
             activeTemplate: activeTemplateRef.current,
             templateOverrides: templateOverridesRef.current,
             pendingHandoff: pending,
-            clearedTemplateId: guardCleared.clearedTemplateId ?? templateGuardPendingClearIdRef.current,
+            clearedTemplateId: guardCleared.clearedTemplateId,
+            expectedTemplateId: pendingClear?.expectedTemplateId ?? null,
           })
-          setTemplateGuardClearing(false)
-          templateGuardPendingClearIdRef.current = null
+          resetTemplateGuardClearState()
+          stopAwaitingReplyRef.current?.()
           if (clearResult.cleared) {
             setActiveTemplate(null)
             setTemplateModeOn(false)
@@ -2958,10 +3042,54 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
             setSelectedTemplateElementId(null)
             setTemplateSourceSlideIndex(0)
             setTemplateReuseAwaitingInput(false)
+            let nextTheme = buildThemeSelectionRef.current
+            let nextThemeProfile = activeBuildThemeProfileRef.current
             if (pending && (pending.template_mode || pending.template_id)) {
-              if (pending.text) {
-                const preservedText = pending.text
+              const edited = clearResult.pendingHandoff ?? pending
+              if (edited.text) {
+                const preservedText = edited.text
                 setInputMessage((current) => current.trim() ? current : preservedText)
+              }
+              if (edited.store_name) {
+                setSessionStoreName(edited.store_name)
+              }
+              const restoredAtts = attachmentsFromPayload({ attachments: edited.attachments })
+              if (restoredAtts.length > 0) {
+                setRestoredHandoffFiles(restoredAtts.map((att) => ({
+                  id: att.id,
+                  name: att.name,
+                  size: att.size,
+                  type: att.type,
+                  status: 'success' as const,
+                  uploadProgress: 100,
+                })))
+              }
+              if (edited.theme) {
+                nextTheme = normalizeStoredBuildThemeSelection(edited.theme)
+                setBuildThemeSelection(nextTheme)
+                if (!buildThemeProfileMatchesSelection(nextThemeProfile, nextTheme)) {
+                  nextThemeProfile = null
+                }
+              }
+              setResearchEnabled(Boolean(edited.deep_research))
+              setWebSearchEnabled(Boolean(edited.web_search || edited.deep_research))
+              setExtendedGenerationEnabled(edited.extended_generation !== undefined ? Boolean(edited.extended_generation) : true)
+              setKnowledgeGraphEnabled(Boolean(edited.use_knowledge_graph))
+              if (typeof window !== 'undefined' && builderCacheOwnerRef.current && sid) {
+                writeTemplateGuardRestoredSession(
+                  window.sessionStorage,
+                  buildTemplateGuardRestoredSession(
+                    { ...edited, attachments: restoredAtts },
+                    {
+                      userId: builderCacheOwnerRef.current,
+                      sessionId: sid,
+                      thinkingLevel:
+                        (typeof (edited as unknown as { thinking_level?: unknown }).thinking_level === 'string'
+                          ? (edited as unknown as { thinking_level: string }).thinking_level
+                          : null) ?? thinkingLevelRef.current ?? null,
+                    },
+                  ),
+                )
               }
               pendingHandoffMemoryRef.current = null
               if (typeof window !== 'undefined' && sid) {
@@ -2973,14 +3101,14 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                 builderCacheOwnerRef.current,
                 sid,
                 null,
-                buildThemeSelectionRef.current,
-                activeBuildThemeProfileRef.current,
+                nextTheme,
+                nextThemeProfile,
               )
             }
             setTemplateGuardHold(null)
           } else {
             setTemplateGuardHold({
-              expectedTemplateId: activeTemplateRef.current?.id ?? null,
+              expectedTemplateId: activeTemplateRef.current?.id ?? pending?.template_id ?? null,
               failed: true,
               source: 'server',
             })
@@ -3669,6 +3797,26 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   })
 
   // MULTITAB J1 P1b (NEXT_PUBLIC_STUDIO_ONE_LIVE_TAB, default off; lib/studio-one-live-tab.ts): Director keeps one live socket per
+  stopAwaitingReplyRef.current = stopAwaitingReply // TEMPLATE-GUARD-090
+  connectionGenerationRef.current = connectionGeneration // TEMPLATE-GUARD-090
+  wsSessionIdRef.current = wsSessionId // TEMPLATE-GUARD-090
+  useEffect(() => { // TEMPLATE-GUARD-090
+    if (!templateGuardEnabled || !templateGuardClearInFlightRef.current) return // TEMPLATE-GUARD-090
+    const pending = templateGuardPendingClearRef.current // TEMPLATE-GUARD-090
+    if (!pending) return // TEMPLATE-GUARD-090
+    if (!connected || connectionGeneration !== pending.connectionGeneration) { // TEMPLATE-GUARD-090
+      resetTemplateGuardClearState() // TEMPLATE-GUARD-090
+      stopAwaitingReplyRef.current?.() // TEMPLATE-GUARD-090
+      const liveSid = normalizeTemplateGuardId(currentSessionIdRef.current ?? wsSessionIdRef.current) // TEMPLATE-GUARD-090
+      if (pending.userId === authScopeUserIdRef.current && pending.sessionId === liveSid) { // TEMPLATE-GUARD-090
+        setTemplateGuardHold({ // TEMPLATE-GUARD-090
+          expectedTemplateId: pending.expectedTemplateId ?? activeTemplateRef.current?.id ?? null, // TEMPLATE-GUARD-090
+          failed: true, // TEMPLATE-GUARD-090
+          source: pending.holdSource, // TEMPLATE-GUARD-090
+        }) // TEMPLATE-GUARD-090
+      } // TEMPLATE-GUARD-090
+    } // TEMPLATE-GUARD-090
+  }, [connected, connectionGeneration, resetTemplateGuardClearState, templateGuardEnabled]) // TEMPLATE-GUARD-090
   // session and closed this tab's because the session was opened in another tab. The hook then reconnects nothing (no timer, no
   // ping, no set_theme); this tab is paused until the user takes the session back with "Use here" (the hook's explicit connect call).
   // Always false with the flag off: the hook never reports `superseded` then.
@@ -6633,6 +6781,32 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     templateSelectionLockedRef.current = generationSelectionsLocked
   }, [generationSelectionsLocked])
 
+  const hasExistingDeckContent = hasExistingDeckContentForTemplateGuard({ // TEMPLATE-GUARD-090
+    templateSelectionLocked: generationSelectionsLocked, // TEMPLATE-GUARD-090
+    finalPresentationUrl, // TEMPLATE-GUARD-090
+    finalPresentationId, // TEMPLATE-GUARD-090
+    presentationId, // TEMPLATE-GUARD-090
+    blankPresentationId, // TEMPLATE-GUARD-090
+    strawmanPresentationId, // TEMPLATE-GUARD-090
+    isBlankPresentation, // TEMPLATE-GUARD-090
+    activeVersion, // TEMPLATE-GUARD-090
+    hasPartialSlides: Boolean(studioPartialMetadata || (!isBlankPresentation && activeVersion === 'final' && (effectiveSlideCount ?? 0) > 0)), // TEMPLATE-GUARD-090
+  }) // TEMPLATE-GUARD-090
+  hasExistingDeckContentRef.current = hasExistingDeckContent // TEMPLATE-GUARD-090
+  useEffect(() => { // TEMPLATE-GUARD-090
+    if (!templateGuardEnabled || !hasExistingDeckContent) return // TEMPLATE-GUARD-090
+    if (templateGuardClearInFlightRef.current || templateGuardHoldRef.current?.source === 'server') return // TEMPLATE-GUARD-090
+    if (!activeTemplate && !templateGuardHold) return // TEMPLATE-GUARD-090
+    setActiveTemplate(null) // TEMPLATE-GUARD-090
+    setTemplateModeOn(false) // TEMPLATE-GUARD-090
+    setTemplateOverrides({}) // TEMPLATE-GUARD-090
+    setTemplateGuardHold(null) // TEMPLATE-GUARD-090
+    const sid = normalizeTemplateGuardId(currentSessionId ?? wsSessionId) // TEMPLATE-GUARD-090
+    if (builderCacheOwner && sid) { // TEMPLATE-GUARD-090
+      writeBuilderSessionOptions(builderCacheOwner, sid, null, buildThemeSelectionRef.current, activeBuildThemeProfileRef.current) // TEMPLATE-GUARD-090
+    } // TEMPLATE-GUARD-090
+  }, [activeTemplate, builderCacheOwner, currentSessionId, hasExistingDeckContent, templateGuardEnabled, templateGuardHold, wsSessionId]) // TEMPLATE-GUARD-090
+
   // Set strawman generation flag
   useEffect(() => {
     if (currentStage === 4 && !strawmanPreviewUrl && !isGeneratingStrawman) {
@@ -6782,9 +6956,42 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       return false
     }
 
-    if (templateGuardEnabled && activeTemplate && !templateSelectionLockedRef.current) {
-      setTemplateGuardHold({ expectedTemplateId: activeTemplate.id, failed: false, source: 'local' })
-      return false
+    if (templateGuardEnabled) {
+      const sid = normalizeTemplateGuardId(currentSessionIdRef.current ?? wsSessionIdRef.current)
+      const rawStagedPending = sid
+        ? (pendingHandoffMemoryRef.current?.new_session_id === sid
+            ? pendingHandoffMemoryRef.current
+            : (typeof window !== 'undefined' ? readPendingHandoff(window.sessionStorage, sid) : null))
+        : null
+      const stagedPending =
+        rawStagedPending && (!rawStagedPending.owner_user_id || !authScopeUserIdRef.current || rawStagedPending.owner_user_id === authScopeUserIdRef.current)
+          ? rawStagedPending
+          : null
+      if (hasExistingDeckContentRef.current && activeTemplateRef.current && !templateGuardClearInFlightRef.current && templateGuardHoldRef.current?.source !== 'server') {
+        setActiveTemplate(null)
+        setTemplateModeOn(false)
+        setTemplateOverrides({})
+        setTemplateGuardHold(null)
+        if (builderCacheOwnerRef.current && sid) {
+          writeBuilderSessionOptions(builderCacheOwnerRef.current, sid, null, buildThemeSelectionRef.current, activeBuildThemeProfileRef.current)
+        }
+      } else if (isTemplateGuardTurnHeld({
+        guardEnabled: templateGuardEnabled,
+        hasExistingDeckContent: hasExistingDeckContentRef.current,
+        activeTemplate: activeTemplateRef.current,
+        templateGuardHold: templateGuardHoldRef.current,
+        clearInFlight: templateGuardClearInFlightRef.current,
+        stagedPendingHandoff: stagedPending,
+      })) {
+        if (!templateGuardHoldRef.current) {
+          setTemplateGuardHold({
+            expectedTemplateId: activeTemplateRef.current?.id ?? stagedPending?.template_id ?? null,
+            failed: false,
+            source: 'local',
+          })
+        }
+        return false
+      }
     }
 
     if (activeTemplate && !isTemplateGenerationReady(activeTemplate)) {
@@ -6817,7 +7024,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     const submittedDraft = inputMessage
     const submittedAction = pendingActionInput
     const submittedActionRevision = pendingActionIntentRef.current.revision
-    const attachedFiles = uploadedFiles.filter(isAttachedUpload)
+    const attachedFiles = (templateGuardEnabled && restoredHandoffFilesRef.current.length > 0 ? [...restoredHandoffFilesRef.current, ...uploadedFiles] : uploadedFiles).filter(isAttachedUpload)
     const messageAttachments = snapshotAttachedUploads(attachedFiles)
     const messagePayload = messageAttachments.length > 0
       ? { text: messageText, attachments: messageAttachments }
@@ -6975,7 +7182,13 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       }
 
       const sendTypedTurn = async (options: Parameters<typeof sendMessageWhenConnected>[3]) => {
-        if (templateGuardEnabled) lastSubmittedDraftRef.current = submittedDraft.trim() === messageText ? submittedDraft : messageText
+        if (templateGuardEnabled) {
+          lastSubmittedDraftRef.current = submittedDraft.trim() === messageText ? submittedDraft : messageText
+          if (hasExistingDeckContentRef.current && options) {
+            const { templateMode: _tm, templateId: _tid, elementOverrides: _eo, ...restOptions } = options
+            options = restOptions
+          }
+        }
         if (gdriveLinkedIdsRef.current) options = { ...options, linkedItemIds: gdriveLinkedIdsRef.current } // GDRIVE-COMPOSER: linked_item_ids on handleSendMessage's three typed build sends, added here so their option literals stay the base's (#608 hook; dropped there with the session-links flag off)
         if (STUDIO_APP_TEXT_MARK_ENABLED) options = { ...options, appText: appTextForSend(messageText, submittedDraft.trim() === messageText) } // APP-TEXT-MARK: the box's own words carry everything Studio placed in the box; any message carries each string Studio placed that stands exactly in it (a voice turn, an undo, an amend restore)
         let success = false
@@ -7025,10 +7238,17 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         }
         if (submittedAction && isCurrentActionIntent()) setPendingActionInput(null)
         for (const file of attachedFiles) removeFile(file.id)
+        if (templateGuardEnabled) {
+          setRestoredHandoffFiles([])
+          const sid = normalizeTemplateGuardId(currentSessionIdRef.current ?? wsSessionIdRef.current)
+          if (typeof window !== 'undefined' && builderCacheOwnerRef.current && sid) {
+            clearTemplateGuardRestoredSession(window.sessionStorage, builderCacheOwnerRef.current, sid)
+          }
+        }
       }
       const beginTemplateReuse = () => {
         // Keep the native build animation, but never start it for unsent bytes.
-        if (activeTemplate) {
+        if (activeTemplate && !(templateGuardEnabled && hasExistingDeckContentRef.current)) {
           setTemplateReuseAwaitingInput(false)
           setIsGeneratingFinal(true)
         }
@@ -7383,11 +7603,35 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     const sourceSessionId = currentSessionId || wsSessionId
     const userId = user?.id || user?.email
     if (!pending || !sourceSessionId || !userId || manualDeckHandoffBusy) return
-    if (templateGuardEnabled && activeTemplate && !templateSelectionLockedRef.current) {
-      if (pending.messageText) setInputMessage((current) => current.trim() ? current : pending.messageText)
-      setPendingManualDeckBuild(null)
-      setTemplateGuardHold({ expectedTemplateId: activeTemplate.id, failed: false, source: 'local' })
-      return
+    if (templateGuardEnabled) {
+      const rawStagedPending = sourceSessionId
+        ? (pendingHandoffMemoryRef.current?.new_session_id === sourceSessionId
+            ? pendingHandoffMemoryRef.current
+            : (typeof window !== 'undefined' ? readPendingHandoff(window.sessionStorage, sourceSessionId) : null))
+        : null
+      const stagedPending =
+        rawStagedPending && (!rawStagedPending.owner_user_id || !authScopeUserIdRef.current || rawStagedPending.owner_user_id === authScopeUserIdRef.current)
+          ? rawStagedPending
+          : null
+      if (isTemplateGuardTurnHeld({
+        guardEnabled: templateGuardEnabled,
+        hasExistingDeckContent: false,
+        activeTemplate: activeTemplateRef.current,
+        templateGuardHold: templateGuardHoldRef.current,
+        clearInFlight: templateGuardClearInFlightRef.current,
+        stagedPendingHandoff: stagedPending,
+      })) {
+        if (pending.messageText) setInputMessage((current) => current.trim() ? current : pending.messageText)
+        setPendingManualDeckBuild(null)
+        if (!templateGuardHoldRef.current) {
+          setTemplateGuardHold({
+            expectedTemplateId: activeTemplateRef.current?.id ?? stagedPending?.template_id ?? null,
+            failed: false,
+            source: 'local',
+          })
+        }
+        return
+      }
     }
 
     const origin = { ...questionSubmissionScopeRef.current }
@@ -7439,7 +7683,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         throw new Error('Could not save the customized deck to session history.')
       }
 
-      const attachedFiles = uploadedFiles.filter(isAttachedUpload)
+      const attachedFiles = (templateGuardEnabled && restoredHandoffFilesRef.current.length > 0 ? [...restoredHandoffFilesRef.current, ...uploadedFiles] : uploadedFiles).filter(isAttachedUpload)
       const attachments = snapshotAttachedUploads(attachedFiles)
       const request = buildSessionHandoffRequest({
         userId,
@@ -7579,16 +7823,27 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         ? pendingHandoffMemoryRef.current
         : null)
     if (!pending) return
-    if (templateGuardEnabled && (pending.template_mode || pending.template_id)) {
+    if (
+      isTemplateGuardTurnHeld({
+        guardEnabled: templateGuardEnabled,
+        hasExistingDeckContent: hasExistingDeckContentRef.current,
+        activeTemplate: activeTemplateRef.current,
+        templateGuardHold: templateGuardHoldRef.current,
+        clearInFlight: templateGuardClearInFlightRef.current,
+        stagedPendingHandoff: pending,
+      })
+    ) {
       if (pending.text) {
         const preservedText = pending.text
         setInputMessage((current) => current.trim() ? current : preservedText)
       }
-      setTemplateGuardHold({
-        expectedTemplateId: pending.template_id ?? activeTemplateRef.current?.id ?? null,
-        failed: false,
-        source: 'local',
-      })
+      if (!templateGuardHoldRef.current) {
+        setTemplateGuardHold({
+          expectedTemplateId: pending.template_id ?? activeTemplateRef.current?.id ?? null,
+          failed: false,
+          source: 'local',
+        })
+      }
       return
     }
     if (studioShell && !canAutomaticallySubmitStudioHandoff(pending, {
@@ -7688,11 +7943,38 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   ])
 
   const handleRemoveGuardedTemplate = useCallback(async (expectedIdOverride?: string | null) => {
-    if (!templateGuardEnabled || templateGuardClearing) return
-    const expectedId = expectedIdOverride ?? templateGuardHold?.expectedTemplateId ?? activeTemplateRef.current?.id ?? null
-    const holdSource = templateGuardHold?.source ?? 'local'
+    if (!templateGuardEnabled || templateGuardClearInFlightRef.current) return
+    const expectedId = expectedIdOverride !== undefined
+      ? normalizeTemplateGuardId(expectedIdOverride)
+      : (normalizeTemplateGuardId(templateGuardHoldRef.current?.expectedTemplateId) ?? normalizeTemplateGuardId(activeTemplateRef.current?.id) ?? null)
+    const holdSource = templateGuardHoldRef.current?.source ?? 'local'
+    const pendingClear: PendingTemplateGuardClear = {
+      userId: authScopeUserIdRef.current,
+      sessionId: normalizeTemplateGuardId(currentSessionIdRef.current ?? wsSessionIdRef.current),
+      connectionGeneration: connectionGenerationRef.current,
+      expectedTemplateId: expectedId,
+      holdSource,
+    }
+    templateGuardClearInFlightRef.current = true
+    templateGuardPendingClearRef.current = pendingClear
     setTemplateGuardClearing(true)
-    templateGuardPendingClearIdRef.current = expectedId
+    clearTemplateGuardTimer()
+    templateGuardClearTimeoutRef.current = setTimeout(() => {
+      templateGuardClearTimeoutRef.current = null
+      if (templateGuardPendingClearRef.current !== pendingClear) return
+      templateGuardPendingClearRef.current = null
+      templateGuardClearInFlightRef.current = false
+      setTemplateGuardClearing(false)
+      stopAwaitingReplyRef.current?.()
+      const liveSid = normalizeTemplateGuardId(currentSessionIdRef.current ?? wsSessionIdRef.current)
+      if (pendingClear.userId === authScopeUserIdRef.current && pendingClear.sessionId === liveSid) {
+        setTemplateGuardHold({
+          expectedTemplateId: pendingClear.expectedTemplateId ?? activeTemplateRef.current?.id ?? null,
+          failed: true,
+          source: pendingClear.holdSource,
+        })
+      }
+    }, TEMPLATE_GUARD_CLEAR_TIMEOUT_MS)
     let sent = false
     try {
       sent = await sendMessageWhenConnected(TEMPLATE_GUARD_REMOVE_ACTION, undefined, undefined, {
@@ -7703,19 +7985,52 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     } catch {
       sent = false
     }
+    if (templateGuardPendingClearRef.current !== pendingClear) return
     if (!sent) {
-      setTemplateGuardClearing(false)
-      templateGuardPendingClearIdRef.current = null
-      setTemplateGuardHold({ expectedTemplateId: expectedId, failed: true, source: holdSource })
+      resetTemplateGuardClearState()
+      stopAwaitingReplyRef.current?.()
+      const liveSid = normalizeTemplateGuardId(currentSessionIdRef.current ?? wsSessionIdRef.current)
+      if (pendingClear.userId === authScopeUserIdRef.current && pendingClear.sessionId === liveSid) {
+        setTemplateGuardHold({ expectedTemplateId: expectedId, failed: true, source: holdSource })
+      }
     }
-  }, [sendMessageWhenConnected, templateGuardClearing, templateGuardEnabled, templateGuardHold])
+  }, [clearTemplateGuardTimer, resetTemplateGuardClearState, sendMessageWhenConnected, templateGuardEnabled])
   removeGuardedTemplateRef.current = handleRemoveGuardedTemplate
 
   // Handle action button clicks
   const handleActionClick = useCallback(async (action: ActionRequest['payload']['actions'][0], actionRequestMessageId: string, answerKey: string = actionRequestMessageId) => {
-    if (templateGuardEnabled && isTemplateGuardClearActionValue(action.value)) {
-      void handleRemoveGuardedTemplate(extractTemplateGuardClearExpectedId(action.value))
-      return
+    if (templateGuardEnabled) {
+      if (isTemplateGuardClearActionValue(action.value)) {
+        void handleRemoveGuardedTemplate(extractTemplateGuardClearExpectedId(action.value))
+        return
+      }
+      const sid = normalizeTemplateGuardId(currentSessionIdRef.current ?? wsSessionIdRef.current)
+      const rawStagedPending = sid
+        ? (pendingHandoffMemoryRef.current?.new_session_id === sid
+            ? pendingHandoffMemoryRef.current
+            : (typeof window !== 'undefined' ? readPendingHandoff(window.sessionStorage, sid) : null))
+        : null
+      const stagedPending =
+        rawStagedPending && (!rawStagedPending.owner_user_id || !authScopeUserIdRef.current || rawStagedPending.owner_user_id === authScopeUserIdRef.current)
+          ? rawStagedPending
+          : null
+      if (isTemplateGuardTurnHeld({
+        guardEnabled: templateGuardEnabled,
+        hasExistingDeckContent: hasExistingDeckContentRef.current,
+        activeTemplate: activeTemplateRef.current,
+        templateGuardHold: templateGuardHoldRef.current,
+        clearInFlight: templateGuardClearInFlightRef.current,
+        stagedPendingHandoff: stagedPending,
+      })) {
+        if (!templateGuardHoldRef.current) {
+          setTemplateGuardHold({
+            expectedTemplateId: activeTemplateRef.current?.id ?? stagedPending?.template_id ?? null,
+            failed: false,
+            source: 'local',
+          })
+        }
+        return
+      }
     }
     const agentModeRef = STUDIO_AGENT_MODE_ENABLED && voiceOriginatedSend(action.label) ? agentVoiceModeRef : agentBuildModeRef // AGENT-MODE-WIRE: the same for a card's button: a spoken "yes" is this click with the call's words armed, and it sends "standard", not the picker's Agent
     const origin = { ...questionSubmissionScopeRef.current }
@@ -8979,6 +9294,17 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                     onFilesSelected={handleFilesSelected}
                     onRemoveFile={removeFile}
                     onClearAllFiles={clearAllFiles}
+                    {...((templateGuardEnabled && restoredHandoffFiles.length > 0 ? {
+                      uploadedFiles: [...restoredHandoffFiles, ...uploadedFiles],
+                      onRemoveFile: (fileId: string) => {
+                        setRestoredHandoffFiles((prev) => prev.filter((f) => f.id !== fileId))
+                        removeFile(fileId)
+                      },
+                      onClearAllFiles: () => {
+                        setRestoredHandoffFiles([])
+                        clearAllFiles()
+                      },
+                    } : {}) as { uploadedFiles?: typeof uploadedFiles; onRemoveFile?: typeof removeFile; onClearAllFiles?: typeof clearAllFiles })}
                     pendingActionInput={pendingActionInput}
                     onCancelAction={() => {
                       setPendingActionInput(null)

@@ -62,6 +62,19 @@ export async function POST(req: NextRequest) {
   if (!userId) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+  if (process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_GUARD_V1 === 'true') {
+    return NextResponse.json(
+      {
+        error: 'Saving a deck as a template is unavailable.',
+        code: 'TEMPLATE_SAVE_CLOSED',
+        detail: {
+          code: 'TEMPLATE_SAVE_CLOSED',
+          message: 'Saving a deck as a template is unavailable.',
+        },
+      },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } },
+    );
+  }
   let payload: unknown;
   try {
     payload = await req.json();

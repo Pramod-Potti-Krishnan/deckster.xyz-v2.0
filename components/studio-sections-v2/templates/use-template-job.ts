@@ -17,6 +17,7 @@ import {
   TEMPLATE_STALLED_LINE, parseTrackedTemplateJob, templateProgressKey, templateProgressView, watchTemplateJob,
   type TemplateProgressJob, type TemplateProgressView, type TrackedTemplateJob,
 } from '@/lib/studio-template-progress'
+import { isStudioTemplateGuardEnabled, TEMPLATE_GUARD_BLOCKED_GENERATION } from '@/lib/studio-template-guard'
 
 export const COMPOSER_LIBRARY_ON = process.env.NEXT_PUBLIC_COMPOSER_LIBRARY_ENABLED === 'true'
 export const COMPOSER_NEW_TOPIC_ON = process.env.NEXT_PUBLIC_COMPOSER_STAGE1B_NEW_TOPIC_ENABLED === 'true'
@@ -194,6 +195,7 @@ export function useOpenTemplate() {
   useEffect(() => () => controller.current?.abort(), [])
 
   const open = useCallback(async (template: { id: string; name: string }, brief?: string): Promise<OpenResult> => {
+    if (isStudioTemplateGuardEnabled() && brief !== undefined) return { ok: false, message: TEMPLATE_GUARD_BLOCKED_GENERATION }
     if (!userId || busy) return { ok: false, message: 'Another template is still opening. Try again in a moment.' }
     if (brief !== undefined && !composerBriefLengthValid(brief, LONG_BRIEF_ON)) return { ok: false, message: composerBriefLimitMessage(LONG_BRIEF_ON) }
     controller.current?.abort()

@@ -19,6 +19,7 @@ import { lastBuilderSessionKey } from '@/lib/last-builder-session'
 import { COMPOSER_TEMPLATE_DELETE_REASON, TEMPLATE_RENAME_UNAVAILABLE_REASON } from '@/lib/studio-library-manage'
 import { templateDetailReport } from '@/lib/studio-template-admission-report'
 import { templateActionHeld } from '@/lib/studio-template-progress'
+import { isStudioTemplateGuardEnabled, TEMPLATE_GUARD_BLOCKED_GENERATION, TEMPLATE_GUARD_SAVE_UNAVAILABLE } from '@/lib/studio-template-guard'
 import { studioTemplatesLiveOn } from '@/lib/studio-templates-live'
 import { getStudioWorkflowHref } from '@/lib/studio-workflow'
 import { Sv2Page, Sv2Tabs, useSv2Toast } from '../frame/primitives'
@@ -59,6 +60,7 @@ function useDark(): boolean {
 export function Sv2Templates() {
   const dark = useDark()
   const router = useRouter()
+  const templateGuardOn = isStudioTemplateGuardEnabled()
   const { user } = useAuth()
   const account = useStudioLibraryAccount()
   const accountReady = account === null || account.ready
@@ -168,7 +170,7 @@ export function Sv2Templates() {
 
   // ---- Studio decks ----------------------------------------------------------------------------------------------------------------
   useEffect(() => {
-    if (view !== 'studiodeck') return
+    if (view !== 'studiodeck' || templateGuardOn) return
     let live = true
     setDecks({ state: 'loading', rows: [] })
     void loadSessions({ status: 'active', limit: 50 }).then(result => {
@@ -203,7 +205,10 @@ export function Sv2Templates() {
   }
   const openTemplate = (templateId: string) => { setId(templateId); setPlace(null); setView('one') }
   const openRead = (templateId: string) => { setId(templateId); setSlideAt(0); setPlace(null); setView('read') }
-  const go = (next: View) => { setDlg(null); setPlace(null); setView(next); if (next === 'templates') { setQ(''); void refresh() } }
+  const go = (next: View) => {
+    const resolved: View = templateGuardOn && next === 'studiodeck' ? 'templates' : next
+    setDlg(null); setPlace(null); setView(resolved); if (resolved === 'templates') { setQ(''); void refresh() }
+  }
   const turn = (d: number) => { setSlideAt(current => (current + d + slides.length) % slides.length); setPlace(null) }
 
   const useStudio = (t: Tpl) => {
@@ -213,6 +218,10 @@ export function Sv2Templates() {
   }
   const go2studio = async (t: Tpl, withTopic: boolean) => {
     setOpenError(null)
+    if (templateGuardOn && (withTopic || !t.composer)) {
+      setOpenError(TEMPLATE_GUARD_BLOCKED_GENERATION)
+      return
+    }
     if (!t.composer) { useStudio(t); return }
     setBusy(true)
     const result = await opener.open(t, withTopic ? topic : undefined)
@@ -266,6 +275,7 @@ export function Sv2Templates() {
   }
 
   const fromDeck = async (d: Deck) => {
+    if (templateGuardOn) { toast.say(TEMPLATE_GUARD_SAVE_UNAVAILABLE); return }
     setDeckBusy(d.id)
     const saved = await saveTemplate({ name: d.title, sourceSessionId: d.id, sourcePresentationId: d.presentationId })
     if (!mounted.current) return
@@ -327,7 +337,7 @@ export function Sv2Templates() {
   const model = lastJob && (job.phase === 'reading' || job.phase === 'ended') ? progressModel(lastJob, job.view, job.now, job.startedAt) : null
   const asIsId = live?.templateId ?? null
   const typical = useTypicalLine(LIVE && view === 'upload', model?.total ?? live?.slideCount ?? null)
-  const canTopicHere = COMPOSER_LIBRARY_ON && COMPOSER_NEW_TOPIC_ON
+  const canTopicHere = !templateGuardOn && COMPOSER_LIBRARY_ON && COMPOSER_NEW_TOPIC_ON
   const useMode = tpl ? (tpl.composer ? (canTopicHere ? 'topic' : 'soon') : 'studio') : 'soon'
   const minLen = 20
   const tooLong = topic.trim().length > composerBriefMax(LONG_BRIEF_ON)
@@ -337,7 +347,7 @@ export function Sv2Templates() {
   else if (list === null) body = <p className="mu" role="status" style={{ padding: 24 }}>Loading your templates…</p>
   else if (view === 'templates') {
     body = !TEMPLATES_ON ? <Mid icon="tpl" title="Your templates" text="Saved templates are not switched on here yet."><Soon what="Your saved templates" /></Mid>
-      : !list.length && !readingCard ? <Hero onFile={choose} onStudioDeck={() => go('studiodeck')} disabled={!COMPOSER_LIBRARY_ON} />
+      : !list.length && !readingCard ? <Hero onFile={choose} onStudioDeck={() => go('studiodeck')} disabled={!COMPOSER_LIBRARY_ON} hideStudioDeck={templateGuardOn} />
         : <TemplatesList list={listView ?? list} q={q} onQ={setQ} onOpen={openTemplate} onUpload={() => go('upload')} reading={readingCard} readingFor={readingFor} uploadOff={!COMPOSER_LIBRARY_ON}
           draw={LIVE && listView?.some(t => t.composer && t.preview) ? { missing: listView.filter(t => t.composer && t.preview === 'none').length, drawing: listView.some(t => t.composer && t.preview === 'drawing'), onDraw: () => { void drawAll() } } : undefined} onBad={LIVE ? () => { void lib.refresh() } : undefined} />
   } else if (view === 'upload') {
@@ -349,7 +359,7 @@ export function Sv2Templates() {
         onUseNow={model?.asIs && asIsId ? () => { void opener.open({ id: asIsId, name: nameFromFile(job.fileName) }).then(r => { if (!r.ok && r.message) toast.say(r.message) }) } : null}
         onTryAgain={stopped && (job.ended?.view.retry || model?.lost) ? (job.file ? job.again : () => pick.current?.click()) : null} typical={LIVE ? typical : undefined} /></>
       : <>{job.error ? <div className="msg e"><span>{job.error}</span></div> : null}<UploadChoose onFile={choose} off={!COMPOSER_LIBRARY_ON} /></>
-  } else if (view === 'studiodeck') body = <StudioDecks decks={decks.rows} state={decks.state} onPick={d => { void fromDeck(d) }} busy={deckBusy} />
+  } else if (view === 'studiodeck') body = templateGuardOn ? null : <StudioDecks decks={decks.rows} state={decks.state} onPick={d => { void fromDeck(d) }} busy={deckBusy} />
   else if (!tpl) body = <Mid icon="tpl" title="This template is not here any more" text="It may have been deleted. Your other templates are safe."><button type="button" className="b pr" onClick={() => go('templates')}>All templates</button></Mid>
   else if (view === 'read') body = <ReadScreen slides={slides} unread={unread} unknown={!slides.some(s => s.places || s.counts)} onSlide={i => { setSlideAt(i); setPlace(null); setView('slide') }} onMiss={() => setDlg('miss')} onOk={() => { setName(tpl.name); setKeep(tpl.raw.template_purity_status !== 'clean'); setView('save') }}
     thumb={liveTpl ? n => pv.pic(n, 't', prefer) : undefined} onBad={liveTpl ? pv.refetch : undefined} />
@@ -358,16 +368,16 @@ export function Sv2Templates() {
   else if (view === 'save') body = <SaveScreen name={name} onName={setName} canRename={MANAGE_ON} onBack={() => setView('read')} saving={busy} onSave={() => { void (LIVE ? finishSave() : saveName(name, 'save')) }}
     live={liveTpl ? { keep, onKeep: setKeep, thumb: n => pv.pic(n, 't', keep ? 'original' : 'design'), onBad: pv.refetch } : undefined} />
   else if (view === 'one') {
-    const newTopic = tpl.composer ? canTopicHere : true
-    body = <OneScreen t={tpl} slides={slides} newTopic={newTopic} useOriginal={tpl.composer && COMPOSER_LIBRARY_ON} busy={!!opener.busy}
+    const newTopic = templateGuardOn ? false : (tpl.composer ? canTopicHere : true)
+    body = <OneScreen t={tpl} slides={slides} newTopic={newTopic} hideNewTopicSoon={templateGuardOn} useOriginal={tpl.composer && COMPOSER_LIBRARY_ON} busy={!!opener.busy}
       canUse={tpl.readiness === 'ready' && !held('new-topic')} useHeld={held('use') ? 'held' : null} reading={tpl.composer && held('new-topic') ? readingLine(live?.slidesDone ?? null, live?.slideCount ?? null) : null}
-      onBack={() => go('templates')} onUse={() => { setTopic(''); setOpenError(null); setDlg('use') }} onCopy={() => { setOpenError(null); setDlg('copy') }} onMore={() => { setName(tpl.name); setDlg('more') }}
+      onBack={() => go('templates')} onUse={() => { if (templateGuardOn) return; setTopic(''); setOpenError(null); setDlg('use') }} onCopy={() => { setOpenError(null); setDlg('copy') }} onMore={() => { setName(tpl.name); setDlg('more') }}
       onRedraw={() => { void redraw() }} onRead={() => openRead(tpl.id)} thumb={liveTpl ? n => pv.pic(n, 't', prefer) : undefined} onBad={liveTpl ? pv.refetch : undefined} />
   } else body = null
 
   const dialog = dlg === 'bad' && bad ? <BadDialog what={bad.what} why={bad.why} onClose={close} onPick={() => { close(); pick.current?.click() }} />
     : dlg === 'miss' ? <MissDialog unread={unread} onClose={close} onFix={u => { close(); const at = slides.findIndex(s => s.n === u.slide); if (at >= 0) { setSlideAt(at); setPlace(u.place); setView('slide') } }} />
-      : dlg === 'use' && tpl ? <UseDialog mode={useMode} topic={topic} onTopic={setTopic} onClose={close} busy={busy || !!opener.busy} error={openError ?? (tooLong ? 'That is too long.' : null)} minLen={minLen} onGo={() => { void go2studio(tpl, true) }} />
+      : dlg === 'use' && !templateGuardOn && tpl ? <UseDialog mode={useMode} topic={topic} onTopic={setTopic} onClose={close} busy={busy || !!opener.busy} error={openError ?? (tooLong ? 'That is too long.' : null)} minLen={minLen} onGo={() => { void go2studio(tpl, true) }} />
         : dlg === 'copy' && tpl ? <CopyDialog slides={tpl.slides} onClose={close} busy={busy || !!opener.busy} error={openError} onGo={() => { void go2studio(tpl, false) }} />
           : dlg === 'more' && tpl ? <MoreDialog t={tpl} manage={MANAGE_ON} deleteReason={isComposerRow(tpl.raw) ? COMPOSER_TEMPLATE_DELETE_REASON : null} onClose={close} onRename={() => setDlg('name')} onDelete={() => setDlg('del')} />
             : dlg === 'name' && tpl ? <NameDialog name={name} onName={setName} onClose={close} busy={busy} onSave={() => { void saveName(name, 'dialog') }} />
@@ -379,7 +389,7 @@ export function Sv2Templates() {
   const tab = TAB_OF[view]
   return <Sv2Page section="templates" dark={dark}>
     <div className="tp-c">
-      <div className="tl"><Sv2Tabs label="Templates" value={tab} tabs={[{ id: 'templates', label: 'Your templates' }, { id: 'upload', label: 'Upload a deck' }, { id: 'studiodeck', label: 'From a Studio deck' }]}
+      <div className="tl"><Sv2Tabs label="Templates" value={tab} tabs={templateGuardOn ? [{ id: 'templates', label: 'Your templates' }, { id: 'upload', label: 'Upload a deck' }] : [{ id: 'templates', label: 'Your templates' }, { id: 'upload', label: 'Upload a deck' }, { id: 'studiodeck', label: 'From a Studio deck' }]}
         onChange={next => go(next === 'templates' ? 'templates' : next === 'upload' ? 'upload' : 'studiodeck')} />
         {view === 'templates' && list?.length && COMPOSER_LIBRARY_ON ? <button type="button" className="b pr onlyw" onClick={() => go('upload')}>Upload a deck</button> : null}</div>
       <div className="tp">{body}</div>
