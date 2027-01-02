@@ -93,7 +93,11 @@ export function useQuota(
     ownerRef.current = userId
     ownerEpochRef.current += 1
     processedRef.current = new Set()
-    lastPayloadRef.current = null
+    const staleTurnTokens = tokenUsage?.turn?.total_tokens
+    lastPayloadRef.current =
+      tokenUsage && messageId && typeof staleTurnTokens === "number" && staleTurnTokens > 0
+        ? `${messageId}:${staleTurnTokens}`
+        : null
     missingReceiptRef.current = false
     unresolvedReceiptIdsRef.current = new Set()
     resolvedReceiptIdsRef.current = new Set()
