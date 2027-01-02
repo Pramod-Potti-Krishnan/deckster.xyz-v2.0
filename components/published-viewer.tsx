@@ -41,6 +41,87 @@ import { CompanionQaHelper } from '@/components/publish/companion-qa-helper'
 
 const STUDIO_PUBLISHED = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
 const STUDIO_STOCK_ONLY_ENABLED = process.env.NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED === 'true'
+const STUDIO_CITATION_NAV_ENABLED = process.env.NEXT_PUBLIC_STUDIO_CITATION_NAV_ENABLED === 'true'
+
+const CITATION_READY_RETRY_MS = 150
+const MAX_CITATION_READY_ATTEMPTS = 40
+
+function parseConfiguredLayoutOrigin(layoutBaseUrl: string | null): string | null {
+  if (!layoutBaseUrl) return null
+  try {
+    const parsed = new URL(layoutBaseUrl)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return parsed.origin
+  } catch {
+    return null
+  }
+}
+
+function parseCitationSlideHash(hash: string | null | undefined, slideCount: number): number | null {
+  if (typeof hash !== 'string' || !Number.isSafeInteger(slideCount) || slideCount <= 0) return null
+  const match = /^#\/(\d+)$/.exec(hash)
+  if (!match) return null
+  const index = Number(match[1])
+  if (!Number.isSafeInteger(index) || index < 0 || index >= slideCount) return null
+  return index
+}
+
+function parseInlineCitationSlideNumber(slideNumber: number, slideCount: number): number | null {
+  if (!Number.isSafeInteger(slideCount) || slideCount <= 0) return null
+  if (typeof slideNumber !== 'number' || !Number.isSafeInteger(slideNumber)) return null
+  if (slideNumber < 1 || slideNumber > slideCount) return null
+  return slideNumber - 1
+}
+
+function isReadySlideInfoReply(record: Record<string, unknown>): boolean {
+  if (record.success !== true) return false
+  const info = record.data && typeof record.data === 'object' ? (record.data as Record<string, unknown>) : null
+  if (!info) return false
+  if (typeof info.index !== 'number' || !Number.isFinite(info.index) || info.index < 0) return false
+  if (info.total !== undefined && (typeof info.total !== 'number' || !Number.isFinite(info.total) || info.total <= 0)) {
+    return false
+  }
+  return true
+}
+
+function createCitationRequestId(seq: number): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `citation-${seq}-${crypto.randomUUID()}`
+  }
+  return `citation-${seq}-${Date.now()}`
+}
+
+interface CitationNavRequest {
+  requestId: string
+  targetWindow: Window
+  origin: string
+}
+
+interface CitationNavState {
+  owner: { key: string }
+  readyWindow: Window | null
+  pendingTarget: number | null
+  readyProbe: (CitationNavRequest & { attempt: number }) | null
+  readyRetryTimer: ReturnType<typeof setTimeout> | null
+  inFlightNav: (CitationNavRequest & { index: number }) | null
+  userTouched: boolean
+}
+
+function clearCitationReadyTimer(nav: CitationNavState) {
+  if (nav.readyRetryTimer !== null) {
+    clearTimeout(nav.readyRetryTimer)
+    nav.readyRetryTimer = null
+  }
+}
+
+function resetCitationNavState(nav: CitationNavState, nextOwner: { key: string }) {
+  clearCitationReadyTimer(nav)
+  nav.owner = nextOwner
+  nav.readyWindow = null
+  nav.pendingTarget = null
+  nav.readyProbe = null
+  nav.inFlightNav = null
+}
 
 type PublishedDownloadFormat = 'pdf' | 'pptx'
 
@@ -193,7 +274,25 @@ export function PublishedViewer({
   const [slideNavigation, setSlideNavigation] = useState<{
     owner: typeof narrationOwner; hash: string
   } | null>(null)
-  const slideHash = slideNavigation?.owner === narrationOwner ? slideNavigation.hash : ''
+  const slideHash = !STUDIO_CITATION_NAV_ENABLED && slideNavigation?.owner === narrationOwner ? slideNavigation.hash : ''
+  const layoutOrigin = STUDIO_CITATION_NAV_ENABLED ? parseConfiguredLayoutOrigin(layoutBaseUrl) : null
+  const iframeRef = useRef<HTMLIFrameElement>(null)
+  const slideCountRef = useRef(slideCount)
+  slideCountRef.current = slideCount
+  const initialCitationOwnerRef = useRef(narrationOwner)
+  const citationRequestSeqRef = useRef(0)
+  const citationNavRef = useRef<CitationNavState>({
+    owner: narrationOwner,
+    readyWindow: null,
+    pendingTarget: null,
+    readyProbe: null,
+    readyRetryTimer: null,
+    inFlightNav: null,
+    userTouched: false,
+  })
+  if (STUDIO_CITATION_NAV_ENABLED && citationNavRef.current.owner !== narrationOwner) {
+    resetCitationNavState(citationNavRef.current, narrationOwner)
+  }
 
   const [downloadMenuOpen, setDownloadMenuOpen] = useState(false)
   const [downloadReceipt, setDownloadReceipt] = useState<{
@@ -231,11 +330,231 @@ export function PublishedViewer({
   const qaAvailable = qaEnabled || initialFaq.length > 0
   const unreadCount = useUnreadThreadCount(slug, qaAvailable)
 
+  const dispatchCitationGoToSlide = useCallback((
+    nav: CitationNavState,
+    targetWindow: Window,
+    origin: string,
+    index: number,
+  ) => {
+    const requestId = createCitationRequestId(++citationRequestSeqRef.current)
+    nav.inFlightNav = { requestId, targetWindow, origin, index }
+    try {
+      targetWindow.postMessage({ action: 'goToSlide', params: { index }, requestId }, origin)
+    } catch {
+      if (nav.inFlightNav?.requestId === requestId) nav.inFlightNav = null
+    }
+  }, [])
+
+  const probeCitationFrameReadiness = useCallback((
+    owner: typeof narrationOwner,
+    targetWindow: Window,
+    origin: string,
+    attempt: number,
+  ) => {
+    const nav = citationNavRef.current
+    if (!mountedRef.current || narrationOwnerRef.current !== owner || nav.owner !== owner) return
+    if (nav.readyWindow === targetWindow) return
+    if (attempt > MAX_CITATION_READY_ATTEMPTS) {
+      clearCitationReadyTimer(nav)
+      nav.readyProbe = null
+      return
+    }
+    clearCitationReadyTimer(nav)
+    const requestId = createCitationRequestId(++citationRequestSeqRef.current)
+    nav.readyProbe = { requestId, targetWindow, origin, attempt }
+    try {
+      targetWindow.postMessage({ action: 'getCurrentSlideInfo', requestId }, origin)
+    } catch {
+      if (nav.readyProbe?.requestId === requestId) nav.readyProbe = null
+      return
+    }
+    if (
+      !mountedRef.current ||
+      narrationOwnerRef.current !== owner ||
+      nav.owner !== owner ||
+      nav.readyWindow === targetWindow
+    ) {
+      return
+    }
+    if (nav.readyProbe !== null && nav.readyProbe.requestId !== requestId) return
+    nav.readyRetryTimer = setTimeout(() => {
+      nav.readyRetryTimer = null
+      if (!mountedRef.current || narrationOwnerRef.current !== owner || nav.owner !== owner) return
+      if (nav.readyWindow === targetWindow) return
+      const activeWindow = iframeRef.current?.contentWindow ?? null
+      if (!activeWindow || activeWindow !== targetWindow) {
+        if (nav.readyProbe?.requestId === requestId) nav.readyProbe = null
+        return
+      }
+      if (attempt < MAX_CITATION_READY_ATTEMPTS) {
+        probeCitationFrameReadiness(owner, targetWindow, origin, attempt + 1)
+      } else if (nav.readyProbe?.requestId === requestId) {
+        nav.readyProbe = null
+      }
+    }, CITATION_READY_RETRY_MS)
+  }, [])
+
+  useEffect(() => {
+    if (!STUDIO_CITATION_NAV_ENABLED) return
+    const nav = citationNavRef.current
+    if (nav.owner !== narrationOwner) {
+      resetCitationNavState(nav, narrationOwner)
+    }
+    if (
+      narrationOwner === initialCitationOwnerRef.current &&
+      !nav.userTouched &&
+      layoutOrigin &&
+      typeof window !== 'undefined'
+    ) {
+      nav.pendingTarget = parseCitationSlideHash(window.location.hash, slideCountRef.current)
+    }
+    if (!layoutOrigin || typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return () => {
+        resetCitationNavState(citationNavRef.current, narrationOwnerRef.current)
+      }
+    }
+
+    const handleMessage = (event: MessageEvent) => {
+      if (!mountedRef.current || narrationOwnerRef.current !== narrationOwner) return
+      const currentNav = citationNavRef.current
+      if (currentNav.owner !== narrationOwner) return
+      const activeWindow = iframeRef.current?.contentWindow ?? null
+      if (!activeWindow || event.source !== activeWindow) return
+      if (event.origin !== layoutOrigin) return
+      const data = event.data
+      if (!data || typeof data !== 'object') return
+      const record = data as Record<string, unknown>
+      if (typeof record.requestId !== 'string' || record.requestId.length === 0) return
+
+      if (
+        currentNav.readyProbe &&
+        record.action === 'getCurrentSlideInfo' &&
+        record.requestId === currentNav.readyProbe.requestId &&
+        event.source === currentNav.readyProbe.targetWindow &&
+        event.origin === currentNav.readyProbe.origin
+      ) {
+        currentNav.readyProbe = null
+        if (isReadySlideInfoReply(record)) {
+          clearCitationReadyTimer(currentNav)
+          currentNav.readyWindow = activeWindow
+          if (currentNav.pendingTarget !== null) {
+            const target = currentNav.pendingTarget
+            currentNav.pendingTarget = null
+            currentNav.userTouched = true
+            dispatchCitationGoToSlide(currentNav, activeWindow, layoutOrigin, target)
+          }
+        }
+        return
+      }
+
+      if (
+        currentNav.inFlightNav &&
+        record.action === 'goToSlide' &&
+        record.requestId === currentNav.inFlightNav.requestId &&
+        event.source === currentNav.inFlightNav.targetWindow &&
+        event.origin === currentNav.inFlightNav.origin
+      ) {
+        currentNav.inFlightNav = null
+      }
+    }
+
+    const handleHashChange = () => {
+      if (!mountedRef.current || narrationOwnerRef.current !== narrationOwner) return
+      const currentNav = citationNavRef.current
+      if (currentNav.owner !== narrationOwner) return
+      currentNav.userTouched = true
+      const index = parseCitationSlideHash(window.location.hash, slideCountRef.current)
+      if (index === null) {
+        currentNav.pendingTarget = null
+        return
+      }
+      const activeWindow = iframeRef.current?.contentWindow ?? null
+      if (activeWindow && currentNav.readyWindow === activeWindow) {
+        currentNav.pendingTarget = null
+        dispatchCitationGoToSlide(currentNav, activeWindow, layoutOrigin, index)
+      } else {
+        currentNav.pendingTarget = index
+        if (activeWindow && !currentNav.readyProbe && currentNav.readyRetryTimer === null) {
+          probeCitationFrameReadiness(narrationOwner, activeWindow, layoutOrigin, 1)
+        }
+      }
+    }
+
+    window.addEventListener('message', handleMessage)
+    window.addEventListener('hashchange', handleHashChange)
+    const activeWindow = iframeRef.current?.contentWindow ?? null
+    if (
+      nav.pendingTarget !== null &&
+      activeWindow &&
+      nav.readyWindow !== activeWindow &&
+      !nav.readyProbe &&
+      nav.readyRetryTimer === null
+    ) {
+      probeCitationFrameReadiness(narrationOwner, activeWindow, layoutOrigin, 1)
+    }
+    return () => {
+      window.removeEventListener('message', handleMessage)
+      window.removeEventListener('hashchange', handleHashChange)
+      resetCitationNavState(citationNavRef.current, narrationOwnerRef.current)
+    }
+  }, [narrationOwner, layoutOrigin, dispatchCitationGoToSlide, probeCitationFrameReadiness])
+
+  const handleIframeLoad = useCallback(() => {
+    if (!STUDIO_CITATION_NAV_ENABLED) return
+    if (!mountedRef.current || narrationOwnerRef.current !== narrationOwner || !layoutOrigin) return
+    const nav = citationNavRef.current
+    if (nav.owner !== narrationOwner) return
+    const activeWindow = iframeRef.current?.contentWindow ?? null
+    if (!activeWindow) return
+    clearCitationReadyTimer(nav)
+    nav.readyWindow = null
+    nav.readyProbe = null
+    nav.inFlightNav = null
+    probeCitationFrameReadiness(narrationOwner, activeWindow, layoutOrigin, 1)
+  }, [narrationOwner, layoutOrigin, probeCitationFrameReadiness])
+
   const handleCiteSlide = useCallback((slideNumber: number) => {
     if (narrationOwnerRef.current !== narrationOwner) return
-    // Reveal counts from 0; citations carry human 1-based slide numbers.
-    setSlideNavigation({ owner: narrationOwner, hash: `#/${Math.max(0, slideNumber - 1)}` })
-  }, [narrationOwner])
+    if (!STUDIO_CITATION_NAV_ENABLED) {
+      // Reveal counts from 0; citations carry human 1-based slide numbers.
+      setSlideNavigation({ owner: narrationOwner, hash: `#/${Math.max(0, slideNumber - 1)}` })
+      return
+    }
+    if (!mountedRef.current || !layoutOrigin) return
+    const index = parseInlineCitationSlideNumber(slideNumber, slideCountRef.current)
+    if (index === null) return
+    const nav = citationNavRef.current
+    if (nav.owner !== narrationOwner) return
+    nav.userTouched = true
+
+    const nextHash = `#/${index}`
+    if (
+      typeof window !== 'undefined' &&
+      window.location.hash !== nextHash &&
+      typeof window.history?.pushState === 'function'
+    ) {
+      const nextUrl =
+        typeof window.location.pathname === 'string'
+          ? `${window.location.pathname}${typeof window.location.search === 'string' ? window.location.search : ''}${nextHash}`
+          : nextHash
+      try {
+        window.history.pushState(null, '', nextUrl)
+      } catch {
+        /* ignore restricted history environments */
+      }
+    }
+
+    const activeWindow = iframeRef.current?.contentWindow ?? null
+    if (activeWindow && nav.readyWindow === activeWindow) {
+      nav.pendingTarget = null
+      dispatchCitationGoToSlide(nav, activeWindow, layoutOrigin, index)
+    } else {
+      nav.pendingTarget = index
+      if (activeWindow && !nav.readyProbe && nav.readyRetryTimer === null) {
+        probeCitationFrameReadiness(narrationOwner, activeWindow, layoutOrigin, 1)
+      }
+    }
+  }, [narrationOwner, layoutOrigin, dispatchCitationGoToSlide, probeCitationFrameReadiness])
 
   // The read-only viewer for the iframe. Downloads no longer go straight to the
   // public Downloads service from here — they route through the server gate at
@@ -607,7 +926,9 @@ export function PublishedViewer({
           }}
         >
           {viewerUrl ? <iframe
+            ref={STUDIO_CITATION_NAV_ENABLED ? iframeRef : undefined}
             src={viewerUrl}
+            onLoad={STUDIO_CITATION_NAV_ENABLED ? handleIframeLoad : undefined}
             className="h-full w-full border-0"
             title={title}
             allow="fullscreen"
