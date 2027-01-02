@@ -39,7 +39,10 @@ const transpile = source => ts.transpileModule(source, {
 
 // The one project module a route may import besides the stubs below. It has no imports of its own, so it is run as it is: a stub would hide what the route takes from it. The environment is the route's
 // (the flag arrives as an argument), and the file is only read when a route asks for it.
-const REAL_MODULES = { '@/lib/studio-p2-admin': 'lib/studio-p2-admin.ts' }
+const REAL_MODULES = {
+  '@/lib/studio-p2-admin': 'lib/studio-p2-admin.ts',
+  '@/lib/studio-account-guards': 'lib/studio-account-guards.ts',
+}
 const realExports = new Map()
 function loadReal(name) {
   if (!realExports.has(name)) {
@@ -48,6 +51,7 @@ function loadReal(name) {
       module,
       exports: module.exports,
       Date, Promise, Object, Error,
+      process: { env: { STUDIO_ACCOUNT_GUARDS_ENABLED: 'false' } },
       require: dependency => { throw new Error(`${file} must have no imports of its own (${dependency})`) },
     })
     realExports.set(name, module.exports)

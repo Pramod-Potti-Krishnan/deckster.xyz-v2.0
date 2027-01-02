@@ -3,10 +3,11 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 import { readAtlasBaseline } from './atlas-witness-baseline.mjs'
 import ts from 'typescript'
+import { stripTemplateGuard090Later } from './studio-090-template-guard-strip.mjs'
 
 // Execute the real hook against offline HTTP-shaped input and controlled timers.
 // This proves callback behavior, never a connected service acknowledgement.
-const source = fs.readFileSync('hooks/use-templates.ts', 'utf8')
+const source = stripTemplateGuard090Later('hooks/use-templates.ts', fs.readFileSync('hooks/use-templates.ts', 'utf8'))
 function harness(text = source, { firstTimer = 1 } = {}) {
   const exports = {}, timers = new Map(), reads = [], replies = [], updates = [], writes = []
   let nextTimer = firstTimer - 1

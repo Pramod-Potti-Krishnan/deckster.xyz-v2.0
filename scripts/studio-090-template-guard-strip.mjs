@@ -47,6 +47,7 @@ export const TEMPLATE_GUARD_090_SCOPE_FILES = new Set([
   'scripts/test-order-version-check-060.mjs',
   'scripts/test-order-notes-save-v2-055.mjs',
   'scripts/test-order-build-guard-054.mjs',
+  'scripts/test-atlas-template-watch.mjs',
   REGISTRY,
 ])
 

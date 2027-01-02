@@ -280,7 +280,13 @@ function buildPageGuardEvaluator(source = pageSource) {
 }
 
 function buildBaselineFormatBusyEvaluator() {
-  const basePage = stripBuildGuard054(BUILD_GUARD_054_PAGE, pageSource)
+  const basePage = stripBuildGuard054(
+    BUILD_GUARD_054_PAGE,
+    stripSafeSlideMenu063Later(
+      BUILD_GUARD_054_PAGE,
+      stripTemplateGuard090Later(BUILD_GUARD_054_PAGE, stripSafeSlideErrorToastLater(BUILD_GUARD_054_PAGE, pageSource)),
+    ),
+  )
   const fmtStart = basePage.indexOf('const studioFormatBusy =')
   const fmtEnd = basePage.indexOf('const studioFormatScopeRef =', fmtStart)
   assert.ok(fmtStart >= 0 && fmtEnd > fmtStart, 'baseline ecdeff44 studioFormatBusy must exist')
@@ -1800,6 +1806,7 @@ async function createRealHooksHarness({ guardEnvValue = 'true', sessionId = 'ses
 
     const onMessage = evalTs(onMessageSrc, {
       process: env.globals.process,
+      templateGuardEnabled: false,
       observeThemeRestoreFrame: () => false,
       latestThemeSyncRequestRef: { current: null },
       isThemeSyncTerminal: () => false,
@@ -1895,6 +1902,7 @@ async function createRealHooksHarness({ guardEnvValue = 'true', sessionId = 'ses
 
     const handleActionClick = evalTs(handleActionClickSrc, {
       process: env.globals.process,
+      templateGuardEnabled: false,
       STUDIO_AGENT_MODE_ENABLED: false,
       voiceOriginatedSend: () => false,
       agentVoiceModeRef: { current: null },
@@ -2737,9 +2745,12 @@ await check('accepted writes & Stop/Resume controls of model-free build transcri
   const fsReal = fs.readFileSync
   const peeledRoot = repo.endsWith(path.sep) ? repo + path.sep : `${repo}${path.sep}./`
   fs.readFileSync = function patchedRead(file, ...rest) {
-    const text = fsReal.call(fs, file, ...rest)
+    let text = fsReal.call(fs, file, ...rest)
     if (typeof file !== 'string') return text
     const rel = path.relative(repo, file)
+    if (BUILD_GUARD_054_FILES.includes(rel)) {
+      text = stripSafeRefine062Later(rel, stripSafeSlideMenu063Later(rel, stripTemplateGuard090Later(rel, stripSafeSlideErrorToastLater(rel, text))))
+    }
     return BUILD_GUARD_054_FILES.includes(rel) ? stripBuildGuard054(rel, stripFinishedDecks053(rel, stripStopCapability057(rel, stripRealLimit051Later(rel, stripManualGeometry111R2Later(rel, text))))) : text
   }
   try {

@@ -29,11 +29,12 @@ import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import postcss from 'postcss'
 import { stripLaterChanges } from './studio-later-changes.mjs' // LATER-CHANGES: registry read (CHAT-CLEAN): the lines of the changes registered after this one come out of every source this proof loads, so the flag-off tree and the mutation targets are the base's
+import { stripTemplateGuard090Later } from './studio-090-template-guard-strip.mjs'
 
 const treeRoot = process.env.COMPOSER_POPUPS_ROOT
   ? path.resolve(process.env.COMPOSER_POPUPS_ROOT)
   : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = file => fs.readFileSync(path.join(treeRoot, file), 'utf8')
+const read = file => stripTemplateGuard090Later(file, fs.readFileSync(path.join(treeRoot, file), 'utf8'))
 const FLAG = 'NEXT_PUBLIC_STUDIO_COMPOSER_POPUPS_V2'
 const SHELL = 'NEXT_PUBLIC_STUDIO_V4_SHELL'
 const TYPE = 'NEXT_PUBLIC_STUDIO_V4_TYPE'

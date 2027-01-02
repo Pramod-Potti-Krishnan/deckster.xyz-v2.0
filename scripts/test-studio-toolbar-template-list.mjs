@@ -29,11 +29,12 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { stripLaterChanges } from './studio-later-changes.mjs' // LATER-CHANGES: registry read (SPEED-PERCEIVED)
+import { stripTemplateGuard090Later } from './studio-090-template-guard-strip.mjs'
 
 const treeRoot = process.env.TOOLBAR_TEMPLATES_ROOT
   ? path.resolve(process.env.TOOLBAR_TEMPLATES_ROOT)
   : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = file => fs.readFileSync(path.join(treeRoot, file), 'utf8')
+const read = file => stripTemplateGuard090Later(file, fs.readFileSync(path.join(treeRoot, file), 'utf8'))
 const nodeRequire = createRequire(path.join(treeRoot, 'package.json'))
 const FLAG = 'NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE'
 const SHELL = 'NEXT_PUBLIC_STUDIO_V4_SHELL'
@@ -78,7 +79,7 @@ function createLoader({ env = {}, stubs = {}, globals = {}, mutate = {} } = {}) 
     const mod = { exports: {} }
     cache.set(file, mod.exports)
     const rel = path.relative(treeRoot, file)
-    let source = fs.readFileSync(file, 'utf8')
+    let source = stripTemplateGuard090Later(rel, fs.readFileSync(file, 'utf8'))
     for (const [from, to] of mutate[rel] ?? []) {
       if (!source.includes(from)) throw new MutationTargetMissing(`mutation target missing in ${rel}: ${from.slice(0, 80)}`)
       source = source.replace(from, to)
