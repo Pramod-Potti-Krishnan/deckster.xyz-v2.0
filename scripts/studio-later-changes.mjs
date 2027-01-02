@@ -509,6 +509,7 @@ export const LATER_STRIPS = [
   (await import('./studio-app-text-strip.mjs')).stripAppText, // LATER-CHANGE: DECK-1, Studio app text mark (NEXT_PUBLIC_STUDIO_APP_TEXT_MARK_ENABLED)
   (await import('./studio-mai-voice-21-strip.mjs')).stripMaiVoice21, // LATER-CHANGE: DECK-1, Studio MAI voice 2.1 (STUDIO_MAI_VOICE_21_ENABLED)
   (await import('./studio-narration-extra-strip.mjs')).stripNarrationExtra, // LATER-CHANGE: OWNER-ROUTER, narration extra facts and notes once (NARRATION_EXTRA_FACTS_ENABLED / NARRATION_NOTES_ONCE_ENABLED)
+  (await import('./studio-079-error-page-strip.mjs')).stripErrorPage079Later, // LATER-CHANGE: BUILD-LEAD, Piece 079 recoverable error page (NEXT_PUBLIC_STUDIO_RECOVERABLE_ERROR_PAGE_ENABLED)
   (await import('./studio-078-draft-while-busy-strip.mjs')).stripDraftWhileBusy078Later, // LATER-CHANGE: BUILD-LEAD, Piece 078 keep second message as unsent draft (NEXT_PUBLIC_STUDIO_BUSY_DRAFT)
   (await import('./studio-077-no-checkout-strip.mjs')).stripNoCheckout077Later, // LATER-CHANGE: BUILD-LEAD, Piece 077 invite-only access and no checkout (NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED)
   (await import('./studio-058-delete-deck-strip.mjs')).stripCloseDeck058Later, // LATER-CHANGE: BUILD-LEAD, Piece 058 close deck (STUDIO_CLOSE_DECK_ENABLED / NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED)

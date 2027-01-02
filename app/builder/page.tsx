@@ -9974,11 +9974,17 @@ function BuilderAuthBoundary() {
 }
 
 export default function BuilderPage() {
+  const content = (
+    <Suspense fallback={<BuilderLoadingState />}>
+      <BuilderAuthBoundary />
+    </Suspense>
+  )
+  if (isStudioRecoverableErrorPageOn()) {
+    return <ErrorBoundary>{content}</ErrorBoundary>
+  }
   return (
     <WebSocketErrorBoundary>
-      <Suspense fallback={<BuilderLoadingState />}>
-        <BuilderAuthBoundary />
-      </Suspense>
+      {content}
     </WebSocketErrorBoundary>
   )
 }
@@ -9992,6 +9998,8 @@ import { AGENT_WIRE_CONTROL_MARK, AGENT_WIRE_COPY, AGENT_WIRE_RESET, agentCardsK
 import { STUDIO_REPLACE_SLIDE_PICTURE_ENABLED } from '@/lib/studio-replace-picture' // REPLACE-PICTURE
 import { STUDIO_RESEARCH_DEFAULT_FREE, STUDIO_RESEARCH_DEFAULT_ON, researchDefaultFor } from '@/lib/studio-research-default' // RESEARCH-DEFAULT
 import { RESEARCH_BY_LEVEL_FRESH, STUDIO_RESEARCH_DEFAULT_BY_LEVEL, researchByLevel, type ResearchByLevelState } from '@/lib/studio-research-by-level' // RESEARCH-BY-LEVEL
+import { ErrorBoundary } from '@/components/error-boundary'
+import { isStudioRecoverableErrorPageOn } from '@/lib/error-handler'
 import { StudioChatV2Header } from '@/components/builder/chat-v2/studio-chat-v2-header' // CHAT-V2 (NEXT_PUBLIC_STUDIO_CHAT_V2, default off; PK-2012-K)
 import { studioChatV2On } from '@/lib/studio-chat-v2' // CHAT-V2
 import { StudioChatV2Back } from '@/components/builder/chat-v2/studio-chat-v2-fix-v' // CHAT-V2-FIX-V (PK-2012-P slice V, NEXT_PUBLIC_STUDIO_CHAT_V2, default off): the canvas's one "Back to Maya" pill, in place of the Slides | Director strip

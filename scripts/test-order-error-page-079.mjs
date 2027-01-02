@@ -8,6 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
+import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
 import { Root, hostNodes, textOf } from './studio-chat-harness/mini-react.mjs'
@@ -36,6 +37,11 @@ function readRel(rel) {
 
 function fileExists(rel) {
   return fs.existsSync(path.join(ROOT, rel))
+}
+
+function gitShow(rev, rel) {
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')))
+  return execFileSync('git', ['show', `${rev}:${rel}`], { cwd: ROOT, encoding: 'utf8', env: cleanEnv, maxBuffer: 20 * 1024 * 1024 })
 }
 
 function transpileCjs(code, filename) {
@@ -553,10 +559,11 @@ async function main() {
     assert.equal(stripMod.stripErrorPage079Later.stripFirst, true, 'stripErrorPage079Later sets stripFirst=true')
     for (const rel of stripMod.ERROR_PAGE_079_MODIFIED_FILES) {
       const head = readRel(rel)
+      const base = gitShow(BASE_COMMIT, rel)
       const stripped = stripMod.stripErrorPage079(rel, head)
-      assert.notEqual(stripped, head, `${rel}: strip modifies HEAD`)
-      assert.equal(stripMod.stripErrorPage079Later(rel, stripped), stripped, `${rel}: idempotent on stripped`)
-      assert.throws(() => stripMod.stripErrorPage079(rel, stripped), /expected exact 1 match/, `${rel}: strict strip fails closed on missing hunk`)
+      assert.equal(stripped, base, `${rel}: stripErrorPage079 recovers ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
+      assert.equal(stripMod.stripErrorPage079Later(rel, base), base, `${rel}: idempotent on base`)
+      assert.throws(() => stripMod.stripErrorPage079(rel, base), /expected exact 1 match/, `${rel}: strict strip fails closed on missing hunk`)
     }
     const registry = await import('./studio-later-changes.mjs')
     assert.ok(registry.LATER_STRIPS.includes(stripMod.stripErrorPage079Later), 'registered in studio-later-changes.mjs')

@@ -1,5 +1,17 @@
 import { useState, useEffect, useCallback } from 'react';
 
+export const STUDIO_RECOVERABLE_ERROR_PAGE_FLAG = 'NEXT_PUBLIC_STUDIO_RECOVERABLE_ERROR_PAGE_ENABLED' as const;
+export const RECOVERABLE_ERROR_PAGE_MESSAGE = 'Something went wrong. Reload this page.' as const;
+export const RECOVERABLE_ERROR_PAGE_BUTTON = 'Reload' as const;
+
+export function isStudioRecoverableErrorPageOn(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_RECOVERABLE_ERROR_PAGE_ENABLED === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export type ErrorCategory = 
   | 'AUTH_FAILED'
   | 'CONNECTION_LOST'
@@ -176,6 +188,9 @@ export class ErrorHandler {
 
   // Specific error handlers
   private handleAuthError(error: ErrorDetails): void {
+    if (isStudioRecoverableErrorPageOn()) {
+      return;
+    }
     // Clear stored tokens
     if (typeof window !== 'undefined') {
       localStorage.removeItem('access_token');

@@ -864,10 +864,11 @@ try {
     bhRootOff.unmount()
 
     // Exact strip recovery to bc9824f7
+    const { stripErrorPage079Later } = await import('./studio-079-error-page-strip.mjs')
     const { stripDraftWhileBusy078, DRAFT_WHILE_BUSY_078_FILES } = await import('./studio-078-draft-while-busy-strip.mjs')
     assert.equal(DRAFT_WHILE_BUSY_078_FILES.length, 5, 'strip covers all 5 Piece 078 product files')
     for (const rel of DRAFT_WHILE_BUSY_078_FILES) {
-      assert.equal(stripDraftWhileBusy078(rel, readFile(rel)), gitShow(BASE_COMMIT, rel), `stripDraftWhileBusy078(${rel}) recovers bc9824f7 byte-for-byte`)
+      assert.equal(stripDraftWhileBusy078(rel, stripErrorPage079Later(rel, readFile(rel))), gitShow(BASE_COMMIT, rel), `stripDraftWhileBusy078(${rel}) recovers bc9824f7 byte-for-byte`)
     }
   })
 } finally {

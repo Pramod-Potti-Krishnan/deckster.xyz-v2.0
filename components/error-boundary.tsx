@@ -4,7 +4,14 @@ import React from 'react'
 import { AlertTriangle, RefreshCw, WifiOff, Clock, Shield } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
-import { errorHandler, ErrorDetails, ErrorCategory } from '@/lib/error-handler'
+import {
+  errorHandler,
+  ErrorDetails,
+  ErrorCategory,
+  isStudioRecoverableErrorPageOn,
+  RECOVERABLE_ERROR_PAGE_MESSAGE,
+  RECOVERABLE_ERROR_PAGE_BUTTON,
+} from '@/lib/error-handler'
 import { useEffect } from 'react'
 import { WebSocketErrorFallback } from './websocket-error-fallback'
 
@@ -105,6 +112,33 @@ interface ErrorFallbackProps {
 }
 
 function DefaultErrorFallback({ error, errorDetails, retry }: ErrorFallbackProps) {
+  if (isStudioRecoverableErrorPageOn()) {
+    return (
+      <div
+        role="alert"
+        data-studio-recoverable-error="boundary"
+        className="flex items-center justify-center min-h-[400px] p-4"
+      >
+        <Card className="w-full max-w-md">
+          <CardContent className="pt-6 space-y-4 text-center">
+            <p className="text-sm text-gray-700">{RECOVERABLE_ERROR_PAGE_MESSAGE}</p>
+            <div className="flex justify-center">
+              <Button
+                type="button"
+                onClick={() => window.location.reload()}
+                variant="outline"
+                className="w-full"
+              >
+                <RefreshCw className="mr-2 h-4 w-4" />
+                {RECOVERABLE_ERROR_PAGE_BUTTON}
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }
+
   const getErrorIcon = () => {
     switch (errorDetails?.category) {
       case 'CONNECTION_LOST':

@@ -17,6 +17,7 @@
 //   5. Unrelated edits in any pinned product file survive every strip and turn byte-pin tests RED.
 
 import { VERSION_CHECK_060_PAIRS, stripVersionCheck060, stripVersionCheck060D2Idempotent } from './studio-060-version-check-strip.mjs'
+import { stripErrorPage079Later } from './studio-079-error-page-strip.mjs'
 import { stripDraftWhileBusy078Later } from './studio-078-draft-while-busy-strip.mjs'
 import { stripNoCheckout077Later } from './studio-077-no-checkout-strip.mjs'
 import { stripOutlineDetail072Later } from './studio-072-outline-detail-strip.mjs'
@@ -1228,6 +1229,7 @@ export function stripJoinStudio3(rel, text) {
     return out
   }
   let out = text
+  out = stripErrorPage079Later(rel, out)
   out = stripDraftWhileBusy078Later(rel, out)
   out = stripNoCheckout077Later(rel, out)
   out = stripOutlineDetail072Later(rel, out)
