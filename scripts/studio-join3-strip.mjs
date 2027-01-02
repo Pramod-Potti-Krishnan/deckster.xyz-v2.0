@@ -662,12 +662,17 @@ const PIN_TEST_JOIN3_PAIRS = {
       'rail-add-slide:114-import',
     ],
     [
+      "import { stripSafeSlideMenu063Diff, stripSafeSlideMenu063Later } from './studio-063-safe-slide-menu-strip.mjs' // LATER-CHANGES: registry read (PIECE-063-SAFE-SLIDE-MENU): exact Piece 063 viewer & strip hunks come out of the historical diff\n",
+      '',
+      'rail-add-slide:063-import',
+    ],
+    [
       "const gitBeforeRailBlockA = git // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n",
       '',
       'rail-add-slide:blocka-git-alias',
     ],
     [
-      "  const git = args => { // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    const output = gitBeforeRailBlockA(args) // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    if (args[0] === 'diff' && args.includes('-U0') && args.at(-1) === STRIP) { const raw = fs.readFileSync(path.join(repoRoot, STRIP), 'utf8'); return stripDialogFocus114Diff(STRIP, raw, output.split('\\n')).join('\\n') } // LATER-CHANGES: registry read (PIECE-114-DIALOG-FOCUS): project Piece 114 strip hunks out of historical diff\n    if (args[0] === 'diff' && !args.includes('-U0') && args.at(-1) === THUMB_CSS) { const raw = fs.readFileSync(path.join(repoRoot, THUMB_CSS), 'utf8'); return stripDialogFocus114Later(THUMB_CSS, raw) === baseSource(THUMB_CSS) ? '' : output } // LATER-CHANGES: registry read (PIECE-114-DIALOG-FOCUS): project Piece 114 studio-thumbnails.css hunks out of historical diff\n    if (args[0] !== 'diff' || !args.includes('-U0') || args.at(-1) !== VIEWER) return output // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    const raw = fs.readFileSync(path.join(repoRoot, VIEWER), 'utf8') // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    return stripBlockAViewerDiff(VIEWER, raw, output.split('\\n')).join('\\n') // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n  } // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n",
+      "  const git = args => { // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    const output = gitBeforeRailBlockA(args) // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    if (args[0] === 'diff' && args.includes('-U0') && args.at(-1) === STRIP) { const raw = fs.readFileSync(path.join(repoRoot, STRIP), 'utf8'); return stripDialogFocus114Diff(STRIP, stripSafeSlideMenu063Later(STRIP, raw), stripSafeSlideMenu063Diff(STRIP, raw, output.split('\\n'))).join('\\n') } // LATER-CHANGES: registry read (PIECE-114-DIALOG-FOCUS): project Piece 063 & 114 strip hunks out of historical diff\n    if (args[0] === 'diff' && !args.includes('-U0') && args.at(-1) === THUMB_CSS) { const raw = fs.readFileSync(path.join(repoRoot, THUMB_CSS), 'utf8'); return stripDialogFocus114Later(THUMB_CSS, raw) === baseSource(THUMB_CSS) ? '' : output } // LATER-CHANGES: registry read (PIECE-114-DIALOG-FOCUS): project Piece 114 studio-thumbnails.css hunks out of historical diff\n    if (args[0] !== 'diff' || !args.includes('-U0') || args.at(-1) !== VIEWER) return output // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    const raw = fs.readFileSync(path.join(repoRoot, VIEWER), 'utf8') // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n    return stripBlockAViewerDiff(VIEWER, stripSafeSlideMenu063Later(VIEWER, raw), stripSafeSlideMenu063Diff(VIEWER, raw, output.split('\\n'))).join('\\n') // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Piece 063 & Block A Piece 009 viewer hunks out of historical diff\n  } // LATER-CHANGES: registry read (BLOCK-A-JOIN): project Block A Piece 009 viewer hunks out of historical diff\n",
       '',
       'rail-add-slide:blocka-git-wrapper',
     ],
@@ -783,7 +788,7 @@ const SIGS_PIN_TESTS = {
   [CHAT_ELEMENT_REFINE_TEST]: ["import('./studio-join3-strip.mjs')"],
   [JOB_LEDGER_TEST]: ["from './studio-join3-strip.mjs'"],
   [ARRANGE_TEST]: ["from './studio-join3-strip.mjs'"],
-  [RAIL_ADD_SLIDE_TEST]: ["from './studio-056-submit-once-strip.mjs'", 'stripBlockAViewerDiff', 'stripDialogFocus114Diff'],
+  [RAIL_ADD_SLIDE_TEST]: ["from './studio-056-submit-once-strip.mjs'", 'stripBlockAViewerDiff', 'stripDialogFocus114Diff', 'stripSafeSlideMenu063Diff'],
   'scripts/test-studio-element-free-spot.mjs': ["from './studio-join3-strip.mjs'"],
   'scripts/test-studio-element-placeholder-fix.mjs': ['undo070ElementWaitHook'],
   'scripts/test-studio-image-pending-write.mjs': ['undo070ElementWaitHook'],

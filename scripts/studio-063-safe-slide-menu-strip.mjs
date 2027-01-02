@@ -356,3 +356,25 @@ export function stripSafeSlideMenu063Later(rel, text) {
   )
   return text
 }
+
+stripSafeSlideMenu063Later.stripFirst = true
+
+/** Subtract ONLY the exact line-multiplicity delta of Piece 063 hunks from a raw -U0 git diff. */
+export function stripSafeSlideMenu063Diff(rel, source, lines) {
+  if (typeof source !== 'string' || !Object.hasOwn(SAFE_SLIDE_MENU_063_PAIRS, rel)) return lines
+  const stripped = stripSafeSlideMenu063Later(rel, source)
+  if (stripped === source) return lines
+  const counts = new Map()
+  for (const line of source.split('\n')) counts.set(line, (counts.get(line) ?? 0) + 1)
+  for (const line of stripped.split('\n')) counts.set(line, (counts.get(line) ?? 0) - 1)
+  const out = []
+  for (const entry of lines) {
+    if (!/^[+-](?![+-])/.test(entry)) { out.push(entry); continue }
+    const line = entry.slice(1)
+    const amount = counts.get(line) ?? 0
+    const direction = entry[0] === '+' ? 1 : -1
+    if (amount * direction <= 0) { out.push(entry); continue }
+    counts.set(line, amount - direction)
+  }
+  return out
+}
