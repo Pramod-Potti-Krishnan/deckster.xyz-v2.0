@@ -487,7 +487,7 @@ export async function DELETE(
     if (hasCloseDeckRequestHeader(req)) {
       return NextResponse.json(
         {
-          error: 'Deck deletion requires an updated server. Please try again later.',
+          error: 'Could not confirm deletion. Please try again.',
           code: 'CLOSE_DECK_UNAVAILABLE',
         },
         { status: 503 }
