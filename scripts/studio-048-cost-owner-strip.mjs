@@ -247,9 +247,9 @@ async function resolveOwnedVoiceContext(
       const { prisma } = await import('@/lib/prisma')
       const row = await prisma.chatSession.findUnique({
         where: { id: candidateSessionId },
-        select: { id: true, userId: true, finalPresentationId: true, strawmanPresentationId: true, blankPresentationId: true },
+        select: { id: true, userId: true, status: true, finalPresentationId: true, strawmanPresentationId: true, blankPresentationId: true },
       })
-      if (!row || row.userId !== userId) {
+      if (!row || row.userId !== userId || row.status === 'deleted' || row.status === 'closing') {
         verdict = { ok: false, reason: 'unbound' }
       } else {
         const ownedDecks = [row.finalPresentationId, row.strawmanPresentationId, row.blankPresentationId].filter(

@@ -16,6 +16,7 @@
  */
 
 import { prisma } from '@/lib/prisma'
+import type { Tier } from '@/lib/quota/quota'
 import { getPresentationJson } from '@/lib/publish/layout'
 import {
   deleteQaCorpus,
@@ -332,7 +333,7 @@ export async function refreshQaCorpus(
         qaEnabled: true,
         qaCorpusStatus: true,
         qaCorpusVersion: true,
-        user: { select: { email: true } },
+        user: { select: { email: true, tier: true } },
       },
     })
     if (
@@ -480,7 +481,7 @@ export async function refreshQaCorpus(
     })
 
     if (costOwnerOn && Array.isArray(result.embedding_usage) && result.embedding_usage.length > 0) {
-      await meterFreezeEmbeddingUsage(uploadCtx.ownerUserId, deck.id, result.embedding_usage)
+      await meterFreezeEmbeddingUsage(uploadCtx.ownerUserId, deck.user?.tier ?? null, deck.id, result.embedding_usage)
     }
 
     const nextStatus: CorpusStatus = isValidFreezePolicyResponse(result, expectedCopiedDocRefs)
@@ -532,6 +533,7 @@ export async function teardownQaCorpus(deckId: string): Promise<void> {
 
 async function meterFreezeEmbeddingUsage(
   ownerId: string,
+  rawOwnerTier: string | null | undefined,
   deckId: string,
   records: readonly QaEmbeddingUsageRecord[]
 ): Promise<void> {
@@ -556,7 +558,9 @@ async function meterFreezeEmbeddingUsage(
         import('@/lib/pricing/tokens'),
         import('@/lib/wallet'),
       ])
-    const quota = await getQuotaStatus(ownerId, 'free')
+    const ownerTier = (rawOwnerTier || 'free') as Tier
+    const quota = await getQuotaStatus(ownerId, ownerTier)
+    const spent = { ...quota.spent }
     for (const { sourceRef, record } of unique) {
       const costCents = tokensToUsdCents(record.tokens)
       if (costCents <= 0) continue
@@ -575,8 +579,11 @@ async function meterFreezeEmbeddingUsage(
         },
       }
       try {
-        if (fitsWithinCaps(quota.caps, quota.spent, costCents)) {
+        if (fitsWithinCaps(quota.caps, spent, costCents)) {
           await recordPlanUsage(common)
+          spent.dailyCents += costCents
+          spent.weeklyCents += costCents
+          spent.monthlyCents += costCents
         } else {
           await debitWallet({ ...common, reason: 'token_usage' })
         }

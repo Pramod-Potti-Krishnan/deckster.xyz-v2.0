@@ -318,21 +318,57 @@ export async function freezeQaCorpus(params: {
   /** Server-verified publisher attribution context (sent strictly via X-MR-* headers, never in freeze body). */
   costOwner?: QaCostOwnerContext | null
 }): Promise<FreezeQaCorpusResult> {
-  return post<FreezeQaCorpusResult>(
-    '/api/v1/qa/corpus/freeze',
-    {
-      qa_corpus_id: params.qaCorpusId,
-      corpus_version: params.corpusVersion,
-      presentation: params.presentation,
-      selected_documents: params.selectedDocuments,
-      owner_user_id: params.ownerUserId,
-      owner_email: params.ownerEmail ?? null,
-      excluded_source_refs: params.excludedSourceRefs ?? [],
-    },
-    FREEZE_TIMEOUT_MS,
-    params.costOwner,
-    { requireCostOwner: true }
-  )
+  const payload = {
+    qa_corpus_id: params.qaCorpusId,
+    corpus_version: params.corpusVersion,
+    presentation: params.presentation,
+    selected_documents: params.selectedDocuments,
+    owner_user_id: params.ownerUserId,
+    owner_email: params.ownerEmail ?? null,
+    excluded_source_refs: params.excludedSourceRefs ?? [],
+  }
+  if (!isStudioCostOwnerEnabled()) {
+    return post<FreezeQaCorpusResult>(
+      '/api/v1/qa/corpus/freeze',
+      payload,
+      FREEZE_TIMEOUT_MS,
+      params.costOwner,
+      { requireCostOwner: true }
+    )
+  }
+  const headers = qaHeaders(params.costOwner, { requireCostOwner: true })
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), FREEZE_TIMEOUT_MS)
+  try {
+    const response = await fetch(`${getResearcherBaseUrl()}/api/v1/qa/corpus/freeze`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+      cache: 'no-store',
+    })
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '')
+      try {
+        const parsed = JSON.parse(detail) as Partial<FreezeQaCorpusResult> | null
+        if (parsed && Array.isArray(parsed.embedding_usage) && parsed.embedding_usage.length > 0) {
+          return {
+            status: 'failed',
+            chunk_counts_by_kind: {},
+            total: 0,
+            embedding_usage: parsed.embedding_usage,
+            embedding_tokens: typeof parsed.embedding_tokens === 'number' ? parsed.embedding_tokens : undefined,
+          }
+        }
+      } catch {
+        // Not JSON with embedding_usage — fall through to normal error throw.
+      }
+      throw new Error(`Researcher /api/v1/qa/corpus/freeze failed: ${response.status} ${detail.slice(0, 300)}`)
+    }
+    return (await response.json()) as FreezeQaCorpusResult
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 export async function listQaCorpusSources(

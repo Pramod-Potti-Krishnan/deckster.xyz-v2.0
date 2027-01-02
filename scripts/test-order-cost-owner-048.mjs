@@ -247,13 +247,23 @@ await check('1a. Q&A freeze ON sends server-verified X-MR-* headers (Studio sess
     qaEnabled: true,
     qaCorpusStatus: 'building',
     qaCorpusVersion: 3,
-    user: { email: 'alice@example.test' },
+    user: { email: 'alice@example.test', tier: 'pro' },
   }
   const chatSession = {
     id: 'studio-sess-alice',
     userId: 'user-alice-048',
     geminiStoreId: 'private-file-store-secret-999',
   }
+  const seenQuotaTiers = []
+  const TIER_CAPS = {
+    free: { dailyCents: 0, weeklyCents: 0, monthlyCents: 0 },
+    pro: { dailyCents: 625, weeklyCents: 1250, monthlyCents: 5000 },
+  }
+  const realFitsWithinCaps = (caps, spent, costCents) =>
+    spent.dailyCents + costCents <= caps.dailyCents &&
+    spent.weeklyCents + costCents <= caps.weeklyCents &&
+    spent.monthlyCents + costCents <= caps.monthlyCents
+  class TestInsufficientFundsError extends Error {}
   const shims = {
     __fetch: async (url, init) => {
       fetchCalls.push({ url: String(url), init, body: init?.body ? JSON.parse(init.body) : null })
@@ -276,7 +286,10 @@ await check('1a. Q&A freeze ON sends server-verified X-MR-* headers (Studio sess
     '@/lib/prisma': {
       prisma: {
         publishedDeck: {
-          findUnique: async () => deck,
+          findUnique: async (q) => {
+            assert.equal(q?.select?.user?.select?.tier, true, 'refreshQaCorpus must select user.tier')
+            return deck
+          },
           updateMany: async () => ({ count: 1 }),
         },
         chatSession: { findUnique: async () => chatSession },
@@ -286,18 +299,22 @@ await check('1a. Q&A freeze ON sends server-verified X-MR-* headers (Studio sess
     '@/lib/publish/layout': { getPresentationJson: async () => CLEAN_SNAPSHOT },
     '@/lib/publish/service-urls': { getResearcherBaseUrl: () => RESEARCHER_URL },
     '@/lib/quota/quota': {
-      getQuotaStatus: async (uid) => ({
-        userId: uid,
-        caps: { dailyCents: 1000, weeklyCents: 5000, monthlyCents: 20000 },
-        spent: { dailyCents: 0, weeklyCents: 0, monthlyCents: 0 },
-        walletBalanceCents: 5000,
-      }),
-      fitsWithinCaps: () => true,
+      getQuotaStatus: async (uid, tier) => {
+        seenQuotaTiers.push(tier)
+        return {
+          userId: uid,
+          tier,
+          caps: TIER_CAPS[tier] ?? TIER_CAPS.free,
+          spent: { dailyCents: 0, weeklyCents: 0, monthlyCents: 0 },
+          walletBalanceCents: 0, // $0 prepaid wallet: Pro plan MUST use recordPlanUsage, never fail on free tier!
+        }
+      },
+      fitsWithinCaps: realFitsWithinCaps,
     },
     '@/lib/wallet': {
-      recordPlanUsage: async (p) => { walletCalls.push({ kind: 'plan', ...p }); return { balanceAfterCents: 5000, transactionId: 't1' } },
-      debitWallet: async (p) => { walletCalls.push({ kind: 'debit', ...p }); return { balanceAfterCents: 4999, transactionId: 't2' } },
-      InsufficientFundsError: class InsufficientFundsError extends Error {},
+      recordPlanUsage: async (p) => { walletCalls.push({ kind: 'plan', ...p }); return { balanceAfterCents: 0, transactionId: 't1' } },
+      debitWallet: async () => { throw new TestInsufficientFundsError('wallet empty') },
+      InsufficientFundsError: TestInsufficientFundsError,
     },
     '@/lib/pricing/tokens': { tokensToUsdCents: (n) => (n > 0 ? Math.ceil((n / 1_000_000) * 1000) : 0) },
     'next/server': makeNextResponseShim(),
@@ -325,9 +342,52 @@ await check('1a. Q&A freeze ON sends server-verified X-MR-* headers (Studio sess
   assert.equal('studio_session_id' in freezeBody, false, 'freeze body MUST NOT contain studio_session_id')
   assert.ok(!JSON.stringify(freezeBody).includes('private-file-store-secret-999'), 'private file session MUST NOT appear in freeze body')
   assert.equal(walletCalls.length, 1, 'deduplicated actual freeze embedding metered ONCE')
+  assert.equal(walletCalls[0].kind, 'plan', 'Pro publisher with $0 prepaid wallet meters against plan via real fitsWithinCaps')
+  assert.deepEqual(seenQuotaTiers, ['pro'], 'getQuotaStatus called with publisher real tier, not hardcoded free')
   assert.equal(walletCalls[0].userId, 'user-alice-048')
   assert.equal(walletCalls[0].tokens, 640)
   assert.equal(walletCalls[0].sourceRef, 'qa_embed:qa_freeze:v3:b0:qa-freeze:deck-alice-1:v3')
+
+  // Partial-batch freeze failure (Researcher returns 502 with spent embedding_usage): deck fails AND spent usage is metered!
+  const partialWalletCalls = []
+  const qaCorpusPartial = loadTs('lib/publish/qa-corpus.ts', {
+    ...shims,
+    __fetch: async () =>
+      new Response(
+        JSON.stringify({
+          detail: 'Corpus freeze failed',
+          status: 'failed',
+          embedding_usage: [
+            { operation: 'qa_freeze', version: 4, batch: 0, request_id: 'qa-freeze:deck-alice-1:v4', tokens: 320, model: 'google/gemini-embedding-001', billed_by_router: false },
+          ],
+          embedding_tokens: 320,
+        }),
+        { status: 502, headers: { 'content-type': 'application/json' } }
+      ),
+    '@/lib/prisma': {
+      prisma: {
+        publishedDeck: {
+          findUnique: async () => ({ ...deck, qaCorpusVersion: 4 }),
+          updateMany: async () => ({ count: 1 }),
+        },
+        chatSession: { findUnique: async () => chatSession },
+        publishedDeckSource: { findMany: async () => [] },
+      },
+    },
+    '@/lib/wallet': {
+      recordPlanUsage: async (p) => { partialWalletCalls.push({ kind: 'plan', ...p }); return { balanceAfterCents: 0, transactionId: 't-p1' } },
+      debitWallet: async () => { throw new TestInsufficientFundsError('wallet empty') },
+      InsufficientFundsError: TestInsufficientFundsError,
+    },
+  }, env)
+  const partialStatus = await qaCorpusPartial.refreshQaCorpus(deck.id, {
+    corpusVersion: 4,
+    snapshotPresentationId: 'snap-alice-1',
+    qaAutoAnswer: true,
+  })
+  assert.equal(partialStatus, 'failed', 'partial-batch freeze failure still marks corpus failed')
+  assert.equal(partialWalletCalls.length, 1, 'already-spent batch 0 usage is metered even when freeze fails')
+  assert.equal(partialWalletCalls[0].sourceRef, 'qa_embed:qa_freeze:v4:b0:qa-freeze:deck-alice-1:v4')
 })
 
 await check('1b. Q&A ask ON: two interleaved publishers, defer embedding metering distinct from answer metering, capped defer (0 calls), missing context leaves follow-up, router debit source avoids double debit', async () => {
@@ -866,6 +926,53 @@ await check('3. Both voice transports ON attach owned session & available deck, 
       assert.equal(abortRes.status, 499, `${modeLabel}: 086 caller abort preserved (499) when 048 is ON`)
       assert.equal(abortCalls.length, 0, `${modeLabel}: 086 caller abort makes 0 fetches when 048 is ON`)
     }
+  }
+
+  // Production Prisma fallback (no deps.voiceContext): active session succeeds, deleted/closing sessions rejected 403 (0 fetches)
+  const prismaRows = {
+    'sess-active': { id: 'sess-active', userId: 'user-alice', status: 'active', finalPresentationId: 'deck-active-1', strawmanPresentationId: null, blankPresentationId: null },
+    'sess-deleted': { id: 'sess-deleted', userId: 'user-alice', status: 'deleted', finalPresentationId: 'deck-del-1', strawmanPresentationId: null, blankPresentationId: null },
+    'sess-closing': { id: 'sess-closing', userId: 'user-alice', status: 'closing', finalPresentationId: 'deck-cls-1', strawmanPresentationId: null, blankPresentationId: null },
+  }
+  const seenSelects = []
+  const voiceRouterPrisma = loadTs('lib/server/studio-voice-router.ts', {
+    '@/lib/prisma': {
+      prisma: {
+        chatSession: {
+          findUnique: async (q) => {
+            seenSelects.push(q.select)
+            return prismaRows[q.where.id] ?? null
+          },
+        },
+      },
+    },
+  })
+  const prismaEnv = {
+    NEXT_PUBLIC_STUDIO_VOICE_CALL: 'true',
+    MODEL_ROUTER_URL: ROUTER_URL,
+    MODEL_ROUTER_STUDIO_KEY: ROUTER_KEY,
+    STUDIO_COST_OWNER_ENABLED: 'true',
+  }
+  const prismaFetch = (bucket) => async (_url, init) => {
+    bucket.push({ headers: init.headers })
+    return new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { 'content-type': 'audio/mpeg' } })
+  }
+  const activeCalls = []
+  const activeRes = await voiceRouterPrisma.handleSpeak(ttsRequest({ text: 'Active.', sessionId: 'sess-active' }), {
+    env: prismaEnv, fetch: prismaFetch(activeCalls), userId: async () => 'user-alice',
+  })
+  assert.equal(activeRes.status, 200, 'Prisma fallback allows active owned session')
+  assert.equal(seenSelects[0]?.status, true, 'Prisma fallback must select status')
+  assert.equal(activeCalls[0].headers['X-MR-Session-ID'], 'sess-active')
+  assert.equal(activeCalls[0].headers['X-MR-Presentation-ID'], 'deck-active-1')
+
+  for (const sid of ['sess-deleted', 'sess-closing']) {
+    const blockedCalls = []
+    const badRes = await voiceRouterPrisma.handleSpeak(ttsRequest({ text: 'Blocked.', sessionId: sid }), {
+      env: prismaEnv, fetch: prismaFetch(blockedCalls), userId: async () => 'user-alice',
+    })
+    assert.equal(badRes.status, 403, `Prisma fallback rejects ${sid} with 403`)
+    assert.equal(blockedCalls.length, 0, `Prisma fallback makes 0 fetches for ${sid}`)
   }
 
   // Strip helper byte-identity & idempotency check
