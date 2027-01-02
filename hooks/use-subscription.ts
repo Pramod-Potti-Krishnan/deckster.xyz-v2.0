@@ -12,6 +12,7 @@ interface Subscription {
 export function useSubscription() {
   const { data: session, status: sessionStatus } = useSession()
   const [subscription, setSubscription] = useState<Subscription | null>(null)
+  const [canManage, setCanManage] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
   const [resolvedAccountKey, setResolvedAccountKey] = useState<string | null>(null)
   const requestGenerationRef = useRef(0)
@@ -38,6 +39,7 @@ export function useSubscription() {
     // subscription is hidden immediately, before this effect gets a chance to
     // clear the backing state.
     setSubscription(null)
+    setCanManage(false)
     setResolvedAccountKey(null)
 
     if (sessionStatus === 'loading') {
@@ -58,14 +60,21 @@ export function useSubscription() {
         const response = await fetch('/api/subscription', { signal: controller.signal })
         if (response.ok) {
           const data = await response.json()
-          if (isCurrent()) setSubscription(data.subscription ?? null)
+          if (isCurrent()) {
+            setSubscription(data.subscription ?? null)
+            setCanManage(data.canManage === true)
+          }
         } else if (isCurrent()) {
           setSubscription(null)
+          setCanManage(false)
         }
       } catch (error) {
         if (!controller.signal.aborted) {
           console.error('Error fetching subscription:', error)
-          if (isCurrent()) setSubscription(null)
+          if (isCurrent()) {
+            setSubscription(null)
+            setCanManage(false)
+          }
         }
       } finally {
         if (isCurrent()) {
@@ -81,12 +90,22 @@ export function useSubscription() {
 
   const accountResolved = resolvedAccountKey === accountKey
   const currentSubscription = accountResolved ? subscription : null
+  const currentIsLoading = sessionStatus === 'loading' || isLoading || !accountResolved
+  const currentIsActive = currentSubscription?.status === 'active' || currentSubscription?.status === 'trialing'
+  const currentCanManage =
+    process.env.NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED === 'true' &&
+    accountResolved &&
+    !currentIsLoading &&
+    hasAuthenticatedUser &&
+    currentIsActive &&
+    canManage === true
 
   return {
     subscription: currentSubscription,
-    isLoading: sessionStatus === 'loading' || isLoading || !accountResolved,
-    isActive: currentSubscription?.status === 'active' || currentSubscription?.status === 'trialing',
+    isLoading: currentIsLoading,
+    isActive: currentIsActive,
     isPro: currentSubscription?.tier === 'pro',
+    canManage: currentCanManage,
     accountKey,
     resolvedAccountKey,
   }

@@ -736,7 +736,7 @@ try {
     assert.match(pText, /Access by invitation/, '/pricing shows "Access by invitation"')
     assert.ok(pLinks.some((l) => l.text === 'Sign in' && l.href === '/auth/signin'), '/pricing has Sign in -> /auth/signin')
     assert.ok(pLinks.some((l) => l.text === 'Check approval' && l.href === '/auth/pending'), '/pricing has Check approval -> /auth/pending')
-    assert.doesNotMatch(pText, /V4_PRICING_LEAK|UAT_PRICING_LEAK|\$20|\$50|\$100|Starter|Pro|Max/i, '/pricing shows no tiers or prices')
+    assert.doesNotMatch(pText, /V4_PRICING_LEAK|UAT_PRICING_LEAK|\$20|\$50|\$100|\b(?:Starter|Pro|Max)\b/i, '/pricing shows no tiers or prices')
     pRoot.unmount()
 
     // 7b. next.config.mjs redirects ON

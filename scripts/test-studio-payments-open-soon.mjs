@@ -763,9 +763,10 @@ async function proveInviteOnly() {
   const inviteOn = { [INVITE_FLAG]: 'true' }
   const inviteAndSoon = { [INVITE_FLAG]: 'true', [FLAG]: 'true' }
   const rawRead = rel => fs.readFileSync(path.join(root, rel), 'utf8')
+  const rawPricingModule = load(rawRead('lib/marketing/homepage-v2-pricing.ts'), 'lib/marketing/homepage-v2-pricing.ts')
   const usageLibMod = load(rawRead('lib/studio-billing-usage.ts'), 'lib/studio-billing-usage.ts', {
     env: inviteOn,
-    deps: { '@/lib/marketing/homepage-v2-pricing': pricingModule },
+    deps: { '@/lib/marketing/homepage-v2-pricing': rawPricingModule },
   })
   eq(usageLibMod.isStudioInviteOnlyAccessOn(), true, 'inviteOnly: dedicated flag is ON for exact "true"')
   for (const tier of [undefined, null, 'free', 'starter', 'pro', 'premium', 'max']) {
@@ -790,7 +791,7 @@ async function proveInviteOnly() {
           '@/lib/stripe/stripe': { getStripe: () => { calls.push('stripe'); return {} } },
           '@/lib/stripe/stripe-utils': { getOrCreateStripeCustomer: async () => { calls.push('customer'); return 'cus_1' } },
           '@/lib/billing/security': { billingCycleForPrice: () => 'monthly' },
-          '@/lib/marketing/homepage-v2-pricing': pricingModule,
+          '@/lib/marketing/homepage-v2-pricing': rawPricingModule,
           '@/lib/studio-payments-open-soon': load(rawRead(LIB), LIB, { env: { ...env, ...extra } }),
         },
       })

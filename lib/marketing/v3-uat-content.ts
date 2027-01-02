@@ -37,7 +37,7 @@ export const V3_FEATURES = {
 
 export type V3Feature = keyof typeof V3_FEATURES
 
-export const V3_CONTENT = {
+const V3_CONTENT_BASE = {
   metadata: {
     title: "Deckster — Your knowledge. Your decks. Your voice.",
     description:
@@ -792,6 +792,141 @@ export const V3_CONTENT = {
     },
   },
 } as const
+
+const STUDIO_INVITE_ONLY_ACCESS = process.env.NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED === "true"
+
+function toInviteOnlyContent<T extends typeof V3_CONTENT_BASE>(base: T): T {
+  if (!STUDIO_INVITE_ONLY_ACCESS) return base
+  const stripTierGraph = <U extends { features: readonly string[]; betaFeature?: string }>(tier: U) => {
+    const next: Record<string, unknown> = { ...tier, features: tier.features.filter((f) => !/knowledge graph/i.test(f)) }
+    delete next.betaFeature
+    return next
+  }
+  return {
+    ...base,
+    nav: base.nav.map((item) => (item.href === "/pricing" ? { ...item, label: "Access" } : item)),
+    footer: {
+      ...base.footer,
+      links: base.footer.links.map((item) => (item.href === "/pricing" ? { ...item, label: "Access" } : item)),
+    },
+    knowledge: {
+      ...base.knowledge,
+      eyebrow: "Knowledge",
+      lede: "Your documents and research stay in your account for each deck you make.",
+    },
+    pricingHome: {
+      ...base.pricingHome,
+      label: "Access",
+      eyebrow: "Access",
+      title: "Access by invitation",
+      lede: "Sign in with Google or check your approval status.",
+      tiers: base.pricingHome.tiers.map(stripTierGraph),
+      more: "Access by invitation.",
+      fullLink: "Access",
+    },
+    pages: {
+      ...base.pages,
+      bring: {
+        ...base.pages.bring,
+        knowledge: {
+          ...base.pages.bring.knowledge,
+          lede: "Attach PDFs, Word files, spreadsheets or decks to a brief. Their figures and claims are used first-hand; charts made from them say where their numbers came from.",
+          rows: base.pages.bring.knowledge.rows
+            .filter((row) => row.feature !== "knowledgeGraph")
+            .map((row) =>
+              row.title.includes("Knowledge graph")
+                ? { ...row, title: "Web search · Deep research" }
+                : row,
+            ),
+        },
+      },
+      present: {
+        ...base.pages.present,
+        close: {
+          ...base.pages.present.close,
+          pricing: "Access",
+        },
+      },
+      pricing: {
+        ...base.pages.pricing,
+        metadata: {
+          title: "Access — Deckster",
+          description: "Access by invitation.",
+        },
+        start: {
+          ...base.pages.pricing.start,
+          label: "Access",
+          eyebrow: "Access",
+          title: "Access by ",
+          titleAccent: "invitation",
+          lede: "Sign in with Google or check your approval status.",
+          tiers: base.pages.pricing.start.tiers.map(stripTierGraph),
+        },
+        matrix: {
+          ...base.pages.pricing.matrix,
+          rows: base.pages.pricing.matrix.rows.filter((row) => !("feature" in row && row.feature === "knowledgeGraph")),
+        },
+        faq: {
+          ...base.pages.pricing.faq,
+          lede: "Access by invitation.",
+          questions: base.pages.pricing.faq.questions
+            .filter((q) => !/Can my team share templates/i.test(q.question))
+            .map((q) => {
+              if (q.question === "How do I get in?") {
+                return { ...q, answer: "Sign in with Google. Access is by invitation." }
+              }
+              if (q.question === "Where do my files go?") {
+                return {
+                  ...q,
+                  answer: "They are stored in your account and read by the AI models that build your deck (Google and OpenRouter-hosted models). They are never shown to your audience by name. Deleting a file removes it from your list.",
+                }
+              }
+              if (q.question === "What's in beta?") {
+                return {
+                  ...q,
+                  answer: "Audience questions, narration and templates from your own decks. Beta features may change.",
+                }
+              }
+              return q
+            }),
+        },
+      },
+      about: {
+        ...base.pages.about,
+        story: {
+          ...base.pages.about.story,
+          columns: base.pages.about.story.columns.map((col) => ({
+            ...col,
+            items: col.items.filter(
+              (item) => !/knowledge graph/i.test(item) && !/team workspaces/i.test(item),
+            ),
+          })),
+        },
+      },
+      learn: {
+        ...base.pages.learn,
+        first: {
+          ...base.pages.learn.first,
+          steps: base.pages.learn.first.steps.map((step) =>
+            step.body.includes("knowledge graph")
+              ? { ...step, body: "One sentence or a full brief. Choose web search or deep research." }
+              : step,
+          ),
+        },
+        guides: {
+          ...base.pages.learn.guides,
+          cards: base.pages.learn.guides.cards.map((card) =>
+            card.title.includes("Knowledge graph")
+              ? { ...card, title: "Templates" }
+              : card,
+          ),
+        },
+      },
+    },
+  } as unknown as T
+}
+
+export const V3_CONTENT = toInviteOnlyContent(V3_CONTENT_BASE)
 
 /** Public image names are design slots; some contain a different source-deck slide. */
 export const SHOWCASE_SLOTS = {

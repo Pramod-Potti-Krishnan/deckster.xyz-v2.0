@@ -3611,6 +3611,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const quota = useQuota(tokenUsage, tokenUsageMessageId ?? undefined)
   const [topUpOpen, setTopUpOpen] = useState(false)
   const [topUpReason, setTopUpReason] = useState<string | undefined>(undefined)
+  const studioInviteOnlyAccessOn = process.env.NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED === 'true'
   // Blocked-send feedback (flag NEXT_PUBLIC_STUDIO_BLOCKED_SEND_FEEDBACK_ENABLED,
   // default off): a send refused before it leaves also posts ONE client-only
   // notice at the end of the chat. Never sent to the Director, never persisted;
@@ -7016,11 +7017,17 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
             hour: 'numeric',
             minute: '2-digit',
           })
-      setTopUpReason(`You've reached your ${which} limit.`)
-      setTopUpOpen(true)
+      if (studioInviteOnlyAccessOn) {
+        announceQuotaRefusal(isMonthly ? 'credits_exhausted' : 'QUOTA_EXCEEDED')
+      } else {
+        setTopUpReason(`You've reached your ${which} limit.`)
+        setTopUpOpen(true)
+      }
       toast({
         title: `${isMonthly ? 'Monthly' : isDaily ? 'Daily' : 'Weekly'} limit reached`,
-        description: `Your ${which} budget resets ${resetLabel}. Top up reserve credits to keep generating now.`,
+        description: studioInviteOnlyAccessOn
+          ? `Your ${which} budget resets ${resetLabel}.`
+          : `Your ${which} budget resets ${resetLabel}. Top up reserve credits to keep generating now.`,
         variant: 'destructive',
       })
       if (STUDIO_BLOCKED_SEND_FEEDBACK_ENABLED) {
@@ -8445,7 +8452,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       || !!pendingActionInput || !!pendingManualDeckBuild || questionSubmissionPendingRef.current,
     errorPresent: !!wsError || currentStatus?.status === 'error' || buildNarration.phase === 'error'
       || themeSync.status === 'failed' || !!generationPanel.error || !!manualDeckHandoffError || !!studioViewerSafety?.error,
-    modalOpen: showOnboarding || topUpOpen || showComposerLibrary || !!pendingManualDeckBuild
+    modalOpen: showOnboarding || (!studioInviteOnlyAccessOn && topUpOpen) || showComposerLibrary || !!pendingManualDeckBuild
       || (!effectivePresentationUrl && workflowKey !== dismissedWorkflowKey && !!workflowAction),
     dirtyDraft: !!inputMessage.trim() || uploadedFiles.length > 0 || !!workflowBrief || templateBlueprintDirty
       || !!generationPanel.currentDraft || studioViewerEditing || !!selectedElementId || !!selectedTextBoxId
@@ -8969,7 +8976,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                     displayMode={studioShell ? "warning" : "all"}
                     tokenUsage={tokenUsage}
                     quota={quota}
-                    onTopUp={() => {
+                    onTopUp={studioInviteOnlyAccessOn ? undefined : () => {
                       setTopUpReason(undefined)
                       setTopUpOpen(true)
                     }}
@@ -9160,7 +9167,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                     ) // STRAWMAN-CHAT
                   )}
                   {studioStopCapabilityOn && (studioTerminalStop || buildNarration.phase === 'stopped' || buildNarration.control === 'stopped') ? null : flowControl.bar}{/* FLOW-CONTROL (NEXT_PUBLIC_STUDIO_FLOW_AMEND): the calm line and Resume / Rebuild while the build is held; off, null */}
-                  <BuilderQuotaRefusal />{/* BILLING-F5-USAGE (NEXT_PUBLIC_STUDIO_QUOTA_SCREENS): out of credits / plan refusal screen; off, null */}
+                  <BuilderQuotaRefusal tier={studioInviteOnlyAccessOn ? user?.tier : undefined} />{/* BILLING-F5-USAGE (NEXT_PUBLIC_STUDIO_QUOTA_SCREENS): out of credits / plan refusal screen; off, null */}
                   {voiceCall.dock}{/* VOICE-CALL (NEXT_PUBLIC_STUDIO_VOICE_CALL): the call, a stage over the chat column while it is on (the composer is hidden then), the microphone notice above the composer otherwise; off, null */}
 
                   {studioTerminalStop ? (
@@ -9793,7 +9800,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       />
 
       {/* Reserve credit top-up */}
-      <TopUpModal open={topUpOpen} onOpenChange={setTopUpOpen} reason={topUpReason} />
+      {!studioInviteOnlyAccessOn && <TopUpModal open={topUpOpen} onOpenChange={setTopUpOpen} reason={topUpReason} />}
 
     </div>
     </StudioCallTileProvider>{/* STUDIO-COMP3-CALL-TILE */}

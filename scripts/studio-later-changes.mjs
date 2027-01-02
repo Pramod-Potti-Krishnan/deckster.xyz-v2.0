@@ -214,6 +214,7 @@ export const LATER_CHANGE_FILES = new Set([
   ...(await import('./studio-065-stop-export-strip.mjs')).STOP_EXPORT_065_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 065 stop from deck and keep finished slides (NEXT_PUBLIC_STUDIO_STAGE_ACTIONS_ENABLED)
   ...(await import('./studio-073-viewer-ready-strip.mjs')).VIEWER_READY_073_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 073 wait for real reply from slide viewer (NEXT_PUBLIC_STUDIO_VIEWER_READY_CHECK)
   ...(await import('./studio-072-outline-detail-strip.mjs')).OUTLINE_DETAIL_072_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 072 show what the person is approving (NEXT_PUBLIC_STUDIO_OUTLINE_DETAIL_ENABLED)
+  ...(await import('./studio-077-no-checkout-strip.mjs')).NO_CHECKOUT_077_SCOPE_FILES, // LATER-CHANGE: BUILD-LEAD, Piece 077 invite-only access and no checkout (NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED)
   // one line per later change, above this comment
 ])
 
@@ -516,6 +517,7 @@ export const LATER_STRIPS = [
   (await import('./studio-047-director-locks-strip.mjs')).undo047DirectorLocks, // LATER-CHANGE: BUILD-LEAD, Piece 047 Director locks after Studio signs (STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED)
   (await import('./studio-046-brand-owner-strip.mjs')).undo046BrandOwner, // LATER-CHANGE: BUILD-LEAD, Piece 046 chosen theme brand owner (DIRECTOR_SELECTED_BRAND_ENABLED)
   (await import('./studio-118-upload-formats-strip.mjs')).undo118UploadFormats, // LATER-CHANGE: BUILD-LEAD, Piece 118 upload formats (NEXT_PUBLIC_STUDIO_UPLOAD_FORMATS_NARROW)
+  (await import('./studio-077-no-checkout-strip.mjs')).stripNoCheckout077Later, // LATER-CHANGE: BUILD-LEAD, Piece 077 invite-only access and no checkout (NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED)
   (await import('./studio-072-outline-detail-strip.mjs')).stripOutlineDetail072Later, // LATER-CHANGE: BUILD-LEAD, Piece 072 show what the person is approving (NEXT_PUBLIC_STUDIO_OUTLINE_DETAIL_ENABLED)
   (await import('./studio-069-job-end-strip.mjs')).stripJobEnd069Later, // LATER-CHANGE: BUILD-LEAD, Piece 069 end a lost slide job visibly (NEXT_PUBLIC_STUDIO_JOB_HEARTBEAT_RECOVERY_ENABLED)
   (await import('./studio-068-refine-status-strip.mjs')).stripRefineStatus068Later, // LATER-CHANGE: BUILD-LEAD, Piece 068 recover from failed single-slide edits (NEXT_PUBLIC_STUDIO_REFINE_RECOVERY_ENABLED)

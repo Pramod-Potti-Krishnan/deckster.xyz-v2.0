@@ -18,6 +18,7 @@ import { PRICING_TIERS, TOPUP_PACKS } from "@/lib/marketing/homepage-v2-pricing"
 import { studioBillingPriceLine, studioNextPlan, studioPlanForTier, studioPlanLines, type StudioBillingQuota } from "@/lib/studio-billing"
 import {
   formatCreditsWithUnit,
+  isStudioInviteOnlyAccessOn,
   isStudioUsagePageOn,
   refusalCopy,
   spendableCreditsView,
@@ -66,10 +67,11 @@ export default function BillingPage() {
 function BillingPageContent() {
   const studioShell = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === "true"
   const usagePageOn = isStudioUsagePageOn()
+  const inviteOnly = isStudioInviteOnlyAccessOn()
   const { user, isLoading } = useAuth()
   const router = useRouter()
   const searchParams = useSearchParams()
-  const { subscription, isLoading: isLoadingSubscription, isActive, isPro } = useSubscription()
+  const { subscription, isLoading: isLoadingSubscription, isActive, isPro, canManage } = useSubscription()
 
   const [invoices, setInvoices] = useState<Invoice[]>([])
   const [usage, setUsage] = useState<Usage | null>(null)
@@ -163,8 +165,11 @@ function BillingPageContent() {
   const plan = studioPlanForTier(PRICING_TIERS, user.tier)
   const nextPlan = studioNextPlan(PRICING_TIERS, plan)
   const creditView = usagePageOn && quota !== undefined ? spendableCreditsView(quota) : null
+  const hasActiveSubscription = Boolean(isActive && subscription)
+  const canManageSubscription = inviteOnly ? Boolean(canManage && hasActiveSubscription) : false
 
   const handleTopUp = async (packId: string) => {
+    if (inviteOnly) return
     setTopUpLoading(packId)
     try {
       const res = await fetch("/api/stripe/create-topup-session", {
@@ -229,12 +234,18 @@ function BillingPageContent() {
                         : "Free Plan"}
                   </h3>
                   <p className="text-sm text-muted-foreground">
-                    {studioBillingPriceLine(PRICING_TIERS, user.tier, subscription?.billingCycle)}
+                    {inviteOnly
+                      ? hasActiveSubscription && subscription
+                        ? subscription.billingCycle === "yearly"
+                          ? "Billed yearly"
+                          : "Billed monthly"
+                        : "Access by invitation"
+                      : studioBillingPriceLine(PRICING_TIERS, user.tier, subscription?.billingCycle)}
                   </p>
                 </div>
               </div>
               <div className="text-right">
-                {isPro && subscription ? (
+                {subscription && (inviteOnly ? isActive : isPro) ? (
                   <>
                     <Badge
                       data-studio-billing-plan-status={studioShell ? subscription.status : undefined}
@@ -253,7 +264,7 @@ function BillingPageContent() {
                         : `Renews ${new Date(subscription.currentPeriodEnd).toLocaleDateString()}`}
                     </p>
                   </>
-                ) : user.tier === "free" ? (
+                ) : !inviteOnly && user.tier === "free" ? (
                   <UpgradeButton
                     priceId={process.env.NEXT_PUBLIC_STRIPE_PRO_MONTHLY_PRICE_ID!}
                     billingCycle="monthly"
@@ -264,30 +275,32 @@ function BillingPageContent() {
             </div>
 
             {/* Plan Features */}
-            <div className="space-y-2">
-              <h4 className="text-sm font-medium">Included in your plan:</h4>
-              <div className="grid gap-2" data-studio-billing-features={studioShell ? "true" : undefined}>
-                {plan ? (
-                  studioPlanLines(plan).map((line) =>
-                    line.lead ? (
-                      <p key={line.text} data-studio-billing-feature-lead="true" className="text-sm text-muted-foreground">{line.text}</p>
-                    ) : (
-                      <Feature key={line.text} included text={line.text} />
-                    ),
-                  )
-                ) : (
-                  <p data-studio-billing-free-plan="true" className="text-sm text-muted-foreground">
-                    No paid plan yet. The plans and what each includes are on the{" "}
-                    <a href="/pricing" className="underline underline-offset-2">pricing page</a>.
-                  </p>
-                )}
+            {!inviteOnly && (
+              <div className="space-y-2">
+                <h4 className="text-sm font-medium">Included in your plan:</h4>
+                <div className="grid gap-2" data-studio-billing-features={studioShell ? "true" : undefined}>
+                  {plan ? (
+                    studioPlanLines(plan).map((line) =>
+                      line.lead ? (
+                        <p key={line.text} data-studio-billing-feature-lead="true" className="text-sm text-muted-foreground">{line.text}</p>
+                      ) : (
+                        <Feature key={line.text} included text={line.text} />
+                      ),
+                    )
+                  ) : (
+                    <p data-studio-billing-free-plan="true" className="text-sm text-muted-foreground">
+                      No paid plan yet. The plans and what each includes are on the{" "}
+                      <a href="/pricing" className="underline underline-offset-2">pricing page</a>.
+                    </p>
+                  )}
+                </div>
               </div>
-            </div>
+            )}
 
-            {isPro && subscription && (
+            {(inviteOnly ? canManageSubscription : isPro && subscription) && (
               <div className="flex gap-2 pt-2" data-studio-billing-plan-actions={studioShell ? "true" : undefined}>
                 <ManageSubscriptionButton />
-                {user.tier === "pro" && nextPlan && (
+                {!inviteOnly && user.tier === "pro" && nextPlan && (
                   <Button variant="outline" onClick={handleUpgrade}>
                     {`Upgrade to ${nextPlan.name}`}
                   </Button>
@@ -366,29 +379,31 @@ function BillingPageContent() {
                 )}
               </div>
 
-              <div>
-                <h4 className="text-sm font-medium mb-2">Add Credits</h4>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" data-studio-billing-packs={studioShell ? "true" : undefined}>
-                  {TOPUP_PACKS.map((pack) => ( // BILLING-F4F6
-                    <Button
-                      key={pack.id}
-                      variant="outline"
-                      className="h-auto py-3 flex flex-col gap-1"
-                      onClick={() => handleTopUp(pack.id)}
-                      disabled={topUpLoading !== null}
-                    >
-                      {topUpLoading === pack.id ? (
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                      ) : (
-                        <>
-                          <Plus className="h-4 w-4" />
-                          <span className="font-semibold">{pack.label}</span>
-                        </>
-                      )}
-                    </Button>
-                  ))}
+              {!inviteOnly && (
+                <div>
+                  <h4 className="text-sm font-medium mb-2">Add Credits</h4>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2" data-studio-billing-packs={studioShell ? "true" : undefined}>
+                    {TOPUP_PACKS.map((pack) => ( // BILLING-F4F6
+                      <Button
+                        key={pack.id}
+                        variant="outline"
+                        className="h-auto py-3 flex flex-col gap-1"
+                        onClick={() => handleTopUp(pack.id)}
+                        disabled={topUpLoading !== null}
+                      >
+                        {topUpLoading === pack.id ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <>
+                            <Plus className="h-4 w-4" />
+                            <span className="font-semibold">{pack.label}</span>
+                          </>
+                        )}
+                      </Button>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
 
               {!wallet.isLoading && wallet.transactions.length > 0 && (
                 <div>
@@ -438,7 +453,7 @@ function BillingPageContent() {
         )}
 
         {/* Payment Method Card */}
-        {user.tier !== "free" && (
+        {(inviteOnly ? canManageSubscription : user.tier !== "free") && (
           <Card data-studio-billing-card={studioShell ? "payment" : undefined}>
             <CardHeader data-studio-billing-header={studioShell ? "true" : undefined}>
               <CardTitle>Payment Method</CardTitle>
@@ -476,9 +491,11 @@ function BillingPageContent() {
                     No invoices yet. Your invoices will appear here after your first
                     billing cycle.
                   </p>
-                  <p className="text-xs text-muted-foreground">
-                    You can also view invoices in the Stripe customer portal.
-                  </p>
+                  {(!inviteOnly || canManageSubscription) && (
+                    <p className="text-xs text-muted-foreground">
+                      You can also view invoices in the Stripe customer portal.
+                    </p>
+                  )}
                 </div>
               ) : (
                 <div className="space-y-2" data-studio-billing-invoices={studioShell ? "true" : undefined} role={studioShell ? "list" : undefined} aria-labelledby={studioShell ? "billing-invoice-heading" : undefined}>
@@ -642,7 +659,7 @@ function BillingPageContent() {
         </Card>
 
         {/* Upgrade CTA for Free Users */}
-        {user.tier === "free" && (
+        {!inviteOnly && user.tier === "free" && (
           <Alert className="border-purple-200 bg-purple-50 dark:border-purple-900/50 dark:bg-purple-950/30" data-studio-billing-upgrade={studioShell ? "true" : undefined}>
             <AlertCircle className="h-4 w-4 text-purple-600" />
             <AlertDescription className="flex items-center justify-between">

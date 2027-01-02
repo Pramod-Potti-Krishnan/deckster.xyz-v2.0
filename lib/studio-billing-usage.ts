@@ -8,6 +8,7 @@ export const STUDIO_USAGE_PAGE_FLAG = "NEXT_PUBLIC_STUDIO_USAGE_PAGE"
 export const STUDIO_QUOTA_SCREENS_FLAG = "NEXT_PUBLIC_STUDIO_QUOTA_SCREENS"
 export const STUDIO_BUILD_QUOTA_STRICT_CLIENT_FLAG = "NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED"
 export const STUDIO_SERVER_TURN_RECEIPTS_CLIENT_FLAG = "NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED"
+export const STUDIO_INVITE_ONLY_ACCESS_FLAG = "NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED"
 export const USAGE_UNAVAILABLE_SENTENCE = "We could not read your usage just now."
 const WIDE_RECEIPT_MESSAGE_ID_RE = /^msg_[0-9a-f]{32}$/
 
@@ -28,6 +29,11 @@ export function isStudioBuildQuotaStrictOn(value: unknown = (() => { try { retur
 
 /** Piece 051 server turn receipts (client): on only for the exact string "true". */
 export function isStudioServerTurnReceiptsOn(value: unknown = (() => { try { return typeof process !== "undefined" ? process.env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED : undefined } catch { return undefined } })()): boolean {
+  return value === "true"
+}
+
+/** Piece 077 invite-only access / no-checkout (client & server): on only for the exact string "true". */
+export function isStudioInviteOnlyAccessOn(value: unknown = (() => { try { return typeof process !== "undefined" ? process.env.NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED : undefined } catch { return undefined } })()): boolean {
   return value === "true"
 }
 
@@ -374,6 +380,7 @@ export interface RefusalCopy {
 
 /** The cheapest plan above the current tier, from PRICING_TIERS (name + price only). */
 export function nextPlanUp(tier: unknown): { name: string; price: string } | null {
+  if (isStudioInviteOnlyAccessOn()) return null
   const order = ["free", "starter", "pro", "premium"]
   const at = order.indexOf(typeof tier === "string" ? tier : "free")
   for (const id of order.slice(Math.max(0, at) + 1)) {
@@ -398,6 +405,22 @@ export function refusalKind(code: unknown): RefusalKind | null {
 
 /** Plain words and one clear next step. No cost, tokens or model names. */
 export function refusalCopy(kind: RefusalKind, tier?: unknown): RefusalCopy {
+  if (isStudioInviteOnlyAccessOn()) {
+    const primary = { label: "View usage", href: "/usage" }
+    const secondary = { label: "Contact support", href: "/help" }
+    switch (kind) {
+      case "credits_exhausted":
+        return { title: "You're out of credits", body: "You've used all the credits on your plan this period. A build already running will finish.", primary, secondary }
+      case "image_cap_reached":
+        return { title: "You've reached your image limit", body: "Your plan's images for this period are used up. Text and charts still work.", primary, secondary }
+      case "plan_required":
+        return { title: "This needs a higher plan", body: "This feature isn't included in your current plan.", primary, secondary }
+      case "wallet_capped":
+        return { title: "Not enough credits to start", body: "You don't have enough credits left to start this.", primary, secondary }
+      case "usage_unavailable":
+        return { title: "Usage unavailable", body: USAGE_UNAVAILABLE_SENTENCE, primary, secondary }
+    }
+  }
   const up = nextPlanUp(tier)
   const upgrade = up ? { label: `Upgrade to ${up.name} (${up.price}/month)`, href: "/billing" } : null
   const topUp = { label: "Top up credits", href: "/billing#top-up" }
@@ -421,7 +444,7 @@ export const QUOTA_REFUSAL_EVENT = "studio-quota-refusal"
 /** Flag on and a billing refusal code: tell the Builder (a window event; nothing else). Returns whether it announced. */
 export function announceQuotaRefusal(code: unknown): boolean {
   if (!isStudioQuotaScreensOn()) {
-    if ((!isStudioBuildQuotaStrictOn() && !isStudioServerTurnReceiptsOn()) || !refusalKind(code) || typeof window === "undefined") return false
+    if ((!isStudioBuildQuotaStrictOn() && !isStudioServerTurnReceiptsOn() && !isStudioInviteOnlyAccessOn()) || !refusalKind(code) || typeof window === "undefined") return false
     window.dispatchEvent(new CustomEvent(QUOTA_REFUSAL_EVENT, { detail: { code } }))
     return true
   }

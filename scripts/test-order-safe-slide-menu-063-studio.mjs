@@ -33,6 +33,7 @@ import { lucideStub } from './studio-chat-harness/esm-packages.mjs'
 import { stripStopExport065Later } from './studio-065-stop-export-strip.mjs'
 import { stripViewerReady073Later } from './studio-073-viewer-ready-strip.mjs'
 import { stripRefineStatus068Later } from './studio-068-refine-status-strip.mjs'
+import { stripNoCheckout077Later } from './studio-077-no-checkout-strip.mjs'
 import { stripOutlineDetail072Later } from './studio-072-outline-detail-strip.mjs'
 import { stripJobEnd069Later } from './studio-069-job-end-strip.mjs'
 
@@ -1594,7 +1595,7 @@ await check('strict NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED === "true" gate &
 
   for (const rel of [SLIDE_FORMAT_PANEL_PATH, PAGE_PATH, VIEWER_PATH, MENU_LIB_PATH, STRIP_PATH, ADD_V2_LIB_PATH]) {
     const baseText = gitShow(BASE_COMMIT, rel)
-    const cur = stripStopExport065Later(rel, stripViewerReady073Later(rel, stripRefineStatus068Later(rel, stripJobEnd069Later(rel, stripOutlineDetail072Later(rel, readFile(rel))))))
+    const cur = stripStopExport065Later(rel, stripViewerReady073Later(rel, stripRefineStatus068Later(rel, stripJobEnd069Later(rel, stripOutlineDetail072Later(rel, stripNoCheckout077Later(rel, readFile(rel)))))))
     const peeled = strip063.stripSafeSlideMenu063(rel, cur)
     assert.equal(peeled, baseText, `stripSafeSlideMenu063(${rel}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
     assert.throws(() => strip063.stripSafeSlideMenu063(rel, peeled), { code: 'ERR_ASSERTION' }, `strict stripSafeSlideMenu063(${rel}) must throw on 2nd pass`)

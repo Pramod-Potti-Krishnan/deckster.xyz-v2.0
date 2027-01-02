@@ -15,8 +15,9 @@ import { V3_CONTENT, showcaseAlt } from "@/lib/marketing/v3-uat-view"
 export function UatHomePage() {
   const c = V3_CONTENT
   const hasRealDeck = c.realDeck.url.length > 0
+  const inviteOnly = process.env.NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED === "true"
   // Order follows the spine (M-19): Build first (live today), then Bring, Present, plans.
-  const total = hasRealDeck ? 11 : 10
+  const total = (hasRealDeck ? 11 : 10) - (inviteOnly ? 1 : 0)
   let n = 0
   const next = () => ++n
   return (
@@ -30,7 +31,7 @@ export function UatHomePage() {
       <Themes copy={c.themes} n={next()} total={total} />
       <Present copy={c.present} n={next()} total={total} />
       {hasRealDeck && <RealDeck copy={c.realDeck} n={next()} total={total} />}
-      <Pricing copy={c.pricingHome} n={next()} total={total} />
+      {!inviteOnly && <Pricing copy={c.pricingHome} n={next()} total={total} />}
       <Begin copy={c.begin} n={next()} total={total} hasRealDeck={hasRealDeck} />
     </main>
   )

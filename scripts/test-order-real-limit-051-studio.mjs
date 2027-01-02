@@ -1501,6 +1501,9 @@ async function checkStripAndMutants() {
   const mod076 = fs.existsSync(path.join(ROOT, 'scripts/studio-076-spendable-credits-strip.mjs'))
     ? await import('./studio-076-spendable-credits-strip.mjs')
     : null
+  const mod077 = fs.existsSync(path.join(ROOT, 'scripts/studio-077-no-checkout-strip.mjs'))
+    ? await import('./studio-077-no-checkout-strip.mjs')
+    : null
 
   assert.equal(mod.REAL_LIMIT_051_BASE_COMMIT, BASE_COMMIT)
   assert.equal(mod.stripRealLimit051Later.stripFirst, true, 'stripRealLimit051Later has stripFirst=true')
@@ -1508,7 +1511,8 @@ async function checkStripAndMutants() {
 
   const { stripStopCapability057, STOP_CAPABILITY_057_BASE_COMMIT } = await import('./studio-057-stop-capability-strip.mjs')
   for (const rel of mod.REAL_LIMIT_051_PRODUCT_FILES) {
-    const headRaw = stripManualGeometry111R2Later(rel, readHead(rel))
+    const headRaw0 = mod077 ? mod077.stripNoCheckout077Later(rel, readHead(rel)) : readHead(rel)
+    const headRaw = stripManualGeometry111R2Later(rel, headRaw0)
     const head = mod076 ? mod076.stripSpendableCredits076Later(rel, headRaw) : headRaw
     const base = readBase(rel)
     assert.notEqual(head, base, `${rel} is actually modified`)

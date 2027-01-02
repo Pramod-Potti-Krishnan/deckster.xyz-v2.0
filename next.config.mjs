@@ -47,7 +47,7 @@ const nextConfig = {
   productionBrowserSourceMaps: true,
   // Redirects — preserve inbound links to renamed routes.
   async redirects() {
-    return [
+    const baseRedirects = [
       { source: '/resources', destination: '/learn', permanent: true },
       { source: '/resources/:slug', destination: '/learn/:slug', permanent: true },
       { source: '/v3', destination: '/', permanent: false },
@@ -56,6 +56,14 @@ const nextConfig = {
       { source: '/integrations', destination: '/bring#inout', permanent: false },
       { source: '/agents', destination: '/experts', permanent: false },
     ];
+    if (process.env.NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED === 'true') {
+      return [
+        ...baseRedirects,
+        { source: '/compare', destination: '/pricing', permanent: false },
+        { source: '/compare/:path*', destination: '/pricing', permanent: false },
+      ];
+    }
+    return baseRedirects;
   },
   // Headers for security
   async headers() {

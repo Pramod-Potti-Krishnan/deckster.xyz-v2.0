@@ -7,6 +7,7 @@ import { notFound } from "next/navigation"
 import Link from "next/link"
 import {
   formatCreditsWithUnit,
+  isStudioInviteOnlyAccessOn,
   isStudioQuotaScreensOn,
   isStudioUsagePageOn,
   refusalCopy,
@@ -93,7 +94,8 @@ function UsageBody() {
     )
   }
 
-  const out = isStudioQuotaScreensOn() && view.blocked && view.refusalKind ? refusalCopy(view.refusalKind, view.tier) : null
+  const inviteOnly = isStudioInviteOnlyAccessOn()
+  const out = (isStudioQuotaScreensOn() || inviteOnly) && view.blocked && view.refusalKind ? refusalCopy(view.refusalKind, view.tier) : null
   const usedPct = Math.round((view.allowanceUsedFraction ?? 0) * 100)
 
   return (
@@ -161,11 +163,17 @@ function UsageBody() {
         <p className="mt-4 text-sm text-muted-foreground" data-testid="usage-running-on-wallet">
           Using top-up credits{view.resetLabel ? ` · ${view.resetLabel}` : ""}.
         </p>
-      ) : isStudioQuotaScreensOn() && view.state === "low" ? (
-        <p className="mt-4 text-sm">
-          You&apos;re running low on plan credits. <Link href="/billing#top-up" className="underline">Top up</Link> or{" "}
-          <Link href="/billing" className="underline">upgrade</Link>.
-        </p>
+      ) : (isStudioQuotaScreensOn() || inviteOnly) && view.state === "low" ? (
+        inviteOnly ? (
+          <p className="mt-4 text-sm">
+            You&apos;re running low on plan credits. <Link href="/help" className="underline">Contact support</Link>.
+          </p>
+        ) : (
+          <p className="mt-4 text-sm">
+            You&apos;re running low on plan credits. <Link href="/billing#top-up" className="underline">Top up</Link> or{" "}
+            <Link href="/billing" className="underline">upgrade</Link>.
+          </p>
+        )
       ) : null}
     </main>
   )

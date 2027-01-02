@@ -14,12 +14,19 @@ import { UatPricingPage } from "@/components/marketing/v3-uat/pages/pricing"
 const copy = V3_CONTENT.pages.pricing
 // PASS2 ACC-14 (NEXT_PUBLIC_STUDIO_P2_ACCOUNT, default off): the plan words come from the shared plan list (PRICING_TIERS), the list Billing reads too. Off: the copy as written.
 const STUDIO_P2_ACCOUNT = process.env.NEXT_PUBLIC_STUDIO_P2_ACCOUNT === "true"
+const STUDIO_INVITE_ONLY_ACCESS = process.env.NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED === "true"
 
 // UAT marketing flag (default off; components/marketing/v3-uat/flag.ts): with it on this page is the UAT design (components/marketing/v3-uat). Off: the page below, as it was.
-export const metadata: Metadata = studioUatMarketing.on ? uatMarketingMetadata.pricing : {
-  title: { absolute: copy.metadata.title },
-  alternates: { canonical: "/pricing" },
-}
+export const metadata: Metadata = STUDIO_INVITE_ONLY_ACCESS
+  ? {
+      title: { absolute: "Access — Deckster" },
+      description: "Access by invitation.",
+      alternates: { canonical: "/pricing" },
+    }
+  : studioUatMarketing.on ? uatMarketingMetadata.pricing : {
+      title: { absolute: copy.metadata.title },
+      alternates: { canonical: "/pricing" },
+    }
 
 const tierEvent = {
   starter: "v3_pricing_starter",
@@ -28,6 +35,23 @@ const tierEvent = {
 } as const
 
 export default function PricingV3Page() {
+  if (STUDIO_INVITE_ONLY_ACCESS) {
+    return (
+      <main data-studio-invite-only="true">
+        <section className="slide slide--paper is-in" id="start" data-snap="slide" data-slide-label="Access" data-label="Access">
+          <div className="grain" />
+          <div className="slide__inner center">
+            <span className="eyebrow" data-reveal>Access</span>
+            <h1 className="h1 balance" data-reveal style={{ "--d": 1 } as CSSProperties}>Access by invitation</h1>
+            <div className="ctas" style={{ justifyContent: "center", "--d": 2 } as CSSProperties} data-reveal>
+              <a className="btn btn--primary" href="/auth/signin">Sign in</a>
+              <a className="btn btn--ghost" href="/auth/pending">Check approval</a>
+            </div>
+          </div>
+        </section>
+      </main>
+    )
+  }
   // NEXT_PUBLIC_MARKETING_V4 (default off): with the flag on this page is the v4 design (components/marketing/v4). Off: the page below, as it was.
   if (process.env.NEXT_PUBLIC_MARKETING_V4 === "true") return <V4PricingPage />
   if (studioUatMarketing.on) return <UatPricingPage />
