@@ -161,7 +161,7 @@ export const STOP_CAPABILITY_057_PAIRS = {
       "use-deckster-websocket-v2.ts:057-hunk-6"
     ],
     [
-      "                  if (isStudioStopCapabilityEnabled()) {\n                    stopCapabilityRef.current = { phase: 'complete', canResume: false };\n                    newState.canResume = false;\n                  }\n",
+      "                  if (isStudioStopCapabilityEnabled() && stopCapabilityRef.current.phase !== 'stopped') {\n                    stopCapabilityRef.current = { phase: 'complete', canResume: false };\n                    newState.canResume = false;\n                  }\n",
       "",
       "use-deckster-websocket-v2.ts:057-hunk-7"
     ],
