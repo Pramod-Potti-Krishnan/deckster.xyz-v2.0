@@ -9,6 +9,7 @@ import {
   isStudioAccountGuardsEnabled,
   sanitizeAccountExportSessions,
 } from "@/lib/studio-account-guards"
+import { attachmentsFromPayload } from "@/lib/user-message-attachments"
 
 /**
  * GET /api/account/export
@@ -104,7 +105,11 @@ export async function GET() {
     const bundle = {
       exportedAt: new Date().toISOString(),
       profile: user && firmLogoUrl !== undefined ? { ...user, firmLogoUrl } : user, // CARD4-FIRM-LOGO
-      presentations: accountGuardsEnabled ? sanitizeAccountExportSessions(chatSessions) : chatSessions,
+      presentations: accountGuardsEnabled
+        ? sanitizeAccountExportSessions(chatSessions, {
+            extractAttachmentNames: (payload) => attachmentsFromPayload(payload).map((att) => att.name),
+          })
+        : chatSessions,
       uploadedFiles,
       billing: { subscriptions, payments },
     }

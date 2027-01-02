@@ -44,10 +44,22 @@ export function getKgBaseUrl(): string {
  * Returns `{ userId }` when the caller is authenticated AND KG-entitled, or a
  * ready-to-return `NextResponse` (401/403) otherwise.
  */
-export async function requireKgEntitled(): Promise<
+export interface RequireKgEntitledOptions {
+  /**
+   * Server-only removal intent (Piece 167 R2): allows a withdrawn user to finish
+   * disconnecting/removing/pausing their own sources by skipping ONLY Piece 167's
+   * approval check while keeping auth, ownership, entitlement, and service checks.
+   * Must NEVER be populated from request body, query params, or headers.
+   */
+  allowUnapprovedForRemoval?: boolean
+}
+
+export async function requireKgEntitled(
+  options?: RequireKgEntitledOptions,
+): Promise<
   { userId: string; error?: undefined } | { userId?: undefined; error: NextResponse }
 > {
-  if (isStudioAccountGuardsEnabled()) {
+  if (isStudioAccountGuardsEnabled() && options?.allowUnapprovedForRemoval !== true) {
     const notApproved = await requireApprovedUser()
     if (notApproved) return { error: notApproved }
   }

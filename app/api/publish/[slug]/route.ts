@@ -5,7 +5,7 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth-options';
 import { passcodeLengthPlausible } from '@/lib/api-hardening-core';
 import { requireApprovedUser } from '@/lib/api-hardening';
-import { isStudioAccountGuardsEnabled } from '@/lib/studio-account-guards';
+import { isRetryCleanupOnlyPublishPatchBody, isStudioAccountGuardsEnabled } from '@/lib/studio-account-guards';
 import { prisma } from '@/lib/prisma';
 import { hashPasscode, MIN_PASSCODE_LENGTH } from '@/lib/publish/passcode';
 import {
@@ -53,10 +53,9 @@ export async function PATCH(
   { params }: { params: Promise<{ slug: string }> }
 ) {
   try {
-    if (isStudioAccountGuardsEnabled()) {
-      const notApproved = await requireApprovedUser();
-      if (notApproved) return notApproved;
-    }
+    const accountGuardsEnabled = isStudioAccountGuardsEnabled();
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let preParsedBody: any = undefined;
 
     // Await params (Next.js 15 requirement)
     const { slug } = await params;
@@ -68,6 +67,14 @@ export async function PATCH(
         { error: 'Unauthorized' },
         { status: 401 }
       );
+    }
+
+    if (accountGuardsEnabled) {
+      preParsedBody = await req.json().catch(() => null);
+      if (!isRetryCleanupOnlyPublishPatchBody(preParsedBody)) {
+        const notApproved = await requireApprovedUser();
+        if (notApproved) return notApproved;
+      }
     }
 
     // Get user from database
@@ -102,7 +109,7 @@ export async function PATCH(
     }
 
     // Parse request body — explicit field whitelist, never spread raw bodies
-    const body = await req.json().catch(() => null);
+    const body = accountGuardsEnabled ? preParsedBody : await req.json().catch(() => null);
     if (!body || typeof body !== 'object') {
       return NextResponse.json(
         { error: 'Invalid request body' },

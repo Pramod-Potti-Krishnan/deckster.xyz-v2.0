@@ -45,9 +45,9 @@ function redirectUri(): string | null {
 }
 
 type Gate = { userId: string; error?: undefined } | { userId?: undefined; error: NextResponse }
-async function gate(): Promise<Gate> {
+async function gate(options?: { allowUnapprovedForRemoval?: boolean }): Promise<Gate> {
   if (!isGdriveConnectorEnabled()) return { error: notFound() }
-  const g = await requireKgEntitled() // TODO(C1): connector tier gate pending PK decision; Knowledge entitlement for now
+  const g = await requireKgEntitled(options) // TODO(C1): connector tier gate pending PK decision; Knowledge entitlement for now
   if (g.error) g.error.headers.set('Cache-Control', 'no-store') // hardening (REVIEW-1 #3): the signed-out / not-entitled answers are no-store too
   return g
 }
@@ -208,7 +208,7 @@ export async function handleItemsPost(req: Request): Promise<NextResponse> {
 }
 
 export async function handleDisconnect(): Promise<NextResponse> {
-  const g = await gate(); if (g.error) return g.error
+  const g = await gate({ allowUnapprovedForRemoval: true }); if (g.error) return g.error
   const msg = 'Could not disconnect Google Drive. Please try again.'
   return guarded(msg, async () => relay(await callResearcher(g.userId, '/gdrive/disconnect', 'POST', { owner_id: g.userId }), disconnectView, msg))
 }
@@ -298,7 +298,7 @@ const removeView = (d: Record<string, unknown>) => ({
  * error_code, never as a success, and the client tells the user nothing was changed.
  */
 export async function handleItemsDelete(req: Request): Promise<NextResponse> {
-  const g = await gate(); if (g.error) return g.error
+  const g = await gate({ allowUnapprovedForRemoval: true }); if (g.error) return g.error
   const body = (await req.json().catch(() => null)) as { item_ids?: unknown } | null
   const ids = validateRemoveItemIds(body?.item_ids)
   if (!ids) return fail(400, 'Please choose between 1 and 25 Drive files to remove.')

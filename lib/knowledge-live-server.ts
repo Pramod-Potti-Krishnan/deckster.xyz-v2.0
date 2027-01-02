@@ -41,9 +41,9 @@ const redirectUri = (p: KnProvider): string | null => {
 }
 
 type Gate = { userId: string; error?: undefined } | { userId?: undefined; error: NextResponse }
-async function gate(): Promise<Gate> {
+async function gate(options?: { allowUnapprovedForRemoval?: boolean }): Promise<Gate> {
   if (!studioKnowledgeLiveOn()) return { error: notFound() }
-  const g = await requireKgEntitled() // the Knowledge page's own plan rule (Pro and above)
+  const g = await requireKgEntitled(options) // the Knowledge page's own plan rule (Pro and above)
   if (g.error) g.error.headers.set('Cache-Control', 'no-store')
   return g
 }
@@ -249,7 +249,7 @@ export async function handleScope(p: string, req: Request): Promise<NextResponse
 }
 
 export async function handleStatus(p: string, which: 'pause' | 'resume'): Promise<NextResponse> {
-  const g = await gate(); if (g.error) return g.error
+  const g = await gate(which === 'pause' ? { allowUnapprovedForRemoval: true } : undefined); if (g.error) return g.error
   if (!isKnProvider(p)) return unknownProvider()
   const msg = which === 'pause' ? 'Could not pause this source. Please try again.' : 'Could not start this source again. Please try again.'
   return guarded(msg, async () => relay(await callKnowledge(g.userId, 'POST', `/sources/${p}/${which}`, { body: { owner_id: g.userId } }), readSourceView, msg))
@@ -258,7 +258,7 @@ export async function handleStatus(p: string, which: 'pause' | 'resume'): Promis
 const disconnectView = (d: unknown) => (d && typeof d === 'object' && (d as Record<string, unknown>).disconnected === true ? { disconnected: true as const, stored_documents: 0 as const } : null)
 
 export async function handleDisconnect(p: string, req: NextRequest): Promise<NextResponse> {
-  const g = await gate(); if (g.error) return g.error
+  const g = await gate({ allowUnapprovedForRemoval: true }); if (g.error) return g.error
   if (!isKnProvider(p)) return unknownProvider()
   const msg = 'Could not disconnect this source. Please try again.'
   const waiting = overlayOf(req, g.userId)
@@ -267,7 +267,7 @@ export async function handleDisconnect(p: string, req: NextRequest): Promise<Nex
 }
 
 export async function handleDisconnectAll(): Promise<NextResponse> {
-  const g = await gate(); if (g.error) return g.error
+  const g = await gate({ allowUnapprovedForRemoval: true }); if (g.error) return g.error
   const msg = 'Could not disconnect your sources. Please try again.'
   return guarded(msg, async () => relay(await callKnowledge(g.userId, 'POST', '/sources/disconnect-all', { body: { owner_id: g.userId } }), disconnectView, msg, out => setOverlay(out, g.userId, [])))
 }

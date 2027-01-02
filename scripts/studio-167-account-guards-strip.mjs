@@ -15,7 +15,9 @@ export const ACCOUNT_GUARDS_167_FILES = [
   "app/api/publish/[slug]/rotate/route.ts",
   "app/api/publish/[slug]/route.ts",
   "components/admin/studio-p2-admin.tsx",
+  "lib/connectors-gdrive-server.ts",
   "lib/kg-proxy.ts",
+  "lib/knowledge-live-server.ts",
   "lib/studio-p2-admin.ts"
 ]
 
@@ -71,6 +73,12 @@ export const ACCOUNT_GUARDS_167_SIGS = {
   ],
   "lib/studio-p2-admin.ts": [
     "isSelf?: boolean"
+  ],
+  "lib/connectors-gdrive-server.ts": [
+    "allowUnapprovedForRemoval"
+  ],
+  "lib/knowledge-live-server.ts": [
+    "allowUnapprovedForRemoval"
   ]
 }
 
@@ -94,7 +102,7 @@ export const ACCOUNT_GUARDS_167_PAIRS = {
   ],
   "app/api/account/export/route.ts": [
     [
-      "import { getUserFirmLogoUrl } from \"@/lib/firm-logo-db\" // CARD4-FIRM-LOGO\nimport {\n  ACCOUNT_EXPORT_SESSION_SELECT,\n  isStudioAccountGuardsEnabled,\n  sanitizeAccountExportSessions,\n} from \"@/lib/studio-account-guards\"\n",
+      "import { getUserFirmLogoUrl } from \"@/lib/firm-logo-db\" // CARD4-FIRM-LOGO\nimport {\n  ACCOUNT_EXPORT_SESSION_SELECT,\n  isStudioAccountGuardsEnabled,\n  sanitizeAccountExportSessions,\n} from \"@/lib/studio-account-guards\"\nimport { attachmentsFromPayload } from \"@/lib/user-message-attachments\"\n",
       "import { getUserFirmLogoUrl } from \"@/lib/firm-logo-db\" // CARD4-FIRM-LOGO\n",
       "route.ts:167-hunk-1"
     ],
@@ -109,7 +117,7 @@ export const ACCOUNT_GUARDS_167_PAIRS = {
       "route.ts:167-hunk-3"
     ],
     [
-      "      profile: user && firmLogoUrl !== undefined ? { ...user, firmLogoUrl } : user, // CARD4-FIRM-LOGO\n      presentations: accountGuardsEnabled ? sanitizeAccountExportSessions(chatSessions) : chatSessions,\n      uploadedFiles,",
+      "      profile: user && firmLogoUrl !== undefined ? { ...user, firmLogoUrl } : user, // CARD4-FIRM-LOGO\n      presentations: accountGuardsEnabled\n        ? sanitizeAccountExportSessions(chatSessions, {\n            extractAttachmentNames: (payload) => attachmentsFromPayload(payload).map((att) => att.name),\n          })\n        : chatSessions,\n      uploadedFiles,",
       "      profile: user && firmLogoUrl !== undefined ? { ...user, firmLogoUrl } : user, // CARD4-FIRM-LOGO\n      presentations: chatSessions,\n      uploadedFiles,",
       "route.ts:167-hunk-4"
     ],
@@ -155,8 +163,8 @@ export const ACCOUNT_GUARDS_167_PAIRS = {
   ],
   "app/api/narration/voice/route.ts": [
     [
-      "import { getServerSession } from 'next-auth';\nimport { authOptions } from '@/lib/auth-options';\nimport { requireApprovedUser } from '@/lib/api-hardening';\nimport { isStudioAccountGuardsEnabled } from '@/lib/studio-account-guards';\nimport { prisma } from '@/lib/prisma';\nimport { getSessionVoiceId, setSessionVoiceId } from '@/lib/narration/voice-store';",
-      "import { getServerSession } from 'next-auth';\nimport { authOptions } from '@/lib/auth-options';\nimport { prisma } from '@/lib/prisma';\nimport { getSessionVoiceId, setSessionVoiceId } from '@/lib/narration/voice-store';",
+      "import { authOptions } from '@/lib/auth-options';\nimport { requireApprovedUser } from '@/lib/api-hardening';\nimport { isStudioAccountGuardsEnabled } from '@/lib/studio-account-guards';\nimport { prisma } from '@/lib/prisma';",
+      "import { authOptions } from '@/lib/auth-options';\nimport { prisma } from '@/lib/prisma';",
       "route.ts:167-hunk-1"
     ],
     [
@@ -184,14 +192,24 @@ export const ACCOUNT_GUARDS_167_PAIRS = {
   ],
   "app/api/publish/[slug]/route.ts": [
     [
-      "import { passcodeLengthPlausible } from '@/lib/api-hardening-core';\nimport { requireApprovedUser } from '@/lib/api-hardening';\nimport { isStudioAccountGuardsEnabled } from '@/lib/studio-account-guards';\nimport { prisma } from '@/lib/prisma';",
+      "import { passcodeLengthPlausible } from '@/lib/api-hardening-core';\nimport { requireApprovedUser } from '@/lib/api-hardening';\nimport { isRetryCleanupOnlyPublishPatchBody, isStudioAccountGuardsEnabled } from '@/lib/studio-account-guards';\nimport { prisma } from '@/lib/prisma';",
       "import { passcodeLengthPlausible } from '@/lib/api-hardening-core';\nimport { prisma } from '@/lib/prisma';",
       "route.ts:167-hunk-1"
     ],
     [
-      "  try {\n    if (isStudioAccountGuardsEnabled()) {\n      const notApproved = await requireApprovedUser();\n      if (notApproved) return notApproved;\n    }\n\n    // Await params (Next.js 15 requirement)",
+      "  try {\n    const accountGuardsEnabled = isStudioAccountGuardsEnabled();\n    // eslint-disable-next-line @typescript-eslint/no-explicit-any\n    let preParsedBody: any = undefined;\n\n    // Await params (Next.js 15 requirement)",
       "  try {\n    // Await params (Next.js 15 requirement)",
       "route.ts:167-hunk-2"
+    ],
+    [
+      "\n    if (accountGuardsEnabled) {\n      preParsedBody = await req.json().catch(() => null);\n      if (!isRetryCleanupOnlyPublishPatchBody(preParsedBody)) {\n        const notApproved = await requireApprovedUser();\n        if (notApproved) return notApproved;\n      }\n    }\n\n    // Get user from database",
+      "\n    // Get user from database",
+      "route.ts:167-hunk-3"
+    ],
+    [
+      "    // Parse request body — explicit field whitelist, never spread raw bodies\n    const body = accountGuardsEnabled ? preParsedBody : await req.json().catch(() => null);\n    if (!body || typeof body !== 'object') {",
+      "    // Parse request body — explicit field whitelist, never spread raw bodies\n    const body = await req.json().catch(() => null);\n    if (!body || typeof body !== 'object') {",
+      "route.ts:167-hunk-4"
     ]
   ],
   "components/admin/studio-p2-admin.tsx": [
@@ -201,6 +219,23 @@ export const ACCOUNT_GUARDS_167_PAIRS = {
       "studio-p2-admin.tsx:167-hunk-1"
     ]
   ],
+  "lib/connectors-gdrive-server.ts": [
+    [
+      "type Gate = { userId: string; error?: undefined } | { userId?: undefined; error: NextResponse }\nasync function gate(options?: { allowUnapprovedForRemoval?: boolean }): Promise<Gate> {\n  if (!isGdriveConnectorEnabled()) return { error: notFound() }\n  const g = await requireKgEntitled(options) // TODO(C1): connector tier gate pending PK decision; Knowledge entitlement for now\n  if (g.error) g.error.headers.set('Cache-Control', 'no-store') // hardening (REVIEW-1 #3): the signed-out / not-entitled answers are no-store too",
+      "type Gate = { userId: string; error?: undefined } | { userId?: undefined; error: NextResponse }\nasync function gate(): Promise<Gate> {\n  if (!isGdriveConnectorEnabled()) return { error: notFound() }\n  const g = await requireKgEntitled() // TODO(C1): connector tier gate pending PK decision; Knowledge entitlement for now\n  if (g.error) g.error.headers.set('Cache-Control', 'no-store') // hardening (REVIEW-1 #3): the signed-out / not-entitled answers are no-store too",
+      "connectors-gdrive-server.ts:167-hunk-1"
+    ],
+    [
+      "export async function handleDisconnect(): Promise<NextResponse> {\n  const g = await gate({ allowUnapprovedForRemoval: true }); if (g.error) return g.error\n  const msg = 'Could not disconnect Google Drive. Please try again.'",
+      "export async function handleDisconnect(): Promise<NextResponse> {\n  const g = await gate(); if (g.error) return g.error\n  const msg = 'Could not disconnect Google Drive. Please try again.'",
+      "connectors-gdrive-server.ts:167-hunk-2"
+    ],
+    [
+      "export async function handleItemsDelete(req: Request): Promise<NextResponse> {\n  const g = await gate({ allowUnapprovedForRemoval: true }); if (g.error) return g.error\n  const body = (await req.json().catch(() => null)) as { item_ids?: unknown } | null",
+      "export async function handleItemsDelete(req: Request): Promise<NextResponse> {\n  const g = await gate(); if (g.error) return g.error\n  const body = (await req.json().catch(() => null)) as { item_ids?: unknown } | null",
+      "connectors-gdrive-server.ts:167-hunk-3"
+    ]
+  ],
   "lib/kg-proxy.ts": [
     [
       "import { isKgEntitled } from '@/lib/kg-entitlement'\nimport { requireApprovedUser } from '@/lib/api-hardening'\nimport { isStudioAccountGuardsEnabled } from '@/lib/studio-account-guards'\nimport { inspectServiceUrl, requireServiceUrl } from '@/lib/service-url'",
@@ -208,9 +243,31 @@ export const ACCOUNT_GUARDS_167_PAIRS = {
       "kg-proxy.ts:167-hunk-1"
     ],
     [
-      "> {\n  if (isStudioAccountGuardsEnabled()) {\n    const notApproved = await requireApprovedUser()\n    if (notApproved) return { error: notApproved }\n  }\n  const session = await getServerSession(authOptions)",
-      "> {\n  const session = await getServerSession(authOptions)",
+      " */\nexport interface RequireKgEntitledOptions {\n  /**\n   * Server-only removal intent (Piece 167 R2): allows a withdrawn user to finish\n   * disconnecting/removing/pausing their own sources by skipping ONLY Piece 167's\n   * approval check while keeping auth, ownership, entitlement, and service checks.\n   * Must NEVER be populated from request body, query params, or headers.\n   */\n  allowUnapprovedForRemoval?: boolean\n}\n\nexport async function requireKgEntitled(\n  options?: RequireKgEntitledOptions,\n): Promise<\n  { userId: string; error?: undefined } | { userId?: undefined; error: NextResponse }\n> {\n  if (isStudioAccountGuardsEnabled() && options?.allowUnapprovedForRemoval !== true) {\n    const notApproved = await requireApprovedUser()\n    if (notApproved) return { error: notApproved }\n  }\n  const session = await getServerSession(authOptions)",
+      " */\nexport async function requireKgEntitled(): Promise<\n  { userId: string; error?: undefined } | { userId?: undefined; error: NextResponse }\n> {\n  const session = await getServerSession(authOptions)",
       "kg-proxy.ts:167-hunk-2"
+    ]
+  ],
+  "lib/knowledge-live-server.ts": [
+    [
+      "type Gate = { userId: string; error?: undefined } | { userId?: undefined; error: NextResponse }\nasync function gate(options?: { allowUnapprovedForRemoval?: boolean }): Promise<Gate> {\n  if (!studioKnowledgeLiveOn()) return { error: notFound() }\n  const g = await requireKgEntitled(options) // the Knowledge page's own plan rule (Pro and above)\n  if (g.error) g.error.headers.set('Cache-Control', 'no-store')",
+      "type Gate = { userId: string; error?: undefined } | { userId?: undefined; error: NextResponse }\nasync function gate(): Promise<Gate> {\n  if (!studioKnowledgeLiveOn()) return { error: notFound() }\n  const g = await requireKgEntitled() // the Knowledge page's own plan rule (Pro and above)\n  if (g.error) g.error.headers.set('Cache-Control', 'no-store')",
+      "knowledge-live-server.ts:167-hunk-1"
+    ],
+    [
+      "export async function handleStatus(p: string, which: 'pause' | 'resume'): Promise<NextResponse> {\n  const g = await gate(which === 'pause' ? { allowUnapprovedForRemoval: true } : undefined); if (g.error) return g.error\n  if (!isKnProvider(p)) return unknownProvider()",
+      "export async function handleStatus(p: string, which: 'pause' | 'resume'): Promise<NextResponse> {\n  const g = await gate(); if (g.error) return g.error\n  if (!isKnProvider(p)) return unknownProvider()",
+      "knowledge-live-server.ts:167-hunk-2"
+    ],
+    [
+      "export async function handleDisconnect(p: string, req: NextRequest): Promise<NextResponse> {\n  const g = await gate({ allowUnapprovedForRemoval: true }); if (g.error) return g.error\n  if (!isKnProvider(p)) return unknownProvider()",
+      "export async function handleDisconnect(p: string, req: NextRequest): Promise<NextResponse> {\n  const g = await gate(); if (g.error) return g.error\n  if (!isKnProvider(p)) return unknownProvider()",
+      "knowledge-live-server.ts:167-hunk-3"
+    ],
+    [
+      "export async function handleDisconnectAll(): Promise<NextResponse> {\n  const g = await gate({ allowUnapprovedForRemoval: true }); if (g.error) return g.error\n  const msg = 'Could not disconnect your sources. Please try again.'",
+      "export async function handleDisconnectAll(): Promise<NextResponse> {\n  const g = await gate(); if (g.error) return g.error\n  const msg = 'Could not disconnect your sources. Please try again.'",
+      "knowledge-live-server.ts:167-hunk-4"
     ]
   ],
   "lib/studio-p2-admin.ts": [
