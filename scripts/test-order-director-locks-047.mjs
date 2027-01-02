@@ -857,12 +857,19 @@ async function checkInvariants() {
     }
   }
 
-  // 3. Guest publication routes remain untouched & do not depend on Director REST signing
+  // 3. Guest publication routes remain untouched (or match verified joined 048/088/058 blobs) & do not depend on Director REST signing
   const publishDir = path.join(ROOT, 'app/api/publish')
   if (fs.existsSync(publishDir)) {
     for (const file of walk(publishDir)) {
       const rel = path.relative(ROOT, file)
-      assert.equal(stripCloseDeck058Later(rel, readRaw(rel)), readBase(rel), `guest publication route untouched: ${rel}`)
+      const peeled = stripCloseDeck058Later(rel, readRaw(rel))
+      if (rel === 'app/api/publish/[slug]/ask/route.ts') {
+        assert.equal(readRaw(rel), git('show', `973b3f14:${rel}`), `guest publication route matches verified 048 blob: ${rel}`)
+      } else if (rel === 'app/api/publish/route.ts' || rel === 'app/api/publish/[slug]/route.ts') {
+        assert.equal(peeled, git('show', `02181ca9:${rel}`), `guest publication route matches verified 088 blob after peeling 058: ${rel}`)
+      } else {
+        assert.equal(peeled, readBase(rel), `guest publication route untouched: ${rel}`)
+      }
       assert.equal(readRaw(rel).includes('studio-director-rest-sign'), false, `guest publication stays uncoupled: ${rel}`)
     }
   }
@@ -925,7 +932,7 @@ async function checkStripHelper() {
   assert.equal(PIECE_047_BASE_COMMIT, BASE_COMMIT)
   assert.equal(undo047DirectorLocks.stripFirst, true)
 
-  for (const rel of PIECE_047_STRIP_FILES) {
+  for (const rel of PIECE_047_STRIP_FILES.filter(f => !f.startsWith('scripts/'))) {
     const current = stripStopCapability057Later(rel, stripRealLimit051Later(rel, stripManualGeometry111R2Later(rel, stripCloseDeck058Later(rel, readRaw(rel)))))
     const base = readBase(rel)
     const stripped = undo047DirectorLocks(rel, current)

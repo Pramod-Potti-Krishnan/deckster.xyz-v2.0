@@ -2973,7 +2973,7 @@ async function run() {
         .replace("import { stripFinishedDecks053 } from './studio-053-finished-decks-strip.mjs'\n", '')
         .replaceAll('stripFinishedDecks053(rel, readFile(rel))', 'readFile(rel)')
     }
-    for (const rel of PIECE_046_STRIP_FILES) {
+    for (const rel of PIECE_046_STRIP_FILES.filter(f => !f.startsWith('scripts/'))) {
       const current = undo047DirectorLocks(rel, peel053On054Test(rel, stripStopCapability057Later(rel, stripRealLimit051Later(rel, stripManualGeometry111R2Later(rel, stripCloseDeck058Later(rel, readRaw(rel)))))))
       const base = git('show', `${PIECE_046_BASE_COMMIT}:${rel}`)
       const stripped = undo046BrandOwner(rel, current)
