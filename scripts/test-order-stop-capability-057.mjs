@@ -34,6 +34,7 @@ import {
   stripStopCapability057Later,
 } from './studio-057-stop-capability-strip.mjs'
 import { stripRealLimit051Later } from './studio-051-real-limit-strip.mjs'
+import { stripManualGeometry111R2Later } from './studio-111-geometry-r2-strip.mjs'
 import { LATER_CHANGE_FILES, LATER_STRIPS } from './studio-later-changes.mjs'
 
 const require = createRequire(import.meta.url)
@@ -1283,7 +1284,7 @@ check('6. stripStopCapability057 recovers b75fbe88 byte-for-byte, base-tolerant 
   assert.equal(stripStopCapability057Later.stripFirst, true, 'stripStopCapability057Later runs stripFirst')
 
   for (const rel of STOP_CAPABILITY_057_FILES) {
-    const cur = stripRealLimit051Later(rel, readFile(rel))
+    const cur = stripRealLimit051Later(rel, stripManualGeometry111R2Later(rel, readFile(rel)))
     const base = gitShow(BASE_COMMIT, rel)
     const peeled = stripStopCapability057(rel, cur)
     assert.equal(peeled, base, `${rel}: stripStopCapability057 must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)

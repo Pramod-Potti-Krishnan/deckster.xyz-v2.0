@@ -10,6 +10,11 @@ import { useThemeSourceState } from '../shared/use-theme-source-state'
 import { PaddingControl } from '../shared/padding-control'
 import { CollapsibleSection } from '../shared/collapsible-section'
 import { resolveDraftThemeSource } from '@/lib/visual-form-draft'
+import {
+  orderedManualFields,
+  type ManualGeometryBox,
+  type ManualGeometryField,
+} from '@/lib/manual-geometry'
 import './studio-shape-icon.css'
 
 const STUDIO_VISUAL_FORMS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
@@ -131,25 +136,83 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
   )
 
   const [geometryEdited, setGeometryEdited] = useState(controlsDraft?.geometryEdited ?? false)
+  const [editedFields, setEditedFields] = useState<ManualGeometryField[]>([])
+  const editedFieldsRef = useRef<ManualGeometryField[]>([])
   const geometryContextRef = useRef<ElementContext | null>(controlsDraft?.geometryContext ?? null)
+  const openingPositionRef = useRef<ManualGeometryBox | null>(elementContext ? {
+    start_col: elementContext.startCol,
+    start_row: elementContext.startRow,
+    position_width: elementContext.width,
+    position_height: elementContext.height,
+    auto_position: false,
+  } : null)
+  const currentTargetKey = `${typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : ''}:${targetElementId ?? elementContext?.elementId ?? ''}`
   const previousTargetIdRef = useRef<string | null | undefined>(targetElementId)
+  const previousTargetKeyRef = useRef<string>(currentTargetKey)
+
+  const recordEditedFields = useCallback((...fields: ManualGeometryField[]) => {
+    const next = orderedManualFields([...editedFieldsRef.current, ...fields])
+    editedFieldsRef.current = next
+    setEditedFields(next)
+  }, [])
+
+  const clearManualGeometryTracking = useCallback((ctx?: ElementContext | null) => {
+    editedFieldsRef.current = []
+    setEditedFields([])
+    openingPositionRef.current = ctx ? {
+      start_col: ctx.startCol,
+      start_row: ctx.startRow,
+      position_width: ctx.width,
+      position_height: ctx.height,
+      auto_position: false,
+    } : null
+  }, [])
 
   useEffect(() => {
     const manualEnabled = isManualGeometryEnabled()
-    if (manualEnabled && previousTargetIdRef.current !== targetElementId) {
+    const targetChanged = manualEnabled && (
+      previousTargetIdRef.current !== targetElementId
+      || previousTargetKeyRef.current !== currentTargetKey
+    )
+    if (targetChanged) {
       previousTargetIdRef.current = targetElementId
+      previousTargetKeyRef.current = currentTargetKey
       setGeometryEdited(false)
+      clearManualGeometryTracking(elementContext)
     }
     if (!elementContext) return
     if (STUDIO_VISUAL_FORMS || manualEnabled) {
       if (targetElementId && elementContext.elementId && targetElementId !== elementContext.elementId) return
       const previous = geometryContextRef.current
       const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
+      const sameSlide = previous?.slideIndex === elementContext.slideIndex
       const sameBounds = previous?.startCol === elementContext.startCol && previous?.startRow === elementContext.startRow
         && previous?.width === elementContext.width && previous?.height === elementContext.height
       geometryContextRef.current = { ...elementContext }
-      if (geometryEdited && sameOwner && sameBounds) return
+      if (manualEnabled && (!openingPositionRef.current || !sameOwner || !sameSlide)) {
+        openingPositionRef.current = {
+          start_col: elementContext.startCol,
+          start_row: elementContext.startRow,
+          position_width: elementContext.width,
+          position_height: elementContext.height,
+          auto_position: false,
+        }
+      }
+      if (geometryEdited && sameOwner && sameSlide && sameBounds) return
+      if (manualEnabled && sameOwner && sameSlide && !targetChanged && geometryEdited && editedFieldsRef.current.length > 0) {
+        const editedSet = new Set(editedFieldsRef.current)
+        setPositionConfig(previousConfig => ({
+          ...previousConfig,
+          start_col: editedSet.has('start_col') ? previousConfig.start_col : elementContext.startCol,
+          start_row: editedSet.has('start_row') ? previousConfig.start_row : elementContext.startRow,
+          position_width: editedSet.has('position_width') ? previousConfig.position_width : elementContext.width,
+          position_height: editedSet.has('position_height') ? previousConfig.position_height : elementContext.height,
+          auto_position: false,
+        }))
+        return
+      }
       setGeometryEdited(false)
+      if (manualEnabled) clearManualGeometryTracking(elementContext)
     }
     setPositionConfig({
       start_col: elementContext.startCol,
@@ -158,7 +221,7 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
       position_height: elementContext.height,
       auto_position: false,
     })
-  }, [elementContext, STUDIO_VISUAL_FORMS || isManualGeometryEnabled() ? targetElementId : null])
+  }, [clearManualGeometryTracking, currentTargetKey, elementContext, STUDIO_VISUAL_FORMS || isManualGeometryEnabled() ? targetElementId : null])
 
   const markExplicit = useCallback((field: IconOverrideField) => {
     if ((STUDIO_VISUAL_FORMS || isManualGeometryEnabled()) && field === 'position') setGeometryEdited(true)
@@ -176,6 +239,7 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
 
   const resetToAuto = useCallback(() => {
     if (STUDIO_VISUAL_FORMS || isManualGeometryEnabled()) setGeometryEdited(false)
+    if (isManualGeometryEnabled()) clearManualGeometryTracking(elementContext)
     setCount(1)
     setSize('medium')
     setStyle('circle')
@@ -302,13 +366,25 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
         } : {}),
       },
       positionConfig,
-      ...(isManualGeometryEnabled() && geometryEdited ? {
+      ...(isManualGeometryEnabled() && geometryEdited && editedFieldsRef.current.length > 0 ? {
         uiManualPosition: { ...positionConfig, auto_position: false },
+        uiManualGeometry: {
+          targetElementId: targetElementId ?? elementContext?.elementId ?? null,
+          targetSlideIndex: typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : null,
+          openingPosition: openingPositionRef.current ?? {
+            start_col: elementContext?.startCol ?? positionConfig.start_col,
+            start_row: elementContext?.startRow ?? positionConfig.start_row,
+            position_width: elementContext?.width ?? positionConfig.position_width,
+            position_height: elementContext?.height ?? positionConfig.position_height,
+            auto_position: false,
+          },
+          editedFields: orderedManualFields(editedFieldsRef.current),
+        },
       } : {}),
       paddingConfig,
     }
     onSubmit(formData)
-  }, [prompt, effectiveCount, operation, mode, size, style, font, color, strokeWidth, targetBackground, excludeIconsInput, explicitFields, advancedModified, zIndex, presentationId, useDeckTheme, themeOverrides, positionConfig, paddingConfig, onSubmit, geometryEdited])
+  }, [prompt, effectiveCount, operation, mode, size, style, font, color, strokeWidth, targetBackground, excludeIconsInput, explicitFields, advancedModified, zIndex, presentationId, useDeckTheme, themeOverrides, positionConfig, paddingConfig, onSubmit, geometryEdited, editedFields, targetElementId, elementContext])
 
   useEffect(() => {
     registerSubmit(handleSubmit)
@@ -522,6 +598,7 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
               <input type="number" min={min} max={max} value={positionConfig[field]}
                 onChange={event => {
                   setPositionConfig(previous => ({ ...previous, [field]: Number(event.target.value) }))
+                  if (isManualGeometryEnabled()) recordEditedFields(field)
                   markExplicit('position')
                 }}
                 className="w-full rounded border border-gray-300 bg-gray-50 px-2 py-1 text-xs dark:border-slate-600 dark:bg-slate-800" />

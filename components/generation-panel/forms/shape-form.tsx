@@ -14,6 +14,11 @@ import { STUDIO_EMPTY_PROMPT_GUARD_ENABLED } from '@/lib/studio-empty-prompt-gua
 import { shapePresetPromptHintConfig } from '@/lib/studio-shape-preset-prompt-hint'
 import { STUDIO_SHAPE_TARGET_BACKGROUND_ENABLED, isSentGroundValue, resolveSlideGroundHex, shapeTargetBackgroundField } from '@/lib/studio-shape-target-background'
 import { parseTemplateSlotCatalog } from '@/lib/text-slot-catalog'
+import {
+  orderedManualFields,
+  type ManualGeometryBox,
+  type ManualGeometryField,
+} from '@/lib/manual-geometry'
 import './studio-shape-icon.css'
 
 const STUDIO_VISUAL_FORMS = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
@@ -203,33 +208,87 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
   const [heightPx, setHeightPx] = useState(controlsDraft?.heightPx ?? initialConfig.height_px ?? gridToPx(DEFAULTS.height)) // px, 1-1080
 
   const [geometryEdited, setGeometryEdited] = useState(controlsDraft?.geometryEdited ?? false)
+  const [editedFields, setEditedFields] = useState<ManualGeometryField[]>([])
+  const editedFieldsRef = useRef<ManualGeometryField[]>([])
   const geometryContextRef = useRef<ElementContext | null>(controlsDraft?.geometryContext ?? null)
+  const openingPositionRef = useRef<ManualGeometryBox | null>(elementContext ? {
+    start_col: elementContext.startCol,
+    start_row: elementContext.startRow,
+    position_width: elementContext.width,
+    position_height: elementContext.height,
+    auto_position: false,
+  } : null)
+  const currentTargetKey = `${typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : ''}:${targetElementId ?? elementContext?.elementId ?? ''}`
   const previousTargetIdRef = useRef<string | null | undefined>(targetElementId)
+  const previousTargetKeyRef = useRef<string>(currentTargetKey)
+
+  const recordEditedFields = useCallback((...fields: ManualGeometryField[]) => {
+    const next = orderedManualFields([...editedFieldsRef.current, ...fields])
+    editedFieldsRef.current = next
+    setEditedFields(next)
+  }, [])
+
+  const clearManualGeometryTracking = useCallback((ctx?: ElementContext | null) => {
+    editedFieldsRef.current = []
+    setEditedFields([])
+    openingPositionRef.current = ctx ? {
+      start_col: ctx.startCol,
+      start_row: ctx.startRow,
+      position_width: ctx.width,
+      position_height: ctx.height,
+      auto_position: false,
+    } : null
+  }, [])
 
   // Initialize from canvas context (grid→pixel)
   useEffect(() => {
     const manualEnabled = isManualGeometryEnabled()
-    if (manualEnabled && previousTargetIdRef.current !== targetElementId) {
+    const targetChanged = manualEnabled && (
+      previousTargetIdRef.current !== targetElementId
+      || previousTargetKeyRef.current !== currentTargetKey
+    )
+    if (targetChanged) {
       previousTargetIdRef.current = targetElementId
+      previousTargetKeyRef.current = currentTargetKey
       setGeometryEdited(false)
+      clearManualGeometryTracking(elementContext)
     }
     if (elementContext) {
       if (STUDIO_VISUAL_FORMS || manualEnabled) {
         if (targetElementId && elementContext.elementId && targetElementId !== elementContext.elementId) return
         const previous = geometryContextRef.current
         const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
+        const sameSlide = previous?.slideIndex === elementContext.slideIndex
         const sameBounds = previous?.startCol === elementContext.startCol && previous?.startRow === elementContext.startRow
           && previous?.width === elementContext.width && previous?.height === elementContext.height
         geometryContextRef.current = { ...elementContext }
-        if (geometryEdited && sameOwner && sameBounds) return
+        if (manualEnabled && (!openingPositionRef.current || !sameOwner || !sameSlide)) {
+          openingPositionRef.current = {
+            start_col: elementContext.startCol,
+            start_row: elementContext.startRow,
+            position_width: elementContext.width,
+            position_height: elementContext.height,
+            auto_position: false,
+          }
+        }
+        if (geometryEdited && sameOwner && sameSlide && sameBounds) return
+        if (manualEnabled && sameOwner && sameSlide && !targetChanged && geometryEdited && editedFieldsRef.current.length > 0) {
+          const editedSet = new Set(editedFieldsRef.current)
+          if (!editedSet.has('start_col')) setX((elementContext.startCol - 1) * GRID_CELL_SIZE)
+          if (!editedSet.has('start_row')) setY((elementContext.startRow - 1) * GRID_CELL_SIZE)
+          if (!editedSet.has('position_width')) setWidthPx(elementContext.width * GRID_CELL_SIZE)
+          if (!editedSet.has('position_height')) setHeightPx(elementContext.height * GRID_CELL_SIZE)
+          return
+        }
         setGeometryEdited(false)
+        if (manualEnabled) clearManualGeometryTracking(elementContext)
       }
       setX((elementContext.startCol - 1) * GRID_CELL_SIZE)
       setY((elementContext.startRow - 1) * GRID_CELL_SIZE)
       setWidthPx(elementContext.width * GRID_CELL_SIZE)
       setHeightPx(elementContext.height * GRID_CELL_SIZE)
     }
-  }, [elementContext, STUDIO_VISUAL_FORMS || isManualGeometryEnabled() ? targetElementId : null])
+  }, [clearManualGeometryTracking, currentTargetKey, elementContext, STUDIO_VISUAL_FORMS || isManualGeometryEnabled() ? targetElementId : null])
 
   // Padding
   const [paddingConfig, setPaddingConfig] = useState<TextLabsPaddingConfig>(controlsDraft?.paddingConfig ?? initialFormData?.paddingConfig ?? {
@@ -259,6 +318,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
 
   const resetToAuto = useCallback(() => {
     if (STUDIO_VISUAL_FORMS || isManualGeometryEnabled()) setGeometryEdited(false)
+    if (isManualGeometryEnabled()) clearManualGeometryTracking(elementContext)
     setCount(1)
     setSides(6)
     setFillColor('#3B82F6')
@@ -475,7 +535,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
         position_height: gridH,
         auto_position: false,
       },
-      ...(isManualGeometryEnabled() && geometryEdited ? {
+      ...(isManualGeometryEnabled() && geometryEdited && editedFieldsRef.current.length > 0 ? {
         uiManualPosition: {
           start_col: x < 0 ? snapGrid(x / GRID_CELL_SIZE + 1) : startCol,
           start_row: y < 0 ? snapGrid(y / GRID_CELL_SIZE + 1) : startRow,
@@ -483,11 +543,23 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
           position_height: heightPx <= 0 ? snapGrid(heightPx / GRID_CELL_SIZE) : gridH,
           auto_position: false,
         },
+        uiManualGeometry: {
+          targetElementId: targetElementId ?? elementContext?.elementId ?? null,
+          targetSlideIndex: typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : (typeof slideIndex === 'number' ? slideIndex : null),
+          openingPosition: openingPositionRef.current ?? {
+            start_col: elementContext?.startCol ?? startCol,
+            start_row: elementContext?.startRow ?? startRow,
+            position_width: elementContext?.width ?? gridW,
+            position_height: elementContext?.height ?? gridH,
+            auto_position: false,
+          },
+          editedFields: orderedManualFields(editedFieldsRef.current),
+        },
       } : {}),
       paddingConfig,
     }
     onSubmit(formData)
-  }, [prompt, effectiveCount, shapeType, sides, fillColor, strokeColor, strokeWidth, opacity, rotation, size, targetBackground, x, y, widthPx, heightPx, startCol, startRow, gridW, gridH, explicitFields, advancedModified, zIndex, presentationId, useDeckTheme, themeOverrides, paddingConfig, geometryEdited, onSubmit, noBorderFromPrompt, groundHex])
+  }, [prompt, effectiveCount, shapeType, sides, fillColor, strokeColor, strokeWidth, opacity, rotation, size, targetBackground, x, y, widthPx, heightPx, startCol, startRow, gridW, gridH, explicitFields, advancedModified, zIndex, presentationId, useDeckTheme, themeOverrides, paddingConfig, geometryEdited, editedFields, targetElementId, elementContext, slideIndex, onSubmit, noBorderFromPrompt, groundHex])
 
   useEffect(() => {
     registerSubmit(handleSubmit)
@@ -621,6 +693,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
                     const cells = s === 'small' ? 3 : s === 'large' ? 8 : 5
                     setWidthPx(gridToPx(cells))
                     setHeightPx(gridToPx(cells))
+                    if (isManualGeometryEnabled()) recordEditedFields('position_width', 'position_height')
                     markExplicit('size', 'position')
                   }}
                   className={`flex-1 px-2 py-1 rounded text-xs font-medium capitalize transition-colors ${
@@ -683,7 +756,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
                 value={x}
                 min={0}
                 max={1919}
-                onChange={(e) => { setX(Number(e.target.value)); markExplicit('position') }}
+                onChange={(e) => { setX(Number(e.target.value)); if (isManualGeometryEnabled()) recordEditedFields('start_col'); markExplicit('position') }}
                 className="w-full px-2 py-1 rounded bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100"
               />
             </div>
@@ -695,7 +768,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
                 value={y}
                 min={0}
                 max={1079}
-                onChange={(e) => { setY(Number(e.target.value)); markExplicit('position') }}
+                onChange={(e) => { setY(Number(e.target.value)); if (isManualGeometryEnabled()) recordEditedFields('start_row'); markExplicit('position') }}
                 className="w-full px-2 py-1 rounded bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100"
               />
             </div>
@@ -707,7 +780,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
                 value={widthPx}
                 min={1}
                 max={1920}
-                onChange={(e) => { setWidthPx(Number(e.target.value)); markExplicit('position') }}
+                onChange={(e) => { setWidthPx(Number(e.target.value)); if (isManualGeometryEnabled()) recordEditedFields('position_width'); markExplicit('position') }}
                 className="w-full px-2 py-1 rounded bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100"
               />
             </div>
@@ -719,7 +792,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
                 value={heightPx}
                 min={1}
                 max={1080}
-                onChange={(e) => { setHeightPx(Number(e.target.value)); markExplicit('position') }}
+                onChange={(e) => { setHeightPx(Number(e.target.value)); if (isManualGeometryEnabled()) recordEditedFields('position_height'); markExplicit('position') }}
                 className="w-full px-2 py-1 rounded bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100"
               />
             </div>
@@ -736,7 +809,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
                 min={1}
                 max={32}
                 step={0.2}
-                onChange={(e) => { setX((Number(e.target.value) - 1) * GRID_CELL_SIZE); markExplicit('position') }}
+                onChange={(e) => { setX((Number(e.target.value) - 1) * GRID_CELL_SIZE); if (isManualGeometryEnabled()) recordEditedFields('start_col'); markExplicit('position') }}
                 className="w-full px-2 py-1 rounded bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100"
               />
             </div>
@@ -749,7 +822,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
                 min={1}
                 max={18}
                 step={0.2}
-                onChange={(e) => { setY((Number(e.target.value) - 1) * GRID_CELL_SIZE); markExplicit('position') }}
+                onChange={(e) => { setY((Number(e.target.value) - 1) * GRID_CELL_SIZE); if (isManualGeometryEnabled()) recordEditedFields('start_row'); markExplicit('position') }}
                 className="w-full px-2 py-1 rounded bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100"
               />
             </div>
@@ -762,7 +835,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
                 min={0.2}
                 max={32}
                 step={0.2}
-                onChange={(e) => { setWidthPx(Number(e.target.value) * GRID_CELL_SIZE); markExplicit('position') }}
+                onChange={(e) => { setWidthPx(Number(e.target.value) * GRID_CELL_SIZE); if (isManualGeometryEnabled()) recordEditedFields('position_width'); markExplicit('position') }}
                 className="w-full px-2 py-1 rounded bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100"
               />
             </div>
@@ -775,7 +848,7 @@ export function ShapeForm({ onSubmit, registerSubmit, isGenerating, presentation
                 min={0.2}
                 max={18}
                 step={0.2}
-                onChange={(e) => { setHeightPx(Number(e.target.value) * GRID_CELL_SIZE); markExplicit('position') }}
+                onChange={(e) => { setHeightPx(Number(e.target.value) * GRID_CELL_SIZE); if (isManualGeometryEnabled()) recordEditedFields('position_height'); markExplicit('position') }}
                 className="w-full px-2 py-1 rounded bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100"
               />
             </div>

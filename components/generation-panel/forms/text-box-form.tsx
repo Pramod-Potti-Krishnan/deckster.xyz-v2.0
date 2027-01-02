@@ -14,6 +14,7 @@ import {
   type TextManualGeometryOverrides,
   type TextSemanticRole,
   type TextSlotKind,
+  POSITION_PRESETS,
   TEXT_LABS_ELEMENT_DEFAULTS,
 } from '@/types/textlabs'
 import { type ElementContext, type GenerationPanelDraft, type MandatoryConfig } from '../types'
@@ -25,6 +26,12 @@ import { PaddingControl } from '../shared/padding-control'
 import { ToggleRow } from '../shared/toggle-row'
 import { useDeckThemePalette } from '@/hooks/use-deck-theme-palette'
 import { effectiveTextGeometry } from '@/lib/textbox-geometry-mode'
+import {
+  detectEditedPositionFields,
+  orderedManualFields,
+  type ManualGeometryBox,
+  type ManualGeometryField,
+} from '@/lib/manual-geometry'
 import {
   TEXTBOX_REQUEST_FIDELITY_ENABLED,
   textBoxConfigForRequest,
@@ -298,11 +305,40 @@ export function TextBoxForm({
     auto_position: false,
   }))
   const [geometryEdited, setGeometryEdited] = useState(initialControls?.geometryEdited ?? false)
+  const [editedFields, setEditedFields] = useState<ManualGeometryField[]>([])
+  const editedFieldsRef = useRef<ManualGeometryField[]>([])
   const geometryContextRef = useRef<ElementContext | null>(initialControls?.geometryContext ?? null)
+  const openingPositionRef = useRef<ManualGeometryBox | null>(elementContext ? {
+    start_col: elementContext.startCol,
+    start_row: elementContext.startRow,
+    position_width: elementContext.width,
+    position_height: elementContext.height,
+    auto_position: false,
+  } : null)
+  const currentTargetKey = `${typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : ''}:${activeTargetId ?? elementContext?.elementId ?? ''}`
+  const previousTargetKeyRef = useRef<string>(currentTargetKey)
   const roleContextRef = useRef<string | null>(initialControls?.roleContext ?? null)
   const previousTargetIdentity = useRef<string | null>(null)
   const previousTargetValueRef = useRef<string>(targetValue)
   const { tokens: themeTokens, loading: themeLoading, error: themeError } = useDeckThemePalette(presentationId)
+
+  const recordEditedFields = useCallback((...fields: ManualGeometryField[]) => {
+    const next = orderedManualFields([...editedFieldsRef.current, ...fields])
+    editedFieldsRef.current = next
+    setEditedFields(next)
+  }, [])
+
+  const clearManualGeometryTracking = useCallback((ctx?: ElementContext | null) => {
+    editedFieldsRef.current = []
+    setEditedFields([])
+    openingPositionRef.current = ctx ? {
+      start_col: ctx.startCol,
+      start_row: ctx.startRow,
+      position_width: ctx.width,
+      position_height: ctx.height,
+      auto_position: false,
+    } : null
+  }, [])
 
   const targetIdentity = STUDIO_CONTENT_FIELDS
     ? activeTargetId ?? elementContext?.elementId ?? (existingTextTarget?.slotName ? `slot:${existingTextTarget.slotName}` : null)
@@ -316,6 +352,7 @@ export function TextBoxForm({
         return
       }
       if (STUDIO_CONTENT_FIELDS || isManualGeometryEnabled()) setGeometryEdited(false)
+      if (isManualGeometryEnabled()) clearManualGeometryTracking(elementContext)
       const saved = readSavedTextBoxGenerationConfig(existingTextTarget?.generationConfig)
       setStructure(saved?.structure ?? 'auto')
       setCount(saved?.count ?? 1)
@@ -343,21 +380,51 @@ export function TextBoxForm({
   useEffect(() => {
     if (isManualGeometryEnabled() && previousTargetValueRef.current !== targetValue) {
       setGeometryEdited(false)
+      clearManualGeometryTracking(elementContext)
     }
     previousTargetValueRef.current = targetValue
-  }, [targetValue])
+  }, [clearManualGeometryTracking, elementContext, targetValue])
 
   useEffect(() => {
+    const manualEnabled = isManualGeometryEnabled()
+    const targetChanged = manualEnabled && previousTargetKeyRef.current !== currentTargetKey
+    if (targetChanged) {
+      previousTargetKeyRef.current = currentTargetKey
+      setGeometryEdited(false)
+      clearManualGeometryTracking(elementContext)
+    }
     if (!elementContext) return
-    if (STUDIO_CONTENT_FIELDS || isManualGeometryEnabled()) {
+    if (STUDIO_CONTENT_FIELDS || manualEnabled) {
       if (activeTargetId && elementContext.elementId && activeTargetId !== elementContext.elementId) return
       const previous = geometryContextRef.current
       const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
+      const sameSlide = previous?.slideIndex === elementContext.slideIndex
       const sameBounds = previous?.startCol === elementContext.startCol && previous?.startRow === elementContext.startRow
         && previous?.width === elementContext.width && previous?.height === elementContext.height
       geometryContextRef.current = { ...elementContext }
-      if (geometryEdited && sameOwner && sameBounds) return
+      if (manualEnabled && (!openingPositionRef.current || !sameOwner || !sameSlide)) {
+        openingPositionRef.current = {
+          start_col: elementContext.startCol,
+          start_row: elementContext.startRow,
+          position_width: elementContext.width,
+          position_height: elementContext.height,
+          auto_position: false,
+        }
+      }
+      if (geometryEdited && sameOwner && sameSlide && sameBounds) return
+      if (manualEnabled && sameOwner && sameSlide && !targetChanged && geometryEdited && editedFieldsRef.current.length > 0) {
+        const editedSet = new Set(editedFieldsRef.current)
+        setPositionConfig(previousConfig => ({
+          ...previousConfig,
+          start_col: editedSet.has('start_col') ? previousConfig.start_col : elementContext.startCol,
+          start_row: editedSet.has('start_row') ? previousConfig.start_row : elementContext.startRow,
+          position_width: editedSet.has('position_width') ? previousConfig.position_width : elementContext.width,
+          position_height: editedSet.has('position_height') ? previousConfig.position_height : elementContext.height,
+        }))
+        return
+      }
       setGeometryEdited(false)
+      if (manualEnabled) clearManualGeometryTracking(elementContext)
     }
     setPositionConfig(previous => ({
       ...previous,
@@ -366,11 +433,14 @@ export function TextBoxForm({
       position_width: elementContext.width,
       position_height: elementContext.height,
     }))
-  }, [elementContext, STUDIO_CONTENT_FIELDS || isManualGeometryEnabled() ? activeTargetId : null])
+  }, [clearManualGeometryTracking, currentTargetKey, elementContext, STUDIO_CONTENT_FIELDS || isManualGeometryEnabled() ? activeTargetId : null])
 
   const updatePositionConfig = useCallback((next: TextLabsPositionConfig) => {
     const manualEnabled = isManualGeometryEnabled()
     if (STUDIO_CONTENT_FIELDS || manualEnabled) {
+      const changedFields = manualEnabled
+        ? detectEditedPositionFields(positionConfig, next, POSITION_PRESETS)
+        : []
       const editedSizeWhileAuto = manualEnabled
         && next.auto_position
         && positionConfig.auto_position
@@ -379,24 +449,38 @@ export function TextBoxForm({
           || next.position_height !== positionConfig.position_height
         )
       if (editedSizeWhileAuto) {
+        if (changedFields.length > 0) recordEditedFields(...changedFields)
         setGeometryEdited(true)
         setPositionConfig({ ...next, auto_position: false })
         return
       }
-      setGeometryEdited(!next.auto_position)
-      if (next.auto_position && elementContext
-        && (!activeTargetId || !elementContext.elementId || activeTargetId === elementContext.elementId)) {
-        geometryContextRef.current = { ...elementContext }
-        setPositionConfig({
-          ...next,
-          start_col: elementContext.startCol, start_row: elementContext.startRow,
-          position_width: elementContext.width, position_height: elementContext.height,
-        })
+      if (next.auto_position) {
+        setGeometryEdited(false)
+        if (manualEnabled) clearManualGeometryTracking(elementContext)
+        if (elementContext
+          && (!activeTargetId || !elementContext.elementId || activeTargetId === elementContext.elementId)) {
+          geometryContextRef.current = { ...elementContext }
+          setPositionConfig({
+            ...next,
+            start_col: elementContext.startCol, start_row: elementContext.startRow,
+            position_width: elementContext.width, position_height: elementContext.height,
+          })
+          return
+        }
+        setPositionConfig(next)
         return
+      }
+      if (manualEnabled) {
+        if (changedFields.length > 0) {
+          recordEditedFields(...changedFields)
+          setGeometryEdited(true)
+        }
+      } else {
+        setGeometryEdited(!next.auto_position)
       }
     }
     setPositionConfig(next)
-  }, [activeTargetId, elementContext, positionConfig.auto_position, positionConfig.position_height, positionConfig.position_width])
+  }, [activeTargetId, clearManualGeometryTracking, elementContext, positionConfig, recordEditedFields])
 
   const area = useMemo(() => ({
     start_col: positionConfig.start_col,
@@ -646,22 +730,38 @@ export function TextBoxForm({
   const stepsLabelled = TEXTBOX_REQUEST_FIDELITY_ENABLED && structure === 'SEQUENTIAL'
 
   const onSubmit = useCallback((formData: TextLabsFormData) => {
+    const activeEditedFields = orderedManualFields(editedFieldsRef.current)
     const manualPosition = isManualGeometryEnabled()
       && formData.componentType === 'TEXT_BOX'
       && isBodyText
       && geometryEdited
+      && activeEditedFields.length > 0
       && formData.count <= 1
       && formData.positionConfig
       ? { ...formData.positionConfig, auto_position: false }
       : undefined
+    const manualGeometry = manualPosition
+      ? {
+          targetElementId: activeTargetId ?? elementContext?.elementId ?? null,
+          targetSlideIndex: typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : null,
+          openingPosition: openingPositionRef.current ?? {
+            start_col: elementContext?.startCol ?? manualPosition.start_col,
+            start_row: elementContext?.startRow ?? manualPosition.start_row,
+            position_width: elementContext?.width ?? manualPosition.position_width,
+            position_height: elementContext?.height ?? manualPosition.position_height,
+            auto_position: false,
+          },
+          editedFields: activeEditedFields,
+        }
+      : undefined
     if (!TEXTBOX_REQUEST_FIDELITY_ENABLED || formData.componentType !== 'TEXT_BOX') {
-      onSubmitDirect(manualPosition ? { ...formData, uiManualPosition: manualPosition } : formData)
+      onSubmitDirect(manualPosition ? { ...formData, uiManualPosition: manualPosition, uiManualGeometry: manualGeometry } : formData)
       return
     }
     const geometry = effectiveTextGeometry(geometryMode, textBoxManualGeometryForRequest(manualGeometryOverrides, { isBodyText }))
     onSubmitDirect({
       ...formData,
-      ...(manualPosition ? { uiManualPosition: manualPosition } : {}),
+      ...(manualPosition ? { uiManualPosition: manualPosition, uiManualGeometry: manualGeometry } : {}),
       ...(isBodyText && countAuto ? { countAuto: true } : {}),
       ...(isBodyText && typedCardLimit !== null && formData.count > 1 ? { cardsInOneElement: true } : {}),
       // Text Labs reads multi_box_color_mode only for separate COMPOSE boxes, never for one typed element.
@@ -672,7 +772,7 @@ export function TextBoxForm({
       textboxConfig: textBoxConfigForRequest(textboxOverrides, { isBodyText, structure }),
       generationConfig: { ...formData.generationConfig, countAuto },
     })
-  }, [countAuto, geometryEdited, geometryMode, isBodyText, manualGeometryOverrides, onSubmitDirect, structure, textboxOverrides, typedCardLimit])
+  }, [activeTargetId, countAuto, editedFields, elementContext, geometryEdited, geometryMode, isBodyText, manualGeometryOverrides, onSubmitDirect, structure, textboxOverrides, typedCardLimit])
 
   const handleSubmit = useCallback(() => {
     const bodyCount = isBodyText ? count : 1

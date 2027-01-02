@@ -14,6 +14,7 @@ import type { TextLabsRetryStrategy } from '@/lib/textlabs-client'
 
 export interface ElementContext {
   elementId?: string
+  slideIndex?: number
   startCol: number
   startRow: number
   width: number

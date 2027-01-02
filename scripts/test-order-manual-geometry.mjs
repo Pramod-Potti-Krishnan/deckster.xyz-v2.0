@@ -6,8 +6,20 @@ import http from 'node:http'
 import https from 'node:https'
 import path from 'node:path'
 import vm from 'node:vm'
+import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
+import {
+  MANUAL_GEOMETRY_111_R2_BASE_COMMIT,
+  MANUAL_GEOMETRY_111_R2_FILES,
+  MANUAL_GEOMETRY_111_R2_PAIRS,
+  stripManualGeometry111R2,
+  stripManualGeometry111R2Later,
+} from './studio-111-geometry-r2-strip.mjs'
+import {
+  MANUAL_GEOMETRY_111_HOOK_HUNKS,
+  undo111ManualGeometryHook,
+} from './studio-111-geometry-hook-strip.mjs'
 import React from 'react'
 import * as jsxRuntime from 'react/jsx-runtime'
 import ts from 'typescript'
@@ -404,7 +416,7 @@ function createGenerationHarness({
   const layoutElements = new Map()
   let activeResponseResolver = responseResolver
 
-  const blankId = mode === 'generate' && blankBounds ? 'blank-1' : null
+  const blankId = mode === 'generate' && blankBounds ? (blankBounds.elementId ?? 'blank-1') : null
   const blank = blankId
     ? {
         elementId: blankId,
@@ -1203,8 +1215,6 @@ await check('ImageForm: reset, Positioning=Auto, canvas move, Col edit, and targ
   assert.equal(oobData.uiManualPosition.start_col, 25)
   assert.equal(oobData.uiManualPosition.position_width, 12)
   const genOob = createGenerationHarness({ manualFlag: 'true', type: 'IMAGE', blankBounds: { ...ctxA, elementId: 'img-A' } })
-  genOob.panel.blankElementId = 'blank-1'
-  oobData.uiManualGeometry = { ...oobData.uiManualGeometry, targetElementId: 'blank-1' }
   const oobRes = await genOob.handleGenerate(oobData)
   assert.equal(oobRes.status, 'failed')
   assert.equal(genOob.requests.length, 0)
@@ -2431,6 +2441,49 @@ await check('no change on viewing (all 8 forms) and no repeat generation (070 si
   const firstOutcome = await firstP
   assert.equal(firstOutcome.status, 'inserted')
   assert.equal(genSingle.requests.length, 1, 'strictly one Text Labs request dispatched (zero repeat generation)')
+})
+
+// ===========================================================================
+// 13. Exact-once strip helpers recover base byte-for-byte & fail closed on drift
+// ===========================================================================
+await check('strip helpers recover 3b037fa0 byte-for-byte (clean GIT_* env) and fail closed on drift/duplication', () => {
+  const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')))
+  assert.equal(stripManualGeometry111R2Later.stripFirst, true, 'stripManualGeometry111R2Later has stripFirst=true')
+  for (const rel of MANUAL_GEOMETRY_111_R2_FILES) {
+    const head = fs.readFileSync(path.join(root, rel), 'utf8')
+    const base = execFileSync('/opt/homebrew/bin/git', ['show', `${MANUAL_GEOMETRY_111_R2_BASE_COMMIT}:${rel}`], {
+      cwd: root,
+      env: cleanEnv,
+      encoding: 'utf8',
+      maxBuffer: 1 << 26,
+    })
+    assert.notEqual(head, base, `${rel} is modified vs ${MANUAL_GEOMETRY_111_R2_BASE_COMMIT.slice(0, 8)}`)
+    const restored = stripManualGeometry111R2(rel, head)
+    assert.equal(restored, base, `${rel}: stripManualGeometry111R2 restores ${MANUAL_GEOMETRY_111_R2_BASE_COMMIT.slice(0, 8)} byte-for-byte`)
+    assert.equal(stripManualGeometry111R2Later(rel, base), base, `${rel}: stripManualGeometry111R2Later is idempotent on base`)
+    assert.throws(() => stripManualGeometry111R2(rel, base), /expected exact 1 match/, `${rel}: strict strip fails closed on missing hunk`)
+    for (const [after, , label] of MANUAL_GEOMETRY_111_R2_PAIRS[rel]) {
+      assert.throws(
+        () => stripManualGeometry111R2(rel, head.replace(after, after + after)),
+        /expected exact 1 match/,
+        `${rel} (${label}): duplicate hunk fails closed`,
+      )
+    }
+  }
+
+  // Hook strip helper reverses all 111 + 111-r2 hunks cleanly and fails closed on drift
+  const hookHead = fs.readFileSync(path.join(root, 'hooks/use-textlabs-generation.ts'), 'utf8')
+  const hookPre111 = undo111ManualGeometryHook(hookHead)
+  assert.equal(hookPre111.includes('uiManualPosition'), false, 'undo111ManualGeometryHook removes all uiManualPosition references')
+  assert.equal(hookPre111.includes('uiManualGeometry'), false, 'undo111ManualGeometryHook removes all uiManualGeometry references')
+  assert.equal(hookPre111.includes('@/lib/manual-geometry'), false, 'undo111ManualGeometryHook removes manual-geometry import')
+  assert.throws(() => undo111ManualGeometryHook(hookPre111), /drift on hunk/, 'undo111ManualGeometryHook fails closed on missing hunks')
+  const [firstLabel, firstAfter] = MANUAL_GEOMETRY_111_HOOK_HUNKS[0]
+  assert.throws(
+    () => undo111ManualGeometryHook(hookHead.replace(firstAfter, `${firstAfter}\n${firstAfter}`)),
+    /drift on hunk/,
+    `undo111ManualGeometryHook (${firstLabel}) fails closed on duplicate hunk`,
+  )
 })
 
 assert.equal(blockedSockets, 0, 'zero external sockets attempted')

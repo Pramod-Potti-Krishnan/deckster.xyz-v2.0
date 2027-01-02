@@ -10,6 +10,13 @@ import { ZIndexInput } from '../shared/z-index-input'
 import { ThemeSourceSelector } from '../shared/theme-source-selector'
 import { useThemeSourceState } from '../shared/use-theme-source-state'
 import { resolveDraftThemeSource } from '@/lib/visual-form-draft'
+import {
+  MANUAL_GEOMETRY_ALL_FIELDS,
+  fitAspectRatioInBox,
+  orderedManualFields,
+  type ManualGeometryBox,
+  type ManualGeometryField,
+} from '@/lib/manual-geometry'
 import './studio-image-form.css'
 
 const STUDIO_IMAGE_FORM = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
@@ -161,8 +168,52 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
   )
 
   const [geometryEdited, setGeometryEdited] = useState(geometryDraft?.geometryEdited ?? false)
+  const [editedFields, setEditedFields] = useState<ManualGeometryField[]>([])
+  const editedFieldsRef = useRef<ManualGeometryField[]>([])
+  const [aspectRatioPreset, setAspectRatioPreset] = useState<string | null>(null)
+  const aspectRatioPresetRef = useRef<string | null>(null)
   const geometryContextRef = useRef<ElementContext | null>(geometryDraft?.geometryContext ?? null)
+  const openingPositionRef = useRef<ManualGeometryBox | null>(elementContext ? {
+    start_col: elementContext.startCol,
+    start_row: elementContext.startRow,
+    position_width: elementContext.width,
+    position_height: elementContext.height,
+    auto_position: false,
+  } : null)
+  const currentTargetKey = `${typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : ''}:${targetElementId ?? elementContext?.elementId ?? ''}`
   const previousTargetIdRef = useRef<string | null | undefined>(targetElementId)
+  const previousTargetKeyRef = useRef<string>(currentTargetKey)
+
+  const recordEditedFields = useCallback((...fields: ManualGeometryField[]) => {
+    const next = orderedManualFields([...editedFieldsRef.current, ...fields])
+    editedFieldsRef.current = next
+    setEditedFields(next)
+  }, [])
+
+  const replaceEditedFields = useCallback((fields: readonly ManualGeometryField[]) => {
+    const next = orderedManualFields(fields)
+    editedFieldsRef.current = next
+    setEditedFields(next)
+  }, [])
+
+  const updateAspectRatioPreset = useCallback((preset: string | null) => {
+    aspectRatioPresetRef.current = preset
+    setAspectRatioPreset(preset)
+  }, [])
+
+  const clearManualGeometryTracking = useCallback((ctx?: ElementContext | null) => {
+    editedFieldsRef.current = []
+    setEditedFields([])
+    aspectRatioPresetRef.current = null
+    setAspectRatioPreset(null)
+    openingPositionRef.current = ctx ? {
+      start_col: ctx.startCol,
+      start_row: ctx.startRow,
+      position_width: ctx.width,
+      position_height: ctx.height,
+      auto_position: false,
+    } : null
+  }, [])
 
   const markExplicit = useCallback((...fields: ImageOverrideField[]) => {
     if ((STUDIO_IMAGE_FORM || isManualGeometryEnabled()) && fields.includes('position')) setGeometryEdited(true)
@@ -184,6 +235,7 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
 
   const resetToAuto = useCallback(() => {
     if (STUDIO_IMAGE_FORM || isManualGeometryEnabled()) setGeometryEdited(false)
+    if (isManualGeometryEnabled()) clearManualGeometryTracking(elementContext)
     setStyle('realistic')
     setQuality('standard')
     setCorners('square')
@@ -199,14 +251,20 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
     updateThemeSource({ mode: presentationId ? 'deck' : 'none', overrides: null })
     setExplicitFields(new Set())
     setAdvancedModified(false)
-  }, [elementContext, presentationId, updateThemeSource])
+  }, [clearManualGeometryTracking, elementContext, presentationId, updateThemeSource])
 
   // Initialize position from canvas context
   useEffect(() => {
     const manualEnabled = isManualGeometryEnabled()
-    if (manualEnabled && previousTargetIdRef.current !== targetElementId) {
+    const targetChanged = manualEnabled && (
+      previousTargetIdRef.current !== targetElementId
+      || previousTargetKeyRef.current !== currentTargetKey
+    )
+    if (targetChanged) {
       previousTargetIdRef.current = targetElementId
+      previousTargetKeyRef.current = currentTargetKey
       setGeometryEdited(false)
+      clearManualGeometryTracking(elementContext)
       setExplicitFields(previous => {
         if (!previous.has('position') && !previous.has('aspectRatio')) return previous
         const next = new Set(previous)
@@ -220,19 +278,58 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
         if (targetElementId && elementContext.elementId && targetElementId !== elementContext.elementId) return
         const previous = geometryContextRef.current
         const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
+        const sameSlide = previous?.slideIndex === elementContext.slideIndex
         const sameBounds = previous?.startCol === elementContext.startCol && previous?.startRow === elementContext.startRow
           && previous?.width === elementContext.width && previous?.height === elementContext.height
         geometryContextRef.current = { ...elementContext }
-        if (geometryEdited && sameOwner && sameBounds) return
+        if (manualEnabled && (!openingPositionRef.current || !sameOwner || !sameSlide)) {
+          openingPositionRef.current = {
+            start_col: elementContext.startCol,
+            start_row: elementContext.startRow,
+            position_width: elementContext.width,
+            position_height: elementContext.height,
+            auto_position: false,
+          }
+        }
+        if (geometryEdited && sameOwner && sameSlide && sameBounds) return
+        if (manualEnabled && sameOwner && sameSlide && !targetChanged && geometryEdited) {
+          const activePreset = aspectRatioPresetRef.current
+          const editedSet = new Set(editedFieldsRef.current)
+          if (activePreset && !editedSet.has('start_col') && !editedSet.has('start_row')) {
+            const fitted = fitAspectRatioInBox(activePreset, {
+              start_col: elementContext.startCol,
+              start_row: elementContext.startRow,
+              position_width: elementContext.width,
+              position_height: elementContext.height,
+            })
+            if (fitted) {
+              setStartCol(fitted.start_col)
+              setStartRow(fitted.start_row)
+              setWidth(fitted.position_width)
+              setHeight(fitted.position_height)
+              return
+            }
+          }
+          if (editedSet.size > 0) {
+            if (!editedSet.has('start_col')) setStartCol(elementContext.startCol)
+            if (!editedSet.has('start_row')) setStartRow(elementContext.startRow)
+            if (!editedSet.has('position_width')) setWidth(elementContext.width)
+            if (!editedSet.has('position_height')) setHeight(elementContext.height)
+            return
+          }
+        }
         setGeometryEdited(false)
-        if (manualEnabled && !sameOwner) {
-          setExplicitFields(prev => {
-            if (!prev.has('position') && !prev.has('aspectRatio')) return prev
-            const next = new Set(prev)
-            next.delete('position')
-            next.delete('aspectRatio')
-            return next
-          })
+        if (manualEnabled) {
+          clearManualGeometryTracking(elementContext)
+          if (!sameOwner || !sameSlide) {
+            setExplicitFields(prev => {
+              if (!prev.has('position') && !prev.has('aspectRatio')) return prev
+              const next = new Set(prev)
+              next.delete('position')
+              next.delete('aspectRatio')
+              return next
+            })
+          }
         }
       }
       setStartCol(elementContext.startCol)
@@ -242,7 +339,7 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
       setSelectedAspectRatio('custom')
       setSelectedPositionPreset(null)
     }
-  }, [elementContext, STUDIO_IMAGE_FORM || isManualGeometryEnabled() ? targetElementId : null])
+  }, [clearManualGeometryTracking, currentTargetKey, elementContext, STUDIO_IMAGE_FORM || isManualGeometryEnabled() ? targetElementId : null])
 
   // A generated placeholder becomes an existing image without remounting this
   // form. Move it onto image-aware editing at that transition, while retaining
@@ -255,6 +352,34 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
   }, [panelMode])
 
   const applyAspectRatio = useCallback((preset: typeof ASPECT_RATIO_PRESETS[0]) => {
+    if (isManualGeometryEnabled()) {
+      const liveBox = elementContext
+        ? {
+            start_col: elementContext.startCol,
+            start_row: elementContext.startRow,
+            position_width: elementContext.width,
+            position_height: elementContext.height,
+          }
+        : {
+            start_col: startCol,
+            start_row: startRow,
+            position_width: width,
+            position_height: height,
+          }
+      const fit = fitAspectRatioInBox(preset, liveBox)
+      if (fit) {
+        setStartCol(fit.start_col)
+        setStartRow(fit.start_row)
+        setWidth(fit.position_width)
+        setHeight(fit.position_height)
+      }
+      setSelectedAspectRatio(preset.label)
+      setSelectedPositionPreset(null)
+      updateAspectRatioPreset(preset.label)
+      replaceEditedFields(['position_width', 'position_height'])
+      markExplicit('position', 'aspectRatio')
+      return
+    }
     const fit = scaleToFitAndCenter(preset.ratioW, preset.ratioH)
     setWidth(fit.width)
     setHeight(fit.height)
@@ -263,7 +388,7 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
     setSelectedAspectRatio(preset.label)
     setSelectedPositionPreset(null) // Clear position preset when aspect ratio changes
     markExplicit('position', 'aspectRatio')
-  }, [markExplicit])
+  }, [elementContext, height, markExplicit, replaceEditedFields, startCol, startRow, updateAspectRatioPreset, width])
 
   const applyPositionPreset = useCallback((key: string) => {
     const preset = IMAGE_POSITION_PRESETS[key]
@@ -274,8 +399,12 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
     setHeight(preset.height)
     setSelectedPositionPreset(key)
     setSelectedAspectRatio('custom') // Position preset dimensions may not match any ratio
+    if (isManualGeometryEnabled()) {
+      updateAspectRatioPreset(null)
+      replaceEditedFields(MANUAL_GEOMETRY_ALL_FIELDS)
+    }
     markExplicit('position', 'aspectRatio')
-  }, [markExplicit])
+  }, [markExplicit, replaceEditedFields, updateAspectRatioPreset])
 
   useEffect(() => {
     const selectedStyle = IMAGE_STYLE_GROUPS
@@ -367,7 +496,9 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
 
   const handleSubmit = useCallback(() => {
     const formData = buildFormData()
-    if (isManualGeometryEnabled() && geometryEdited) {
+    const activeEditedFields = orderedManualFields(editedFieldsRef.current)
+    const activeRatioPreset = aspectRatioPresetRef.current
+    if (isManualGeometryEnabled() && geometryEdited && (activeEditedFields.length > 0 || Boolean(activeRatioPreset))) {
       formData.uiManualPosition = {
         start_col: startCol,
         start_row: startRow,
@@ -375,9 +506,22 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
         position_height: height,
         auto_position: false,
       }
+      formData.uiManualGeometry = {
+        targetElementId: targetElementId ?? elementContext?.elementId ?? null,
+        targetSlideIndex: typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : null,
+        openingPosition: openingPositionRef.current ?? {
+          start_col: elementContext?.startCol ?? startCol,
+          start_row: elementContext?.startRow ?? startRow,
+          position_width: elementContext?.width ?? width,
+          position_height: elementContext?.height ?? height,
+          auto_position: false,
+        },
+        editedFields: activeEditedFields,
+        aspectRatioPreset: activeRatioPreset,
+      }
     }
     onSubmit(formData)
-  }, [onSubmit, buildFormData, geometryEdited, startCol, startRow, width, height])
+  }, [onSubmit, buildFormData, geometryEdited, editedFields, aspectRatioPreset, startCol, startRow, width, height, targetElementId, elementContext])
 
   useEffect(() => {
     if (!STUDIO_IMAGE_FORM || !onDraftChange) return
@@ -541,6 +685,7 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
                 aria-pressed={STUDIO_IMAGE_FORM ? selectedAspectRatio === 'custom' : undefined}
                 onClick={() => {
                   setSelectedAspectRatio('custom')
+                  if (isManualGeometryEnabled()) updateAspectRatioPreset(null)
                   markExplicit('aspectRatio')
                 }}
                 className={`px-2 py-1 rounded text-xs font-medium transition-colors ${
@@ -571,6 +716,7 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
             onChange={(_, v) => {
               if (v === 'auto') {
                 if (STUDIO_IMAGE_FORM || isManualGeometryEnabled()) setGeometryEdited(false)
+                if (isManualGeometryEnabled()) clearManualGeometryTracking(elementContext)
                 setStartCol(elementContext?.startCol ?? 2)
                 setStartRow(elementContext?.startRow ?? 4)
                 setWidth(elementContext?.width ?? DEFAULTS.width)
@@ -620,13 +766,13 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
                 <div className="space-y-1">
                   <label className="text-[10px] text-gray-400 dark:text-slate-500" data-studio-image-unit={STUDIO_IMAGE_FORM ? 'grid' : undefined}>Col</label>
                   <input type="number" value={startCol} min={1} max={32} step={0.2} aria-label={STUDIO_IMAGE_FORM ? 'Image column (grid)' : undefined}
-                    onChange={(e) => { setStartCol(Number(e.target.value)); setSelectedPositionPreset(null); markExplicit('position') }}
+                    onChange={(e) => { setStartCol(Number(e.target.value)); setSelectedPositionPreset(null); if (isManualGeometryEnabled()) recordEditedFields('start_col'); markExplicit('position') }}
                     className="w-full px-2 py-1 rounded bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100" />
                 </div>
                 <div className="space-y-1">
                   <label className="text-[10px] text-gray-400 dark:text-slate-500" data-studio-image-unit={STUDIO_IMAGE_FORM ? 'grid' : undefined}>Row</label>
                   <input type="number" value={startRow} min={1} max={18} step={0.2} aria-label={STUDIO_IMAGE_FORM ? 'Image row (grid)' : undefined}
-                    onChange={(e) => { setStartRow(Number(e.target.value)); setSelectedPositionPreset(null); markExplicit('position') }}
+                    onChange={(e) => { setStartRow(Number(e.target.value)); setSelectedPositionPreset(null); if (isManualGeometryEnabled()) recordEditedFields('start_row'); markExplicit('position') }}
                     className="w-full px-2 py-1 rounded bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100" />
                 </div>
               </div>
@@ -638,13 +784,13 @@ export function ImageForm({ onSubmit, registerSubmit, isGenerating, presentation
             <div className="space-y-1">
               <label className="text-[10px] text-gray-400 dark:text-slate-500" data-studio-image-unit={STUDIO_IMAGE_FORM ? 'grid' : undefined}>Width</label>
               <input type="number" value={width} min={0.2} max={32} step={0.2} aria-label={STUDIO_IMAGE_FORM ? 'Image width (grid)' : undefined}
-                onChange={(e) => { setWidth(Number(e.target.value)); setSelectedAspectRatio('custom'); setSelectedPositionPreset(null); markExplicit('position', 'aspectRatio') }}
+                onChange={(e) => { setWidth(Number(e.target.value)); setSelectedAspectRatio('custom'); setSelectedPositionPreset(null); if (isManualGeometryEnabled()) { updateAspectRatioPreset(null); recordEditedFields('position_width') } markExplicit('position', 'aspectRatio') }}
                 className="w-full px-2 py-1 rounded bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100" />
             </div>
             <div className="space-y-1">
               <label className="text-[10px] text-gray-400 dark:text-slate-500" data-studio-image-unit={STUDIO_IMAGE_FORM ? 'grid' : undefined}>Height</label>
               <input type="number" value={height} min={0.2} max={18} step={0.2} aria-label={STUDIO_IMAGE_FORM ? 'Image height (grid)' : undefined}
-                onChange={(e) => { setHeight(Number(e.target.value)); setSelectedAspectRatio('custom'); setSelectedPositionPreset(null); markExplicit('position', 'aspectRatio') }}
+                onChange={(e) => { setHeight(Number(e.target.value)); setSelectedAspectRatio('custom'); setSelectedPositionPreset(null); if (isManualGeometryEnabled()) { updateAspectRatioPreset(null); recordEditedFields('position_height') } markExplicit('position', 'aspectRatio') }}
                 className="w-full px-2 py-1 rounded bg-gray-50 dark:bg-slate-800 border border-gray-300 dark:border-slate-600 text-xs text-gray-900 dark:text-slate-100" />
             </div>
           </div>
