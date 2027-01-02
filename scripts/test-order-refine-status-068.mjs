@@ -800,6 +800,7 @@ await check('068-D1 regression: useStudioComposeJobFailsafe & page.tsx wire onBu
   const lib = loadLib(procEnv)
   const key = lib.composeJobFailsafeKey(SESSION, DECK)
   const storedRecord = {
+    v: 1,
     job_id: 'ref-restored-built',
     kind: 'refine',
     target_visual_index: 1,
