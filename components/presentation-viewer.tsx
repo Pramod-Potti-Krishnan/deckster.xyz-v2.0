@@ -735,6 +735,77 @@ function extractAddedSlideId(result: unknown): string | null {
   return typeof raw === 'string' && raw.trim() ? raw.trim() : null
 }
 
+function resolveSaveStatusEditedBlankSlideIds(
+  eventData: Record<string, unknown>,
+  slides: ReadonlyArray<SlideThumbnail>,
+  expectedNativeCount: number,
+  isOrderStale: boolean = false,
+): { clearAll: boolean; slideIds: string[] } {
+  const clearAllResult = { clearAll: true, slideIds: [] as string[] }
+  const nativeSlides = slides.filter((slide) => !slide.buildPlaceholder)
+  const orderValid = (() => {
+    if (isOrderStale || nativeSlides.length === 0) return false
+    if (expectedNativeCount > 0 && nativeSlides.length !== expectedNativeCount) return false
+    const seenIds = new Set<string>()
+    for (let i = 0; i < nativeSlides.length; i += 1) {
+      const slide = nativeSlides[i]
+      if (typeof slide.actualSlideIndex === 'number' && slide.actualSlideIndex !== i) return false
+      const id = typeof slide.slideId === 'string' ? slide.slideId.trim() : ''
+      if (!id || seenIds.has(id)) return false
+      seenIds.add(id)
+    }
+    return true
+  })()
+
+  const mapIndexToId = (rawIndex: unknown): string | null => {
+    if (!orderValid) return null
+    if (typeof rawIndex !== 'number' || !Number.isSafeInteger(rawIndex) || rawIndex < 0) return null
+    if (rawIndex >= nativeSlides.length) return null
+    const id = typeof nativeSlides[rawIndex]?.slideId === 'string' ? nativeSlides[rawIndex].slideId!.trim() : ''
+    return id || null
+  }
+
+  if (eventData.slides !== undefined) {
+    if (!Array.isArray(eventData.slides)) return clearAllResult
+    if (eventData.slides.length === 0) {
+      const fallbackId = typeof eventData.slideId === 'string' ? eventData.slideId.trim() : ''
+      if (fallbackId) return { clearAll: false, slideIds: [fallbackId] }
+      if (eventData.slideIndex !== undefined && eventData.slideIndex !== null) {
+        const mapped = mapIndexToId(eventData.slideIndex)
+        return mapped ? { clearAll: false, slideIds: [mapped] } : clearAllResult
+      }
+      return clearAllResult
+    }
+    const dedupIndices = new Set<number>()
+    for (const entry of eventData.slides) {
+      if (typeof entry !== 'number' || !Number.isSafeInteger(entry) || entry < 0) {
+        return clearAllResult
+      }
+      dedupIndices.add(entry)
+    }
+    const resolvedIds: string[] = []
+    const seenResolved = new Set<string>()
+    for (const idx of dedupIndices) {
+      const id = mapIndexToId(idx)
+      if (!id) return clearAllResult
+      if (!seenResolved.has(id)) {
+        seenResolved.add(id)
+        resolvedIds.push(id)
+      }
+    }
+    return resolvedIds.length > 0 ? { clearAll: false, slideIds: resolvedIds } : clearAllResult
+  }
+
+  if (typeof eventData.slideId === 'string' && eventData.slideId.trim()) {
+    return { clearAll: false, slideIds: [eventData.slideId.trim()] }
+  }
+  if (eventData.slideIndex !== undefined && eventData.slideIndex !== null) {
+    const mapped = mapIndexToId(eventData.slideIndex)
+    return mapped ? { clearAll: false, slideIds: [mapped] } : clearAllResult
+  }
+  return clearAllResult
+}
+
 function isSessionBlankSlideEligibleForLayoutChange(
   slide: Pick<SlideThumbnail, 'slideId' | 'layout'> | null | undefined,
   trackedIds: ReadonlySet<string>,
@@ -985,6 +1056,8 @@ export function PresentationViewer({
   const [sessionManualBlankSlideIds, setSessionManualBlankSlideIds] = useState<string[]>([])
   const sessionManualBlankSlideIdsRef = useRef<Set<string>>(new Set())
   const slideThumbnailsRef = useRef<SlideThumbnail[]>([])
+  const staleSessionBlankOrderThumbnailsRef = useRef<SlideThumbnail[] | null>(null)
+  const clearSessionManualBlankSlidesForSaveEventRef = useRef<(eventData: Record<string, unknown>) => void>(() => {})
   const recordSessionManualBlankSlideId = useCallback((slideId: string | null | undefined) => {
     if (!safeSlideMenuEnabled) return
     const id = typeof slideId === 'string' ? slideId.trim() : ''
@@ -1802,6 +1875,34 @@ export function PresentationViewer({
   // RAIL-SLIDES-1-MIDBUILD: while a build fills the deck the rail keeps the plan's count (inert rows after the frame's real ones); null with the flag off or no running build.
   const railBuildRows = useMemo(() => railBuildPlan ? railBuildPlaceholders({ rows: slideThumbnails.length, plan: railBuildPlan, thumbnailUrlsBySlide }) : null, [railBuildPlan, slideThumbnails.length, thumbnailUrlsBySlide]) // RAIL-SLIDES-1-MIDBUILD
   slideThumbnailsRef.current = slideThumbnails
+  if (staleSessionBlankOrderThumbnailsRef.current !== null && staleSessionBlankOrderThumbnailsRef.current !== slideThumbnails) {
+    staleSessionBlankOrderThumbnailsRef.current = null
+  }
+  const clearSessionManualBlankSlidesForSaveEvent = useCallback((eventData: Record<string, unknown>) => {
+    if (!safeSlideMenuEnabled || sessionManualBlankSlideIdsRef.current.size === 0) return
+    const currentSlides = slideThumbnailsRef.current
+    const isOrderStale = slideMutationPendingRef.current
+      || (staleSessionBlankOrderThumbnailsRef.current !== null
+        && staleSessionBlankOrderThumbnailsRef.current === currentSlides)
+    const resolution = resolveSaveStatusEditedBlankSlideIds(
+      eventData,
+      currentSlides,
+      slideTotalsRef.current.total,
+      isOrderStale,
+    )
+    if (resolution.clearAll) {
+      clearSessionManualBlankSlideId()
+      return
+    }
+    let changed = false
+    for (const id of resolution.slideIds) {
+      if (sessionManualBlankSlideIdsRef.current.delete(id)) changed = true
+    }
+    if (changed) {
+      setSessionManualBlankSlideIds(Array.from(sessionManualBlankSlideIdsRef.current))
+    }
+  }, [safeSlideMenuEnabled, clearSessionManualBlankSlideId])
+  clearSessionManualBlankSlidesForSaveEventRef.current = clearSessionManualBlankSlidesForSaveEvent
   useEffect(() => {
     if (!safeSlideMenuEnabled) return
     clearSessionManualBlankSlideId()
@@ -3033,13 +3134,24 @@ export function PresentationViewer({
   // Change slide layout handler
   const handleChangeLayout = useCallback(async (slideIndex: number, newLayout: SlideLayoutType) => {
     const safeSlideMenuActive = typeof safeSlideMenuEnabled !== 'undefined' && safeSlideMenuEnabled
-    const targetSlide = safeSlideMenuActive && typeof slideThumbnailsRef !== 'undefined' ? slideThumbnailsRef.current[slideIndex] : undefined
+    const nativeSlides = safeSlideMenuActive && typeof slideThumbnailsRef !== 'undefined'
+      ? slideThumbnailsRef.current.filter((slide) => !slide.buildPlaceholder)
+      : []
+    const targetSlide = safeSlideMenuActive ? nativeSlides[slideIndex] : undefined
     const targetSlideId = typeof targetSlide?.slideId === 'string' ? targetSlide.slideId.trim() : null
     if (safeSlideMenuActive && !isSessionBlankSlideEligibleForLayoutChange(targetSlide, sessionManualBlankSlideIdsRef.current)) {
-      toast({
-        title: 'Refine slide',
-        description: 'Layout change is only allowed on an empty blank slide; use Refine or create a new slide',
-      })
+      const canRefine = typeof onRefineSlide === 'function'
+      toast(
+        canRefine
+          ? {
+              title: 'Refine slide',
+              description: 'Layout change is only allowed on an empty blank slide; use Refine or create a new slide',
+            }
+          : {
+              title: 'Add Slide',
+              description: 'Layout change is only allowed on an empty blank slide',
+            },
+      )
       return
     }
     const mutation = beginStudioNativeSlideMutation('layout change')
@@ -3086,7 +3198,7 @@ export function PresentationViewer({
         variant: 'destructive'
       })
     } finally { mutation.release() }
-  }, [toast, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, surfaceDeckCommandConflict])
+  }, [toast, captureThumbnailInvalidation, studioShell, beginStudioNativeSlideMutation, surfaceDeckCommandConflict, onRefineSlide])
   const replacePicture = useStudioReplacePicture({ enabled: STUDIO_REPLACE_SLIDE_PICTURE_ENABLED && studioShell, deckOpen: Boolean(approvedPresentationUrl && presentationId), viewerReady: viewerIsReady, presenting: isFullscreen, presentationId, frameUrl: approvedPresentationUrl, activeVersion, currentSlide, railSlideId: slideThumbnails[currentSlide - 1]?.slideId ?? null, railSlideTitle: slideThumbnails[currentSlide - 1]?.title ?? null, tabPausedHint: studioTabPausedHint, templateMode: templateModeOn, building: Boolean(isGenerating || studioPartialArtifact || buildMutating), studioBusy: Boolean(studioFormatBusy), composeJobs, mutationPending: isSlideMutationPending, send: sendCommand, getIframe: () => iframeRef.current, begin: beginStudioNativeSlideMutation, isTrustedReply: (event, frame) => VIEWER_ORIGIN !== null && !LAYOUT_URL_CONFIG_ERROR && isTrustedLayoutViewerMessage(event, frame, VIEWER_ORIGIN), afterReplace: () => { reportDeckChange('element'); if (presentationId) onThumbnailInvalidatedRef.current?.(presentationId); slideRailRefreshRef.current() }, onReloadDeck: onReplacePictureReloadDeck }) // REPLACE-PICTURE (NEXT_PUBLIC_STUDIO_REPLACE_SLIDE_PICTURE): the Replace picture action for the slide on screen; off, it reads and sends nothing
 
   // Reorder slides handler
@@ -3127,6 +3239,9 @@ export function PresentationViewer({
           title: 'Slide Moved',
           description: `Slide moved from position ${fromIndex + 1} to ${toIndex + 1}`
         })
+        if (typeof safeSlideMenuEnabled !== 'undefined' && safeSlideMenuEnabled && typeof staleSessionBlankOrderThumbnailsRef !== 'undefined') {
+          staleSessionBlankOrderThumbnailsRef.current = slideThumbnailsRef.current
+        }
 
         notesV2MoveOp?.succeeded()
         debugLog(`↕️ Moved slide ${fromIndex + 1} → ${toIndex + 1}`)
@@ -4495,10 +4610,8 @@ export function PresentationViewer({
         // STUDIO-COMP3-CALL-TILE: save ends
         if (CHAT_ELEMENT_EDIT_ENABLED) publishViewerSaveEvent({ status, hasPendingChanges: typeof event.data.hasPendingChanges === 'boolean' ? event.data.hasPendingChanges : null }) // CHAT-ELEMENT-EDIT: the ack an element edit from chat waits for (Layout's saveStatusChanged); flag off: nothing
         if (status !== 'saved') {
-          if (typeof event.data.slideId === 'string' && event.data.slideId.trim()) {
-            clearSessionManualBlankSlideIdRef.current(event.data.slideId)
-          } else {
-            clearCurrentSessionManualBlankSlideRef.current(typeof event.data.slideIndex === 'number' ? event.data.slideIndex : null)
+          if (safeSlideMenuEnabled) {
+            clearSessionManualBlankSlidesForSaveEventRef.current(event.data as Record<string, unknown>)
           }
           if (!studioArrangeOwnsSaveStatus(status)) // STUDIO-ARRANGE: Layout's "unsaved" for the selection's own Arrange command (it arrives before the answer) does not retire the selection
           if (studioShell) viewerInteractionIntentRef.current += 1
