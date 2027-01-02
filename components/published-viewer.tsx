@@ -41,6 +41,13 @@ import { CompanionQaHelper } from '@/components/publish/companion-qa-helper'
 
 const STUDIO_PUBLISHED = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
 const STUDIO_STOCK_ONLY_ENABLED = process.env.NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED === 'true'
+const STUDIO_SILENT_PUBLISH_ENABLED = (() => {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true'
+  } catch {
+    return false
+  }
+})()
 
 type PublishedDownloadFormat = 'pdf' | 'pptx'
 
@@ -186,9 +193,9 @@ export function PublishedViewer({
   const [manifestReceipt, setManifestReceipt] = useState<{
     owner: typeof narrationOwner; manifest: NarrationManifest
   } | null>(null)
-  const manifest = manifestReceipt?.owner === narrationOwner ? manifestReceipt.manifest : null
+  const manifest = !STUDIO_SILENT_PUBLISH_ENABLED && manifestReceipt?.owner === narrationOwner ? manifestReceipt.manifest : null
   const [presentingOwner, setPresentingOwner] = useState<typeof narrationOwner | null>(null)
-  const presenting = presentingOwner === narrationOwner
+  const presenting = !STUDIO_SILENT_PUBLISH_ENABLED && presentingOwner === narrationOwner
   // Reveal deep link for a cited slide, 0-based (`#/2` is slide 3).
   const [slideNavigation, setSlideNavigation] = useState<{
     owner: typeof narrationOwner; hash: string
@@ -361,7 +368,7 @@ export function PublishedViewer({
   // Ask once whether this deck can narrate. A 404 is the ordinary answer for a
   // deck with narration off, so it is not treated as an error.
   useEffect(() => {
-    if (!layoutBaseUrl) return
+    if (STUDIO_SILENT_PUBLISH_ENABLED || !layoutBaseUrl) return
     let cancelled = false
     const isCurrent = () => !cancelled && narrationOwnerRef.current === narrationOwner
     ;(async () => {
@@ -475,7 +482,7 @@ export function PublishedViewer({
               offering both invited the reading that one of them is a passive
               watch. A deck with narration presents; a deck without one still
               goes fullscreen, which is what presenting meant before. */}
-          {viewerUrl && manifest && !presenting ? (
+          {!STUDIO_SILENT_PUBLISH_ENABLED && viewerUrl && manifest && !presenting ? (
             <button
               onClick={() => {
                 setPresentingOwner(narrationOwner)
@@ -615,7 +622,7 @@ export function PublishedViewer({
             <p className="font-semibold">Slides are unavailable in this environment</p>
             {layoutConfigurationError && <p className="text-sm opacity-80">{layoutConfigurationError}</p>}
           </div>}
-          {viewerUrl && presenting && manifest && (
+          {!STUDIO_SILENT_PUBLISH_ENABLED && viewerUrl && presenting && manifest && (
             <PublishedPresenter
               slug={slug}
               manifest={manifest}

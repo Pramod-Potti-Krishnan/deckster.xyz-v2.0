@@ -29,6 +29,21 @@ import { requireApprovedUser } from '@/lib/api-hardening'
 
 export const dynamic = 'force-dynamic';
 
+function isStudioSilentPublishEnabled(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function silentPublishClosedResponse(): NextResponse {
+  return NextResponse.json(
+    { error: 'Not found' },
+    { status: 404, headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
 /**
  * The preview line every voice reads.
  *
@@ -68,6 +83,7 @@ export async function GET(
   _request: NextRequest,
   { params }: { params: Promise<{ voiceId: string }> }
 ) {
+  if (isStudioSilentPublishEnabled()) return silentPublishClosedResponse();
   // STUDIO_API_HARDENING_V1_ENABLED (server, default off): approved users only, read from the DB. Off, this returns null and nothing changes.
   const notApproved = await requireApprovedUser()
   if (notApproved) return notApproved

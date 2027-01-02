@@ -23,6 +23,21 @@ import { mediaStoreStatus } from '@/lib/narration/media-store';
 
 export const dynamic = 'force-dynamic';
 
+function isStudioSilentPublishEnabled(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function silentPublishClosedResponse(): NextResponse {
+  return NextResponse.json(
+    { error: 'Not found' },
+    { status: 404, headers: { 'Cache-Control': 'no-store' } }
+  );
+}
+
 /** The catalogue as the picker needs it: our ids and the measured numbers, and
  *  no vendor model strings — those are ours to change, not the client's to
  *  depend on. */
@@ -54,6 +69,7 @@ async function requireOwnedSession(sessionId: string | null) {
 }
 
 export async function GET(request: NextRequest) {
+  if (isStudioSilentPublishEnabled()) return silentPublishClosedResponse();
   try {
     const owned = await requireOwnedSession(new URL(request.url).searchParams.get('sessionId'));
     if ('error' in owned) return owned.error;
@@ -83,6 +99,7 @@ export async function GET(request: NextRequest) {
 }
 
 export async function PATCH(request: NextRequest) {
+  if (isStudioSilentPublishEnabled()) return silentPublishClosedResponse();
   try {
     let body: Record<string, unknown>;
     try {

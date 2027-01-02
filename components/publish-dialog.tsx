@@ -55,6 +55,13 @@ import './studio-publish.css'
 
 const STUDIO_PUBLISH = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
 const STUDIO_STOCK_ONLY_ENABLED = process.env.NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED === 'true'
+const STUDIO_SILENT_PUBLISH_ENABLED = (() => {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true'
+  } catch {
+    return false
+  }
+})()
 // PASS2-PK-FOUR #1 (NEXT_PUBLIC_STUDIO_TOP_BAR_V2, default off): the Publish trigger carries the mockup's globe icon. Off: as before.
 const STUDIO_TOP_BAR_GLOBE = STUDIO_PUBLISH && STUDIO_TOP_BAR_V2_ENABLED
 
@@ -577,20 +584,20 @@ export function PublishDialog({
   const managementEligibilityRef = React.useRef({
     owner: managementOwner,
     qa: { available: record?.qaEnabled === true, occurrence: {} },
-    voice: { available: record?.narrationEnabled === true, occurrence: {} },
+    voice: { available: !STUDIO_SILENT_PUBLISH_ENABLED && record?.narrationEnabled === true, occurrence: {} },
   })
   if (managementEligibilityRef.current.owner !== managementOwner) {
     managementEligibilityRef.current = {
       owner: managementOwner,
       qa: { available: record?.qaEnabled === true, occurrence: {} },
-      voice: { available: record?.narrationEnabled === true, occurrence: {} },
+      voice: { available: !STUDIO_SILENT_PUBLISH_ENABLED && record?.narrationEnabled === true, occurrence: {} },
     }
   } else {
     if (managementEligibilityRef.current.qa.available !== (record?.qaEnabled === true)) {
       managementEligibilityRef.current.qa = { available: record?.qaEnabled === true, occurrence: {} }
     }
-    if (managementEligibilityRef.current.voice.available !== (record?.narrationEnabled === true)) {
-      managementEligibilityRef.current.voice = { available: record?.narrationEnabled === true, occurrence: {} }
+    if (managementEligibilityRef.current.voice.available !== (!STUDIO_SILENT_PUBLISH_ENABLED && record?.narrationEnabled === true)) {
+      managementEligibilityRef.current.voice = { available: !STUDIO_SILENT_PUBLISH_ENABLED && record?.narrationEnabled === true, occurrence: {} }
     }
   }
   const qaOccurrence = managementEligibilityRef.current.qa.occurrence
@@ -611,7 +618,7 @@ export function PublishDialog({
   const handleManagementTabChange = useCallback((value: string) => {
     const targetOccurrence = value === 'qa' ? qaOccurrence : value === 'voice' ? voiceOccurrence : null
     if (!STUDIO_PUBLISH || !open || managementOwnerRef.current !== managementOwner
-      || !['sharing', 'qa', 'voice', 'viewer'].includes(value)
+      || !(STUDIO_SILENT_PUBLISH_ENABLED ? ['sharing', 'qa', 'viewer'] : ['sharing', 'qa', 'voice', 'viewer']).includes(value)
       || !isManagementToolCurrent(managementTab.lastSettings, managementTab.toolOccurrence)
       || !isManagementToolCurrent(value, targetOccurrence)) return
     setManagementTabState(previous => {
@@ -643,18 +650,23 @@ export function PublishDialog({
    * because the audio did would be false.
    */
   const runWizard = useCallback(async (choices: WizardChoices) => {
-    const steps: WizardStepResult[] = [
-      { label: 'Publishing the deck', status: 'running' },
-      { label: 'Applying your settings', status: 'pending' },
-      {
-        label: 'Writing the script',
-        status: choices.narrationEnabled && choices.writeScript ? 'pending' : 'skipped',
-      },
-      {
-        label: 'Recording the narration',
-        status: choices.narrationEnabled && choices.recordNarration ? 'pending' : 'skipped',
-      },
-    ]
+    const steps: WizardStepResult[] = STUDIO_SILENT_PUBLISH_ENABLED
+      ? [
+          { label: 'Publishing the deck', status: 'running' },
+          { label: 'Applying your settings', status: 'pending' },
+        ]
+      : [
+          { label: 'Publishing the deck', status: 'running' },
+          { label: 'Applying your settings', status: 'pending' },
+          {
+            label: 'Writing the script',
+            status: choices.narrationEnabled && choices.writeScript ? 'pending' : 'skipped',
+          },
+          {
+            label: 'Recording the narration',
+            status: choices.narrationEnabled && choices.recordNarration ? 'pending' : 'skipped',
+          },
+        ]
     const update = (i: number, patch: Partial<WizardStepResult>) => {
       steps[i] = { ...steps[i], ...patch }
       setWizardProgress([...steps])
@@ -712,19 +724,27 @@ export function PublishDialog({
       const settings = await fetch(`/api/publish/${deck.slug}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          qaEnabled: choices.qaEnabled,
-          qaAutoAnswer: choices.qaAutoAnswer,
-          narrationEnabled: choices.narrationEnabled,
-          narrationBudgetMinutes: choices.narrationBudgetMinutes,
-          qaReserveMinutes: choices.qaReserveMinutes,
-        }),
+        body: JSON.stringify(
+          STUDIO_SILENT_PUBLISH_ENABLED
+            ? {
+                qaEnabled: choices.qaEnabled,
+                qaAutoAnswer: choices.qaAutoAnswer,
+                narrationEnabled: false,
+              }
+            : {
+                qaEnabled: choices.qaEnabled,
+                qaAutoAnswer: choices.qaAutoAnswer,
+                narrationEnabled: choices.narrationEnabled,
+                narrationBudgetMinutes: choices.narrationBudgetMinutes,
+                qaReserveMinutes: choices.qaReserveMinutes,
+              }
+        ),
       })
       const settled = await settings.json().catch(() => ({}))
       if (settings.ok && settled?.deck) setRecord(settled.deck)
       update(1, settings.ok ? { status: 'done' } : { status: 'failed', detail: settled?.error })
 
-      if (steps[2].status === 'pending') {
+      if (!STUDIO_SILENT_PUBLISH_ENABLED && steps[2]?.status === 'pending') {
         update(2, { status: 'running' })
         const script = await fetch('/api/narration/script', {
           method: 'POST',
@@ -743,7 +763,7 @@ export function PublishDialog({
         )
       }
 
-      if (STUDIO_P2_PUBLISH && steps[3].status === 'pending') {
+      if (!STUDIO_SILENT_PUBLISH_ENABLED && STUDIO_P2_PUBLISH && steps[3]?.status === 'pending') {
         // NEXT_PUBLIC_STUDIO_P2_PUBLISH: recording starts only if the price, checked against the script just written, is not above what was ticked.
         // The estimate mode generates nothing and charges nothing.
         const priced = await fetch('/api/narration/render', {
@@ -755,7 +775,7 @@ export function PublishDialog({
         if (!verdict.proceed) update(3, { status: 'skipped', detail: verdict.detail })
       }
 
-      if (steps[3].status === 'pending') {
+      if (!STUDIO_SILENT_PUBLISH_ENABLED && steps[3]?.status === 'pending') {
         update(3, { status: 'running' })
         const render = await fetch('/api/narration/render', {
           method: 'POST',
@@ -1117,7 +1137,7 @@ export function PublishDialog({
   const liveSettingsTabs = record ? (
     <Tabs defaultValue="sharing" className="w-full studio-publish-management"
       {...(STUDIO_PUBLISH ? { value: managementTab.active, onValueChange: handleManagementTabChange } : {})}>
-      <TabsList className="grid w-full grid-cols-3" aria-label="Published deck settings">
+      <TabsList className={STUDIO_SILENT_PUBLISH_ENABLED ? 'grid w-full grid-cols-2' : 'grid w-full grid-cols-3'} aria-label="Published deck settings">
         <TabsTrigger value="sharing">Sharing</TabsTrigger>
         {/* Disabled rather than hidden when the master switch is off: a tab that
             vanishes reads as a missing feature, while a dimmed one reads as a
@@ -1134,20 +1154,22 @@ export function PublishDialog({
             />
           )}
         </TabsTrigger>
-        <TabsTrigger value="voice" aria-describedby={STUDIO_PUBLISH && !record.narrationEnabled ? 'publish-feature-help' : undefined} disabled={!record.narrationEnabled} title={!record.narrationEnabled ? 'Turn on narration in Sharing to choose a voice' : undefined}>
-          Voice
-          {STUDIO_PUBLISH && !record.narrationEnabled && <span className="studio-publish-off">Off</span>}
-          {record.narrationEnabled && (
-            <span
-              aria-label="on"
-              className="ml-1.5 h-1.5 w-1.5 rounded-full bg-emerald-500"
-            />
-          )}
-        </TabsTrigger>
+        {!STUDIO_SILENT_PUBLISH_ENABLED && (
+          <TabsTrigger value="voice" aria-describedby={STUDIO_PUBLISH && !record.narrationEnabled ? 'publish-feature-help' : undefined} disabled={!record.narrationEnabled} title={!record.narrationEnabled ? 'Turn on narration in Sharing to choose a voice' : undefined}>
+            Voice
+            {STUDIO_PUBLISH && !record.narrationEnabled && <span className="studio-publish-off">Off</span>}
+            {record.narrationEnabled && (
+              <span
+                aria-label="on"
+                className="ml-1.5 h-1.5 w-1.5 rounded-full bg-emerald-500"
+              />
+            )}
+          </TabsTrigger>
+        )}
         {STUDIO_PUBLISH && <TabsTrigger value="viewer" data-studio-publish-viewer-tab="true">Viewer page</TabsTrigger>}
       </TabsList>
-      {STUDIO_PUBLISH && (!record.qaEnabled || !record.narrationEnabled) && (
-        <p id="publish-feature-help" className="studio-publish-tab-hint">Turn on {!record.qaEnabled && !record.narrationEnabled ? 'questions or narration' : !record.qaEnabled ? 'questions' : 'narration'} in Sharing to open its settings.</p>
+      {STUDIO_PUBLISH && (STUDIO_SILENT_PUBLISH_ENABLED ? !record.qaEnabled : (!record.qaEnabled || !record.narrationEnabled)) && (
+        <p id="publish-feature-help" className="studio-publish-tab-hint">Turn on {STUDIO_SILENT_PUBLISH_ENABLED ? 'questions' : (!record.qaEnabled && !record.narrationEnabled ? 'questions or narration' : !record.qaEnabled ? 'questions' : 'narration')} in Sharing to open its settings.</p>
       )}
       <TabsContent value="sharing" className="mt-4 space-y-5 studio-publish-sharing"
         {...(STUDIO_PUBLISH ? {
@@ -1176,20 +1198,22 @@ export function PublishDialog({
         } : {})}>
         <PublishQaSettings record={record} onRecordChange={setRecord} disabled={busy} />
       </TabsContent>
-      <TabsContent value="voice" className="mt-4 studio-publish-voice">
-        <NarrationVoicePicker
-          sessionId={sessionId}
-          slideCount={slideCount ?? null}
-          slug={record.slug}
-          hasBudget={Boolean(record.narrationBudgetMinutes)}
-        />
-        {!STUDIO_STOCK_ONLY_ENABLED && STUDIO_COMP3_FLOATING_TILE_ENABLED && (
-          <PublishCompanionOptInSwitches
-            deckKey={record.slug || sessionId}
-            disabled={busy}
+      {!STUDIO_SILENT_PUBLISH_ENABLED && (
+        <TabsContent value="voice" className="mt-4 studio-publish-voice">
+          <NarrationVoicePicker
+            sessionId={sessionId}
+            slideCount={slideCount ?? null}
+            slug={record.slug}
+            hasBudget={Boolean(record.narrationBudgetMinutes)}
           />
-        )}
-      </TabsContent>
+          {!STUDIO_STOCK_ONLY_ENABLED && STUDIO_COMP3_FLOATING_TILE_ENABLED && (
+            <PublishCompanionOptInSwitches
+              deckKey={record.slug || sessionId}
+              disabled={busy}
+            />
+          )}
+        </TabsContent>
+      )}
       {STUDIO_PUBLISH && <TabsContent value="viewer" className="mt-4">
         <StudioPublishViewerSummary record={record} sessionId={sessionId} isLoading={isLoading} loadError={loadError} staleness={staleness} {...(STUDIO_P2_PUBLISH ? { deckPreview } : {})} />
       </TabsContent>}
@@ -1474,7 +1498,7 @@ export function PublishDialog({
                 <span><Globe size={13} />{STUDIO_P2_PUBLISH ? audienceCopy(record!.visibility)?.title ?? record!.visibility : VISIBILITY_LABELS[record!.visibility as PublishVisibility]?.label ?? record!.visibility}</span>
                 <span>Downloads: {[record!.allowPdf && 'PDF', record!.allowPptx && 'PowerPoint'].filter(Boolean).join(', ') || 'off'}</span>
                 {STUDIO_P2_PUBLISH ? <span>{questionsFact(record!.qaEnabled, p2Facts.questions)}</span> : <span>Questions: {record!.qaEnabled ? 'on' : 'off'}</span>}
-                {STUDIO_P2_PUBLISH ? <span>{narrationFact(record!.narrationEnabled, p2Facts.narration)}</span> : <span>Narration: {record!.narrationEnabled ? 'on' : 'off'}</span>}
+                {!STUDIO_SILENT_PUBLISH_ENABLED && (STUDIO_P2_PUBLISH ? <span>{narrationFact(record!.narrationEnabled, p2Facts.narration)}</span> : <span>Narration: {record!.narrationEnabled ? 'on' : 'off'}</span>)}
               </div>
             )}
             {STUDIO_PUBLISH && freshnessNotice}

@@ -25,6 +25,14 @@ import { isLegacyCorpusStatus, type QaCorpusBuildClaim } from '@/lib/publish/qa-
 import { isQaBackendConfigured } from '@/lib/publish/qa';
 import { resolveAuthoritativeSlotPresentationId } from '@/lib/studio-deck-bindings'; // PL-70 B3a
 
+function isStudioSilentPublishEnabled(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === 'true';
+  } catch {
+    return false;
+  }
+}
+
 /**
  * POST /api/publish
  * Publish (or republish) the final deck of a session.
@@ -204,6 +212,7 @@ export async function POST(req: NextRequest) {
     const title = chatSession.title || 'Untitled presentation';
     const passcodeHash =
       passcode === undefined ? undefined : passcode.length > 0 ? hashPasscode(passcode) : null;
+    const silentPublish = isStudioSilentPublishEnabled();
 
     let record: PublishedDeck | null = null;
     // true only when the previously-live snapshot is confirmed gone
@@ -264,6 +273,7 @@ export async function POST(req: NextRequest) {
           ...(passcodeHash !== undefined ? { passcodeHash } : {}),
           ...(allowPdf !== undefined ? { allowPdf } : {}),
           ...(allowPptx !== undefined ? { allowPptx } : {}),
+          ...(silentPublish ? { narrationEnabled: false } : {}),
         },
       });
       if (swap.count === 0) {
@@ -343,6 +353,7 @@ export async function POST(req: NextRequest) {
             qaCorpusVersion: null,
             ...(allowPdf !== undefined ? { allowPdf } : {}),
             ...(allowPptx !== undefined ? { allowPptx } : {}),
+            ...(silentPublish ? { narrationEnabled: false } : {}),
           },
         });
       } catch (error: any) {

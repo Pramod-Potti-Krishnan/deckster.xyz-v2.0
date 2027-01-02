@@ -39,6 +39,13 @@ import {
 
 const STUDIO_STOCK_ONLY_ENABLED =
   process.env.NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED === "true"
+const STUDIO_SILENT_PUBLISH_ENABLED = (() => {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_SILENT_PUBLISH_ENABLED === "true"
+  } catch {
+    return false
+  }
+})()
 
 const NO_HUMAN_PROFILES: readonly ProfileCompanionBase[] = []
 const HUMAN_PROFILES: readonly ProfileCompanionBase[] = RELEASED_HUMAN_COMPANION_IDS.map((id) => {
@@ -198,6 +205,10 @@ function ProfileCompanionsInner({
 
   const handlePreview = useCallback(
     (card: ProfileCompanionCard) => {
+      if (STUDIO_SILENT_PUBLISH_ENABLED) {
+        stopPreview()
+        return
+      }
       if (previewingId === card.id) {
         stopPreview()
         return
@@ -447,7 +458,7 @@ function ProfileCompanionsInner({
                   <a href="/studio/avatar-pilot" className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg border border-border bg-background px-3 py-2 text-sm font-medium text-foreground transition-colors hover:bg-muted">
                     Preview motion
                   </a>
-                ) : <button
+                ) : !STUDIO_SILENT_PUBLISH_ENABLED ? <button
                   type="button"
                   data-companion-preview={card.id}
                   onClick={() => handlePreview(card)}
@@ -465,7 +476,7 @@ function ProfileCompanionsInner({
                       Preview
                     </>
                   )}
-                </button>}
+                </button> : null}
 
                 {!card.isPrimary && (
                   <button
