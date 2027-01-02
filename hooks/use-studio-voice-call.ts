@@ -15,7 +15,7 @@ import type { VoiceCallQuestionSheetProps } from '@/components/builder/voice-cal
 import { useStudioCompanionSession } from '@/hooks/use-studio-companion' // CHAT-V2-FIX-K (PK-2012-P slice K, F10; NEXT_PUBLIC_STUDIO_CHAT_V2 with the Studio shell, default off): the conversation's companion
 import { checkMayaCallAvailability, isMayaVideoCallTarget, type MayaCallAvailability } from '@/lib/avatar-pilot-call'
 import { checkHumanCallAvailability, HUMAN_CALL_CAST, isHumanCallClientHost, isHumanCallId } from '@/lib/studio-human-call'
-import { isLockableSession, studioCompanionStore } from '@/lib/studio-companion'
+import { isLockableSession, studioCompanionStore, studioStockOnlyOn } from '@/lib/studio-companion'
 
 export interface UseStudioVoiceCallOptions {
   /** The Studio shell (the call needs the flag too, read here). Off: nothing is loaded, listened to, timed or asked for. */
@@ -135,7 +135,7 @@ export function useStudioVoiceCall(options: UseStudioVoiceCallOptions): StudioVo
   // MY-COMPANIONS (NEXT_PUBLIC_STUDIO_MY_COMPANIONS, default off: none of this runs): once, after mount, the owner's own companions are asked for and only those whose pack answers are kept (one that does not never reaches
   // MY-COMPANIONS the switch: the call stays on the cast, and the player still falls back to the pack's portrait, then Felix); the device's remembered character is read again with them on offer (one that is gone: the default).
   useEffect(() => { // MY-COMPANIONS
-    if (!enabled || !STUDIO_MY_COMPANIONS_ENABLED) return // MY-COMPANIONS
+    if (!enabled || !STUDIO_MY_COMPANIONS_ENABLED || studioStockOnlyOn()) return // MY-COMPANIONS
     let cancelled = false // MY-COMPANIONS
     const get = typeof window !== 'undefined' && typeof window.fetch === 'function' ? window.fetch.bind(window) : null // MY-COMPANIONS: the page's own fetch, handed to the lib (the requests are the lib's)
     void reachableCompanions(get).then(found => { // MY-COMPANIONS

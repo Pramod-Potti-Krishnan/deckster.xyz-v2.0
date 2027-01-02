@@ -54,6 +54,7 @@ import { PublishCompanionOptInSwitches } from '@/components/publish/floating-pre
 import './studio-publish.css'
 
 const STUDIO_PUBLISH = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+const STUDIO_STOCK_ONLY_ENABLED = process.env.NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED === 'true'
 // PASS2-PK-FOUR #1 (NEXT_PUBLIC_STUDIO_TOP_BAR_V2, default off): the Publish trigger carries the mockup's globe icon. Off: as before.
 const STUDIO_TOP_BAR_GLOBE = STUDIO_PUBLISH && STUDIO_TOP_BAR_V2_ENABLED
 
@@ -1182,7 +1183,7 @@ export function PublishDialog({
           slug={record.slug}
           hasBudget={Boolean(record.narrationBudgetMinutes)}
         />
-        {STUDIO_COMP3_FLOATING_TILE_ENABLED && (
+        {!STUDIO_STOCK_ONLY_ENABLED && STUDIO_COMP3_FLOATING_TILE_ENABLED && (
           <PublishCompanionOptInSwitches
             deckKey={record.slug || sessionId}
             disabled={busy}

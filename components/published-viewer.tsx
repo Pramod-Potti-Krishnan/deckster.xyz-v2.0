@@ -40,6 +40,7 @@ import { STUDIO_COMP4_HELPER_QA_ENABLED, shouldUseCompanionQaHelper } from '@/li
 import { CompanionQaHelper } from '@/components/publish/companion-qa-helper'
 
 const STUDIO_PUBLISHED = process.env.NEXT_PUBLIC_STUDIO_V4_SHELL === 'true'
+const STUDIO_STOCK_ONLY_ENABLED = process.env.NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED === 'true'
 
 type PublishedDownloadFormat = 'pdf' | 'pptx'
 
@@ -625,7 +626,7 @@ export function PublishedViewer({
               }}
             />
           )}
-          {STUDIO_COMP3_FLOATING_TILE_ENABLED && (
+          {!STUDIO_STOCK_ONLY_ENABLED && STUDIO_COMP3_FLOATING_TILE_ENABLED && (
             <FloatingPresenterTile
               deckKey={slug}
               qaOpen={qaOpen}
@@ -637,7 +638,7 @@ export function PublishedViewer({
 
         {/* Hidden in fullscreen: presenting is the one moment the deck should
             own the whole screen. */}
-        {qaAvailable && !isFullscreen && (STUDIO_COMP4_HELPER_QA_ENABLED && shouldUseCompanionQaHelper(STUDIO_COMP4_HELPER_QA_ENABLED, qaEnabled, slug) ? (
+        {qaAvailable && !isFullscreen && (!STUDIO_STOCK_ONLY_ENABLED && STUDIO_COMP4_HELPER_QA_ENABLED && shouldUseCompanionQaHelper(STUDIO_COMP4_HELPER_QA_ENABLED, qaEnabled, slug) ? (
           <CompanionQaHelper
             slug={slug}
             groundedQaEnabled={qaEnabled}
