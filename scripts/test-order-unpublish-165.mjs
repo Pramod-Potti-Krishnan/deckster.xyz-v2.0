@@ -2393,6 +2393,7 @@ await section('10. studio-165-unpublish-strip.mjs restores ALL 5 product files b
     stripUnpublish165Later,
   } = await import('./studio-165-unpublish-strip.mjs')
   const { LATER_CHANGE_FILES, LATER_STRIPS } = await import('./studio-later-changes.mjs')
+  const { stripAccountGuards167Later } = await import('./studio-167-account-guards-strip.mjs')
 
   assert.equal(UNPUBLISH_165_BASE_COMMIT, COMMIT_1_BASE)
   assert.equal(stripUnpublish165Later.stripFirst, true)
@@ -2405,7 +2406,7 @@ await section('10. studio-165-unpublish-strip.mjs restores ALL 5 product files b
   assert.ok(LATER_STRIPS.includes(stripUnpublish165Later), 'LATER_STRIPS includes stripUnpublish165Later')
 
   for (const rel of UNPUBLISH_165_PRODUCT_FILES) {
-    const cur = read(rel)
+    const cur = stripAccountGuards167Later(rel, read(rel))
     const base = git('show', `${COMMIT_1_BASE}:${rel}`)
     const peeled = stripUnpublish165(rel, cur)
     assert.equal(peeled, base, `${rel}: stripUnpublish165 recovers ${COMMIT_1_BASE.slice(0, 8)} byte-for-byte`)

@@ -10,6 +10,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth-options';
+import { requireApprovedUser } from '@/lib/api-hardening';
+import { isStudioAccountGuardsEnabled } from '@/lib/studio-account-guards';
 import { prisma } from '@/lib/prisma';
 import { getSessionVoiceId, setSessionVoiceId } from '@/lib/narration/voice-store';
 import {
@@ -70,6 +72,10 @@ async function requireOwnedSession(sessionId: string | null) {
 
 export async function GET(request: NextRequest) {
   if (isStudioSilentPublishEnabled()) return silentPublishClosedResponse();
+  if (isStudioAccountGuardsEnabled()) {
+    const notApproved = await requireApprovedUser();
+    if (notApproved) return notApproved;
+  }
   try {
     const owned = await requireOwnedSession(new URL(request.url).searchParams.get('sessionId'));
     if ('error' in owned) return owned.error;
@@ -100,6 +106,10 @@ export async function GET(request: NextRequest) {
 
 export async function PATCH(request: NextRequest) {
   if (isStudioSilentPublishEnabled()) return silentPublishClosedResponse();
+  if (isStudioAccountGuardsEnabled()) {
+    const notApproved = await requireApprovedUser();
+    if (notApproved) return notApproved;
+  }
   try {
     let body: Record<string, unknown>;
     try {

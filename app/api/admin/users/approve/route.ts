@@ -4,13 +4,14 @@ import { authOptions } from '@/lib/auth-options';
 import { prisma } from '@/lib/prisma';
 import { isAdminEmail } from '@/lib/api-hardening-core';
 import { requireApprovedUser } from '@/lib/api-hardening';
+import { isStudioAccountGuardsEnabled } from '@/lib/studio-account-guards';
 
 export async function POST(request: NextRequest) {
   try {
     // Check authentication
     const session = await getServerSession(authOptions);
 
-    if (!session || !session.user) {
+    if (!session || !session.user || (isStudioAccountGuardsEnabled() && (typeof session.user.id !== 'string' || !session.user.id.trim()))) {
       return NextResponse.json(
         { error: 'Unauthorized' },
         { status: 401 }
@@ -40,6 +41,21 @@ export async function POST(request: NextRequest) {
         { error: 'Invalid request body' },
         { status: 400 }
       );
+    }
+
+    if (isStudioAccountGuardsEnabled()) {
+      if (typeof userId !== 'string' || !userId.trim()) {
+        return NextResponse.json(
+          { error: 'Invalid request body' },
+          { status: 400 }
+        );
+      }
+      if (approved === false && userId.trim() === session.user.id.trim()) {
+        return NextResponse.json(
+          { error: 'Invalid request body' },
+          { status: 400 }
+        );
+      }
     }
 
     // Update user approval status

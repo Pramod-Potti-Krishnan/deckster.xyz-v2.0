@@ -429,12 +429,11 @@ await check('C3-03: BOTH admin pages (app/admin/users/page.tsx & components/admi
 
   // 2. Check Studio P2 admin page (components/admin/studio-p2-admin.tsx)
   const p2Reply = {
-    rows,
     info: { page: 1, limit: 25, total: 2, pageCount: 1, from: 1, to: 2 },
     extra: { total: 2, pending: 0, approved: 2 },
   }
-  // useAdminList calls useState 5 times (ask, reply, outcome, refreshing, notice) + StudioP2AdminUsers calls useState 2 times (query, busyId)
-  const p2States = [{ filter: 'approved', q: '', page: 1 }, p2Reply, 'ready', false, null, '', null]
+  // useAdminList calls useState 7 times (load, rows, reply, ask, refreshing, moving, notice) + StudioP2AdminUsers calls useState 2 times (query, busyId)
+  const p2States = ['ready', rows, p2Reply, { page: 1, filter: 'approved', q: '' }, false, false, null, '', null]
   let p2StateIdx = 0
   const p2React = {
     ...React,
@@ -559,7 +558,7 @@ await check('C3-02: PATCH publish/[slug], POST publish/[slug]/rotate, GET & PATC
     { rel: 'app/api/knowledge-graph/subscribe/route.ts', method: 'POST', call: (m) => m.POST() },
     { rel: 'app/api/knowledge-graph/graph/route.ts', method: 'GET', call: (m) => m.GET({ nextUrl: new URL('https://deckster.test/api/knowledge-graph/graph') }) },
     { rel: 'app/api/knowledge-graph/nodes/[nodeId]/route.ts', method: 'GET', call: (m) => m.GET({}, { params: Promise.resolve({ nodeId: 'n1' }) }) },
-    { rel: 'app/api/knowledge-graph/search/route.ts', method: 'GET', call: (m) => m.GET({ nextUrl: new URL('https://deckster.test/api/knowledge-graph/search?q=x') }) },
+    { rel: 'app/api/knowledge-graph/search/route.ts', method: 'POST', call: (m) => m.POST({ json: async () => ({ query: 'x' }) }) },
     { rel: 'app/api/knowledge-graph/backfill/route.ts', method: 'POST', call: (m) => m.POST({ json: async () => ({}) }) },
     { rel: 'app/api/knowledge-graph/query/route.ts', method: 'POST', call: (m) => m.POST({ json: async () => ({ query: 'x' }) }) },
     { rel: 'app/api/knowledge-graph/stats/route.ts', method: 'GET', call: (m) => m.GET() },
@@ -690,9 +689,14 @@ await check('C3-02: PATCH publish/[slug], POST publish/[slug]/rotate, GET & PATC
           parkClosingOrphanSnapshot: async () => {},
           settleClosingOrphanSnapshot: async () => {},
           withSessionRowLock: async (_id, fn) => fn(),
-          revokePublishedDeck: async () => {
+          revokePublishedDeck: async ({ deck }) => {
             revokedCalls += 1
-            return { ok: true, revoked: true, snapshotDeleted: true, cleanupError: null, cleanupPending: false }
+            return {
+              ok: true,
+              deck: { ...deck, revokedAt: new Date(), visibility: 'public', allowPdf: false, allowPptx: false, qaEnabled: false, narrationEnabled: false, viewCount: 0, publishedAt: new Date(), updatedAt: new Date(), createdAt: new Date() },
+              snapshotDeleted: true,
+              remainingStale: 0,
+            }
           },
         },
       },

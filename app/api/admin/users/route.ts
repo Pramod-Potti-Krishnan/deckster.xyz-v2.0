@@ -5,6 +5,7 @@ import { prisma } from '@/lib/prisma';
 import { isAdminEmail } from '@/lib/api-hardening-core';
 import { studioP2AdminOn, studioP2AdminPageWindow, studioP2AdminUsersQuery, studioP2AdminUsersWhere } from '@/lib/studio-p2-admin';
 import { requireApprovedUser } from '@/lib/api-hardening';
+import { isStudioAccountGuardsEnabled, markSelfAdminUsers } from '@/lib/studio-account-guards';
 
 export async function GET(request: NextRequest) {
   try {
@@ -65,7 +66,7 @@ export async function GET(request: NextRequest) {
         take: window.take,
       });
       return NextResponse.json({
-        users: pageOfUsers,
+        users: isStudioAccountGuardsEnabled() ? markSelfAdminUsers(pageOfUsers, session.user.id) : pageOfUsers,
         page: window.page,
         limit: window.take,
         total: matching,
@@ -93,7 +94,9 @@ export async function GET(request: NextRequest) {
       ],
     });
 
-    return NextResponse.json({ users });
+    return NextResponse.json({
+      users: isStudioAccountGuardsEnabled() ? markSelfAdminUsers(users, session.user.id) : users,
+    });
   } catch (error) {
     console.error('Error fetching users:', error);
     return NextResponse.json(

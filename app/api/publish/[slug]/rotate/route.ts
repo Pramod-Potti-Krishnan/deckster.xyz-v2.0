@@ -3,6 +3,8 @@ import { ServiceUrlConfigError } from '@/lib/service-url'
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth-options';
+import { requireApprovedUser } from '@/lib/api-hardening';
+import { isStudioAccountGuardsEnabled } from '@/lib/studio-account-guards';
 import { prisma } from '@/lib/prisma';
 import { generateSlug } from '@/lib/publish/slug';
 import {
@@ -34,6 +36,11 @@ export async function POST(
   { params }: { params: Promise<{ slug: string }> }
 ) {
   try {
+    if (isStudioAccountGuardsEnabled()) {
+      const notApproved = await requireApprovedUser();
+      if (notApproved) return notApproved;
+    }
+
     // Await params (Next.js 15 requirement)
     const { slug } = await params;
 

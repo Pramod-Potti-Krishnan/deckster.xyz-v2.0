@@ -208,6 +208,7 @@ export interface StudioP2AdminUser {
   approvedAt: string | null
   createdAt: string
   tier: string
+  isSelf?: boolean
 }
 
 export function studioP2AdminUserCounts(users: readonly { approved: boolean }[]) {

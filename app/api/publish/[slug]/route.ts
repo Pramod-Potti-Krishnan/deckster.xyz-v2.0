@@ -4,6 +4,8 @@ import { after } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth-options';
 import { passcodeLengthPlausible } from '@/lib/api-hardening-core';
+import { requireApprovedUser } from '@/lib/api-hardening';
+import { isStudioAccountGuardsEnabled } from '@/lib/studio-account-guards';
 import { prisma } from '@/lib/prisma';
 import { hashPasscode, MIN_PASSCODE_LENGTH } from '@/lib/publish/passcode';
 import {
@@ -51,6 +53,11 @@ export async function PATCH(
   { params }: { params: Promise<{ slug: string }> }
 ) {
   try {
+    if (isStudioAccountGuardsEnabled()) {
+      const notApproved = await requireApprovedUser();
+      if (notApproved) return notApproved;
+    }
+
     // Await params (Next.js 15 requirement)
     const { slug } = await params;
 

@@ -4,6 +4,11 @@ import { authOptions } from "@/lib/auth-options"
 import { prisma } from "@/lib/prisma"
 import { isFirmLogoUploadServerEnabled } from "@/lib/firm-logo" // CARD4-FIRM-LOGO
 import { getUserFirmLogoUrl } from "@/lib/firm-logo-db" // CARD4-FIRM-LOGO
+import {
+  ACCOUNT_EXPORT_SESSION_SELECT,
+  isStudioAccountGuardsEnabled,
+  sanitizeAccountExportSessions,
+} from "@/lib/studio-account-guards"
 
 /**
  * GET /api/account/export
@@ -20,6 +25,7 @@ export async function GET() {
     }
 
     const userId = session.user.id
+    const accountGuardsEnabled = isStudioAccountGuardsEnabled()
 
     const [user, chatSessions, uploadedFiles, subscriptions, payments] =
       await Promise.all([
@@ -35,22 +41,28 @@ export async function GET() {
             updatedAt: true,
           },
         }),
-        prisma.chatSession.findMany({
-          where: { userId },
-          orderBy: { createdAt: "desc" },
-          include: {
-            messages: {
-              orderBy: { timestamp: "asc" },
-              select: {
-                id: true,
-                messageType: true,
-                timestamp: true,
-                userText: true,
-                payload: true,
+        accountGuardsEnabled
+          ? prisma.chatSession.findMany({
+              where: { userId },
+              orderBy: { createdAt: "desc" },
+              select: ACCOUNT_EXPORT_SESSION_SELECT,
+            })
+          : prisma.chatSession.findMany({
+              where: { userId },
+              orderBy: { createdAt: "desc" },
+              include: {
+                messages: {
+                  orderBy: { timestamp: "asc" },
+                  select: {
+                    id: true,
+                    messageType: true,
+                    timestamp: true,
+                    userText: true,
+                    payload: true,
+                  },
+                },
               },
-            },
-          },
-        }),
+            }),
         prisma.uploadedFile.findMany({
           where: { userId },
           select: {
@@ -92,7 +104,7 @@ export async function GET() {
     const bundle = {
       exportedAt: new Date().toISOString(),
       profile: user && firmLogoUrl !== undefined ? { ...user, firmLogoUrl } : user, // CARD4-FIRM-LOGO
-      presentations: chatSessions,
+      presentations: accountGuardsEnabled ? sanitizeAccountExportSessions(chatSessions) : chatSessions,
       uploadedFiles,
       billing: { subscriptions, payments },
     }
@@ -103,6 +115,7 @@ export async function GET() {
       headers: {
         "Content-Type": "application/json",
         "Content-Disposition": `attachment; filename="deckster-export-${date}.json"`,
+        ...(accountGuardsEnabled ? { "Cache-Control": "private, no-store" } : {}),
       },
     })
   } catch (error) {

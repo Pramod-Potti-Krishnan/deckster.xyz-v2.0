@@ -1427,6 +1427,7 @@ await check('10. studio-058-delete-deck-strip.mjs restores ALL 17 modified files
   const { LATER_CHANGE_FILES, LATER_STRIPS } = await import('./studio-later-changes.mjs')
   const { strip088SilentPublish } = await import('./studio-088-silent-publish-strip.mjs')
   const { stripUnpublish165Later } = await import('./studio-165-unpublish-strip.mjs')
+  const { stripAccountGuards167Later } = await import('./studio-167-account-guards-strip.mjs')
 
   assert.equal(CLOSE_DECK_058_BASE_COMMIT, BASE_COMMIT)
   assert.equal(stripCloseDeck058Later.stripFirst, true)
@@ -1439,7 +1440,7 @@ await check('10. studio-058-delete-deck-strip.mjs restores ALL 17 modified files
   assert.ok(LATER_STRIPS.includes(stripCloseDeck058Later), 'LATER_STRIPS includes stripCloseDeck058Later')
 
   for (const rel of CLOSE_DECK_058_PRODUCT_FILES) {
-    const cur = stripUnpublish165Later(rel, read(rel))
+    const cur = stripUnpublish165Later(rel, stripAccountGuards167Later(rel, read(rel)))
     const isPub = rel === 'app/api/publish/route.ts' || rel === 'app/api/publish/[slug]/route.ts'
     const base = git('show', `${BASE_COMMIT}:${rel}`)
     const peeled = stripCloseDeck058(rel, cur)

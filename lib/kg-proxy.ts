@@ -10,6 +10,8 @@ import { authOptions } from '@/lib/auth-options'
 import { prisma } from '@/lib/prisma'
 import { getUserSubscription } from '@/lib/stripe/stripe-utils'
 import { isKgEntitled } from '@/lib/kg-entitlement'
+import { requireApprovedUser } from '@/lib/api-hardening'
+import { isStudioAccountGuardsEnabled } from '@/lib/studio-account-guards'
 import { inspectServiceUrl, requireServiceUrl } from '@/lib/service-url'
 
 const kgUrlCandidates = () => [
@@ -45,6 +47,10 @@ export function getKgBaseUrl(): string {
 export async function requireKgEntitled(): Promise<
   { userId: string; error?: undefined } | { userId?: undefined; error: NextResponse }
 > {
+  if (isStudioAccountGuardsEnabled()) {
+    const notApproved = await requireApprovedUser()
+    if (notApproved) return { error: notApproved }
+  }
   const session = await getServerSession(authOptions)
   if (!session?.user?.id) {
     return { error: NextResponse.json({ error: 'Unauthorized' }, { status: 401 }) }

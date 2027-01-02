@@ -215,9 +215,11 @@ export function StudioP2AdminUsers() {
                       <span className="sa-email">{user.email}</span>
                       <span className="sa-meta">{signedUp && `Signed up ${signedUp}`}{approvedOn && ` · Approved ${approvedOn}`}</span>
                     </div>
-                    <button type="button" className="sa-btn" data-primary={user.approved ? undefined : "true"} data-tone={user.approved ? "danger" : undefined} disabled={busy} aria-busy={busy || undefined} aria-label={`${user.approved ? WORDS.revoke : WORDS.approve} ${user.name || user.email}`} onClick={() => decide(user, !user.approved)}>
-                      {busy ? <RefreshCw className="sa-spinning" aria-hidden="true" /> : user.approved ? <X aria-hidden="true" /> : <Check aria-hidden="true" />}{user.approved ? WORDS.revoke : WORDS.approve}
-                    </button>
+                    {!(user.approved && user.isSelf) && (
+                      <button type="button" className="sa-btn" data-primary={user.approved ? undefined : "true"} data-tone={user.approved ? "danger" : undefined} disabled={busy} aria-busy={busy || undefined} aria-label={`${user.approved ? WORDS.revoke : WORDS.approve} ${user.name || user.email}`} onClick={() => decide(user, !user.approved)}>
+                        {busy ? <RefreshCw className="sa-spinning" aria-hidden="true" /> : user.approved ? <X aria-hidden="true" /> : <Check aria-hidden="true" />}{user.approved ? WORDS.revoke : WORDS.approve}
+                      </button>
+                    )}
                   </li>
                 )
               })}

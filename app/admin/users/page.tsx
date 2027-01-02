@@ -21,6 +21,7 @@ interface User {
   approvedBy: string | null;
   createdAt: string;
   tier: string;
+  isSelf?: boolean;
 }
 
 export default function AdminUsersPage() {
@@ -347,7 +348,7 @@ export default function AdminUsersPage() {
                               </>
                             )}
                           </Button>
-                        ) : (
+                        ) : !user.isSelf ? (
                           <Button
                             size="sm"
                             variant="destructive"
@@ -363,7 +364,7 @@ export default function AdminUsersPage() {
                               </>
                             )}
                           </Button>
-                        )}
+                        ) : null}
                       </div>
                     </div>
                   ))
