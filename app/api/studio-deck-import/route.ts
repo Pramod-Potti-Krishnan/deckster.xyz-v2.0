@@ -5,7 +5,7 @@ import { prisma } from '@/lib/prisma'
 import { requireServiceUrl, ServiceUrlConfigError } from '@/lib/service-url'
 import { requireComposerServiceUrl } from '@/lib/composer-library'
 import { restEntitlementHeaders } from '@/lib/director-rest-entitlement'
-import { isStudioDirectorRestSignAllEnabled, signDirectorEntitlementForVerifiedUser } from '@/lib/studio-director-rest-sign'
+import { isDirectorRestBqClaimEnabled, isStudioDirectorRestSignAllEnabled, signDirectorEntitlementForVerifiedUser } from '@/lib/studio-director-rest-sign'
 import { DECK_IMPORT_START_MAX_BYTES, DECK_IMPORT_WORDS, parseDeckImportStart } from '@/lib/studio-deck-import'
 import { requireApprovedUser } from '@/lib/api-hardening'
 
@@ -34,6 +34,9 @@ export async function POST(req: NextRequest) {
     if (!user) return NextResponse.json({ error: 'Sign in to import a deck.' }, { status: 401 })
     const sessionUserId = (session.user as { id?: string | null }).id
     if (isStudioDirectorRestSignAllEnabled() && typeof sessionUserId === 'string' && sessionUserId && sessionUserId !== user.id) {
+      return NextResponse.json({ error: 'Sign in to import a deck.' }, { status: 401 })
+    }
+    if (isDirectorRestBqClaimEnabled() && typeof sessionUserId === 'string' && sessionUserId && user.id !== sessionUserId) {
       return NextResponse.json({ error: 'Sign in to import a deck.' }, { status: 401 })
     }
     userId = user.id
@@ -86,8 +89,11 @@ export async function POST(req: NextRequest) {
 
   try {
     let entitlement: Record<string, string> = {}
-    if (isStudioDirectorRestSignAllEnabled()) {
-      const signed = signDirectorEntitlementForVerifiedUser(userId, 'POST', '/api/template-ingest/stage/import-reference')
+    if (isStudioDirectorRestSignAllEnabled() || isDirectorRestBqClaimEnabled()) {
+      const bq = isDirectorRestBqClaimEnabled()
+        ? await (await import('@/lib/quota/build-quota-claim')).mintBuildQuotaClaim(userId)
+        : undefined
+      const signed = signDirectorEntitlementForVerifiedUser(userId, 'POST', '/api/template-ingest/stage/import-reference', bq)
       if (!signed.ok) return NextResponse.json({ error: DECK_IMPORT_WORDS.IMPORT_UNAVAILABLE }, { status: signed.status })
       entitlement = signed.headers
     } else if (process.env.NEXT_PUBLIC_STUDIO_DECK_IMPORT === 'true' && process.env.DECKSTER_REST_ENTITLEMENT_HEADER_ENABLED === 'true') {

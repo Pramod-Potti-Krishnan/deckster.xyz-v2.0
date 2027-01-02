@@ -146,6 +146,7 @@ function makeMockRequest({ method = 'POST', url = 'http://localhost/api/wallet/d
   const hMap = new Map(Object.entries(headers).map(([k, v]) => [k.toLowerCase(), String(v)]))
   const rawStr = typeof body === 'string' ? body : body === null || body === undefined ? '' : JSON.stringify(body)
   const rawBuf = Buffer.from(rawStr, 'utf8')
+  let streamConsumed = false
   return {
     method,
     url,
@@ -153,6 +154,20 @@ function makeMockRequest({ method = 'POST', url = 'http://localhost/api/wallet/d
     headers: {
       get: name => hMap.get(String(name).toLowerCase()) ?? null,
       has: name => hMap.has(String(name).toLowerCase()),
+    },
+    body: {
+      getReader() {
+        return {
+          async read() {
+            if (streamConsumed) return { done: true, value: undefined }
+            streamConsumed = true
+            return { done: false, value: new Uint8Array(rawBuf) }
+          },
+          async cancel() {
+            streamConsumed = true
+          },
+        }
+      },
     },
     async json() {
       return JSON.parse(rawStr)
@@ -288,6 +303,21 @@ function makeTransactionalDb({ users = [], sessions = [], transactions = [], dbT
           for (const k of Object.keys(select)) if (select[k]) out[k] = s[k]
           return out
         },
+        async findFirst({ where, select }) {
+          state.queries.push(['chatSession.findFirst', where])
+          await tick()
+          if (state.dbThrows) throw new Error('db down')
+          for (const s of state.sessions.values()) {
+            if (where.id !== undefined && s.id !== where.id) continue
+            if (where.userId !== undefined && s.userId !== where.userId) continue
+            if (where.status?.not !== undefined && s.status === where.status.not) continue
+            if (!select) return { ...s }
+            const out = {}
+            for (const k of Object.keys(select)) if (select[k]) out[k] = s[k]
+            return out
+          }
+          return null
+        },
       },
       walletTransaction: {
         async findUnique({ where, select }) {
@@ -403,6 +433,9 @@ function createWorld({
       }
       if (spec === '@/lib/stripe/stripe-utils') return { getUserSubscription: async () => null }
       if (spec.startsWith('@/')) return load(spec.slice(2))
+      if (spec.startsWith('./') || spec.startsWith('../')) {
+        return load(path.posix.normalize(path.posix.join(path.posix.dirname(resolvedRel), spec)))
+      }
       throw new Error(`Unexpected require(${JSON.stringify(spec)}) in ${resolvedRel}`)
     }
     const sandbox = {
@@ -410,6 +443,9 @@ function createWorld({
       exports: mod.exports,
       require: localRequire,
       Buffer,
+      Uint8Array,
+      TextEncoder,
+      TextDecoder,
       URL,
       URLSearchParams,
       Date: FixedDate,
@@ -1033,6 +1069,7 @@ async function checkLiveBqRestAndWsRefresh() {
       console: { log: () => {}, warn: () => {}, error: () => {} },
       debugLog: () => {},
       isStudioQuotaScreensOn: usage.isStudioQuotaScreensOn,
+      announceQuotaRefusal: usage.announceQuotaRefusal,
       walletPrecheckAllows: (f = mockFetch, opts) => usage.walletPrecheckAllows(f, opts),
       STUDIO_KNOWLEDGE_SEARCH_ON: false,
       STUDIO_RESEARCHER_OWNER_PROOF: false,
@@ -1313,17 +1350,25 @@ async function checkServerTurnReceiptsAndRace() {
     assert.equal(db.state.transactions.length, 0, 'browser CANNOT debit wallet under SERVER_TURN_RECEIPTS_ENABLED=true')
     assert.equal(db.state.users.get(USER_A).walletBalanceCents, 100)
 
-    // Browser POSTs non-wide messageId -> 409 missing_turn_receipt without ledger write!
+    // Browser POSTs non-wide (old short) messageId -> goes by quota alone (200, NO 409, ZERO ledger write!) (CA2-2525 §D.3)
     const rBadId = await debitRoute.POST(makeMockRequest({ body: { messageId: 'short-client-id', refreshOnly: true } }))
-    assert.equal(rBadId.status, 409, 'non-wide browser messageId rejected 409')
+    assert.equal(rBadId.status, 200, 'old short non-wide browser messageId goes by quota alone (no 409)')
+    const bBadId = await rBadId.json()
+    assert.equal(bBadId.blocked, false)
+    assert.equal(bBadId.receiptRequired, false)
+    assert.equal(db.state.transactions.length, 0, 'non-wide browser refresh writes zero ledger rows')
 
-    // Precheck with missing receipt messageId (including plain Request without nextUrl & whitespace-only param) -> 409!
+    // Precheck with missing wide receipt messageId (including plain Request without nextUrl) -> 409!
     const pMissing = await precheckRoute.GET(makeMockRequest({ method: 'GET', url: `http://localhost/api/wallet/precheck?messageId=${WIDE_ID_1}` }))
-    assert.equal(pMissing.status, 409, 'precheck blocks on missing server receipt')
+    assert.equal(pMissing.status, 409, 'precheck blocks on missing server receipt for wide ID')
     assert.equal((await pMissing.json()).code, 'missing_turn_receipt')
+    const pPlainMissing = await precheckRoute.GET({ url: `http://localhost/api/wallet/precheck?messageId=${WIDE_ID_1}` })
+    assert.equal(pPlainMissing.status, 409, 'precheck blocks on missing wide receipt on plain Request without nextUrl')
+    assert.equal((await pPlainMissing.json()).code, 'missing_turn_receipt')
+    // Blank / non-wide messageId -> goes by quota alone (200, NO 409!) (CA2-2525 §D.3)
     const pBlank = await precheckRoute.GET({ url: 'http://localhost/api/wallet/precheck?messageId=%20%20' })
-    assert.equal(pBlank.status, 409, 'precheck blocks on whitespace-only messageId on plain Request')
-    assert.equal((await pBlank.json()).code, 'missing_turn_receipt')
+    assert.equal(pBlank.status, 200, 'precheck goes by quota alone on blank/non-wide messageId')
+    assert.deepEqual(await pBlank.json(), { ok: true, checked: true })
 
     // Now Director posts the signed server receipt -> 200!
     const rServer = await debitRoute.POST(makeSignedReceiptReq({ userId: USER_A, sessionId: SESSION_A, messageId: WIDE_ID_1, tokens: 1000 }))
@@ -1485,6 +1530,786 @@ async function checkStripAndMutants() {
   assert.equal(readHead('lib/director-rest-entitlement.ts'), readBase('lib/director-rest-entitlement.ts'), 'lib/director-rest-entitlement.ts blob preserved untouched')
 }
 
+// -----------------------------------------------------------------------------
+// Check 7: CHIEF CA2-2525 §D Studio fixes (§D.1–§D.5)
+// -----------------------------------------------------------------------------
+async function checkChiefCa22525SectionD() {
+  const failures = []
+  const sub = async (id, fn) => {
+    try {
+      await fn()
+    } catch (err) {
+      failures.push(`${id}: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  // §D.1 — 0-token turns must not lock the chat (remember token_usage message ID ONLY if turn > 0 tokens)
+  await sub('§D.1', async () => {
+    const hookSrc = readHead('hooks/use-deckster-websocket-v2.ts')
+    const hookAst = ts.createSourceFile('hook.ts', hookSrc, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+    const findNode = pred => {
+      let found = null
+      const walk = n => {
+        if (found) return
+        if (pred(n)) { found = n; return }
+        ts.forEachChild(n, walk)
+      }
+      walk(hookAst)
+      return found
+    }
+    const receiptHelper = findNode(n => ts.isFunctionDeclaration(n) && n.name?.getText(hookAst) === 'isStudioServerTurnReceiptsClientOn')
+    const trackedHelper = findNode(n => ts.isFunctionDeclaration(n) && n.name?.getText(hookAst) === 'trackedTurnReceiptMessageId')
+    const wideReDecl = findNode(n => ts.isVariableStatement(n) && n.getText(hookAst).includes('WIDE_TOKEN_USAGE_MESSAGE_ID_RE'))
+    const tokenUsageCase = findNode(n => ts.isCaseClause(n) && n.expression.getText(hookAst) === "'token_usage'")
+    assert.ok(receiptHelper && tokenUsageCase, 'WS hook has token_usage handler and receipts flag helper')
+
+    const caseBodySrc = tokenUsageCase.statements.map(s => s.getText(hookAst)).join('\n')
+    const runnerSrc = [
+      wideReDecl ? wideReDecl.getText(hookAst) : '',
+      receiptHelper.getText(hookAst),
+      trackedHelper ? trackedHelper.getText(hookAst) : '',
+      `globalThis.handleTokenUsage = function(message) {`,
+      `  const newState = {};`,
+      `  switch ('token_usage') { case 'token_usage': ${caseBodySrc} }`,
+      `  return { newState, tracked: lastTokenUsageMessageIdRef.current };`,
+      `};`,
+    ].join('\n')
+    const compiled = transpile(runnerSrc, 'd1-token-usage.ts')
+    const lastTokenUsageMessageIdRef = { current: null }
+    const ctx = {
+      process: { env: { NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'true' } },
+      lastTokenUsageMessageIdRef,
+      Number,
+      RegExp,
+      debugLog: () => {},
+    }
+    vm.runInNewContext(compiled, ctx)
+
+    // 0-token turn MUST NOT be remembered!
+    ctx.handleTokenUsage({
+      message_id: WIDE_ID_1,
+      payload: { turn: { total_tokens: 0 }, session: { total_tokens: 0 }, coverage: 'full', action_type: 'clarify' },
+    })
+    assert.equal(lastTokenUsageMessageIdRef.current, null, '0-token turn must NOT be remembered in lastTokenUsageMessageIdRef')
+
+    // Missing/negative/NaN turn tokens MUST NOT be remembered!
+    ctx.handleTokenUsage({
+      message_id: WIDE_ID_1,
+      payload: { turn: { total_tokens: -5 }, session: { total_tokens: 0 }, coverage: 'full', action_type: null },
+    })
+    assert.equal(lastTokenUsageMessageIdRef.current, null, 'negative-token turn must NOT be remembered')
+    ctx.handleTokenUsage({
+      message_id: WIDE_ID_1,
+      payload: { turn: {}, session: { total_tokens: 0 }, coverage: 'full', action_type: null },
+    })
+    assert.equal(lastTokenUsageMessageIdRef.current, null, 'missing total_tokens turn must NOT be remembered')
+
+    // Paid turn (> 0 tokens, wide ID) IS remembered!
+    ctx.handleTokenUsage({
+      message_id: WIDE_ID_2,
+      payload: { turn: { total_tokens: 1500 }, session: { total_tokens: 1500 }, coverage: 'full', action_type: 'build' },
+    })
+    assert.equal(lastTokenUsageMessageIdRef.current, WIDE_ID_2, '>0-token wide turn IS remembered')
+
+    // Subsequent 0-token turn MUST NOT overwrite previously landed paid turn ID!
+    ctx.handleTokenUsage({
+      message_id: WIDE_ID_3,
+      payload: { turn: { total_tokens: 0 }, session: { total_tokens: 1500 }, coverage: 'full', action_type: 'status' },
+    })
+    assert.equal(lastTokenUsageMessageIdRef.current, WIDE_ID_2, 'subsequent 0-token turn must NOT overwrite tracked wide ID')
+
+    // Old short non-wide ID even with > 0 tokens MUST NOT be remembered (§D.3)!
+    lastTokenUsageMessageIdRef.current = null
+    ctx.handleTokenUsage({
+      message_id: 'msg_1234abcd',
+      payload: { turn: { total_tokens: 1200 }, session: { total_tokens: 2700 }, coverage: 'full', action_type: 'build' },
+    })
+    assert.equal(lastTokenUsageMessageIdRef.current, null, 'old short non-wide ID must NOT be remembered in lastTokenUsageMessageIdRef')
+
+    // restoreMessages must NOT restore a 0-token or old short ID into lastTokenUsageMessageIdRef!
+    assert.equal(
+      hookSrc.includes('lastTokenUsageMessageIdRef.current = (sessionState as any).tokenUsageMessageId || null'),
+      false,
+      'restoreMessages must gate restored tokenUsageMessageId on >0 tokens & wide ID',
+    )
+  })
+
+  // §D.2 — Missing receipt escape (re-ask precheck/quota on next send BEFORE blocking, clear if landed, still block if missing)
+  await sub('§D.2', async () => {
+    const quotaSnapshot = {
+      tier: 'starter', tierLabel: 'Starter',
+      caps: { monthlyCents: 2000, weeklyCents: 500, dailyCents: 250 },
+      spent: { dailyCents: 0, weeklyCents: 0, monthlyCents: 10 },
+      remainingPct: { daily: 0.995, weekly: 0.995, monthly: 0.995 },
+      flags: { dailyNear: false, dailyAt: false, weeklyNear: false, weeklyAt: false, monthlyNear: false, monthlyAt: false },
+      walletBalanceCents: 100,
+      resetAt: { daily: '2026-12-01T00:00:00.000Z', weekly: '2026-12-01T00:00:00.000Z', monthly: '2026-12-01T00:00:00.000Z' },
+      totals: { monthTokens: 10_000, monthSpendCents: 10, lifetimeTokens: 10_000, lifetimeSpendCents: 10 },
+    }
+    const cappedSnapshot = {
+      ...quotaSnapshot,
+      spent: { dailyCents: 0, weeklyCents: 0, monthlyCents: 2000 },
+      remainingPct: { daily: 0, weekly: 0, monthly: 0 },
+      flags: { ...quotaSnapshot.flags, monthlyAt: true },
+      walletBalanceCents: 0,
+    }
+    const makeReactHarness = () => {
+      const slots = []
+      const effects = []
+      let cursor = 0
+      return {
+        reset: () => { cursor = 0 },
+        flush: async () => { while (effects.length) { effects.shift()(); await settle(5) } },
+        api: {
+          useState(init) {
+            const i = cursor++
+            if (!(i in slots)) slots[i] = { val: typeof init === 'function' ? init() : init }
+            return [slots[i].val, next => { slots[i].val = typeof next === 'function' ? next(slots[i].val) : next }]
+          },
+          useRef(init) { const i = cursor++; return slots[i] ||= { current: init } },
+          useCallback: fn => fn,
+          useEffect(fn, deps) {
+            const i = cursor++
+            const prev = slots[i]
+            if (!prev || !deps || deps.some((d, idx) => d !== prev.deps[idx])) {
+              slots[i] = { deps }
+              effects.push(fn)
+            }
+          },
+        },
+      }
+    }
+
+    const fetchLog = []
+    let precheckReply = { ok: false, status: 409, json: async () => ({ code: 'missing_turn_receipt', ok: false, checked: true, blocked: true }) }
+    let debitReply = { ok: false, status: 409, json: async () => ({ code: 'missing_turn_receipt', receiptFound: false, blocked: true }) }
+    const reactH = makeReactHarness()
+    const envOn = {
+      NEXT_PUBLIC_STUDIO_QUOTA_SCREENS: 'true',
+      NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'true',
+      NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'true',
+    }
+    const wQuota = createWorld({
+      env: envOn,
+      externals: {
+        react: reactH.api,
+        'next-auth/react': { useSession: () => ({ data: { user: { id: USER_A } } }) },
+      },
+      globals: {
+        fetch: async (url, init) => {
+          fetchLog.push({ url, init })
+          if (String(url).startsWith('/api/usage/quota')) return { ok: true, status: 200, json: async () => quotaSnapshot }
+          if (String(url).startsWith('/api/wallet/debit')) return debitReply
+          if (String(url).startsWith('/api/wallet/precheck')) return precheckReply
+          throw new Error(`unexpected fetch ${url}`)
+        },
+      },
+    })
+    const { useQuota } = wQuota.load('hooks/use-quota')
+    const usagePayload = {
+      turn: { total_tokens: 1000, tokens_in: 500, tokens_out: 500, cached_tokens_in: 0, reasoning_tokens: 0, per_stage: [] },
+      session: { total_tokens: 1000, tokens_in: 500, tokens_out: 500, cached_tokens_in: 0, reasoning_tokens: 0, per_stage: [] },
+      coverage: 'full',
+      action_type: 'build',
+    }
+
+    // Step 1: initial refresh fails 409 -> missingReceipt=true & capped=true
+    reactH.reset()
+    let qState = useQuota(usagePayload, WIDE_ID_1)
+    await reactH.flush()
+    reactH.reset()
+    qState = useQuota(usagePayload, WIDE_ID_1)
+    assert.equal(qState.missingReceipt, true, 'initial 409 sets missingReceipt=true')
+    assert.equal(qState.capped, true)
+    assert.equal(typeof qState.recheckMissingReceipt, 'function', 'useQuota exposes recheckMissingReceipt escape hatch when receipts flag ON')
+
+    // Execute REAL handleSendMessage + preflightDirectorTurn from app/builder/page.tsx AST!
+    const pageSrc = readHead('app/builder/page.tsx')
+    const pageAst = ts.createSourceFile('page.tsx', pageSrc, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+    const findPageVar = name => {
+      let found = null
+      const walk = n => {
+        if (found) return
+        if (ts.isVariableDeclaration(n) && n.name.getText(pageAst) === name) { found = n; return }
+        ts.forEachChild(n, walk)
+      }
+      walk(pageAst)
+      return found
+    }
+    const pfDecl = findPageVar('preflightDirectorTurn')
+    const sendDecl = findPageVar('handleSendMessage')
+    assert.ok(pfDecl && sendDecl, 'page.tsx defines preflightDirectorTurn & handleSendMessage')
+    const pageExecJs = transpile(
+      `globalThis.preflightDirectorTurn = ${pfDecl.initializer.arguments[0].getText(pageAst)};\n` +
+      `globalThis.handleSendMessage = ${sendDecl.initializer.arguments[0].getText(pageAst)};`,
+      'd2-page-send.ts',
+    )
+
+    const runPageSend = async ({ quotaObj, draft = 'Refine slide 2', transport = async () => true, env = envOn }) => {
+      const toasts = []
+      const announced = []
+      const sentTexts = []
+      let currentDraft = draft
+      const listeners = new Map()
+      const fakeWindow = {
+        addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn) },
+        removeEventListener(type, fn) { listeners.get(type)?.delete(fn) },
+        dispatchEvent(ev) {
+          announced.push({ type: ev.type, detail: ev.detail })
+          for (const fn of listeners.get(ev.type) ?? []) fn(ev)
+          return true
+        },
+      }
+      class FakeCustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail } }
+      const usageW = createWorld({ env, globals: { window: fakeWindow, CustomEvent: FakeCustomEvent } })
+      const usageMod = usageW.load('lib/studio-billing-usage')
+      const bqMod = createWorld({ env }).load('lib/quota/build-quota')
+      const ctx = {
+        process: { env },
+        window: fakeWindow,
+        CustomEvent: FakeCustomEvent,
+        Date,
+        Boolean,
+        Promise,
+        setTimeout,
+        clearTimeout,
+        crypto: { randomUUID: () => 'uuid-test-1' },
+        console: { log: () => {}, warn: () => {}, error: () => {} },
+        user: { id: USER_A },
+        oneLiveTabSuperseded: false,
+        SUPERSEDED_NOTICE_TITLE: 'Paused',
+        SUPERSEDED_NOTICE_DETAIL: 'Paused',
+        session: {
+          isLoadingSession: false,
+          isResumedSession: false,
+          setIsResumedSession: () => {},
+          markStudioUserIntent: () => {},
+          userMessageIdsRef: { current: new Set() },
+          setUserMessages: () => {},
+          hasTitleFromUserMessageRef: { current: true },
+          hasTitleFromPresentationRef: { current: true },
+        },
+        awaitingDirectorReply: false,
+        isExecutingSendRef: { current: false },
+        questionSubmissionPendingRef: { current: false },
+        pendingActionInput: null,
+        pendingActionIntentRef: { current: { action: null, revision: 0 } },
+        setPendingActionInput: () => {},
+        questionSubmissionScopeRef: { current: { active: true, generation: 1, sessionId: SESSION_A, userId: USER_A } },
+        currentSessionId: SESSION_A,
+        wsSessionId: SESSION_A,
+        inputMessage: currentDraft,
+        setInputMessage: next => { currentDraft = typeof next === 'function' ? next(currentDraft) : next },
+        uploadedFiles: [],
+        isAttachedUpload: () => false,
+        snapshotAttachedUploads: () => [],
+        removeFile: () => {},
+        STUDIO_AGENT_MODE_ENABLED: false,
+        voiceOriginatedSend: () => false,
+        agentVoiceModeRef: { current: null },
+        agentBuildModeRef: { current: null },
+        thinkingLevelRef: { current: null },
+        gdriveLinkedIdsRef: { current: null },
+        STUDIO_APP_TEXT_MARK_ENABLED: false,
+        appTextForSend: () => undefined,
+        appTextSent: () => {},
+        activeTemplate: null,
+        isGeneratingFinal: false,
+        setIsGeneratingFinal: () => {},
+        setTemplateReuseAwaitingInput: () => {},
+        isTemplateGenerationReady: () => true,
+        templateGenerationUnavailableReason: () => '',
+        quota: quotaObj,
+        isBuildBlockedByQuota: bqMod.isBuildBlockedByQuota,
+        announceQuotaRefusal: usageMod.announceQuotaRefusal,
+        QUOTA_REFUSAL_EVENT: usageMod.QUOTA_REFUSAL_EVENT,
+        setTopUpReason: () => {},
+        setTopUpOpen: () => {},
+        toast: t => { toasts.push(t) },
+        STUDIO_BLOCKED_SEND_FEEDBACK_ENABLED: false,
+        setBlockedSendNotice: () => {},
+        nextBlockedSendNotice: (_p, c) => c,
+        quotaBlockedSendNotice: c => c,
+        uploadBlockedSendNotice: c => c,
+        templateBlockedSendNotice: c => c,
+        blankPresentationId: null,
+        presentationId: null,
+        effectivePresentationId: null,
+        effectivePresentationUrl: null,
+        templateModeOn: false,
+        directorWorkflowState: 'strawman',
+        isBlankPresentation: false,
+        activeVersion: 'strawman',
+        shouldInspectManualDeckBeforeBuild: () => false,
+        pendingManualDeckBuild: null,
+        manualDeckInspectionInFlightRef: { current: false },
+        isReady: true,
+        connecting: false,
+        connect: () => {},
+        studioChatV2On: () => false,
+        chatV2MidC: { notSent: () => {} },
+        isUnsavedSession: false,
+        persistence: null,
+        researchEnabled: false,
+        webSearchEnabled: false,
+        extendedGenerationEnabled: false,
+        canUseKnowledgeGraph: false,
+        knowledgeGraphEnabled: false,
+        sessionStoreName: null,
+        buildSendOptions: {},
+        sendMessageWhenConnected: async (text, ...rest) => {
+          sentTexts.push(text)
+          return transport(text, usageMod, ...rest)
+        },
+      }
+      vm.runInNewContext(pageExecJs, ctx)
+      await ctx.handleSendMessage()
+      return { toasts, announced, sentTexts, currentDraft }
+    }
+
+    // Step 2: Next send while receipt STILL genuinely missing -> re-asks precheck, stays blocked, shows existing sentence, keeps draft!
+    fetchLog.length = 0
+    const blockedSend = await runPageSend({ quotaObj: qState, draft: 'Refine slide 2' })
+    assert.ok(
+      fetchLog.some(c => c.url === `/api/wallet/precheck?messageId=${WIDE_ID_1}` && c.init?.method === 'GET' && c.init?.cache === 'no-store'),
+      'next send re-asks uncached GET /api/wallet/precheck?messageId=<wide> BEFORE blocking',
+    )
+    assert.equal(blockedSend.sentTexts.length, 0, 'still blocks send when receipt is genuinely missing')
+    assert.equal(blockedSend.currentDraft, 'Refine slide 2', 'keeps user typed text in composer when blocked')
+    assert.ok(
+      blockedSend.toasts.some(t => t.description === 'We could not read your usage just now.'),
+      'uses exact existing sentence on missing_turn_receipt',
+    )
+    reactH.reset()
+    qState = useQuota(usagePayload, WIDE_ID_1)
+    assert.equal(qState.missingReceipt, true, 'missingReceipt remains true while still missing')
+
+    // Step 3: Receipt has since arrived -> precheck now returns 200 { ok: true, checked: true } -> clears missingReceipt & sends!
+    fetchLog.length = 0
+    precheckReply = { ok: true, status: 200, json: async () => ({ ok: true, checked: true }) }
+    const unblockedSend = await runPageSend({ quotaObj: qState, draft: 'Refine slide 2' })
+    assert.ok(
+      fetchLog.some(c => c.url === `/api/wallet/precheck?messageId=${WIDE_ID_1}`),
+      'next send re-asks precheck before blocking',
+    )
+    assert.deepEqual(unblockedSend.sentTexts, ['Refine slide 2'], 'send proceeds once receipt arrived and precheck succeeds')
+    assert.equal(unblockedSend.currentDraft, '', 'composer clears only after successful send')
+    reactH.reset()
+    qState = useQuota(usagePayload, WIDE_ID_1)
+    assert.equal(qState.missingReceipt, false, 'missingReceipt CLEARED once receipt arrived and precheck succeeded')
+    assert.equal(qState.capped, false, 'capped CLEARED once receipt arrived and quota allows')
+
+    // Step 4: Receipt arrived AND user is now over cap (402 wallet_capped) -> clears missingReceipt, blocks on cap, keeps draft!
+    reactH.reset()
+    const usage2 = { ...usagePayload, turn: { ...usagePayload.turn, total_tokens: 2000 } }
+    qState = useQuota(usage2, WIDE_ID_2)
+    await reactH.flush()
+    reactH.reset()
+    qState = useQuota(usage2, WIDE_ID_2)
+    assert.equal(qState.missingReceipt, true)
+    precheckReply = { ok: false, status: 402, json: async () => ({ code: 'wallet_capped', ok: false, checked: true, capped: true, quota: cappedSnapshot }) }
+    const cappedSend = await runPageSend({ quotaObj: qState, draft: 'Keep my draft' })
+    assert.equal(cappedSend.sentTexts.length, 0, '402 wallet_capped blocks send')
+    assert.equal(cappedSend.currentDraft, 'Keep my draft', 'keeps typed text on 402 wallet_capped')
+    assert.ok(cappedSend.announced.some(e => e.detail?.code === 'wallet_capped'), 'announces wallet_capped')
+    reactH.reset()
+    qState = useQuota(usage2, WIDE_ID_2)
+    assert.equal(qState.missingReceipt, false, '402 clears missingReceipt since receipt was found')
+    assert.equal(qState.capped, true, 'capped remains true on 402')
+  })
+
+  // §D.3 — Old short non-wide numbers (go by quota alone; NO 409 on old short IDs; require wide form for missing_turn_receipt)
+  await sub('§D.3', async () => {
+    const serverEnv = {
+      WALLET_DEBIT_SOURCE: 'flat_strict',
+      STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'true',
+      SERVER_TURN_RECEIPTS_ENABLED: 'true',
+      SERVER_TURN_RECEIPTS_SECRET: RECEIPT_SECRET,
+    }
+    // Within quota (1999/2000): old short ID -> 200 (NO 409!)
+    const dbOk = makeTransactionalDb({
+      users: [{ id: USER_A, tier: 'starter', walletBalanceCents: 0 }],
+      sessions: [{ id: SESSION_A, userId: USER_A }],
+      transactions: [{ userId: USER_A, reason: 'token_usage', amountCents: 1999, tokens: 1_999_000, sourceRef: `token_usage:${WIDE_ID_1}` }],
+    })
+    const wOk = createWorld({ env: serverEnv, db: dbOk, session: { user: { id: USER_A } } })
+    const pShortOk = await wOk.load('app/api/wallet/precheck/route').GET(
+      makeMockRequest({ method: 'GET', url: 'http://localhost/api/wallet/precheck?messageId=msg_1234abcd' }),
+    )
+    assert.equal(pShortOk.status, 200, 'old short ID within quota returns 200 (NO 409!)')
+    assert.deepEqual(await pShortOk.json(), { ok: true, checked: true })
+
+    // Over quota (2000/2000, $0 reserve): old short ID -> 402 wallet_capped (goes by quota alone, NO 409!)
+    const dbCap = makeTransactionalDb({
+      users: [{ id: USER_A, tier: 'starter', walletBalanceCents: 0 }],
+      sessions: [{ id: SESSION_A, userId: USER_A }],
+      transactions: [{ userId: USER_A, reason: 'token_usage', amountCents: 2000, tokens: 2_000_000, sourceRef: `token_usage:${WIDE_ID_1}` }],
+    })
+    const wCap = createWorld({ env: serverEnv, db: dbCap, session: { user: { id: USER_A } } })
+    const pShortCap = await wCap.load('app/api/wallet/precheck/route').GET(
+      makeMockRequest({ method: 'GET', url: 'http://localhost/api/wallet/precheck?messageId=msg_1234abcd' }),
+    )
+    assert.equal(pShortCap.status, 402, 'old short ID over quota returns 402 wallet_capped (goes by quota alone)')
+    assert.equal((await pShortCap.json()).code, 'wallet_capped')
+
+    // Browser POST /api/wallet/debit with old short ID -> 200 (NO 409, zero ledger write!)
+    const dShortOk = await wOk.load('app/api/wallet/debit/route').POST(
+      makeMockRequest({ body: { messageId: 'msg_1234abcd', refreshOnly: true } }),
+    )
+    assert.equal(dShortOk.status, 200, 'browser refresh-only with old short ID returns 200 (NO 409!)')
+    const dShortBody = await dShortOk.json()
+    assert.equal(dShortBody.blocked, false)
+    assert.equal(dShortBody.capped, false)
+    assert.equal(dbOk.state.transactions.length, 1, 'no extra ledger write')
+
+    const dShortCap = await wCap.load('app/api/wallet/debit/route').POST(
+      makeMockRequest({ body: { messageId: 'msg_1234abcd', refreshOnly: true } }),
+    )
+    assert.equal(dShortCap.status, 200, 'browser refresh-only with old short ID over cap returns 200 with capped=true')
+    assert.equal((await dShortCap.json()).capped, true)
+
+    // Wide ID without receipt STILL enforces 409 missing_turn_receipt!
+    const pWideMissing = await wOk.load('app/api/wallet/precheck/route').GET(
+      makeMockRequest({ method: 'GET', url: `http://localhost/api/wallet/precheck?messageId=${WIDE_ID_2}` }),
+    )
+    assert.equal(pWideMissing.status, 409, 'wide ID without receipt still returns 409 missing_turn_receipt')
+    assert.equal((await pWideMissing.json()).code, 'missing_turn_receipt')
+
+    // Client walletPrecheckAllows strips old short ID (does NOT send ?messageId=msg_1234abcd)
+    const seenUrls = []
+    const wCli = createWorld({ env: { NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'true', NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'true' } })
+    const allowed = await wCli.load('lib/studio-billing-usage').walletPrecheckAllows(
+      async url => { seenUrls.push(url); return { status: 200, ok: true, json: async () => ({ ok: true, checked: true }) } },
+      { receiptMessageId: 'msg_1234abcd' },
+    )
+    assert.equal(allowed, true)
+    assert.equal(seenUrls[0], '/api/wallet/precheck', 'client walletPrecheckAllows omits non-wide short messageId')
+
+    // Client useQuota with old short ID goes by quota alone (never sets missingReceipt=true, never hits 409)
+    const qCalls = []
+    const slots = [], effects = []
+    let cursor = 0
+    const reactApi = {
+      useState(init) { const i = cursor++; if (!(i in slots)) slots[i] = { val: typeof init === 'function' ? init() : init }; return [slots[i].val, n => { slots[i].val = typeof n === 'function' ? n(slots[i].val) : n }] },
+      useRef(init) { const i = cursor++; return slots[i] ||= { current: init } },
+      useCallback: fn => fn,
+      useEffect(fn, deps) { const i = cursor++; const prev = slots[i]; if (!prev || !deps || deps.some((d, idx) => d !== prev.deps[idx])) { slots[i] = { deps }; effects.push(fn) } },
+    }
+    const wUseQ = createWorld({
+      env: { NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'true', NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'true' },
+      externals: { react: reactApi, 'next-auth/react': { useSession: () => ({ data: { user: { id: USER_A } } }) } },
+      globals: {
+        fetch: async (url, init) => {
+          qCalls.push({ url, init })
+          if (url === '/api/usage/quota') {
+            return {
+              ok: true, status: 200, json: async () => ({
+                tier: 'starter', tierLabel: 'Starter',
+                caps: { monthlyCents: 2000, weeklyCents: 500, dailyCents: 250 },
+                spent: { dailyCents: 0, weeklyCents: 0, monthlyCents: 10 },
+                remainingPct: { daily: 0.995, weekly: 0.995, monthly: 0.995 },
+                flags: { dailyNear: false, dailyAt: false, weeklyNear: false, weeklyAt: false, monthlyNear: false, monthlyAt: false },
+                walletBalanceCents: 0,
+                resetAt: { daily: '2026-12-01T00:00:00.000Z', weekly: '2026-12-01T00:00:00.000Z', monthly: '2026-12-01T00:00:00.000Z' },
+                totals: { monthTokens: 1000, monthSpendCents: 1, lifetimeTokens: 1000, lifetimeSpendCents: 1 },
+              }),
+            }
+          }
+          throw new Error(`unexpected short-id fetch ${url}`)
+        },
+      },
+    })
+    const { useQuota: useQuotaShort } = wUseQ.load('hooks/use-quota')
+    const shortPayload = {
+      turn: { total_tokens: 1000, tokens_in: 500, tokens_out: 500, cached_tokens_in: 0, reasoning_tokens: 0, per_stage: [] },
+      session: { total_tokens: 1000, tokens_in: 500, tokens_out: 500, cached_tokens_in: 0, reasoning_tokens: 0, per_stage: [] },
+      coverage: 'full', action_type: 'build',
+    }
+    cursor = 0
+    useQuotaShort(shortPayload, 'msg_1234abcd')
+    while (effects.length) { effects.shift()(); await settle(5) }
+    cursor = 0
+    const stShort = useQuotaShort(shortPayload, 'msg_1234abcd')
+    assert.equal(stShort.missingReceipt, false, 'old short ID must NOT set missingReceipt=true')
+    assert.equal(stShort.capped, false, 'old short ID within quota must NOT cap')
+    assert.equal(qCalls.some(c => c.url === '/api/wallet/debit'), false, 'old short ID refreshes /api/usage/quota directly')
+  })
+
+  // §D.4 — Refusal notice & kept typed text ("We could not read your usage just now." for missing_turn_receipt AND strict 500/network error + keep composer text)
+  await sub('§D.4', async () => {
+    const EXISTING_SENTENCE = 'We could not read your usage just now.'
+    const makeWindow = () => {
+      const events = []
+      const listeners = new Map()
+      return {
+        events,
+        window: {
+          addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn) },
+          removeEventListener(type, fn) { listeners.get(type)?.delete(fn) },
+          dispatchEvent(ev) {
+            events.push({ type: ev.type, detail: ev.detail })
+            for (const fn of listeners.get(ev.type) ?? []) fn(ev)
+            return true
+          },
+        },
+        CustomEvent: class FakeCustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail } },
+      }
+    }
+
+    // OFF parity: missing_turn_receipt & usage_unavailable are unknown when 051 flags are OFF!
+    {
+      const wOff = makeWindow()
+      const modOff = createWorld({
+        env: { NEXT_PUBLIC_STUDIO_QUOTA_SCREENS: 'true' },
+        globals: { window: wOff.window, CustomEvent: wOff.CustomEvent },
+      }).load('lib/studio-billing-usage')
+      assert.equal(modOff.refusalKind('missing_turn_receipt'), null, 'OFF parity: missing_turn_receipt unknown')
+      assert.equal(modOff.announceQuotaRefusal('missing_turn_receipt'), false, 'OFF parity: announceQuotaRefusal false')
+    }
+
+    // ON (strict + quota screens, AND strict-only without quota screens):
+    for (const env of [
+      { NEXT_PUBLIC_STUDIO_QUOTA_SCREENS: 'true', NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'true', NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'true' },
+      { NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'true' },
+    ]) {
+      const win = makeWindow()
+      const mod = createWorld({ env, globals: { window: win.window, CustomEvent: win.CustomEvent } }).load('lib/studio-billing-usage')
+
+      // announceQuotaRefusal knows missing_turn_receipt
+      const kindMissing = mod.refusalKind('missing_turn_receipt')
+      assert.ok(kindMissing, 'refusalKind recognizes missing_turn_receipt when ON')
+      assert.equal(mod.refusalCopy(kindMissing).body, EXISTING_SENTENCE, 'missing_turn_receipt uses exact existing sentence')
+      assert.equal(mod.announceQuotaRefusal('missing_turn_receipt'), true, 'announceQuotaRefusal dispatches missing_turn_receipt')
+
+      // 409 missing_turn_receipt via walletPrecheckAllows
+      win.events.length = 0
+      const ok409 = await mod.walletPrecheckAllows(async () => ({
+        status: 409, ok: false, json: async () => ({ code: 'missing_turn_receipt', ok: false, checked: true, blocked: true }),
+      }))
+      assert.equal(ok409, false)
+      assert.equal(win.events.length, 1, '409 missing_turn_receipt announces refusal')
+      assert.equal(mod.refusalCopy(mod.refusalKind(win.events[0].detail.code)).body, EXISTING_SENTENCE)
+
+      // 500 Internal Server Error via walletPrecheckAllows -> MUST NOT refuse silently!
+      win.events.length = 0
+      const ok500 = await mod.walletPrecheckAllows(async () => ({
+        status: 500, ok: false, json: async () => ({ error: 'Internal server error' }),
+      }))
+      assert.equal(ok500, false)
+      assert.equal(win.events.length, 1, 'strict 500 announces refusal (never silent!)')
+      assert.equal(mod.refusalCopy(mod.refusalKind(win.events[0].detail.code)).body, EXISTING_SENTENCE)
+
+      // Network error via walletPrecheckAllows -> MUST NOT refuse silently!
+      win.events.length = 0
+      const okNet = await mod.walletPrecheckAllows(async () => { throw new Error('ECONNREFUSED') })
+      assert.equal(okNet, false)
+      assert.equal(win.events.length, 1, 'strict network error announces refusal (never silent!)')
+      assert.equal(mod.refusalCopy(mod.refusalKind(win.events[0].detail.code)).body, EXISTING_SENTENCE)
+    }
+
+    // Builder handleSendMessage keeps typed text & shows existing sentence (not "Couldn't reach the Director") on 409, 500, and network error!
+    const pageSrc = readHead('app/builder/page.tsx')
+    const pageAst = ts.createSourceFile('page.tsx', pageSrc, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+    const findPageVar = name => {
+      let found = null
+      const walk = n => { if (found) return; if (ts.isVariableDeclaration(n) && n.name.getText(pageAst) === name) { found = n; return } ts.forEachChild(n, walk) }
+      walk(pageAst)
+      return found
+    }
+    const pageJs = transpile(
+      `globalThis.preflightDirectorTurn = ${findPageVar('preflightDirectorTurn').initializer.arguments[0].getText(pageAst)};\n` +
+      `globalThis.handleSendMessage = ${findPageVar('handleSendMessage').initializer.arguments[0].getText(pageAst)};`,
+      'd4-page-send.ts',
+    )
+    for (const [label, precheckFetch] of [
+      ['409 missing_turn_receipt', async () => ({ status: 409, ok: false, json: async () => ({ code: 'missing_turn_receipt', ok: false, checked: true }) })],
+      ['500 error', async () => ({ status: 500, ok: false, json: async () => ({ error: 'Internal server error' }) })],
+      ['network error', async () => { throw new Error('lost connection') }],
+    ]) {
+      const env = { NEXT_PUBLIC_STUDIO_QUOTA_SCREENS: 'true', NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'true', NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'true' }
+      const win = makeWindow()
+      const usageMod = createWorld({ env, globals: { window: win.window, CustomEvent: win.CustomEvent } }).load('lib/studio-billing-usage')
+      const bqMod = createWorld({ env }).load('lib/quota/build-quota')
+      const toasts = []
+      let draft = 'Keep my exact typed text please'
+      const ctx = {
+        process: { env },
+        window: win.window,
+        CustomEvent: win.CustomEvent,
+        Date, Boolean, Promise, setTimeout, clearTimeout,
+        crypto: { randomUUID: () => 'uuid-d4' },
+        console: { log: () => {}, warn: () => {}, error: () => {} },
+        user: { id: USER_A },
+        oneLiveTabSuperseded: false,
+        SUPERSEDED_NOTICE_TITLE: 'Paused', SUPERSEDED_NOTICE_DETAIL: 'Paused',
+        session: { isLoadingSession: false, isResumedSession: false, setIsResumedSession: () => {}, markStudioUserIntent: () => {}, userMessageIdsRef: { current: new Set() }, setUserMessages: () => {}, hasTitleFromUserMessageRef: { current: true }, hasTitleFromPresentationRef: { current: true } },
+        awaitingDirectorReply: false,
+        isExecutingSendRef: { current: false },
+        questionSubmissionPendingRef: { current: false },
+        pendingActionInput: null, pendingActionIntentRef: { current: { action: null, revision: 0 } }, setPendingActionInput: () => {},
+        questionSubmissionScopeRef: { current: { active: true, generation: 1, sessionId: SESSION_A, userId: USER_A } },
+        currentSessionId: SESSION_A, wsSessionId: SESSION_A,
+        inputMessage: draft,
+        setInputMessage: next => { draft = typeof next === 'function' ? next(draft) : next },
+        uploadedFiles: [], isAttachedUpload: () => false, snapshotAttachedUploads: () => [], removeFile: () => {},
+        STUDIO_AGENT_MODE_ENABLED: false, voiceOriginatedSend: () => false, agentVoiceModeRef: { current: null }, agentBuildModeRef: { current: null }, thinkingLevelRef: { current: null }, gdriveLinkedIdsRef: { current: null },
+        STUDIO_APP_TEXT_MARK_ENABLED: false, appTextForSend: () => undefined, appTextSent: () => {},
+        activeTemplate: null, isGeneratingFinal: false, setIsGeneratingFinal: () => {}, setTemplateReuseAwaitingInput: () => {}, isTemplateGenerationReady: () => true, templateGenerationUnavailableReason: () => '',
+        quota: { status: null, missingReceipt: false },
+        isBuildBlockedByQuota: bqMod.isBuildBlockedByQuota,
+        announceQuotaRefusal: usageMod.announceQuotaRefusal,
+        QUOTA_REFUSAL_EVENT: usageMod.QUOTA_REFUSAL_EVENT,
+        setTopUpReason: () => {}, setTopUpOpen: () => {},
+        toast: t => { toasts.push(t) },
+        STUDIO_BLOCKED_SEND_FEEDBACK_ENABLED: false, setBlockedSendNotice: () => {}, nextBlockedSendNotice: (_p, c) => c, quotaBlockedSendNotice: c => c, uploadBlockedSendNotice: c => c, templateBlockedSendNotice: c => c,
+        blankPresentationId: null, presentationId: null, effectivePresentationId: null, effectivePresentationUrl: null, templateModeOn: false, directorWorkflowState: 'strawman', isBlankPresentation: false, activeVersion: 'strawman',
+        shouldInspectManualDeckBeforeBuild: () => false, pendingManualDeckBuild: null, manualDeckInspectionInFlightRef: { current: false },
+        isReady: true, connecting: false, connect: () => {}, studioChatV2On: () => false, chatV2MidC: { notSent: () => {} }, isUnsavedSession: false, persistence: null,
+        researchEnabled: false, webSearchEnabled: false, extendedGenerationEnabled: false, canUseKnowledgeGraph: false, knowledgeGraphEnabled: false, sessionStoreName: null, buildSendOptions: {},
+        sendMessageWhenConnected: async () => await usageMod.walletPrecheckAllows(precheckFetch),
+      }
+      vm.runInNewContext(pageJs, ctx)
+      await ctx.handleSendMessage()
+      assert.equal(draft, 'Keep my exact typed text please', `§D.4 (${label}): typed text MUST stay in composer`)
+      assert.ok(toasts.some(t => t.description === EXISTING_SENTENCE), `§D.4 (${label}): toast uses existing sentence`)
+      assert.equal(toasts.some(t => t.title === "Couldn't reach the Director"), false, `§D.4 (${label}): does NOT show misleading connection-dropped toast`)
+    }
+  })
+
+  // §D.5 — app/api/studio-deck-import/route.ts passes live bq when DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED==='true'
+  await sub('§D.5', async () => {
+    const validImportBody = {
+      session_id: SESSION_A,
+      researcher_session_id: SESSION_A,
+      storage_path: `${SESSION_A}/1_Deck.pptx`,
+      file_name: 'Deck.pptx',
+      kind: 'pptx',
+    }
+    const baseImportEnv = {
+      NEXT_PUBLIC_STUDIO_DECK_IMPORT: 'true',
+      COMPOSER_DIRECTOR_URL: 'https://directorv40-uat.up.railway.app',
+      COMPOSER_FRONTDOOR_TOKEN: 'frontdoor-tok-051',
+      DIRECTOR_WS_AUTH_SECRET: WS_SECRET,
+      WALLET_DEBIT_SOURCE: 'flat_strict',
+    }
+    const invokeImport = async ({ env, db, session = { user: { id: USER_A, email: 'a@example.test' } } }) => {
+      const fetches = []
+      const w = createWorld({
+        env,
+        db,
+        session,
+        globals: {
+          fetch: async (url, init) => {
+            fetches.push({ url: String(url), init })
+            return { status: 202, ok: true, json: async () => ({ job_id: 'job-imp-1', status: 'queued' }) }
+          },
+        },
+      })
+      const req = makeMockRequest({
+        method: 'POST',
+        url: 'http://localhost/api/studio-deck-import',
+        headers: { 'content-type': 'application/json' },
+        body: validImportBody,
+      })
+      const res = await w.load('app/api/studio-deck-import/route').POST(req)
+      return { status: res.status, body: await res.json(), fetches }
+    }
+
+    // 5a. OFF parity: STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED=true, DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED OFF -> NO bq, NO quota queries!
+    for (const offVal of [undefined, 'false', '1', 'TRUE']) {
+      const dbOff = makeTransactionalDb({
+        users: [{ id: USER_A, email: 'a@example.test', tier: 'starter', walletBalanceCents: 0 }],
+        sessions: [{ id: SESSION_A, userId: USER_A }],
+        transactions: [{ userId: USER_A, reason: 'token_usage', amountCents: 2000, tokens: 2_000_000, sourceRef: `token_usage:${WIDE_ID_1}` }],
+      })
+      const rOff = await invokeImport({
+        env: {
+          ...baseImportEnv,
+          STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED: 'true',
+          ...(offVal === undefined ? {} : { DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED: offVal }),
+        },
+        db: dbOff,
+      })
+      assert.equal(rOff.status, 202, `import OFF (${String(offVal)}) succeeds`)
+      assert.equal(rOff.fetches.length, 1)
+      const cOff = verifyRestHeader(rOff.fetches[0].init.headers['X-Deckster-Entitlement'], WS_SECRET, 'POST')
+      assert.equal(cOff.path, '/api/template-ingest/stage/import-reference')
+      assert.equal(cOff.bq, undefined, `import OFF (${String(offVal)}) MUST omit bq (CA2-2427 parity)`)
+      assert.equal(dbOff.state.queries.some(q => q[0] === 'walletTransaction.aggregate'), false, 'import OFF makes zero quota aggregate queries')
+    }
+
+    // 5b. ON: DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED==='true' passes LIVE bq (ok:true at 1999/2000, ok:false monthly_limit at 2000/2000)!
+    const dbLive = makeTransactionalDb({
+      users: [
+        { id: USER_A, email: 'a@example.test', tier: 'starter', walletBalanceCents: 0 },
+        { id: USER_B, email: 'b@example.test', tier: 'starter', walletBalanceCents: 0 },
+      ],
+      sessions: [{ id: SESSION_A, userId: USER_A }],
+      transactions: [{ userId: USER_A, reason: 'token_usage', amountCents: 1999, tokens: 1_999_000, sourceRef: `token_usage:${WIDE_ID_1}` }],
+    })
+    const rOk = await invokeImport({
+      env: { ...baseImportEnv, STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED: 'true', DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED: 'true' },
+      db: dbLive,
+    })
+    assert.equal(rOk.status, 202)
+    assert.equal(rOk.fetches.length, 1)
+    const cOk = verifyRestHeader(rOk.fetches[0].init.headers['X-Deckster-Entitlement'], WS_SECRET, 'POST')
+    assert.equal(cOk.path, '/api/template-ingest/stage/import-reference')
+    assert.deepEqual(cOk.bq, { v: 1, ok: true, r: null, tier: 'starter', reset: null }, 'import-reference carries live bq.ok=true at 1999/2000')
+
+    // Spend last cent -> next import-reference MUST carry live bq.ok=false monthly_limit!
+    dbLive.state.transactions.push({
+      id: 'wt_imp_cap', userId: USER_A, reason: 'token_usage', amountCents: 1, tokens: 1000,
+      sourceRef: `token_usage:${WIDE_ID_2}`, createdAt: new Date(Date.UTC(2026, 10, 15, 12, 0, 0)),
+    })
+    const rCap = await invokeImport({
+      env: { ...baseImportEnv, STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED: 'true', DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED: 'true' },
+      db: dbLive,
+    })
+    assert.equal(rCap.status, 202)
+    const cCap = verifyRestHeader(rCap.fetches[0].init.headers['X-Deckster-Entitlement'], WS_SECRET, 'POST')
+    assert.deepEqual(cCap.bq, {
+      v: 1, ok: false, r: 'monthly_limit', tier: 'starter', reset: '2026-12-01T00:00:00.000Z',
+    }, 'import-reference carries live bq.ok=false monthly_limit once exhausted')
+
+    // Also works when ONLY DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED==='true' (SIGN_ALL off)!
+    const rEnforceOnly = await invokeImport({
+      env: { ...baseImportEnv, DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED: 'true' },
+      db: dbLive,
+    })
+    assert.equal(rEnforceOnly.status, 202)
+    const cEnforceOnly = verifyRestHeader(rEnforceOnly.fetches[0].init.headers['X-Deckster-Entitlement'], WS_SECRET, 'POST')
+    assert.equal(cEnforceOnly.bq.ok, false)
+    assert.equal(cEnforceOnly.bq.r, 'monthly_limit')
+
+    // 047 stale-session refusal (401, ZERO Director calls) preserved under BOTH SIGN_ALL and DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED!
+    for (const staleEnv of [
+      { ...baseImportEnv, STUDIO_DIRECTOR_REST_SIGN_ALL_ENABLED: 'true', DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED: 'true' },
+      { ...baseImportEnv, DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED: 'true' },
+    ]) {
+      const rStale = await invokeImport({
+        env: staleEnv,
+        db: dbLive,
+        session: { user: { id: USER_B, email: 'a@example.test' } },
+      })
+      assert.equal(rStale.status, 401, 'stale session.user.id refused 401')
+      assert.equal(rStale.fetches.length, 0, 'zero Director calls on stale session')
+    }
+
+    // Missing signing secret -> fail closed 503 locally, ZERO Director calls!
+    const rNoSec = await invokeImport({
+      env: { ...baseImportEnv, DIRECTOR_WS_AUTH_SECRET: '', DIRECTOR_REST_BUILD_QUOTA_ENFORCED_ENABLED: 'true' },
+      db: dbLive,
+    })
+    assert.equal(rNoSec.status, 503, 'unset secret fails closed 503')
+    assert.equal(rNoSec.fetches.length, 0, 'zero Director calls when signing unavailable')
+  })
+
+  if (failures.length > 0) {
+    assert.fail(`CA2-2525 §D failures (${failures.length}/5):\n  - ${failures.join('\n  - ')}`)
+  }
+}
+
 async function main() {
   let passed = 0
   const run = async (label, fn) => {
@@ -1499,6 +2324,7 @@ async function main() {
     await run('4. Live bq signing on paid Director REST POSTs (047/020 preserved) + pre-send WS refresh + Stop always available', checkLiveBqRestAndWsRefresh)
     await run('5. Server-to-server turn receipts (separate secret, owner+session match, wide ID, owner-lock last_cent_race, detached turns, repeat receipts, browser refresh-only & missing receipt block)', checkServerTurnReceiptsAndRace)
     await run('6. Exact-once strip helper recovery of ea77bf89 + negative-control mutants + PR #312 preservation', checkStripAndMutants)
+    await run('7. CHIEF CA2-2525 §D Studio fixes (§D.1 0-token turns, §D.2 missing receipt escape, §D.3 old short IDs, §D.4 refusal notice & kept text, §D.5 studio-deck-import bq)', checkChiefCa22525SectionD)
     console.log(`\nPASS — ${passed}/${passed} Piece 051 Studio checks passed`)
   } finally {
     releaseNetwork()

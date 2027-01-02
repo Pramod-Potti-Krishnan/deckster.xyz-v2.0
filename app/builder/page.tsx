@@ -234,6 +234,7 @@ import { useTextLabsGeneration, type TextLabsGenerationResult } from '@/hooks/us
 import { useKnowledgeGraph } from '@/hooks/use-knowledge-graph'
 import { useQuota } from '@/hooks/use-quota'
 import { isBuildBlockedByQuota } from '@/lib/quota/build-quota'
+import { announceQuotaRefusal, QUOTA_REFUSAL_EVENT } from '@/lib/studio-billing-usage'
 import { useThemeProfiles } from '@/hooks/use-theme-profiles'
 import {
   isTemplateGenerationReady,
@@ -6489,7 +6490,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
 
   // Typed messages and structured answers share synchronous readiness gates.
   // Reconnection itself remains the transport's job; disconnected is not a blocker.
-  const preflightDirectorTurn = useCallback((source: BlockedSendSource = 'typed') => {
+  const preflightDirectorTurn = useCallback((source: BlockedSendSource = 'typed', options?: { receiptVerified?: boolean }) => {
     if (!user) {
       console.warn('Cannot send message: user not authenticated')
       return false
@@ -6543,7 +6544,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     const studioServerTurnReceiptsOn = (() => {
       try { return process.env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED === 'true' } catch { return false }
     })()
-    if (studioServerTurnReceiptsOn && quota.missingReceipt) {
+    if (studioServerTurnReceiptsOn && quota.missingReceipt && !options?.receiptVerified) {
       toast({
         title: 'Usage unavailable',
         description: 'We could not read your usage just now.',
@@ -6552,7 +6553,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       return false
     }
     const q = quota.status
-    const quotaBlocked = q
+    const quotaBlocked = q && !(options?.receiptVerified && studioBuildQuotaStrictOn)
       ? (studioBuildQuotaStrictOn
           ? isBuildBlockedByQuota(q, { strict: true })
           : (q.flags.dailyAt || q.flags.weeklyAt) && q.walletBalanceCents <= 0)
@@ -6636,7 +6637,42 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     const mayDispatchSubmission = () => isCurrentSubmission() && isCurrentActionIntent()
     if (!origin.active || origin.sessionId !== (currentSessionId || wsSessionId)) return
     if (!isCurrentActionIntent()) return
-    if (!preflightDirectorTurn()) return
+    const studioBuildQuotaStrictOn = (() => {
+      try { return process.env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED === 'true' } catch { return false }
+    })()
+    const studioServerTurnReceiptsOn = (() => {
+      try { return process.env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED === 'true' } catch { return false }
+    })()
+    let receiptVerified = false
+    if (
+      studioServerTurnReceiptsOn &&
+      quota.missingReceipt &&
+      quota.recheckMissingReceipt &&
+      user &&
+      !oneLiveTabSuperseded &&
+      !session.isLoadingSession &&
+      !awaitingDirectorReply &&
+      !isExecutingSendRef.current &&
+      !questionSubmissionPendingRef.current
+    ) {
+      const rechecked = await quota.recheckMissingReceipt()
+      if (!mayDispatchSubmission()) return
+      if (!rechecked.ok) {
+        if (rechecked.code === 'wallet_capped') {
+          announceQuotaRefusal('wallet_capped')
+        } else {
+          toast({
+            title: 'Usage unavailable',
+            description: 'We could not read your usage just now.',
+            variant: 'destructive',
+          })
+          announceQuotaRefusal(rechecked.code ?? 'usage_unavailable')
+        }
+        return
+      }
+      receiptVerified = true
+    }
+    if (!preflightDirectorTurn('typed', receiptVerified ? { receiptVerified: true } : undefined)) return
     session.markStudioUserIntent()
 
     // A blank Layout presentation may already contain user-authored slides or
@@ -6741,16 +6777,36 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         if (gdriveLinkedIdsRef.current) options = { ...options, linkedItemIds: gdriveLinkedIdsRef.current } // GDRIVE-COMPOSER: linked_item_ids on handleSendMessage's three typed build sends, added here so their option literals stay the base's (#608 hook; dropped there with the session-links flag off)
         if (STUDIO_APP_TEXT_MARK_ENABLED) options = { ...options, appText: appTextForSend(messageText, submittedDraft.trim() === messageText) } // APP-TEXT-MARK: the box's own words carry everything Studio placed in the box; any message carries each string Studio placed that stands exactly in it (a voice turn, an undo, an amend restore)
         let success = false
+        let quotaRefusalCode: string | null = null
+        const listenQuotaRefusal =
+          (studioBuildQuotaStrictOn || studioServerTurnReceiptsOn) && typeof window !== 'undefined'
+        const onQuotaRefusal = (ev: Event) => {
+          const code = (ev as CustomEvent<{ code?: unknown }>).detail?.code
+          if (typeof code === 'string' && code) quotaRefusalCode = code
+        }
+        if (listenQuotaRefusal) window.addEventListener(QUOTA_REFUSAL_EVENT, onQuotaRefusal)
         try {
           success = await sendMessageWhenConnected(messageText, undefined, fileCount,
             options, undefined, mayDispatchSubmission)
         } catch (error) {
           console.warn('Could not send Director message:', error)
+        } finally {
+          if (listenQuotaRefusal) window.removeEventListener(QUOTA_REFUSAL_EVENT, onQuotaRefusal)
         }
         if (STUDIO_APP_TEXT_MARK_ENABLED && success === true && submittedDraft.trim() === messageText) appTextSent(options?.appText) // APP-TEXT-MARK: the box's own words went out, so the strings of the box are spent; a send that did not go keeps them (the words are still in the box), and a message that is not the box's (a spoken turn) spends none
         if (!isCurrentSubmission()) return false
         if (success !== true) {
           if (!isCurrentActionIntent()) return false
+          if (quotaRefusalCode) {
+            if (quotaRefusalCode === 'missing_turn_receipt' || quotaRefusalCode === 'usage_unavailable') {
+              toast({
+                title: 'Usage unavailable',
+                description: 'We could not read your usage just now.',
+                variant: 'destructive',
+              })
+            }
+            return false
+          }
           toast({
             title: "Couldn't reach the Director",
             description: 'Your message was not sent — the connection dropped and could not be reopened. It is still in the box; try again.',
@@ -7025,7 +7081,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     session.isResumedSession, connected, connecting, connect, isUnsavedSession,
     createSession, router, uploadedFiles, removeFile, setPendingActionInput, researchEnabled,
     webSearchEnabled, extendedGenerationEnabled, knowledgeGraphEnabled,
-    showKnowledgeGraphToggle, sessionStoreName, quota.status, toast,
+    showKnowledgeGraphToggle, sessionStoreName, quota.status, quota.missingReceipt, quota.recheckMissingReceipt, toast,
     buildSendOptions, activeTemplate, isGeneratingFinal, pendingActionInput,
     blankPresentationId, presentationId, effectivePresentationId,
     effectivePresentationUrl, isBlankPresentation, activeVersion,
@@ -8480,8 +8536,37 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
                             questionSubmissionScopeRef.current.sessionId === origin.sessionId &&
                             questionSubmissionScopeRef.current.userId === origin.userId
                           )
-                          if (!origin.active || origin.sessionId !== (currentSessionId || wsSessionId) ||
-                              !text.trim() || !preflightDirectorTurn('answers')) return
+                          if (!origin.active || origin.sessionId !== (currentSessionId || wsSessionId) || !text.trim()) return
+                          let answersReceiptVerified = false
+                          if (
+                            (() => { try { return process.env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED === 'true' } catch { return false } })() &&
+                            quota.missingReceipt &&
+                            quota.recheckMissingReceipt &&
+                            user &&
+                            !oneLiveTabSuperseded &&
+                            !session.isLoadingSession &&
+                            !awaitingDirectorReply &&
+                            !isExecutingSendRef.current &&
+                            !questionSubmissionPendingRef.current
+                          ) {
+                            const rechecked = await quota.recheckMissingReceipt()
+                            if (!isCurrentSubmission()) return
+                            if (!rechecked.ok) {
+                              if (rechecked.code === 'wallet_capped') {
+                                announceQuotaRefusal('wallet_capped')
+                              } else {
+                                toast({
+                                  title: 'Usage unavailable',
+                                  description: 'We could not read your usage just now.',
+                                  variant: 'destructive',
+                                })
+                                announceQuotaRefusal(rechecked.code ?? 'usage_unavailable')
+                              }
+                              return
+                            }
+                            answersReceiptVerified = true
+                          }
+                          if (!preflightDirectorTurn('answers', answersReceiptVerified ? { receiptVerified: true } : undefined)) return
                           session.markStudioUserIntent()
                           questionSubmissionPendingRef.current = true
                           try {

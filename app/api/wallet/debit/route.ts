@@ -17,8 +17,10 @@ import {
   getQuotaCaps,
   resolveUatMonthlyCapCents,
   fitsWithinCaps,
+  isStudioBuildQuotaStrictEnabled,
   type Tier,
 } from "@/lib/quota/quota"
+import { isBuildBlockedByQuota } from "@/lib/quota/build-quota"
 import { startOfDayEastUtc, startOfWeekEastUtc, startOfMonthEastUtc } from "@/lib/quota/est-time"
 import { flatDebitEnabled, monthlyOnlyCaps, preBuildCapCheck, startOfMonthUtc } from "@/lib/billing/wallet-debit-source" // BILLING-F4F6
 
@@ -248,12 +250,16 @@ async function handleBrowserRefreshOnlyPost(request: NextRequest, userId: string
   const quota = await getQuotaStatus(userId, tier)
 
   if (!messageId || !WIDE_TOKEN_USAGE_MESSAGE_ID_RE.test(messageId)) {
-    return receiptRespond(409, {
-      error: "Server turn receipt missing",
-      code: "missing_turn_receipt",
+    const capped = isBuildBlockedByQuota(quota, { strict: isStudioBuildQuotaStrictEnabled() })
+    return receiptRespond(200, {
+      costCents: 0,
+      deducted: false,
+      source: "plan",
+      capped,
       refreshOnly: true,
+      receiptRequired: false,
       receiptFound: false,
-      blocked: true,
+      blocked: false,
       balanceCents: quota.walletBalanceCents,
       quota,
     })
