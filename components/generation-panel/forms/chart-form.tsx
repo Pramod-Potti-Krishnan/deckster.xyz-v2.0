@@ -183,8 +183,12 @@ export function ChartForm({
     position_height: elementContext.height,
     auto_position: false,
   } : null)
-  const currentTargetKey = `${typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : ''}:${elementContext?.elementId ?? ''}`
-  const previousTargetKeyRef = useRef<string>(currentTargetKey)
+  const currentTargetId = elementContext?.elementId ?? null
+  const currentSlideIndex = typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : null
+  const previousTargetRef = useRef<{ elementId: string | null; slideIndex: number | null }>({
+    elementId: currentTargetId,
+    slideIndex: currentSlideIndex,
+  })
 
   const recordEditedFields = useCallback((...fields: ManualGeometryField[]) => {
     const next = orderedManualFields([...editedFieldsRef.current, ...fields])
@@ -206,9 +210,18 @@ export function ChartForm({
 
   useEffect(() => {
     const manualEnabled = isManualGeometryEnabled()
-    const targetChanged = manualEnabled && previousTargetKeyRef.current !== currentTargetKey
+    const prevTarget = previousTargetRef.current
+    const idChanged = (prevTarget.elementId !== null && currentTargetId !== null && prevTarget.elementId !== currentTargetId)
+      || (prevTarget.elementId !== null && currentTargetId === null)
+    const slideChanged = prevTarget.slideIndex !== null && currentSlideIndex !== null && prevTarget.slideIndex !== currentSlideIndex
+    const targetChanged = manualEnabled && (idChanged || slideChanged)
+    if (manualEnabled) {
+      previousTargetRef.current = {
+        elementId: currentTargetId ?? (targetChanged ? null : prevTarget.elementId),
+        slideIndex: currentSlideIndex ?? (targetChanged ? null : prevTarget.slideIndex),
+      }
+    }
     if (targetChanged) {
-      previousTargetKeyRef.current = currentTargetKey
       clearManualGeometryTracking(elementContext)
     }
     if (
@@ -220,7 +233,9 @@ export function ChartForm({
     if (manualEnabled && elementContext) {
       const previous = geometryContextRef.current
       const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
-      const sameSlide = previous?.slideIndex === elementContext.slideIndex
+      const sameSlide = previous?.slideIndex === undefined
+        || elementContext.slideIndex === undefined
+        || previous.slideIndex === elementContext.slideIndex
       geometryContextRef.current = { ...elementContext }
       if (!openingPositionRef.current || !sameOwner || !sameSlide) {
         openingPositionRef.current = {
@@ -270,7 +285,7 @@ export function ChartForm({
         auto_position: true,
       }
     })
-  }, [clearManualGeometryTracking, currentTargetKey, elementContext, liveHeight, liveStartCol, liveStartRow, liveWidth])
+  }, [clearManualGeometryTracking, currentSlideIndex, currentTargetId, elementContext, liveHeight, liveStartCol, liveStartRow, liveWidth])
 
   const updatePositionConfig = useCallback((next: TextLabsPositionConfig) => {
     if (isManualGeometryEnabled()) {

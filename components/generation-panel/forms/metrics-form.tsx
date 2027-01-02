@@ -329,8 +329,13 @@ export function MetricsForm({
     position_height: elementContext.height,
     auto_position: false,
   } : null)
-  const currentTargetKey = `${typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : ''}:${activeTargetId ?? elementContext?.elementId ?? ''}`
-  const previousTargetKeyRef = useRef<string>(currentTargetKey)
+  const currentTargetId = activeTargetId ?? elementContext?.elementId ?? null
+  const currentSlideIndex = typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : null
+  const previousActiveTargetIdRef = useRef<string | null>(activeTargetId)
+  const previousTargetRef = useRef<{ elementId: string | null; slideIndex: number | null }>({
+    elementId: currentTargetId,
+    slideIndex: currentSlideIndex,
+  })
   const previousTargetIdentity = useRef<string | null>(null)
 
   const recordEditedFields = useCallback((...fields: ManualGeometryField[]) => {
@@ -398,9 +403,20 @@ export function MetricsForm({
 
   useEffect(() => {
     const manualEnabled = isManualGeometryEnabled()
-    const targetChanged = manualEnabled && previousTargetKeyRef.current !== currentTargetKey
+    const prevTarget = previousTargetRef.current
+    const idChanged = previousActiveTargetIdRef.current !== activeTargetId
+      || (prevTarget.elementId !== null && currentTargetId !== null && prevTarget.elementId !== currentTargetId)
+      || (prevTarget.elementId !== null && currentTargetId === null)
+    const slideChanged = prevTarget.slideIndex !== null && currentSlideIndex !== null && prevTarget.slideIndex !== currentSlideIndex
+    const targetChanged = manualEnabled && (idChanged || slideChanged)
+    if (manualEnabled) {
+      previousActiveTargetIdRef.current = activeTargetId
+      previousTargetRef.current = {
+        elementId: currentTargetId ?? (targetChanged ? null : prevTarget.elementId),
+        slideIndex: currentSlideIndex ?? (targetChanged ? null : prevTarget.slideIndex),
+      }
+    }
     if (targetChanged) {
-      previousTargetKeyRef.current = currentTargetKey
       setGeometryEdited(false)
       clearManualGeometryTracking(elementContext)
     }
@@ -409,7 +425,10 @@ export function MetricsForm({
       if (activeTargetId && elementContext.elementId && activeTargetId !== elementContext.elementId) return
       const previous = geometryContextRef.current
       const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
-      const sameSlide = previous?.slideIndex === elementContext.slideIndex
+      const sameSlide = !manualEnabled
+        || previous?.slideIndex === undefined
+        || elementContext.slideIndex === undefined
+        || previous.slideIndex === elementContext.slideIndex
       const sameBounds = previous?.startCol === elementContext.startCol && previous?.startRow === elementContext.startRow
         && previous?.width === elementContext.width && previous?.height === elementContext.height
       geometryContextRef.current = { ...elementContext }
@@ -444,7 +463,7 @@ export function MetricsForm({
       position_width: elementContext.width,
       position_height: elementContext.height,
     }))
-  }, [clearManualGeometryTracking, currentTargetKey, elementContext, STUDIO_SPECIALIST_FORMS || isManualGeometryEnabled() ? activeTargetId : null])
+  }, [clearManualGeometryTracking, currentSlideIndex, currentTargetId, elementContext, STUDIO_SPECIALIST_FORMS || isManualGeometryEnabled() ? activeTargetId : null])
 
   const updatePositionConfig = useCallback((next: TextLabsPositionConfig) => {
     const manualEnabled = isManualGeometryEnabled()

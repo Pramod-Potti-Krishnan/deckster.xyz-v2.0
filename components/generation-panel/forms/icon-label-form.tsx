@@ -146,9 +146,13 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
     position_height: elementContext.height,
     auto_position: false,
   } : null)
-  const currentTargetKey = `${typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : ''}:${targetElementId ?? elementContext?.elementId ?? ''}`
+  const currentTargetId = targetElementId ?? elementContext?.elementId ?? null
+  const currentSlideIndex = typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : null
   const previousTargetIdRef = useRef<string | null | undefined>(targetElementId)
-  const previousTargetKeyRef = useRef<string>(currentTargetKey)
+  const previousTargetRef = useRef<{ elementId: string | null; slideIndex: number | null }>({
+    elementId: currentTargetId,
+    slideIndex: currentSlideIndex,
+  })
 
   const recordEditedFields = useCallback((...fields: ManualGeometryField[]) => {
     const next = orderedManualFields([...editedFieldsRef.current, ...fields])
@@ -170,13 +174,20 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
 
   useEffect(() => {
     const manualEnabled = isManualGeometryEnabled()
-    const targetChanged = manualEnabled && (
-      previousTargetIdRef.current !== targetElementId
-      || previousTargetKeyRef.current !== currentTargetKey
-    )
-    if (targetChanged) {
+    const prevTarget = previousTargetRef.current
+    const idChanged = previousTargetIdRef.current !== targetElementId
+      || (prevTarget.elementId !== null && currentTargetId !== null && prevTarget.elementId !== currentTargetId)
+      || (prevTarget.elementId !== null && currentTargetId === null)
+    const slideChanged = prevTarget.slideIndex !== null && currentSlideIndex !== null && prevTarget.slideIndex !== currentSlideIndex
+    const targetChanged = manualEnabled && (idChanged || slideChanged)
+    if (manualEnabled) {
       previousTargetIdRef.current = targetElementId
-      previousTargetKeyRef.current = currentTargetKey
+      previousTargetRef.current = {
+        elementId: currentTargetId ?? (targetChanged ? null : prevTarget.elementId),
+        slideIndex: currentSlideIndex ?? (targetChanged ? null : prevTarget.slideIndex),
+      }
+    }
+    if (targetChanged) {
       setGeometryEdited(false)
       clearManualGeometryTracking(elementContext)
     }
@@ -185,7 +196,10 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
       if (targetElementId && elementContext.elementId && targetElementId !== elementContext.elementId) return
       const previous = geometryContextRef.current
       const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
-      const sameSlide = previous?.slideIndex === elementContext.slideIndex
+      const sameSlide = !manualEnabled
+        || previous?.slideIndex === undefined
+        || elementContext.slideIndex === undefined
+        || previous.slideIndex === elementContext.slideIndex
       const sameBounds = previous?.startCol === elementContext.startCol && previous?.startRow === elementContext.startRow
         && previous?.width === elementContext.width && previous?.height === elementContext.height
       geometryContextRef.current = { ...elementContext }
@@ -221,7 +235,7 @@ export function IconLabelForm({ onSubmit, registerSubmit, isGenerating, presenta
       position_height: elementContext.height,
       auto_position: false,
     })
-  }, [clearManualGeometryTracking, currentTargetKey, elementContext, STUDIO_VISUAL_FORMS || isManualGeometryEnabled() ? targetElementId : null])
+  }, [clearManualGeometryTracking, currentSlideIndex, currentTargetId, elementContext, STUDIO_VISUAL_FORMS || isManualGeometryEnabled() ? targetElementId : null])
 
   const markExplicit = useCallback((field: IconOverrideField) => {
     if ((STUDIO_VISUAL_FORMS || isManualGeometryEnabled()) && field === 'position') setGeometryEdited(true)
