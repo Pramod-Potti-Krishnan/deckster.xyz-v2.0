@@ -66,16 +66,23 @@ export interface QuotaBlockedSendInput {
 export function quotaBlockedSendNotice(input: QuotaBlockedSendInput, source: BlockedSendSource = 'typed'): BlockedSendNoticeContent {
   const w = wording(source)
   const noAllowance = typeof input.caps?.monthlyCents === 'number' && input.caps.monthlyCents <= 0
+  const inviteOnly = (() => {
+    try { return process.env.NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED === 'true' } catch { return false }
+  })()
   return noAllowance
     ? {
         kind: 'no_allowance',
         title: w.title,
-        text: `This account's plan includes no build quota, so ${w.notSent}. ${w.kept} Add reserve credits to build.`,
+        text: inviteOnly
+          ? `This account's plan includes no build quota, so ${w.notSent}. ${w.kept}`
+          : `This account's plan includes no build quota, so ${w.notSent}. ${w.kept} Add reserve credits to build.`,
       }
     : {
         kind: 'quota',
         title: w.title,
-        text: `This account has no build quota left on its plan, so ${w.notSent}. ${w.kept} Your ${input.which} budget resets ${input.resetLabel}; reserve credits keep you building now.`,
+        text: inviteOnly
+          ? `This account has no build quota left on its plan, so ${w.notSent}. ${w.kept} Your ${input.which} budget resets ${input.resetLabel}.`
+          : `This account has no build quota left on its plan, so ${w.notSent}. ${w.kept} Your ${input.which} budget resets ${input.resetLabel}; reserve credits keep you building now.`,
       }
 }
 

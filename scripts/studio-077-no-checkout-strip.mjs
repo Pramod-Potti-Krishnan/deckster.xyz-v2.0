@@ -19,6 +19,7 @@ export const NO_CHECKOUT_077_FILES = [
   "hooks/use-subscription.ts",
   "lib/marketing/v3-uat-content.ts",
   "lib/studio-billing-usage.ts",
+  "lib/studio-blocked-send.ts",
   "next.config.mjs"
 ]
 
@@ -72,6 +73,9 @@ export const NO_CHECKOUT_077_SIGS = {
   "lib/studio-billing-usage.ts": [
     "STUDIO_INVITE_ONLY_ACCESS_FLAG",
     "isStudioInviteOnlyAccessOn"
+  ],
+  "lib/studio-blocked-send.ts": [
+    "NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED"
   ],
   "next.config.mjs": [
     "NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED",
@@ -302,6 +306,13 @@ export const NO_CHECKOUT_077_PAIRS = {
       "/** Flag on and a billing refusal code: tell the Builder (a window event; nothing else). Returns whether it announced. */\nexport function announceQuotaRefusal(code: unknown): boolean {\n  if (!isStudioQuotaScreensOn()) {\n    if ((!isStudioBuildQuotaStrictOn() && !isStudioServerTurnReceiptsOn() && !isStudioInviteOnlyAccessOn()) || !refusalKind(code) || typeof window === \"undefined\") return false\n    window.dispatchEvent(new CustomEvent(QUOTA_REFUSAL_EVENT, { detail: { code } }))\n    return true\n  }",
       "/** Flag on and a billing refusal code: tell the Builder (a window event; nothing else). Returns whether it announced. */\nexport function announceQuotaRefusal(code: unknown): boolean {\n  if (!isStudioQuotaScreensOn()) {\n    if ((!isStudioBuildQuotaStrictOn() && !isStudioServerTurnReceiptsOn()) || !refusalKind(code) || typeof window === \"undefined\") return false\n    window.dispatchEvent(new CustomEvent(QUOTA_REFUSAL_EVENT, { detail: { code } }))\n    return true\n  }",
       "studio-billing-usage.ts:077-hunk-5"
+    ]
+  ],
+  "lib/studio-blocked-send.ts": [
+    [
+      "export function quotaBlockedSendNotice(input: QuotaBlockedSendInput, source: BlockedSendSource = 'typed'): BlockedSendNoticeContent {\n  const w = wording(source)\n  const noAllowance = typeof input.caps?.monthlyCents === 'number' && input.caps.monthlyCents <= 0\n  const inviteOnly = (() => {\n    try { return process.env.NEXT_PUBLIC_STUDIO_INVITE_ONLY_ACCESS_ENABLED === 'true' } catch { return false }\n  })()\n  return noAllowance\n    ? {\n        kind: 'no_allowance',\n        title: w.title,\n        text: inviteOnly\n          ? `This account's plan includes no build quota, so ${w.notSent}. ${w.kept}`\n          : `This account's plan includes no build quota, so ${w.notSent}. ${w.kept} Add reserve credits to build.`,\n      }\n    : {\n        kind: 'quota',\n        title: w.title,\n        text: inviteOnly\n          ? `This account has no build quota left on its plan, so ${w.notSent}. ${w.kept} Your ${input.which} budget resets ${input.resetLabel}.`\n          : `This account has no build quota left on its plan, so ${w.notSent}. ${w.kept} Your ${input.which} budget resets ${input.resetLabel}; reserve credits keep you building now.`,\n      }\n}",
+      "export function quotaBlockedSendNotice(input: QuotaBlockedSendInput, source: BlockedSendSource = 'typed'): BlockedSendNoticeContent {\n  const w = wording(source)\n  const noAllowance = typeof input.caps?.monthlyCents === 'number' && input.caps.monthlyCents <= 0\n  return noAllowance\n    ? {\n        kind: 'no_allowance',\n        title: w.title,\n        text: `This account's plan includes no build quota, so ${w.notSent}. ${w.kept} Add reserve credits to build.`,\n      }\n    : {\n        kind: 'quota',\n        title: w.title,\n        text: `This account has no build quota left on its plan, so ${w.notSent}. ${w.kept} Your ${input.which} budget resets ${input.resetLabel}; reserve credits keep you building now.`,\n      }\n}",
+      "studio-blocked-send.ts:077-hunk-1"
     ]
   ],
   "next.config.mjs": [
