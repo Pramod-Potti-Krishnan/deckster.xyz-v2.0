@@ -656,6 +656,30 @@ export async function DELETE(
       );
     }
 
+    if (isStudioUnpublishAlwaysClosesEnabled()) {
+      const body = typeof req?.json === 'function' ? await req.json().catch(() => null) : null;
+      const targetDeckId =
+        body && typeof body === 'object' && !Array.isArray(body) && typeof body.deckId === 'string' && body.deckId.length > 0
+          ? body.deckId
+          : null;
+      const targetSnapshotId =
+        body && typeof body === 'object' && !Array.isArray(body) && typeof body.snapshotPresentationId === 'string' && body.snapshotPresentationId.length > 0
+          ? body.snapshotPresentationId
+          : null;
+      if (
+        !targetDeckId ||
+        !targetSnapshotId ||
+        targetDeckId !== existing.id ||
+        targetSnapshotId !== existing.snapshotPresentationId ||
+        Boolean(existing.revokedAt)
+      ) {
+        return NextResponse.json(
+          { error: 'Publish state changed, please retry' },
+          { status: 409 }
+        );
+      }
+    }
+
     const revokeResult = await revokePublishedDeck({
       prismaClient: prisma,
       deck: existing,

@@ -702,13 +702,19 @@ await check('C3-02: PATCH publish/[slug], POST publish/[slug]/rotate, GET & PATC
       },
     })
     const ownerDel = makeDeleteLoader('withdrawn@test.example', 'owner-withdrawn').load('app/api/publish/[slug]/route.ts')
-    const rOwnerDel = await ownerDel.DELETE({}, { params: Promise.resolve({ slug: 'my-deck' }) })
+    const rOwnerDel = await ownerDel.DELETE(
+      { json: async () => ({ deckId: 'deck-1', snapshotPresentationId: 'snap-1' }) },
+      { params: Promise.resolve({ slug: 'my-deck' }) },
+    )
     assert.equal(rOwnerDel.status, 200, 'Withdrawn owner MUST still be able to DELETE /api/publish/[slug]')
     assert.equal(revokedCalls, 1)
     assert.equal(approvalCallsOnDelete, 0, 'DELETE /api/publish/[slug] must NOT call requireApprovedUser')
 
     const otherDel = makeDeleteLoader('other@test.example', 'other-user').load('app/api/publish/[slug]/route.ts')
-    const rOtherDel = await otherDel.DELETE({}, { params: Promise.resolve({ slug: 'my-deck' }) })
+    const rOtherDel = await otherDel.DELETE(
+      { json: async () => ({ deckId: 'deck-1', snapshotPresentationId: 'snap-1' }) },
+      { params: Promise.resolve({ slug: 'my-deck' }) },
+    )
     assert.equal(rOtherDel.status, 403, 'Non-owner DELETE /api/publish/[slug] must still be refused 403')
   }
 })
@@ -948,11 +954,12 @@ console.log('5. studio-167-account-guards-strip.mjs exact recovery & drift/dupli
 
 await check('studio-167-account-guards-strip.mjs recovers 727fc5b2 byte-for-byte, is idempotent, and catches drift/duplication RED', async () => {
   const strip167 = await import('./studio-167-account-guards-strip.mjs')
+  const { stripUnpublish165R3Route } = await import('./studio-165-unpublish-strip.mjs')
   assert.equal(typeof strip167.stripAccountGuards167Later, 'function')
   assert.equal(strip167.stripAccountGuards167Later.stripFirst, true)
   for (const rel of Object.keys(strip167.ACCOUNT_GUARDS_167_PAIRS)) {
     const baseText = gitShow(BASE_COMMIT, rel)
-    const cur = readRepo(rel)
+    const cur = stripUnpublish165R3Route(rel, readRepo(rel))
     const peeled = strip167.stripAccountGuards167Later(rel, cur)
     assert.equal(peeled, baseText, `stripAccountGuards167Later(${rel}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
     assert.equal(strip167.stripAccountGuards167Later(rel, baseText), baseText, `idempotent on base for ${rel}`)

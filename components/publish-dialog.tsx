@@ -137,7 +137,8 @@ const matchesLinkStillOpenTarget = (
       deck.id === target.id &&
       deck.slug === target.slug &&
       deck.snapshotPresentationId === target.snapshotPresentationId &&
-      deck.version === target.version
+      typeof deck.version === 'number' &&
+      deck.version >= target.version
   )
 
 export interface PublishControlsProps {
@@ -301,6 +302,32 @@ export function PublishDialog({
   currentRecordRef.current = record
   const currentSessionIdRef = React.useRef(sessionId)
   currentSessionIdRef.current = sessionId
+  const currentOpenRef = React.useRef(open)
+  currentOpenRef.current = open
+  const mountedRef = React.useRef(true)
+  const dialogGenerationRef = React.useRef(0)
+  const prevDialogKeyRef = React.useRef({ open, sessionId })
+  if (
+    prevDialogKeyRef.current.open !== open ||
+    prevDialogKeyRef.current.sessionId !== sessionId
+  ) {
+    prevDialogKeyRef.current = { open, sessionId }
+    dialogGenerationRef.current += 1
+  }
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+  const isStaleDialogRequest = useCallback(
+    (reqSessionId: string, reqGen: number) =>
+      !mountedRef.current ||
+      !currentOpenRef.current ||
+      currentSessionIdRef.current !== reqSessionId ||
+      dialogGenerationRef.current !== reqGen,
+    [],
+  )
   const setLinkStillOpenTarget = useCallback(
     (
       next:
@@ -389,12 +416,16 @@ export function PublishDialog({
     if (!open) {
       setConfirmUnpublish(false)
       setConfirmRotate(false)
+      setIsUnpublishing(false)
       setLinkStillOpenTarget(null)
       return
     }
     let cancelled = false
     setIsLoading(true)
     setLoadError(false)
+    setConfirmUnpublish(false)
+    setConfirmRotate(false)
+    setIsUnpublishing(false)
     setLinkStillOpenTarget(null)
     setStaleness('checking')
     setCurrentSlideCount(null)
@@ -965,13 +996,62 @@ export function PublishDialog({
   }, [record, setLinkStillOpenTarget, toast])
 
   const applyUnpublishResponse = useCallback(
-    async (targetRecord: SerializedPublishedDeck, response: Response) => {
+    async (
+      targetRecord: SerializedPublishedDeck,
+      response: Response,
+      reqSessionId: string,
+      reqGen: number,
+    ) => {
       const data = await response.json().catch(() => ({}))
-      if (currentSessionIdRef.current !== sessionId) return
+      if (isStaleDialogRequest(reqSessionId, reqGen)) return
       if (!response.ok) {
+        if (response.status === 409) {
+          setConfirmUnpublish(false)
+          setLinkStillOpenTarget(null)
+          let refreshedLive = false
+          try {
+            const stateRes = await fetch(`/api/publish/by-session/${reqSessionId}`)
+            if (isStaleDialogRequest(reqSessionId, reqGen)) return
+            if (!stateRes.ok) {
+              setLoadError(true)
+              setStaleness('unknown')
+              refreshedLive = true
+            } else {
+              const stateData = await stateRes.json().catch(() => ({}))
+              if (isStaleDialogRequest(reqSessionId, reqGen)) return
+              const freshDeck = (stateData?.deck ?? null) as SerializedPublishedDeck | null
+              const pendingCleanup = Boolean(
+                stateData?.snapshotDeleted === false ||
+                (typeof stateData?.pendingCleanupCount === 'number' && stateData.pendingCleanupCount > 0)
+              )
+              setLoadError(false)
+              setRecord(freshDeck)
+              syncFormFromRecord(freshDeck)
+              setCleanupPending(Boolean(freshDeck && pendingCleanup))
+              setStaleness('unknown')
+              setCurrentSlideCount(null)
+              setConfirmUnpublish(false)
+              setLinkStillOpenTarget(null)
+              refreshedLive = Boolean(freshDeck && !freshDeck.revokedAt)
+            }
+          } catch {
+            if (isStaleDialogRequest(reqSessionId, reqGen)) return
+            setLoadError(true)
+            setStaleness('unknown')
+            refreshedLive = true
+          }
+          if (refreshedLive) {
+            toast({
+              title: 'Failed to unpublish',
+              description: data.error || 'Publish state changed, please retry',
+              variant: 'destructive',
+            })
+          }
+          return
+        }
         if (data?.code === LINK_STILL_OPEN_CODE) {
           setLinkStillOpenTarget({
-            sessionId,
+            sessionId: reqSessionId,
             id: targetRecord.id,
             slug: targetRecord.slug,
             snapshotPresentationId: targetRecord.snapshotPresentationId,
@@ -1012,46 +1092,68 @@ export function PublishDialog({
         })
       }
     },
-    [sessionId, setLinkStillOpenTarget, toast]
+    [isStaleDialogRequest, setLinkStillOpenTarget, syncFormFromRecord, toast]
   )
 
   const handleUnpublish = useCallback(async () => {
     if (!record) return
+    const targetRecord = record
+    const reqSessionId = sessionId
+    const reqGen = dialogGenerationRef.current
     setIsUnpublishing(true)
     try {
-      const response = await fetch(`/api/publish/${record.slug}`, { method: 'DELETE' })
-      await applyUnpublishResponse(record, response)
+      const response = await fetch(`/api/publish/${targetRecord.slug}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deckId: targetRecord.id,
+          snapshotPresentationId: targetRecord.snapshotPresentationId,
+        }),
+      })
+      if (isStaleDialogRequest(reqSessionId, reqGen)) return
+      await applyUnpublishResponse(targetRecord, response, reqSessionId, reqGen)
     } catch (error) {
+      if (isStaleDialogRequest(reqSessionId, reqGen)) return
       toast({
         title: 'Failed to unpublish',
         description: error instanceof Error ? error.message : 'Unknown error',
         variant: 'destructive',
       })
     } finally {
-      setIsUnpublishing(false)
+      if (!isStaleDialogRequest(reqSessionId, reqGen)) {
+        setIsUnpublishing(false)
+      }
     }
-  }, [record, applyUnpublishResponse, toast])
+  }, [record, sessionId, isStaleDialogRequest, applyUnpublishResponse, toast])
 
   const handleRetryUnpublish = useCallback(async () => {
     const target = linkStillOpenTargetRef.current
     const currentRecord = currentRecordRef.current
+    const reqSessionId = sessionId
+    const reqGen = dialogGenerationRef.current
     if (
       !target ||
-      !matchesLinkStillOpenTarget(currentRecord, target, sessionId) ||
-      currentSessionIdRef.current !== sessionId
+      !matchesLinkStillOpenTarget(currentRecord, target, reqSessionId) ||
+      isStaleDialogRequest(reqSessionId, reqGen)
     ) {
       setLinkStillOpenTarget(null)
       return
     }
     setIsUnpublishing(true)
     try {
-      const stateRes = await fetch(`/api/publish/by-session/${sessionId}`)
+      const stateRes = await fetch(`/api/publish/by-session/${reqSessionId}`)
+      if (
+        isStaleDialogRequest(reqSessionId, reqGen) ||
+        linkStillOpenTargetRef.current !== target
+      ) {
+        return
+      }
       if (!stateRes.ok) {
         throw new Error('Failed to refresh publish status')
       }
       const stateData = await stateRes.json().catch(() => ({}))
       if (
-        currentSessionIdRef.current !== sessionId ||
+        isStaleDialogRequest(reqSessionId, reqGen) ||
         linkStillOpenTargetRef.current !== target
       ) {
         return
@@ -1069,32 +1171,44 @@ export function PublishDialog({
         setStaleness('unknown')
         return
       }
-      if (!matchesLinkStillOpenTarget(freshDeck, target, sessionId)) {
+      if (!matchesLinkStillOpenTarget(freshDeck, target, reqSessionId)) {
         setRecord(freshDeck)
         syncFormFromRecord(freshDeck)
         setCleanupPending(Boolean(pendingCleanup))
+        setConfirmUnpublish(false)
         setLinkStillOpenTarget(null)
         return
       }
       setRecord(freshDeck)
-      const response = await fetch(`/api/publish/${freshDeck.slug}`, { method: 'DELETE' })
+      syncFormFromRecord(freshDeck)
+      const response = await fetch(`/api/publish/${freshDeck.slug}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deckId: freshDeck.id,
+          snapshotPresentationId: freshDeck.snapshotPresentationId,
+        }),
+      })
       if (
-        currentSessionIdRef.current !== sessionId ||
+        isStaleDialogRequest(reqSessionId, reqGen) ||
         linkStillOpenTargetRef.current !== target
       ) {
         return
       }
-      await applyUnpublishResponse(freshDeck, response)
+      await applyUnpublishResponse(freshDeck, response, reqSessionId, reqGen)
     } catch (error) {
+      if (isStaleDialogRequest(reqSessionId, reqGen)) return
       toast({
         title: 'Failed to unpublish',
         description: error instanceof Error ? error.message : 'Unknown error',
         variant: 'destructive',
       })
     } finally {
-      setIsUnpublishing(false)
+      if (!isStaleDialogRequest(reqSessionId, reqGen)) {
+        setIsUnpublishing(false)
+      }
     }
-  }, [sessionId, syncFormFromRecord, applyUnpublishResponse, setLinkStillOpenTarget, toast])
+  }, [sessionId, isStaleDialogRequest, syncFormFromRecord, applyUnpublishResponse, setLinkStillOpenTarget, toast])
 
   const handleRetryCleanup = useCallback(async () => {
     if (!record) return

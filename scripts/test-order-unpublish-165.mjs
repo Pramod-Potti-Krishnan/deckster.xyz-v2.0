@@ -608,9 +608,12 @@ function makeOfflineWorld({
 
   const load = (rel) => loadModule(rel, { env: baseEnv, deps, globals })
 
-  const makeReq = (body = null) => ({
-    json: async () => body,
-    headers: new Headers(),
+  const makeReq = (body = null, { rawThrow = false } = {}) => ({
+    json: async () => {
+      if (rawThrow) throw new SyntaxError('Unexpected end of JSON input')
+      return body
+    },
+    headers: new Headers(body !== null && !rawThrow ? { 'Content-Type': 'application/json' } : {}),
     nextUrl: new URL('https://studio.p165.test/api/publish/slug-165'),
   })
 
@@ -710,19 +713,25 @@ await section('1. Switch STUDIO_UNPUBLISH_ALWAYS_CLOSES_ENABLED strict "true", b
     assert.equal(w.deck.viewCount, 11, `OFF (${val}): legacy fire-and-forget update still increments viewCount`)
   }
 
-  // 1e. OFF parity: deletePresentationSnapshot sends NO AbortSignal; revokePublishedDeck calls Layout BEFORE DB write
-  const wOff = makeOfflineWorld({
-    env: { [FLAG]: 'false' },
-    deck: makeDeckRow({ staleSnapshotIds: ['stale-1'] }),
-  })
-  const routeOff = wOff.load('app/api/publish/[slug]/route.ts')
-  const resOff = await routeOff.DELETE(wOff.makeReq(), { params: Promise.resolve({ slug: 'slug-165' }) })
-  assert.equal(resOff.status, 200)
-  const firstDelIdx = wOff.events.findIndex((e) => e[0] === 'layout.delete')
-  const firstWriteIdx = wOff.events.findIndex((e) => e[0] === 'publishedDeck.updateMany')
-  assert.ok(firstDelIdx !== -1 && firstDelIdx < firstWriteIdx, 'OFF: preserves legacy Layout-before-DB order')
-  assert.equal(wOff.events[firstDelIdx][2].hasSignal, false, 'OFF: deletePresentationSnapshot passes no AbortSignal')
-  assert.equal(wOff.setConfigs.length, 0, 'OFF: revokePublishedDeck executes no lock_timeout set_config')
+  // 1e. OFF parity: deletePresentationSnapshot sends NO AbortSignal; revokePublishedDeck calls Layout BEFORE DB write;
+  //     OFF ignores missing, malformed, or mismatched DELETE target body fields.
+  for (const [label, reqArgs] of [
+    ['missing body', [null, { rawThrow: true }]],
+    ['mismatched target body', [{ deckId: 'wrong-deck', snapshotPresentationId: 'wrong-snap' }]],
+  ]) {
+    const wOff = makeOfflineWorld({
+      env: { [FLAG]: 'false' },
+      deck: makeDeckRow({ staleSnapshotIds: ['stale-1'] }),
+    })
+    const routeOff = wOff.load('app/api/publish/[slug]/route.ts')
+    const resOff = await routeOff.DELETE(wOff.makeReq(...reqArgs), { params: Promise.resolve({ slug: 'slug-165' }) })
+    assert.equal(resOff.status, 200, `OFF (${label}): must ignore target body fields and succeed`)
+    const firstDelIdx = wOff.events.findIndex((e) => e[0] === 'layout.delete')
+    const firstWriteIdx = wOff.events.findIndex((e) => e[0] === 'publishedDeck.updateMany')
+    assert.ok(firstDelIdx !== -1 && firstDelIdx < firstWriteIdx, `OFF (${label}): preserves legacy Layout-before-DB order`)
+    assert.equal(wOff.events[firstDelIdx][2].hasSignal, false, `OFF (${label}): deletePresentationSnapshot passes no AbortSignal`)
+    assert.equal(wOff.setConfigs.length, 0, `OFF (${label}): revokePublishedDeck executes no lock_timeout set_config`)
+  }
 })
 
 // ===========================================================================
@@ -884,7 +893,10 @@ await section('3. Unpublish DB-first order with 1 and 3 hanging leftovers, paral
 
     const route = w.load('app/api/publish/[slug]/route.ts')
     const res = await clock.drainUntilSettled(
-      route.DELETE(w.makeReq(), { params: Promise.resolve({ slug: 'slug-165' }) }),
+      route.DELETE(
+        w.makeReq({ deckId: 'deck-165', snapshotPresentationId: 'snap-live' }),
+        { params: Promise.resolve({ slug: 'slug-165' }) },
+      ),
     )
 
     assert.equal(writeSawPriorDeletes, 0, `${leftovers.length} leftovers: ZERO Layout calls before DB write`)
@@ -904,18 +916,47 @@ await section('3. Unpublish DB-first order with 1 and 3 hanging leftovers, paral
     assert.equal(clock.activeCount, 0)
   }
 
-  // Auth / owner / not-found checks run BEFORE any DB write or Layout call
+  // Auth / owner / not-found checks run BEFORE target body check, DB write, or Layout call
   for (const [label, opts, expectedStatus] of [
     ['unauthenticated', { authEmail: null }, 401],
     ['missing deck', { deck: null }, 404],
-    ['non-owner', { authEmail: 'other@example.test' }, 403],
+    ['non-owner (changed account)', { authEmail: 'other@example.test' }, 403],
   ]) {
     const w = makeOfflineWorld({ env: { [FLAG]: 'true' }, ...opts })
     const route = w.load('app/api/publish/[slug]/route.ts')
-    const res = await route.DELETE(w.makeReq(), { params: Promise.resolve({ slug: 'slug-165' }) })
+    const res = await route.DELETE(w.makeReq(null, { rawThrow: true }), { params: Promise.resolve({ slug: 'slug-165' }) })
     assert.equal(res.status, expectedStatus, `${label} -> ${expectedStatus}`)
     assert.equal(w.events.filter((e) => e[0] === 'publishedDeck.updateMany').length, 0, `${label}: 0 DB writes`)
     assert.equal(w.events.filter((e) => e[0] === 'layout.delete').length, 0, `${label}: 0 Layout calls`)
+    assert.equal(w.afterQueue.length, 0, `${label}: 0 after() callbacks`)
+  }
+
+  // 3b. 165 r3: route DELETE behind 165 requires exact { deckId, snapshotPresentationId } matching existing live record
+  for (const [label, deckOverrides, reqArgs] of [
+    ['stale old bundle without body (invalid/empty JSON)', {}, [null, { rawThrow: true }]],
+    ['null body', {}, [null]],
+    ['array body', {}, [['deck-165', 'snap-live']]],
+    ['missing deckId', {}, [{ snapshotPresentationId: 'snap-live' }]],
+    ['missing snapshotPresentationId', {}, [{ deckId: 'deck-165' }]],
+    ['empty deckId', {}, [{ deckId: '', snapshotPresentationId: 'snap-live' }]],
+    ['non-string snapshotPresentationId', {}, [{ deckId: 'deck-165', snapshotPresentationId: 42 }]],
+    ['same slug republished before initial DELETE (stale snapshot)', { snapshotPresentationId: 'snap-repub-v7', version: 7 }, [{ deckId: 'deck-165', snapshotPresentationId: 'snap-live' }]],
+    ['mismatched deckId', {}, [{ deckId: 'deck-other', snapshotPresentationId: 'snap-live' }]],
+    ['link already closed (revokedAt set)', { revokedAt: new Date('2027-01-02T10:00:00Z') }, [{ deckId: 'deck-165', snapshotPresentationId: 'snap-live' }]],
+  ]) {
+    const w = makeOfflineWorld({
+      env: { [FLAG]: 'true' },
+      deck: makeDeckRow(deckOverrides),
+    })
+    const initialRevokedAt = w.deck.revokedAt
+    const route = w.load('app/api/publish/[slug]/route.ts')
+    const res = await route.DELETE(w.makeReq(...reqArgs), { params: Promise.resolve({ slug: 'slug-165' }) })
+    assert.equal(res.status, 409, `3b (${label}): must return 409 publish-state-changed`)
+    assert.equal(res.body.error, 'Publish state changed, please retry', `3b (${label}): existing 409 message`)
+    assert.equal(w.events.filter((e) => e[0] === 'publishedDeck.updateMany').length, 0, `3b (${label}): 0 closing writes`)
+    assert.equal(w.events.filter((e) => e[0] === 'layout.delete').length, 0, `3b (${label}): 0 cleanup calls`)
+    assert.equal(w.afterQueue.length, 0, `3b (${label}): 0 after() callbacks`)
+    assert.equal(w.deck.revokedAt, initialRevokedAt, `3b (${label}): deck revokedAt untouched`)
   }
 })
 
@@ -939,7 +980,10 @@ await section('4. Closing write retries (attempt 2/3 recovery, 3x -> LINK_STILL_
     })
     const route = w.load('app/api/publish/[slug]/route.ts')
     const res = await clock.drainUntilSettled(
-      route.DELETE(w.makeReq(), { params: Promise.resolve({ slug: 'slug-165' }) }),
+      route.DELETE(
+        w.makeReq({ deckId: 'deck-165', snapshotPresentationId: 'snap-live' }),
+        { params: Promise.resolve({ slug: 'slug-165' }) },
+      ),
     )
     assert.equal(res.status, 200)
     assert.equal(closingWrites, 2, 'recovered on attempt 2')
@@ -964,7 +1008,10 @@ await section('4. Closing write retries (attempt 2/3 recovery, 3x -> LINK_STILL_
     })
     const route = w.load('app/api/publish/[slug]/route.ts')
     const res = await clock.drainUntilSettled(
-      route.DELETE(w.makeReq(), { params: Promise.resolve({ slug: 'slug-165' }) }),
+      route.DELETE(
+        w.makeReq({ deckId: 'deck-165', snapshotPresentationId: 'snap-live' }),
+        { params: Promise.resolve({ slug: 'slug-165' }) },
+      ),
     )
     assert.equal(res.status, 200)
     assert.equal(closingWrites, 3, 'recovered on attempt 3')
@@ -987,7 +1034,10 @@ await section('4. Closing write retries (attempt 2/3 recovery, 3x -> LINK_STILL_
     })
     const route = w.load('app/api/publish/[slug]/route.ts')
     const res = await clock.drainUntilSettled(
-      route.DELETE(w.makeReq(), { params: Promise.resolve({ slug: 'slug-165' }) }),
+      route.DELETE(
+        w.makeReq({ deckId: 'deck-165', snapshotPresentationId: 'snap-live' }),
+        { params: Promise.resolve({ slug: 'slug-165' }) },
+      ),
     )
     assert.equal(closingWrites, 3, 'strictly 3 attempts total')
     assert.equal(res.status, 503)
@@ -1015,7 +1065,10 @@ await section('4. Closing write retries (attempt 2/3 recovery, 3x -> LINK_STILL_
     })
     const route = w.load('app/api/publish/[slug]/route.ts')
     const res = await clock.drainUntilSettled(
-      route.DELETE(w.makeReq(), { params: Promise.resolve({ slug: 'slug-165' }) }),
+      route.DELETE(
+        w.makeReq({ deckId: 'deck-165', snapshotPresentationId: 'snap-live' }),
+        { params: Promise.resolve({ slug: 'slug-165' }) },
+      ),
     )
     assert.equal(closingWrites, 1, 'accepted confirmed revocation on re-read without duplicate closing write')
     assert.equal(res.status, 200)
@@ -1043,7 +1096,10 @@ await section('4. Closing write retries (attempt 2/3 recovery, 3x -> LINK_STILL_
     })
     const route = w.load('app/api/publish/[slug]/route.ts')
     const res = await clock.drainUntilSettled(
-      route.DELETE(w.makeReq(), { params: Promise.resolve({ slug: 'slug-165' }) }),
+      route.DELETE(
+        w.makeReq({ deckId: 'deck-165', snapshotPresentationId: 'snap-live' }),
+        { params: Promise.resolve({ slug: 'slug-165' }) },
+      ),
     )
     assert.equal(res.status, 503, `${mode}: uncertain read-back must return 503 LINK_STILL_OPEN, never 200`)
     assert.equal(res.body.code, LINK_STILL_OPEN_CODE)
@@ -1058,11 +1114,10 @@ await section('4. Closing write retries (attempt 2/3 recovery, 3x -> LINK_STILL_
 // SECTION 5: Concurrent republish / changed publication (conflict, never revokes replacement, never tears down new corpus)
 // ===========================================================================
 await section('5. Concurrent republish/rotation/owner change -> 409, never revokes replacement, never tears down new corpus', async () => {
-  // 5a. Concurrent republish / rotate / version bump / owner change between attempt 1 fail and re-read -> 409!
+  // 5a. Concurrent republish / rotate / owner change -> 409; settings-only version bump (CA2-2602 §A.3) -> succeeds on attempt 2 with preserved fresh settings!
   for (const [label, mutate] of [
     ['republish (new snapshot + version)', (r) => { r.snapshotPresentationId = 'snap-replacement'; r.version += 1; r.revokedAt = null }],
     ['rotate (new slug + version)', (r) => { r.slug = 'slug-rotated'; r.version += 1; r.revokedAt = null }],
-    ['settings patch (version bumped)', (r) => { r.version += 1; r.revokedAt = null }],
     ['owner changed', (r) => { r.userId = OTHER_ID; r.revokedAt = null }],
   ]) {
     const clock = createFakeClock()
@@ -1079,13 +1134,95 @@ await section('5. Concurrent republish/rotation/owner change -> 409, never revok
     })
     const route = w.load('app/api/publish/[slug]/route.ts')
     const res = await clock.drainUntilSettled(
-      route.DELETE(w.makeReq(), { params: Promise.resolve({ slug: 'slug-165' }) }),
+      route.DELETE(
+        w.makeReq({ deckId: 'deck-165', snapshotPresentationId: 'snap-live' }),
+        { params: Promise.resolve({ slug: 'slug-165' }) },
+      ),
     )
     assert.equal(res.status, 409, `${label}: must return 409 conflict`)
     assert.equal(closingWrites, 1, `${label}: must NOT retry or auto-revoke replacement`)
     assert.equal(w.deck.revokedAt, null, `${label}: replacement publication remains live`)
     assert.equal(w.events.filter((e) => e[0] === 'layout.delete').length, 0, `${label}: 0 Layout deletes`)
     assert.equal(w.afterQueue.length, 0, `${label}: 0 corpus teardown`)
+  }
+
+  // 5a-settings (CA2-2602 §A.3): settings-only PATCH before attempt 1 bumps version -> attempt 2 uses fresh version, succeeds 200, preserves fresh settings!
+  {
+    const clock = createFakeClock()
+    let closingWrites = 0
+    const seenVersions = []
+    const w = makeOfflineWorld({
+      env: { [FLAG]: 'true' },
+      clock,
+      onWriteAttempt: async ({ inTx, where, row }) => {
+        if (!inTx) return undefined
+        closingWrites += 1
+        seenVersions.push(where.version)
+        if (closingWrites === 1) {
+          // Concurrent settings-only PATCH saved before attempt 1's guarded write
+          row.allowPdf = false
+          row.qaDailyCap = 17
+          row.version += 1
+          row.revokedAt = null
+          return { count: 0 }
+        }
+        return undefined
+      },
+    })
+    const route = w.load('app/api/publish/[slug]/route.ts')
+    const res = await clock.drainUntilSettled(
+      route.DELETE(
+        w.makeReq({ deckId: 'deck-165', snapshotPresentationId: 'snap-live' }),
+        { params: Promise.resolve({ slug: 'slug-165' }) },
+      ),
+    )
+    assert.equal(res.status, 200, 'settings-only PATCH (version bump): must succeed on attempt 2')
+    assert.equal(closingWrites, 2, 'settings-only PATCH: strictly 2 guarded closing attempts')
+    assert.deepEqual(seenVersions, [3, 4], 'settings-only PATCH: attempt 1 guarded version 3, attempt 2 guarded fresh version 4')
+    assert.ok(res.body.deck.revokedAt, 'settings-only PATCH: link closed')
+    assert.equal(res.body.deck.allowPdf, false, 'settings-only PATCH: fresh allowPdf=false preserved')
+    assert.equal(res.body.deck.qaDailyCap, 17, 'settings-only PATCH: fresh qaDailyCap=17 preserved')
+    assert.equal(w.deck.allowPdf, false)
+    assert.equal(w.deck.qaDailyCap, 17)
+    assert.equal(clock.now, 1_000, '1s wait before second guarded attempt')
+  }
+
+  // 5a-settings-during-wait (CA2-2602 §A.3): setting saved DURING the 1s wait after attempt 1 lock timeout -> attempt 2 uses fresh version and preserves fresh setting!
+  {
+    const clock = createFakeClock()
+    let closingWrites = 0
+    const seenVersions = []
+    const w = makeOfflineWorld({
+      env: { [FLAG]: 'true' },
+      clock,
+      onWriteAttempt: async ({ inTx, where, row }) => {
+        if (!inTx) return undefined
+        closingWrites += 1
+        seenVersions.push(where.version)
+        if (closingWrites === 1) {
+          // Schedule a settings-only PATCH 500ms into the 1s retry pause!
+          clock.setTimeout(() => {
+            row.allowPptx = false
+            row.version += 1
+          }, 500)
+          throw new Error('canceling statement due to lock timeout')
+        }
+        return undefined
+      },
+    })
+    const route = w.load('app/api/publish/[slug]/route.ts')
+    const res = await clock.drainUntilSettled(
+      route.DELETE(
+        w.makeReq({ deckId: 'deck-165', snapshotPresentationId: 'snap-live' }),
+        { params: Promise.resolve({ slug: 'slug-165' }) },
+      ),
+    )
+    assert.equal(res.status, 200, 'setting saved during 1s wait: must succeed on attempt 2')
+    assert.equal(closingWrites, 2, 'setting saved during 1s wait: 2 guarded attempts')
+    assert.deepEqual(seenVersions, [3, 4], 'setting saved during 1s wait: attempt 2 guarded with fresh version 4')
+    assert.ok(res.body.deck.revokedAt)
+    assert.equal(res.body.deck.allowPptx, false, 'setting saved during 1s wait: fresh allowPptx=false preserved')
+    assert.equal(w.deck.allowPptx, false)
   }
 
   // 5b. Concurrent republish DURING Layout cleanup -> returns 409, NEVER reports ok, NEVER tears down new corpus!
@@ -1106,7 +1243,10 @@ await section('5. Concurrent republish/rotation/owner change -> 409, never revok
     })
     const route = w.load('app/api/publish/[slug]/route.ts')
     const res = await clock.drainUntilSettled(
-      route.DELETE(w.makeReq(), { params: Promise.resolve({ slug: 'slug-165' }) }),
+      route.DELETE(
+        w.makeReq({ deckId: 'deck-165', snapshotPresentationId: 'snap-live' }),
+        { params: Promise.resolve({ slug: 'slug-165' }) },
+      ),
     )
     assert.equal(res.status, 409, 'republish during cleanup must return 409, never 200 ok')
     assert.equal(w.deck.revokedAt, null, 'republished deck stays live')
@@ -1122,7 +1262,10 @@ await section('5. Concurrent republish/rotation/owner change -> 409, never revok
     const w = makeOfflineWorld({ env: { [FLAG]: 'true' }, clock })
     const route = w.load('app/api/publish/[slug]/route.ts')
     const res = await clock.drainUntilSettled(
-      route.DELETE(w.makeReq(), { params: Promise.resolve({ slug: 'slug-165' }) }),
+      route.DELETE(
+        w.makeReq({ deckId: 'deck-165', snapshotPresentationId: 'snap-live' }),
+        { params: Promise.resolve({ slug: 'slug-165' }) },
+      ),
     )
     assert.equal(res.status, 200)
     assert.equal(w.afterQueue.length, 1, 'after() scheduled for revoked deck')
@@ -1346,7 +1489,10 @@ await section('7. components/publish-dialog.tsx: LINK_STILL_OPEN persistent warn
       while (pendingEffects.length > 0) pendingEffects.shift()()
       return tree
     }
-    return { render, toasts }
+    const unmount = () => {
+      for (const eff of effects) eff?.cleanup?.()
+    }
+    return { render, unmount, toasts }
   }
 
   const liveSerialized = {
@@ -1384,8 +1530,10 @@ await section('7. components/publish-dialog.tsx: LINK_STILL_OPEN persistent warn
   }
 
   // 7a. LINK_STILL_OPEN shows persistent warning (no auto-dismiss toast) -> Try again refreshes authoritative state -> closes cleanly with pending removal separate!
+  //     Both initial and Retry DELETE send Content-Type: application/json and exact { deckId, snapshotPresentationId }.
   {
     const calls = []
+    const deletePayloads = []
     let deleteCount = 0
     const ui = mountDialog(async (url, init = {}) => {
       const m = (init.method || 'GET').toUpperCase()
@@ -1398,6 +1546,10 @@ await section('7. components/publish-dialog.tsx: LINK_STILL_OPEN persistent warn
       }
       if (m === 'DELETE' && String(url) === '/api/publish/slug-165') {
         deleteCount += 1
+        deletePayloads.push({
+          contentType: init.headers?.['Content-Type'] ?? init.headers?.['content-type'] ?? null,
+          body: typeof init.body === 'string' ? JSON.parse(init.body) : null,
+        })
         if (deleteCount === 1) {
           return {
             ok: false,
@@ -1431,6 +1583,12 @@ await section('7. components/publish-dialog.tsx: LINK_STILL_OPEN persistent warn
     await tick()
     tree = ui.render()
 
+    assert.deepEqual(
+      deletePayloads[0],
+      { contentType: 'application/json', body: { deckId: 'deck-165', snapshotPresentationId: 'snap-live' } },
+      'initial DELETE sends Content-Type: application/json and displayed { deckId, snapshotPresentationId }',
+    )
+
     const alertNode = flat(tree).find((n) => n.props?.['data-publish-link-still-open'] === 'true')
     assert.ok(alertNode, 'persistent LINK_STILL_OPEN alert must render')
     assert.equal(alertNode.props.role, 'alert')
@@ -1454,6 +1612,11 @@ await section('7. components/publish-dialog.tsx: LINK_STILL_OPEN persistent warn
         ['DELETE', '/api/publish/slug-165'],
       ],
       'Try again refreshes authoritative state BEFORE retrying DELETE',
+    )
+    assert.deepEqual(
+      deletePayloads[1],
+      { contentType: 'application/json', body: { deckId: 'deck-165', snapshotPresentationId: 'snap-live' } },
+      'Retry DELETE sends Content-Type: application/json and refreshed { deckId, snapshotPresentationId }',
     )
     assert.equal(flat(tree).some((n) => n.props?.['data-publish-link-still-open'] === 'true'), false, 'LINK_STILL_OPEN cleared after confirmed close')
     assert.ok(flat(tree).some((n) => n.props?.['data-publish-cleanup-pending'] === 'true'), 'separate pending removal warning shown after confirmed close')
@@ -1811,10 +1974,13 @@ await section('7. components/publish-dialog.tsx: LINK_STILL_OPEN persistent warn
     )
   }
 
-  // 7i. D1 regression: Try again compares freshDeck.version against captured linkStillOpenTarget (version bump -> 0 DELETEs!)
+  // 7i. CA2-2602 §A.3: matchesLinkStillOpenTarget allows a newer version (settings-only bump) on Retry while rejecting an older version!
   {
     const calls = []
+    const deletePayloads = []
     let bySessionNum = 0
+    let deleteNum = 0
+    const bumpedDeck = { ...liveSerialized, allowPdf: false, version: liveSerialized.version + 1 }
     const ui = mountDialog(async (url, init = {}) => {
       const m = (init.method || 'GET').toUpperCase()
       calls.push([m, String(url)])
@@ -1827,7 +1993,69 @@ await section('7. components/publish-dialog.tsx: LINK_STILL_OPEN persistent warn
           ok: true,
           status: 200,
           json: async () => ({
-            deck: bySessionNum === 1 ? liveSerialized : { ...liveSerialized, version: liveSerialized.version + 1 },
+            deck: bySessionNum === 1 ? liveSerialized : bumpedDeck,
+          }),
+        }
+      }
+      if (m === 'DELETE') {
+        deleteNum += 1
+        deletePayloads.push({
+          contentType: init.headers?.['Content-Type'] ?? init.headers?.['content-type'] ?? null,
+          body: typeof init.body === 'string' ? JSON.parse(init.body) : null,
+        })
+        if (deleteNum === 1) {
+          return { ok: false, status: 503, json: async () => ({ error: LINK_STILL_OPEN_MSG, code: LINK_STILL_OPEN_CODE }) }
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            deck: { ...bumpedDeck, revokedAt: '2027-01-02T17:20:00.000Z', version: bumpedDeck.version + 1 },
+            snapshotDeleted: true,
+          }),
+        }
+      }
+      throw new Error(`Unexpected ${m} ${url}`)
+    })
+    ui.render(); await tick(); let tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).trim() === 'Unpublish').props.onClick()
+    tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')).props.onClick()
+    await tick(); tree = ui.render()
+    const beforeLen = calls.length
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Try again')).props.onClick()
+    await tick(); tree = ui.render()
+    assert.deepEqual(
+      calls.slice(beforeLen),
+      [
+        ['GET', '/api/publish/by-session/sess-165'],
+        ['DELETE', '/api/publish/slug-165'],
+      ],
+      '7i: newer version (settings-only) on Retry refresh MUST proceed with DELETE',
+    )
+    assert.deepEqual(
+      deletePayloads[1],
+      { contentType: 'application/json', body: { deckId: 'deck-165', snapshotPresentationId: 'snap-live' } },
+      '7i: Retry DELETE sends refreshed matching record JSON body',
+    )
+    assert.equal(flat(tree).some((n) => n.props?.['data-publish-link-still-open'] === 'true'), false)
+  }
+
+  // 7i-older: older version (< target.version) on Retry refresh is rejected with 0 DELETEs
+  {
+    const calls = []
+    let bySessionNum = 0
+    const ui = mountDialog(async (url, init = {}) => {
+      const m = (init.method || 'GET').toUpperCase()
+      calls.push([m, String(url)])
+      if (String(url).includes('checkStale=1')) return { ok: true, status: 200, json: async () => ({ staleness: 'current' }) }
+      if (String(url) === '/api/publish/by-session/sess-165') {
+        bySessionNum += 1
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            deck: bySessionNum === 1 ? liveSerialized : { ...liveSerialized, version: liveSerialized.version - 1 },
           }),
         }
       }
@@ -1844,12 +2072,265 @@ await section('7. components/publish-dialog.tsx: LINK_STILL_OPEN persistent warn
     const beforeLen = calls.length
     flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Try again')).props.onClick()
     await tick(); tree = ui.render()
-    assert.deepEqual(
-      calls.slice(beforeLen),
-      [['GET', '/api/publish/by-session/sess-165']],
-      '7i: version bump on authoritative refresh MUST clear alert with ZERO DELETE calls',
-    )
+    assert.deepEqual(calls.slice(beforeLen), [['GET', '/api/publish/by-session/sess-165']], '7i-older: older version sends 0 DELETEs')
     assert.equal(flat(tree).some((n) => n.props?.['data-publish-link-still-open'] === 'true'), false)
+  }
+
+  // 7j. 165 r3: Same slug republished BEFORE initial DELETE -> 409 clears confirm, refreshes by session to new live record, 0 auto-DELETEs, requires fresh confirmation!
+  {
+    const calls = []
+    const deleteBodies = []
+    let currentDeck = { ...liveSerialized }
+    const replacedDeck = { ...liveSerialized, snapshotPresentationId: 'snap-repub-v7', version: 7, slideCount: 9 }
+    const ui = mountDialog(async (url, init = {}) => {
+      const m = (init.method || 'GET').toUpperCase()
+      calls.push([m, String(url)])
+      if (String(url).includes('checkStale=1')) return { ok: true, status: 200, json: async () => ({ staleness: 'current' }) }
+      if (String(url) === '/api/publish/by-session/sess-165') {
+        return { ok: true, status: 200, json: async () => ({ deck: currentDeck }) }
+      }
+      if (m === 'DELETE' && String(url) === '/api/publish/slug-165') {
+        const body = typeof init.body === 'string' ? JSON.parse(init.body) : null
+        deleteBodies.push(body)
+        if (!body || body.deckId !== currentDeck.id || body.snapshotPresentationId !== currentDeck.snapshotPresentationId) {
+          return { ok: false, status: 409, json: async () => ({ error: 'Publish state changed, please retry' }) }
+        }
+        currentDeck = { ...currentDeck, revokedAt: '2027-01-02T17:30:00.000Z', version: currentDeck.version + 1 }
+        return { ok: true, status: 200, json: async () => ({ deck: currentDeck, snapshotDeleted: true }) }
+      }
+      throw new Error(`Unexpected ${m} ${url}`)
+    })
+    ui.render(); await tick(); let tree = ui.render()
+    // Arm confirmation on snap-live
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).trim() === 'Unpublish').props.onClick()
+    tree = ui.render()
+    assert.ok(flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')), '7j: confirmation armed')
+    // Another tab republishes snap-repub-v7 on the SAME slug before user confirms!
+    currentDeck = { ...replacedDeck }
+    const beforeConfirm = calls.length
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')).props.onClick()
+    await tick(); tree = ui.render()
+
+    assert.deepEqual(
+      calls.slice(beforeConfirm),
+      [
+        ['DELETE', '/api/publish/slug-165'],
+        ['GET', '/api/publish/by-session/sess-165'],
+      ],
+      '7j: 409 refreshes by session and NEVER automatically DELETEs again',
+    )
+    assert.deepEqual(deleteBodies, [{ deckId: 'deck-165', snapshotPresentationId: 'snap-live' }], '7j: initial DELETE targeted old snap-live')
+    assert.equal(currentDeck.revokedAt, null, '7j: replaced snap-repub-v7 MUST remain live')
+    assert.equal(flat(tree).some((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')), false, '7j: confirmation cleared after 409')
+    assert.ok(flat(tree).find((n) => n.type === 'Button' && textOf(n).trim() === 'Unpublish'), '7j: new live record requires its own Unpublish -> Confirm flow')
+    assert.equal(flat(tree).some((n) => n.props?.['data-publish-link-still-open'] === 'true'), false)
+
+    // Owner now explicitly confirms unpublishing the new live record snap-repub-v7
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).trim() === 'Unpublish').props.onClick()
+    tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')).props.onClick()
+    await tick(); tree = ui.render()
+    assert.deepEqual(deleteBodies[1], { deckId: 'deck-165', snapshotPresentationId: 'snap-repub-v7' }, '7j: fresh confirmation targets new snap-repub-v7')
+    assert.ok(currentDeck.revokedAt, '7j: fresh confirmation closes snap-repub-v7')
+  }
+
+  // 7k. 165 r3: Same slug republished BETWEEN Retry refresh and Retry DELETE -> 409 clears old warning & confirm, refreshes to new live record, 0 auto-DELETEs!
+  {
+    const calls = []
+    let currentDeck = { ...liveSerialized }
+    const replacedDeck = { ...liveSerialized, snapshotPresentationId: 'snap-repub-v8', version: 8 }
+    let bySessionCount = 0
+    let deleteCount = 0
+    const ui = mountDialog(async (url, init = {}) => {
+      const m = (init.method || 'GET').toUpperCase()
+      calls.push([m, String(url)])
+      if (String(url).includes('checkStale=1')) return { ok: true, status: 200, json: async () => ({ staleness: 'current' }) }
+      if (String(url) === '/api/publish/by-session/sess-165') {
+        bySessionCount += 1
+        if (bySessionCount === 2) {
+          // Retry refresh returns old snap-live, then BEFORE DELETE arrives another tab republishes snap-repub-v8!
+          const snapshotBeforeRepub = { ...currentDeck }
+          currentDeck = { ...replacedDeck }
+          return { ok: true, status: 200, json: async () => ({ deck: snapshotBeforeRepub }) }
+        }
+        return { ok: true, status: 200, json: async () => ({ deck: currentDeck }) }
+      }
+      if (m === 'DELETE' && String(url) === '/api/publish/slug-165') {
+        deleteCount += 1
+        if (deleteCount === 1) {
+          return { ok: false, status: 503, json: async () => ({ error: LINK_STILL_OPEN_MSG, code: LINK_STILL_OPEN_CODE }) }
+        }
+        const body = typeof init.body === 'string' ? JSON.parse(init.body) : null
+        if (!body || body.snapshotPresentationId !== currentDeck.snapshotPresentationId) {
+          return { ok: false, status: 409, json: async () => ({ error: 'Publish state changed, please retry' }) }
+        }
+        throw new Error('Must not revoke replaced deck automatically')
+      }
+      throw new Error(`Unexpected ${m} ${url}`)
+    })
+    ui.render(); await tick(); let tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).trim() === 'Unpublish').props.onClick()
+    tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')).props.onClick()
+    await tick(); tree = ui.render()
+    assert.ok(flat(tree).some((n) => n.props?.['data-publish-link-still-open'] === 'true'), '7k: LINK_STILL_OPEN warning visible')
+
+    const beforeRetry = calls.length
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Try again')).props.onClick()
+    await tick(); tree = ui.render()
+
+    assert.deepEqual(
+      calls.slice(beforeRetry),
+      [
+        ['GET', '/api/publish/by-session/sess-165'],
+        ['DELETE', '/api/publish/slug-165'],
+        ['GET', '/api/publish/by-session/sess-165'],
+      ],
+      '7k: Retry refreshes -> DELETE gets 409 -> refreshes by session and NEVER auto-DELETEs again',
+    )
+    assert.equal(flat(tree).some((n) => n.props?.['data-publish-link-still-open'] === 'true'), false, '7k: old warning cleared on 409')
+    assert.equal(flat(tree).some((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')), false, '7k: confirm cleared on 409')
+    assert.equal(currentDeck.revokedAt, null, '7k: replaced snap-repub-v8 remains live')
+    assert.ok(flat(tree).find((n) => n.type === 'Button' && textOf(n).trim() === 'Unpublish'), '7k: new live record needs fresh confirmation')
+  }
+
+  // 7l. 165 r3: Link already closed before initial DELETE -> 409 refreshes by session to revoked deck, 0 extra DELETEs
+  {
+    const calls = []
+    let currentDeck = { ...liveSerialized }
+    const ui = mountDialog(async (url, init = {}) => {
+      const m = (init.method || 'GET').toUpperCase()
+      calls.push([m, String(url)])
+      if (String(url).includes('checkStale=1')) return { ok: true, status: 200, json: async () => ({ staleness: 'current' }) }
+      if (String(url) === '/api/publish/by-session/sess-165') {
+        return { ok: true, status: 200, json: async () => ({ deck: currentDeck }) }
+      }
+      if (m === 'DELETE' && String(url) === '/api/publish/slug-165') {
+        return { ok: false, status: 409, json: async () => ({ error: 'Publish state changed, please retry' }) }
+      }
+      throw new Error(`Unexpected ${m} ${url}`)
+    })
+    ui.render(); await tick(); let tree = ui.render()
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).trim() === 'Unpublish').props.onClick()
+    tree = ui.render()
+    currentDeck = { ...liveSerialized, revokedAt: '2027-01-02T17:40:00.000Z', version: 4 }
+    const beforeConfirm = calls.length
+    flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')).props.onClick()
+    await tick(); tree = ui.render()
+    assert.deepEqual(
+      calls.slice(beforeConfirm),
+      [
+        ['DELETE', '/api/publish/slug-165'],
+        ['GET', '/api/publish/by-session/sess-165'],
+      ],
+      '7l: already-closed 409 refreshes by session and sends 0 more DELETEs',
+    )
+    assert.equal(textOf(tree).includes('Deck published'), false, '7l: dialog transitioned to unpublished state')
+    assert.equal(flat(tree).some((n) => n.props?.['data-publish-link-still-open'] === 'true'), false)
+  }
+
+  // 7m. 165 r3: Late 409 reply for departed session or replaced/closed/unmounted dialog MUST be ignored!
+  {
+    const otherSerialized = {
+      ...liveSerialized,
+      id: 'deck-other',
+      slug: 'slug-other',
+      sessionId: 'sess-other',
+      snapshotPresentationId: 'snap-other',
+      publicUrl: 'https://deckster.xyz/p/slug-other',
+      version: 1,
+    }
+    // 7m-1: departed session while DELETE in flight
+    {
+      const calls = []
+      let resolveDelete
+      const ui = mountDialog(async (url, init = {}) => {
+        const m = (init.method || 'GET').toUpperCase()
+        calls.push([m, String(url)])
+        if (String(url).includes('checkStale=1')) return { ok: true, status: 200, json: async () => ({ staleness: 'current' }) }
+        if (String(url) === '/api/publish/by-session/sess-165') return { ok: true, status: 200, json: async () => ({ deck: liveSerialized }) }
+        if (String(url) === '/api/publish/by-session/sess-other') return { ok: true, status: 200, json: async () => ({ deck: otherSerialized }) }
+        if (m === 'DELETE' && String(url) === '/api/publish/slug-165') {
+          return new Promise((resolve) => { resolveDelete = resolve })
+        }
+        throw new Error(`Unexpected ${m} ${url}`)
+      })
+      ui.render(); await tick(); let tree = ui.render()
+      flat(tree).find((n) => n.type === 'Button' && textOf(n).trim() === 'Unpublish').props.onClick()
+      tree = ui.render()
+      flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')).props.onClick()
+      await tick()
+      // Depart to sess-other BEFORE DELETE returns 409!
+      ui.render({ sessionId: 'sess-other', deckTitle: 'Other Deck' })
+      await tick(); tree = ui.render()
+      const callsBeforeLate409 = calls.length
+      ui.toasts.length = 0
+      resolveDelete({ ok: false, status: 409, json: async () => ({ error: 'Publish state changed, please retry' }) })
+      await tick(); tree = ui.render()
+      assert.deepEqual(calls.slice(callsBeforeLate409), [], '7m-1: late 409 for departed session triggers 0 refresh calls')
+      assert.equal(ui.toasts.length, 0, '7m-1: late 409 for departed session triggers 0 toasts')
+      const linkInput = flat(tree).find((n) => n.type === 'Input' && n.props?.['aria-label'] === 'Published deck link')
+      assert.equal(linkInput?.props?.value, 'https://deckster.xyz/p/slug-other', '7m-1: sess-other record stays intact')
+    }
+
+    // 7m-2: replaced dialog (closed & reopened while DELETE in flight)
+    {
+      const calls = []
+      let resolveDelete
+      const ui = mountDialog(async (url, init = {}) => {
+        const m = (init.method || 'GET').toUpperCase()
+        calls.push([m, String(url)])
+        if (String(url).includes('checkStale=1')) return { ok: true, status: 200, json: async () => ({ staleness: 'current' }) }
+        if (String(url) === '/api/publish/by-session/sess-165') return { ok: true, status: 200, json: async () => ({ deck: liveSerialized }) }
+        if (m === 'DELETE' && String(url) === '/api/publish/slug-165') {
+          return new Promise((resolve) => { resolveDelete = resolve })
+        }
+        throw new Error(`Unexpected ${m} ${url}`)
+      })
+      ui.render(); await tick(); let tree = ui.render()
+      flat(tree).find((n) => n.type === 'Button' && textOf(n).trim() === 'Unpublish').props.onClick()
+      tree = ui.render()
+      flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')).props.onClick()
+      await tick()
+      // Close and reopen dialog BEFORE DELETE resolves!
+      ui.render({ open: false })
+      ui.render({ open: true })
+      await tick(); tree = ui.render()
+      const callsBeforeLate409 = calls.length
+      ui.toasts.length = 0
+      resolveDelete({ ok: false, status: 409, json: async () => ({ error: 'Publish state changed, please retry' }) })
+      await tick(); tree = ui.render()
+      assert.deepEqual(calls.slice(callsBeforeLate409), [], '7m-2: late 409 for replaced/reopened dialog triggers 0 refresh calls')
+      assert.equal(ui.toasts.length, 0, '7m-2: late 409 for replaced/reopened dialog triggers 0 toasts')
+    }
+
+    // 7m-3: unmounted dialog while DELETE in flight
+    {
+      const calls = []
+      let resolveDelete
+      const ui = mountDialog(async (url, init = {}) => {
+        const m = (init.method || 'GET').toUpperCase()
+        calls.push([m, String(url)])
+        if (String(url).includes('checkStale=1')) return { ok: true, status: 200, json: async () => ({ staleness: 'current' }) }
+        if (String(url) === '/api/publish/by-session/sess-165') return { ok: true, status: 200, json: async () => ({ deck: liveSerialized }) }
+        if (m === 'DELETE' && String(url) === '/api/publish/slug-165') {
+          return new Promise((resolve) => { resolveDelete = resolve })
+        }
+        throw new Error(`Unexpected ${m} ${url}`)
+      })
+      ui.render(); await tick(); let tree = ui.render()
+      flat(tree).find((n) => n.type === 'Button' && textOf(n).trim() === 'Unpublish').props.onClick()
+      tree = ui.render()
+      flat(tree).find((n) => n.type === 'Button' && textOf(n).includes('Confirm unpublish')).props.onClick()
+      await tick()
+      ui.unmount()
+      const callsBeforeLate409 = calls.length
+      ui.toasts.length = 0
+      resolveDelete({ ok: false, status: 409, json: async () => ({ error: 'Publish state changed, please retry' }) })
+      await tick()
+      assert.deepEqual(calls.slice(callsBeforeLate409), [], '7m-3: late 409 for unmounted dialog triggers 0 refresh calls')
+      assert.equal(ui.toasts.length, 0, '7m-3: late 409 for unmounted dialog triggers 0 toasts')
+    }
   }
 })
 
@@ -1936,6 +2417,9 @@ async function getEphemeralPort() {
   })
 }
 
+if (process.env.STUDIO_165_SYNTHETIC_ONLY === '1') {
+  console.log('SKIP [9]: real local Postgres 17 proof skipped (STUDIO_165_SYNTHETIC_ONLY=1)')
+} else {
 await section('9. REAL Disposable Local Postgres 17 + Prisma 6.19.0 Proof (normal visit, SIGSTOP freeze/recovery, order+page_late 8ms proxy, lock_timeout=3000 retries)', async () => {
   const PG_BIN = '/opt/homebrew/bin'
   const PSQL = fs.existsSync('/opt/homebrew/opt/postgresql@17/bin/psql')
@@ -2379,6 +2863,7 @@ await section('9. REAL Disposable Local Postgres 17 + Prisma 6.19.0 Proof (norma
   }
   assert.equal(fs.existsSync(PG_DIR), false, 'disposable Postgres dir must be deleted in finally')
 })
+}
 
 // ===========================================================================
 // SECTION 10: Exact-once strip helper recovers Commit 1 base byte-for-byte & fails closed on drift/duplicate
@@ -2426,6 +2911,8 @@ await section('10. studio-165-unpublish-strip.mjs restores ALL 5 product files b
 
 if (failed > 0) {
   console.error(`\nRED: ${failed} section(s) failed, ${passed} passed.`)
-  process.exit(1)
+  process.exitCode = 1
+} else {
+  console.log(`\nALL ${passed} PIECE 165 UNPUBLISH SECTIONS PASSED${process.env.STUDIO_165_SYNTHETIC_ONLY === '1' ? ' (synthetic mode, no DB)' : ' (including real local Postgres 17 proof)'}.`)
+  process.exitCode = 0
 }
-console.log(`\nALL ${passed} PIECE 165 UNPUBLISH SECTIONS PASSED (including real local Postgres 17 proof).`)

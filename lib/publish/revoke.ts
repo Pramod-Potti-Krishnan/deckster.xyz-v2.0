@@ -358,7 +358,7 @@ async function revokePublishedDeckAlwaysCloses({
   };
 
   const isSameLivePublication = (row: any): boolean =>
-    matchesIdentity(row) && !row.revokedAt && row.version === targetVersion;
+    matchesIdentity(row) && !row.revokedAt;
 
   const isConfirmedTargetRevocation = (row: any): boolean => {
     if (!matchesIdentity(row) || !row.revokedAt) return false;
