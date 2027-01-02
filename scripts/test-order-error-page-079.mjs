@@ -11,7 +11,8 @@ import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
-import { Root, hostNodes, textOf } from './studio-chat-harness/mini-react.mjs'
+import { Root, hostNodes, textOf, toElements } from './studio-chat-harness/mini-react.mjs'
+import { renderToStaticMarkup } from 'react-dom/server'
 
 const require = createRequire(import.meta.url)
 const React = require('react')
@@ -134,6 +135,7 @@ function makeFakeWindow({ href = 'https://studio.example.test/builder' } = {}) {
   }
   const location = {
     href,
+    hostname: 'studio.example.test',
     reload: () => { reloadCalls += 1 },
     replace: (next) => { location.href = String(next) },
   }
@@ -184,7 +186,54 @@ function makeFakeWindow({ href = 'https://studio.example.test/builder' } = {}) {
     fakeSetTimeout,
     fakeClearTimeout,
     flushTimers,
+    listenersOf: (type) => [...(listeners.get(type) ?? [])],
   }
+}
+
+function loadErrorBoundaryPage(rel, { env = {}, winObj } = {}) {
+  const w = winObj ?? makeFakeWindow()
+  const jsxRuntime = require('react/jsx-runtime')
+  const cache = new Map()
+  function resolveLocal(fromAbs, spec) {
+    const base = spec.startsWith('@/') ? path.join(ROOT, spec.slice(2)) : spec.startsWith('.') ? path.resolve(path.dirname(fromAbs), spec) : null
+    if (!base) return null
+    for (const cand of [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, path.join(base, 'index.ts'), path.join(base, 'index.tsx')]) {
+      if (fs.existsSync(cand) && fs.statSync(cand).isFile()) return cand
+    }
+    return null
+  }
+  function loadMod(absPath) {
+    if (cache.has(absPath)) return cache.get(absPath).exports
+    const mod = { exports: {} }
+    cache.set(absPath, mod)
+    const raw = fs.readFileSync(absPath, 'utf8')
+    const code = absPath.endsWith('.js') || absPath.endsWith('.cjs') ? raw : transpileCjs(raw, path.relative(ROOT, absPath))
+    const localRequire = (spec) => {
+      if (spec === 'react') return { __esModule: true, default: React, ...React, Suspense: ({ children }) => children }
+      if (spec === 'react/jsx-runtime') return jsxRuntime
+      const local = resolveLocal(absPath, spec)
+      if (local) return loadMod(local)
+      if (spec.startsWith('next/')) return loadMod(require.resolve(spec, { paths: [ROOT] }))
+      throw new Error(`Unexpected import ${spec} from ${path.relative(ROOT, absPath)}`)
+    }
+    vm.runInNewContext(code, {
+      module: mod,
+      exports: mod.exports,
+      require: localRequire,
+      React,
+      window: w.window,
+      localStorage: w.localStorage,
+      sessionStorage: w.sessionStorage,
+      navigator: w.window.navigator,
+      process: { env: { ...env } },
+      console: { log: () => {}, warn: () => {}, error: () => {}, info: () => {} },
+      setTimeout: w.fakeSetTimeout,
+      clearTimeout: w.fakeClearTimeout,
+      Promise, Date, Math, JSON, Object, Array, Map, Set, Error, TypeError, RegExp, String, Number, Boolean,
+    }, { filename: path.relative(ROOT, absPath) })
+    return mod.exports
+  }
+  return { mod: loadMod(path.join(ROOT, rel)), w, loadedPaths: [...cache.keys()].map((p) => path.relative(ROOT, p)) }
 }
 
 const ICONS = new Proxy(
@@ -354,13 +403,9 @@ async function main() {
     assert.match(src, /^\s*["']use client["']/, 'app/global-error.tsx must be a client component')
 
     for (const nodeEnv of ['production', 'development']) {
-      const w = makeFakeWindow()
-      const handlerMod = loadTs(FILES.errorHandler, { env: { NODE_ENV: nodeEnv, [FLAG]: 'true' } })
-      const mod = loadTs(FILES.globalErrorPage, {
-        env: { NODE_ENV: nodeEnv, [FLAG]: 'true' },
-        globals: { window: w.window, localStorage: w.localStorage, sessionStorage: w.sessionStorage },
-        deps: { '@/lib/error-handler': handlerMod },
-      })
+      const { mod, w, loadedPaths } = loadErrorBoundaryPage(FILES.globalErrorPage, { env: { NODE_ENV: nodeEnv, [FLAG]: 'true' } })
+      assert.equal(loadedPaths.includes('lib/error-handler.ts'), false, `${nodeEnv}: global-error never loads lib/error-handler.ts`)
+      assert.equal(w.listenersOf('unhandledrejection').length, 0, `${nodeEnv}: global-error registers 0 unhandledrejection listeners`)
       const GlobalError = mod.default
       const secretErr = new Error('TOP_SECRET_ROOT_BOOM token=sk-abc123')
       secretErr.stack = 'Error: TOP_SECRET_ROOT_BOOM\n    at RootSecretFile.tsx:42:9'
@@ -395,13 +440,9 @@ async function main() {
     assert.match(src, /^\s*["']use client["']/, 'app/error.tsx must be a client component')
 
     for (const nodeEnv of ['production', 'development']) {
-      const w = makeFakeWindow()
-      const handlerMod = loadTs(FILES.errorHandler, { env: { NODE_ENV: nodeEnv, [FLAG]: 'true' } })
-      const mod = loadTs(FILES.errorPage, {
-        env: { NODE_ENV: nodeEnv, [FLAG]: 'true' },
-        globals: { window: w.window, localStorage: w.localStorage, sessionStorage: w.sessionStorage },
-        deps: { '@/lib/error-handler': handlerMod },
-      })
+      const { mod, w, loadedPaths } = loadErrorBoundaryPage(FILES.errorPage, { env: { NODE_ENV: nodeEnv, [FLAG]: 'true' } })
+      assert.equal(loadedPaths.includes('lib/error-handler.ts'), false, `${nodeEnv}: error.tsx never loads lib/error-handler.ts`)
+      assert.equal(w.listenersOf('unhandledrejection').length, 0, `${nodeEnv}: error.tsx registers 0 unhandledrejection listeners`)
       const ErrorPage = mod.default
       const secretErr = new Error('CHILD_CRASH_Unauthorized_SQL_SELECT')
       secretErr.stack = 'Error: CHILD_CRASH\n    at ChildSecretComponent.tsx:99:3'
@@ -555,7 +596,53 @@ async function main() {
       w.flushTimers()
       assert.equal(w.location.href, '/auth/signin', `OFF (${String(val)}): legacy handleAuthError redirects to /auth/signin`)
       root.unmount()
+
+      // CA2-2627 §A.2: app/error.tsx OFF rethrows supplied error & app/global-error.tsx OFF renders Next 15.5.9 builtin global-error (0 unhandledrejection listeners)
+      {
+        const { mod: errMod, w: errWin } = loadErrorBoundaryPage(FILES.errorPage, { env })
+        assert.equal(errWin.listenersOf('unhandledrejection').length, 0, `OFF (${String(val)}): app/error.tsx registers 0 unhandledrejection listeners`)
+        const err = new Error('OFF_ROUTE_CRASH')
+        let rethrown = null
+        const errRoot = new Root()
+        errRoot.setElement(React.createElement(errMod.default, { error: err, reset: () => {} }))
+        try {
+          errRoot.flush()
+        } catch (caught) {
+          rethrown = caught
+        } finally {
+          errRoot.unmount()
+        }
+        assert.equal(rethrown, err, `OFF (${String(val)}): app/error.tsx rethrows the exact supplied error`)
+      }
+      {
+        const { mod: globMod, w: globWin } = loadErrorBoundaryPage(FILES.globalErrorPage, { env })
+        const { mod: builtinMod } = loadErrorBoundaryPage('node_modules/next/dist/client/components/builtin/global-error.js', { env })
+        assert.equal(globWin.listenersOf('unhandledrejection').length, 0, `OFF (${String(val)}): app/global-error.tsx registers 0 unhandledrejection listeners`)
+        for (const testErr of [
+          new Error('OFF_GLOBAL_CLIENT_CRASH'),
+          Object.assign(new Error('OFF_GLOBAL_SERVER_CRASH'), { digest: 'DIGEST_OFF_1' }),
+        ]) {
+          const rActual = new Root()
+          rActual.setElement(React.createElement(globMod.default, { error: testErr, reset: () => {} }))
+          rActual.flush()
+          const actualHtml = renderToStaticMarkup(toElements(rActual.tree))
+          rActual.unmount()
+
+          const rExpected = new Root()
+          rExpected.setElement(React.createElement(builtinMod.default, { error: testErr }))
+          rExpected.flush()
+          const expectedHtml = renderToStaticMarkup(toElements(rExpected.tree))
+          rExpected.unmount()
+
+          assert.equal(actualHtml, expectedHtml, `OFF (${String(val)}): app/global-error.tsx matches Next 15.5.9 builtin global-error`)
+          assert.equal(actualHtml.includes(EXACT_MESSAGE), false, `OFF (${String(val)}): app/global-error.tsx omits custom Reload copy`)
+        }
+      }
     }
+
+    // Preserve app/not-found.tsx handling
+    assert.equal(fileExists('app/not-found.tsx'), true, 'app/not-found.tsx preserved')
+    assert.match(readRel('app/not-found.tsx'), /FrameworkDefaultNotFound/, 'app/not-found.tsx preserves FrameworkDefaultNotFound')
 
     // Strip helper recovery check (079 strip reverses modified product files cleanly)
     const stripMod = await import('./studio-079-error-page-strip.mjs')

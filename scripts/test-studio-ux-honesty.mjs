@@ -13,9 +13,14 @@ import vm from 'node:vm'
 import ts from 'typescript'
 import { LATER_STRIPS } from './studio-later-changes.mjs' // LATER-CHANGES: registry read (CHAIN-TEST-FIX)
 import { stripUxHonesty as stripOwnUxHonesty } from './studio-ux-honesty-strip.mjs' // LATER-CHANGES: registry read (CHAIN-TEST-FIX)
+import { stripCostAlerts080Later } from './studio-080-cost-alerts-strip.mjs' // LATER-CHANGES: registry read (PIECE-080)
+import { stripErrorPage079Later } from './studio-079-error-page-strip.mjs' // LATER-CHANGES: registry read (PIECE-079)
+import { stripDraftWhileBusy078Later } from './studio-078-draft-while-busy-strip.mjs' // LATER-CHANGES: registry read (PIECE-078)
+import { stripNoCheckout077Later } from './studio-077-no-checkout-strip.mjs' // LATER-CHANGES: registry read (PIECE-077)
 
+const WAVE3_STRIPS = [stripCostAlerts080Later, stripErrorPage079Later, stripDraftWhileBusy078Later, stripNoCheckout077Later]
 const root = path.resolve(new URL('..', import.meta.url).pathname)
-const read = rel => fs.readFileSync(path.join(root, rel), 'utf8')
+const read = rel => WAVE3_STRIPS.reduce((t, f) => f(rel, t), fs.readFileSync(path.join(root, rel), 'utf8'))
 let checks = 0
 const ok = (value, message) => { checks++; assert.ok(value, message) }
 
@@ -46,7 +51,7 @@ function checkSurfaces(files) {
 }
 
 function checkBilling(text) {
-  text = LATER_STRIPS.slice(LATER_STRIPS.indexOf(stripOwnUxHonesty) + 1).reduce((t, f) => f('app/(app)/billing/page.tsx', t), text) // LATER-CHANGES: registry read (CHAIN-TEST-FIX): the lines changes registered AFTER this one put on Billing (F4/F6 widened the pricing import) are put back first
+  text = LATER_STRIPS.slice(LATER_STRIPS.indexOf(stripOwnUxHonesty) + 1).filter(f => !WAVE3_STRIPS.includes(f)).reduce((t, f) => f('app/(app)/billing/page.tsx', t), text) // LATER-CHANGES: registry read (CHAIN-TEST-FIX): the lines changes registered AFTER this one put on Billing (F4/F6 widened the pricing import) are put back first
   ok(/import \{ PRICING_TIERS \} from "@\/lib\/marketing\/homepage-v2-pricing"/.test(text), 'Billing reads the pricing source')
   ok(/\n  const plan = studioPlanForTier\(PRICING_TIERS, user\.tier\)\n/.test(text), 'Billing: the plan always comes from the pricing source (no flag)')
   ok(/\{studioBillingPriceLine\(PRICING_TIERS, user\.tier, subscription\?\.billingCycle\)\}/.test(text), 'Billing: the price line always comes from the pricing source')

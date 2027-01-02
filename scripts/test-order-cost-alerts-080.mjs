@@ -12,7 +12,8 @@ import { fileURLToPath } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
-import { Root } from './studio-chat-harness/mini-react.mjs'
+import { Root, hostNodes, textOf, toElements } from './studio-chat-harness/mini-react.mjs'
+import { renderToStaticMarkup } from 'react-dom/server'
 
 const require = createRequire(import.meta.url)
 const React = require('react')
@@ -20,10 +21,12 @@ const React = require('react')
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const SERVER_FLAG = 'STUDIO_FAILURE_REPORTS_ENABLED'
 const CLIENT_FLAG = 'NEXT_PUBLIC_STUDIO_FAILURE_REPORTS_ENABLED'
+const RECOVERY_FLAG = 'NEXT_PUBLIC_STUDIO_RECOVERABLE_ERROR_PAGE_ENABLED'
 const BASE_COMMIT = 'ae56e5d96a35c14581eddd453f5f924618639b6e'
 
 const FILES = {
   errorHandler: 'lib/error-handler.ts',
+  failureReport: 'lib/studio-failure-report.ts',
   failureRoute: 'app/api/internal/failure/route.ts',
   errorPage: 'app/error.tsx',
   globalErrorPage: 'app/global-error.tsx',
@@ -204,7 +207,7 @@ function loadRoute({ env = {}, session = null, fetchImpl, clock, logs = [] } = {
 /** Extract the Piece 080 onJobUpdate wrapper expression from app/builder/page.tsx and evaluate it. */
 function evalBuilderJobUpdateOptions({ env, studioJobLedger, reportStudioFailure }) {
   const src = readRel(FILES.builderPage)
-  const handlerMod = loadTs(FILES.errorHandler, { env })
+  const reportMod = loadTs(FILES.failureReport, { env })
   const m = src.match(/\.\.\.\(\s*STUDIO_JOB_LEDGER_ENABLED\s*&&\s*isStudioFailureReportsClientOn\(\)\s*\?\s*\{([\s\S]*?)\}\s*:\s*\{\}\s*\)/)
   if (!m) return null
   const snippet = `module.exports = (STUDIO_JOB_LEDGER_ENABLED && isStudioFailureReportsClientOn() ? {${m[1]}} : {})`
@@ -214,11 +217,274 @@ function evalBuilderJobUpdateOptions({ env, studioJobLedger, reportStudioFailure
     module: mod,
     exports: mod.exports,
     STUDIO_JOB_LEDGER_ENABLED: true,
-    isStudioFailureReportsClientOn: handlerMod.isStudioFailureReportsClientOn,
+    isStudioFailureReportsClientOn: reportMod.isStudioFailureReportsClientOn,
     studioJobLedger,
     reportStudioFailure,
   })
   return mod.exports
+}
+
+function makeEmptySyntheticWindow({ href = 'https://studio.example.test/p/public-deck', hostname = 'studio.example.test' } = {}) {
+  const localMap = new Map([
+    ['access_token', 'tok-keep-me'],
+    ['refresh_token', 'ref-keep-me'],
+    ['mockUser', '{"id":"u-signed-in"}'],
+  ])
+  const sessionMap = new Map([['draft_session', 'keep-me']])
+  const removedLocal = []
+  const removedSession = []
+  let clearedLocal = 0
+  let clearedSession = 0
+  let reloadCalls = 0
+  const listeners = new Map()
+  const scheduled = []
+
+  const localStorage = {
+    getItem: (k) => (localMap.has(k) ? localMap.get(k) : null),
+    setItem: (k, v) => { localMap.set(String(k), String(v)) },
+    removeItem: (k) => { removedLocal.push(String(k)); localMap.delete(String(k)) },
+    clear: () => { clearedLocal += 1; localMap.clear() },
+  }
+  const sessionStorage = {
+    getItem: (k) => (sessionMap.has(k) ? sessionMap.get(k) : null),
+    setItem: (k, v) => { sessionMap.set(String(k), String(v)) },
+    removeItem: (k) => { removedSession.push(String(k)); sessionMap.delete(String(k)) },
+    clear: () => { clearedSession += 1; sessionMap.clear() },
+  }
+  const location = {
+    href,
+    hostname,
+    reload: () => { reloadCalls += 1 },
+    replace: (next) => { location.href = String(next) },
+  }
+  const win = {
+    location,
+    localStorage,
+    sessionStorage,
+    navigator: { userAgent: 'synthetic-empty-window' },
+    addEventListener: (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, [])
+      listeners.get(type).push(fn)
+    },
+    removeEventListener: (type, fn) => {
+      const list = listeners.get(type) ?? []
+      const idx = list.indexOf(fn)
+      if (idx >= 0) list.splice(idx, 1)
+    },
+    dispatchEvent: (event) => {
+      for (const fn of listeners.get(event.type) ?? []) fn(event)
+      return true
+    },
+  }
+  const fakeSetTimeout = (fn, ms = 0) => {
+    const id = scheduled.length + 1
+    scheduled.push({ id, fn, ms, cancelled: false })
+    return id
+  }
+  const fakeClearTimeout = (id) => {
+    const item = scheduled.find((t) => t.id === id)
+    if (item) item.cancelled = true
+  }
+  const flushTimers = () => {
+    for (const item of [...scheduled]) {
+      if (!item.cancelled) item.fn()
+    }
+  }
+  return {
+    window: win,
+    localStorage,
+    sessionStorage,
+    location,
+    removedLocal,
+    removedSession,
+    get clearedLocal() { return clearedLocal },
+    get clearedSession() { return clearedSession },
+    get reloadCalls() { return reloadCalls },
+    scheduled,
+    fakeSetTimeout,
+    fakeClearTimeout,
+    flushTimers,
+    listenersOf: (type) => [...(listeners.get(type) ?? [])],
+  }
+}
+
+/**
+ * Load a TS/TSX entry inside a fresh synthetic browser window with REAL transitive local and Next builtin imports.
+ * Never stubs '@/lib/*' so any accidental import of '@/lib/error-handler' actually instantiates ErrorHandler.
+ */
+function loadTransitiveInWindow(entryRel, { env = {}, fetchImpl } = {}) {
+  const w = makeEmptySyntheticWindow()
+  const cache = new Map()
+  const jsxRuntime = require('react/jsx-runtime')
+
+  function resolveLocal(fromAbs, spec) {
+    let base
+    if (spec.startsWith('@/')) {
+      base = path.join(ROOT, spec.slice(2))
+    } else if (spec.startsWith('.')) {
+      base = path.resolve(path.dirname(fromAbs), spec)
+    } else {
+      return null
+    }
+    for (const cand of [base, `${base}.ts`, `${base}.tsx`, `${base}.js`, path.join(base, 'index.ts'), path.join(base, 'index.tsx')]) {
+      if (fs.existsSync(cand) && fs.statSync(cand).isFile()) return cand
+    }
+    return null
+  }
+
+  function loadModule(absPath) {
+    if (cache.has(absPath)) return cache.get(absPath).exports
+    const mod = { exports: {} }
+    cache.set(absPath, mod)
+    const raw = fs.readFileSync(absPath, 'utf8')
+    const isJs = absPath.endsWith('.js') || absPath.endsWith('.cjs')
+    const code = isJs ? raw : transpileCjs(raw, path.relative(ROOT, absPath))
+    const localRequire = (spec) => {
+      if (spec === 'react') return { __esModule: true, default: React, ...React }
+      if (spec === 'react/jsx-runtime') return jsxRuntime
+      const local = resolveLocal(absPath, spec)
+      if (local) return loadModule(local)
+      if (spec.startsWith('next/')) {
+        const resolved = require.resolve(spec, { paths: [ROOT] })
+        return loadModule(resolved)
+      }
+      throw new Error(`Unexpected transitive import ${spec} from ${path.relative(ROOT, absPath)}`)
+    }
+    const sandbox = {
+      module: mod,
+      exports: mod.exports,
+      require: localRequire,
+      React,
+      window: w.window,
+      localStorage: w.localStorage,
+      sessionStorage: w.sessionStorage,
+      navigator: w.window.navigator,
+      process: { env: { ...env } },
+      fetch: fetchImpl ?? (async () => { throw new Error('unexpected fetch') }),
+      console: { log: () => {}, info: () => {}, warn: () => {}, error: () => {} },
+      setTimeout: w.fakeSetTimeout,
+      clearTimeout: w.fakeClearTimeout,
+      Promise,
+      Date,
+      Math,
+      JSON,
+      Object,
+      Array,
+      Map,
+      Set,
+      Error,
+      TypeError,
+      RegExp,
+      String,
+      Number,
+      Boolean,
+    }
+    vm.runInNewContext(code, sandbox, { filename: path.relative(ROOT, absPath) })
+    return mod.exports
+  }
+
+  const exportsObj = loadModule(path.join(ROOT, entryRel))
+  return { mod: exportsObj, w, loadedPaths: [...cache.keys()].map((p) => path.relative(ROOT, p)) }
+}
+
+/** Generate Next 15.5.9's actual route type-guard file via NextTypesPlugin and typecheck it in memory (0 disk writes). */
+async function runNextRouteTypeGuardCheck(routeRel, { overrideRouteSource } = {}) {
+  const nextWebpack = require('next/dist/compiled/webpack/webpack')
+  if (!nextWebpack.webpack) nextWebpack.init()
+  const { NextTypesPlugin } = require('next/dist/build/webpack/plugins/next-types-plugin')
+  const { WEBPACK_LAYERS } = require('next/dist/lib/constants')
+  const routeAbs = path.join(ROOT, routeRel)
+  const plugin = new NextTypesPlugin({
+    dir: ROOT,
+    distDir: '.next',
+    appDir: path.join(ROOT, 'app'),
+    dev: false,
+    isEdgeServer: false,
+    pageExtensions: ['tsx', 'ts', 'jsx', 'js'],
+    cacheLifeConfig: undefined,
+  })
+
+  const emitted = new Map()
+  let compilationCb = null
+  const fakeCompiler = {
+    hooks: {
+      compilation: {
+        tap: (_name, cb) => { compilationCb = cb },
+      },
+    },
+  }
+  plugin.apply(fakeCompiler)
+  assert.equal(typeof compilationCb, 'function', 'NextTypesPlugin registers compilation hook')
+
+  let processAssetsCb = null
+  const fakeChunk = { name: 'app/api/internal/failure/route' }
+  const fakeMod = { resource: routeAbs, layer: WEBPACK_LAYERS.reactServerComponents }
+  const fakeCompilation = {
+    hooks: {
+      processAssets: {
+        tapAsync: (_opts, cb) => { processAssetsCb = cb },
+      },
+    },
+    chunkGroups: [{ chunks: [fakeChunk] }],
+    chunkGraph: {
+      getChunkModulesIterable: () => [fakeMod],
+    },
+    emitAsset: (assetPath, sourceObj) => {
+      emitted.set(assetPath, typeof sourceObj.source === 'function' ? sourceObj.source() : String(sourceObj))
+    },
+  }
+  compilationCb(fakeCompilation)
+  assert.equal(typeof processAssetsCb, 'function', 'NextTypesPlugin registers processAssets hook')
+
+  await new Promise((resolve, reject) => {
+    processAssetsCb({}, (err) => (err ? reject(err) : resolve()))
+  })
+
+  const guardEntry = [...emitted.entries()].find(([k]) => k.endsWith('types/app/api/internal/failure/route.ts'))
+  assert.ok(guardEntry, 'NextTypesPlugin emitted types/app/api/internal/failure/route.ts guard')
+  const guardRel = path.join('.next', 'types', 'app', 'api', 'internal', 'failure', 'route.ts')
+  const guardAbs = path.join(ROOT, guardRel)
+  const guardText = guardEntry[1]
+
+  const tsconfigPath = path.join(ROOT, 'tsconfig.json')
+  const configFile = ts.readConfigFile(tsconfigPath, ts.sys.readFile)
+  assert.equal(configFile.error, undefined, 'tsconfig.json readable')
+  const parsed = ts.parseJsonConfigFileContent(configFile.config, ts.sys, ROOT)
+  const compilerOptions = {
+    ...parsed.options,
+    noEmit: true,
+    skipLibCheck: true,
+    incremental: false,
+  }
+  const baseHost = ts.createCompilerHost(compilerOptions)
+  const virtualFiles = new Map([[guardAbs, guardText]])
+  if (overrideRouteSource !== undefined) {
+    virtualFiles.set(routeAbs, overrideRouteSource)
+  }
+  const host = {
+    ...baseHost,
+    fileExists: (fileName) => virtualFiles.has(path.resolve(fileName)) || baseHost.fileExists(fileName),
+    readFile: (fileName) => {
+      const resolved = path.resolve(fileName)
+      if (virtualFiles.has(resolved)) return virtualFiles.get(resolved)
+      return baseHost.readFile(fileName)
+    },
+    getSourceFile: (fileName, languageVersion, onError, shouldCreateNewSourceFile) => {
+      const resolved = path.resolve(fileName)
+      if (virtualFiles.has(resolved)) {
+        return ts.createSourceFile(fileName, virtualFiles.get(resolved), languageVersion, true)
+      }
+      return baseHost.getSourceFile(fileName, languageVersion, onError, shouldCreateNewSourceFile)
+    },
+  }
+  const program = ts.createProgram([guardAbs, routeAbs], compilerOptions, host)
+  const guardSf = program.getSourceFile(guardAbs)
+  assert.ok(guardSf, 'virtual Next route type-guard SourceFile created')
+  const diagnostics = [
+    ...program.getSemanticDiagnostics(guardSf),
+    ...program.getSyntacticDiagnostics(guardSf),
+  ]
+  return { guardText, diagnostics }
 }
 
 const SECRET_SENTINELS = [
@@ -248,18 +514,33 @@ async function check(name, fn) {
 async function main() {
   console.log('Piece 080 (Surface failures without collecting chat or slide content):')
 
-  await check('1. Strict switch discipline (STUDIO_FAILURE_REPORTS_ENABLED & NEXT_PUBLIC_STUDIO_FAILURE_REPORTS_ENABLED) + zero outside SDKs', async () => {
-    const bare = loadTs(FILES.errorHandler, { bareVm: true })
+  await check('1. Strict switch discipline (STUDIO_FAILURE_REPORTS_ENABLED & NEXT_PUBLIC_STUDIO_FAILURE_REPORTS_ENABLED), exact route exports, side-effect-free reporter & zero outside SDKs', async () => {
+    assert.equal(fileExists(FILES.failureReport), true, 'lib/studio-failure-report.ts must exist')
+    const reportSrc = readRel(FILES.failureReport)
+    assert.doesNotMatch(reportSrc, /error-handler/, 'lib/studio-failure-report.ts must never import or re-export lib/error-handler.ts')
+    assert.doesNotMatch(reportSrc, /^\s*(?:import|export\s+.*\s+from)\b/m, 'lib/studio-failure-report.ts must remain import-free / side-effect-free')
+    const handlerSrc = readRel(FILES.errorHandler)
+    assert.equal(handlerSrc.includes('STUDIO_FAILURE_REPORTS_CLIENT_FLAG'), false, 'lib/error-handler.ts no longer defines STUDIO_FAILURE_REPORTS_CLIENT_FLAG')
+    assert.equal(handlerSrc.includes('reportStudioFailure'), false, 'lib/error-handler.ts no longer defines reportStudioFailure')
+
+    const bare = loadTs(FILES.failureReport, { bareVm: true })
     assert.equal(bare.STUDIO_FAILURE_REPORTS_CLIENT_FLAG, CLIENT_FLAG)
     assert.equal(bare.isStudioFailureReportsClientOn(), false, 'bare VM client switch defaults OFF')
     for (const val of [undefined, '', 'false', '0', '1', 'TRUE', 'yes']) {
       const env = val === undefined ? {} : { [CLIENT_FLAG]: val }
-      const m = loadTs(FILES.errorHandler, { env })
+      const m = loadTs(FILES.failureReport, { env })
       assert.equal(m.isStudioFailureReportsClientOn(), false, `client switch ${String(val)} must stay OFF`)
     }
-    assert.equal(loadTs(FILES.errorHandler, { env: { [CLIENT_FLAG]: 'true' } }).isStudioFailureReportsClientOn(), true)
+    assert.equal(loadTs(FILES.failureReport, { env: { [CLIENT_FLAG]: 'true' } }).isStudioFailureReportsClientOn(), true)
 
     assert.equal(fileExists(FILES.failureRoute), true, 'app/api/internal/failure/route.ts must exist')
+    const { mod: routeModForExports } = loadRoute({ env: {} })
+    assert.deepEqual(
+      Object.keys(routeModForExports).sort(),
+      ['POST', 'dynamic'],
+      'app/api/internal/failure/route.ts must export ONLY ["POST", "dynamic"] (Next 15.5.9 route field check)',
+    )
+
     for (const val of [undefined, '', 'false', '0', '1', 'TRUE', 'yes']) {
       const env = val === undefined ? {} : { [SERVER_FLAG]: val }
       const logs = []
@@ -270,7 +551,15 @@ async function main() {
       assert.equal(logs.length, 0, `server switch ${String(val)} logs nothing`)
     }
 
-    // Zero outside SDK imports across all 5 files
+    // Direct imports of @/lib/studio-failure-report across both error pages and Builder
+    for (const rel of [FILES.errorPage, FILES.globalErrorPage]) {
+      const src = readRel(rel)
+      assert.match(src, /from ['"]@\/lib\/studio-failure-report['"]/, `${rel}: imports reportStudioFailure from @/lib/studio-failure-report`)
+      assert.doesNotMatch(src, /@\/lib\/error-handler/, `${rel}: must NEVER import @/lib/error-handler`)
+    }
+    assert.match(readRel(FILES.builderPage), /import \{ isStudioFailureReportsClientOn, reportStudioFailure \} from ['"]@\/lib\/studio-failure-report['"]/, 'app/builder/page.tsx imports failure reporter from @/lib/studio-failure-report')
+
+    // Zero outside SDK imports across all 6 files
     for (const rel of Object.values(FILES)) {
       const src = readRel(rel)
       assert.doesNotMatch(src, /@sentry|sentry-browser|datadog|bugsnag|posthog|rollbar|logrocket|mixpanel|amplitude/i, `${rel}: zero outside telemetry SDKs`)
@@ -280,16 +569,19 @@ async function main() {
   await check('2. Client boundaries & Builder onJobUpdate send ONLY fixed codes to same-origin POST /api/internal/failure (0 PII/URL/stack)', async () => {
     // 2a. OFF: zero fetch calls from error.tsx, global-error.tsx, reportStudioFailure, and Builder onJobUpdate
     const offFetches = []
-    const offHandler = loadTs(FILES.errorHandler, {
+    const offReporter = loadTs(FILES.failureReport, {
       env: {},
       globals: { fetch: async (u, i) => { offFetches.push({ u, i }); return { status: 204 } } },
     })
-    offHandler.reportStudioFailure('render_failure')
-    offHandler.reportStudioFailure('job_timeout')
+    offReporter.reportStudioFailure('render_failure')
+    offReporter.reportStudioFailure('job_timeout')
     assert.equal(offFetches.length, 0, 'OFF: reportStudioFailure makes 0 fetches')
 
     for (const rel of [FILES.errorPage, FILES.globalErrorPage]) {
-      const pageMod = loadTs(rel, { env: {}, deps: { '@/lib/error-handler': offHandler } })
+      const { mod: pageMod } = loadTransitiveInWindow(rel, {
+        env: { [RECOVERY_FLAG]: 'true' },
+        fetchImpl: async (u, i) => { offFetches.push({ u, i }); return { status: 204 } },
+      })
       const root = new Root()
       root.setElement(React.createElement(pageMod.default, { error: new Error('TOP_SECRET_SLIDE_CONTENT_DO_NOT_LOG') }))
       root.flush()
@@ -299,7 +591,7 @@ async function main() {
 
     // 2b. ON: error.tsx & global-error.tsx send ONLY {"code":"render_failure"} to /api/internal/failure
     const onFetches = []
-    const onHandler = loadTs(FILES.errorHandler, {
+    const onReporter = loadTs(FILES.failureReport, {
       env: { [CLIENT_FLAG]: 'true' },
       globals: {
         fetch: async (url, init) => {
@@ -309,7 +601,13 @@ async function main() {
       },
     })
     for (const rel of [FILES.errorPage, FILES.globalErrorPage]) {
-      const pageMod = loadTs(rel, { env: { [CLIENT_FLAG]: 'true' }, deps: { '@/lib/error-handler': onHandler } })
+      const { mod: pageMod } = loadTransitiveInWindow(rel, {
+        env: { [RECOVERY_FLAG]: 'true', [CLIENT_FLAG]: 'true' },
+        fetchImpl: async (url, init) => {
+          onFetches.push({ url: String(url), method: init?.method, body: String(init?.body ?? ''), headers: init?.headers })
+          return { status: 204 }
+        },
+      })
       const noisyErr = new Error('TOP_SECRET_SLIDE_CONTENT_DO_NOT_LOG sk-live-secret-9999 alice-private@example.invalid')
       noisyErr.stack = 'TypeError: secret stack frame\n  at https://private.internal.example/deck/42?token=secret'
       noisyErr.digest = 'digest-secret'
@@ -328,15 +626,15 @@ async function main() {
 
     // 2c. ON: invalid code ignored; rejected fetch swallowed (no unhandled rejection under --unhandled-rejections=strict)
     onFetches.length = 0
-    onHandler.reportStudioFailure('A5_bypass')
-    onHandler.reportStudioFailure('')
+    onReporter.reportStudioFailure('A5_bypass')
+    onReporter.reportStudioFailure('')
     assert.equal(onFetches.length, 0, 'invalid code never sent')
 
-    const rejectHandler = loadTs(FILES.errorHandler, {
+    const rejectReporter = loadTs(FILES.failureReport, {
       env: { [CLIENT_FLAG]: 'true' },
       globals: { fetch: async () => { throw new Error('network down') } },
     })
-    rejectHandler.reportStudioFailure('job_timeout')
+    rejectReporter.reportStudioFailure('job_timeout')
     await new Promise((r) => setTimeout(r, 10))
 
     // 2d. ON: Builder onJobUpdate sends job_timeout ONLY for current socket + timed_out state (zero row fields leaked)
@@ -600,11 +898,12 @@ async function main() {
     assert.equal(allLogs.includes('router.example.test'), false, 'never logs router URL')
   })
 
-  await check('6. CA2-2427 / CA2-2565 OFF parity & exact byte-for-byte strip recovery to 060f3389', async () => {
+  await check('6. CA2-2427 / CA2-2565 OFF parity & exact byte-for-byte strip recovery to ae56e5d9', async () => {
     const stripMod = await import('./studio-080-cost-alerts-strip.mjs')
     assert.equal(stripMod.COST_ALERTS_080_BASE_COMMIT, BASE_COMMIT)
     assert.equal(stripMod.stripCostAlerts080Later.stripFirst, true, 'stripCostAlerts080Later sets stripFirst=true')
-    for (const rel of stripMod.COST_ALERTS_080_MODIFIED_FILES) {
+    assert.equal(readRel(FILES.errorHandler), gitShow(BASE_COMMIT, FILES.errorHandler), 'lib/error-handler.ts remains byte-for-byte identical to 079 base ae56e5d9')
+    for (const rel of [...stripMod.COST_ALERTS_080_MODIFIED_FILES, ...stripMod.COST_ALERTS_080_PIN_TEST_FILES]) {
       const head = readRel(rel)
       const base = gitShow(BASE_COMMIT, rel)
       const stripped = stripMod.stripCostAlerts080(rel, head)
@@ -619,6 +918,169 @@ async function main() {
     }
     const strippedReg = stripMod.stripCostAlerts080Later('scripts/studio-later-changes.mjs', readRel('scripts/studio-later-changes.mjs'))
     assert.equal(strippedReg.includes('studio-080-cost-alerts-strip.mjs'), false, 'stripCostAlerts080Later strips both LATER_CHANGE_FILES and LATER_STRIPS lines')
+  })
+
+  await check('7. CA2-2627 §A.1 & §A.2: Empty-window transitive import matrix (2 pages x 4 recovery/reporting combinations) registers 0 unhandledrejection listeners, 0 storage/redirect side effects, original Next OFF output, Reload ON, allowed code only when reporting ON', async () => {
+    const combos = [
+      { recovery: false, reporting: false },
+      { recovery: false, reporting: true },
+      { recovery: true, reporting: false },
+      { recovery: true, reporting: true },
+    ]
+    const builtinLoader = loadTransitiveInWindow('node_modules/next/dist/client/components/builtin/global-error.js', { env: {} })
+    const RealBuiltinGlobalError = builtinLoader.mod.default
+
+    for (const rel of [FILES.errorPage, FILES.globalErrorPage]) {
+      for (const { recovery, reporting } of combos) {
+        const tag = `${rel} [recovery=${recovery ? 'ON' : 'OFF'}, reporting=${reporting ? 'ON' : 'OFF'}]`
+        const env = {
+          ...(recovery ? { [RECOVERY_FLAG]: 'true' } : {}),
+          ...(reporting ? { [CLIENT_FLAG]: 'true' } : {}),
+        }
+        const fetches = []
+        const { mod, w, loadedPaths } = loadTransitiveInWindow(rel, {
+          env,
+          fetchImpl: async (url, init) => {
+            fetches.push({ url: String(url), method: init?.method, body: String(init?.body ?? '') })
+            return { status: 204 }
+          },
+        })
+
+        // Module load alone MUST NOT load lib/error-handler.ts or register unhandledrejection!
+        assert.equal(loadedPaths.includes('lib/error-handler.ts'), false, `${tag}: never transitively loads lib/error-handler.ts`)
+        assert.equal(w.listenersOf('unhandledrejection').length, 0, `${tag}: 0 unhandledrejection listeners registered at module load`)
+
+        // Dispatch a stray "Unauthorized" unhandledrejection and verify 0 storage deletions / 0 redirects
+        w.window.dispatchEvent({
+          type: 'unhandledrejection',
+          reason: new Error('Unauthorized: stray rejection on public page'),
+        })
+        w.flushTimers()
+        assert.equal(w.removedLocal.length, 0, `${tag}: 0 localStorage deletions after stray Unauthorized rejection`)
+        assert.equal(w.removedSession.length, 0, `${tag}: 0 sessionStorage deletions`)
+        assert.equal(w.clearedLocal, 0, `${tag}: 0 localStorage.clear calls`)
+        assert.equal(w.clearedSession, 0, `${tag}: 0 sessionStorage.clear calls`)
+        assert.equal(w.scheduled.length, 0, `${tag}: 0 redirect timers scheduled`)
+        assert.equal(w.location.href, 'https://studio.example.test/p/public-deck', `${tag}: location.href untouched`)
+
+        const noisyErr = Object.assign(
+          new Error('TOP_SECRET_SLIDE_CONTENT_DO_NOT_LOG sk-live-secret-9999'),
+          { stack: 'Error: secret stack frame\n  at SecretComponent.tsx:42', digest: 'DIGEST_SECRET_42' },
+        )
+
+        if (rel === FILES.errorPage) {
+          if (!recovery) {
+            let caught = null
+            const root = new Root()
+            root.setElement(React.createElement(mod.default, { error: noisyErr, reset: () => {} }))
+            try {
+              root.flush()
+            } catch (err) {
+              caught = err
+            } finally {
+              root.unmount()
+            }
+            assert.equal(caught, noisyErr, `${tag}: app/error.tsx OFF rethrows the exact supplied error`)
+            assert.equal(fetches.length, 0, `${tag}: rethrown app/error.tsx does not emit duplicate render fetch`)
+          } else {
+            const root = new Root()
+            root.setElement(React.createElement(mod.default, { error: noisyErr, reset: () => {} }))
+            root.flush()
+            const txt = textOf(root.tree)
+            assert.ok(txt.includes('Something went wrong. Reload this page.'), `${tag}: renders exact Reload UI message`)
+            assert.doesNotMatch(txt, /TOP_SECRET_SLIDE_CONTENT|sk-live-secret|SecretComponent|DIGEST_SECRET_42/, `${tag}: never renders exception text, stack, or digest`)
+            const reloadBtn = hostNodes(root.tree).find((n) => n.type === 'button' && textOf(n).trim() === 'Reload')
+            assert.ok(reloadBtn, `${tag}: renders Reload button`)
+            reloadBtn.props.onClick()
+            assert.equal(w.reloadCalls, 1, `${tag}: Reload button invokes window.location.reload()`)
+            root.unmount()
+            if (reporting) {
+              assert.equal(fetches.length, 1, `${tag}: reporting ON sends 1 render_failure report`)
+              assert.equal(fetches[0].url, '/api/internal/failure')
+              assert.deepEqual(JSON.parse(fetches[0].body), { code: 'render_failure' })
+            } else {
+              assert.equal(fetches.length, 0, `${tag}: reporting OFF sends 0 fetches`)
+            }
+          }
+        } else {
+          if (!recovery) {
+            for (const testErr of [
+              new Error('TOP_SECRET_CLIENT_BOOM'),
+              Object.assign(new Error('TOP_SECRET_SERVER_BOOM'), { digest: 'NEXT_DIGEST_99' }),
+            ]) {
+              fetches.length = 0
+              const root = new Root()
+              root.setElement(React.createElement(mod.default, { error: testErr, reset: () => {} }))
+              root.flush()
+              const actualMarkup = renderToStaticMarkup(toElements(root.tree))
+              const expectedRoot = new Root()
+              expectedRoot.setElement(React.createElement(RealBuiltinGlobalError, { error: testErr }))
+              expectedRoot.flush()
+              const expectedMarkup = renderToStaticMarkup(toElements(expectedRoot.tree))
+              expectedRoot.unmount()
+              root.unmount()
+
+              assert.equal(actualMarkup, expectedMarkup, `${tag}: app/global-error.tsx OFF renders exact Next 15.5.9 builtin global-error output`)
+              assert.equal(actualMarkup.includes('Something went wrong. Reload this page.'), false, `${tag}: OFF never renders custom Reload message`)
+              assert.equal(actualMarkup.includes('>Reload<'), false, `${tag}: OFF never renders custom Reload button`)
+              if (reporting) {
+                assert.equal(fetches.length, 1, `${tag}: reporting ON sends 1 render_failure report`)
+                assert.equal(fetches[0].url, '/api/internal/failure')
+                assert.deepEqual(JSON.parse(fetches[0].body), { code: 'render_failure' })
+              } else {
+                assert.equal(fetches.length, 0, `${tag}: reporting OFF sends 0 fetches`)
+              }
+            }
+          } else {
+            const root = new Root()
+            root.setElement(React.createElement(mod.default, { error: noisyErr, reset: () => {} }))
+            root.flush()
+            const hosts = hostNodes(root.tree)
+            assert.ok(hosts.some((n) => n.type === 'html'), `${tag}: ON renders <html>`)
+            assert.ok(hosts.some((n) => n.type === 'body'), `${tag}: ON renders <body>`)
+            const txt = textOf(root.tree)
+            assert.ok(txt.includes('Something went wrong. Reload this page.'), `${tag}: ON renders exact Reload UI message`)
+            assert.doesNotMatch(txt, /TOP_SECRET_SLIDE_CONTENT|sk-live-secret|SecretComponent|DIGEST_SECRET_42/, `${tag}: ON never renders exception text, stack, or digest`)
+            const reloadBtn = hosts.find((n) => n.type === 'button' && textOf(n).trim() === 'Reload')
+            assert.ok(reloadBtn, `${tag}: ON renders Reload button`)
+            reloadBtn.props.onClick()
+            assert.equal(w.reloadCalls, 1, `${tag}: Reload button invokes window.location.reload()`)
+            root.unmount()
+            if (reporting) {
+              assert.equal(fetches.length, 1, `${tag}: reporting ON sends 1 render_failure report`)
+              assert.equal(fetches[0].url, '/api/internal/failure')
+              assert.deepEqual(JSON.parse(fetches[0].body), { code: 'render_failure' })
+            } else {
+              assert.equal(fetches.length, 0, `${tag}: reporting OFF sends 0 fetches`)
+            }
+          }
+        }
+
+        assert.equal(w.listenersOf('unhandledrejection').length, 0, `${tag}: 0 unhandledrejection listeners after render/unmount`)
+        assert.equal(w.removedLocal.length, 0, `${tag}: 0 storage deletions after render/unmount`)
+        assert.equal(w.location.href, 'https://studio.example.test/p/public-deck', `${tag}: 0 redirects after render/unmount`)
+      }
+    }
+
+    // Preserve app/not-found.tsx untouched
+    assert.equal(fileExists('app/not-found.tsx'), true, 'app/not-found.tsx preserved')
+    const notFoundSrc = readRel('app/not-found.tsx')
+    assert.match(notFoundSrc, /FrameworkDefaultNotFound/, 'app/not-found.tsx preserves FrameworkDefaultNotFound fallback')
+  })
+
+  await check('8. CA2-2627 §A.3: Next 15.5.9 NextTypesPlugin createTypeGuardFile route typecheck passes (0 diagnostics) & rejects extra export with TS2344', async () => {
+    const clean = await runNextRouteTypeGuardCheck(FILES.failureRoute)
+    assert.match(clean.guardText, /checkFields<Diff</, 'generated Next 15.5.9 route type guard checks allowed route exports')
+    const cleanErrors = clean.diagnostics.map((d) => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`)
+    assert.deepEqual(cleanErrors, [], `Next 15.5.9 route type guard must have 0 errors (got: ${cleanErrors.join('; ')})`)
+
+    // Negative control: re-injecting an extra export must trigger TS2344 on the exact same Next 15.5.9 type guard
+    const mutatedRoute = `${readRel(FILES.failureRoute)}\nexport const STUDIO_FAILURE_REPORTS_SERVER_FLAG = 'STUDIO_FAILURE_REPORTS_ENABLED' as const\n`
+    const bad = await runNextRouteTypeGuardCheck(FILES.failureRoute, { overrideRouteSource: mutatedRoute })
+    assert.ok(
+      bad.diagnostics.some((d) => d.code === 2344 && ts.flattenDiagnosticMessageText(d.messageText, ' ').includes('STUDIO_FAILURE_REPORTS_SERVER_FLAG')),
+      'negative control: extra export in route.ts fails Next 15.5.9 type guard with TS2344 naming the export',
+    )
   })
 
   console.log(`Piece 080 summary: ${passed} passed, ${failed} failed`)

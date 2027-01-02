@@ -1,14 +1,17 @@
 "use client"
 
 import { useEffect } from 'react'
-import { reportStudioFailure } from '@/lib/error-handler'
+import { reportStudioFailure } from '@/lib/studio-failure-report'
 
-export default function ErrorPage({
-  error: _error,
-}: {
-  error: Error & { digest?: string }
-  reset?: () => void
-}) {
+function isRecoverableErrorPageOn(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_RECOVERABLE_ERROR_PAGE_ENABLED === 'true'
+  } catch {
+    return false
+  }
+}
+
+function RecoverableErrorView() {
   useEffect(() => {
     reportStudioFailure('render_failure')
   }, [])
@@ -31,4 +34,17 @@ export default function ErrorPage({
       </div>
     </div>
   )
+}
+
+export default function ErrorPage({
+  error,
+}: {
+  error: Error & { digest?: string }
+  reset?: () => void
+}) {
+  if (!isRecoverableErrorPageOn()) {
+    throw error
+  }
+
+  return <RecoverableErrorView />
 }

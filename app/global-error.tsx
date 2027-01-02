@@ -1,10 +1,19 @@
 "use client"
 
 import { useEffect } from 'react'
-import { reportStudioFailure } from '@/lib/error-handler'
+import DefaultGlobalError from 'next/dist/client/components/builtin/global-error'
+import { reportStudioFailure } from '@/lib/studio-failure-report'
+
+function isRecoverableErrorPageOn(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_RECOVERABLE_ERROR_PAGE_ENABLED === 'true'
+  } catch {
+    return false
+  }
+}
 
 export default function GlobalErrorPage({
-  error: _error,
+  error,
 }: {
   error: Error & { digest?: string }
   reset?: () => void
@@ -12,6 +21,10 @@ export default function GlobalErrorPage({
   useEffect(() => {
     reportStudioFailure('render_failure')
   }, [])
+
+  if (!isRecoverableErrorPageOn()) {
+    return <DefaultGlobalError error={error} />
+  }
 
   return (
     <html lang="en">

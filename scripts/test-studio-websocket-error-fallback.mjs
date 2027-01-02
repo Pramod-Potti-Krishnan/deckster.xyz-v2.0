@@ -8,12 +8,13 @@ import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import postcss from 'postcss'
+import { stripErrorPage079Later } from './studio-079-error-page-strip.mjs' // LATER-CHANGES: registry read (PIECE-079)
 const require=createRequire(import.meta.url),root=new URL('../',import.meta.url)
 const file='components/error-boundary.tsx',source=fs.readFileSync(new URL(file,root),'utf8')
 const original=execFileSync('git',['show','7538558:'+file],{cwd:root,encoding:'utf8'})
 const start=original.indexOf('        <div className="bg-red-50 border border-red-200 rounded-lg p-4 m-4">')
 const before=original.slice(start,original.indexOf('\n      )}',start))
-assert.equal(source.replace("import { WebSocketErrorFallback } from './websocket-error-fallback'\n",'').replace('<WebSocketErrorFallback errorDetails={errorDetails} retry={retry} />',before.trimStart()),original,'Whole original boundary class/lifecycle/recovery/error manager/logging/generic fallback is byte-exact')
+assert.equal(stripErrorPage079Later(file,source).replace("import { WebSocketErrorFallback } from './websocket-error-fallback'\n",'').replace('<WebSocketErrorFallback errorDetails={errorDetails} retry={retry} />',before.trimStart()),original,'Whole original boundary class/lifecycle/recovery/error manager/logging/generic fallback is byte-exact')
 const leaf=fs.readFileSync(new URL('components/websocket-error-fallback.tsx',root),'utf8')
 const compile=text=>{const built=ts.transpileModule(text,{reportDiagnostics:true,compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020,jsx:ts.JsxEmit.ReactJSX}});assert.deepEqual((built.diagnostics??[]).filter(item=>item.category===ts.DiagnosticCategory.Error),[]);return built.outputText}
 const Button=({children,variant,size,...props})=>React.createElement('button',{'data-variant':variant,'data-size':size,...props},children)

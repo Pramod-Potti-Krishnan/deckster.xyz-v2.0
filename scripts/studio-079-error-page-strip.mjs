@@ -25,6 +25,7 @@ export const ERROR_PAGE_079_FILES = [
 export const ERROR_PAGE_079_SCOPE_FILES = [
   ...ERROR_PAGE_079_FILES,
   'scripts/test-order-error-page-079.mjs',
+  'scripts/test-studio-websocket-error-fallback.mjs',
   'scripts/studio-079-error-page-strip.mjs',
 ]
 

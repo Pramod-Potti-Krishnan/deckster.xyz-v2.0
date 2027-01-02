@@ -42,7 +42,7 @@ const baseCache = new Map()
 const baseText = rel => { if (!baseCache.has(rel)) baseCache.set(rel, git('show', `${BASE_COMMIT}:${rel}`)); return baseCache.get(rel) }
 const sha = text => crypto.createHash('sha256').update(text).digest('hex').slice(0, 16)
 /** Strips of the changes registered AFTER this one only, in the registry's order: on a branch stacked after this change a later change's own lines are undone first, so a file reads as this change left it. */
-const applyAll = (list, rel, text) => list.reduce((out, strip) => { const next = typeof strip === 'function' ? strip(rel, out) : out; return typeof next === 'string' ? next : out }, text)
+const applyAll = (list, rel, text) => { const pre = list.filter(s => typeof s === 'function' && s.stripFirst === true); const ordered = [...pre, ...list.filter(s => !pre.includes(s))]; return ordered.reduce((out, strip) => { const next = typeof strip === 'function' ? strip(rel, out) : out; return typeof next === 'string' ? next : out }, text) }
 const laterStrips = (rel, text) => { const at = registry.LATER_STRIPS.indexOf(stripBillingL5); return applyAll(at === -1 ? [] : registry.LATER_STRIPS.slice(at + 1), rel, text) }
 const escapeRe = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const h = React.createElement

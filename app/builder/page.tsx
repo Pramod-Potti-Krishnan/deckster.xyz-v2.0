@@ -10040,7 +10040,7 @@ import { STUDIO_RESEARCH_DEFAULT_FREE, STUDIO_RESEARCH_DEFAULT_ON, researchDefau
 import { RESEARCH_BY_LEVEL_FRESH, STUDIO_RESEARCH_DEFAULT_BY_LEVEL, researchByLevel, type ResearchByLevelState } from '@/lib/studio-research-by-level' // RESEARCH-BY-LEVEL
 import { ErrorBoundary } from '@/components/error-boundary'
 import { isStudioRecoverableErrorPageOn } from '@/lib/error-handler'
-import { isStudioFailureReportsClientOn, reportStudioFailure } from '@/lib/error-handler'
+import { isStudioFailureReportsClientOn, reportStudioFailure } from '@/lib/studio-failure-report'
 import type { JobLedgerOwner, JobLedgerRow } from '@/lib/studio-job-ledger'
 import { StudioChatV2Header } from '@/components/builder/chat-v2/studio-chat-v2-header' // CHAT-V2 (NEXT_PUBLIC_STUDIO_CHAT_V2, default off; PK-2012-K)
 import { studioChatV2On } from '@/lib/studio-chat-v2' // CHAT-V2

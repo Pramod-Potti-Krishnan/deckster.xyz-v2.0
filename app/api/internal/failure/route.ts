@@ -12,7 +12,6 @@ export const dynamic = 'force-dynamic'
 // relays a fixed A7 report under report scope with a 1s AbortController timeout ONLY for 'job_timeout'
 // (no-op cleanly if destination unconfigured; never labels an ordinary exception a bypass), and returns 204.
 
-export const STUDIO_FAILURE_REPORTS_SERVER_FLAG = 'STUDIO_FAILURE_REPORTS_ENABLED' as const
 const ALLOWED_CODES = new Set(['render_failure', 'job_timeout'] as const)
 type AllowedCode = 'render_failure' | 'job_timeout'
 
