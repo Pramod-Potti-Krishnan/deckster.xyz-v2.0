@@ -39,6 +39,7 @@ import * as strip from './studio-app-text-strip.mjs'
 import { stripMaiVoice21 } from './studio-mai-voice-21-strip.mjs' // MAI-VOICE-21: this change's lines come out of every file this proof reads, first
 import { undo118UploadFormats } from './studio-118-upload-formats-strip.mjs' // JOIN3-STRIP: peel Piece 118 lines from taught chat-v2/knowledge proofs before APP-TEXT-MARK checks
 import { stripJoinStudio3 } from './studio-join3-strip.mjs' // JOIN3-STRIP: peel Join-3 hunks (054/028/etc.) from page/hook/registry before APP-TEXT-MARK checks
+import { undo046BrandOwner } from './studio-046-brand-owner-strip.mjs' // JOIN3-STRIP: peel Piece 046 lines from app/builder/page.tsx before APP-TEXT-MARK checks
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const require = createRequire(import.meta.url)
@@ -48,7 +49,7 @@ const ok = (condition, message) => { checks++; assert.ok(condition, message) }
 const eq = (actual, expected, message) => { checks++; assert.deepEqual(actual, expected, message) }
 let announce = true // false while the mutants run
 const overlay = {} // the mutants of the sources suite put a changed text here
-const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : stripMaiVoice21(rel, stripJoinStudio3(rel, undo118UploadFormats(rel, fs.readFileSync(path.join(root, rel), 'utf8'))))) // MAI-VOICE-21
+const read = rel => (Object.prototype.hasOwnProperty.call(overlay, rel) ? overlay[rel] : stripMaiVoice21(rel, undo046BrandOwner(rel, stripJoinStudio3(rel, undo118UploadFormats(rel, fs.readFileSync(path.join(root, rel), 'utf8')))))) // MAI-VOICE-21
 // React and the offline host are loaded AFTER NODE_ENV is set above.
 const React = require('react')
 const { createModuleLoader } = await import('./studio-chat-harness/module-loader.mjs')

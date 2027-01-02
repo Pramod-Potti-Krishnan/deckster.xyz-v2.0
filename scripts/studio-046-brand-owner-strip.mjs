@@ -555,6 +555,19 @@ export function undo046BrandOwner(rel, text) {
   const hunks = PIECE_046_HUNKS[rel]
   if (!hunks) return text
 
+  // If 055/053 also wrapped scripts/test-order-build-guard-054.mjs ahead of 046, peel 055/053 wrappers before running 046's exact-once hunks.
+  if (
+    rel === 'scripts/test-order-build-guard-054.mjs'
+    && (text.includes('stripNotesSaveV2055') || text.includes('stripFinishedDecks053'))
+    && text.includes('undo046BrandOwner')
+  ) {
+    text = text
+      .replace("import { stripNotesSaveV2055 } from './studio-055-notes-save-v2-strip.mjs'\n", '')
+      .replace("import { stripFinishedDecks053 } from './studio-053-finished-decks-strip.mjs'\n", '')
+      .replaceAll('stripFinishedDecks053(rel, stripNotesSaveV2055(rel, undo046BrandOwner(rel, readFile(rel))))', 'undo046BrandOwner(rel, readFile(rel))')
+      .replaceAll('stripNotesSaveV2055(BUILD_GUARD_054_VIEWER, readFile(BUILD_GUARD_054_VIEWER))', 'readFile(BUILD_GUARD_054_VIEWER)')
+  }
+
   const matchCounts = hunks.map(([after]) => countOccurrences(text, after))
   const totalMatches = matchCounts.reduce((a, b) => a + b, 0)
   const sigPresent = hunks.some(([, , sig]) => text.includes(sig))

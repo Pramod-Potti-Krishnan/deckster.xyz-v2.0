@@ -194,7 +194,18 @@ export const REPLACE_PICTURE_ENV_BLOCK = "# STUDIO REPLACE PICTURE (FRONTEND-1; 
 
 /** The file with this change's edits put back (the previous text). Used by the strip and the proof. */
 export function putBackReplacePicture(rel, text) {
-  return (REPLACE_PICTURE_EDITS[rel] || REPLACE_PICTURE_PIN_EDITS[rel] || []).reduce((out, [has, was]) => out.replace(has, () => was), text)
+  let res = (REPLACE_PICTURE_EDITS[rel] || REPLACE_PICTURE_PIN_EDITS[rel] || []).reduce((out, [has, was]) => out.replace(has, () => was), text)
+  if (rel === 'components/presentation-viewer.tsx') {
+    if (res.includes('building: Boolean(isGenerating || studioPartialArtifact || buildMutating)')) {
+      const [has, was] = REPLACE_PICTURE_EDITS[rel][5]
+      res = res.replace(has.replace('building: Boolean(isGenerating || studioPartialArtifact)', 'building: Boolean(isGenerating || studioPartialArtifact || buildMutating)'), () => was)
+    }
+    if (res.includes('reason={buildMutating ? BUILD_MUTATING_REASON : replacePicture.reason}')) {
+      const [has, was] = REPLACE_PICTURE_EDITS[rel][6]
+      res = res.replace(has.replace('reason={replacePicture.reason}', 'reason={buildMutating ? BUILD_MUTATING_REASON : replacePicture.reason}'), () => was)
+    }
+  }
+  return res
 }
 
 /** The file without this change's edits: each [has, was] pair put back; every other byte stays. Any other file is returned as it is. */

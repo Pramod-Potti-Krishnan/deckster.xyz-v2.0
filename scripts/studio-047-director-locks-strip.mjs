@@ -473,6 +473,106 @@ function countOccurrences(text, needle) {
   }
 }
 
+const DIRECTOR_REST_SIGN_MARKER_RE_047 = /(?<![\w-])DIRECTOR-REST-SIGN(?![\w-])/
+const DIRECTOR_REST_SIGN_BASE_RESTORE = {
+  "app/api/director/sessions/[sourceSessionId]/handoff/route.ts": [
+    [
+      "        headers: { 'Content-Type': 'application/json', ...(await directorRestSignHeaders(userId, 'POST', { path: `/api/sessions/${encodeURIComponent(sourceSessionId)}/handoff` })) }, // DIRECTOR-REST-SIGN",
+      "        headers: { 'Content-Type': 'application/json' },",
+    ],
+  ],
+  "app/api/ingest-jobs/[jobId]/route.ts": [
+    [
+      "      { cache: 'no-store', headers: await directorRestSignHeaders(userId, 'GET', { path: `/api/users/${encodeURIComponent(userId)}/ingest-jobs/${encodeURIComponent(jobId)}` }) }, // DIRECTOR-REST-SIGN",
+      "      { cache: 'no-store' },",
+    ],
+  ],
+  "app/api/slides/jobs/[jobId]/route.ts": [
+    [
+      "      { cache: 'no-store', headers: await directorRestSignHeaders(userId, 'GET', { path: `/api/v1/slides/compose-jobs/${encodeURIComponent(jobId)}` }) }, // DIRECTOR-REST-SIGN",
+      "      { cache: 'no-store' },",
+    ],
+  ],
+  "app/api/templates/[id]/blueprint/route.ts": [
+    [
+      "        headers: { 'Content-Type': 'application/json', ...(await directorRestSignHeaders(userId, 'PATCH', { path: `/api/users/${encodeURIComponent(userId)}/templates/${encodeURIComponent(id)}/blueprint` })) }, // DIRECTOR-REST-SIGN",
+      "        headers: { 'Content-Type': 'application/json' },",
+    ],
+  ],
+  "app/api/templates/[id]/enrich/route.ts": [
+    [
+      "      { method: 'POST', headers: await directorRestSignHeaders(userId, 'POST', { path: `/api/users/${encodeURIComponent(userId)}/templates/${encodeURIComponent(id)}/enrich` }) }, // DIRECTOR-REST-SIGN",
+      "      { method: 'POST' },",
+    ],
+  ],
+  "app/api/templates/[id]/route.ts": [
+    [
+      "      { cache: 'no-store', headers: await directorRestSignHeaders(userId, 'GET', { path: `/api/users/${encodeURIComponent(userId)}/templates/${encodeURIComponent(id)}` }) }, // DIRECTOR-REST-SIGN",
+      "      { cache: 'no-store' },",
+    ],
+    [
+      "      { method: 'DELETE', headers: await directorRestSignHeaders(userId, 'DELETE', { path: `/api/users/${encodeURIComponent(userId)}/templates/${encodeURIComponent(id)}` }) }, // DIRECTOR-REST-SIGN",
+      "      { method: 'DELETE' },",
+    ],
+    [
+      "      { method: 'PATCH', headers: { 'Content-Type': 'application/json', ...(await directorRestSignHeaders(userId, 'PATCH', { path: `/api/users/${encodeURIComponent(userId)}/templates/${encodeURIComponent(id)}` })) }, body: JSON.stringify({ name }) }, // DIRECTOR-REST-SIGN",
+      "      { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) },",
+    ],
+  ],
+  "app/api/templates/route.ts": [
+    [
+      "      { cache: 'no-store', headers: await directorRestSignHeaders(userId, 'GET', { path: `/api/users/${encodeURIComponent(userId)}/templates` }) }, // DIRECTOR-REST-SIGN",
+      "      { cache: 'no-store' },",
+    ],
+    [
+      "        headers: { 'Content-Type': 'application/json', ...(await directorRestSignHeaders(userId, 'POST', { path: `/api/users/${encodeURIComponent(userId)}/templates` })) }, // DIRECTOR-REST-SIGN",
+      "        headers: { 'Content-Type': 'application/json' },",
+    ],
+  ],
+}
+
+const WS_BQ_CLAIM_BLOCK_RESTORED =
+  "  // Signed build-quota claim (contract F-quota-bq-claim v1). Dark: only minted\n" +
+  "  // when DECKSTER_WS_BQ_CLAIM_ENABLED=true; off leaves the payload and this\n" +
+  "  // response exactly as they were. It is computed from the live database by\n" +
+  "  // user id alone; the session JWT's tier / approved / wallet are\n" +
+  "  // client-writable and are never read for it. A lookup failure never fails\n" +
+  "  // the mint: it becomes ok:null and Director decides whether to retry.\n" +
+  "  const bq = isWsBqClaimEnabled() ? await mintBuildQuotaClaim(session.user.id) : null\n\n"
+
+function projectStripDirectorRestSign(rel, s, isBefore) {
+  let out = s
+  if (isBefore) {
+    for (const [has, was] of DIRECTOR_REST_SIGN_BASE_RESTORE[rel] || []) {
+      out = out.split('\n').map(line => (line === has ? was : line)).join('\n')
+    }
+  }
+  return out.split('\n').filter(line => !DIRECTOR_REST_SIGN_MARKER_RE_047.test(line)).join('\n')
+}
+
+function projectEarlierMarkers(rel, s, text, isBefore) {
+  let out = s
+  if (!text.includes('// DIRECTOR-REST-SIGN') && s.includes('// DIRECTOR-REST-SIGN')) {
+    out = projectStripDirectorRestSign(rel, out, isBefore)
+  }
+  if (!text.includes('// DUAL-LOOKUP') && out.includes('// DUAL-LOOKUP')) {
+    out = out.split('\n').filter(line => !line.includes('// DUAL-LOOKUP')).join('\n')
+  }
+  if (!text.includes('// D16-OWNER-PROOF') && out.includes('// D16-OWNER-PROOF')) {
+    out = out.split('\n').filter(line => !line.includes('// D16-OWNER-PROOF')).join('\n')
+  }
+  if (rel === 'app/api/studio-deck-import/route.ts' && !text.includes("import { requireApprovedUser } from '@/lib/api-hardening'")) {
+    out = out.replace("import { requireApprovedUser } from '@/lib/api-hardening'\n", '')
+  }
+  if (rel === 'app/api/slides/compose/route.ts' && !text.includes("from '@/lib/api-hardening'")) {
+    out = out.replace("import { COMPOSE_BODY_KEYS, isApiHardeningEnabled, pickAllowedKeys, requireApprovedUser, requireSessionOwner } from '@/lib/api-hardening'\n", '')
+  }
+  if (rel === 'app/api/director/ws-token/route.ts' && !text.includes('if (notApproved) return notApproved')) {
+    out = out.replace('  if (notApproved) return notApproved\n', '')
+  }
+  return out
+}
+
 export function undo047DirectorLocks(rel, text) {
   if (typeof text !== "string") return text
   const hunks = PIECE_047_HUNKS[rel]
@@ -482,7 +582,55 @@ export function undo047DirectorLocks(rel, text) {
   const totalMatches = matchCounts.reduce((a, b) => a + b, 0)
   const sigPresent = hunks.some(([, , sig]) => text.includes(sig))
 
-  if (totalMatches === 0 && !sigPresent) return text
+  // Order-independent path: ONLY when an earlier strip in LATER_STRIPS already peeled marker lines from this file.
+  const earlierStripped =
+    (hunks.some(([a]) => a.includes('// DIRECTOR-REST-SIGN')) && !text.includes('// DIRECTOR-REST-SIGN'))
+    || (hunks.some(([a]) => a.includes('// DUAL-LOOKUP')) && !text.includes('// DUAL-LOOKUP'))
+    || (hunks.some(([a]) => a.includes('// D16-OWNER-PROOF')) && !text.includes('// D16-OWNER-PROOF'))
+    || (rel === 'app/api/studio-deck-import/route.ts' && !text.includes("import { requireApprovedUser } from '@/lib/api-hardening'"))
+    || (rel === 'app/api/slides/compose/route.ts' && !text.includes("from '@/lib/api-hardening'"))
+    || (rel === 'app/api/director/ws-token/route.ts' && (!text.includes('if (notApproved) return notApproved') || !text.includes("import { isWsBqClaimEnabled }")))
+
+  if (totalMatches === 0 && !sigPresent && !earlierStripped) return text
+
+  if (earlierStripped) {
+    const projected = hunks.map(([after, before, sig]) => [
+      projectEarlierMarkers(rel, after, text, false),
+      projectEarlierMarkers(rel, before, text, true),
+      sig,
+    ])
+    const active = projected.filter(([a, b]) => a !== b)
+    const projMatches = active.map(([a]) => countOccurrences(text, a))
+    if (projMatches.every(n => n === 0)) {
+      // Check no active 047 signature survived.
+      for (const [a, , sig] of active) {
+        const checkSig = projectEarlierMarkers(rel, sig, text, false).trim()
+        if (checkSig && text.includes(checkSig)) {
+          throw new Error(`studio-047-director-locks-strip: ${rel} drifted after earlier strip (${checkSig.slice(0, 60)})`)
+        }
+      }
+      return text
+    }
+    let out = text
+    for (let i = 0; i < active.length; i += 1) {
+      const [after, before] = active[i]
+      const n = countOccurrences(out, after)
+      if (n !== 1) {
+        throw new Error(`studio-047-director-locks-strip: ${rel} projected hunk #${i + 1} expected exact 1 match (appeared ${n} times)`)
+      }
+      out = out.replace(after, () => before)
+    }
+    if (rel === 'app/api/director/ws-token/route.ts' && !out.includes("import { isWsBqClaimEnabled }")) {
+      out = out.replace(WS_BQ_CLAIM_BLOCK_RESTORED, '')
+    }
+    for (const [, , sig] of active) {
+      const checkSig = projectEarlierMarkers(rel, sig, text, false).trim()
+      if (checkSig && out.includes(checkSig)) {
+        throw new Error(`studio-047-director-locks-strip: ${rel} signature remained after projected strip (${checkSig.slice(0, 60)})`)
+      }
+    }
+    return out
+  }
 
   let out = text
   for (let i = 0; i < hunks.length; i++) {

@@ -177,6 +177,34 @@ export function stripNotesSaveV2055(rel, text) {
   return out
 }
 
+function matchTrimmedContext(text, after, before) {
+  const aLines = after.split('\n')
+  const bLines = before.split('\n')
+  let p = 0
+  while (p < aLines.length && p < bLines.length && aLines[p] === bLines[p]) p += 1
+  let s = 0
+  while (s < aLines.length - p && s < bLines.length - p && aLines[aLines.length - 1 - s] === bLines[bLines.length - 1 - s]) s += 1
+  const aCore = aLines.slice(p, aLines.length - s)
+  const bCore = bLines.slice(p, bLines.length - s)
+  if (aCore.length === 0) return null
+  const prefix = aLines.slice(0, p)
+  const suffix = aLines.slice(aLines.length - s)
+  // Only activate fallback when at least one unchanged context line was removed/altered by an earlier strip.
+  const contextAltered = prefix.some(l => l && !text.includes(l)) || suffix.some(l => l && !text.includes(l))
+  if (!contextAltered) return null
+  for (let keepP = prefix.length; keepP >= 0; keepP -= 1) {
+    for (let keepS = suffix.length; keepS >= 0; keepS -= 1) {
+      const candAfter = [...prefix.slice(prefix.length - keepP), ...aCore, ...suffix.slice(0, keepS)].join('\n')
+      const n = countOccurrences(text, candAfter)
+      if (n === 1) {
+        const candBefore = [...prefix.slice(prefix.length - keepP), ...bCore, ...suffix.slice(0, keepS)].join('\n')
+        return [candAfter, candBefore]
+      }
+    }
+  }
+  return null
+}
+
 export function stripNotesSaveV2055Idempotent(rel, text) {
   if (typeof text !== 'string') return text
   if (rel === 'scripts/studio-later-changes.mjs') {
@@ -185,18 +213,35 @@ export function stripNotesSaveV2055Idempotent(rel, text) {
   const pairs = NOTES_SAVE_V2_055_PAIRS[rel]
   if (!pairs) return text
   let matched = 0
-  for (const [after, , label] of pairs) {
+  const resolved = []
+  for (const [after, before, label] of pairs) {
     const n = countOccurrences(text, after)
     assert.ok(n <= 1, `stripNotesSaveV2055Idempotent: duplicate hunk (${label})`)
-    if (n === 1) matched += 1
+    if (n === 1) {
+      matched += 1
+      resolved.push([after, before, label])
+    } else {
+      const trimmed = matchTrimmedContext(text, after, before)
+      if (trimmed) {
+        matched += 1
+        resolved.push([trimmed[0], trimmed[1], label])
+      }
+    }
   }
-  if (matched === pairs.length) return stripNotesSaveV2055(rel, text)
   if (matched === 0) {
     for (const sig of SIGS[rel] ?? []) {
       assert.equal(text.includes(sig), false, `stripNotesSaveV2055Idempotent: drifted signature ${sig} in ${rel}`)
     }
     return text
   }
-  assert.fail(`stripNotesSaveV2055Idempotent: partial match (${matched}/${pairs.length}) in ${rel}`)
+  assert.equal(matched, pairs.length, `stripNotesSaveV2055Idempotent: partial match (${matched}/${pairs.length}) in ${rel}`)
+  let out = text
+  for (const [after, before, label] of resolved) {
+    out = replaceExactOnce(out, after, before, label)
+  }
+  for (const sig of SIGS[rel] ?? []) {
+    assert.equal(out.includes(sig), false, `stripNotesSaveV2055Idempotent: signature ${sig} remained in ${rel}`)
+  }
+  return out
 }
 stripNotesSaveV2055Idempotent.stripFirst = true

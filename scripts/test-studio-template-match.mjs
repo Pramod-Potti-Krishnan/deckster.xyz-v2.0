@@ -734,7 +734,7 @@ const git = (...a) => gitText(...a)
 const BASE_COMMIT = strip.BASE_COMMIT
 const baseOk = (() => { try { git('cat-file', '-e', `${BASE_COMMIT}^{commit}`); return true } catch { return false } })()
 const SUBJECT = strip.STUDIO_TEMPLATE_MATCH_SUBJECT
-const subjectOf = c => git('log', '-1', '--format=%s', c).trim()
+const subjectOf = (() => { const cache = new Map(git('log', '--no-merges', '--format=%H%x00%s', `${BASE_COMMIT}..HEAD`).split('\n').filter(Boolean).map(l => { const i = l.indexOf('\0'); return [l.slice(0, i), l.slice(i + 1).trim()] })); return c => { if (!cache.has(c)) cache.set(c, git('log', '-1', '--format=%s', c).trim()); return cache.get(c) } })()
 const parentsOf = c => git('rev-list', '--parents', '-n', '1', c).trim().split(/\s+/).slice(1)
 const ownOf = (head, { firstParentOnly = false } = {}) => git('rev-list', ...(firstParentOnly ? ['--first-parent'] : []), '--no-merges', `${BASE_COMMIT}..${head}`).split('\n').filter(Boolean).filter(c => subjectOf(c).startsWith(SUBJECT))
 /** GATE-SAFE head: on the gate's merge (first parent dev, second parent this change's head) the scope runs against HEAD^2; a branch head is used as it is. */

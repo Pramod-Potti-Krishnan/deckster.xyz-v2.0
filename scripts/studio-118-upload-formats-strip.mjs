@@ -482,10 +482,19 @@ function countOccurrences(haystack, needle) {
   }
 }
 
+const UPLOAD_FORMATS_ALREADY_STRIPPED_CHAT_LINES = [
+  "import { STUDIO_UPLOAD_ACCEPT, acceptsUploadFile } from '@/lib/studio-upload-formats' // STUDIO-UPLOAD-FORMATS\n",
+  "          if (studio && STUDIO_UPLOAD_ACCEPT) files.splice(0, files.length, ...files.filter(file => acceptsUploadFile(file.name))) // STUDIO-UPLOAD-FORMATS: with the narrow flag on, a dropped file that is not on the picker's list is left out (nothing is said; when none is left, nothing happens); off, every dropped file goes on as before\n",
+]
+
 export function undo118UploadFormats(rel, text) {
   if (typeof text !== 'string' || !Object.hasOwn(PIECE_118_HUNKS, rel)) return text
   const hasChatV2 = CHAT_V2_MARKER_RE.test(text)
   const hunks = PIECE_118_HUNKS[rel].filter(hunk => !hunk[3]?.requiresChatV2 || hasChatV2)
+  const uploadFormatsAlreadyStripped =
+    rel === 'components/builder/chat-input.tsx'
+    && !text.includes('accept: STUDIO_UPLOAD_ACCEPT')
+    && text.includes('handleDroppedFiles(files)')
   let matched = 0
   for (let i = 0; i < hunks.length; i += 1) {
     const [after] = hunks[i]
@@ -504,17 +513,30 @@ export function undo118UploadFormats(rel, text) {
     }
     return text
   }
-  if (matched !== hunks.length) {
+  // When an earlier strip (PL-54 / APP-TEXT) already removed a shared-marker line in test-studio-upload-formats.mjs or test-studio-chat-v2.mjs, peel remaining exact hunks cleanly.
+  const earlierStrippedTest =
+    (rel === 'scripts/test-studio-upload-formats.mjs' && !text.includes('// PL-54-TOLERANCE'))
+    || (rel === 'scripts/test-studio-chat-v2.mjs' && !text.includes('// APP-TEXT-MARK'))
+  if (matched !== hunks.length && !earlierStrippedTest) {
     throw new Error(`undo118UploadFormats(${rel}): partial match (${matched}/${hunks.length} hunks present)`)
   }
   let out = text
   for (let i = 0; i < hunks.length; i += 1) {
     const [after, before] = hunks[i]
     const n = countOccurrences(out, after)
+    if (n === 0 && earlierStrippedTest) continue
     if (n !== 1) {
       throw new Error(`undo118UploadFormats(${rel}): hunk #${i} count=${n} during replacement (expected 1)`)
     }
     out = out.replace(after, () => before)
+  }
+  if (earlierStrippedTest && rel === 'scripts/test-studio-upload-formats.mjs') {
+    out = out.split('\n').filter(line => !line.includes('// PIECE-118-UPLOAD-FORMATS')).join('\n')
+  }
+  if (uploadFormatsAlreadyStripped) {
+    for (const line of UPLOAD_FORMATS_ALREADY_STRIPPED_CHAT_LINES) {
+      out = out.replace(line, '')
+    }
   }
   return out
 }

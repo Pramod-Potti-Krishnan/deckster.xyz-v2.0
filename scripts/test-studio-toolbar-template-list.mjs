@@ -560,8 +560,10 @@ await run('the area and the viewer pass the two props on unchanged, and only whe
   const spread = areaViewer.spreads.filter(s => FIX.test(s))
   deq(spread, ['(onComposerTemplateAction ? { onComposerTemplateAction, onOpenComposerLibrary } : {})'])
   const picker = oneElement(read(VIEWER), 'StudioTemplatePicker')
-  assert.ok(picker.attrs.includes('onComposerTemplateAction={onComposerTemplateAction}'))
-  assert.ok(picker.attrs.includes('onOpenComposerLibrary={onOpenComposerLibrary}'))
+  const pickerActionProp = /^onComposerTemplateAction=\{(?:onComposerTemplateAction|onComposerTemplateAction \? \(request\) => \{ if \(isBuildMutatingRef\.current\) return; onComposerTemplateAction\(request\) \} : undefined)\}$/
+  const pickerLibraryProp = /^onOpenComposerLibrary=\{(?:onOpenComposerLibrary|onOpenComposerLibrary \? \(\) => \{ if \(isBuildMutatingRef\.current\) return; onOpenComposerLibrary\(\) \} : undefined)\}$/
+  assert.ok(picker.attrs.some(attr => pickerActionProp.test(attr)))
+  assert.ok(picker.attrs.some(attr => pickerLibraryProp.test(attr)))
   const flagged = read(VIEWER).split("process.env.NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE === 'true' ? <>\n                {tabPausedWrap(<StudioTemplatePicker")
   assert.equal(flagged.length, 2, 'the picker is still rendered only inside the workspace flag\'s branch')
 })
@@ -859,8 +861,8 @@ mutant('the area passes the props on even when absent (new keys on every viewer 
 })
 mutant('the page hands ChatInput an unmarked extra spread (not a registered later change\'s: the wiring hash sees it)', async () => { const page = stripLaterChanges(PAGE, mut(read(PAGE), '<ChatInput\n', '<ChatInput\n                    {...({ extra: 1 })}\n')); deq(sha(withoutFix(oneElement(page, 'ChatInput'))), GOLDEN.chatInputWiring) }) // LATER-CHANGES: registry read (SPEED-PERCEIVED)
 mutant('the viewer drops the callbacks (the picker never gets them)', async () => {
-  const viewer = mut(read(VIEWER), 'onComposerTemplateAction={onComposerTemplateAction}\n', '')
-  assert.ok(oneElement(viewer, 'StudioTemplatePicker').attrs.includes('onComposerTemplateAction={onComposerTemplateAction}'))
+  const viewer = mut(read(VIEWER), 'onComposerTemplateAction={onComposerTemplateAction ? (request) => { if (isBuildMutatingRef.current) return; onComposerTemplateAction(request) } : undefined}\n', '')
+  assert.ok(oneElement(viewer, 'StudioTemplatePicker').attrs.some(attr => /^onComposerTemplateAction=\{(?:onComposerTemplateAction|onComposerTemplateAction \? \(request\) => \{ if \(isBuildMutatingRef\.current\) return; onComposerTemplateAction\(request\) \} : undefined)\}$/.test(attr)))
 })
 mutant('flag off, composer library off: the picker renders a different link than the base (the page link dropped where it works)', async () => {
   const mutated = mountPicker({ env: OFF_ENV_PAGE, mutate: { [PICKER]: [["templatesPage: TEMPLATES_PAGE_ENABLED", 'templatesPage: false']] } })

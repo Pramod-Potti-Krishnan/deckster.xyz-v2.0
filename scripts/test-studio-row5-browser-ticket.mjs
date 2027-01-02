@@ -405,14 +405,24 @@ await check('6a. Wiring: all browser Layout fetch sites wired with right scopes;
     assert.ok(!text.includes(FLAG), `${rel} does not read env directly`)
   }
 
+  const peelLaterPeers = (rel, text) => {
+    const at = registry.LATER_STRIPS.indexOf(stripStudioRow5BrowserTicket)
+    const later = at === -1 ? [] : registry.LATER_STRIPS.slice(at + 1).reverse()
+    return later.reduce((out, strip) => {
+      const next = typeof strip === 'function' ? strip(rel, out) : out
+      return typeof next === 'string' ? next : out
+    }, text)
+  }
+
   // app/builder/page.tsx: 8 sites, 100% pure insertions
   const pageText = read('app/builder/page.tsx')
   assert.ok(!pageText.includes(FLAG), 'app/builder/page.tsx does not read env directly')
   assert.equal((pageText.match(/ROW5-BROWSER-TICKET/g) || []).length, 9, 'app/builder/page.tsx has 1 import + 8 pure-insertion wiring lines')
+  const pagePeerless = peelLaterPeers('app/builder/page.tsx', pageText)
   const basePage = git('show', `${STUDIO_ROW5_BROWSER_TICKET_BASE_COMMIT}:app/builder/page.tsx`)
   let cursor = 0
   for (const line of basePage.split('\n')) {
-    const idx = pageText.indexOf(line, cursor)
+    const idx = pagePeerless.indexOf(line, cursor)
     assert.ok(idx >= 0, `app/builder/page.tsx preserves every base line in order (pure insertions only)`)
     cursor = idx + line.length
   }

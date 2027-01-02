@@ -199,22 +199,126 @@ function countOccurrences(haystack, needle) {
   }
 }
 
+const PUBLISH_ROUTE_PL70_STRIPPED_HUNKS = [
+  [
+    '    const sourceUpdatedAtBefore = await getPresentationUpdatedAtWithRetry(\n      chatSession.finalPresentationId,\n      2,\n      250,\n      user.id,\n    );\n',
+    '    const sourceUpdatedAtBefore = await getPresentationUpdatedAtWithRetry(\n      chatSession.finalPresentationId,\n    );\n',
+  ],
+  [
+    '    const snapshot = await snapshotPresentation(finalPresentationId, user.id); // PL-70 B3a\n',
+    '    const snapshot = await snapshotPresentation(chatSession.finalPresentationId);\n',
+  ],
+  [
+    '    const sourceUpdatedAtAfter = await getPresentationUpdatedAt(finalPresentationId, user.id); // PL-70 B3a\n',
+    '    const sourceUpdatedAtAfter = await getPresentationUpdatedAt(chatSession.finalPresentationId);\n',
+  ],
+]
+
+const ROW5_RESTORED_CLEANUP = {
+  'lib/layout-service-client.ts': [
+    [
+      "        headers: { 'Content-Type': 'application/json', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH\n",
+      "        headers: { 'Content-Type': 'application/json' },\n",
+    ],
+    [
+      '    const authHeaders = layoutServerAuthHeaders() // ROW5-SERVER-AUTH\n',
+      '',
+    ],
+  ],
+  'lib/publish/layout.ts': [
+    [
+      [
+        '    const authHeaders = layoutServerAuthHeaders() // ROW5-SERVER-AUTH',
+        '    const response = await fetch(',
+        '      `${getLayoutServiceBaseUrl()}/api/presentations/${presentationId}/snapshot`,',
+        "      { method: 'POST', ...(Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {}) } // ROW5-SERVER-AUTH",
+        '',
+      ].join('\n'),
+      [
+        '    const response = await fetch(',
+        '      `${getLayoutServiceBaseUrl()}/api/presentations/${presentationId}/snapshot`,',
+        "      { method: 'POST' }",
+        '',
+      ].join('\n'),
+    ],
+    [
+      [
+        '    const authHeaders = layoutServerAuthHeaders() // ROW5-SERVER-AUTH',
+        '    const response = await fetch(',
+        '      `${getLayoutServiceBaseUrl()}/api/presentations/${presentationId}`,',
+        '      { signal: AbortSignal.timeout(PRESENTATION_META_TIMEOUT_MS), ...(Object.keys(authHeaders).length > 0 ? { headers: authHeaders } : {}) } // ROW5-SERVER-AUTH',
+        '',
+      ].join('\n'),
+      [
+        '    const response = await fetch(',
+        '      `${getLayoutServiceBaseUrl()}/api/presentations/${presentationId}`,',
+        '      { signal: AbortSignal.timeout(PRESENTATION_META_TIMEOUT_MS) }',
+        '',
+      ].join('\n'),
+    ],
+  ],
+}
+
 export function strip020OwnerChain(rel, text) {
   if (typeof text !== 'string' || !Object.hasOwn(HUNKS, rel)) return text
   const hunks = HUNKS[rel]
+  const pl70AlreadyStripped = rel === 'app/api/publish/route.ts' && !text.includes('resolveAuthoritativeSlotPresentationId')
+  const row5AlreadyStripped =
+    (rel === 'lib/layout-service-client.ts' || rel === 'lib/publish/layout.ts')
+    && !text.includes("import { layoutServerAuthHeaders } from '@/lib/layout-server-auth'")
   let matched = 0
+  const resolved = []
   for (let i = 0; i < hunks.length; i += 1) {
-    const n = countOccurrences(text, hunks[i][0])
+    let [after, before] = hunks[i]
+    let n = countOccurrences(text, after)
+    if (n === 0 && pl70AlreadyStripped) {
+      const alt = PUBLISH_ROUTE_PL70_STRIPPED_HUNKS.find(([a]) => countOccurrences(text, a) === 1 && (
+        (i === 0 && a.includes('getPresentationUpdatedAtWithRetry'))
+        || (i === 1 && a.includes('snapshotPresentation'))
+        || (i === 3 && a.includes('getPresentationUpdatedAt('))
+      ))
+      if (alt) {
+        ;[after, before] = alt
+        n = 1
+      }
+    }
+    if (n === 0 && row5AlreadyStripped) {
+      // Strip ROW5-SERVER-AUTH line inside 020's deletePresentationSnapshot hunk if stripStudioRow5ServerAuth already stripped that inner line.
+      const altAfter = after
+        .replace("headers: { 'X-Publish-Key': process.env.LAYOUT_PUBLISH_KEY || '', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH", "headers: { 'X-Publish-Key': process.env.LAYOUT_PUBLISH_KEY || '' },")
+        .replace("headers: { 'Content-Type': 'application/json', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH", "headers: { 'Content-Type': 'application/json' },")
+      const altBefore = before
+        .replace("headers: { 'X-Publish-Key': process.env.LAYOUT_PUBLISH_KEY || '', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH", "headers: { 'X-Publish-Key': process.env.LAYOUT_PUBLISH_KEY || '' },")
+        .replace("headers: { 'Content-Type': 'application/json', ...layoutServerAuthHeaders() }, // ROW5-SERVER-AUTH", "headers: { 'Content-Type': 'application/json' },")
+      if (altAfter !== after && countOccurrences(text, altAfter) === 1) {
+        after = altAfter
+        before = altBefore
+        n = 1
+      }
+    }
     if (n > 1) throw new Error(`strip020OwnerChain(${rel}): hunk #${i} appeared ${n} times`)
-    if (n === 1) matched += 1
+    if (n === 1) {
+      matched += 1
+      resolved.push([after, before])
+    }
   }
   if (matched === 0) return text
   if (matched !== hunks.length) {
     throw new Error(`strip020OwnerChain(${rel}): partial match (${matched}/${hunks.length})`)
   }
   let out = text
-  for (const [after, before] of hunks) {
+  for (const [after, before] of resolved) {
     out = out.replace(after, () => before)
+  }
+  if (pl70AlreadyStripped) {
+    out = out
+      .replace('    const snapshot = await snapshotPresentation(finalPresentationId); // PL-70 B3a\n', '    const snapshot = await snapshotPresentation(chatSession.finalPresentationId);\n')
+      .replace('    const sourceUpdatedAtAfter = await getPresentationUpdatedAt(finalPresentationId); // PL-70 B3a\n', '    const sourceUpdatedAtAfter = await getPresentationUpdatedAt(chatSession.finalPresentationId);\n')
+  }
+  if (row5AlreadyStripped && Object.hasOwn(ROW5_RESTORED_CLEANUP, rel)) {
+    for (const [added, orig] of ROW5_RESTORED_CLEANUP[rel]) {
+      out = out.replace(added, () => orig)
+    }
   }
   return out
 }

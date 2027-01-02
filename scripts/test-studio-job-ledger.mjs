@@ -48,9 +48,11 @@ import { stripChatV2MidB } from './studio-chat-v2-mid-b-strip.mjs' // CHAT-V2-MI
 import { stripPublishReviewFit } from './studio-publish-review-fit-strip.mjs' // stacked after #475: the publish review fit change puts its .env.example block between this block and # PASS2 ADMIN too
 import { stripVersionHistoryDeckOnly } from './studio-version-history-deck-only-strip.mjs' // stacked after #475: the version history deck-only change puts its .env.example block between this block and # PASS2 ADMIN too
 import { stripComposeEntitlement } from './studio-compose-entitlement-strip.mjs' // stacked after #475: Add Slide compose signs its user puts its .env.example block between that one and # PASS2 ADMIN
+import { stripJoinStudio3 } from './studio-join3-strip.mjs'
+import { undo046BrandOwner } from './studio-046-brand-owner-strip.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const read = rel => stripLaunchWording(rel, fs.readFileSync(path.join(root, rel), 'utf8'))
+const read = rel => stripLaunchWording(rel, undo046BrandOwner(rel, stripJoinStudio3(rel, fs.readFileSync(path.join(root, rel), 'utf8'))))
 const sha = text => crypto.createHash('sha256').update(text).digest('hex')
 const plain = value => JSON.parse(JSON.stringify(value === undefined ? null : value))
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })

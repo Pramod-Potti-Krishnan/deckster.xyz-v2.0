@@ -538,12 +538,9 @@ export function stripLaterEnvBlocks(rel, text) {
  */
 export function stripLaterChanges(rel, text) {
   if (typeof text !== 'string') return text
-  const pre = LATER_STRIPS.filter(s => typeof s === 'function' && s.stripFirst === true)
-  for (const strip of pre) { const p = strip(rel, text); if (typeof p === 'string') text = p }
   let out = text
   for (const strip of LATER_STRIPS) {
     if (typeof strip !== 'function') continue
-    if (pre.includes(strip)) continue
     const next = strip(rel, out)
     if (typeof next === 'string') out = next
   }

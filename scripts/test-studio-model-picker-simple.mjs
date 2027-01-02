@@ -470,7 +470,7 @@ await check('H: .env.example holds this change\'s block and nothing else of it, 
 
 // ---- I. scope over the committed diff
 console.log('scope over the committed diff (own commits by subject across `rev-list --no-merges BASE..head`)')
-const subjectOf = c => git('log', '-1', '--format=%s', c).trim()
+const subjectOf = (() => { const cache = new Map(git('log', '--no-merges', '--format=%H%x00%s', `${BASE_COMMIT}..HEAD`).split('\n').filter(Boolean).map(l => { const i = l.indexOf('\0'); return [l.slice(0, i), l.slice(i + 1).trim()] })); return c => { if (!cache.has(c)) cache.set(c, git('log', '-1', '--format=%s', c).trim()); return cache.get(c) } })()
 const parentsOf = rev => git('rev-list', '--parents', '-n', '1', rev).trim().split(/\s+/).slice(1)
 const ownOf = head => git('rev-list', '--no-merges', `${BASE_COMMIT}..${head}`).split('\n').filter(Boolean).filter(c => subjectOf(c).startsWith(SUBJECT))
 /** GATE-SAFE head: the gate's merge has dev as its FIRST parent (none of this change's commits) and this change's head as its SECOND parent. On a branch (HEAD is this change's tip, or dev merged INTO it) HEAD itself. */

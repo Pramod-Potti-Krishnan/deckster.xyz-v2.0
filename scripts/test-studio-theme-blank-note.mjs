@@ -389,7 +389,7 @@ function guardSuite(sources = {}) {
   check(assert.equal, (viewer.match(/themeBlankNote\(/g) ?? []).length, 1, 'one call')
   check(assert.match, viewer, /const themeBlankCopy = themeBlankNote\(STUDIO_THEME_BLANK_NOTE_ENABLED, isBlankPresentation\)/)
   const themePanel = viewer.slice(viewer.indexOf('{/* Theme Panel */}'))
-  check(assert.match, themePanel, /<ThemePanel\s+isOpen=\{showThemePanel\}[\s\S]*?themeSync=\{themeSync\}\n\s*\{\.\.\.\(themeBlankCopy \? \{ blankNote: themeBlankCopy \} : \{\}\)\}\n\s*selectionLocked=\{templateSelectionLocked\}\n\s*onBuildThemeChange=\{onBuildThemeChange\}\n\s*\/>/)
+  check(assert.match, themePanel, /<ThemePanel\s+isOpen=\{showThemePanel(?: && !buildMutating)?\}[\s\S]*?themeSync=\{themeSync\}\n\s*\{\.\.\.\(themeBlankCopy \? \{ blankNote: themeBlankCopy \} : \{\}\)\}\n\s*selectionLocked=\{templateSelectionLocked(?: \|\| buildMutating)?\}\n\s*onBuildThemeChange=\{onBuildThemeChange\}\n\s*\/>/)
   check(assert.equal, (viewer.match(/blankNote:/g) ?? []).length, 1, 'the viewer passes the note in one place')
   check(assert.equal, (viewer.match(/STUDIO_THEME_BLANK_NOTE_ENABLED/g) ?? []).length, 2, 'the flag is the import and the call')
   // the page's own panel (no deck yet) is not touched

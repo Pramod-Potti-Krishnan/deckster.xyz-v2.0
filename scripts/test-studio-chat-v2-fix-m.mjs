@@ -32,8 +32,10 @@ import { stripChatV2FixR } from './studio-chat-v2-fix-r-strip.mjs' // CHAT-V2-FI
 import { CHAT_V2_MID_D_MARKER_RE } from './studio-chat-v2-mid-d-strip.mjs'
 import { stripChatV2FixK2 } from './studio-chat-v2-fix-k2-strip.mjs' // CHAT-V2-FIX-K2 (PK-2012-P slice K2): slice K2's lines come out of every file this proof reads
 import { stripAppText } from './studio-app-text-strip.mjs' // APP-TEXT-MARK (DECK-1, Studio app text mark): its lines come out of every file this proof reads, before any other change's
+import { undo118UploadFormats } from './studio-118-upload-formats-strip.mjs'
 
 const repoRoot = path.resolve(new URL('..', import.meta.url).pathname)
+{ const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(repoRoot, file) : ''; return typeof out === 'string' && rel === 'components/builder/chat-input.tsx' ? undo118UploadFormats(rel, out) : out } }
 const nodeRequire = createRequire(path.join(repoRoot, 'package.json'))
 const React = nodeRequire('react')
 const jsxRuntime = nodeRequire('react/jsx-runtime')

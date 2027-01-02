@@ -305,11 +305,11 @@ async function checks(root, { identity = true, baselines = true } = {}) {
   // The four controls: each is disabled and hinted while paused, and the wrapper/hint exist only with a hint.
   if (!/const tabPaused = Boolean\(studioTabPausedHint\)/.test(viewer)) fail('viewer: tabPaused must be Boolean(studioTabPausedHint)')
   const controls = [
-    ['Add Slide', /disabled=\{!viewerIsReady \|\| templateModeOn \|\| isSlideMutationPending \|\| tabPaused\}\s*className="min-w-\[80px\] justify-center"/],
-    ['Add Element', /disabled=\{!viewerIsReady \|\| templateModeOn \|\| isSlideMutationPending \|\| tabPaused\}\s*className=\{cn\(toolbarButtonClass, toolbarBtnBase, "min-w-\[96px\]"\)\}\s*title=\{tabPaused \? studioTabPausedHint : "Add an element"\}/],
-    ['Template (menu)', /disabled=\{!viewerIsReady \|\| tabPaused\}\s*className=\{cn\(toolbarButtonClass, toolbarBtnBase\)\}\s*title=\{tabPaused \? studioTabPausedHint : "Template options"\}/],
-    ['Template (workspace picker)', /<StudioTemplatePicker\s*disabled=\{!viewerIsReady \|\| tabPaused\}/],
-    ['Theme', /disabled=\{!viewerIsReady \|\| templateModeOn \|\| tabPaused\}\s*className=\{cn\(toolbarButtonClass, toolbarBtnBase\)\}\s*title=\{tabPaused \? studioTabPausedHint : "Presentation theme"\}/],
+    ['Add Slide', /disabled=\{!viewerIsReady \|\| templateModeOn \|\| isSlideMutationPending \|\| tabPaused(?: \|\| buildMutating)?\}\s*className="min-w-\[80px\] justify-center"/],
+    ['Add Element', /disabled=\{!viewerIsReady \|\| templateModeOn \|\| isSlideMutationPending \|\| tabPaused(?: \|\| buildMutating)?\}\s*className=\{cn\(toolbarButtonClass, toolbarBtnBase, "min-w-\[96px\]"\)\}\s*title=\{(?:buildMutating \? BUILD_MUTATING_REASON : )?tabPaused \? studioTabPausedHint : "Add an element"\}/],
+    ['Template (menu)', /disabled=\{!viewerIsReady \|\| tabPaused(?: \|\| buildMutating)?\}\s*className=\{cn\(toolbarButtonClass, toolbarBtnBase\)\}\s*title=\{(?:buildMutating \? BUILD_MUTATING_REASON : )?tabPaused \? studioTabPausedHint : "Template options"\}/],
+    ['Template (workspace picker)', /<StudioTemplatePicker\s*disabled=\{!viewerIsReady \|\| tabPaused(?: \|\| buildMutating)?\}/],
+    ['Theme', /disabled=\{!viewerIsReady \|\| templateModeOn \|\| tabPaused(?: \|\| buildMutating)?\}\s*className=\{cn\(toolbarButtonClass, toolbarBtnBase\)\}\s*title=\{(?:buildMutating \? BUILD_MUTATING_REASON : )?tabPaused \? studioTabPausedHint : "Presentation theme"\}/],
   ]
   for (const [name, re] of controls) if (!re.test(viewer)) fail(`viewer: ${name} must be disabled and hinted while the tab is paused`)
   if (!/tabPausedWrap\(<SlideLayoutPicker/.test(viewer) || !/tabPausedWrap\(<StudioTemplatePicker/.test(viewer)) fail('viewer: the Add Slide and workspace Template controls must carry the hint on a wrapper (their buttons are inside other components)')

@@ -636,7 +636,7 @@ await check("#538's registry check, taught: it reads past the registry lines of 
 console.log('F. Scope over the committed diff (BASE..HEAD, gate-safe)')
 const parentsOf = ref => git('rev-list', '--parents', '-n', '1', ref).trim().split(' ').slice(1)
 const firstParentOwn = ref => git('rev-list', '--first-parent', '--no-merges', `${BASE}..${ref}`).split('\n').filter(Boolean)
-const subjectOf = commit => git('log', '-1', '--format=%s', commit).trim()
+const subjectOf = (() => { const cache = new Map(git('log', '--no-merges', '--format=%H%x00%s', `${BASE}..HEAD`).split('\n').filter(Boolean).map(l => { const i = l.indexOf('\0'); return [l.slice(0, i), l.slice(i + 1).trim()] })); return commit => { if (!cache.has(commit)) cache.set(commit, git('log', '-1', '--format=%s', commit).trim()); return cache.get(commit) } })()
 const ownCommits = ref => git('rev-list', '--no-merges', `${BASE}..${ref}`).split('\n').filter(Boolean).filter(commit => subjectOf(commit).startsWith(MODEL_CHOICE_DECK_SAVE_SUBJECT)) // LATER-CHANGES: registry read (CHAT-CLEAN-ORDER), stacked after model choice deck save: this change's commits are found by subject across the whole line (no first-parent walk): a later change's commits, a dev merge and the gate's merge (whose first parent is dev) do not hide them
 /** The commit own-commit queries start from. On the gate's merge (HEAD^1 = BASE, HEAD^2 = this branch's head) a first-parent walk from HEAD finds nothing, so every own-commit query starts from HEAD^2. A merge whose first parent
  * is not BASE but whose first-parent line holds no commit of this change (dev moved on before the gate) is read the same way. Anything else (the branch itself, or the branch with dev merged into it) starts from the ref. */

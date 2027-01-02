@@ -66,6 +66,6 @@ const viewerSource = fs.readFileSync(new URL('../components/presentation-viewer.
 assert.match(areaSource, /buildThemeSelection=\{buildThemeSelection\}/)
 assert.match(areaSource, /themeSync=\{themeSync\}/)
 assert.match(viewerSource, /onBuildThemeChange=\{onBuildThemeChange\}/)
-assert.match(viewerSource, /selectionLocked=\{templateSelectionLocked\}/)
+assert.match(viewerSource, /selectionLocked=\{templateSelectionLocked(?: \|\| buildMutating)?\}/)
 
 console.log('theme panel lifecycle tests passed')

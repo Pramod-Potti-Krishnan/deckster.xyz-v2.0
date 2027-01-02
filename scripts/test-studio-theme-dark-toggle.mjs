@@ -767,8 +767,8 @@ function pinSuite(sources = {}) {
   // the existing set_theme frame is untouched, and the page hands it the selection as is
   check(assert.match, hook, /data: \{ request_id: requestId, theme, presentation_id: presentationId \},/, 'set_theme: the theme is sent as given')
   check(assert.doesNotMatch, hook, /palette_mode|stagedPaletteMode|THEME_DARK_MODE/, 'the socket hook knows nothing of the mode')
-  check(assert.match, page, /sendThemeSelection\(target\.selection, requestId, targetPresentationId\)/, 'the deck-theme sync sends the selection as is')
-  check(assert.match, page, /theme: buildThemeSelection,\n/, 'the build message carries the selection')
+  check(assert.match, page, /sendThemeSelection\((?:attachThemeProfileId\()?target\.selection(?:, target\.profileId\))?, requestId, targetPresentationId\)/, 'the deck-theme sync sends the selection as is')
+  check(assert.match, page, /theme: (?:attachThemeProfileId\(buildThemeSelection, activeBuildThemeProfileForSelection\?\.id\)|buildThemeSelection),\n/, 'the build message carries the selection')
   check(assert.equal, [...page.matchAll(/palette_mode/g)].length, 7, 'the page only reads the stored mode back and compares selections, as the base did (7 mentions)')
 
   // the page, the viewer, the presentation area and the socket hook know nothing of this feature: the staged mode lives only in the panel
@@ -930,13 +930,13 @@ const mutants = [
   ['dark only: the clamp mutates its input', 'lib', "  return { ...selection, palette_mode: 'dark' }\n}", "  ;(selection as { palette_mode?: string }).palette_mode = 'dark'\n  return selection\n}", ['pure']],
   ['dark only: the preset is not in Theme Builder', 'builder', "preset_id: 'gilded_noir',", "preset_id: 'gilded_noir_x',", ['pins']],
   // the page and the wire
-  ['page: the build message reads the staged mode', 'page', '      theme: buildThemeSelection,\n      ...(deckIdentity', '      theme: { ...buildThemeSelection, palette_mode: stagedPaletteMode ?? buildThemeSelection.palette_mode },\n      ...(deckIdentity', ['pins']],
+  ['page: the build message reads the staged mode', 'page', '      theme: attachThemeProfileId(buildThemeSelection, activeBuildThemeProfileForSelection?.id),\n      ...(deckIdentity', '      theme: { ...buildThemeSelection, palette_mode: stagedPaletteMode ?? buildThemeSelection.palette_mode },\n      ...(deckIdentity', ['pins']],
   ['page: the page edits palette_mode itself', 'page', 'const THEME_SYNC_TIMEOUT_MS = 20_000', 'const THEME_SYNC_TIMEOUT_MS = 20_000\nconst PALETTE_MODE_KEY = "palette_mode"', ['pins']],
   ['page: the dark flag is read by the page', 'page', 'const THEME_SYNC_TIMEOUT_MS = 20_000', 'const THEME_SYNC_TIMEOUT_MS = 20_000\nconst THEME_DARK_MODE_ENABLED = true', ['pins']],
-  ['viewer: the stage mode is handed to the viewer panel', 'viewer', '        selectionLocked={templateSelectionLocked}\n        onBuildThemeChange={onBuildThemeChange}\n      />', '        selectionLocked={templateSelectionLocked}\n        onBuildThemeChange={onBuildThemeChange}\n        stagedPaletteMode={null}\n      />', ['pins']],
+  ['viewer: the stage mode is handed to the viewer panel', 'viewer', '        selectionLocked={templateSelectionLocked || buildMutating}\n        onBuildThemeChange={onBuildThemeChange}\n      />', '        selectionLocked={templateSelectionLocked || buildMutating}\n        onBuildThemeChange={onBuildThemeChange}\n        stagedPaletteMode={null}\n      />', ['pins']],
   ['area: the stage mode is handed to the viewer', 'area', '            onBuildThemeChange={onBuildThemeChange}\n', '            onBuildThemeChange={onBuildThemeChange}\n            stagedPaletteMode={null}\n', ['pins']],
   ['hook: the frame is changed', 'hook', 'data: { request_id: requestId, theme, presentation_id: presentationId },', 'data: { request_id: requestId, theme: { ...theme, palette_mode: theme.palette_mode ?? "light" }, presentation_id: presentationId },', ['pins']],
-  ['hook: the sync sends a changed selection', 'page', 'sendThemeSelection(target.selection, requestId, targetPresentationId)', 'sendThemeSelection({ ...target.selection, palette_mode: "dark" }, requestId, targetPresentationId)', ['pins']],
+  ['hook: the sync sends a changed selection', 'page', 'sendThemeSelection(attachThemeProfileId(target.selection, target.profileId), requestId, targetPresentationId)', 'sendThemeSelection({ ...target.selection, palette_mode: "dark" }, requestId, targetPresentationId)', ['pins']],
   // documentation
   ['env: documented on', 'env', 'NEXT_PUBLIC_THEME_DARK_MODE_ENABLED="false"', 'NEXT_PUBLIC_THEME_DARK_MODE_ENABLED="true"', ['pins']],
   ['env: not documented', 'env', 'NEXT_PUBLIC_THEME_DARK_MODE_ENABLED="false"', '', ['pins']],

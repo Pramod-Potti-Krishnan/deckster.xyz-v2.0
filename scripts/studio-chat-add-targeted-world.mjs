@@ -183,9 +183,11 @@ export async function createAddWorld(options) {
     shouldEnsureEditModeForPersistence: persist.shouldEnsureEditModeForPersistence, STUDIO_INSERT_PERSIST_ENABLED: persist.STUDIO_INSERT_PERSIST_ENABLED, ensureViewerTracksEdits: persist.ensureViewerTracksEdits, sendCommand,
     setIsEditMode: value => editModeChanges.push(value), onEditModeChangeRef: { current: value => editModeChanges.push(`notify:${value}`) },
     LAYOUT_ELEMENT_COMMAND_TIMEOUTS: timeouts, DEFAULT_LAYOUT_COMMAND_TIMEOUT_MS: 5000, presentationId: PRESENTATION, currentSlide: slideIndex + 1, reportLayoutCommandAck() {},
+    isBuildMutatingRef: { current: false }, BUILD_MUTATING_REASON: 'Available when the build ends.', isDeckChangedError: () => false, surfaceDeckCommandConflict() {},
   })
   const handleSendTextBoxCommand = evalExpression(callbackText('components/presentation-viewer.tsx', 'useCallback', "if (studioShell) viewerInteractionIntentRef.current += 1\n    return sendCommand(iframeRef.current, action, params)", viewerTsx), {
     iframeRef, studioShell: true, viewerInteractionIntentRef: { current: 0 }, sendCommand,
+    isBuildMutatingRef: { current: false }, BUILD_MUTATING_REASON: 'Available when the build ends.',
   })
   const commandLog = []
   const world = { onCommand: null }
@@ -217,6 +219,7 @@ export async function createAddWorld(options) {
   const handleApprovedTextLabsGenerate = evalExpression(callbackText('app/builder/page.tsx', 'useCallback', 'try { return await handleTextLabsGenerate(formData, submitIntent, invocation) }', pageText), {
     layoutServiceApis, generationPanel: { setError() {} }, toast: value => toasts.push(plain(value)), effectivePresentationId: PRESENTATION, saveSessionOnFirstAction() {}, studioShell: true,
     studioPartialLocalWorkRef: { current: new Set() }, studioPartialMountedRef: { current: true }, setStudioPartialRevision() {}, handleTextLabsGenerate: driver.handleGenerate,
+    isBuildMutatingRef: { current: false }, BUILD_MUTATING_REASON: 'Available when the build ends.',
   })
   const runnerText = assignmentRight('app/builder/page.tsx', 'elementDirectiveRunnerRef.current', pageText)
   assert.ok([2, 3].includes(runnerText.split("await import('@/lib/mdc-element-directive')").length), 'the runner imports lib/mdc-element-directive once, dynamically (twice with MDC element fields: its one marked page line)') // LATER-CHANGES: registry read (MDC-ELEMENT-FIELDS): the page runner calls applyDirectiveElementFields on the same module, so the import appears twice with that change
@@ -224,6 +227,7 @@ export async function createAddWorld(options) {
     __mdc: mdc, elementDirectiveGenerationOwnerRef: ownerRef, sendElementDirectiveResult: result => { sent.push(plain(result)); return true },
     slideStructure: { slides: [{}, {}, {}] }, generationPanel: { getSnapshot: () => ({ isOpen: false }), hasActiveGenerations: false }, currentSlideIndexRef: slideState, layoutServiceApis,
     handleApprovedTextLabsGenerate, toast: value => toasts.push(plain(value)), setTimeout: clock.setTimeout, Promise,
+    isBuildMutatingRef: { current: false }, BUILD_MUTATING_REASON: 'Available when the build ends.',
   })
 
   Object.assign(world, {

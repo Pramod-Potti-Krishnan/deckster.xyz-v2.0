@@ -832,7 +832,7 @@ const plumb = (args, env = {}) => execFileSync('git', args, { cwd: root, encodin
 /** A blob object for `text`, written from a temporary FILE (never `hash-object --stdin`): stdin ignored, a 60 s timeout, no filters. */
 const blobOf = text => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bl5-blob-')); try { const file = path.join(dir, 'blob'); fs.writeFileSync(file, text); return plumb(['hash-object', '-w', '--no-filters', '--', file]) } finally { fs.rmSync(dir, { recursive: true, force: true }) } }
 const show = (head, rel) => git('show', `${head}:${rel}`)
-const subjectOf = c => git('log', '-1', '--format=%s', c).trim()
+const subjectOf = (() => { const cache = new Map(git('log', '--no-merges', '--format=%H%x00%s', `${BASE_COMMIT}..HEAD`).split('\n').filter(Boolean).map(l => { const i = l.indexOf('\0'); return [l.slice(0, i), l.slice(i + 1).trim()] })); return c => { if (!cache.has(c)) cache.set(c, git('log', '-1', '--format=%s', c).trim()); return cache.get(c) } })()
 const parentsOf = rev => git('rev-list', '--parents', '-n', '1', rev).trim().split(/\s+/).slice(1)
 const isOwnSubject = subject => subject.startsWith(S.BILLING_L5_SUBJECT)
 const ownOf = (head, { firstParentOnly = false } = {}) => git('rev-list', ...(firstParentOnly ? ['--first-parent'] : []), '--no-merges', `${BASE_COMMIT}..${head}`).split('\n').filter(Boolean).filter(c => isOwnSubject(subjectOf(c)))

@@ -536,7 +536,7 @@ await check('flag off (unset, "false", "1"): the hook shows and sends the same a
 console.log('H. Scope over the committed diff (BASE..HEAD, gate-safe, and after a later change)')
 const parentsOf = ref => git('rev-list', '--parents', '-n', '1', ref).trim().split(' ').slice(1)
 const firstParentOwn = ref => git('rev-list', '--first-parent', '--no-merges', `${BASE}..${ref}`).split('\n').filter(Boolean)
-const subjectOf = commit => git('log', '-1', '--format=%s', commit).trim()
+const subjectOf = (() => { const cache = new Map(git('log', '--no-merges', '--format=%H%x00%s', `${BASE}..HEAD`).split('\n').filter(Boolean).map(l => { const i = l.indexOf('\0'); return [l.slice(0, i), l.slice(i + 1).trim()] })); return commit => { if (!cache.has(commit)) cache.set(commit, git('log', '-1', '--format=%s', commit).trim()); return cache.get(commit) } })()
 /** This change's own commits: those whose subject starts "Model choice prefs version:", across every parent (`rev-list --no-merges BASE..ref`), so a branch that has a later change on it, or dev merged into it, still finds them. */
 const ownCommits = ref => git('rev-list', '--topo-order', '--no-merges', `${BASE}..${ref}`).split('\n').filter(Boolean).filter(commit => subjectOf(commit).startsWith(SUBJECT))
 /** The commit own-commit queries start from. On the gate's merge (HEAD^1 = BASE, HEAD^2 = this branch's head) a first-parent walk from HEAD finds nothing, so every own-commit query starts from HEAD^2; a merge whose first parent

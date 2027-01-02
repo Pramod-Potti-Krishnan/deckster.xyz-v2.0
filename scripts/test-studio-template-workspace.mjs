@@ -21,9 +21,11 @@ import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { stripReplacePicture, REPLACE_PICTURE_FILES } from './studio-replace-picture-strip.mjs' // LATER-CHANGES: registry read (REPLACE-PICTURE): the Replace picture action (stacked after this change) marks lines in the viewer, the slide area and the Builder page; this proof reads them as the change before left them
+import { stripJoinStudio3 } from './studio-join3-strip.mjs'
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 { const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(repoRoot, file) : ''; return typeof out === 'string' && REPLACE_PICTURE_FILES.includes(rel) ? stripReplacePicture(rel, out) : out } } // LATER-CHANGES: registry read (REPLACE-PICTURE): every read of a file the Replace picture action marks goes through that change's own strip (never the whole registry), so this proof sees the file as the change before left it
+{ const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(repoRoot, file) : ''; return typeof out === 'string' && rel === 'components/presentation-viewer.tsx' ? stripJoinStudio3(rel, out) : out } }
 const treeRoot = process.env.TEMPLATE_WORKSPACE_ROOT ? path.resolve(process.env.TEMPLATE_WORKSPACE_ROOT) : repoRoot
 const readFrom = (root, file) => fs.existsSync(path.join(root, file)) ? fs.readFileSync(path.join(root, file), 'utf8') : null
 const FILES = {
@@ -223,6 +225,7 @@ function toolbarRenderer(src) {
     const scope = {
       __jsx: jsx, [FRAGMENT]: FRAGMENT, process: { env: { ...env, ...(cleanupFlag ? { NEXT_PUBLIC_STUDIO_TOOLBAR_CLEANUP: 'true' } : {}) } },
       studioShell, isFullscreen, viewerIsReady, templateBuilderEnabled, presentViewOnlyActive: false, isGenerating: false, showToolbar: true,
+      buildMutating: false, isBuildMutatingRef: { current: false }, isFullscreenRef: { current: isFullscreen }, BUILD_MUTATING_REASON: 'Available when the build ends.',
       templateIngestEnabled, canSaveTemplate: true, templateSaveGate: { canSave: true, disabledReason: null, sourcePresentationId: 'p' },
       templateModeAvailable: true, templateModeOn: false, templateSelectionLocked: false, studioPartialArtifact: false, studioWorkflowRequest: null,
       toolbarTemplateMenuOpen: false, toolbarTemplatePickerOpen: false, onStudioFormatRequested: record(), studioFormatBusy: false, studioFormatSelection: null,

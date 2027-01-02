@@ -290,6 +290,7 @@ export function createPageWorld({ scenario, env = {}, sources = {}, panelSource,
     startStudioSlideComposeWatchdog: id => events.push(['start-watchdog', id]), startSlideComposePoller: id => events.push(['start-poller', id]),
     triggerCoalescedSlideComposeReload: reason => events.push(['reload', reason]), confirmSlideComposeJobAfterRefresh: async id => { events.push(['confirm', id]); return false },
     SLIDE_COMPOSE_WATCHDOG_MS: 300000, STUDIO_BLANK_DECK_RELOAD_FIX_ENABLED: false, deckSlotUpdates: noopStamp,
+    isBuildMutating: false, isBuildMutatingRef: { current: false }, BUILD_MUTATING_REASON: 'Available when the build ends.',
     setReceivedSlideThumbnailUrlsByPresentation: () => {}, setSlideThumbnailUrlsByPresentation: () => {},
     setSlideComposerOverride: v => events.push(['override', v && v.slideCount]), setCurrentSlideIndex: v => events.push(['select', v]), setSelectedLayoutSlideIndex: () => {},
     enqueueSlideComposeReconcile: (key, task) => task(),
@@ -313,7 +314,7 @@ export function createPageWorld({ scenario, env = {}, sources = {}, panelSource,
   run(`globalThis.__thumbnailJobs = ${print(hookFn(page, 'slideComposeThumbnailJobs'), page)};`)
   Object.defineProperty(ctx, 'slideComposeThumbnailJobs', { get: () => ctx.__thumbnailJobs() })
   const settings = find(page, n => ts.isJsxAttribute(n) && n.name.getText(page) === 'addSlideV2Settings').initializer.expression.whenTrue
-  const hooksCall = find(settings, n => ts.isSpreadAssignment(n) && n.expression.getText(page).startsWith('createAddSlideV2Hooks(')).expression
+  const hooksCall = find(settings, n => ts.isSpreadAssignment(n) && n.expression.getText(page).includes('createAddSlideV2Hooks(')).expression
   const statusEntry = find(settings, n => ts.isPropertyAssignment(n) && n.name.getText(page) === 'status')?.initializer
   world_assert(hooksCall, 'the page calls createAddSlideV2Hooks in addSlideV2Settings')
 

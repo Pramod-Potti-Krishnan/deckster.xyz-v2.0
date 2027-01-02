@@ -42,6 +42,7 @@ import ts from 'typescript'
 import { stripChatElementRefine } from './studio-chat-element-refine-strip.mjs'
 import { stripChatAddTargeted } from './studio-chat-add-targeted-strip.mjs' // LATER-CHANGES: registry read (CHAT-ADD-TARGETED): the targeted chat add stacked after this change, so its marked lines in the generation hook come out first
 import { stripChatAddStacking } from './studio-chat-add-stacking-strip.mjs' // LATER-CHANGES: registry read (CHAT-ADD-STACKING): the chat add stacking stacked after this change, so its marked lines in the generation hook come out first
+import { stripJoinStudio3 } from './studio-join3-strip.mjs'
 
 for (const name of Object.keys(process.env)) if (/KEY|TOKEN|SECRET|CREDENTIAL|PASSWORD/i.test(name)) delete process.env[name]
 const denied = () => { throw new Error('Offline harness forbids network') }
@@ -883,6 +884,7 @@ function wiringChecks() {
   // (scripts/test-studio-image-pending-write.mjs proves the hook minus those lines is the base file, byte for byte).
   const withoutImagePendingLines = source => { let inBlock = false; return source.split('\n').filter(line => { if (line.includes('// IMAGE-PENDING-WRITE begin')) { inBlock = true; return false } if (line.includes('// IMAGE-PENDING-WRITE end')) { inBlock = false; return false } return !inBlock && !line.includes('// IMAGE-PENDING-WRITE') }).join('\n') }
   const decl = (source, name) => {
+    source = stripJoinStudio3(HOOK, source)
     source = withoutImagePendingLines(stripChatElementRefine(HOOK, source)) // NEXT_PUBLIC_CHAT_ELEMENT_REFINE
     source = stripChatAddTargeted(HOOK, source) // LATER-CHANGES: registry read (CHAT-ADD-TARGETED)
     source = stripChatAddStacking(HOOK, source) // LATER-CHANGES: registry read (CHAT-ADD-STACKING)

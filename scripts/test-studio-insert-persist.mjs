@@ -134,8 +134,11 @@ assert.match(viewerSource, /from '@\/lib\/studio-insert-persist'/)
 const start = viewerSource.indexOf('const handleSendElementCommand = useCallback(')
 const branch = viewerSource.indexOf("if (commandType === 'layout-service') {", start)
 const guard = viewerSource.indexOf('shouldEnsureEditModeForPersistence(action, { enabled: STUDIO_INSERT_PERSIST_ENABLED, studioShell })', branch)
-const sendOut = viewerSource.indexOf('return sendCommand(iframeRef.current, action, params, { timeoutMs })', branch)
+const sendOut = Math.max(
+  viewerSource.indexOf('return await sendCommand(iframeRef.current, action, params, { timeoutMs })', branch),
+  viewerSource.indexOf('return sendCommand(iframeRef.current, action, params, { timeoutMs })', branch),
+)
 assert.ok(start > 0 && branch > start && guard > branch && sendOut > guard, 'guard precedes the layout-service send')
-assert.match(viewerSource, /\}, \[presentationId, currentSlide, triggerIframeRefresh, studioShell\]\)/, 'handleSendElementCommand deps unchanged')
+assert.match(viewerSource, /\}, \[presentationId, currentSlide, triggerIframeRefresh, studioShell(?:, surfaceDeckCommandConflict)?\]\)/, 'handleSendElementCommand deps unchanged')
 
 console.log('test-studio-insert-persist: ok')

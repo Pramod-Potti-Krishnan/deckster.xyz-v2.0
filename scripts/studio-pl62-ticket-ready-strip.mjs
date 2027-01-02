@@ -77,6 +77,10 @@ export const PL62_REVERSE_HUNKS = {
     [
       "    const head = stripJobDeadlines(rel, stripPl62TicketReady(rel, rel === 'app/(app)/billing/page.tsx' ? stripLaterChanges(rel, heads[rel]) : heads[rel])) // LATER-CHANGES: registry read (BILLING-F4F6); LATER-CHANGES: registry read (PL-62): the viewer's four ticket-ready lines come out too; the base's P3-4b lines out first (they change a base line in narration-voice-picker.tsx); a text without them is returned as it is\n",
       "    const head = stripJobDeadlines(rel, rel === 'app/(app)/billing/page.tsx' ? stripLaterChanges(rel, heads[rel]) : heads[rel]) // LATER-CHANGES: registry read (BILLING-F4F6); the base's P3-4b lines out first (they change a base line in narration-voice-picker.tsx); a text without them is returned as it is\n"
+    ],
+    [
+      "    const headBase = stripJobDeadlines(rel, stripPl62TicketReady(rel, rel === 'app/(app)/billing/page.tsx' ? stripLaterChanges(rel, heads[rel]) : heads[rel])) // LATER-CHANGES: registry read (BILLING-F4F6); LATER-CHANGES: registry read (PL-62): the viewer's four ticket-ready lines come out too; the base's P3-4b lines out first (they change a base line in narration-voice-picker.tsx); a text without them is returned as it is\n",
+      "    const headBase = stripJobDeadlines(rel, rel === 'app/(app)/billing/page.tsx' ? stripLaterChanges(rel, heads[rel]) : heads[rel]) // LATER-CHANGES: registry read (BILLING-F4F6); the base's P3-4b lines out first (they change a base line in narration-voice-picker.tsx); a text without them is returned as it is\n"
     ]
   ],
   "scripts/test-studio-phone-hints.mjs": [

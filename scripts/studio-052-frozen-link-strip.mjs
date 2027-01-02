@@ -209,21 +209,56 @@ function countOccurrences(haystack, needle) {
   }
 }
 
+function matchTrimmedContext(text, after, before) {
+  const aLines = after.split('\n')
+  const bLines = before.split('\n')
+  let p = 0
+  while (p < aLines.length && p < bLines.length && aLines[p] === bLines[p]) p += 1
+  let s = 0
+  while (s < aLines.length - p && s < bLines.length - p && aLines[aLines.length - 1 - s] === bLines[bLines.length - 1 - s]) s += 1
+  const aCore = aLines.slice(p, aLines.length - s)
+  const bCore = bLines.slice(p, bLines.length - s)
+  if (aCore.length === 0) return null
+  const prefix = aLines.slice(0, p)
+  const suffix = aLines.slice(aLines.length - s)
+  if (!prefix.some(l => l && !text.includes(l)) && !suffix.some(l => l && !text.includes(l))) return null
+  for (let keepP = prefix.length; keepP >= 0; keepP -= 1) {
+    for (let keepS = suffix.length; keepS >= 0; keepS -= 1) {
+      const candAfter = [...prefix.slice(prefix.length - keepP), ...aCore, ...suffix.slice(0, keepS)].join('\n')
+      if (countOccurrences(text, candAfter) === 1) {
+        return [candAfter, [...prefix.slice(prefix.length - keepP), ...bCore, ...suffix.slice(0, keepS)].join('\n')]
+      }
+    }
+  }
+  return null
+}
+
 export function strip052FrozenLink(rel, text) {
   if (typeof text !== 'string' || !Object.hasOwn(HUNKS, rel)) return text
   const hunks = HUNKS[rel]
   let matched = 0
+  const resolved = []
   for (let i = 0; i < hunks.length; i += 1) {
-    const n = countOccurrences(text, hunks[i][0])
+    const [after, before] = hunks[i]
+    const n = countOccurrences(text, after)
     if (n > 1) throw new Error(`strip052FrozenLink(${rel}): hunk #${i} appeared ${n} times`)
-    if (n === 1) matched += 1
+    if (n === 1) {
+      matched += 1
+      resolved.push([after, before])
+    } else {
+      const trimmed = matchTrimmedContext(text, after, before)
+      if (trimmed) {
+        matched += 1
+        resolved.push(trimmed)
+      }
+    }
   }
   if (matched === 0) return text
   if (matched !== hunks.length) {
     throw new Error(`strip052FrozenLink(${rel}): partial match (${matched}/${hunks.length})`)
   }
   let out = text
-  for (const [after, before] of hunks) {
+  for (const [after, before] of resolved) {
     out = out.replace(after, () => before)
   }
   return out

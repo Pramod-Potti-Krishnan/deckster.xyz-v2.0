@@ -222,12 +222,12 @@ async function scenario(name, { env = 'on', layout = 'on', editMode = false, lib
     viewerInteractionIntentRef: { current: 0 }, pendingDiagramStatesRef: { current: new Map() }, diagramStateTimersRef: { current: new Map() }, postCommand() {},
     nativeSnapshotDirtyRef: { current: false }, reportOwnDeckEdit() {}, setNativeSnapshotSafetyRevision() {}, setSaveStatus() {}, debugLog() {},
     onRefineElementRequested: null, resolveRefineElementGenerationConfig: () => null, studioArrangeOwnsSaveStatus: () => false, CHAT_ELEMENT_EDIT_ENABLED: libs.wire.CHAT_ELEMENT_EDIT_ENABLED,
-    publishViewerSaveEvent: libs.save.publishViewerSaveEvent, console, clearTimeout: clock.clearTimeout,
+    publishViewerSaveEvent: libs.save.publishViewerSaveEvent, console, clearTimeout: clock.clearTimeout, isBuildMutatingRef: { current: false },
   })
   saveEffect()
   const ensureEditMode = evalExpression(callbackText('components/presentation-viewer.tsx', 'useCallback', 'Studio must also observe native E/Escape exits', viewerTsx), {
     studioShell: true, beginStudioViewerInteraction: () => ({ isCurrent: () => true, iframe }), isEditMode: false, iframeRef, sendCommand,
-    setIsEditMode() {}, onEditModeChange() {}, debugLog() {}, console,
+    setIsEditMode() {}, onEditModeChange() {}, debugLog() {}, console, isBuildMutatingRef: { current: false },
   })
   libs.save.registerChatEditViewer({ ensureEditMode: () => ensureEditMode() })
   const slideState = { current: 1 }
@@ -236,6 +236,7 @@ async function scenario(name, { env = 'on', layout = 'on', editMode = false, lib
   const runner = evalExpression(assignmentRight('app/builder/page.tsx', 'elementEditDirectiveRunnerRef.current', pageText), {
     CHAT_ELEMENT_EDIT_ENABLED: libs.wire.CHAT_ELEMENT_EDIT_ENABLED, runElementEditDirective: libs.lib.runElementEditDirective,
     chatElementEditGateRef: { current: libs.lib.createElementEditGate() }, elementDirectiveGenerationOwnerRef: ownerRef, oneLiveTabSuperseded: false, templateModeOn: false,
+    isBuildMutatingRef: { current: false },
     slideStructure: { slides: [{ slide_id: 'u0' }, { slide_id: 'u1' }, { slide_id: 'u2' }] }, currentSlideIndexRef: slideState,
     chatElementEdit2ShownSlides: async () => ({ slideCount: shownIds.length, slideIds: shownIds }),
     layoutServiceApis: { sendElementCommand, sendTextBoxCommand, goToSlide: async index => { slideState.current = index } },
@@ -719,7 +720,7 @@ const blobOf = text => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cts-blob-'))
   try { const file = path.join(dir, 'blob'); fs.writeFileSync(file, text); return plumb(['hash-object', '-w', '--no-filters', '--', file]) } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 }
-const subjectOf = c => git('log', '-1', '--format=%s', c).trim()
+const subjectOf = (() => { const cache = new Map(git('log', '--no-merges', '--format=%H%x00%s', `${BASE_COMMIT}..HEAD`).split('\n').filter(Boolean).map(l => { const i = l.indexOf('\0'); return [l.slice(0, i), l.slice(i + 1).trim()] })); return c => { if (!cache.has(c)) cache.set(c, git('log', '-1', '--format=%s', c).trim()); return cache.get(c) } })()
 const parentsOf = sha => git('rev-list', '--parents', '-n', '1', sha).trim().split(/\s+/).slice(1)
 /** This change's commits: found by SUBJECT across `rev-list --no-merges BASE..head`. A first-parent walk (`firstParentOnly`, the old query, kept for its mutant) sees nothing on the gate's merge and none of this change's commits once a change is stacked after it. */
 const ownOf = (head, { firstParentOnly = false } = {}) => git('rev-list', ...(firstParentOnly ? ['--first-parent'] : []), '--no-merges', `${BASE_COMMIT}..${head}`).split('\n').filter(Boolean).filter(c => subjectOf(c).startsWith(CHAT_TEXT_SET_KEEP_LOOK_SUBJECT))

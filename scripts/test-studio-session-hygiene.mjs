@@ -1287,7 +1287,7 @@ async function handlerSuite(sources = SRC) {
   const make = (locked) => {
     const log = []
     return { log, locked: { current: locked }, saves: () => log.filter(e => e === 'save').length,
-      common: { toast: () => log.push('toast'), saveSessionOnFirstAction: () => log.push('save'), templateSelectionLockedRef: { current: locked } } }
+      common: { toast: () => log.push('toast'), saveSessionOnFirstAction: () => log.push('save'), templateSelectionLockedRef: { current: locked }, isBuildMutatingRef: { current: false }, BUILD_MUTATING_REASON: 'Available when the build ends.' } }
   }
   // a theme pick (canvas panel, composer, workflow panel all call handleBuildThemeChange)
   for (const locked of [false, true]) {
@@ -1301,7 +1301,7 @@ async function handlerSuite(sources = SRC) {
   // a saved theme (the composer sends the profile, then the selection)
   for (const [locked, profile, expected] of [[false, { id: 't1' }, ['save', 'profile']], [false, null, ['profile']], [true, { id: 't1' }, ['toast']]]) {
     const t = make(locked)
-    const fn = pageHandler(page, 'handleActiveBuildThemeProfileChange', { ...t.common, setActiveBuildThemeProfile: () => t.log.push('profile') })
+    const fn = pageHandler(page, 'handleActiveBuildThemeProfileChange', { ...t.common, setActiveBuildThemeProfile: () => t.log.push('profile'), restoredThemeProfileSeqRef: { current: 0 }, standardReloadGuardSeqRef: { current: 0 }, pendingRestoredThemeProfileRef: { current: null } })
     fn(profile)
     check(assert.deepEqual, t.log, expected, `saved theme ${profile ? 'chosen' : 'cleared'}${locked ? ' while locked' : ''}: ${expected.join(' -> ')} (clearing, which the brand-colour field also sends per keystroke, never saves)`)
   }
@@ -1401,8 +1401,8 @@ async function mutantSuite() {
   mutate('held metadata is sent with the flag off', P, 'if (!STUDIO_SESSION_HYGIENE_ENABLED) return;\n    const held', 'const held', ['wiring'])
   mutate('director\'s frame saves the row', PG, "persistenceRef.current.updateMetadata(updates, { passive: true }) // NEXT_PUBLIC_STUDIO_SESSION_OPEN_READ_ONLY: Director's own state frame\n      } else {\n        console.error('PERSISTENCE BLOCKED:'", "persistenceRef.current.updateMetadata(updates, { passive: true }) // NEXT_PUBLIC_STUDIO_SESSION_OPEN_READ_ONLY: Director's own state frame\n        saveSessionOnFirstAction()\n      } else {\n        console.error('PERSISTENCE BLOCKED:'", ['wiring']) // PASS2D R6: the anchor carries the passive mark
   mutate('theme pick does not save', PG, "    saveSessionOnFirstAction()\n    // NEXT_PUBLIC_STUDIO_THEME_DARK_PERSIST:", "    // NEXT_PUBLIC_STUDIO_THEME_DARK_PERSIST:", ['handlers', 'wiring'])
-  mutate('locked theme pick saves', PG, "const handleBuildThemeChange = useCallback((next: BuildThemeSelection) => {\n    if (templateSelectionLockedRef.current) {", "const handleBuildThemeChange = useCallback((next: BuildThemeSelection) => {\n    saveSessionOnFirstAction()\n    if (templateSelectionLockedRef.current) {", ['handlers'])
-  mutate('locked template pick saves', PG, "const handleSelectTemplate = useCallback((template: BuilderTemplateSelection) => {\n    if (templateSelectionLockedRef.current) {", "const handleSelectTemplate = useCallback((template: BuilderTemplateSelection) => {\n    saveSessionOnFirstAction()\n    if (templateSelectionLockedRef.current) {", ['handlers'])
+  mutate('locked theme pick saves', PG, "const handleBuildThemeChange = useCallback((next: BuildThemeSelection) => {\n    if (isBuildMutatingRef.current) {\n      toast({\n        title: 'Build in progress',\n        description: BUILD_MUTATING_REASON,\n      })\n      return\n    }\n    if (templateSelectionLockedRef.current) {", "const handleBuildThemeChange = useCallback((next: BuildThemeSelection) => {\n    if (isBuildMutatingRef.current) {\n      toast({\n        title: 'Build in progress',\n        description: BUILD_MUTATING_REASON,\n      })\n      return\n    }\n    saveSessionOnFirstAction()\n    if (templateSelectionLockedRef.current) {", ['handlers'])
+  mutate('locked template pick saves', PG, "const handleSelectTemplate = useCallback((template: BuilderTemplateSelection) => {\n    if (isBuildMutatingRef.current) {\n      toast({\n        title: 'Build in progress',\n        description: BUILD_MUTATING_REASON,\n      })\n      return\n    }\n    if (templateSelectionLockedRef.current) {", "const handleSelectTemplate = useCallback((template: BuilderTemplateSelection) => {\n    if (isBuildMutatingRef.current) {\n      toast({\n        title: 'Build in progress',\n        description: BUILD_MUTATING_REASON,\n      })\n      return\n    }\n    saveSessionOnFirstAction()\n    if (templateSelectionLockedRef.current) {", ['handlers'])
   mutate('saved theme does not save', PG, 'if (profile) saveSessionOnFirstAction()', '', ['handlers'])
   mutate('clearing a saved theme saves', PG, 'if (profile) saveSessionOnFirstAction()', 'saveSessionOnFirstAction()', ['handlers'])
   mutate('template pick does not save', PG, "    saveSessionOnFirstAction()\n    retireStudioVoiceOwner()\n    setActiveTemplate(template)", "    retireStudioVoiceOwner()\n    setActiveTemplate(template)", ['handlers'])

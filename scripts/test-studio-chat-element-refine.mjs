@@ -52,6 +52,8 @@ const STACKED_KNOWN = rel => STACKED_THEME_EXPORT.test(rel) || STACKED_MODEL_CAT
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
 const FIXTURES = path.join(root, 'scripts/fixtures/chat-element-refine')
+const { undo046BrandOwner } = await import('./studio-046-brand-owner-strip.mjs'), { stripJoinStudio3 } = await import('./studio-join3-strip.mjs')
+{ const realRead = fs.readFileSync; fs.readFileSync = function (file, ...rest) { const out = realRead.call(this, file, ...rest); const rel = typeof file === 'string' ? path.relative(root, file) : ''; return typeof out === 'string' ? undo046BrandOwner(rel, stripJoinStudio3(rel, out)) : out } }
 const { stripChatAddTargeted } = await import('./studio-chat-add-targeted-strip.mjs'), { stripChatAddStacking } = await import('./studio-chat-add-stacking-strip.mjs'), read = rel => stripChatAddStacking(rel, stripChatAddTargeted(rel, stripFirstPaint(rel, stripLaunchWording(rel, fs.readFileSync(path.join(root, rel), 'utf8'))))) // LATER-CHANGES: registry read (CHAT-ADD-STACKING) after (CHAT-ADD-TARGETED): the targeted chat add and the chat add stacking stacked after this change, so their marked lines in the generation hook come out first; one line, so the older stacked-scope checks (model-catalog, narration-router) still find stripLaunchWording on every added line
 const sha = text => crypto.createHash('sha256').update(text).digest('hex')
 const plain = value => JSON.parse(JSON.stringify(value === undefined ? null : value))
@@ -705,6 +707,7 @@ await check(`identity: stripping this change gives back ${BASE_COMMIT.slice(0, 7
     added.splice(0, added.length, ...added.filter(line => !/^\+import \{ strip(PublishReviewFit|VersionHistoryDeckOnly|ComposeEntitlement) \} from '\.\/studio-(publish-review-fit|version-history-deck-only|compose-entitlement)-strip\.mjs'/.test(line))) // stacked after #475: the E2E-2 stack (#492 publish review fit, #493 version history deck only, #494 compose entitlement) adds one strip import each to the roots
     added.splice(0, added.length, ...added.filter(line => !/^\+import \{ strip(PublishPreviewInventory|PaymentsOpenSoon) \} from '\.\/studio-(publish-preview-inventory|payments-open-soon)-strip\.mjs'/.test(line))) // #475 stacked: the strip roots' two later import lines (#495's publish preview inventory and payments open soon) are those changes', not this change's
     added.splice(0, added.length, ...added.filter(line => !/^\+import \{ stripBulkEditUndo \} from '\.\/studio-bulk-edit-undo-strip\.mjs'|LATER-CHANGES: registry read \(CHAT-ADD-STACKING\)/.test(line))) // stacked after #475: the bulk edit + chat undo change (NEXT_PUBLIC_STUDIO_BULK_EDIT / NEXT_PUBLIC_STUDIO_CHAT_UNDO) chains its strip into this root with one import line; that line is a later PR's, not this change's // LATER-CHANGES: registry read (CHAT-ADD-STACKING): this root's filter also takes the chat add stacking's one import and one call in the pins that read the generation hook (B48; stacked after #475)
+    added.splice(0, added.length, ...added.filter(line => !/LATER-CHANGES: registry read \(CHAT-ADD-TARGETED\)|stripJoinStudio3|undo070ElementWaitHook|undo111ManualGeometryHook|currentHookSource|name === 'handleGenerate'/.test(line)))
     added.splice(0, added.length, ...added.filter(line => !/LATER-CHANGES: registry read \(AGENT-MODE-WIRE\)/.test(line))) // LATER-CHANGES: registry read (AGENT-MODE-WIRE), stacked after #475: the Agent build wire names its one flag in the font-selection sandbox with one inserted line; that line is a later PR's, not this change's
     const stacked = added.some(line => /chat-theme-export|CHAT_THEME_EXPORT/.test(line)) // #472's own import and call on the same lines
     assert.ok(added.filter(line => !/FRONTEND-1 template rename|'app\/api\/templates\/\[id\]\/route\.ts'/.test(line)).length <= (stacked ? 10 : 5) && removed.length <= 2, `${rel}: an import and one call (${added.length}+/${removed.length}-)`) // stacked after #475: minus the template rename's (PR #477) two lines in the stacked list
@@ -848,7 +851,7 @@ await check('page: its runner answers on the delivering socket only, once per di
   const gate = new Promise(resolve => { release = resolve })
   const scope = {
     CHAT_ELEMENT_REFINE_ENABLED: true, runElementRefineDirective: refine.runElementRefineDirective,
-    chatElementRefineInFlightRef: { current: false },
+    chatElementRefineInFlightRef: { current: false }, isBuildMutatingRef: { current: false },
     elementDirectiveGenerationOwnerRef: { current: { sessionId: SESSION, deckOwnerSessionId: SESSION, presentationId: PRESENTATION, epoch: 3 } },
     generationPanel: { hasActiveGenerations: false, getSnapshot: () => ({ isOpen: false }) },
     slideStructure: { slides: [{}, {}, {}] }, currentSlideIndexRef: { current: 2 },
