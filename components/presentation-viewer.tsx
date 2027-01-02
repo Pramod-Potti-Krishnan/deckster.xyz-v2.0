@@ -326,7 +326,6 @@ function isUsableViewerReadyReply(result: unknown, hasComposeJobs: boolean): boo
 
 function isViewerFrameDirtyForRemount(state: {
   nativeSnapshotDirty: boolean
-  nativeSnapshotStructureEdited: boolean
   isEditMode: boolean
   isSaving: boolean
   saveStatus: SaveStatus
@@ -336,7 +335,6 @@ function isViewerFrameDirtyForRemount(state: {
 }): boolean {
   return Boolean(
     state.nativeSnapshotDirty
-    || state.nativeSnapshotStructureEdited
     || state.isEditMode
     || state.isSaving
     || state.saveStatus !== 'saved'
@@ -1184,6 +1182,7 @@ export function PresentationViewer({
   const [isGridActive, setIsGridActive] = useState(false)
   const [isBordersActive, setIsBordersActive] = useState(false)
   const viewerReadyCheckEnabled = process.env.NEXT_PUBLIC_STUDIO_VIEWER_READY_CHECK === 'true'
+  const viewerReadyEditingBlockedRef = useRef(false)
   const [viewerReadyRetryState, setViewerReadyRetryState] = useState<{ baseUrl: string | null; count: number }>({
     baseUrl: null,
     count: 0,
@@ -1391,6 +1390,7 @@ export function PresentationViewer({
   }, [studioShell, captureStudioNativeSlideFrame, studioCallCanvas, retireStudioCallFrame]) // STUDIO-COMP3-CALL-TILE: navigation deps
   const beginStudioNativeSlideMutation = useCallback((operation = 'slide change') => {
     if (isBuildMutatingRef.current) return null
+    if (typeof viewerReadyEditingBlockedRef !== 'undefined' && viewerReadyEditingBlockedRef.current) return null
     const frame = captureStudioNativeSlideFrame()
     if (!frame) return null
     if (!studioShell) return {
@@ -1550,6 +1550,8 @@ export function PresentationViewer({
     && (!studioShell
       || snapshotSelectionRef.current?.source !== approvedIframeNavigationUrl
       || nativeReadySource === approvedIframeNavigationUrl)
+  const viewerReadyEditingBlocked = viewerReadyCheckEnabled && !viewerIsReady
+  viewerReadyEditingBlockedRef.current = viewerReadyEditingBlocked
   useLayoutEffect(() => {
     if (!viewerReadyCheckEnabled) return
     if (viewerReadyTimerRef.current) {
@@ -2449,7 +2451,6 @@ export function PresentationViewer({
 
   const viewerFrameDirtyForRemount = viewerReadyCheckEnabled && isViewerFrameDirtyForRemount({
     nativeSnapshotDirty: nativeSnapshotDirtyRef.current,
-    nativeSnapshotStructureEdited: nativeSnapshotStructureEditedRef.current,
     isEditMode,
     isSaving,
     saveStatus,
@@ -2465,7 +2466,6 @@ export function PresentationViewer({
       viewerFrameDirtyForRemountRef.current
       || isViewerFrameDirtyForRemount({
         nativeSnapshotDirty: nativeSnapshotDirtyRef.current,
-        nativeSnapshotStructureEdited: nativeSnapshotStructureEditedRef.current,
         isEditMode,
         isSaving,
         saveStatus,
@@ -2563,6 +2563,19 @@ export function PresentationViewer({
         e.preventDefault()
         return
       }
+      if (
+        typeof viewerReadyEditingBlockedRef !== 'undefined'
+        && viewerReadyEditingBlockedRef.current
+        && (
+          ((e.ctrlKey || e.metaKey) && (e.key === 's' || e.key === 'S'))
+          || e.key === 'e' || e.key === 'E'
+          || e.key === 'g' || e.key === 'G'
+          || e.key === 'b' || e.key === 'B'
+        )
+      ) {
+        e.preventDefault()
+        return
+      }
 
       // Ctrl+S / Cmd+S - Force save (in edit mode)
       if ((e.ctrlKey || e.metaKey) && e.key === 's') {
@@ -2634,6 +2647,7 @@ export function PresentationViewer({
     isCurrent?: () => boolean,
   ): Promise<boolean> => {
     if (isBuildMutatingRef.current) return false
+    if (typeof viewerReadyEditingBlockedRef !== 'undefined' && viewerReadyEditingBlockedRef.current) return false
     const interaction = studioShell && !isCurrent ? beginStudioViewerInteraction() : null
     const isAccepted = () => (!interaction || interaction.isCurrent()) && (!isCurrent || isCurrent())
     if (!isAccepted()) return false
@@ -6031,6 +6045,17 @@ export function PresentationViewer({
                 livePreviewViewerUrl={approvedPresentationUrl}
                 {...(railAddSlide ? { addSlide: railAddSlide } : {})}
                 {...(railBuildPlan && railBuildRows ? { buildPlaceholders: railBuildRows, headingTotal: railBuildHeadingTotal({ totalSlides, rows: slideThumbnails.length, plan: railBuildPlan }) } : {})} // RAIL-SLIDES-1-MIDBUILD
+                {...(viewerReadyEditingBlocked ? ({
+                  selectedSlides: [],
+                  onSelectionChange: undefined,
+                  onDuplicateSlide: undefined,
+                  onDeleteSlide: undefined,
+                  onDeleteSlides: undefined,
+                  onChangeLayout: undefined,
+                  onReorderSlides: undefined,
+                  enableDragDrop: false,
+                  onRefineSlide: undefined,
+                } as Partial<React.ComponentProps<typeof SlideThumbnailStrip>>) : {})}
               />
             )}
           </div>
@@ -6039,7 +6064,7 @@ export function PresentationViewer({
 
       {/* Delete Slide Confirmation Dialog */}
       <DeleteSlideDialog
-        open={showDeleteDialog && !buildMutating}
+        open={showDeleteDialog && !buildMutating && !viewerReadyEditingBlocked}
         onOpenChange={handleDeleteDialogOpenChange}
         slideNumbers={slidesToDelete ? slidesToDelete.map(i => i + 1) : []}
         onConfirm={handleConfirmDelete}

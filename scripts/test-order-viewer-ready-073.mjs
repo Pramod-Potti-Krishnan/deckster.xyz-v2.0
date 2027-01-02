@@ -209,6 +209,7 @@ function createViewerWorld(envOverrides = {}, {
     visibilityState: 'visible',
     addEventListener() {},
     removeEventListener() {},
+    querySelector: () => null,
     querySelectorAll: () => [],
   }
   const postedMessages = []
@@ -287,6 +288,7 @@ function createViewerWorld(envOverrides = {}, {
     clearInterval: clock.clearInterval,
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     MutationObserver: class { observe() {} disconnect() {} },
+    Element: class {},
     HTMLInputElement: class {},
     HTMLTextAreaElement: class {},
     console: { log() {}, info() {}, warn() {}, error() {} },
@@ -1001,6 +1003,18 @@ await check('073-D2 regression: keyboard shortcuts (E/G/B/Ctrl+S) and SlideThumb
   assert.ok(
     world.postedMessages.slice(postedBeforeUnlockedKey).some((m) => m.msg?.action === 'showGridOverlay'),
     'G shortcut works again once frame is verified ready',
+  )
+  // Stale callback invocation after a later iframe error must ALSO be refused by beginStudioNativeSlideMutation!
+  const staleDuplicate = stripReady.onDuplicateSlide
+  secondMount.iframeNode.props.onError({ currentTarget: secondMount.frameObj })
+  await root.flush()
+  const postedBeforeStaleDup = world.postedMessages.length
+  await staleDuplicate(0)
+  await root.flush()
+  assert.deepEqual(
+    world.postedMessages.slice(postedBeforeStaleDup).map((m) => m.msg?.action),
+    [],
+    '073-D2: stale onDuplicateSlide callback refused by beginStudioNativeSlideMutation when frame is unready',
   )
   root.unmount()
 
