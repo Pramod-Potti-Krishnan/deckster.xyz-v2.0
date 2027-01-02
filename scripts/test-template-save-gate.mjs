@@ -104,4 +104,31 @@ function finalDeck(overrides = {}) {
   );
 }
 
+// Piece 090 (NEXT_PUBLIC_STUDIO_TEMPLATE_GUARD_V1): OFF preserves exact behavior; ON closes Save before submission.
+function loadGateWithEnv(env) {
+  const m = { exports: {} };
+  vm.runInNewContext(compiled.outputText, {
+    URL,
+    decodeURIComponent,
+    module: m,
+    exports: m.exports,
+    require,
+    process: { env },
+  });
+  return m.exports;
+}
+
+for (const val of [undefined, '', 'false', 'TRUE', '1', ' true']) {
+  const env = val === undefined ? {} : { NEXT_PUBLIC_STUDIO_TEMPLATE_GUARD_V1: val };
+  const gate = loadGateWithEnv(env).getTemplateSaveGate(finalDeck());
+  assert.equal(gate.canSave, true, `090 OFF (${String(val)}) must keep canSave=true`);
+  assert.equal(gate.disabledReason, null, `090 OFF (${String(val)}) must keep disabledReason=null`);
+}
+
+{
+  const gate = loadGateWithEnv({ NEXT_PUBLIC_STUDIO_TEMPLATE_GUARD_V1: 'true' }).getTemplateSaveGate(finalDeck());
+  assert.equal(gate.canSave, false, '090 ON must close template save');
+  assert.equal(gate.disabledReason, 'template_save_closed');
+}
+
 console.log('template save gate tests passed');
