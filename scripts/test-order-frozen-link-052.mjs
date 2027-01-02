@@ -12,11 +12,15 @@ import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { PIECE_052_BASE_COMMIT, strip052FrozenLink } from './studio-052-frozen-link-strip.mjs'
+import { strip088SilentPublish } from './studio-088-silent-publish-strip.mjs'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8')
 const plain = (v) => JSON.parse(JSON.stringify(v))
-const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
+const cleanGitEnv = () =>
+  Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')))
+const git = (...args) =>
+  execFileSync('git', args, { cwd: root, env: cleanGitEnv(), encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
 
 function compileTs(src, rel) {
   const isTsx = rel.endsWith('.tsx')
@@ -2015,10 +2019,64 @@ await check('12. studio-052-frozen-link-strip.mjs restores ALL 6 modified Studio
   ]) {
     const cur = read(rel)
     const orig = git('show', `${PIECE_052_BASE_COMMIT}:${rel}`)
-    const stripped = strip052FrozenLink(rel, cur)
+    const without088 = strip088SilentPublish(rel, cur)
+    const stripped = strip052FrozenLink(rel, without088)
     assert.equal(stripped, orig, `${rel} strip mismatch against ${PIECE_052_BASE_COMMIT}`)
     assert.equal(strip052FrozenLink(rel, stripped), orig, `${rel} strip not idempotent`)
   }
+
+  // Negative self-checks: a changed cleanup branch, extra edit, or missing expected hunk MUST fail.
+  for (const rel of [
+    'app/api/publish/route.ts',
+    'app/api/publish/[slug]/route.ts',
+    'components/publish-dialog.tsx',
+  ]) {
+    const cur = read(rel)
+    const orig = git('show', `${PIECE_052_BASE_COMMIT}:${rel}`)
+    const expectStripFails = (mutated, label) => {
+      let failed = false
+      try {
+        const res = strip052FrozenLink(rel, strip088SilentPublish(rel, mutated))
+        if (res !== orig) failed = true
+      } catch {
+        failed = true
+      }
+      assert.equal(failed, true, `${rel}: ${label} must fail historical comparison`)
+    }
+
+    // 1. Changed cleanup branch
+    const cleanupTarget = 'Old access may still work. Retry removal.'
+    assert.ok(cur.includes(cleanupTarget), `${rel}: expected cleanup text present`)
+    expectStripFails(cur.replace(cleanupTarget, 'Mutated cleanup branch.'), 'changed cleanup branch')
+
+    // 2. Extra unrelated edit
+    expectStripFails(`${cur}\n// unexpected extra edit\n`, 'extra edit')
+
+    // 3. Missing expected 088 hunk
+    const missing088Target =
+      rel === 'components/publish-dialog.tsx'
+        ? "const STUDIO_SILENT_PUBLISH_ENABLED = (() => {"
+        : 'function isStudioSilentPublishEnabled(): boolean {'
+    assert.ok(cur.includes(missing088Target), `${rel}: expected 088 marker present`)
+    assert.throws(
+      () => strip088SilentPublish(rel, cur.replace(missing088Target, '// missing 088 hunk')),
+      `${rel}: missing expected 088 hunk must throw`,
+    )
+  }
+
+  // 4. Missing expected 081 hunk in publish-dialog.tsx must also throw
+  const dialogCur = read('components/publish-dialog.tsx')
+  assert.throws(
+    () =>
+      strip088SilentPublish(
+        'components/publish-dialog.tsx',
+        dialogCur.replace(
+          "const STUDIO_STOCK_ONLY_ENABLED = process.env.NEXT_PUBLIC_STUDIO_STOCK_ONLY_ENABLED === 'true'\n",
+          '',
+        ),
+      ),
+    'components/publish-dialog.tsx: missing expected 081 hunk must throw',
+  )
 })
 
 console.log(`\nALL ${passed} PIECE 052 STUDIO CHECKS PASSED.`)

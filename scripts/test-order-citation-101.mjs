@@ -178,6 +178,7 @@ function createViewerHarness({
   ssrLoadedBeforeMount = false,
   revealReadyOnLoad = true,
   autoRespond = true,
+  responseDelayMs = 0,
   slideCountForIframe = 3,
   fetcher = async () => ({ ok: false, status: 404, json: async () => ({}) }),
 } = {}) {
@@ -290,18 +291,19 @@ function createViewerHarness({
     },
   }
 
-  const fakeSetTimeout = (fn, ms = 0) => {
+  const scheduleTimer = (fn, ms = 0, kind = 'viewer') => {
     const id = ++timerId
-    timers.set(id, { id, fn, runAt: nowMs + Math.max(0, Number(ms) || 0) })
+    timers.set(id, { id, fn, kind, runAt: nowMs + Math.max(0, Number(ms) || 0) })
     return id
   }
+  const fakeSetTimeout = (fn, ms = 0) => scheduleTimer(fn, ms, 'viewer')
   const fakeClearTimeout = (id) => {
     timers.delete(id)
   }
 
   function advanceTimers(ms) {
     const targetMs = nowMs + ms
-    for (let guard = 0; guard < 200; guard += 1) {
+    for (let guard = 0; guard < 1000; guard += 1) {
       const due = [...timers.values()]
         .filter((t) => t.runAt <= targetMs)
         .sort((a, b) => a.runAt - b.runAt || a.id - b.id)
@@ -425,7 +427,11 @@ function createViewerHarness({
         }
 
         if (respondAutomatically) {
-          respond()
+          if (responseDelayMs > 0) {
+            scheduleTimer(respond, responseDelayMs, 'frame')
+          } else {
+            respond()
+          }
         } else {
           queuedFrameMessages.push({ entry, respond, contentWin })
         }
@@ -768,7 +774,18 @@ function createViewerHarness({
     srcChanges,
     queuedFrameMessages,
     get timersCount() {
-      return timers.size
+      let count = 0
+      for (const t of timers.values()) {
+        if (t.kind === 'viewer') count += 1
+      }
+      return count
+    },
+    get pendingFrameResponsesCount() {
+      let count = 0
+      for (const t of timers.values()) {
+        if (t.kind === 'frame') count += 1
+      }
+      return count
     },
     get windowListenerCount() {
       return [...winListeners.values()].reduce((sum, s) => sum + s.size, 0)
@@ -1610,8 +1627,11 @@ await section('8. Strict literal === "true" switch & scope hygiene (published-vi
       'components/slide-script-preview.tsx',
       'components/studio-sections-v2/intelligence/intelligence-v2.tsx',
       'scripts/test-order-silent-publish-088.mjs',
-      // Batch 1a coexistence proof
+      // Batch 1a coexistence proof & test-only 081/052 historical comparison updates
       'scripts/test-join-pv-1a.mjs',
+      'scripts/studio-088-silent-publish-strip.mjs',
+      'scripts/test-order-private-stock-081.mjs',
+      'scripts/test-order-frozen-link-052.mjs',
     ])
     const changed = git(['diff', '--name-only', BASE_COMMIT])
       .split('\n')
@@ -2137,6 +2157,317 @@ await section('11. CA2-2513 §B: Slow frame (with & without #/2, click, hashchan
     eq(h.goToSlideMessages().length, 0, '0 moves after leaving the page')
     eq(h.timersCount, 0, '0 timers after leaving the page')
     eq(h.windowListenerCount, 0, '0 listeners after leaving the page')
+  }
+})
+
+// ===========================================================================
+// 12. Delayed frame replies (REPAIR-GEMINI-C / CHIEF CA2-2534):
+//     40 ms, 180 ms, 375 ms on SSR-loaded frame (fireLoadEvent: false),
+//     plus changed hash during probing, replaced snapshot, attempt-40 500 ms
+//     window, and 8.8 s unanswered stop
+// ===========================================================================
+await section('12. Delayed replies (40, 180, 375 ms): 5 actions, changed hash during probing, replaced snapshot, attempt-40 window & 8.8s cap', async () => {
+  const DELAYS = [40, 180, 375]
+
+  // 12a. Initial #/2 + 2 hash changes (#/0, #/1) + 2 clicks (Slide 3, Slide 3) -> [2, 0, 1, 2, 2]
+  const delayTranscripts = []
+  for (const delayMs of DELAYS) {
+    const h = createViewerHarness({
+      env: { [FLAG]: 'true' },
+      initialHash: '#/2',
+      ssrLoadedBeforeMount: true,
+      fireLoadEvent: false,
+      revealReadyOnLoad: true,
+      responseDelayMs: delayMs,
+      slideCountForIframe: 3,
+    })
+    const { PublishedViewer } = h.load(VIEWER_FILE)
+    const { PublishedQaPanel } = h.load(QA_PANEL_FILE)
+    const v = h.mount(PublishedViewer, makeViewerProps({ slideCount: 3 }))
+    await v.settle()
+    const onCiteSlide = v.find((n) => n.type === PublishedQaPanel).props.onCiteSlide
+
+    // Action 1: initial #/2 -> index 2
+    h.advanceTimers(2000)
+    // Action 2: hashchange #/0 -> index 0
+    h.navigateHash('#/0')
+    h.advanceTimers(2000)
+    // Action 3: hashchange #/1 -> index 1
+    h.navigateHash('#/1')
+    h.advanceTimers(2000)
+    // Action 4: click Slide 3 -> index 2
+    onCiteSlide(3)
+    h.advanceTimers(2000)
+    // Action 5: move away & click Slide 3 again -> index 2
+    h.userMoveToSlide(0)
+    onCiteSlide(3)
+    h.advanceTimers(2000)
+
+    const movesBeforeIdle = h.goToSlideMessages().map((m) => m.payload.params.index)
+    const probesBeforeIdle = h.slideInfoMessages().length
+
+    // Wait 9 seconds: zero extra moves, zero extra probes, zero timers
+    h.advanceTimers(9000)
+
+    const summary = {
+      delayMs,
+      probesBeforeIdle,
+      probesAt9s: h.slideInfoMessages().length,
+      movesBeforeIdle,
+      movesAt9s: h.goToSlideMessages().map((m) => m.payload.params.index),
+      visibleSlide: h.visibleSlide,
+      frameLoads: h.frameLoads,
+      timersCount: h.timersCount,
+      pendingFrameResponsesCount: h.pendingFrameResponsesCount,
+      pushStateCount: h.pushStateCalls.length,
+    }
+    delayTranscripts.push({ h, v, summary })
+  }
+  console.log(
+    '  DELAYED-REPLY 5-ACTION TRANSCRIPT:',
+    JSON.stringify(delayTranscripts.map((t) => t.summary)),
+  )
+
+  for (const { h, v, summary } of delayTranscripts) {
+    const { delayMs } = summary
+    const expectedProbes = delayMs < 150 ? 1 : 5
+    deepEq(
+      summary.movesBeforeIdle,
+      [2, 0, 1, 2, 2],
+      `delay=${delayMs}ms: 5 actions produce exact moves [2, 0, 1, 2, 2]`,
+    )
+    deepEq(
+      summary.movesAt9s,
+      [2, 0, 1, 2, 2],
+      `delay=${delayMs}ms: zero extra moves after 9s idle`,
+    )
+    eq(summary.probesBeforeIdle, expectedProbes, `delay=${delayMs}ms: readiness settles on attempt ${expectedProbes}`)
+    eq(summary.probesAt9s, expectedProbes, `delay=${delayMs}ms: zero extra probes after 9s idle`)
+    eq(summary.visibleSlide, 2, `delay=${delayMs}ms: final visible slide is index 2`)
+    eq(summary.frameLoads, 1, `delay=${delayMs}ms: strictly 1 frame load`)
+    eq(summary.timersCount, 0, `delay=${delayMs}ms: 0 viewer timers at 9s`)
+    eq(summary.pendingFrameResponsesCount, 0, `delay=${delayMs}ms: 0 pending frame responses at 9s`)
+    eq(summary.pushStateCount, 1, `delay=${delayMs}ms: pushState called once when click changed #/1 -> #/2`)
+    const uniqueGoToIds = new Set(h.goToSlideMessages().map((m) => m.payload.requestId))
+    eq(uniqueGoToIds.size, 5, `delay=${delayMs}ms: all 5 goToSlide commands use distinct requestIds`)
+    const uniqueProbeIds = new Set(h.slideInfoMessages().map((m) => m.payload.requestId))
+    eq(uniqueProbeIds.size, expectedProbes, `delay=${delayMs}ms: every readiness probe uses a distinct requestId`)
+    v.unmount()
+    eq(h.windowListenerCount, 0, `delay=${delayMs}ms: 0 listeners after unmount`)
+    eq(h.timersCount, 0, `delay=${delayMs}ms: 0 timers after unmount`)
+  }
+
+  // 12b. Repeat with a changed hash during probing (40, 180, 375 ms) -> flushes latest target only
+  for (const [delayMs, midProbeMs] of [
+    [40, 20],
+    [180, 200],
+    [375, 320],
+  ]) {
+    const h = createViewerHarness({
+      env: { [FLAG]: 'true' },
+      initialHash: '#/2',
+      ssrLoadedBeforeMount: true,
+      fireLoadEvent: false,
+      revealReadyOnLoad: true,
+      responseDelayMs: delayMs,
+      slideCountForIframe: 3,
+    })
+    const { PublishedViewer } = h.load(VIEWER_FILE)
+    const { PublishedQaPanel } = h.load(QA_PANEL_FILE)
+    const v = h.mount(PublishedViewer, makeViewerProps({ slideCount: 3 }))
+    await v.settle()
+    const onCiteSlide = v.find((n) => n.type === PublishedQaPanel).props.onCiteSlide
+
+    h.advanceTimers(midProbeMs)
+    eq(h.goToSlideMessages().length, 0, `changed-hash delay=${delayMs}ms: still probing at ${midProbeMs}ms (0 moves)`)
+    eq(h.timersCount, 1, `changed-hash delay=${delayMs}ms: strictly 1 viewer timer active while probing`)
+
+    // Replace pending target #/2 -> #/1 while probing is still in flight
+    h.navigateHash('#/1')
+    eq(h.goToSlideMessages().length, 0, `changed-hash delay=${delayMs}ms: hashchange mid-probe does not move before ready`)
+    eq(h.timersCount, 1, `changed-hash delay=${delayMs}ms: hashchange mid-probe keeps strictly 1 timer`)
+
+    h.advanceTimers(2000)
+    deepEq(
+      h.goToSlideMessages().map((m) => m.payload.params.index),
+      [1],
+      `changed-hash delay=${delayMs}ms: flushes ONLY latest valid target index 1 (not stale index 2)`,
+    )
+    eq(h.visibleSlide, 1, `changed-hash delay=${delayMs}ms: landed on index 1`)
+
+    // Subsequent hashchange & two clicks work cleanly
+    h.navigateHash('#/0')
+    h.advanceTimers(2000)
+    onCiteSlide(3)
+    h.advanceTimers(2000)
+    h.userMoveToSlide(1)
+    onCiteSlide(3)
+    h.advanceTimers(2000)
+    h.advanceTimers(9000)
+
+    deepEq(
+      h.goToSlideMessages().map((m) => m.payload.params.index),
+      [1, 0, 2, 2],
+      `changed-hash delay=${delayMs}ms: exact move sequence [1, 0, 2, 2] with 0 extra moves at 9s`,
+    )
+    eq(h.frameLoads, 1, `changed-hash delay=${delayMs}ms: strictly 1 frame load`)
+    eq(h.timersCount, 0, `changed-hash delay=${delayMs}ms: 0 viewer timers at 9s`)
+    eq(h.pendingFrameResponsesCount, 0, `changed-hash delay=${delayMs}ms: 0 frame responses pending at 9s`)
+    v.unmount()
+    eq(h.windowListenerCount, 0, `changed-hash delay=${delayMs}ms: 0 listeners after unmount`)
+  }
+
+  // 12c. Repeat with a replaced snapshot during probing (40, 180, 375 ms) -> retires snap-A, probes & moves snap-B cleanly
+  for (const [delayMs, midProbeMs] of [
+    [40, 20],
+    [180, 200],
+    [375, 320],
+  ]) {
+    const h = createViewerHarness({
+      env: { [FLAG]: 'true' },
+      initialHash: '#/2',
+      ssrLoadedBeforeMount: true,
+      fireLoadEvent: false,
+      revealReadyOnLoad: true,
+      responseDelayMs: delayMs,
+      slideCountForIframe: 3,
+    })
+    const { PublishedViewer } = h.load(VIEWER_FILE)
+    const { PublishedQaPanel } = h.load(QA_PANEL_FILE)
+    const v = h.mount(PublishedViewer, makeViewerProps({ snapshotPresentationId: 'snap-101-delay-a', slideCount: 3 }))
+    await v.settle()
+
+    const staleCiteA = v.find((n) => n.type === PublishedQaPanel).props.onCiteSlide
+    h.advanceTimers(midProbeMs)
+    eq(h.goToSlideMessages().length, 0, `replaced-snapshot delay=${delayMs}ms: 0 moves on snap-A mid-probe`)
+    const snapAWin = h.iframe.contentWindow
+    const snapAProbeId = h.slideInfoMessages().at(-1).payload.requestId
+
+    // Replace snapshot while snap-A's delayed probe is still in flight
+    v.render(makeViewerProps({ snapshotPresentationId: 'snap-101-delay-b', slideCount: 3 }))
+    eq(h.frameLoads, 2, `replaced-snapshot delay=${delayMs}ms: strictly 2 frame loads (1 per snapshot)`)
+    eq(h.timersCount, 0, `replaced-snapshot delay=${delayMs}ms: snap-A viewer retry timer cleared on swap`)
+
+    // Late message from retired snap-A + stale callback from snap-A must be ignored
+    h.emitWindow('message', {
+      origin: 'https://layout.synthetic.invalid',
+      source: snapAWin,
+      data: { success: true, action: 'getCurrentSlideInfo', requestId: snapAProbeId, data: { index: 0, total: 3 } },
+    })
+    staleCiteA(3)
+    h.advanceTimers(2000)
+    eq(h.goToSlideMessages().length, 0, `replaced-snapshot delay=${delayMs}ms: 0 stale moves leaked onto snap-B`)
+    eq(h.visibleSlide, 0, `replaced-snapshot delay=${delayMs}ms: snap-B stays at index 0`)
+
+    // Drive snap-B (fireLoadEvent: false -> must probe snap-B with the same delayed responses)
+    const freshCiteB = v.find((n) => n.type === PublishedQaPanel).props.onCiteSlide
+    const snapBWindowId = h.iframe.windowId
+    h.navigateHash('#/0')
+    h.advanceTimers(2000)
+    h.navigateHash('#/1')
+    h.advanceTimers(2000)
+    freshCiteB(3)
+    h.advanceTimers(2000)
+    h.userMoveToSlide(0)
+    freshCiteB(3)
+    h.advanceTimers(2000)
+    h.advanceTimers(9000)
+
+    deepEq(
+      h.goToSlideMessages().map((m) => m.payload.params.index),
+      [0, 1, 2, 2],
+      `replaced-snapshot delay=${delayMs}ms: snap-B moves cleanly through [0, 1, 2, 2] with 0 extra moves at 9s`,
+    )
+    ok(
+      h.goToSlideMessages().every((m) => m.windowId === snapBWindowId),
+      `replaced-snapshot delay=${delayMs}ms: all goToSlide commands target snap-B window only`,
+    )
+    eq(h.frameLoads, 2, `replaced-snapshot delay=${delayMs}ms: still strictly 2 frame loads`)
+    eq(h.timersCount, 0, `replaced-snapshot delay=${delayMs}ms: 0 viewer timers at 9s`)
+    eq(h.pendingFrameResponsesCount, 0, `replaced-snapshot delay=${delayMs}ms: 0 frame responses pending at 9s`)
+    v.unmount()
+    eq(h.windowListenerCount, 0, `replaced-snapshot delay=${delayMs}ms: 0 listeners after unmount`)
+  }
+
+  // 12d. Attempt 40 gets a 500 ms reply window (accepts 375 ms reply while rejecting superseded attempt 38/39 replies)
+  {
+    const h = createViewerHarness({
+      env: { [FLAG]: 'true' },
+      initialHash: '#/2',
+      ssrLoadedBeforeMount: true,
+      fireLoadEvent: false,
+      revealReadyOnLoad: false,
+      responseDelayMs: 375,
+      slideCountForIframe: 3,
+    })
+    const { PublishedViewer } = h.load(VIEWER_FILE)
+    const v = h.mount(PublishedViewer, makeViewerProps({ slideCount: 3 }))
+    await v.settle()
+
+    // 7 groups of 5 (7700 ms) + attempts 36..39 (8150 ms); attempt 40 fires at 8300 ms
+    h.advanceTimers(8250)
+    eq(h.slideInfoMessages().length, 39, 'attempt-40 test: 39 probes sent by 8250ms')
+    eq(h.goToSlideMessages().length, 0, 'attempt-40 test: 0 moves while frame not ready')
+
+    h.setRevealReady(true)
+    h.advanceTimers(2000)
+    eq(h.slideInfoMessages().length, 40, 'attempt-40 test: 40th probe sent at 8300ms and accepted at 8675ms (< 8800ms)')
+    deepEq(
+      h.goToSlideMessages().map((m) => m.payload.params.index),
+      [2],
+      'attempt-40 test: flushes pending #/2 strictly once on attempt 40 reply (rejecting superseded 38/39 replies)',
+    )
+    eq(h.visibleSlide, 2, 'attempt-40 test: landed on index 2')
+    eq(h.timersCount, 0, 'attempt-40 test: 0 viewer timers remaining')
+
+    // Stale probe reply & wrong-origin/wrong-window replies after ready produce 0 extra moves
+    const staleReqId = h.slideInfoMessages()[0].payload.requestId
+    h.emitWindow('message', {
+      origin: 'https://layout.synthetic.invalid',
+      source: h.iframe.contentWindow,
+      data: { success: true, action: 'getCurrentSlideInfo', requestId: staleReqId, data: { index: 0, total: 3 } },
+    })
+    h.emitWindow('message', {
+      origin: 'https://evil.synthetic.invalid',
+      source: h.iframe.contentWindow,
+      data: { success: true, action: 'getCurrentSlideInfo', requestId: h.slideInfoMessages().at(-1).payload.requestId, data: { index: 0, total: 3 } },
+    })
+    eq(h.goToSlideMessages().length, 1, 'attempt-40 test: stale/wrong-origin replies ignored with 0 extra moves')
+    v.unmount()
+  }
+
+  // 12e. Never-ready series (unanswered & delayed-error) stops cleanly at 8.8 s (40 attempts, 0 moves, 0 timers)
+  for (const cfg of [
+    { label: 'unanswered silent frame', autoLoad: false, ssrLoadedBeforeMount: false, responseDelayMs: 375 },
+    { label: 'delayed not-ready replies (375 ms)', autoLoad: true, ssrLoadedBeforeMount: true, responseDelayMs: 375 },
+  ]) {
+    const h = createViewerHarness({
+      env: { [FLAG]: 'true' },
+      initialHash: '#/2',
+      autoLoad: cfg.autoLoad,
+      ssrLoadedBeforeMount: cfg.ssrLoadedBeforeMount,
+      fireLoadEvent: false,
+      revealReadyOnLoad: false,
+      responseDelayMs: cfg.responseDelayMs,
+      slideCountForIframe: 3,
+    })
+    const { PublishedViewer } = h.load(VIEWER_FILE)
+    const v = h.mount(PublishedViewer, makeViewerProps({ slideCount: 3 }))
+    await v.settle()
+
+    h.advanceTimers(8799)
+    eq(h.slideInfoMessages().length, 40, `never-ready (${cfg.label}): 40 attempts sent before 8.8s`)
+    eq(h.timersCount, 1, `never-ready (${cfg.label}): attempt 40 500ms window still open at 8799ms`)
+    eq(h.goToSlideMessages().length, 0, `never-ready (${cfg.label}): 0 moves at 8799ms`)
+
+    h.advanceTimers(1)
+    eq(h.timersCount, 0, `never-ready (${cfg.label}): unanswered series ends cleanly at exact 8800ms (8.8s)`)
+    h.advanceTimers(200)
+    eq(h.slideInfoMessages().length, 40, `never-ready (${cfg.label}): strictly 40 attempts at 9s`)
+    eq(h.goToSlideMessages().length, 0, `never-ready (${cfg.label}): 0 moves at 9s`)
+    eq(h.timersCount, 0, `never-ready (${cfg.label}): 0 viewer timers at 9s`)
+    eq(h.pendingFrameResponsesCount, 0, `never-ready (${cfg.label}): 0 frame responses pending at 9s`)
+    v.unmount()
   }
 })
 

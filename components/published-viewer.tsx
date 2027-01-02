@@ -405,7 +405,7 @@ export function PublishedViewer({
       } else if (nav.readyProbe?.requestId === requestId) {
         nav.readyProbe = null
       }
-    }, CITATION_READY_RETRY_MS)
+    }, attempt % 5 === 0 ? 500 : CITATION_READY_RETRY_MS)
   }, [])
 
   useEffect(() => {
