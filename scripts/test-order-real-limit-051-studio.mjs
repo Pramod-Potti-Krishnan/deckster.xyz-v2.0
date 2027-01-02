@@ -1921,6 +1921,123 @@ async function checkChiefCa22525SectionD() {
     qState = useQuota(usage2, WIDE_ID_2)
     assert.equal(qState.missingReceipt, false, '402 clears missingReceipt since receipt was found')
     assert.equal(qState.capped, true, 'capped remains true on 402')
+
+    // Step 5 (REPAIR-GEMINI-C L59): A missing -> Builder send starts Retry A (deferred) -> B goes missing ->
+    //   resolve A with 200 checked+ok -> send MUST stay blocked (missing_turn_receipt, draft kept) until B also resolves;
+    //   separately resolving A with 503 quota reload clears old status & blocks send!
+    {
+      const WIDE_A = 'msg_11111111111111111111111111111111'
+      const WIDE_B = 'msg_22222222222222222222222222222222'
+      let resolveA
+      const deferA = new Promise(r => { resolveA = r })
+      let resolveBMode = '409'
+      let quota503 = false
+      const sendFetchLog = []
+      const hSet = makeReactHarness()
+      const wSet = createWorld({
+        env: envOn,
+        globals: {
+          fetch: async (url, init = {}) => {
+            const s = String(url)
+            sendFetchLog.push({ url: s, init })
+            if (s === '/api/usage/quota') {
+              if (quota503) return { ok: false, status: 503, json: async () => ({ error: 'down' }) }
+              return { ok: true, status: 200, json: async () => healthySnapshot }
+            }
+            if (s === '/api/wallet/debit') {
+              return { ok: false, status: 409, json: async () => ({ code: 'missing_turn_receipt', refreshOnly: true, receiptFound: false, blocked: true, quota: healthySnapshot }) }
+            }
+            if (s === `/api/wallet/precheck?messageId=${WIDE_A}`) return deferA
+            if (s === `/api/wallet/precheck?messageId=${WIDE_B}`) {
+              if (resolveBMode === '409') return { ok: false, status: 409, json: async () => ({ ok: false, checked: true, code: 'missing_turn_receipt' }) }
+              return { ok: true, status: 200, json: async () => ({ ok: true, checked: true }) }
+            }
+            return { ok: true, status: 200, json: async () => ({ ok: true, checked: true }) }
+          },
+        },
+        deps: {
+          react: hSet.api,
+          'next-auth/react': { useSession: () => ({ data: { user: { id: USER_A } } }) },
+        },
+      })
+      const { useQuota: useQuotaSet } = wSet.load('hooks/use-quota')
+      const payA = { ...usagePayload, turn: { ...usagePayload.turn, total_tokens: 1100 } }
+      const payB = { ...usagePayload, turn: { ...usagePayload.turn, total_tokens: 1200 } }
+      hSet.reset()
+      let qs = useQuotaSet(payA, WIDE_A)
+      await hSet.flush()
+      hSet.reset()
+      qs = useQuotaSet(payA, WIDE_A)
+      assert.equal(qs.missingReceipt, true, '§D.2-set: A starts missing')
+
+      // Start Builder send (calls recheckMissingReceipt -> checks A, deferred!)
+      const send1Promise = runPageSend({ quotaObj: qs, draft: 'Keep while B missing' })
+      await new Promise(r => setTimeout(r, 15))
+      // While A's precheck is in flight, deliver B missing!
+      hSet.reset()
+      qs = useQuotaSet(payB, WIDE_B)
+      await hSet.flush()
+      // Now resolve A with 200 checked+ok!
+      resolveA({ ok: true, status: 200, json: async () => ({ ok: true, checked: true }) })
+      const send1Res = await send1Promise
+      await hSet.flush()
+      hSet.reset()
+      qs = useQuotaSet(payB, WIDE_B)
+      assert.equal(send1Res.sentTexts.length, 0, '§D.2-set: resolving A alone MUST NOT allow send while B is missing')
+      assert.equal(send1Res.currentDraft, 'Keep while B missing', '§D.2-set: keeps draft when B remains unresolved')
+      assert.equal(qs.missingReceipt, true, '§D.2-set: missingReceipt remains true for B')
+
+      // Next send checks B (409 -> still blocked), then confirm B -> sends!
+      const send2Res = await runPageSend({ quotaObj: qs, draft: 'Keep while B missing' })
+      assert.equal(send2Res.sentTexts.length, 0, '§D.2-set: 409 on B keeps send blocked')
+      assert.ok(sendFetchLog.some(c => c.url === `/api/wallet/precheck?messageId=${WIDE_B}`), '§D.2-set: retries exact B ID')
+      resolveBMode = '200'
+      const send3Res = await runPageSend({ quotaObj: qs, draft: 'Keep while B missing' })
+      assert.deepEqual(send3Res.sentTexts, ['Keep while B missing'], '§D.2-set: send succeeds once B confirms too')
+
+      // Separately: 503 quota reload after A confirms -> clears status, keeps receipt resolved, does NOT allow send!
+      const h503 = makeReactHarness()
+      const w503 = createWorld({
+        env: envOn,
+        globals: {
+          fetch: async (url) => {
+            const s = String(url)
+            if (s === '/api/usage/quota') {
+              return quota503
+                ? { ok: false, status: 503, json: async () => ({ error: 'down' }) }
+                : { ok: true, status: 200, json: async () => healthySnapshot }
+            }
+            if (s === '/api/wallet/debit') {
+              return { ok: false, status: 409, json: async () => ({ code: 'missing_turn_receipt', refreshOnly: true, receiptFound: false, blocked: true, quota: healthySnapshot }) }
+            }
+            if (s === `/api/wallet/precheck?messageId=${WIDE_A}`) {
+              return { ok: true, status: 200, json: async () => ({ ok: true, checked: true }) }
+            }
+            return { ok: true, status: 200, json: async () => ({ ok: true, checked: true }) }
+          },
+        },
+        deps: {
+          react: h503.api,
+          'next-auth/react': { useSession: () => ({ data: { user: { id: USER_A } } }) },
+        },
+      })
+      const { useQuota: useQuota503 } = w503.load('hooks/use-quota')
+      h503.reset()
+      let q503 = useQuota503(payA, WIDE_A)
+      await h503.flush()
+      h503.reset()
+      q503 = useQuota503(payA, WIDE_A)
+      assert.equal(q503.missingReceipt, true)
+      quota503 = true
+      const send503Res = await runPageSend({ quotaObj: q503, draft: 'Keep on 503 reload' })
+      await h503.flush()
+      h503.reset()
+      q503 = useQuota503(payA, WIDE_A)
+      assert.equal(send503Res.sentTexts.length, 0, '§D.2-503: 503 quota reload after receipt confirm blocks send')
+      assert.equal(send503Res.currentDraft, 'Keep on 503 reload', '§D.2-503: preserves draft on 503 reload')
+      assert.equal(q503.missingReceipt, false, '§D.2-503: keeps receipt resolved')
+      assert.equal(q503.status, null, '§D.2-503: clears old cached quota status on 503')
+    }
   })
 
   // §D.3 — Old short non-wide numbers (go by quota alone; NO 409 on old short IDs; require wide form for missing_turn_receipt)
@@ -3416,6 +3533,853 @@ async function checkChiefCa22563SectionB2() {
   }
 }
 
+// -----------------------------------------------------------------------------
+// 10. REPAIR-GEMINI-C L44-50: Pending Resume draft paths (chatCleanSendDirections & useStudioFlowControl)
+// -----------------------------------------------------------------------------
+async function checkRepairGeminiCDraftPaths() {
+  const nowSec = Math.floor(Date.now() / 1000)
+  const makeSignedWsToken = () => {
+    const payloadObj = { sub: USER_A, sid: SESSION_A, iat: nowSec, exp: nowSec + 900, kg_entitled: false, bq: { v: 1, ok: true, r: null, tier: 'starter', reset: null } }
+    const payload = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url')
+    const sig = crypto.createHmac('sha256', WS_SECRET).update(payload).digest('base64url')
+    return `${payload}.${sig}`
+  }
+
+  // Shared real WS hook + flowBus harness for testing BOTH chatCleanSendDirections (from real page.tsx) AND real hooks/use-studio-flow-control.ts
+  async function mountDraftPathHarness({ env, precheckResponder }) {
+    const wsSlots = []
+    const wsEffects = []
+    let wsCursor = 0
+    const makeReactStub = (slots, effects) => {
+      let c = 0
+      return {
+        reset() { c = 0 },
+        api: {
+          useState(init) {
+            const i = c++
+            if (!(i in slots)) slots[i] = { value: typeof init === 'function' ? init() : init }
+            return [slots[i].value, v => { slots[i].value = typeof v === 'function' ? v(slots[i].value) : v }]
+          },
+          useRef(init) {
+            const i = c++
+            return (slots[i] ||= { current: init })
+          },
+          useCallback: fn => fn,
+          useMemo: fn => fn(),
+          useEffect(fn, deps) {
+            const i = c++
+            const prev = slots[i]
+            if (!prev || !deps || deps.some((x, idx) => !Object.is(x, prev.deps?.[idx]))) {
+              slots[i] = { deps }
+              effects.push(fn)
+            }
+          },
+          useLayoutEffect(fn, deps) {
+            const i = c++
+            const prev = slots[i]
+            if (!prev || !deps || deps.some((x, idx) => !Object.is(x, prev.deps?.[idx]))) {
+              slots[i] = { deps }
+              effects.push(fn)
+            }
+          },
+          createElement: (type, props, ...children) => ({ type, props: { ...props, children } }),
+        },
+      }
+    }
+    const wsReact = makeReactStub(wsSlots, wsEffects)
+    const sockets = []
+    class MockWebSocket {
+      static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3
+      constructor(url) { this.url = url; this.readyState = 0; this.sent = []; this.onopen = null; this.onmessage = null; this.onerror = null; this.onclose = null; sockets.push(this) }
+      send(raw) { if (this.readyState !== 1) throw new Error('socket not open'); this.sent.push(JSON.parse(raw)) }
+      open() { this.readyState = 1; this.onopen?.({}) }
+      deliver(obj) { this.onmessage?.({ data: JSON.stringify(obj) }) }
+      close(code = 1000, reason = '') { if (this.readyState === 3) return; this.readyState = 3; this.onclose?.({ code, reason, wasClean: code === 1000 }) }
+    }
+    const fetchCalls = []
+    const announcedCodes = []
+    const listeners = new Map()
+    const customWindow = {
+      addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn) },
+      removeEventListener(type, fn) { listeners.get(type)?.delete(fn) },
+      dispatchEvent(ev) { if (ev?.type === 'studio-quota-refusal') announcedCodes.push(ev.detail?.code); for (const fn of listeners.get(ev?.type) ?? []) fn(ev); return true },
+      navigator: { onLine: true },
+    }
+    class CustomEventImpl { constructor(type, init = {}) { this.type = type; this.detail = init.detail } }
+    const mockFetch = async (url, init = {}) => {
+      const s = String(url)
+      fetchCalls.push({ url: s, init })
+      if (s.startsWith('/api/wallet/precheck')) return precheckResponder(s, init)
+      if (s.startsWith('/api/director/ws-token')) return { ok: true, status: 200, json: async () => ({ auth_enabled: true, auth_token: makeSignedWsToken(), bq_claim: true, expires_in: 900 }) }
+      if (s.includes('/api/v1/build-control')) return { ok: true, status: 200, json: async () => ({ status: 'accepted' }) }
+      return { ok: true, status: 200, json: async () => ({ ok: true }) }
+    }
+
+    const wShared = createWorld({ env, globals: { window: customWindow, CustomEvent: CustomEventImpl } })
+    const usageMod = wShared.load('lib/studio-billing-usage')
+    const flowLibMod = wShared.load('lib/studio-flow-control')
+    const chatCleanLibMod = wShared.load('lib/studio-chat-clean')
+    const buildControlHelpersMod = wShared.load('lib/build-control-helpers')
+    const reconnectPolicyMod = wShared.load('lib/director-reconnect-policy')
+    const layoutPolicyMod = wShared.load('lib/layout-viewer-url-policy')
+
+    const noopProxy = new Proxy({}, { get(_t, prop) { if (prop === '__esModule') return true; if (typeof prop === 'string' && prop.endsWith('ENABLED')) return false; return () => false } })
+    class ServiceUrlConfigError extends Error {}
+    const wsMod = { exports: {} }
+    vm.runInNewContext(transpile(readHead('hooks/use-deckster-websocket-v2.ts'), 'hooks/use-deckster-websocket-v2.ts'), {
+      module: wsMod, exports: wsMod.exports, process: { env: { ...env } }, fetch: mockFetch, WebSocket: MockWebSocket,
+      window: customWindow, CustomEvent: CustomEventImpl, navigator: { onLine: true }, AbortController, URL, URLSearchParams,
+      Buffer, atob: b64 => Buffer.from(b64, 'base64').toString('binary'), TextDecoder,
+      crypto: { randomUUID: () => `req-draft-${Math.random().toString(36).slice(2, 10)}` },
+      setTimeout: (fn, ms, ...a) => { const id = setTimeout(fn, ms, ...a); id.unref?.(); return id }, clearTimeout,
+      setInterval: (fn, ms, ...a) => { const id = setInterval(fn, ms, ...a); id.unref?.(); return id }, clearInterval,
+      console: { log: () => {}, warn: () => {}, error: () => {} },
+      require: spec => {
+        if (spec === 'react') return wsReact.api
+        if (spec === '@/lib/studio-billing-usage') return usageMod
+        if (spec === '@/lib/studio-flow-control') return flowLibMod
+        if (spec === '@/lib/build-control-helpers') return buildControlHelpersMod
+        if (spec === '@/lib/director-reconnect-policy') return reconnectPolicyMod
+        if (spec === '@/lib/layout-viewer-url-policy') return layoutPolicyMod
+        if (spec === '@/lib/layout-service-client') return { LAYOUT_VIEWER_URL_POLICY: layoutPolicyMod.createLayoutViewerUrlPolicy('https://layout.test') }
+        if (spec === '@/lib/service-url') return { requireServiceUrl: () => 'wss://director.test/ws', ServiceUrlConfigError }
+        if (spec === './use-auth') return { useAuth: () => ({ user: { id: USER_A, email: 'a@example.test' }, isLoading: false }) }
+        if (spec === './use-session-cache') return { useSessionCache: () => ({ getCachedState: () => null, isCacheValid: () => false, setCachedState: () => {}, clearCache: () => {} }) }
+        if (spec === '@/lib/debug-log') return { debugLog: () => {} }
+        if (spec === '@/lib/mdc-flags') return { CHAT_DIRECTIVES: false, CHAT_MENTIONS: false }
+        if (spec === '@/lib/mdc-mentions') return { parseSlideMentions: () => [] }
+        if (spec === '@/lib/composer-theme-policy') return { composerThemeFromSync: () => null, composerThemeSyncBlocked: () => false, readComposerAdoption: () => null }
+        if (spec === '@/lib/studio-chat-parity') return { CHAT_PARITY_CAPS: {}, CHAT_PARITY_NOTES_FIELDS_EVENT: 'x', STUDIO_CHAT_PARITY_ANY_ENABLED: false, addChatParityCaps: x => x, chatParityBus: {}, chatParityNotesFields: () => ({}), chatParityRequestId: () => null, chatParityResultFrame: x => x, isChatParityRequestFrame: () => false }
+        if (spec === '@/lib/studio-voice-call-ui') return { STUDIO_VOICE_CALL_UI_ENABLED: false, addVoiceCallFields: x => x, isVoiceCallFrameType: () => false, voiceCallBus: {} }
+        if (spec === '@/lib/studio-bulk-edit-store') return { bulkEditUndoContext: () => null, routeStudioBulkEditUndoFrame: () => false }
+        if (spec === '@/lib/studio-companion') return { studioCompanionOn: () => false, studioCompanionStore: { get: () => null, set: () => {} } }
+        if (spec === '@/lib/studio-chat-v2') return { studioChatV2On: () => false }
+        if (spec === '@/lib/studio-chat-v2-trail') return { studioChatV2Trail: { record: () => {}, read: () => null } }
+        if (spec === '@/lib/director-layout-url-ingress') return { guardDirectorLayoutUrlMessage: m => ({ message: m, ingress: { status: 'allowed' } }) }
+        if (spec === '@/lib/director-sync-recovery') return { applyFinalSyncRecovery: s => s }
+        if (spec === '@/lib/director-chat-history') return { mergeDirectorChatHistory: (_a, b) => b, historyReplayClientTimestamp: () => '', isPairedAssistantReplay: () => false }
+        if (spec === '@/lib/director-history-presentation') return { projectVerifiedOutlineReplay: x => x }
+        if (spec === '@/lib/studio-voice-transcript-provenance') return { createStudioVoiceTranscriptProvenance: () => ({}), admitStudioVoiceTranscriptFrame: () => ({ accept: false }), completeStudioVoiceTranscriptRestore: () => ({}) }
+        if (spec === '@/lib/slide-compose-async') return { buildSlideComposeProgressStatus: () => null, markSlideStateFrameProcessed: () => true, normalizeSlideComposeSocketFrame: x => x }
+        if (spec === '@/lib/studio-one-live-tab') return { STUDIO_ONE_LIVE_TAB_ENABLED: false, isDirectorSupersededClose: () => false }
+        if (spec === '@/lib/studio-agent-mode') return { STUDIO_AGENT_MODE_ENABLED: false, agentAnswerFrame: x => x, agentAnswerSendable: () => false, isAgentFrameType: () => false }
+        if (spec === '@/lib/studio-thinking-levels') return { STUDIO_THINKING_LEVELS_ENABLED: false }
+        if (spec === '@/lib/studio-research-switch') return { STUDIO_RESEARCH_SWITCH_ENABLED: false, researchOnWire: () => false }
+        if (spec === '@/lib/studio-knowledge-search') return { STUDIO_KNOWLEDGE_SEARCH_ON: false, knowledgeMessageFields: () => ({}), knowledgeSearchFrame: () => null, knowledgeSearchSession: () => null }
+        if (spec === '@/lib/connectors-gdrive-session-links') return { linkedItemIdsField: () => ({}) }
+        if (spec === '@/lib/studio-app-text') return { STUDIO_APP_TEXT_MARK_ENABLED: false, addAppTextField: x => x }
+        if (spec === '@/lib/studio-job-ledger') return { STUDIO_JOB_LEDGER_ENABLED: false, JOB_UPDATE_TYPE: 'job_update', jobLedgerRow: () => null, jobLedgerRows: () => [] }
+        if (spec === '@/lib/studio-template-match') return { STUDIO_TEMPLATE_MATCH_ENABLED: false, isTemplateMatchMessage: () => false }
+        if (spec === '@/lib/studio-template-match-wire') return { addTemplateMatchCap: x => x, templateMatchBaseCaps: () => ({}) }
+        if (spec === '@/hooks/use-studio-template-match') return { templateMatchFrameReceived: () => {}, templateMatchSocketOpened: () => {} }
+        if (spec === '@/lib/studio-chat-caps') return { STUDIO_CHAT_CAPS_META_ENABLED: false, chatCapsSyncReceived: () => {} }
+        if (spec === '@/lib/studio-voice-interactive') return { STUDIO_VOICE_INTERACTIVE_ENABLED: false }
+        if (spec === '@/lib/chat-element-refine-wire') return { CHAT_ELEMENT_REFINE_ENABLED: false, ELEMENT_REFINE_DIRECTIVE_TYPE: 'x', addChatElementRefineFields: x => x, elementRefineDirectiveId: () => null }
+        if (spec === '@/lib/chat-element-edit-wire') return { CHAT_ELEMENT_EDIT_ENABLED: false, addChatElementEditCaps: x => x, elementEditResultFrame: x => x, routeElementEditFrame: () => false, routeNotesUpdatedFrame: () => false }
+        if (spec === '@/lib/chat-theme-export-wire') return { CHAT_THEME_EXPORT_CAPS: {}, chatThemeExportDirectiveKind: () => null, themeExportDirectiveId: () => null }
+        if (spec === '@/lib/studio-bulk-edit-wire') return { STUDIO_BULK_EDIT_UNDO_ENABLED: false, STUDIO_CHAT_UNDO_ENABLED: false, BULK_EDIT_UNDO_CLIENT_CAPS: {}, addBulkEditUndoCaps: x => x, normaliseDeckRestored: x => x }
+        if (spec === '@/lib/studio-chat-commands-wire') return { STUDIO_CHAT_COMMANDS_ENABLED: false, addChatCommandsFields: x => x, chatCommandsSent: () => {} }
+        return noopProxy
+      },
+    }, { filename: 'hooks/use-deckster-websocket-v2.ts' })
+
+    const flowSlots = []
+    const flowEffects = []
+    const flowReact = makeReactStub(flowSlots, flowEffects)
+    const flowMod = { exports: {} }
+    vm.runInNewContext(transpile(readHead('hooks/use-studio-flow-control.ts'), 'hooks/use-studio-flow-control.ts'), {
+      module: flowMod, exports: flowMod.exports, process: { env: { ...env } },
+      setTimeout: (fn, ms, ...a) => { const id = setTimeout(fn, ms, ...a); id.unref?.(); return id }, clearTimeout,
+      console: { log: () => {}, warn: () => {}, error: () => {} },
+      require: spec => {
+        if (spec === 'react') return flowReact.api
+        if (spec === '@/lib/studio-flow-control') return flowLibMod
+        if (spec === '@/components/build-narration/flow-amend-bar') return { FlowAmendBar: () => null }
+        throw new Error(`unexpected flow import ${spec}`)
+      },
+    }, { filename: 'hooks/use-studio-flow-control.ts' })
+
+    const { useDecksterWebSocketV2 } = wsMod.exports
+    const { useStudioFlowControl } = flowMod.exports
+
+    const toasts = []
+    const markedControls = []
+    const addedDirections = []
+    let resumeCheckPending = false
+    let pendingMeta = null
+    let inputMessage = ''
+    const setInputMessage = next => { inputMessage = typeof next === 'function' ? next(inputMessage) : next }
+    const pendingChatCleanRef = { current: null }
+    let latestFlow = null
+    let wsApi = null
+
+    const strictOrReceipts = env.NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED === 'true' || env.NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED === 'true'
+    const renderAll = () => {
+      wsReact.reset()
+      wsApi = useDecksterWebSocketV2({
+        existingSessionId: SESSION_A,
+        autoConnect: true,
+        ...(strictOrReceipts ? {
+          onBuildControlResumeCheckingChange: (checking, meta) => {
+            resumeCheckPending = checking
+            pendingMeta = checking ? (meta ?? null) : null
+            if (!checking) {
+              pendingChatCleanRef.current = null
+            }
+          },
+          onBuildControlResumeDispatched: (buildId, requestId) => {
+            markedControls.push({ mark: 'resume_requested', buildId, requestId })
+            const pendingCC = pendingChatCleanRef.current
+            if (pendingCC && pendingCC.requestId === requestId && pendingCC.sessionId === SESSION_A && pendingCC.buildId === (buildId ?? null)) {
+              pendingChatCleanRef.current = null
+              addedDirections.push(pendingCC.instructions)
+              setInputMessage(cur => (cur === pendingCC.capturedDraft ? '' : cur))
+            }
+            latestFlow?.onResumeDispatched?.(buildId, requestId)
+          },
+          onBuildControlResumeRefused: code => {
+            pendingChatCleanRef.current = null
+            latestFlow?.clearPendingResume?.()
+            if (usageMod.isStudioQuotaScreensOn()) return
+            const kind = usageMod.refusalKind(code) ?? 'usage_unavailable'
+            const copy = usageMod.refusalCopy(kind)
+            toasts.push({ title: copy.title, description: copy.body, variant: 'destructive' })
+          },
+        } : {}),
+      })
+      flowReact.reset()
+      latestFlow = useStudioFlowControl({
+        studioShell: true,
+        overlay: false,
+        revealStage: () => {},
+        displayedPresentationId: 'pres-1',
+        buildPresentationId: 'pres-1',
+        goToSlide: async () => {},
+        viewerSafety: { presentationId: 'pres-1', ready: true, busy: false, error: false },
+        narrationEnabled: true,
+        narration: { active: true, buildId: 'build-draft-1', control: 'paused', phase: 'paused' },
+        draft: inputMessage,
+        setDraft: setInputMessage,
+        sendBuildControl: (...a) => wsApi.sendBuildControl(...a),
+        markControl: (control, buildId, requestId) => markedControls.push({ mark: control, buildId, requestId }),
+        sendDraft: () => {},
+        awaitingReply: false,
+        stopAwaiting: () => {},
+        sessionKey: SESSION_A,
+        onStopFailed: () => toasts.push({ title: "Couldn't stop the build" }),
+        resumeChecking: resumeCheckPending,
+        getPendingResume: () => pendingMeta,
+      })
+    }
+
+    const flushEffects = async () => {
+      for (let i = 0; i < 6; i++) {
+        while (wsEffects.length) wsEffects.shift()()
+        while (flowEffects.length) flowEffects.shift()()
+        await new Promise(r => setTimeout(r, 10))
+      }
+      renderAll()
+    }
+    renderAll()
+    await flushEffects()
+    sockets[0].open()
+    await flushEffects()
+    sockets[0].deliver({ message_id: 'cap-1', session_id: SESSION_A, timestamp: '2026-11-15T12:00:00Z', type: 'build_control_capability', payload: { control_token: 'ctrl-tok-draft' } })
+    await flushEffects()
+
+    // Extract REAL chatCleanSendDirections from app/builder/page.tsx!
+    const pageSrc = readHead('app/builder/page.tsx')
+    const ccLine = pageSrc.split('\n').find(l => l.includes('const chatCleanSendDirections = () =>'))
+    assert.ok(ccLine, '10: found real chatCleanSendDirections in app/builder/page.tsx')
+    const runChatCleanSendDirections = () => {
+      const ctx = {
+        studioStopCapabilityOn: env.NEXT_PUBLIC_STUDIO_STOP_CAPABILITY === 'true',
+        get inputMessage() { return inputMessage },
+        setInputMessage,
+        chatCleanInstructions: chatCleanLibMod.chatCleanInstructions,
+        chatCleanComposer: { sendMode: 'instructions' },
+        flowBus: flowLibMod.flowBus,
+        sendBuildControl: (...a) => wsApi.sendBuildControl(...a),
+        buildNarration: { buildId: 'build-draft-1', phase: 'paused', control: 'paused' },
+        currentSessionId: SESSION_A,
+        wsSessionId: SESSION_A,
+        get resumeCheckPending() { return resumeCheckPending },
+        pendingResumeMetaRef: { get current() { return pendingMeta }, set current(v) { pendingMeta = v } },
+        pendingResumeDraftRef: pendingChatCleanRef,
+        markNarrationControl: (mark, buildId, requestId) => markedControls.push({ mark, buildId, requestId }),
+        chatCleanNotes: { addDirections: text => addedDirections.push(text) },
+        toast: t => toasts.push(t),
+      }
+      vm.runInNewContext(transpile(`${ccLine}\nchatCleanSendDirections();`, 'cc-send.ts'), ctx)
+      renderAll()
+    }
+
+    const deliverMatchingAuthRefreshed = () => {
+      const lastRefresh = [...sockets[0].sent].reverse().find(f => f.type === 'auth_refresh')
+      assert.ok(lastRefresh, '10: auth_refresh sent')
+      sockets[0].deliver({
+        type: 'auth_refreshed',
+        payload: {
+          expires_at: nowSec + 900,
+          ...(lastRefresh.payload?.refresh_id ? { refresh_id: lastRefresh.payload.refresh_id } : {}),
+        },
+      })
+    }
+
+    const clearLogs = () => {
+      fetchCalls.length = 0; announcedCodes.length = 0; toasts.length = 0; markedControls.length = 0; addedDirections.length = 0
+      for (const s of sockets) s.sent.length = 0
+    }
+    return {
+      get wsApi() { return wsApi },
+      get flow() { renderAll(); return latestFlow },
+      get inputMessage() { return inputMessage },
+      setDraft: v => { inputMessage = v; renderAll() },
+      get resumeCheckPending() { return resumeCheckPending },
+      get pendingMeta() { return pendingMeta },
+      runChatCleanSendDirections,
+      deliverMatchingAuthRefreshed,
+      flowBus: flowLibMod.flowBus,
+      sockets, fetchCalls, announcedCodes, toasts, markedControls, addedDirections, clearLogs, renderAll, flushEffects,
+    }
+  }
+
+  const RECORDED_DRAFT_ENV = {
+    NEXT_PUBLIC_STUDIO_V4_SHELL: 'true',
+    NEXT_PUBLIC_STUDIO_CHAT_CLEAN: 'true',
+    NEXT_PUBLIC_STUDIO_FLOW_AMEND: 'true',
+    NEXT_PUBLIC_STUDIO_FLOW_AMEND_INSTRUCTIONS: 'true',
+    NEXT_PUBLIC_STUDIO_QUOTA_SCREENS: 'false',
+    NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'true',
+    NEXT_PUBLIC_STUDIO_STOP_CAPABILITY: 'false',
+  }
+
+  // 10a. chatCleanSendDirections: delayed reply + duplicate click + edit-during-wait -> 1 dispatch with OLD text, 0 failure toast, NEW text preserved!
+  {
+    let resolvePrecheck
+    const h = await mountDraftPathHarness({
+      env: RECORDED_DRAFT_ENV,
+      precheckResponder: () => new Promise(r => { resolvePrecheck = r }),
+    })
+    h.clearLogs()
+    h.setDraft('Use sharper charts')
+    h.runChatCleanSendDirections()
+    assert.equal(h.resumeCheckPending, true, '10a: enters pending checking state')
+    assert.ok(h.pendingMeta?.requestId, '10a: retains pending requestId in memory')
+    assert.equal(h.toasts.length, 0, '10a: ZERO failure toast while pending')
+    assert.equal(h.markedControls.length, 0, '10a: does NOT mark resume_requested while pending')
+    assert.equal(h.addedDirections.length, 0, '10a: does NOT add directions while pending')
+    assert.equal(h.inputMessage, 'Use sharper charts', '10a: draft remains editable while pending')
+
+    // Duplicate click while pending -> blocked, 0 duplicate prechecks, 0 failure toast!
+    h.runChatCleanSendDirections()
+    assert.equal(h.fetchCalls.filter(c => c.url.startsWith('/api/wallet/precheck')).length, 1, '10a: duplicate click blocked')
+    assert.equal(h.toasts.length, 0, '10a: duplicate click shows zero failure toast')
+
+    // Edit the draft while pending AND click a second time during checking -> MUST NOT overwrite original captured text!
+    h.setDraft('Actually keep bullet list')
+    h.runChatCleanSendDirections()
+    assert.equal(h.fetchCalls.filter(c => c.url.startsWith('/api/wallet/precheck')).length, 1, '10a: second click after edit still blocked')
+    assert.equal(h.toasts.length, 0, '10a: second click after edit shows zero failure toast')
+    resolvePrecheck({ ok: true, status: 200, json: async () => ({ ok: true, checked: true }) })
+    await new Promise(r => setTimeout(r, 30))
+    h.deliverMatchingAuthRefreshed()
+    await new Promise(r => setTimeout(r, 30))
+    h.renderAll()
+
+    const httpCalls = h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control'))
+    assert.equal(httpCalls.length, 1, '10a: strictly 1 Resume dispatch')
+    assert.equal(JSON.parse(httpCalls[0].init.body).instructions, 'Use sharper charts', '10a: dispatched with OLD captured text')
+    assert.equal(h.markedControls.length, 1, '10a: resume_requested marked once via onBuildControlResumeDispatched')
+    assert.deepEqual(h.addedDirections, ['Use sharper charts'], '10a: Chat clean recorded captured directions once')
+    assert.equal(h.inputMessage, 'Actually keep bullet list', '10a: edited NEW draft preserved!')
+    assert.equal(h.toasts.length, 0, '10a: zero failure toasts')
+
+    // 10b. Repeat WITHOUT editing -> clears input on dispatch!
+    h.clearLogs()
+    h.setDraft('Make slide 2 concise')
+    h.runChatCleanSendDirections()
+    resolvePrecheck({ ok: true, status: 200, json: async () => ({ ok: true, checked: true }) })
+    await new Promise(r => setTimeout(r, 30))
+    h.deliverMatchingAuthRefreshed()
+    await new Promise(r => setTimeout(r, 30))
+    h.renderAll()
+    assert.deepEqual(h.addedDirections, ['Make slide 2 concise'], '10b: unedited directions recorded once')
+    assert.equal(h.inputMessage, '', '10b: unedited draft cleared on dispatch')
+
+    // 10c. Refusal -> discards pending, keeps draft, shows refusal!
+    h.clearLogs()
+    h.setDraft('Keep on refusal')
+    h.runChatCleanSendDirections()
+    resolvePrecheck({ ok: false, status: 402, json: async () => ({ ok: false, checked: true, code: 'wallet_capped' }) })
+    await new Promise(r => setTimeout(r, 30))
+    h.renderAll()
+    assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control')).length, 0, '10c: 0 dispatches on refusal')
+    assert.equal(h.addedDirections.length, 0, '10c: 0 directions recorded on refusal')
+    assert.equal(h.inputMessage, 'Keep on refusal', '10c: draft kept on refusal')
+    assert.equal(h.resumeCheckPending, false, '10c: pending cleared on refusal')
+
+    // 10d. Stop while pending -> Stop dispatches immediately, discards pending, keeps draft, zero refusal toast!
+    h.clearLogs()
+    h.setDraft('Keep on Stop')
+    h.runChatCleanSendDirections()
+    const stopId = h.wsApi.sendBuildControl('stop', 'build-draft-1')
+    assert.ok(stopId && stopId !== 'checking', '10d: Stop dispatches immediately while Resume pending')
+    resolvePrecheck({ ok: true, status: 200, json: async () => ({ ok: true, checked: true }) })
+    await new Promise(r => setTimeout(r, 30))
+    h.renderAll()
+    assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control') && JSON.parse(c.init.body).action === 'resume').length, 0, '10d: cancelled Resume never dispatches')
+    assert.equal(h.inputMessage, 'Keep on Stop', '10d: draft kept after Stop')
+    assert.equal(h.toasts.length, 0, '10d: zero refusal toast on Stop')
+  }
+
+  // 10e. useStudioFlowControl: delayed reply + duplicate click + edit-during-wait, unedited clear + resumedWithRef restore, refusal, Stop!
+  {
+    let resolvePrecheck
+    const h = await mountDraftPathHarness({
+      env: RECORDED_DRAFT_ENV,
+      precheckResponder: () => new Promise(r => { resolvePrecheck = r }),
+    })
+    h.clearLogs()
+    h.setDraft('Focus slide 3 on revenue')
+    h.flow.resume()
+    assert.equal(h.resumeCheckPending, true, '10e Flow: enters pending checking state')
+    assert.equal(h.markedControls.length, 0, '10e Flow: does NOT mark resume_requested while pending')
+    assert.equal(h.inputMessage, 'Focus slide 3 on revenue', '10e Flow: draft stays editable while pending')
+    // Duplicate click while pending -> blocked!
+    h.flow.resume()
+    assert.equal(h.fetchCalls.filter(c => c.url.startsWith('/api/wallet/precheck')).length, 1, '10e Flow: duplicate click blocked')
+    // Edit draft during wait AND click Resume a second time -> MUST NOT replace original captured text!
+    h.setDraft('Add Q4 appendix')
+    h.flow.resume()
+    assert.equal(h.fetchCalls.filter(c => c.url.startsWith('/api/wallet/precheck')).length, 1, '10e Flow: second click after edit blocked')
+    resolvePrecheck({ ok: true, status: 200, json: async () => ({ ok: true, checked: true }) })
+    await new Promise(r => setTimeout(r, 30))
+    h.deliverMatchingAuthRefreshed()
+    await new Promise(r => setTimeout(r, 30))
+    h.renderAll()
+    const httpCalls = h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control'))
+    assert.equal(httpCalls.length, 1, '10e Flow: strictly 1 Resume dispatch')
+    assert.equal(JSON.parse(httpCalls[0].init.body).instructions, 'Focus slide 3 on revenue', '10e Flow: dispatches OLD captured draft')
+    assert.equal(h.markedControls.length, 1, '10e Flow: marks resume_requested once')
+    assert.equal(h.inputMessage, 'Add Q4 appendix', '10e Flow: edited NEW draft preserved!')
+
+    // Unedited Flow resume -> clears input AND populates resumedWithRef (proved by applied_to: [] putting text back!)
+    h.clearLogs()
+    h.setDraft('Tighten headline')
+    h.flow.resume()
+    resolvePrecheck({ ok: true, status: 200, json: async () => ({ ok: true, checked: true }) })
+    await new Promise(r => setTimeout(r, 30))
+    h.deliverMatchingAuthRefreshed()
+    await new Promise(r => setTimeout(r, 30))
+    h.renderAll()
+    assert.equal(h.inputMessage, '', '10e Flow unedited: clears draft on dispatch')
+    h.flowBus.phase?.({ phase: 'building', applied_to: [] })
+    await h.flushEffects()
+    assert.equal(h.inputMessage, 'Tighten headline', '10e Flow unedited: resumedWithRef remembered sent text and restored on applied_to: []')
+
+    // Refusal + Stop keep draft
+    h.clearLogs()
+    h.setDraft('Keep flow draft')
+    h.flow.resume()
+    resolvePrecheck({ ok: false, status: 402, json: async () => ({ ok: false, checked: true, code: 'wallet_capped' }) })
+    await new Promise(r => setTimeout(r, 30))
+    h.renderAll()
+    assert.equal(h.inputMessage, 'Keep flow draft', '10e Flow refusal: keeps draft')
+
+    h.clearLogs()
+    h.setDraft('Keep flow Stop')
+    h.flow.resume()
+    const stopId = h.wsApi.sendBuildControl('stop', 'build-draft-1')
+    assert.ok(stopId && stopId !== 'checking', '10e Flow Stop: Stop dispatches immediately')
+    resolvePrecheck({ ok: true, status: 200, json: async () => ({ ok: true, checked: true }) })
+    await new Promise(r => setTimeout(r, 30))
+    h.renderAll()
+    assert.equal(h.inputMessage, 'Keep flow Stop', '10e Flow Stop: keeps draft')
+  }
+
+  // 10f. 057 ON prohibition preserved + both quota switches OFF keeps synchronous requestId path!
+  {
+    const h057 = await mountDraftPathHarness({
+      env: { ...RECORDED_DRAFT_ENV, NEXT_PUBLIC_STUDIO_STOP_CAPABILITY: 'true' },
+      precheckResponder: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, checked: true }) }),
+    })
+    h057.clearLogs()
+    h057.setDraft('Must not send with 057 ON')
+    h057.runChatCleanSendDirections()
+    assert.equal(h057.fetchCalls.length, 0, '10f: 057 ON still forbids chatCleanSendDirections')
+
+    const hOff = await mountDraftPathHarness({
+      env: { ...RECORDED_DRAFT_ENV, NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'false', NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'false' },
+      precheckResponder: async () => { throw new Error('must not precheck when both OFF') },
+    })
+    hOff.clearLogs()
+    hOff.setDraft('Sync directions')
+    hOff.runChatCleanSendDirections()
+    assert.equal(hOff.markedControls.length, 1, '10f OFF: chatCleanSendDirections stays synchronous')
+    assert.deepEqual(hOff.addedDirections, ['Sync directions'])
+    assert.equal(hOff.inputMessage, '')
+    hOff.clearLogs()
+    hOff.setDraft('Sync flow')
+    hOff.flow.resume()
+    assert.equal(hOff.markedControls.length, 1, '10f OFF: flow.resume stays synchronous')
+    assert.equal(hOff.inputMessage, '')
+  }
+}
+
+// -----------------------------------------------------------------------------
+// 11. REPAIR-GEMINI-C L61-68: refresh_id correlation & abortable strict walletPrecheckAllows
+// -----------------------------------------------------------------------------
+async function checkRepairGeminiCRefreshIdAndAbortablePrecheck() {
+  const nowSec = Math.floor(Date.now() / 1000)
+  const makeSignedWsToken = () => {
+    const payloadObj = { sub: USER_A, sid: SESSION_A, iat: nowSec, exp: nowSec + 900, kg_entitled: false, bq: { v: 1, ok: true, r: null, tier: 'starter', reset: null } }
+    const payload = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64url')
+    const sig = crypto.createHmac('sha256', WS_SECRET).update(payload).digest('base64url')
+    return `${payload}.${sig}`
+  }
+
+  // Helper with controllable fake timers so >3s timeout tests run deterministically in <50ms!
+  async function mountTimedWsHook({
+    env,
+    precheckResponder,
+    httpBuildControlResponder = async () => ({ ok: true, status: 200, json: async () => ({ status: 'accepted' }) }),
+    disableHttpBuildControlEndpoint = false,
+  }) {
+    const slots = []
+    const effects = []
+    let cursor = 0
+    const reactStub = {
+      useState(init) { const i = cursor++; if (!(i in slots)) slots[i] = { value: typeof init === 'function' ? init() : init }; return [slots[i].value, v => { slots[i].value = typeof v === 'function' ? v(slots[i].value) : v }] },
+      useRef(init) { const i = cursor++; return (slots[i] ||= { current: init }) },
+      useCallback: fn => fn,
+      useMemo: fn => fn(),
+      useEffect(fn, deps) { const i = cursor++; const prev = slots[i]; if (!prev || !deps || deps.some((x, idx) => !Object.is(x, prev.deps?.[idx]))) { slots[i] = { deps }; effects.push(fn) } },
+      useLayoutEffect(fn, deps) { const i = cursor++; const prev = slots[i]; if (!prev || !deps || deps.some((x, idx) => !Object.is(x, prev.deps?.[idx]))) { slots[i] = { deps }; effects.push(fn) } },
+    }
+    const timers = new Map()
+    let nextTimerId = 1
+    let virtualNow = 0
+    const fakeSetTimeout = (fn, ms = 0, ...args) => {
+      const id = nextTimerId++
+      timers.set(id, { fn, args, due: virtualNow + Number(ms || 0), ms: Number(ms || 0) })
+      return id
+    }
+    const fakeClearTimeout = id => { timers.delete(id) }
+    const advanceTimers = async ms => {
+      virtualNow += ms
+      let fired = true
+      while (fired) {
+        fired = false
+        for (const [id, t] of Array.from(timers.entries())) {
+          if (t.due <= virtualNow) {
+            timers.delete(id)
+            t.fn(...t.args)
+            fired = true
+          }
+        }
+        await new Promise(r => setImmediate(r))
+      }
+    }
+
+    const sockets = []
+    class MockWebSocket {
+      static CONNECTING = 0; static OPEN = 1; static CLOSING = 2; static CLOSED = 3
+      constructor(url) { this.url = url; this.readyState = 0; this.sent = []; this.onopen = null; this.onmessage = null; this.onerror = null; this.onclose = null; sockets.push(this) }
+      send(raw) { if (this.readyState !== 1) throw new Error('socket not open'); this.sent.push(JSON.parse(raw)) }
+      open() { this.readyState = 1; this.onopen?.({}) }
+      deliver(obj) { this.onmessage?.({ data: JSON.stringify(obj) }) }
+      close(code = 1000, reason = '') { if (this.readyState === 3) return; this.readyState = 3; this.onclose?.({ code, reason, wasClean: code === 1000 }) }
+    }
+
+    const fetchCalls = []
+    const announcedCodes = []
+    const refusedCallbacks = []
+    const dispatched = []
+    const checkingEvents = []
+    let checkingState = false
+    const listeners = new Map()
+    const customWindow = {
+      addEventListener(type, fn) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(fn) },
+      removeEventListener(type, fn) { listeners.get(type)?.delete(fn) },
+      dispatchEvent(ev) { if (ev?.type === 'studio-quota-refusal') announcedCodes.push(ev.detail?.code); for (const fn of listeners.get(ev?.type) ?? []) fn(ev); return true },
+      navigator: { onLine: true },
+    }
+    class CustomEventImpl { constructor(type, init = {}) { this.type = type; this.detail = init.detail } }
+    const mockFetch = async (url, init = {}) => {
+      const s = String(url)
+      fetchCalls.push({ url: s, init })
+      if (s.startsWith('/api/wallet/precheck')) return precheckResponder(s, init)
+      if (s.startsWith('/api/director/ws-token')) return { ok: true, status: 200, json: async () => ({ auth_enabled: true, auth_token: makeSignedWsToken(), bq_claim: true, expires_in: 900 }) }
+      if (s.includes('/api/v1/build-control')) return httpBuildControlResponder(s, init)
+      return { ok: true, status: 200, json: async () => ({ ok: true }) }
+    }
+
+    const wUsage = createWorld({ env, globals: { window: customWindow, CustomEvent: CustomEventImpl } })
+    const usageMod = wUsage.load('lib/studio-billing-usage')
+    const buildControlHelpersMod = wUsage.load('lib/build-control-helpers')
+    const reconnectPolicyMod = wUsage.load('lib/director-reconnect-policy')
+    const layoutPolicyMod = wUsage.load('lib/layout-viewer-url-policy')
+    const noopProxy = new Proxy({}, { get(_t, prop) { if (prop === '__esModule') return true; if (typeof prop === 'string' && prop.endsWith('ENABLED')) return false; return () => false } })
+    class ServiceUrlConfigError extends Error {}
+    let reqSeq = 0
+    const mod = { exports: {} }
+    vm.runInNewContext(transpile(readHead('hooks/use-deckster-websocket-v2.ts'), 'hooks/use-deckster-websocket-v2.ts'), {
+      module: mod, exports: mod.exports, process: { env: { ...env } }, fetch: mockFetch, WebSocket: MockWebSocket,
+      window: customWindow, CustomEvent: CustomEventImpl, navigator: { onLine: true }, AbortController, URL, URLSearchParams,
+      Buffer, atob: b64 => Buffer.from(b64, 'base64').toString('binary'), TextDecoder,
+      crypto: { randomUUID: () => `req-corr-${++reqSeq}` },
+      setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout,
+      setInterval: () => 99999, clearInterval: () => {},
+      console: { log: () => {}, warn: () => {}, error: () => {} },
+      require: spec => {
+        if (spec === 'react') return reactStub
+        if (spec === '@/lib/studio-billing-usage') return usageMod
+        if (spec === '@/lib/build-control-helpers') return disableHttpBuildControlEndpoint ? { ...buildControlHelpersMod, buildControlEndpointFromWsUrl: () => null } : buildControlHelpersMod
+        if (spec === '@/lib/director-reconnect-policy') return reconnectPolicyMod
+        if (spec === '@/lib/layout-viewer-url-policy') return layoutPolicyMod
+        if (spec === '@/lib/layout-service-client') return { LAYOUT_VIEWER_URL_POLICY: layoutPolicyMod.createLayoutViewerUrlPolicy('https://layout.test') }
+        if (spec === '@/lib/service-url') return { requireServiceUrl: () => 'wss://director.test/ws', ServiceUrlConfigError }
+        if (spec === './use-auth') return { useAuth: () => ({ user: { id: USER_A, email: 'a@example.test' }, isLoading: false }) }
+        if (spec === './use-session-cache') return { useSessionCache: () => ({ getCachedState: () => null, isCacheValid: () => false, setCachedState: () => {}, clearCache: () => {} }) }
+        if (spec === '@/lib/debug-log') return { debugLog: () => {} }
+        if (spec === '@/lib/mdc-flags') return { CHAT_DIRECTIVES: false, CHAT_MENTIONS: false }
+        if (spec === '@/lib/mdc-mentions') return { parseSlideMentions: () => [] }
+        if (spec === '@/lib/composer-theme-policy') return { composerThemeFromSync: () => null, composerThemeSyncBlocked: () => false, readComposerAdoption: () => null }
+        if (spec === '@/lib/studio-chat-parity') return { CHAT_PARITY_CAPS: {}, CHAT_PARITY_NOTES_FIELDS_EVENT: 'x', STUDIO_CHAT_PARITY_ANY_ENABLED: false, addChatParityCaps: x => x, chatParityBus: {}, chatParityNotesFields: () => ({}), chatParityRequestId: () => null, chatParityResultFrame: x => x, isChatParityRequestFrame: () => false }
+        if (spec === '@/lib/studio-flow-control') return { STUDIO_FLOW_AMEND_ENABLED: false, STUDIO_FLOW_FOCUS_ENABLED: false, flowBus: {}, isFlowFocusFrameType: () => false, isFlowSettledPhase: () => false, takeFlowInstructions: () => undefined }
+        if (spec === '@/lib/studio-voice-call-ui') return { STUDIO_VOICE_CALL_UI_ENABLED: false, addVoiceCallFields: x => x, isVoiceCallFrameType: () => false, voiceCallBus: {} }
+        if (spec === '@/lib/studio-bulk-edit-store') return { bulkEditUndoContext: () => null, routeStudioBulkEditUndoFrame: () => false }
+        if (spec === '@/lib/studio-companion') return { studioCompanionOn: () => false, studioCompanionStore: { get: () => null, set: () => {} } }
+        if (spec === '@/lib/studio-chat-v2') return { studioChatV2On: () => false }
+        if (spec === '@/lib/studio-chat-v2-trail') return { studioChatV2Trail: { record: () => {}, read: () => null } }
+        if (spec === '@/lib/director-layout-url-ingress') return { guardDirectorLayoutUrlMessage: m => ({ message: m, ingress: { status: 'allowed' } }) }
+        if (spec === '@/lib/director-sync-recovery') return { applyFinalSyncRecovery: s => s }
+        if (spec === '@/lib/director-chat-history') return { mergeDirectorChatHistory: (_a, b) => b, historyReplayClientTimestamp: () => '', isPairedAssistantReplay: () => false }
+        if (spec === '@/lib/director-history-presentation') return { projectVerifiedOutlineReplay: x => x }
+        if (spec === '@/lib/studio-voice-transcript-provenance') return { createStudioVoiceTranscriptProvenance: () => ({}), admitStudioVoiceTranscriptFrame: () => ({ accept: false }), completeStudioVoiceTranscriptRestore: () => ({}) }
+        if (spec === '@/lib/slide-compose-async') return { buildSlideComposeProgressStatus: () => null, markSlideStateFrameProcessed: () => true, normalizeSlideComposeSocketFrame: x => x }
+        if (spec === '@/lib/studio-one-live-tab') return { STUDIO_ONE_LIVE_TAB_ENABLED: false, isDirectorSupersededClose: () => false }
+        if (spec === '@/lib/studio-agent-mode') return { STUDIO_AGENT_MODE_ENABLED: false, agentAnswerFrame: x => x, agentAnswerSendable: () => false, isAgentFrameType: () => false }
+        if (spec === '@/lib/studio-thinking-levels') return { STUDIO_THINKING_LEVELS_ENABLED: false }
+        if (spec === '@/lib/studio-research-switch') return { STUDIO_RESEARCH_SWITCH_ENABLED: false, researchOnWire: () => false }
+        if (spec === '@/lib/studio-knowledge-search') return { STUDIO_KNOWLEDGE_SEARCH_ON: false, knowledgeMessageFields: () => ({}), knowledgeSearchFrame: () => null, knowledgeSearchSession: () => null }
+        if (spec === '@/lib/connectors-gdrive-session-links') return { linkedItemIdsField: () => ({}) }
+        if (spec === '@/lib/studio-app-text') return { STUDIO_APP_TEXT_MARK_ENABLED: false, addAppTextField: x => x }
+        if (spec === '@/lib/studio-job-ledger') return { STUDIO_JOB_LEDGER_ENABLED: false, JOB_UPDATE_TYPE: 'job_update', jobLedgerRow: () => null, jobLedgerRows: () => [] }
+        if (spec === '@/lib/studio-template-match') return { STUDIO_TEMPLATE_MATCH_ENABLED: false, isTemplateMatchMessage: () => false }
+        if (spec === '@/lib/studio-template-match-wire') return { addTemplateMatchCap: x => x, templateMatchBaseCaps: () => ({}) }
+        if (spec === '@/hooks/use-studio-template-match') return { templateMatchFrameReceived: () => {}, templateMatchSocketOpened: () => {} }
+        if (spec === '@/lib/studio-chat-caps') return { STUDIO_CHAT_CAPS_META_ENABLED: false, chatCapsSyncReceived: () => {} }
+        if (spec === '@/lib/studio-voice-interactive') return { STUDIO_VOICE_INTERACTIVE_ENABLED: false }
+        if (spec === '@/lib/chat-element-refine-wire') return { CHAT_ELEMENT_REFINE_ENABLED: false, ELEMENT_REFINE_DIRECTIVE_TYPE: 'x', addChatElementRefineFields: x => x, elementRefineDirectiveId: () => null }
+        if (spec === '@/lib/chat-element-edit-wire') return { CHAT_ELEMENT_EDIT_ENABLED: false, addChatElementEditCaps: x => x, elementEditResultFrame: x => x, routeElementEditFrame: () => false, routeNotesUpdatedFrame: () => false }
+        if (spec === '@/lib/chat-theme-export-wire') return { CHAT_THEME_EXPORT_CAPS: {}, chatThemeExportDirectiveKind: () => null, themeExportDirectiveId: () => null }
+        if (spec === '@/lib/studio-bulk-edit-wire') return { STUDIO_BULK_EDIT_UNDO_ENABLED: false, STUDIO_CHAT_UNDO_ENABLED: false, BULK_EDIT_UNDO_CLIENT_CAPS: {}, addBulkEditUndoCaps: x => x, normaliseDeckRestored: x => x }
+        if (spec === '@/lib/studio-chat-commands-wire') return { STUDIO_CHAT_COMMANDS_ENABLED: false, addChatCommandsFields: x => x, chatCommandsSent: () => {} }
+        return noopProxy
+      },
+    }, { filename: 'hooks/use-deckster-websocket-v2.ts' })
+
+    const { useDecksterWebSocketV2 } = mod.exports
+    let api
+    const render = () => {
+      cursor = 0
+      api = useDecksterWebSocketV2({
+        existingSessionId: SESSION_A,
+        autoConnect: true,
+        onBuildControlResumeCheckingChange: checking => { checkingState = checking; checkingEvents.push(checking) },
+        onBuildControlResumeDispatched: (buildId, requestId) => dispatched.push({ buildId, requestId }),
+        onBuildControlResumeRefused: code => refusedCallbacks.push(code),
+      })
+    }
+    const flush = async () => {
+      for (let i = 0; i < 6; i++) {
+        while (effects.length) effects.shift()()
+        await new Promise(r => setImmediate(r))
+      }
+      render()
+    }
+    render()
+    await flush()
+    sockets[0].open()
+    await flush()
+    sockets[0].deliver({ message_id: 'cap-1', session_id: SESSION_A, timestamp: '2026-11-15T12:00:00Z', type: 'build_control_capability', payload: { control_token: 'ctrl-tok-corr' } })
+    sockets[0].deliver({ message_id: 'bp-1', session_id: SESSION_A, timestamp: '2026-11-15T12:00:01Z', type: 'build_phase', payload: { build_id: 'build-corr', phase: 'stopped', label: 'Stopped', canResume: true } })
+    await flush()
+    const clearLogs = () => { fetchCalls.length = 0; announcedCodes.length = 0; refusedCallbacks.length = 0; dispatched.length = 0; checkingEvents.length = 0; for (const s of sockets) s.sent.length = 0 }
+    return { get api() { return api }, get checkingState() { return checkingState }, checkingEvents, sockets, fetchCalls, announcedCodes, refusedCallbacks, dispatched, listeners, advanceTimers, clearLogs, usageMod }
+  }
+
+  const ON_ENV = { NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'true', NEXT_PUBLIC_STUDIO_STOP_CAPABILITY: 'true' }
+
+  // 11a. refresh_id correlation across ALL 3 transports (HTTP, direct WS, HTTP 500 -> WS fallback):
+  //      Time out A -> retry B -> deliver A's success -> deliver B's failure -> 0 controls & still stopped!
+  //      Repeat with untagged background success (identical expires_at) then B's success -> 1 dispatch!
+  const transports = [
+    ['HTTP', { disableHttpBuildControlEndpoint: false, httpBuildControlResponder: async () => ({ ok: true, status: 200, json: async () => ({ status: 'accepted' }) }) }],
+    ['WS', { disableHttpBuildControlEndpoint: true }],
+    ['HTTP-500-fallback', { disableHttpBuildControlEndpoint: false, httpBuildControlResponder: async () => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }) }) }],
+  ]
+  for (const [label, opts] of transports) {
+    const h = await mountTimedWsHook({
+      env: ON_ENV,
+      precheckResponder: async () => ({ ok: true, status: 200, json: async () => ({ ok: true, checked: true }) }),
+      ...opts,
+    })
+    h.clearLogs()
+    const identicalExp = nowSec + 900
+
+    // Attempt A -> sends auth_refresh with refresh_id === requestIdA -> times out after 3000ms!
+    assert.equal(h.api.sendBuildControl('resume', 'build-corr'), 'checking')
+    await new Promise(r => setImmediate(r))
+    await new Promise(r => setImmediate(r))
+    const refreshA = h.sockets[0].sent.find(f => f.type === 'auth_refresh')
+    assert.ok(refreshA?.payload?.refresh_id, `11a (${label}): attempt A sends payload.refresh_id`)
+    const refreshIdA = refreshA.payload.refresh_id
+    await h.advanceTimers(3100)
+    assert.equal(h.dispatched.length, 0, `11a (${label}): timed-out A does not dispatch`)
+    assert.equal(h.checkingState, false, `11a (${label}): checking clears on timeout A`)
+
+    // Retry B on SAME socket -> sends auth_refresh with distinct refresh_id B!
+    assert.equal(h.api.sendBuildControl('resume', 'build-corr'), 'checking')
+    await new Promise(r => setImmediate(r))
+    await new Promise(r => setImmediate(r))
+    const refreshes = h.sockets[0].sent.filter(f => f.type === 'auth_refresh')
+    assert.equal(refreshes.length, 2, `11a (${label}): retry B sends 2nd auth_refresh`)
+    const refreshIdB = refreshes[1].payload?.refresh_id
+    assert.ok(refreshIdB && refreshIdB !== refreshIdA, `11a (${label}): B has distinct refresh_id`)
+
+    // Deliver A's late success + untagged background success (identical expires_at) -> BOTH MUST BE IGNORED for B!
+    h.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: identicalExp, refresh_id: refreshIdA } })
+    h.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: identicalExp } })
+    await new Promise(r => setImmediate(r))
+    await new Promise(r => setImmediate(r))
+    assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control')).length, 0, `11a (${label}): A's late success & untagged ack MUST NOT send HTTP control for B`)
+    assert.equal(h.sockets[0].sent.filter(f => f.type === 'build_control').length, 0, `11a (${label}): A's late success & untagged ack MUST NOT send WS control for B`)
+    assert.equal(h.dispatched.length, 0, `11a (${label}): attempt stays stopped`)
+
+    // Deliver B's failure -> 0 controls & still stopped!
+    h.sockets[0].deliver({ type: 'auth_refresh_failed', payload: { code: 'WS_AUTH_REFRESH_REJECTED', message: 'Rejected', refresh_id: refreshIdB } })
+    await new Promise(r => setImmediate(r))
+    await new Promise(r => setImmediate(r))
+    assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control')).length, 0, `11a (${label}): B failure -> 0 HTTP controls`)
+    assert.equal(h.sockets[0].sent.filter(f => f.type === 'build_control').length, 0, `11a (${label}): B failure -> 0 WS controls`)
+    assert.equal(h.dispatched.length, 0, `11a (${label}): attempt still stopped after B failure`)
+    assert.equal(h.checkingState, false, `11a (${label}): checking clears on refusal B`)
+
+    // Now Attempt C: deliver untagged ack (ignored!), then C's matching refresh_id -> strictly 1 dispatch!
+    h.clearLogs()
+    assert.equal(h.api.sendBuildControl('resume', 'build-corr'), 'checking')
+    await new Promise(r => setImmediate(r))
+    await new Promise(r => setImmediate(r))
+    const refreshIdC = h.sockets[0].sent.find(f => f.type === 'auth_refresh')?.payload?.refresh_id
+    assert.ok(refreshIdC, `11a (${label}): C sends refresh_id`)
+    h.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: identicalExp } })
+    await new Promise(r => setImmediate(r))
+    assert.equal(h.dispatched.length, 0, `11a (${label}): untagged background success ignored for C`)
+    h.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: identicalExp, refresh_id: refreshIdC } })
+    await new Promise(r => setImmediate(r))
+    await new Promise(r => setImmediate(r))
+    assert.equal(h.dispatched.length, 1, `11a (${label}): matching refresh_id dispatches strictly once`)
+    assert.equal(h.dispatched[0].requestId, refreshIdC, `11a (${label}): auth_refresh.refresh_id matches Resume control request_id`)
+    if (label === 'HTTP') {
+      assert.equal(h.fetchCalls.filter(c => c.url.includes('/api/v1/build-control')).length, 1)
+    } else {
+      assert.equal(h.sockets[0].sent.filter(f => f.type === 'build_control').length, 1)
+    }
+  }
+
+  // 11b. Stalled precheck >3s -> aborts GET signal, clears listener/guard, reports usage_unavailable ONCE, allows 2nd click -> 2 GETs, 1 final dispatch!
+  {
+    let precheckNum = 0
+    let firstSignal = null
+    let resolveStalledFirst
+    const h = await mountTimedWsHook({
+      env: ON_ENV,
+      precheckResponder: (_url, init) => {
+        precheckNum += 1
+        if (precheckNum === 1) {
+          firstSignal = init?.signal ?? null
+          return new Promise(r => { resolveStalledFirst = r })
+        }
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, checked: true }) })
+      },
+    })
+    h.clearLogs()
+    assert.equal(h.api.sendBuildControl('resume', 'build-corr'), 'checking')
+    await new Promise(r => setImmediate(r))
+    assert.ok(firstSignal, '11b: walletPrecheckAllows MUST pass abort signal to GET /api/wallet/precheck')
+    assert.equal(firstSignal.aborted, false, '11b: signal starts non-aborted')
+
+    // Advance past 3s fetchTimeout -> signal aborted, listener/guard cleared, usage_unavailable reported ONCE!
+    await h.advanceTimers(3100)
+    assert.equal(firstSignal.aborted, true, '11b: >3s stalled precheck aborts signal')
+    assert.equal(h.checkingState, false, '11b: checking clears on stalled precheck timeout')
+    assert.equal(h.refusedCallbacks.filter(c => c === 'usage_unavailable').length, 1, '11b: reports usage_unavailable strictly ONCE on timeout')
+    assert.equal(h.listeners.get('studio-quota-refusal')?.size ?? 0, 0, '11b: removes precheck refusal listener on timeout')
+
+    // Late resolution of stalled #1 MUST be suppressed (no duplicate refusal, no dispatch)!
+    resolveStalledFirst({ ok: true, status: 200, json: async () => ({ ok: true, checked: true }) })
+    await new Promise(r => setImmediate(r))
+    assert.equal(h.refusedCallbacks.length, 1, '11b: late resolution of timed-out precheck does not double-report')
+    assert.equal(h.dispatched.length, 0, '11b: late resolution does not dispatch')
+
+    // 2nd click now succeeds cleanly -> strictly 2 precheck GETs total & 1 final dispatch!
+    assert.equal(h.api.sendBuildControl('resume', 'build-corr'), 'checking')
+    await new Promise(r => setImmediate(r))
+    await new Promise(r => setImmediate(r))
+    const refresh2 = h.sockets[0].sent.find(f => f.type === 'auth_refresh')
+    assert.ok(refresh2?.payload?.refresh_id, '11b: 2nd click proceeds to auth_refresh')
+    h.sockets[0].deliver({ type: 'auth_refreshed', payload: { expires_at: nowSec + 900, refresh_id: refresh2.payload.refresh_id } })
+    await new Promise(r => setImmediate(r))
+    await new Promise(r => setImmediate(r))
+    assert.equal(h.fetchCalls.filter(c => c.url.startsWith('/api/wallet/precheck')).length, 2, '11b: strictly 2 precheck GETs')
+    assert.equal(h.dispatched.length, 1, '11b: strictly 1 final dispatch')
+  }
+
+  // 11c. Switch matrix for walletPrecheckAllows (strict alone, receipts alone, both ON, both OFF) x (500, unchecked 200, network failure)
+  {
+    const matrix = [
+      ['strict-only', { NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'true', NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'false' }, false],
+      ['receipts-only', { NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'false', NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'true' }, false],
+      ['both-ON', { NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'true', NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'true' }, false],
+      ['both-OFF', { NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'false', NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'false', NEXT_PUBLIC_STUDIO_QUOTA_SCREENS: 'true' }, true],
+    ]
+    const responses = [
+      ['500', async () => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }) })],
+      ['unchecked-200', async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) })],
+      ['network-throw', async () => { throw new Error('offline') }],
+    ]
+    for (const [envLabel, env, expected] of matrix) {
+      for (const [respLabel, fetcher] of responses) {
+        const announced = []
+        const win = { dispatchEvent: ev => { announced.push(ev.detail?.code); return true } }
+        class CE { constructor(t, init = {}) { this.type = t; this.detail = init.detail } }
+        const w = createWorld({ env, globals: { window: win, CustomEvent: CE } })
+        const u = w.load('lib/studio-billing-usage')
+        const allowed = await u.walletPrecheckAllows(fetcher)
+        assert.equal(allowed, expected, `11c (${envLabel} + ${respLabel}): expected allowed=${expected}`)
+        if (!expected) {
+          assert.ok(announced.includes('usage_unavailable'), `11c (${envLabel} + ${respLabel}): announces usage_unavailable`)
+        }
+      }
+    }
+    // Under receipts alone, 500 MUST NOT request ws-token or dispatch Resume in the real hook!
+    const hReceipts500 = await mountTimedWsHook({
+      env: { NEXT_PUBLIC_STUDIO_BUILD_QUOTA_STRICT_ENABLED: 'false', NEXT_PUBLIC_STUDIO_SERVER_TURN_RECEIPTS_ENABLED: 'true', NEXT_PUBLIC_STUDIO_STOP_CAPABILITY: 'true' },
+      precheckResponder: async () => ({ ok: false, status: 500, json: async () => ({ error: 'boom' }) }),
+    })
+    hReceipts500.clearLogs()
+    hReceipts500.api.sendBuildControl('resume', 'build-corr')
+    await new Promise(r => setImmediate(r))
+    await new Promise(r => setImmediate(r))
+    assert.equal(hReceipts500.fetchCalls.filter(c => c.url.startsWith('/api/director/ws-token')).length, 0, '11c receipts-only 500: ZERO ws-token requests')
+    assert.equal(hReceipts500.dispatched.length, 0, '11c receipts-only 500: ZERO Resume dispatches')
+    assert.equal(hReceipts500.checkingState, false, '11c receipts-only 500: checking clears on refusal')
+  }
+}
+
 async function main() {
   let passed = 0
   const run = async (label, fn) => {
@@ -3433,6 +4397,8 @@ async function main() {
     await run('7. CHIEF CA2-2525 §D Studio fixes (§D.1 0-token turns, §D.2 missing receipt escape, §D.3 old short IDs, §D.4 refusal notice & kept text, §D.5 studio-deck-import bq)', checkChiefCa22525SectionD)
     await run('8. CHIEF CA2-2529 §A.2 Continue/Resume refreshes bq via auth_refresh + waits for auth_refreshed on SAME socket (HTTP & WS, fail-closed, Pause/Stop immediate, OFF parity)', checkChiefCa22529SectionA2)
     await run('9. CHIEF CA2-2563 §B.2 Agent card Resume checking marker + locked Resume button until settle (v1 & v2, 0 error before refusal, unlocks on refusal, OFF parity)', checkChiefCa22563SectionB2)
+    await run('10. REPAIR-GEMINI-C L44-50: Pending Resume draft paths (chatCleanSendDirections & useStudioFlowControl)', checkRepairGeminiCDraftPaths)
+    await run('11. REPAIR-GEMINI-C L61-68: refresh_id correlation & abortable strict walletPrecheckAllows', checkRepairGeminiCRefreshIdAndAbortablePrecheck)
     console.log(`\nPASS — ${passed}/${passed} Piece 051 Studio checks passed`)
   } finally {
     releaseNetwork()

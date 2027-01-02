@@ -22,7 +22,7 @@ const cleanGitEnv = () =>
 const git = (...args) =>
   execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', env: cleanGitEnv(), maxBuffer: 64 * 1024 * 1024 })
 
-const CONFIRM_COPY = 'Delete this deck and end its public link? Stop any active build first.'
+const CONFIRM_COPY = 'Delete this deck? If it has a public link, the link stops working too.'
 const OWNER_A = 'user-alpha-058'
 const OWNER_EMAIL = 'alpha058@example.test'
 const OTHER_USER = 'user-other-058'
@@ -1181,12 +1181,65 @@ await check('7. UI unified confirmation, live-build Open deck + Stop, Stop from 
   assert.equal(sbStopCalls.length, 1)
   assert.deepEqual(plain(sbState.sessions.map((s) => s.id)), ['sb-closing'], 'Card disappears ONLY after terminal Stop + delete')
 
-  // Verify Dashboard source uses CONFIRM_COPY and renders Open deck & Stop on live build
+  // Verify Dashboard & Sidebar source use exact CA2-2566 §C CONFIRM_COPY when ON and preserve OFF text when OFF
   const dashSrc = read('app/(app)/dashboard/page.tsx')
   assert.ok(dashSrc.includes('CLOSE_DECK_CONFIRM_COPY'), 'Dashboard must use CLOSE_DECK_CONFIRM_COPY')
+  assert.ok(dashSrc.includes(CONFIRM_COPY), 'Dashboard fallback copy must match CHIEF CA2-2566 §C CONFIRM_COPY')
+  assert.ok(sidebarSrc.includes(CONFIRM_COPY), 'Sidebar fallback copy must match CHIEF CA2-2566 §C CONFIRM_COPY')
+  assert.ok(
+    dashSrc.includes('This removes the session and its presentation from your Decks library and session history.'),
+    'Dashboard OFF copy must remain preserved when NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED is OFF',
+  )
   assert.ok(dashSrc.includes('data-studio-deck-live-build'), 'Dashboard must render live-build card bar')
   assert.ok(dashSrc.includes('Open deck'), 'Dashboard must offer Open deck on live build')
   assert.ok(dashSrc.includes('data-studio-deck-stop'), 'Dashboard must offer Stop button on live build')
+
+  // Verify Sidebar with NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED OFF never renders 058 CONFIRM_COPY
+  const sbOffState = {}
+  let sbOffCursor = 0
+  const sbOffMod = loadModule('components/chat-history-sidebar.tsx', {
+    env: { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED: 'false' },
+    deps: {
+      react: {
+        useState(initial) {
+          const name = sidebarStateNames[sbOffCursor++]
+          if (!(name in sbOffState)) sbOffState[name] = typeof initial === 'function' ? initial() : initial
+          return [sbOffState[name], (v) => { sbOffState[name] = typeof v === 'function' ? v(sbOffState[name]) : v }]
+        },
+        useEffect() {},
+      },
+      'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+      'lucide-react': Object.fromEntries(['X', 'Plus', 'Search', 'CheckSquare', 'Trash2', 'Check', 'Loader2', 'MessageSquare'].map((n) => [n, n])),
+      '@/hooks/use-chat-sessions': {
+        CLOSE_DECK_CONFIRM_COPY: CONFIRM_COPY,
+        isCloseDeckUiEnabled: () => false,
+        useChatSessions: () => ({
+          loading: false,
+          loadSessions: async () => null,
+          deleteSession: async () => true,
+          closeSession: async () => { throw new Error('closeSession must not run OFF') },
+          stopAndCloseSession: async () => { throw new Error('stopAndCloseSession must not run OFF') },
+        }),
+      },
+      '@/hooks/use-auth': { useAuth: () => ({ user: { id: OWNER_A } }) },
+      '@/hooks/use-toast': { useToast: () => ({ toast() {} }) },
+      '@/hooks/use-session-cache': { sessionCacheKey: (o, i) => `${o}:${i}`, sessionMetadataCacheKey: (o, i) => `${o}:m:${i}` },
+      './session-list-item': { SessionListItem: 'SessionListItem' },
+      './ui/button': { Button: 'Button' },
+      './ui/input': { Input: 'Input' },
+      './ui/checkbox': { Checkbox: 'Checkbox' },
+      './delete-confirm-modal': { DeleteConfirmModal: 'DeleteConfirmModal' },
+      '@/lib/studio-create-word': { studioCreateLabel: (_u, o) => o },
+      './ui/alert-dialog': Object.fromEntries(['AlertDialog', 'AlertDialogAction', 'AlertDialogCancel', 'AlertDialogContent', 'AlertDialogDescription', 'AlertDialogFooter', 'AlertDialogHeader', 'AlertDialogTitle'].map((n) => [n, n])),
+      './studio-session-history.css': {},
+    },
+    globals: { sessionStorage: { removeItem() {} } },
+  })
+  sbOffCursor = 0
+  Object.assign(sbOffState, { sessions: sbSessions, totalSessionCount: 3, isSelectionMode: true, selectedIds: new Set(['sb-idle']), showBulkDeleteModal: true })
+  const sbOffTree = sbOffMod.ChatHistorySidebar(sbProps)
+  assert.equal(textOf(sbOffTree).includes(CONFIRM_COPY), false, 'Sidebar OFF must NOT show 058 CONFIRM_COPY')
+  assert.ok(nodes(sbOffTree).some((n) => n.type === 'DeleteConfirmModal'), 'Sidebar OFF keeps original DeleteConfirmModal')
 })
 
 // ===========================================================================

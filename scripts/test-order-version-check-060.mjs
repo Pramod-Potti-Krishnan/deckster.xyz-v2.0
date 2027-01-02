@@ -245,6 +245,9 @@ function createViewer060Harness({ viewerSource = readFile(VERSION_CHECK_060_VIEW
   let slidesToDelete = [1, 2]
   let isSlideMutationPending = false
   let pendingAddReq = null
+  const deleteVeilCalls = []
+  const notesV2Ops = []
+  let slidesModifiedByCrudFlag = false
 
   const fakeWindow = {
     addEventListener(type, fn) {
@@ -286,6 +289,25 @@ function createViewer060Harness({ viewerSource = readFile(VERSION_CHECK_060_VIEW
     SLIDE_OP_VIEWER_TIMEOUT_MS: 30000,
     STUDIO_SLIDE_OPS_VIA_VIEWER_ENABLED: true,
     STUDIO_INSERT_PERSIST_ENABLED: false,
+    STUDIO_SLIDE_DELETE_CANVAS_REFRESH_ENABLED: true,
+    STUDIO_SLIDE_COUNT_SYNC_ENABLED: false,
+    studioSlideDeleteRefresh: {
+      acknowledged: (arg) => { deleteVeilCalls.push(arg); return true },
+    },
+    notesV2BridgeRef: {
+      current: {
+        beginStructuralChange(kind) {
+          const rec = { kind, succeeded: 0, failed: [] }
+          notesV2Ops.push(rec)
+          return {
+            succeeded() { rec.succeeded += 1 },
+            failed(info) { if (rec.succeeded === 0) rec.failed.push(info) },
+          }
+        },
+      },
+    },
+    chatParityLayoutDone: { current: false },
+    setSelectedSlideIndices() {},
     LAYOUT_ELEMENT_COMMAND_TIMEOUTS: {},
     isSlideComposerTraceEnabled: () => false,
     scTrace() {},
@@ -323,7 +345,7 @@ function createViewer060Harness({ viewerSource = readFile(VERSION_CHECK_060_VIEW
     totalSlides,
     setCurrentSlide: (v) => { currentSlide = v },
     setTotalSlides: (v) => { totalSlides = v },
-    setSlidesModifiedByCrud() {},
+    setSlidesModifiedByCrud: (v) => { slidesModifiedByCrudFlag = Boolean(v) },
     setIsEditMode() {},
     onEditModeChangeRef: { current: null },
     studioShell: true,
@@ -436,6 +458,11 @@ function createViewer060Harness({ viewerSource = readFile(VERSION_CHECK_060_VIEW
     get mutationReleases() { return mutationReleases },
     get reportedOwnEdits() { return reportedOwnEdits },
     get nativeSnapshotSafetyRevision() { return nativeSnapshotSafetyRevision },
+    get isDeleting() { return isDeleting },
+    get showDeleteDialog() { return showDeleteDialog },
+    get deleteVeilCalls() { return deleteVeilCalls },
+    get notesV2Ops() { return notesV2Ops },
+    get slidesModifiedByCrud() { return slidesModifiedByCrudFlag },
     dispatchIframeMessage,
     cleanup() {
       mod.exports.api.unmount?.()
@@ -1660,6 +1687,277 @@ await check('all 12 permutations of stripBuildGuard054Later, stripVersionCheck06
   const altered055 = joinedViewer.replace(marker055, 'const STUDIO_NOTES_SAVE_V2_ENABLED /*DRIFT055*/')
   assert.throws(() => stripVersionCheck060Later(VERSION_CHECK_060_VIEWER, altered055), '055 altered hunk must throw in stripVersionCheck060Later')
   assert.throws(() => stripJoinStudio3(VERSION_CHECK_060_VIEWER, altered055), '055 altered hunk must throw in stripJoinStudio3')
+})
+
+// ============================================================================
+// 8. CA2-2564 §D.2 / REPAIR-GEMINI-C: pendingDraftRetained: true on structural success & restore
+// ============================================================================
+console.log('8. CA2-2564 §D.2 pendingDraftRetained: true structural & restore handling')
+
+await check('CA2-2564 §D.2: trusted matching structural success with pendingDraftRetained: true acknowledges commit once, finishes pending control, surfaces copy/reload warning, zero reload/navigation/retry, accepts explicit confirmed reload', async () => {
+  // 8a. Structural handlers in presentation-viewer.tsx (deleteSlides, duplicateSlide, reorderSlides, changeSlideLayout, slide-op via viewer)
+  const structuralCases = [
+    ['deleteSlides', (h) => h.api.handleConfirmDelete(), 'deleteSlides', { deleted_count: 2, remaining_slide_count: 2 }, true],
+    ['duplicateSlide', (h) => h.api.handleDuplicateSlide(0), 'duplicateSlide', { new_slide_index: 1, slide_count: 5 }, true],
+    ['reorderSlides', (h) => h.api.handleReorderSlides(0, 2), 'reorderSlides', {}, true],
+    ['changeSlideLayout', (h) => h.api.handleChangeLayout(0, 'C2'), 'changeSlideLayout', {}, false],
+    ['slideOp:deleteSlides', (h) => h.api.handleSendElementCommand('deleteSlides', { indices: [1] }), 'deleteSlides', { remaining_slide_count: 3 }, true],
+  ]
+
+  for (const [label, trigger, action, extra, hasNotesOp] of structuralCases) {
+    const h = createViewer060Harness()
+    const startSlide = h.currentSlide
+    const p = trigger(h)
+    await settle(4)
+    assert.equal(h.postedMessages.length, 1, `${label}: 1 command sent`)
+    const sent = h.postedMessages[0].payload
+
+    // Untrusted origin & mismatched requestId with pendingDraftRetained: true MUST be ignored!
+    h.dispatchIframeMessage(
+      { action, requestId: sent.requestId, success: true, committed: true, reloadSuppressed: true, pendingDraftRetained: true, ...extra },
+      { origin: 'https://evil.example', source: h.contentWindow },
+    )
+    h.dispatchIframeMessage(
+      { action, requestId: 'wrong-req-id', success: true, committed: true, reloadSuppressed: true, pendingDraftRetained: true, ...extra },
+    )
+    await settle(2)
+    assert.equal(h.toasts.length, 0, `${label}: untrusted/mismatched pendingDraftRetained reply must not alert`)
+    assert.equal(h.noticeStack.hook.notice, null, `${label}: untrusted/mismatched pendingDraftRetained reply must not raise notice`)
+
+    // Now deliver the trusted matching reply with pendingDraftRetained: true
+    h.dispatchIframeMessage({
+      action,
+      requestId: sent.requestId,
+      success: true,
+      committed: true,
+      reloadSuppressed: true,
+      pendingDraftRetained: true,
+      ...extra,
+    })
+    await p
+    await settle(4)
+
+    assert.equal(h.postedMessages.length, 1, `${label}: zero duplicate retry commands`)
+    assert.equal(h.currentSlide, startSlide, `${label}: must NOT navigate while draft retained`)
+    assert.equal(h.iframeRefreshes, 0, `${label}: must NOT replace iframe`)
+    assert.equal(h.deleteVeilCalls.length, 0, `${label}: must NOT cover canvas with auto-reload veil`)
+    assert.equal(h.noticeStack.reloads, 0, `${label}: zero automatic reloads`)
+    assert.equal(h.saveStatus, 'error', `${label}: retains draft protection (saveStatus=error)`)
+    assert.equal(h.nativeSnapshotDirtyRef.current, true, `${label}: marks native snapshot dirty`)
+    assert.equal(h.toasts.length, 1, `${label}: strictly 1 alert toast`)
+    assert.equal(h.toasts[0].title, 'This deck was updated', `${label}: exact conflict alert title`)
+    assert.equal(h.toasts[0].description, CHIEF_CONFLICT_NOTICE, `${label}: exact CHIEF copy/reload warning`)
+    assert.ok(h.noticeStack.hook.notice, `${label}: Reload deck notice active`)
+    if (label === 'deleteSlides') {
+      assert.equal(h.isDeleting, false, `${label}: finishes pending delete control`)
+      assert.equal(h.showDeleteDialog, false, `${label}: closes delete dialog`)
+      assert.equal(h.mutationReleases, 1, `${label}: releases mutation lock`)
+    } else if (label !== 'slideOp:deleteSlides') {
+      assert.equal(h.mutationReleases, 1, `${label}: releases mutation lock`)
+    }
+    if (hasNotesOp) {
+      assert.equal(h.notesV2Ops.length, 1, `${label}: 1 notesV2 structural op`)
+      assert.equal(h.notesV2Ops[0].succeeded, 1, `${label}: acknowledges commit once`)
+      assert.equal(h.notesV2Ops[0].failed.length, 0, `${label}: does not mark committed op failed`)
+    }
+
+    // Explicit confirmed reload after copying: first click asks confirmation, confirm executes reload!
+    h.noticeStack.findPart('reload').props.onClick()
+    h.noticeStack.root.flush()
+    assert.equal(h.noticeStack.reloads, 0, `${label}: first Reload click asks confirmation before dropping draft`)
+    h.noticeStack.findPart('confirm-reload').props.onClick()
+    h.noticeStack.root.flush()
+    assert.equal(h.noticeStack.reloads, 1, `${label}: explicit confirmed reload succeeds after copying`)
+    h.cleanup()
+  }
+
+  // 8b. Control: ordinary structural success (no pendingDraftRetained) & 500 error stay unchanged
+  {
+    const hOk = createViewer060Harness()
+    const pOk = hOk.api.handleConfirmDelete()
+    await settle(4)
+    const sent = hOk.postedMessages[0].payload
+    hOk.dispatchIframeMessage({ action: 'deleteSlides', requestId: sent.requestId, success: true, deleted_count: 2, remaining_slide_count: 2 })
+    await pOk
+    await settle(4)
+    assert.equal(hOk.deleteVeilCalls.length, 1, 'ordinary deleteSlides keeps auto-reload veil')
+    assert.equal(hOk.toasts[0].title, 'Slides Deleted', 'ordinary deleteSlides keeps normal success toast')
+    assert.equal(hOk.noticeStack.hook.notice, null, 'ordinary deleteSlides raises no conflict warning')
+    hOk.cleanup()
+
+    const hErr = createViewer060Harness()
+    const pErr = hErr.api.handleConfirmDelete()
+    await settle(4)
+    const sentErr = hErr.postedMessages[0].payload
+    hErr.dispatchIframeMessage({ action: 'deleteSlides', requestId: sentErr.requestId, success: false, status: 500, error: 'Server error 500' })
+    await pErr
+    await settle(4)
+    assert.equal(hErr.toasts[0].title, 'Error', 'ordinary 500 keeps normal Error toast')
+    assert.equal(hErr.noticeStack.hook.notice, null, 'ordinary 500 raises no conflict notice')
+    hErr.cleanup()
+  }
+
+  // 8c. Restore path (lib/studio-version-history-v2.ts + components/version-history-panel-v2.tsx)
+  {
+    const noticeStack = createNoticeStack(UAT_ON_ENV)
+    const vhVeilCalls = []
+    const vhDeckChanges = []
+    const vhWinListeners = new Set()
+    const vhWindow = {
+      addEventListener(type, fn) { if (type === 'message') vhWinListeners.add(fn) },
+      removeEventListener(type, fn) { if (type === 'message') vhWinListeners.delete(fn) },
+      document: { activeElement: null },
+    }
+    const vhLoader = createModuleLoader({
+      root: repo,
+      globals: {
+        window: vhWindow,
+        document: vhWindow.document,
+        process: { env: { ...UAT_ON_ENV, NEXT_PUBLIC_STUDIO_VERSION_HISTORY_V2: 'true' } },
+        console: { log() {}, warn() {}, error() {} },
+        setTimeout: (fn, ms) => { const id = setTimeout(fn, ms); id.unref?.(); return id },
+        clearTimeout,
+        URL,
+      },
+      stubs: {
+        react: React,
+        'lucide-react': new Proxy({}, { get: (_t, name) => (props) => React.createElement('svg', { 'data-icon': String(name), ...props }) }),
+        '@/lib/utils': { cn: (...p) => p.filter(Boolean).join(' ') },
+        '@/lib/studio-deck-changed-notice': { reportDeckChange: (k) => vhDeckChanges.push(k) },
+        '@/lib/studio-slide-delete-refresh': {
+          STUDIO_SLIDE_DELETE_CANVAS_REFRESH_ENABLED: true,
+          studioSlideDeleteRefresh: { acknowledged: (arg) => { vhVeilCalls.push(arg); return true } },
+        },
+      },
+    })
+    const vhLib = vhLoader.load('lib/studio-version-history-v2.ts')
+    const { VersionHistoryPanelV2 } = vhLoader.load('components/version-history-panel-v2.tsx')
+
+    // Direct lib contract: restoreResultFromAck + restoreVersionSafely propagate pendingDraftRetained: true
+    const ackOut = await vhLib.restoreResultFromAck(Promise.resolve({ success: true, committed: true, reloadSuppressed: true, pendingDraftRetained: true }))
+    assert.equal(ackOut.ok, true, 'restoreResultFromAck returns ok: true')
+    assert.equal(ackOut.pendingDraftRetained, true, 'restoreResultFromAck preserves pendingDraftRetained: true')
+
+    const safeOut = await vhLib.restoreVersionSafely({
+      versionId: 'v_1',
+      saveCurrent: async () => ({ ok: true }),
+      sendRestore: async () => ackOut,
+    })
+    assert.equal(safeOut.ok, true)
+    assert.equal(safeOut.pendingDraftRetained, true, 'restoreVersionSafely propagates pendingDraftRetained: true')
+
+    // Subscribe viewer conflict bridge to onRestoreDraftRetained
+    assert.equal(typeof vhLib.onRestoreDraftRetained, 'function', 'lib/studio-version-history-v2.ts exports onRestoreDraftRetained')
+    let viewerBridgeFired = 0
+    const unsubBridge = vhLib.onRestoreDraftRetained(() => {
+      viewerBridgeFired += 1
+      noticeStack.noticeLib.reportViewerDeckState({ presentationId: 'deck-060', slideCount: 4, unsaved: true })
+      noticeStack.refusedLib.reportDeckSaveRefused()
+      noticeStack.root.flush()
+    })
+
+    // Mounted real VersionHistoryPanelV2: restore -> Layout replies success + pendingDraftRetained: true
+    const posted = []
+    const iframeListeners = new Set()
+    const contentWindow = {
+      postMessage(msg, targetOrigin) {
+        posted.push({ msg, targetOrigin })
+        if (msg.action === 'getVersionHistory') {
+          queueMicrotask(() => {
+            const ev = {
+              origin: VIEWER_ORIGIN,
+              source: contentWindow,
+              data: {
+                action: 'getVersionHistory',
+                requestId: msg.requestId,
+                success: true,
+                currentVersionId: 'v_2',
+                versions: [
+                  { version_id: 'v_2', created_at: '2027-01-02T07:00:00Z', created_by: 'user', change_summary: 'Latest' },
+                  { version_id: 'v_1', created_at: '2027-01-02T06:00:00Z', created_by: 'user', change_summary: 'Older' },
+                ],
+              },
+            }
+            for (const fn of Array.from(vhWinListeners)) fn(ev)
+          })
+        } else if (msg.action === 'forceSave') {
+          queueMicrotask(() => {
+            for (const fn of Array.from(vhWinListeners)) {
+              fn({ origin: VIEWER_ORIGIN, source: contentWindow, data: { action: 'forceSave', requestId: msg.requestId, success: true } })
+              fn({ origin: VIEWER_ORIGIN, source: contentWindow, data: { type: 'saveStatusChanged', status: 'saved', hasPendingChanges: false } })
+            }
+          })
+        } else if (msg.action === 'restoreVersion') {
+          queueMicrotask(() => {
+            for (const fn of Array.from(vhWinListeners)) {
+              fn({
+                origin: VIEWER_ORIGIN,
+                source: contentWindow,
+                data: {
+                  action: 'restoreVersion',
+                  requestId: msg.requestId,
+                  success: true,
+                  committed: true,
+                  reloadSuppressed: true,
+                  pendingDraftRetained: true,
+                },
+              })
+            }
+          })
+        }
+      },
+    }
+    const iframe = {
+      src: `${VIEWER_ORIGIN}/p/deck-060`,
+      contentWindow,
+      addEventListener(_t, fn) { iframeListeners.add(fn) },
+      removeEventListener(_t, fn) { iframeListeners.delete(fn) },
+      getAttribute(a) { return a === 'src' ? this.src : null },
+    }
+    const root = new Root()
+    root.setElement(React.createElement(VersionHistoryPanelV2, {
+      isOpen: true,
+      onClose: () => {},
+      iframeRef: { current: iframe },
+      viewerOrigin: VIEWER_ORIGIN,
+      deckKey: `${VIEWER_ORIGIN}/p/deck-060`,
+      studio: true,
+    }))
+    root.flush()
+    await settle(6)
+    root.flush()
+
+    // Click Restore on v_1 then confirm
+    const restoreBtn = hostNodes(root.tree).find((n) => n.type === 'button' && textOf(n).includes('Restore'))
+    assert.ok(restoreBtn, 'restore path: Restore button rendered for older version')
+    restoreBtn.props.onClick()
+    root.flush()
+    const confirmBtn = hostNodes(root.tree).find((n) => n.type === 'button' && textOf(n).trim() === 'Restore this version')
+    assert.ok(confirmBtn, 'restore path: confirmation button rendered')
+    confirmBtn.props.onClick()
+    await settle(10)
+    root.flush()
+
+    const restoreMsgs = posted.filter((p) => p.msg.action === 'restoreVersion')
+    assert.equal(restoreMsgs.length, 1, 'restore path: strictly 1 restoreVersion sent (no retry)')
+    assert.equal(vhDeckChanges.length, 1, 'restore path: commit acknowledged once')
+    assert.equal(vhVeilCalls.length, 0, 'restore path: zero auto-reload veil on pendingDraftRetained')
+    assert.equal(viewerBridgeFired, 1, 'restore path: viewer copy/reload warning triggered once')
+    assert.equal(noticeStack.reloads, 0, 'restore path: zero automatic reloads')
+    assert.match(textOf(root.tree), /Another change updated this deck\. Your last change isn't saved yet\. Copy your text, then reload the deck\./, 'restore path: panel surfaces exact copy/reload warning')
+    assert.doesNotMatch(textOf(root.tree), /reloading onto it/i, 'restore path: does not claim auto-reloading')
+    assert.ok(noticeStack.hook.notice, 'restore path: Reload deck banner active')
+    noticeStack.findPart('reload').props.onClick()
+    noticeStack.root.flush()
+    assert.equal(noticeStack.reloads, 0, 'restore path: Reload deck asks confirmation first')
+    noticeStack.findPart('confirm-reload').props.onClick()
+    noticeStack.root.flush()
+    assert.equal(noticeStack.reloads, 1, 'restore path: explicit confirmed reload works after copying')
+
+    unsubBridge()
+    root.unmount()
+    noticeStack.cleanup()
+  }
 })
 
 releaseNetwork()
