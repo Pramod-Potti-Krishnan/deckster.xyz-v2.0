@@ -111,6 +111,8 @@ export interface SlideThumbnail {
   thumbnailLag?: 'content' | 'theme' // NEXT_PUBLIC_STUDIO_THUMBNAIL_LAST_GOOD: set only when `thumbnailUrl` is the slide's last good preview and not a fresh one; the card adds a "may lag" cue (content: edits since the capture, theme: a new deck theme)
   /** RAIL-SLIDES-1-MIDBUILD: set only on the inert rows the viewer adds while a build fills the deck (NEXT_PUBLIC_STUDIO_RAIL_BUILD_COUNT). */
   buildPlaceholder?: RailBuildPlaceholder // RAIL-SLIDES-1-MIDBUILD
+  /** Piece 063 (NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED): per-thumbnail eligibility for Change Layout (untouched session manual blank only). */
+  canChangeLayout?: boolean
 }
 
 export interface SlideComposeThumbnailJob {
@@ -290,8 +292,9 @@ export function SlideThumbnailStrip({
     return null
   }
 
+  const safeSlideMenuEnabled = process.env.NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED === 'true'
   const isVertical = orientation === 'vertical'
-  const hasCrudActions = onDuplicateSlide || onDeleteSlide || onChangeLayout || onReorderSlides
+  const hasCrudActions = onDuplicateSlide || onDeleteSlide || onChangeLayout || onReorderSlides || (safeSlideMenuEnabled && Boolean(onRefineSlide))
 
   const composeInsertJobs = composeJobs.filter(job => job.kind !== 'refine')
   const orderedItems = buildSlideComposeVisualOrder(slides, composeInsertJobs)
@@ -503,12 +506,14 @@ export function SlideThumbnailStrip({
       slidesTotal,
       isItemProcessing,
       selectedCount: selectedSlides.length,
+      ...(safeSlideMenuEnabled ? { canChangeLayout: slide.canChangeLayout === true } : {}),
       can: {
         duplicate: Boolean(onDuplicateSlide),
         changeLayout: Boolean(onChangeLayout),
         reorder: Boolean(onReorderSlides),
         deleteOne: Boolean(onDeleteSlide) && slidesTotal > 1,
         deleteMulti: Boolean(onDeleteSlides),
+        ...(safeSlideMenuEnabled ? { refine: canRefine } : {}),
       },
     })
     const renderMenuItems = (C: {
@@ -544,6 +549,23 @@ export function SlideThumbnailStrip({
               ))}
             </C.SubContent>
           </C.Sub>
+        )}
+        {menuModel.refine && (
+          <C.Item
+            onSelect={() => {
+              if (isRefineDisabled) return
+              onRefineSlide?.({
+                slide_id: slide.slideId ?? null,
+                slide_index: slideIndex,
+                title: baseTitle,
+              })
+            }}
+            disabled={menuModel.refine.disabled || isRefineDisabled}
+            data-thumbnail-action="refine"
+          >
+            <Wand2 className="mr-2 h-4 w-4" />
+            Refine slide
+          </C.Item>
         )}
         {(menuModel.moveUp || menuModel.moveDown) && <C.Separator />}
         {menuModel.moveUp && (

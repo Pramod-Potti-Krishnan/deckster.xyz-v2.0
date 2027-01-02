@@ -85,11 +85,18 @@ export const ADD_SLIDE_V2_ENABLE_ALL = 'all'
  * stage 2); `rawDisabled` hides more and wins over `rawEnabled`. Unknown ids are ignored, so a typo never shows or
  * hides anything by accident, and unset, blank or "none" behave like an empty list.
  */
+/** Piece 063 (NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED): forced styles hidden via the existing disabled-options list so Auto reads the request. */
+export const SAFE_SLIDE_MENU_ADD_SLIDE_V2_DISABLED_OPTIONS = 'diagram,chart,infographic'
+
 export function resolveAddSlideV2Options(
   rawDisabled: string | undefined | null,
   rawEnabled?: string | undefined | null,
+  safeSlideMenuEnabled: boolean = false,
 ): ReadonlySet<string> {
-  const disabled = parseAddSlideV2OptionList(rawDisabled)
+  const effectiveDisabled = safeSlideMenuEnabled
+    ? [rawDisabled, SAFE_SLIDE_MENU_ADD_SLIDE_V2_DISABLED_OPTIONS].filter(Boolean).join(',')
+    : rawDisabled
+  const disabled = parseAddSlideV2OptionList(effectiveDisabled)
   const enabled = parseAddSlideV2OptionList(rawEnabled)
   const enableAllStage2 = enabled.has(ADD_SLIDE_V2_ENABLE_ALL)
   return new Set(
@@ -107,6 +114,7 @@ export function resolveAddSlideV2Options(
 export const ADD_SLIDE_V2_OPTIONS: ReadonlySet<string> = resolveAddSlideV2Options(
   process.env.NEXT_PUBLIC_STUDIO_ADD_SLIDE_V2_DISABLED_OPTIONS,
   process.env.NEXT_PUBLIC_STUDIO_ADD_SLIDE_V2_ENABLED_OPTIONS,
+  process.env.NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED === 'true',
 )
 
 export interface AddSlideV2Option<T extends string> {

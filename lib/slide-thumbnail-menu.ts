@@ -5,6 +5,7 @@
 export interface SlideThumbnailMenuModel {
   duplicate: { disabled: boolean } | null
   changeLayout: { disabled: boolean } | null
+  refine?: { disabled: boolean } | null
   moveUp: { disabled: boolean } | null
   moveDown: { disabled: boolean } | null
   delete: { label: string; multi: boolean; disabled: boolean } | null
@@ -15,19 +16,24 @@ export function getSlideMenuActions(args: {
   slidesTotal: number
   isItemProcessing: boolean
   selectedCount: number
+  canChangeLayout?: boolean
   can: {
     duplicate: boolean
     changeLayout: boolean
     reorder: boolean
     deleteOne: boolean
     deleteMulti: boolean
+    refine?: boolean
   }
 }): SlideThumbnailMenuModel {
-  const { realSlideNumber, slidesTotal, isItemProcessing, selectedCount, can } = args
+  const { realSlideNumber, slidesTotal, isItemProcessing, selectedCount, canChangeLayout, can } = args
   const multi = selectedCount > 1 && can.deleteMulti
+  const allowChangeLayout = can.changeLayout && canChangeLayout !== false
+  const refine = !allowChangeLayout && can.refine ? { disabled: isItemProcessing } : undefined
   return {
     duplicate: can.duplicate ? { disabled: isItemProcessing } : null,
-    changeLayout: can.changeLayout ? { disabled: isItemProcessing } : null,
+    changeLayout: allowChangeLayout ? { disabled: isItemProcessing } : null,
+    ...(refine !== undefined ? { refine } : {}),
     moveUp: can.reorder
       ? { disabled: isItemProcessing || realSlideNumber <= 1 }
       : null,
@@ -52,6 +58,6 @@ export function getSlideMenuActions(args: {
 
 export function slideMenuHasAnyAction(model: SlideThumbnailMenuModel): boolean {
   return Boolean(
-    model.duplicate || model.changeLayout || model.moveUp || model.moveDown || model.delete,
+    model.duplicate || model.changeLayout || model.refine || model.moveUp || model.moveDown || model.delete,
   )
 }

@@ -35,6 +35,7 @@ import {
   Pencil,
   Settings,
   Palette,
+  Paintbrush,
   TrendingUp,
   Sparkles,
   LayoutTemplate,
@@ -718,6 +719,33 @@ function waitForViewerSettle(delayMs: number): Promise<void> {
   return new Promise(resolve => window.setTimeout(resolve, delayMs))
 }
 
+function isSafeBlankSlideLayout(layout: string | null | undefined): boolean {
+  if (typeof layout !== 'string') return false
+  const normalized = layout.trim().toLowerCase()
+  return normalized === 'b1' || normalized === 'b1-blank'
+}
+
+function extractAddedSlideId(result: unknown): string | null {
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return null
+  const r = result as Record<string, unknown>
+  const data = r.data && typeof r.data === 'object' && !Array.isArray(r.data) ? (r.data as Record<string, unknown>) : null
+  const slide = r.slide && typeof r.slide === 'object' && !Array.isArray(r.slide) ? (r.slide as Record<string, unknown>) : null
+  const dataSlide = data?.slide && typeof data.slide === 'object' && !Array.isArray(data.slide) ? (data.slide as Record<string, unknown>) : null
+  const raw = r.slide_id ?? r.slideId ?? data?.slide_id ?? data?.slideId ?? slide?.slide_id ?? slide?.slideId ?? dataSlide?.slide_id ?? dataSlide?.slideId
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null
+}
+
+function isSessionBlankSlideEligibleForLayoutChange(
+  slide: Pick<SlideThumbnail, 'slideId' | 'layout'> | null | undefined,
+  trackedIds: ReadonlySet<string>,
+): boolean {
+  if (!slide) return false
+  const id = typeof slide.slideId === 'string' ? slide.slideId.trim() : ''
+  if (!id || !trackedIds.has(id)) return false
+  if (slide.layout && !isSafeBlankSlideLayout(slide.layout)) return false
+  return true
+}
+
 export interface StudioPartialNativeReadback {
   readonly presentationId: string
   readonly presentationUrl: string
@@ -952,6 +980,44 @@ export function PresentationViewer({
   const [selectedSlideIndices, setSelectedSlideIndices] = useState<number[]>([])
   // Track when CRUD operations have modified slides (invalidates stale slideStructure)
   const [slidesModifiedByCrud, setSlidesModifiedByCrud] = useState(false)
+  // Piece 063 (NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED): track slide IDs created by manual blank creation in THIS session only; clear on edit or reload.
+  const safeSlideMenuEnabled = process.env.NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED === 'true'
+  const [sessionManualBlankSlideIds, setSessionManualBlankSlideIds] = useState<string[]>([])
+  const sessionManualBlankSlideIdsRef = useRef<Set<string>>(new Set())
+  const slideThumbnailsRef = useRef<SlideThumbnail[]>([])
+  const recordSessionManualBlankSlideId = useCallback((slideId: string | null | undefined) => {
+    if (!safeSlideMenuEnabled) return
+    const id = typeof slideId === 'string' ? slideId.trim() : ''
+    if (!id || sessionManualBlankSlideIdsRef.current.has(id)) return
+    sessionManualBlankSlideIdsRef.current.add(id)
+    setSessionManualBlankSlideIds(Array.from(sessionManualBlankSlideIdsRef.current))
+  }, [safeSlideMenuEnabled])
+  const clearSessionManualBlankSlideId = useCallback((slideId?: string | null) => {
+    if (!safeSlideMenuEnabled) return
+    const id = typeof slideId === 'string' ? slideId.trim() : ''
+    if (id) {
+      if (!sessionManualBlankSlideIdsRef.current.delete(id)) return
+      setSessionManualBlankSlideIds(Array.from(sessionManualBlankSlideIdsRef.current))
+      return
+    }
+    if (sessionManualBlankSlideIdsRef.current.size === 0) return
+    sessionManualBlankSlideIdsRef.current.clear()
+    setSessionManualBlankSlideIds([])
+  }, [safeSlideMenuEnabled])
+  const clearCurrentSessionManualBlankSlide = useCallback((slideIndexOverride?: number | null) => {
+    if (!safeSlideMenuEnabled || sessionManualBlankSlideIdsRef.current.size === 0) return
+    const idx = typeof slideIndexOverride === 'number' && slideIndexOverride >= 0
+      ? slideIndexOverride
+      : Math.max(0, snapshotCurrentSlideRef.current - 1)
+    const id = slideThumbnailsRef.current[idx]?.slideId
+    clearSessionManualBlankSlideId(id || null)
+  }, [safeSlideMenuEnabled, clearSessionManualBlankSlideId])
+  const recordSessionManualBlankSlideIdRef = useRef(recordSessionManualBlankSlideId)
+  recordSessionManualBlankSlideIdRef.current = recordSessionManualBlankSlideId
+  const clearSessionManualBlankSlideIdRef = useRef(clearSessionManualBlankSlideId)
+  clearSessionManualBlankSlideIdRef.current = clearSessionManualBlankSlideId
+  const clearCurrentSessionManualBlankSlideRef = useRef(clearCurrentSessionManualBlankSlide)
+  clearCurrentSessionManualBlankSlideRef.current = clearCurrentSessionManualBlankSlide
   // NEXT_PUBLIC_STUDIO_SESSION_HYGIENE: every manual slide mutation (add, duplicate, delete, reorder) raises the flag above, so
   // its false -> true edge is the one place that sees them all. No prop (flag off) = no call.
   const onUserDeckEditRef = useRef(onUserDeckEdit)
@@ -1616,6 +1682,7 @@ export function PresentationViewer({
       return
     }
     debugLog('✅ Iframe loaded and ready')
+    if (safeSlideMenuEnabled) clearSessionManualBlankSlideIdRef.current()
     loadedUrl = approvedIframeNavigationUrl // LAYOUT-TICKET-READY (PL-62): what readiness and the native frame's source compare is the approved URL, not the ticketed src
     if (studioShell) {
       // Even an identical URL is a fresh native frame lifetime.
@@ -1734,6 +1801,26 @@ export function PresentationViewer({
 
   // RAIL-SLIDES-1-MIDBUILD: while a build fills the deck the rail keeps the plan's count (inert rows after the frame's real ones); null with the flag off or no running build.
   const railBuildRows = useMemo(() => railBuildPlan ? railBuildPlaceholders({ rows: slideThumbnails.length, plan: railBuildPlan, thumbnailUrlsBySlide }) : null, [railBuildPlan, slideThumbnails.length, thumbnailUrlsBySlide]) // RAIL-SLIDES-1-MIDBUILD
+  slideThumbnailsRef.current = slideThumbnails
+  useEffect(() => {
+    if (!safeSlideMenuEnabled) return
+    clearSessionManualBlankSlideId()
+  }, [safeSlideMenuEnabled, approvedIframeNavigationUrl, presentationId, sessionId, activeVersion, clearSessionManualBlankSlideId])
+  useEffect(() => {
+    if (!safeSlideMenuEnabled || sessionManualBlankSlideIdsRef.current.size === 0) return
+    for (const job of composeJobs) {
+      if (job.targetSlideId) clearSessionManualBlankSlideId(job.targetSlideId)
+      else if (typeof job.targetLayoutIndex === 'number') clearCurrentSessionManualBlankSlide(job.targetLayoutIndex)
+    }
+  }, [safeSlideMenuEnabled, composeJobs, clearSessionManualBlankSlideId, clearCurrentSessionManualBlankSlide])
+  const safeSlideMenuThumbnails = useMemo<SlideThumbnail[]>(() => {
+    if (!safeSlideMenuEnabled) return slideThumbnails
+    const tracked = new Set(sessionManualBlankSlideIds)
+    return slideThumbnails.map((slide) => ({
+      ...slide,
+      canChangeLayout: isSessionBlankSlideEligibleForLayoutChange(slide, tracked),
+    }))
+  }, [safeSlideMenuEnabled, slideThumbnails, sessionManualBlankSlideIds])
   // Define handlers FIRST (before effects that use them)
   const handleNextSlide = useCallback(async () => {
     debugLog('🔘 Next button clicked!')
@@ -2558,6 +2645,8 @@ export function PresentationViewer({
           : totalSlides + 1
         const newSlideNumber = newSlideIndex + 1
         committedSlideNumber = newSlideNumber
+        const addedBlankSlideId = typeof recordSessionManualBlankSlideIdRef !== 'undefined' && isSafeBlankSlideLayout(layoutId) ? extractAddedSlideId(result) : null
+        if (addedBlankSlideId) recordSessionManualBlankSlideIdRef.current(addedBlankSlideId)
 
         if (studioShell && capturedNativeRevision === thumbnailNativeRevisionRef.current) {
           // Do not display old-index images while the post-ACK identity read waits.
@@ -2598,6 +2687,9 @@ export function PresentationViewer({
                 const rows = remapStudioSlideThumbnailRows(provenRows, plan).map((row, index) => ({
                   ...row, slideId: order.slideIds[index],
                 })) as SlideThumbnail[]
+                if (!addedBlankSlideId && typeof recordSessionManualBlankSlideIdRef !== 'undefined' && isSafeBlankSlideLayout(layoutId) && order.slideIds[newSlideIndex]) {
+                  recordSessionManualBlankSlideIdRef.current(order.slideIds[newSlideIndex])
+                }
                 thumbnailNativeRevisionRef.current += 1
                 const nativeRevision = thumbnailNativeRevisionRef.current
                 setStudioCanonicalThumbnails(previous => isCurrentSlideMutation()
@@ -2940,6 +3032,16 @@ export function PresentationViewer({
 
   // Change slide layout handler
   const handleChangeLayout = useCallback(async (slideIndex: number, newLayout: SlideLayoutType) => {
+    const safeSlideMenuActive = typeof safeSlideMenuEnabled !== 'undefined' && safeSlideMenuEnabled
+    const targetSlide = safeSlideMenuActive && typeof slideThumbnailsRef !== 'undefined' ? slideThumbnailsRef.current[slideIndex] : undefined
+    const targetSlideId = typeof targetSlide?.slideId === 'string' ? targetSlide.slideId.trim() : null
+    if (safeSlideMenuActive && !isSessionBlankSlideEligibleForLayoutChange(targetSlide, sessionManualBlankSlideIdsRef.current)) {
+      toast({
+        title: 'Refine slide',
+        description: 'Layout change is only allowed on an empty blank slide; use Refine or create a new slide',
+      })
+      return
+    }
     const mutation = beginStudioNativeSlideMutation('layout change')
     if (!mutation) return
     const invalidateThumbnails = captureThumbnailInvalidation()
@@ -2953,6 +3055,7 @@ export function PresentationViewer({
       if (!mutation.isCurrent()) { mutation.reportUnconfirmed('layout change'); return }
 
       if (result.success) {
+        if (safeSlideMenuActive) clearSessionManualBlankSlideId(targetSlideId)
         invalidateThumbnails()
         if (!mutation.isCurrent()) { mutation.reportUnconfirmed('layout change'); return }
         chatParityLayoutDone.current = true // CHAT-PARITY-VIEWER
@@ -3405,6 +3508,7 @@ export function PresentationViewer({
     }
 
     try {
+      if (typeof clearCurrentSessionManualBlankSlideRef !== 'undefined') clearCurrentSessionManualBlankSlideRef.current(currentSlide - 1)
       const result = await sendCommand(iframeRef.current!, 'insertTextBox', {
         componentType: 'TEXT_BOX',
         slideIndex: currentSlide - 1, // Convert to 0-based
@@ -3501,6 +3605,7 @@ export function PresentationViewer({
     }
 
     if (studioShell) viewerInteractionIntentRef.current += 1
+    if (typeof clearCurrentSessionManualBlankSlideRef !== 'undefined') clearCurrentSessionManualBlankSlideRef.current(slideIndex)
     try {
       const result = await sendCommand(iframeRef.current, 'updateSectionContent', {
         slideIndex,
@@ -3533,6 +3638,7 @@ export function PresentationViewer({
       throw new Error('Iframe not ready')
     }
     if (studioShell) viewerInteractionIntentRef.current += 1
+    if (typeof clearCurrentSessionManualBlankSlideRef !== 'undefined') clearCurrentSessionManualBlankSlideRef.current(typeof params?.slideIndex === 'number' ? params.slideIndex : null)
     return sendCommand(iframeRef.current, action, params)
   }, [studioShell])
 
@@ -3540,6 +3646,7 @@ export function PresentationViewer({
   const triggerIframeRefresh = useCallback(() => {
     if (!iframeRef.current) return
     if (studioShell) viewerInteractionIntentRef.current += 1
+    if (typeof clearSessionManualBlankSlideIdRef !== 'undefined') clearSessionManualBlankSlideIdRef.current()
 
     // Send refreshSlide command to iframe - Layout Service will reload current slide
     postCommand(iframeRef.current, 'refreshSlide')
@@ -3559,6 +3666,9 @@ export function PresentationViewer({
     ].includes(action)
     if (!isReadOnlyElementCommand && isBuildMutatingRef.current) {
       throw new Error(BUILD_MUTATING_REASON)
+    }
+    if (!isReadOnlyElementCommand && typeof clearCurrentSessionManualBlankSlideRef !== 'undefined') {
+      clearCurrentSessionManualBlankSlideRef.current(typeof params?.slideIndex === 'number' ? params.slideIndex : null)
     }
     if (studioShell && !isReadOnlyElementCommand) viewerInteractionIntentRef.current += 1
 
@@ -4385,6 +4495,11 @@ export function PresentationViewer({
         // STUDIO-COMP3-CALL-TILE: save ends
         if (CHAT_ELEMENT_EDIT_ENABLED) publishViewerSaveEvent({ status, hasPendingChanges: typeof event.data.hasPendingChanges === 'boolean' ? event.data.hasPendingChanges : null }) // CHAT-ELEMENT-EDIT: the ack an element edit from chat waits for (Layout's saveStatusChanged); flag off: nothing
         if (status !== 'saved') {
+          if (typeof event.data.slideId === 'string' && event.data.slideId.trim()) {
+            clearSessionManualBlankSlideIdRef.current(event.data.slideId)
+          } else {
+            clearCurrentSessionManualBlankSlideRef.current(typeof event.data.slideIndex === 'number' ? event.data.slideIndex : null)
+          }
           if (!studioArrangeOwnsSaveStatus(status)) // STUDIO-ARRANGE: Layout's "unsaved" for the selection's own Arrange command (it arrives before the answer) does not retire the selection
           if (studioShell) viewerInteractionIntentRef.current += 1
           nativeSnapshotDirtyRef.current = true
@@ -4751,6 +4866,7 @@ export function PresentationViewer({
           </>
         )
 
+        const safeSlideMenuToolbarEnabled = process.env.NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED === 'true'
         // PASS2 #5: with the flag on (normal Studio viewer) Present closes the authoring strip instead of sitting in the slide footer.
         const presentInStrip = studioToolbarCleanup && !isFullscreen
         const presentBlocked = buildMutating && !isFullscreen
@@ -4853,12 +4969,22 @@ export function PresentationViewer({
                 </DropdownMenuPortal>
               </DropdownMenu>, 'add-element', 'Add Element')}
 
-              {studioShell && onStudioFormatRequested && buildGuardWrap(<button type="button"
-                disabled={!viewerIsReady || templateModeOn || isSlideMutationPending || studioFormatBusy || buildMutating || !studioFormatSelection?.isCurrent()}
-                className={cn(toolbarButtonClass, toolbarBtnBase)} title={buildMutating ? BUILD_MUTATING_REASON : "Format the selected element"}
-                onClick={() => { if (isBuildMutatingRef.current) return; if (studioFormatSelection?.isCurrent()) onStudioFormatRequested(studioFormatSelection) }}>
-                <Palette className="h-5 w-5" /><span className={toolbarLabelClass}>Format</span>
-              </button>, 'Format')}
+              {studioShell && onStudioFormatRequested && (() => {
+                const formatNoSelectionHint = safeSlideMenuToolbarEnabled && !buildMutating && viewerIsReady && !templateModeOn && !isSlideMutationPending && !studioFormatBusy && !studioFormatSelection?.isCurrent()
+                const formatButton = (
+                  <button type="button"
+                    disabled={!viewerIsReady || templateModeOn || isSlideMutationPending || studioFormatBusy || buildMutating || !studioFormatSelection?.isCurrent()}
+                    className={cn(toolbarButtonClass, toolbarBtnBase)}
+                    title={buildMutating ? BUILD_MUTATING_REASON : formatNoSelectionHint ? "Select an element on the slide to format it." : "Format the selected element"}
+                    onClick={() => { if (isBuildMutatingRef.current) return; if (studioFormatSelection?.isCurrent()) onStudioFormatRequested(studioFormatSelection) }}>
+                    {safeSlideMenuToolbarEnabled ? <Paintbrush className="h-5 w-5" /> : <Palette className="h-5 w-5" />}<span className={toolbarLabelClass}>Format</span>
+                  </button>
+                )
+                const wrapped = formatNoSelectionHint
+                  ? <span title="Select an element on the slide to format it." data-studio-format-selection-hint="true" className="inline-flex [&_button]:pointer-events-none">{formatButton}</span>
+                  : formatButton
+                return buildGuardWrap(wrapped, 'Format')
+              })()}
 
               {/* Template — "Save as Template" (Template Builder). Enabled once a
                   deck exists and we know the WS session to snapshot. */}
@@ -4983,13 +5109,13 @@ export function PresentationViewer({
                 onClick={() => { if (isBuildMutatingRef.current) return; setShowThemePanel(true) }}
                 disabled={!viewerIsReady || templateModeOn || tabPaused || buildMutating}
                 className={cn(toolbarButtonClass, toolbarBtnBase)}
-                title={buildMutating ? BUILD_MUTATING_REASON : tabPaused ? studioTabPausedHint : "Presentation theme"}
-                aria-label={studioShell ? "Theme" : undefined}
+                title={buildMutating ? BUILD_MUTATING_REASON : tabPaused ? studioTabPausedHint : safeSlideMenuToolbarEnabled ? "Deck theme" : "Presentation theme"}
+                aria-label={studioShell ? (safeSlideMenuToolbarEnabled ? "Deck theme" : "Theme") : undefined}
                 data-studio-v4-secondary={studioShell ? "true" : undefined}
               >
                 <Palette className="h-5 w-5" />
-                <span className={toolbarLabelClass}>Theme</span>
-              </button>, 'theme', 'Theme')}
+                <span className={toolbarLabelClass}>{safeSlideMenuToolbarEnabled ? "Deck theme" : "Theme"}</span>
+              </button>, 'theme', safeSlideMenuToolbarEnabled ? 'Deck theme' : 'Theme')}
 
               {/* Divider — separates the four primary build actions from the quiet view helpers */}
               {/* PASS2-PK-FOUR item 4 (NEXT_PUBLIC_STUDIO_TEMPLATE_WORKSPACE, default off): Template ▾ right after Theme (frame 3b): your
@@ -5016,7 +5142,7 @@ export function PresentationViewer({
                   <button
                     disabled={!viewerIsReady}
                     className={cn(toolbarButtonClass, toolbarBtnQuiet)}
-                    title="Editing mode + theme"
+                    title={safeSlideMenuToolbarEnabled ? "Editing mode" : "Editing mode + theme"}
                     aria-label={studioShell ? "Mode" : undefined}
                     data-studio-v4-secondary={studioShell ? "true" : undefined}
                   >
@@ -5045,21 +5171,25 @@ export function PresentationViewer({
                         <Pencil className="h-4 w-4 mr-2" /> Edit
                       </DropdownMenuRadioItem>
                     </DropdownMenuRadioGroup>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                      Theme
-                    </DropdownMenuLabel>
-                    <DropdownMenuRadioGroup
-                      value={resolvedTheme === 'dark' ? 'dark' : 'light'}
-                      onValueChange={(v) => setTheme(v)}
-                    >
-                      <DropdownMenuRadioItem value="light" className="cursor-pointer whitespace-nowrap">
-                        <Sun className="h-4 w-4 mr-2" /> Light
-                      </DropdownMenuRadioItem>
-                      <DropdownMenuRadioItem value="dark" className="cursor-pointer whitespace-nowrap">
-                        <Moon className="h-4 w-4 mr-2" /> Dark
-                      </DropdownMenuRadioItem>
-                    </DropdownMenuRadioGroup>
+                    {!safeSlideMenuToolbarEnabled && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuLabel className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                          Theme
+                        </DropdownMenuLabel>
+                        <DropdownMenuRadioGroup
+                          value={resolvedTheme === 'dark' ? 'dark' : 'light'}
+                          onValueChange={(v) => setTheme(v)}
+                        >
+                          <DropdownMenuRadioItem value="light" className="cursor-pointer whitespace-nowrap">
+                            <Sun className="h-4 w-4 mr-2" /> Light
+                          </DropdownMenuRadioItem>
+                          <DropdownMenuRadioItem value="dark" className="cursor-pointer whitespace-nowrap">
+                            <Moon className="h-4 w-4 mr-2" /> Dark
+                          </DropdownMenuRadioItem>
+                        </DropdownMenuRadioGroup>
+                      </>
+                    )}
                   </DropdownMenuContent>
                 </DropdownMenuPortal>
               </DropdownMenu>
@@ -5558,7 +5688,7 @@ export function PresentationViewer({
           )}>
             {showThumbnails && (slideThumbnails.length > 0 || composeJobs.length > 0 || Boolean(railBuildRows?.length)) && ( // RAIL-SLIDES-1-MIDBUILD
               <SlideThumbnailStrip
-                slides={slideThumbnails}
+                slides={safeSlideMenuThumbnails}
                 currentSlide={currentSlide}
                 onSlideClick={(slideNumber) => {
                   handleGoToSlide(slideNumber - 1) // Convert 1-based to 0-based index

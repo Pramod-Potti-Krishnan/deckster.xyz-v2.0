@@ -11,6 +11,11 @@ import fs from 'node:fs'
 import { createRequire } from 'node:module'
 import ts from 'typescript'
 import { stripLaunchWording } from './studio-launch-wording-strip.mjs'
+import { stripCloseDeck058Later } from './studio-058-delete-deck-strip.mjs'
+import { stripManualGeometry111R2Later } from './studio-111-geometry-r2-strip.mjs'
+import { stripRealLimit051Later } from './studio-051-real-limit-strip.mjs'
+import { stripStopCapability057Later } from './studio-057-stop-capability-strip.mjs'
+import { undo046BrandOwner } from './studio-046-brand-owner-strip.mjs'
 import { stripJoinStudio3 } from './studio-join3-strip.mjs' // JOIN3-STRIP: peel exact 054/028 hunks on app/builder/page.tsx only (leaves 056 PANEL/SLIDE_PANEL unstripped)
 
 const require = createRequire(import.meta.url)
@@ -25,7 +30,10 @@ const ALL_ENV = { [ENABLED_ENV]: 'all' }
 function read(relative) {
   const rel = relative.replace(/^\.\.\//, '')
   const raw = fs.readFileSync(new URL(relative, import.meta.url), 'utf8')
-  return stripLaunchWording(rel, rel === 'app/builder/page.tsx' ? stripJoinStudio3(rel, raw) : raw)
+  const peeled = rel === 'app/builder/page.tsx'
+    ? stripJoinStudio3(rel, undo046BrandOwner(rel, stripStopCapability057Later(rel, stripRealLimit051Later(rel, stripManualGeometry111R2Later(rel, stripCloseDeck058Later(rel, raw))))))
+    : raw
+  return stripLaunchWording(rel, peeled)
 } // NEXT_PUBLIC_STUDIO_LAUNCH_WORDING (launched wording): its flag-gated edits come out first; JOIN3-STRIP peels 054/028 on page.tsx only
 function compile(source) {
   return ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText

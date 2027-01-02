@@ -471,7 +471,7 @@ await check('stripOnly: page.tsx hides closed Slide pull-tab under Add Slide V2 
   const evalTabHidden = (scope) => vm.runInNewContext(exprJs, scope)
 
   const baseScope = (over = {}) => ({
-    process: { env: {} },
+    process: { env: { NEXT_PUBLIC_STUDIO_ADD_SLIDE_V2_ENABLED: 'true' } },
     studioShell: true,
     studioSlideEdgeTabHidden: welcomeLib.studioSlideEdgeTabHidden,
     isSlideDrawerOpen: false,
@@ -479,32 +479,31 @@ await check('stripOnly: page.tsx hides closed Slide pull-tab under Add Slide V2 
     studioWelcome: false,
     studioCanvasLifecycle: { hasGeneratedDeck: true },
     effectiveActiveVersion: 'final',
-    ADD_SLIDE_V2_ENABLED: true,
     safeSlideMenuEnabled: false,
     ...over,
   })
 
   // ON + Add Slide V2 + closed -> hidden even on built deck
   assert.equal(
-    evalTabHidden(baseScope({ process: { env: { [FLAG]: 'true' } }, safeSlideMenuEnabled: true })),
+    evalTabHidden(baseScope({ process: { env: { [FLAG]: 'true', NEXT_PUBLIC_STUDIO_ADD_SLIDE_V2_ENABLED: 'true' } }, safeSlideMenuEnabled: true })),
     true,
     'ON + ADD_SLIDE_V2_ENABLED + closed Slide drawer must hide closed Slide pull-tab',
   )
   // ON + Add Slide V2 + Refine panel opened by wand -> NOT hidden (close action retained)
   assert.equal(
-    evalTabHidden(baseScope({ process: { env: { [FLAG]: 'true' } }, safeSlideMenuEnabled: true, isSlideDrawerOpen: true })),
+    evalTabHidden(baseScope({ process: { env: { [FLAG]: 'true', NEXT_PUBLIC_STUDIO_ADD_SLIDE_V2_ENABLED: 'true' } }, safeSlideMenuEnabled: true, isSlideDrawerOpen: true })),
     false,
     'ON + ADD_SLIDE_V2_ENABLED + open wand Refine drawer must keep panel/close handle available',
   )
   // ON + Add Slide V2 OFF -> stays visible on built deck
   assert.equal(
-    evalTabHidden(baseScope({ process: { env: { [FLAG]: 'true' } }, safeSlideMenuEnabled: true, ADD_SLIDE_V2_ENABLED: false })),
+    evalTabHidden(baseScope({ process: { env: { [FLAG]: 'true', NEXT_PUBLIC_STUDIO_ADD_SLIDE_V2_ENABLED: 'false' } }, safeSlideMenuEnabled: true })),
     false,
     'ON without ADD_SLIDE_V2_ENABLED must keep Slide pull-tab visible on built deck',
   )
   // OFF -> stays visible on built deck (matches 042830cf)
   for (const val of NONLITERAL_FLAG_VALUES) {
-    const env = val === undefined ? {} : { [FLAG]: val }
+    const env = { NEXT_PUBLIC_STUDIO_ADD_SLIDE_V2_ENABLED: 'true', ...(val === undefined ? {} : { [FLAG]: val }) }
     assert.equal(
       evalTabHidden(baseScope({ process: { env }, safeSlideMenuEnabled: false })),
       false,
@@ -595,7 +594,7 @@ await check('layoutDenied: getSlideMenuActions honors per-thumbnail canChangeLay
     can: canAll,
   })
   assert.equal(denied.changeLayout, null, 'canChangeLayout=false must hide changeLayout')
-  assert.deepEqual(denied.refine, { disabled: false }, 'ineligible slide must surface Refine action when can.refine=true')
+  assert.deepEqual({ ...denied.refine }, { disabled: false }, 'ineligible slide must surface Refine action when can.refine=true')
   assert.equal(slideMenuHasAnyAction(denied), true)
 
   const allowed = getSlideMenuActions({
@@ -606,7 +605,7 @@ await check('layoutDenied: getSlideMenuActions honors per-thumbnail canChangeLay
     canChangeLayout: true,
     can: canAll,
   })
-  assert.deepEqual(allowed.changeLayout, { disabled: false }, 'canChangeLayout=true must keep changeLayout')
+  assert.deepEqual({ ...allowed.changeLayout }, { disabled: false }, 'canChangeLayout=true must keep changeLayout')
   assert.equal(allowed.refine, undefined, 'eligible blank slide does not duplicate Refine in place of Change Layout')
 
   // Legacy / flag-OFF call without canChangeLayout or can.refine stays byte-compatible
@@ -617,7 +616,7 @@ await check('layoutDenied: getSlideMenuActions honors per-thumbnail canChangeLay
     selectedCount: 1,
     can: { duplicate: true, changeLayout: true, reorder: true, deleteOne: true, deleteMulti: true },
   })
-  assert.deepEqual(legacy.changeLayout, { disabled: false })
+  assert.deepEqual({ ...legacy.changeLayout }, { disabled: false })
   assert.equal('refine' in legacy, false, 'legacy caller sees no extra refine key')
 })
 
@@ -950,7 +949,7 @@ await check('autoGantt: ON extends ADD_SLIDE_V2_DISABLED_OPTIONS with diagram,ch
 
   // Auto Gantt request carries NO forced subtype (no diagram_idea_board / idea_board)
   const draft = onLib.initialAddSlideV2Draft()
-  assert.deepEqual(draft, { slideType: 'content', contentSubtype: 'auto', text: '' })
+  assert.deepEqual({ ...draft }, { slideType: 'content', contentSubtype: 'auto', text: '' })
   const withPrompt = onLib.reduceAddSlideV2Draft(draft, { type: 'set_text', value: 'Create a Q3-Q4 Gantt chart roadmap for launch' })
   // Attempting to select disabled 'diagram' must be ignored
   const afterBlockedDiagram = onLib.reduceAddSlideV2Draft(withPrompt, { type: 'set_content_subtype', value: 'diagram' })
