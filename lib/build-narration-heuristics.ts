@@ -108,6 +108,17 @@ export const DECK_EVENT_CAP = 60;
 export const SLIDE_EVENT_CAP = 12;
 export const RETIRED_BUILD_ID_CAP = 16;
 
+// Piece 053 (NEXT_PUBLIC_STUDIO_FINISHED_BUILD_GUARD, exact "true", default off):
+// keep a restored complete phase through typed_sync until an explicit new build starts.
+// The try/catch guards bare vm sandboxes without `process` (Next inlines the literal env check).
+function isFinishedBuildGuardEnabled(): boolean {
+  try {
+    return process.env.NEXT_PUBLIC_STUDIO_FINISHED_BUILD_GUARD === 'true';
+  } catch {
+    return false;
+  }
+}
+
 export function initialNarrationState(): NarrationState {
   return {
     active: false,
@@ -807,6 +818,7 @@ export function narrationReducer(state: NarrationState, action: NarrationAction)
         | null
         | undefined;
       if (!bs || typeof bs !== 'object' || !bs.phase) return state;
+      if (isFinishedBuildGuardEnabled() && state.phase === 'complete' && bs.phase !== 'complete') return state;
       const terminal = bs.phase === 'complete' || bs.phase === 'error' || bs.phase === 'idle';
       if (terminal && !bs.build_id && !state.buildId) return state;
       let next = typedStateForBuild(state, bs.build_id);
