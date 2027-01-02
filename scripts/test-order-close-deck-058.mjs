@@ -1040,7 +1040,7 @@ await check('7. UI unified confirmation, live-build Open deck + Stop, Stop from 
   // Verify Dashboard, Sidebar single delete, AND Sidebar bulk delete ALL render CONFIRM_COPY and Open deck + Stop!
   const jsx = (type, props, key) => ({ type, props: props ?? {}, key })
   const nodes = (v) => (Array.isArray(v) ? v.flatMap(nodes) : !v || typeof v !== 'object' ? [] : [v, ...nodes(v.props?.children)])
-  const textOf = (v) => (Array.isArray(v) ? v.map(textOf).join('') : !v ? '' : typeof v === 'object' ? textOf(v.props?.children) : String(v))
+  const textOf = (v) => (Array.isArray(v) ? v.map(textOf).join('') : v === null || v === undefined || typeof v === 'boolean' ? '' : typeof v === 'object' ? textOf(v.props?.children) : String(v))
 
   // --- Sidebar test (single AND bulk) ---
   const sidebarSrc = read('components/chat-history-sidebar.tsx')
@@ -1202,7 +1202,7 @@ await check('9. delete_race ordering 2 (publish wins first -> delete revokes & r
   // 9c. Sidebar SINGLE-ROW delete routes through unified confirm dialog with exact CONFIRM_COPY!
   const jsx = (type, props, key) => ({ type, props: props ?? {}, key })
   const nodes = (v) => (Array.isArray(v) ? v.flatMap(nodes) : !v || typeof v !== 'object' ? [] : [v, ...nodes(v.props?.children)])
-  const textOf = (v) => (Array.isArray(v) ? v.map(textOf).join('') : !v ? '' : typeof v === 'object' ? textOf(v.props?.children) : String(v))
+  const textOf = (v) => (Array.isArray(v) ? v.map(textOf).join('') : v === null || v === undefined || typeof v === 'boolean' ? '' : typeof v === 'object' ? textOf(v.props?.children) : String(v))
   const sbSrc = read('components/chat-history-sidebar.tsx')
   const sbNames = [...sbSrc.matchAll(/const \[(\w+),\s*\w+\]\s*=\s*useState/g)].map((m) => m[1])
   const sState = {}
@@ -1311,6 +1311,353 @@ await check('10. studio-058-delete-deck-strip.mjs restores ALL 17 modified files
     }
   }
   assert.equal(stripCloseDeck058('lib/unrelated.ts', 'hello'), 'hello')
+})
+
+// ===========================================================================
+// 11. S5 regression: null build_state in sync_response still dispatches Stop; HTTP 200 { status: 'ignored' } falls back to WS
+// ===========================================================================
+await check('11. S5: stopActiveBuildAndAwaitTerminal does not shortcut on null build_state when buildId is set, and falls back to WS on HTTP 200 ignored', async () => {
+  const wsInstances = []
+  let httpCalls = 0
+  class FakeWsS5 {
+    constructor(url, protocols) {
+      this.url = url
+      this.protocols = protocols
+      this.readyState = 1
+      this.sent = []
+      this.closed = false
+      this.listeners = new Map()
+      wsInstances.push(this)
+      queueMicrotask(() => {
+        this._emit('open', {})
+        // 5a: Director sends sync_response with build_state: null BEFORE build_control_capability!
+        this._emit('message', {
+          data: JSON.stringify({ type: 'sync_response', payload: { build_state: null } }),
+        })
+        queueMicrotask(() => {
+          this._emit('message', {
+            data: JSON.stringify({ type: 'build_control_capability', payload: { control_token: 'cap-s5' } }),
+          })
+        })
+      })
+    }
+    addEventListener(ev, fn) {
+      if (!this.listeners.has(ev)) this.listeners.set(ev, [])
+      this.listeners.get(ev).push(fn)
+    }
+    _emit(ev, payload) {
+      for (const fn of this.listeners.get(ev) || []) fn(payload)
+    }
+    send(raw) {
+      const parsed = JSON.parse(raw)
+      this.sent.push(parsed)
+      // Once WS fallback stop arrives, emit terminal build_phase stopped!
+      if (parsed.type === 'build_control' && parsed.data?.action === 'stop') {
+        queueMicrotask(() => {
+          this._emit('message', {
+            data: JSON.stringify({
+              type: 'build_phase',
+              payload: {
+                build_id: parsed.data.build_id,
+                phase: 'stopped',
+                control_request_id: parsed.data.request_id,
+              },
+            }),
+          })
+        })
+      }
+    }
+    close() {
+      this.closed = true
+    }
+  }
+  FakeWsS5.OPEN = 1
+
+  const fetchS5 = async (url, init = {}) => {
+    const u = String(url)
+    if (u.startsWith('/api/director/ws-token')) {
+      return { ok: true, status: 200, json: async () => ({ auth_enabled: true, auth_token: 'tok-s5' }), text: async () => '' }
+    }
+    if (u.endsWith('/api/v1/build-control') && (init.method || '').toUpperCase() === 'POST') {
+      httpCalls += 1
+      // 5b: Director returns HTTP 200 { status: 'ignored', reason: 'no live websocket' } -> MUST trigger WS fallback!
+      return { ok: true, status: 200, json: async () => ({ status: 'ignored', reason: 'no live websocket' }), text: async () => '' }
+    }
+    throw new Error(`Unexpected fetch ${u}`)
+  }
+
+  const hookMod = loadModule('hooks/use-chat-sessions.ts', {
+    env: { NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED: 'true', NEXT_PUBLIC_WS_URL: DIRECTOR_WS },
+    deps: {
+      react: { useState: (v) => [v, () => {}], useCallback: (fn) => fn },
+      '@/lib/studio-session-hygiene': { sessionLoadKindForStatus: () => 'error' },
+      '@/lib/studio-blank-start-new-session': {
+        STUDIO_BLANK_START_NEW_SESSION_ENABLED: false,
+        browserBlankStartStorage: () => null,
+        forgetBlankStartEverywhere: () => {},
+      },
+    },
+    globals: { fetch: fetchS5, WebSocket: FakeWsS5 },
+  })
+  const res = await hookMod.stopActiveBuildAndAwaitTerminal('sess-s5', { buildId: 'b-s5-agent', userId: OWNER_A, timeoutMs: 2000 })
+  assert.equal(res.ok, true)
+  assert.equal(res.terminalPhase, 'stopped')
+  assert.equal(httpCalls, 1, 'must NOT shortcut before capability & HTTP stop')
+  assert.equal(wsInstances.length, 1)
+  assert.equal(wsInstances[0].sent.length, 1, 'HTTP 200 { status: ignored } MUST fall back to WS build_control stop')
+  assert.equal(wsInstances[0].sent[0].type, 'build_control')
+  assert.equal(wsInstances[0].sent[0].data.action, 'stop')
+  assert.equal(wsInstances[0].sent[0].data.control_token, 'cap-s5')
+  assert.equal(wsInstances[0].closed, true)
+})
+
+// ===========================================================================
+// 12. S6 regression: delete_race orphan snapshot parked after Layout 500 stops DELETE Step 4 from marking deleted
+// ===========================================================================
+await check('12. S6: delete_race orphan snapshot whose Layout DELETE fails stays parked and blocks DELETE Step 4 from marking deleted until reaped', async () => {
+  const layoutFail = new Set()
+  let notifySnapshotTaken
+  const snapshotTaken = new Promise((r) => { notifySnapshotTaken = r })
+  let releasePublishCommit
+  const publishPaused = new Promise((r) => { releasePublishCommit = r })
+  let releaseDeleteAfterRevoke
+  const deletePaused = new Promise((r) => { releaseDeleteAfterRevoke = r })
+  let notifyDeleteRevoked
+  const deleteRevoked = new Promise((r) => { notifyDeleteRevoked = r })
+
+  const w = makeServerWorld({
+    env: { STUDIO_CLOSE_DECK_ENABLED: 'true' },
+    sessions: [{ id: 'sess-s6', userId: OWNER_A, title: 'Orphan Race', status: 'active', currentStage: 6, finalPresentationId: 'author-s6' }],
+    decks: [{ id: 'pub-s6', slug: 'slug-s6', userId: OWNER_A, sessionId: 'sess-s6', sourcePresentationId: 'author-s6', snapshotPresentationId: 'snap-1', title: 'Orphan Race', slideCount: 2, visibility: 'public', version: 1, revokedAt: null, staleSnapshotIds: [], qaEnabled: false, qaCorpusStatus: 'none', qaCorpusVersion: null }],
+    layoutSnapshots: { 'snap-1': { id: 'snap-1', slides: [{}, {}] } },
+    authorDecks: { 'author-s6': { id: 'author-s6', slides: [{}, {}], updated_at: '2027-01-01T00:00:00Z' } },
+    layoutDeleteFailIds: layoutFail,
+  })
+  const origFetch = w.fetchImpl
+  let createdOrphanId = null
+  const raceFetch = async (url, init = {}) => {
+    const u = String(url)
+    const method = (init.method || 'GET').toUpperCase()
+    const res = await origFetch(url, init)
+    if (u.endsWith('/snapshot') && method === 'POST') {
+      const data = await res.json()
+      createdOrphanId = data.snapshot_id
+      // Layout DELETE of this orphan will fail 500!
+      layoutFail.add(createdOrphanId)
+      notifySnapshotTaken()
+      await publishPaused
+      return { ok: true, status: 200, json: async () => data, text: async () => '' }
+    }
+    if (u.endsWith('/api/presentations/snap-1') && method === 'DELETE') {
+      // Pause DELETE right after snap-1 is reaped (before DELETE Step 4 final row lock!)
+      notifyDeleteRevoked()
+      await deletePaused
+    }
+    return res
+  }
+
+  const pubRoute = loadModule('app/api/publish/route.ts', {
+    env: w.fullEnv,
+    deps: {
+      'next/server': { NextResponse: { json: (body, init = {}) => ({ status: init.status ?? 200, body }) }, after: (fn) => w.afterQueue.push(fn) },
+      'next-auth': { getServerSession: async () => ({ user: { id: OWNER_A, email: OWNER_EMAIL } }) },
+      '@/lib/auth-options': { authOptions: {} },
+      '@/lib/api-hardening': { requireApprovedUser: async () => null, passcodeLengthPlausible: () => true },
+      '@/lib/prisma': { prisma: w.prisma },
+      '@/lib/publish/slug': { generateSlug: () => 'slug-s6-new' },
+      '@/lib/studio-p2-publish': { linkOriginOf: () => 'https://studio.example.test', publicBaseUrl: () => 'https://studio.example.test', STUDIO_P2_PUBLISH_ORIGIN_ENABLED: false },
+      '@/lib/studio-deck-bindings': { resolveAuthoritativeSlotPresentationId: async (_p, a) => a.legacyPresentationId },
+      '@/lib/publish/service-urls': { getLayoutServiceBaseUrl: () => LAYOUT_URL, getResearcherBaseUrl: () => RESEARCHER_URL },
+    },
+    globals: { fetch: raceFetch },
+  })
+  const sidRoute = loadModule('app/api/sessions/[id]/route.ts', {
+    env: w.fullEnv,
+    deps: {
+      'next/server': { NextResponse: { json: (body, init = {}) => ({ status: init.status ?? 200, body }) }, after: (fn) => w.afterQueue.push(fn) },
+      'next-auth': { getServerSession: async () => ({ user: { id: OWNER_A, email: OWNER_EMAIL } }) },
+      '@/lib/auth-options': { authOptions: {} },
+      '@/lib/prisma': { prisma: w.prisma },
+      '@/lib/studio-deck-bindings': { isStudioDeckBindingsWriteEnabled: () => false, resolveDeckBindings: async () => ({}), deriveViewerUrlsFromBindings: () => ({}) },
+      '@/lib/publish/service-urls': { getLayoutServiceBaseUrl: () => LAYOUT_URL, getResearcherBaseUrl: () => RESEARCHER_URL },
+    },
+    globals: { fetch: raceFetch },
+  })
+
+  // 1. Start republish -> creates orphan snap-2 and pauses before row lock
+  const pubPromise = pubRoute.POST({ headers: new Headers(), json: async () => ({ sessionId: 'sess-s6', visibility: 'public' }) })
+  await snapshotTaken
+  assert.ok(createdOrphanId)
+
+  // 2. Start DELETE -> sets closing, revokes pub-s6, reaps snap-1, pauses before Step 4
+  const delPromise = sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-s6' }) })
+  await deleteRevoked
+
+  // 3. Resume republish -> hits closing under row lock -> parks orphan snap-2 -> Layout DELETE 500 leaves snap-2 parked!
+  releasePublishCommit()
+  const pubRes = await pubPromise
+  assert.equal(pubRes.status, 409)
+  assert.ok(w.deckMap.get('pub-s6').staleSnapshotIds.includes(createdOrphanId), 'orphan snap-2 must be parked in staleSnapshotIds')
+  assert.equal(w.snapshots.has(createdOrphanId), true, 'snap-2 is still live on Layout')
+
+  // 4. Resume DELETE Step 4 -> MUST see parked orphan snap-2 under final row lock, stay closing, and return 503 CLEANUP_INCOMPLETE!
+  releaseDeleteAfterRevoke()
+  const delRes1 = await delPromise
+  assert.equal(delRes1.status, 503, 'DELETE Step 4 must NOT mark deleted while orphan snapshot is parked')
+  assert.equal(delRes1.body.code, 'CLEANUP_INCOMPLETE')
+  assert.equal(w.sessionMap.get('sess-s6').status, 'closing')
+
+  // 5. Layout recovers -> retry DELETE reaps parked orphan snap-2 and marks deleted!
+  layoutFail.clear()
+  const delRes2 = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-s6' }) })
+  assert.equal(delRes2.status, 200)
+  assert.equal(delRes2.body.deleted, true)
+  assert.equal(w.sessionMap.get('sess-s6').status, 'deleted')
+  assert.equal(w.snapshots.has(createdOrphanId), false)
+  assert.deepEqual(w.deckMap.get('pub-s6').staleSnapshotIds, [])
+})
+
+// ===========================================================================
+// 13. S7 regression: Dashboard inline Retry deletion surfaces 503 visibly & stage-<6 closing deck appears in only ONE tab
+// ===========================================================================
+await check('13. S7: Dashboard inline Retry deletion surfaces 503 visibly (toast + inline card error) and stage-<6 closing deck never duplicates across tabs', async () => {
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key })
+  const nodes = (v) => (Array.isArray(v) ? v.flatMap(nodes) : !v || typeof v !== 'object' ? [] : [v, ...nodes(v.props?.children)])
+  const textOf = (v) => (Array.isArray(v) ? v.map(textOf).join('') : v === null || v === undefined || typeof v === 'boolean' ? '' : typeof v === 'object' ? textOf(v.props?.children) : String(v))
+  const dashSrc = read('app/(app)/dashboard/page.tsx')
+  const stateNames = [...dashSrc.matchAll(/const \[(\w+),\s*\w+\]\s*=\s*useState/g)].map((m) => m[1])
+  const dState = {}
+  const dRefs = {}
+  let sCursor = 0
+  let rCursor = 0
+  const toasts = []
+  const closeOutcomes = [
+    { kind: 'cleanup_incomplete', message: 'Old access may still work. Retry removal.', pendingCleanupCount: 1 },
+    { kind: 'error', status: 503, message: 'Could not verify deck status. Please try again.' },
+  ]
+  const stubComp = (name) => name
+  const dashMod = loadModule('app/(app)/dashboard/page.tsx', {
+    env: { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED: 'true' },
+    deps: {
+      react: {
+        useState(initial) {
+          const name = stateNames[sCursor++]
+          if (!(name in dState)) dState[name] = typeof initial === 'function' ? initial() : initial
+          return [dState[name], (v) => { dState[name] = typeof v === 'function' ? v(dState[name]) : v }]
+        },
+        useEffect() {},
+        useCallback: (fn) => fn,
+        useRef(initial) {
+          const idx = rCursor++
+          if (!(idx in dRefs)) dRefs[idx] = { current: initial }
+          return dRefs[idx]
+        },
+      },
+      'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+      '@/hooks/use-auth': { useAuth: () => ({ user: { id: OWNER_A, email: OWNER_EMAIL, name: 'Alpha', tier: 'pro' }, isLoading: false }) },
+      '@/hooks/use-chat-sessions': {
+        CLOSE_DECK_CONFIRM_COPY: CONFIRM_COPY,
+        useChatSessions: () => ({
+          loadSessions: async () => null,
+          deleteSession: async () => false,
+          closeSession: async () => closeOutcomes.shift(),
+          stopAndCloseSession: async () => ({ kind: 'deleted' }),
+        }),
+      },
+      '@/hooks/use-session-cache': { sessionCacheKey: (o, i) => `${o}:${i}`, sessionMetadataCacheKey: (o, i) => `${o}:m:${i}` },
+      '@/lib/last-builder-session': { lastBuilderSessionKey: (o) => `last:${o}` },
+      '@/components/ui/alert-dialog': Object.fromEntries(['AlertDialog', 'AlertDialogAction', 'AlertDialogCancel', 'AlertDialogContent', 'AlertDialogDescription', 'AlertDialogFooter', 'AlertDialogHeader', 'AlertDialogTitle'].map((n) => [n, stubComp(n)])),
+      '@/components/ui/button': { Button: 'Button' },
+      '@/components/ui/card': Object.fromEntries(['Card', 'CardContent', 'CardDescription', 'CardHeader', 'CardTitle'].map((n) => [n, stubComp(n)])),
+      '@/components/ui/badge': { Badge: 'Badge' },
+      '@/components/ui/input': { Input: 'Input' },
+      '@/components/ui/dropdown-menu': Object.fromEntries(['DropdownMenu', 'DropdownMenuContent', 'DropdownMenuItem', 'DropdownMenuTrigger'].map((n) => [n, stubComp(n)])),
+      '@/components/ui/tabs': Object.fromEntries(['Tabs', 'TabsList', 'TabsTrigger', 'TabsContent'].map((n) => [n, stubComp(n)])),
+      'lucide-react': Object.fromEntries(['Plus', 'Search', 'Filter', 'MoreVertical', 'Sparkles', 'Calendar', 'Users', 'Crown', 'Folder', 'Tag', 'X', 'ChevronDown', 'LayoutGrid', 'List', 'Loader2', 'RefreshCw'].map((n) => [n, stubComp(n)])),
+      'next/link': { default: 'Link' },
+      '@/components/studio-intro-replay': { StudioIntroReplay: 'StudioIntroReplay' },
+      'next/navigation': { useRouter: () => ({ push() {} }) },
+      '@/lib/layout-service-client': { LAYOUT_VIEWER_URL_POLICY: {}, getLayoutServiceUrl: () => LAYOUT_URL },
+      '@/lib/layout-viewer-url-policy': { evaluateLayoutViewerUrl: () => ({ status: 'allowed', url: `${LAYOUT_URL}/p/x` }) },
+      '@/lib/present-view-only': { viewOnlyIfEnabled: (u) => u },
+      '@/lib/studio-deck-cards': { deckCardDescription: (_t, d) => d, deckCardStatusLabel: (p) => p.status },
+      '@/lib/studio-deck-card-count': { studioDeckCardCountLabel: (c) => `${c} slides`, studioDeckCardPreviewUrl: (p) => p.finalPresentationUrl },
+      '@/lib/studio-create-word': { studioCreateLabel: (_u, o) => o },
+      '@/lib/studio-deck-title': { studioDeckShownTitle: (t) => t, studioDeckTitleProps: () => ({}) },
+      '@/lib/studio-template-display-name': { studioTemplateDisplayName: (t) => t },
+      '@/hooks/use-toast': { toast: (t) => toasts.push(t) },
+      '@/lib/studio-duplicate-deck': { duplicateTargetFor: () => ({ ok: false, reason: 'off' }), runDuplicateDeck: async () => null },
+      '@/lib/studio-layout-viewer-ticket': { isStudioLayoutTicketEnabled: () => false },
+      '@/hooks/use-studio-deck-card-thumbnail': { useStudioDeckCardThumbnail: () => null },
+      '@/lib/studio-deck-tabs-honest': { STUDIO_DECK_TABS_HONEST_ENABLED: false, deckBuiltTabLabel: () => 'Completed' },
+      '@/hooks/use-studio-deck-card-rehome': { useStudioDeckCardRehome: () => ({ url: null, pending: false, boxRef: null }), useStudioDeckRehomeVersion: () => 0, studioDeckRehomeDecision: () => ({ status: 'allowed' }) },
+    },
+    globals: { sessionStorage: { removeItem() {} }, localStorage: { getItem: () => null, removeItem() {} } },
+  })
+  const renderDash = (overrides) => {
+    if (overrides) Object.assign(dState, overrides)
+    sCursor = 0
+    rCursor = 0
+    const rootEl = dashMod.default()
+    // Render inner DashboardForAccount function component
+    return rootEl.type(rootEl.props)
+  }
+
+  // Stage-5 deck that ALSO has a finalPresentationUrl (reproduces S7b tab-duplication bug!)
+  const stage5Deck = {
+    id: 'deck-stage5',
+    title: 'Stage 5 Deck',
+    description: 'Draft in refining',
+    createdAt: '2027-01-01T00:00:00Z',
+    updatedAt: '2027-01-01T00:00:00Z',
+    slideCount: 4,
+    status: 'in-progress',
+    thumbnail: '/placeholder.svg',
+    folder: 'general',
+    tags: [],
+    strawmanPreviewUrl: `${LAYOUT_URL}/p/straw-5`,
+    finalPresentationUrl: `${LAYOUT_URL}/p/final-5`,
+    currentStage: 5,
+    sessionStatus: 'active',
+  }
+  let tree = renderDash({
+    presentations: [stage5Deck],
+    isLoadingSessions: false,
+    loadedOwner: OWNER_A,
+    activeTab: 'completed',
+    deleteTarget: { presentation: stage5Deck, owner: OWNER_A },
+  })
+  // Trigger confirmDelete -> cleanup_incomplete -> scrubs finalPresentationUrl/strawmanPreviewUrl & marks sessionStatus='closing'
+  const confirmBtn = nodes(tree).find((n) => n.props?.['data-studio-deck-delete-confirm'] === 'true')
+  assert.ok(confirmBtn)
+  await confirmBtn.props.onClick({ preventDefault() {} })
+  // Wait one microtask tick for void confirmDelete() promise
+  await new Promise((r) => setTimeout(r, 10))
+  tree = renderDash({ activeTab: 'strawman' })
+  // S7b: Stage-5 closing deck must appear ONLY in Strawman Previews (1), NEVER in Completed Presentations (0)!
+  const tabTriggers = nodes(tree).filter((n) => n.type === 'TabsTrigger').map((n) => textOf(n))
+  assert.ok(tabTriggers.some((t) => t.includes('Completed Presentations (0)')), `Expected Completed (0), got ${JSON.stringify(tabTriggers)}`)
+  assert.ok(tabTriggers.some((t) => t.includes('Strawman Previews (1)')), `Expected Strawman (1), got ${JSON.stringify(tabTriggers)}`)
+  assert.equal(dState.presentations[0].finalPresentationUrl, null, 'cleanup_incomplete must scrub finalPresentationUrl')
+  assert.equal(dState.presentations[0].strawmanPreviewUrl, null, 'cleanup_incomplete must scrub strawmanPreviewUrl')
+  assert.equal(dState.deleteTarget, null, 'modal closed after cleanup_incomplete')
+
+  // S7a: Click inline Retry deletion on the card (deleteTarget === null!) -> 503 error MUST surface visibly via toast AND on card!
+  const cardEl = nodes(tree).find((n) => typeof n.type === 'function' && n.props?.presentation?.id === 'deck-stage5')
+  assert.ok(cardEl, 'closing card must render in strawman tab')
+  const cardRendered = cardEl.type(cardEl.props)
+  const retryBtn = nodes(cardRendered).find((n) => n.props?.['data-studio-deck-retry-delete'] === 'true')
+  assert.ok(retryBtn, 'inline Retry deletion button must render on closing card')
+  const toastCountBefore = toasts.length
+  retryBtn.props.onClick()
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(toasts.length, toastCountBefore + 1, 'inline Retry 503 MUST trigger visible toast')
+  assert.ok(toasts[toasts.length - 1].description.includes('Could not verify deck status'))
+  tree = renderDash({ activeTab: 'strawman' })
+  const cardEl2 = nodes(tree).find((n) => typeof n.type === 'function' && n.props?.presentation?.id === 'deck-stage5')
+  const cardRendered2 = cardEl2.type(cardEl2.props)
+  const errSpan = nodes(cardRendered2).find((n) => n.props?.['data-studio-deck-closing-error'] === 'true')
+  assert.ok(errSpan && textOf(errSpan).includes('Could not verify deck status'), 'inline Retry 503 MUST also render visibly on the card')
 })
 
 console.log(`\nALL ${passed} PIECE 058 STUDIO CHECKS PASSED!`)

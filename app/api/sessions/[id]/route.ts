@@ -415,19 +415,47 @@ export async function DELETE(
         }
       }
 
-      // 4. Mark the owned session `deleted` ONLY AFTER cleanup succeeds (under the shared row lock).
-      const deleted = await withSessionRowLock(prisma, id, async (tx, locked) => {
-        if (!locked || locked.userId !== user.id) return null;
-        return tx.chatSession.update({
+      // 4. Re-verify PublishedDeck cleanup and mark the owned session `deleted`
+      //    ONLY AFTER cleanup succeeds, atomically under the shared row lock.
+      const finalLock = await withSessionRowLock(prisma, id, async (tx, locked) => {
+        if (!locked || locked.userId !== user.id) return { kind: 'not_found' as const };
+        const freshDeck = await tx.publishedDeck.findUnique({ where: { sessionId: id } });
+        if (freshDeck) {
+          const freshStale = Array.isArray(freshDeck.staleSnapshotIds)
+            ? freshDeck.staleSnapshotIds.length
+            : 0;
+          if (!freshDeck.revokedAt || freshStale > 0) {
+            return {
+              kind: 'cleanup_incomplete' as const,
+              pendingCleanupCount: freshStale,
+            };
+          }
+        }
+        const row = await tx.chatSession.update({
           where: { id },
           data: { status: 'deleted', updatedAt: new Date() },
         });
+        return { kind: 'deleted' as const, session: row };
       });
-      if (!deleted) {
+      if (finalLock.kind === 'not_found') {
         return NextResponse.json({ error: 'Session not found' }, { status: 404 });
       }
+      if (finalLock.kind === 'cleanup_incomplete') {
+        return NextResponse.json(
+          {
+            error: 'Old access may still work. Retry removal.',
+            code: 'CLEANUP_INCOMPLETE',
+            status: 'closing',
+            snapshotDeleted: false,
+            qaTornDown: true,
+            pendingCleanupCount: finalLock.pendingCleanupCount,
+            retryCleanup: true,
+          },
+          { status: 503 }
+        );
+      }
       return NextResponse.json({
-        session: deleted,
+        session: finalLock.session,
         deleted: true,
         snapshotDeleted: true,
         qaTornDown: true,
