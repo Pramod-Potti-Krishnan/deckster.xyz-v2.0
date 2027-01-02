@@ -25,6 +25,7 @@ export interface AdapterCallDeps {
   fetch: FetchLike
   log?: (line: string) => void
   timeoutMs?: number
+  signal?: AbortSignal
 }
 
 export interface VoiceSpeechProviderAdapter {
@@ -37,6 +38,120 @@ interface RouterAddress { baseUrl: string; key: string }
 
 const json = (status: number, error: string) => new Response(JSON.stringify({ error }), { status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } })
 const isAbort = (error: unknown) => typeof error === 'object' && error !== null && ((error as { name?: string }).name === 'AbortError' || (error as { name?: string }).name === 'TimeoutError')
+const voiceCallLifetimeOn = (env: Env): boolean => env.NEXT_PUBLIC_STUDIO_CALL_LIFETIME_ENABLED === 'true'
+
+function makeAbortError(): Error {
+  const err = new Error('The request was cancelled')
+  err.name = 'AbortError'
+  return err
+}
+
+interface CombinedSignal {
+  signal: AbortSignal
+  reason: () => 'caller' | 'timeout' | null
+  cleanup: () => void
+}
+
+function combineSignals(callerSignal: AbortSignal | undefined, timeoutMs: number): CombinedSignal {
+  const controller = new AbortController()
+  let why: 'caller' | 'timeout' | null = null
+  let cleaned = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const onCallerAbort = () => {
+    if (why === null) why = 'caller'
+    cleanup()
+    if (!controller.signal.aborted) controller.abort(callerSignal?.reason)
+  }
+  const cleanup = () => {
+    if (cleaned) return
+    cleaned = true
+    if (timer !== null) { clearTimeout(timer); timer = null }
+    if (callerSignal) callerSignal.removeEventListener('abort', onCallerAbort)
+  }
+  if (callerSignal?.aborted) {
+    why = 'caller'
+    cleaned = true
+    controller.abort(callerSignal.reason)
+    return { signal: controller.signal, reason: () => why, cleanup }
+  }
+  if (callerSignal) callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+  timer = setTimeout(() => {
+    if (why === null) why = 'timeout'
+    cleanup()
+    if (!controller.signal.aborted) controller.abort()
+  }, timeoutMs)
+  return { signal: controller.signal, reason: () => why, cleanup }
+}
+
+function raceSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(makeAbortError())
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => { cleanup(); reject(makeAbortError()) }
+    const cleanup = () => { signal.removeEventListener('abort', onAbort) }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => { cleanup(); resolve(value) },
+      error => { cleanup(); reject(error) },
+    )
+  })
+}
+
+async function readBytesWithSignal(response: Response, signal: AbortSignal): Promise<Uint8Array> {
+  if (signal.aborted) {
+    try { await response.body?.cancel() } catch {}
+    throw makeAbortError()
+  }
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    return new Uint8Array(await raceSignal(response.arrayBuffer(), signal))
+  }
+  const reader = response.body.getReader()
+  let cancelled = false
+  const cancelReader = () => {
+    if (cancelled) return Promise.resolve()
+    cancelled = true
+    return reader.cancel().catch(() => {})
+  }
+  const onAbort = () => { void cancelReader() }
+  signal.addEventListener('abort', onAbort, { once: true })
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await raceSignal(reader.read(), signal)
+      if (done) break
+      if (value && value.byteLength > 0) {
+        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value)
+        chunks.push(chunk)
+        total += chunk.byteLength
+      }
+    }
+    if (signal.aborted) throw makeAbortError()
+    const out = new Uint8Array(total)
+    let offset = 0
+    for (const chunk of chunks) { out.set(chunk, offset); offset += chunk.byteLength }
+    return out
+  } catch (error) {
+    await cancelReader()
+    throw error
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+    try { reader.releaseLock() } catch {}
+  }
+}
+
+async function readJsonWithSignal(response: Response, signal: AbortSignal): Promise<unknown> {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    return raceSignal(response.json(), signal)
+  }
+  const bytes = await readBytesWithSignal(response, signal)
+  return JSON.parse(new TextDecoder().decode(bytes))
+}
+
+async function fetchWithCombined(deps: AdapterCallDeps, url: string, init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal }): Promise<Response> {
+  const pending = deps.fetch(url, init)
+  void pending.then(res => { if (init.signal.aborted) void res?.body?.cancel?.().catch(() => {}) }, () => {})
+  return raceSignal(pending, init.signal)
+}
 
 function routerAddress(env: Env): RouterAddress | null {
   const raw = (env.MODEL_ROUTER_URL ?? '').trim()
@@ -133,6 +248,47 @@ export class ModelRouterVoiceSpeechAdapter implements VoiceSpeechProviderAdapter
         { type: 'input_audio', input_audio: { data: Buffer.from(input.wav.buffer, input.wav.byteOffset, input.wav.byteLength).toString('base64'), format: 'wav' } },
       ] }],
     })
+    if (voiceCallLifetimeOn(deps.env)) {
+      if (deps.signal?.aborted) return json(499, 'The request was cancelled')
+      const combined = combineSignals(deps.signal, deps.timeoutMs ?? STT_TIMEOUT_MS)
+      try {
+        const response = await fetchWithCombined(deps, `${address.baseUrl}/v1/chat/completions`, {
+          method: 'POST',
+          headers: routerHeaders(address, TASKS.stt, input.userId, input.traceId),
+          body,
+          signal: combined.signal,
+        })
+        if (!response.ok) {
+          try { await response.body?.cancel() } catch {}
+          const status = response.status === 402 || response.status === 429 ? 429 : 502
+          return json(status, 'The speech service refused that')
+        }
+        let parsed: unknown
+        try {
+          parsed = await readJsonWithSignal(response, combined.signal)
+        } catch (error) {
+          if (combined.reason() === 'caller' || deps.signal?.aborted) return json(499, 'The request was cancelled')
+          if (combined.reason() === 'timeout' || isAbort(error) || combined.signal.aborted) return json(504, 'The speech service took too long')
+          return json(502, 'The speech service answered something unreadable')
+        }
+        const choice = (parsed as { choices?: unknown[] } | null)?.choices?.[0] as { message?: { content?: unknown } } | undefined
+        const content = choice?.message?.content
+        const text = typeof content === 'string'
+          ? content.trim()
+          : Array.isArray(content)
+            ? content.map(part => (part && typeof (part as { text?: unknown }).text === 'string' ? (part as { text: string }).text : '')).join('').trim()
+            : null
+        if (text === null) return json(502, 'The speech service answered something unreadable')
+        logSignal(deps, TASKS.stt, response.headers, parsed)
+        return new Response(JSON.stringify({ text }), { status: 200, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } })
+      } catch (error) {
+        if (combined.reason() === 'caller' || deps.signal?.aborted) return json(499, 'The request was cancelled')
+        if (combined.reason() === 'timeout' || isAbort(error) || combined.signal.aborted) return json(504, 'The speech service took too long')
+        return json(502, 'The speech service could not be reached')
+      } finally {
+        combined.cleanup()
+      }
+    }
     const response = await callRouter(deps, address, '/v1/chat/completions', TASKS.stt, body, input.userId, input.traceId, STT_TIMEOUT_MS)
     if (!response.ok) return response
     let parsed: unknown
@@ -155,6 +311,40 @@ export class ModelRouterVoiceSpeechAdapter implements VoiceSpeechProviderAdapter
     if (!address || studioVoiceSttModel(deps.env) === null) return json(503, 'Speech is not connected')
     if (!voice) return json(400, 'Unknown voice')
     const body = JSON.stringify({ model: servedSpeechModel(voice.model, deps.env), input: input.text, voice: voice.providerVoice, response_format: 'mp3' }) // MAI-VOICE-21
+    if (voiceCallLifetimeOn(deps.env)) {
+      if (deps.signal?.aborted) return json(499, 'The request was cancelled')
+      const combined = combineSignals(deps.signal, deps.timeoutMs ?? TTS_TIMEOUT_MS)
+      try {
+        const response = await fetchWithCombined(deps, `${address.baseUrl}/v1/audio/speech`, {
+          method: 'POST',
+          headers: routerHeaders(address, TASKS.tts, input.userId, input.traceId),
+          body,
+          signal: combined.signal,
+        })
+        if (!response.ok) {
+          try { await response.body?.cancel() } catch {}
+          const status = response.status === 402 || response.status === 429 ? 429 : 502
+          return json(status, 'The speech service refused that')
+        }
+        const contentType = response.headers.get('content-type') ?? ''
+        if (!contentType.toLowerCase().startsWith('audio/')) {
+          try { await response.body?.cancel() } catch {}
+          return json(502, 'The speech service answered something that is not audio')
+        }
+        const audio = await readBytesWithSignal(response, combined.signal)
+        const headers: Record<string, string> = { 'Content-Type': contentType, 'Cache-Control': 'no-store' }
+        const generation = response.headers.get('x-generation-id')
+        if (generation && /^[\x20-\x7e]{1,128}$/.test(generation)) headers['x-generation-id'] = generation
+        logSignal(deps, TASKS.tts, response.headers)
+        return new Response(audio as BodyInit, { status: 200, headers })
+      } catch (error) {
+        if (combined.reason() === 'caller' || deps.signal?.aborted) return json(499, 'The request was cancelled')
+        if (combined.reason() === 'timeout' || isAbort(error) || combined.signal.aborted) return json(504, 'The speech service took too long')
+        return json(502, 'The speech service could not be reached')
+      } finally {
+        combined.cleanup()
+      }
+    }
     const response = await callRouter(deps, address, '/v1/audio/speech', TASKS.tts, body, input.userId, input.traceId, TTS_TIMEOUT_MS)
     if (!response.ok) return response
     const contentType = response.headers.get('content-type') ?? ''

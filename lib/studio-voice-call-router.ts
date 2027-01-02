@@ -18,7 +18,7 @@ export function costFromHeader(value: string | null | undefined): number | null 
   return Number.isFinite(usd) && usd >= 0 ? usd : null
 }
 
-export type VoiceRouterErrorKind = 'not_connected' | 'limit' | 'failed' | 'aborted'
+export type VoiceRouterErrorKind = 'not_connected' | 'limit' | 'too_long' | 'failed' | 'aborted'
 
 export class VoiceRouterError extends Error {
   readonly kind: VoiceRouterErrorKind
@@ -38,10 +38,15 @@ export interface VoiceRouterPort {
 
 type FetchLike = (input: string, init?: { method?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal; credentials?: string }) => Promise<{ ok: boolean; status: number; headers?: { get(name: string): string | null }; json(): Promise<unknown>; blob(): Promise<Blob> }>
 
+function callLifetimeOn(): boolean {
+  return process.env.NEXT_PUBLIC_STUDIO_CALL_LIFETIME_ENABLED === 'true'
+}
+
 /** The kind of error an HTTP status is. */
 export function routerErrorKind(status: number): VoiceRouterErrorKind {
   if (status === 404 || status === 501 || status === 503) return 'not_connected'
   if (status === 402 || status === 429) return 'limit'
+  if (status === 413 && callLifetimeOn()) return 'too_long'
   return 'failed'
 }
 

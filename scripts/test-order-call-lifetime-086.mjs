@@ -11,7 +11,7 @@ import fs from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
 import { createRequire } from 'node:module'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import ts from 'typescript'
 import { installHostNetworkGuard } from './studio-chat-harness/fake-env.mjs'
 
@@ -429,7 +429,7 @@ await test('1a. Red-first: 3 sentences queued, hold first response, Stop -> stri
   assert.equal(w.log.speakCalls.length, 0, 'enqueue must not start speech before pump runs')
 
   // Advance past REPLY_LEAD_MS so pump starts ONLY the first sentence
-  await w.clock.advance(600)
+  await w.clock.advance(750)
   assert.equal(w.log.speakCalls.length, 1, 'pump starts strictly 1 speech request (sentence 1 only)')
   assert.equal(w.log.speakCalls[0].text, 'First sentence about the slide.')
   assert.equal(w.log.speakCalls[0].signal.aborted, false, 'first request signal active before Stop')
@@ -461,7 +461,7 @@ await test('1b. Sequential 3-sentence completion: pump starts sentence N+1 only 
     ephemeral: false,
   })
   assert.equal(w.log.speakCalls.length, 0, '0 speak requests before REPLY_LEAD_MS')
-  await w.clock.advance(600)
+  await w.clock.advance(750)
   assert.equal(w.log.speakCalls.length, 1, 'only sentence 1 requested when pump starts')
   await w.playStart(0)
   assert.equal(w.log.speakCalls.length, 1, 'still 1 request while sentence 1 is playing')
@@ -495,7 +495,7 @@ await test('1c. Interrupted call with a new turn: barge-in aborts speech & trans
   await w.talk()
   const threeSentences = 'First sentence about the slide. Second sentence about the chart. Third sentence about the layout.'
   await w.frame('chat_message', { text: threeSentences, spoken: threeSentences, ephemeral: false })
-  await w.clock.advance(600)
+  await w.clock.advance(750)
   assert.equal(w.log.speakCalls.length, 1, 'turn 1 started sentence 1')
 
   // Interrupt by starting to talk (barge-in)
@@ -516,7 +516,7 @@ await test('1c. Interrupted call with a new turn: barge-in aborts speech & trans
   await settle()
   assert.deepEqual(w.log.sentTurns.map(t => t.text), ['first question', 'second question'], 'turn 2 sent cleanly')
   await w.frame('chat_message', { text: 'Fresh answer.', spoken: 'Fresh answer.', ephemeral: false })
-  await w.clock.advance(600)
+  await w.clock.advance(750)
   assert.equal(w.log.speakCalls.length, 2, 'turn 2 speaks normally')
   assert.equal(w.log.speakCalls[1].text, 'Fresh answer.')
   assert.equal(w.log.plays.length, 1, 'turn 2 audio plays')
@@ -636,7 +636,7 @@ await test('1d. Queued filler, progress, card reading, AND cached audio are lazy
     },
     actions: [{ label: 'Skip', value: 'skip_questions', primary: false, requires_input: false }],
   }, 'card-1')
-  await wc.clock.advance(600)
+  await wc.clock.advance(750)
   assert.equal(wc.log.speakCalls.length, 1, 'short card prompt requested once')
   await wc.playStart(0)
   await wc.playEnd(0)
@@ -661,7 +661,7 @@ await test('1d. Queued filler, progress, card reading, AND cached audio are lazy
   })
   await wh.start()
   await wh.frame('chat_message', { text: 'Old call line one. Line two.', spoken: 'Old call line one. Line two.', ephemeral: false })
-  await wh.clock.advance(600)
+  await wh.clock.advance(750)
   assert.equal(wh.log.speakCalls.length, 1)
   wh.ctl.endCall()
   await settle()
@@ -691,7 +691,7 @@ await test('1e. Speech failure retains text, suppresses speech ONLY until next t
   await w.talk()
   const reply1 = 'First sentence about the slide. Second sentence about the chart. Third sentence about the layout.'
   await w.frame('chat_message', { text: reply1, spoken: reply1, ephemeral: false })
-  await w.clock.advance(600)
+  await w.clock.advance(750)
   assert.equal(w.log.speakCalls.length, 1, 'speech failure stops immediately after 1 attempt (no retry for sentences 2 & 3)')
   assert.equal(w.snap().caption, reply1, 'caption text is retained on speech failure')
   assert.equal(w.snap().phase, 'idle', 'turn settles cleanly to idle')
@@ -706,7 +706,7 @@ await test('1e. Speech failure retains text, suppresses speech ONLY until next t
   failSpeech = false
   await w.talk()
   await w.frame('chat_message', { text: 'Recovered reply.', spoken: 'Recovered reply.', ephemeral: false })
-  await w.clock.advance(600)
+  await w.clock.advance(750)
   assert.equal(w.log.speakCalls.length, 2, 'speech recovers on next user turn')
   assert.equal(w.log.speakCalls[1].text, 'Recovered reply.')
   assert.equal(w.log.plays.length, 1, 'recovered audio plays')
@@ -717,14 +717,14 @@ await test('1e. Speech failure retains text, suppresses speech ONLY until next t
   failSpeech = true
   await w.talk()
   await w.frame('chat_message', { text: 'Fail before hangup.', spoken: 'Fail before hangup.', ephemeral: false })
-  await w.clock.advance(600)
+  await w.clock.advance(750)
   assert.equal(w.log.speakCalls.length, 3)
   w.ctl.endCall()
   await settle()
   failSpeech = false
   await w.start()
   await w.frame('chat_message', { text: 'Fresh call reply.', spoken: 'Fresh call reply.', ephemeral: false })
-  await w.clock.advance(600)
+  await w.clock.advance(750)
   assert.equal(w.log.speakCalls.length, 4, 'speechOff does not survive into a new call')
   assert.equal(w.log.plays.length, 2)
   w.ctl.dispose()
@@ -916,7 +916,7 @@ await test('4. 5-minute inactivity ends call & releases mic; incoming audio does
   // Incoming audio at 2 min and 4 min MUST NOT reset inactivity!
   await w.clock.advance(120_000)
   await w.frame('chat_message', { text: 'Status update.', spoken: 'Status update.', ephemeral: false })
-  await w.clock.advance(600)
+  await w.clock.advance(750)
   assert.equal(w.log.plays.length, 1)
   await w.playStart(0)
   await w.clock.advance(2000)
@@ -1300,6 +1300,15 @@ await test('6. Switch strictness & CA2-2427 OFF parity vs exact base e3b918cf wi
       await runServer(baseSources),
       `OFF server parity (adapter=${adapterFlag}) matches e3b918cf`,
     )
+  }
+
+  // 4) Strip helper byte-identity & idempotency check (when present in Commit 2)
+  const stripPath = path.join(root, 'scripts/studio-086-call-lifetime-strip.mjs')
+  if (fs.existsSync(stripPath)) {
+    const { stripCallLifetime086 } = await import(pathToFileURL(stripPath).href)
+    const stripped = stripCallLifetime086(SERVER_ROUTER, fs.readFileSync(path.join(root, SERVER_ROUTER), 'utf8'))
+    assert.equal(stripped, baseSources[SERVER_ROUTER], `stripCallLifetime086 restores exact e3b918cf ${SERVER_ROUTER}`)
+    assert.equal(stripCallLifetime086(SERVER_ROUTER, stripped), stripped, `stripCallLifetime086 is idempotent on base ${SERVER_ROUTER}`)
   }
 })
 

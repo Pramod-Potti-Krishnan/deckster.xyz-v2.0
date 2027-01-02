@@ -12,8 +12,8 @@ import './voice-call.css'
 import { companionLockOf, companionPhoto } from '@/lib/studio-companion'
 import type { VoiceCallSnapshot } from '@/lib/studio-voice-call-controller'
 import {
-  AUDIO_DISC_PX, AUDIO_DISC_PX_PHONE, DEFAULT_SCENE_FILE, MUTED_HINT, MUTE_LABEL, TALK_HINT, TALK_LATCHED_HINT, TRANSCRIPT_EMPTY, TRANSCRIPT_HIDE_LABEL, TRANSCRIPT_SHOW_LABEL, TRANSCRIPT_TITLE, UNMUTE_LABEL,
-  VOICE_PHONE_MEDIA, companionName, initialsFor, nextCompanion, portraitUrl, ringLevel, sceneFileFrom, sceneUrl, talkLabel, videoCharacterPx,
+  AUDIO_DISC_PX, AUDIO_DISC_PX_PHONE, DEFAULT_SCENE_FILE, MUTED_HINT, MUTE_LABEL, RECONNECTING_LABEL, TALK_HINT, TALK_LATCHED_HINT, TRANSCRIPT_EMPTY, TRANSCRIPT_HIDE_LABEL, TRANSCRIPT_SHOW_LABEL, TRANSCRIPT_TITLE, UNMUTE_LABEL,
+  VOICE_PHONE_MEDIA, callLifetimeOn, companionName, initialsFor, nextCompanion, portraitUrl, recordingCountdownLabel, ringLevel, sceneFileFrom, sceneUrl, talkLabel, videoCharacterPx,
   type VideoFraming, type VoiceAction,
 } from '@/lib/studio-voice-call-ui'
 import { STUDIO_VOICE_PRESENTER_PROFILE_ENABLED, getVoiceStageProfileBinding, subscribeVoiceStageProfileBinding, type VoiceProfileChoice } from '@/lib/studio-voice-presenter-profile' // VOICE-PRESENTER-PROFILE
@@ -256,6 +256,10 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
 
   const companionName = (choice: string): string => myCompanionName(names, choice) ?? castCompanionName(choice) // MY-COMPANIONS: one of the owner's own goes by its display name (here and in the switch below); every other character by the cast's words, as before
   const name = companionName(pack)
+  const lifetime = callLifetimeOn()
+  const disconnected = lifetime && snapshot.disconnected === true
+  const countdown = lifetime && !disconnected ? snapshot.recordingSecondsLeft ?? null : null
+  const countdownText = countdown !== null ? recordingCountdownLabel(countdown) : null
   const status = snapshot.starting ? 'Waiting for your microphone…' : muted ? MUTED_HINT : snapshot.progress ?? (snapshot.latched ? TALK_LATCHED_HINT : snapshot.holding || snapshot.transcript.length ? null : TALK_HINT)
   const subtitle = collapsed && !snapshot.starting ? snapshot.caption : null
   const discPx = phone ? AUDIO_DISC_PX_PHONE : AUDIO_DISC_PX
@@ -317,6 +321,7 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
       data-voice-active={snapshot.active ? 'true' : 'false'}
       {...(fullBleedVideo ? { 'data-studio-voice-fullbleed': 'true' } : {}) /* COMP12-VOICE-TIMING-WIRING */}
       {...(ccActive && cc ? { 'data-voice-cc': 'true', 'data-voice-room': cc.room, 'data-voice-sheet': ccSheetKind } : {}) /* VOICE-CALL-CC */}
+      {...(disconnected ? { 'data-voice-disconnected': 'true' } : {})}
       aria-label={mode === 'video' ? 'Video call' : 'Audio call'}
       style={art ? ({ '--voice-scene-art': `url("${art}")` } as React.CSSProperties) : undefined}
     >
@@ -397,7 +402,13 @@ export function VoiceCallStage({ snapshot, pack, choices, names, onChooseCompani
         {!sheetOpen ? (
         <div className="studio-voice-lines">
           {subtitle ? <p className="studio-voice-caption" data-studio-voice-caption="line" aria-live="off">{subtitle}</p> : null}
-          {status ? <p className={snapshot.progress && !muted && !snapshot.starting ? 'studio-voice-progress' : 'studio-voice-hint'} data-studio-voice-status={snapshot.progress && !muted && !snapshot.starting ? 'progress' : 'hint'}>{status}</p> : null}
+          {disconnected && !snapshot.starting ? (
+            <p className="studio-voice-hint" data-studio-voice-status="reconnecting" role="status">{RECONNECTING_LABEL}</p>
+          ) : countdownText ? (
+            <p className="studio-voice-hint" data-studio-voice-status="countdown" data-studio-voice-countdown={String(countdown)} role="status">{countdownText}</p>
+          ) : status ? (
+            <p className={snapshot.progress && !muted && !snapshot.starting ? 'studio-voice-progress' : 'studio-voice-hint'} data-studio-voice-status={snapshot.progress && !muted && !snapshot.starting ? 'progress' : 'hint'}>{status}</p>
+          ) : null}
         </div>
         ) : questionOpen && snapshot.caption ? (
         <div className="studio-voice-cc-question-caption">

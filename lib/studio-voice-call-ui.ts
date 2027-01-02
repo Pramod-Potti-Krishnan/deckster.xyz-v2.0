@@ -63,6 +63,11 @@ export function nextCompanion(current: string, choices: readonly string[]): stri
 
 export const STUDIO_VOICE_CALL_UI_ENABLED = voiceCallFlagOn(process.env.NEXT_PUBLIC_STUDIO_VOICE_CALL)
 export const STUDIO_VOICE_COMPANION = companionNameFrom(process.env.NEXT_PUBLIC_STUDIO_VOICE_COMPANION)
+export function callLifetimeFlagOn(value: string | undefined): boolean {
+  return value === 'true'
+}
+export const STUDIO_CALL_LIFETIME_ENABLED = callLifetimeFlagOn(process.env.NEXT_PUBLIC_STUDIO_CALL_LIFETIME_ENABLED)
+export const callLifetimeOn = (): boolean => process.env.NEXT_PUBLIC_STUDIO_CALL_LIFETIME_ENABLED === 'true'
 
 // ---------------------------------------------------------------------------
 // The wire (Studio -> Director)
@@ -399,7 +404,8 @@ export function companionScene(input: { phase: CallPhase; speakingNow?: boolean;
 }
 
 /** The state chip: the call's four words. A scene that is not the call's own (working, waiting ...) reads as the user's turn: the user may talk while the Director works. */
-export type ChipLabel = 'Your turn' | 'Listening' | 'Thinking' | 'Speaking'
+export type ChipLabel = 'Your turn' | 'Listening' | 'Thinking' | 'Speaking' | 'Reconnecting'
+export const RECONNECTING_LABEL = 'Reconnecting' as const
 export function chipLabel(scene: CompanionScene): ChipLabel {
   if (scene === 'listening') return 'Listening'
   if (scene === 'thinking') return 'Thinking'
@@ -850,6 +856,17 @@ export const MUTED_HINT = 'Your microphone is muted'
 export const TAP_TALK_MS = 300
 /** A microphone latched on by a tap and then forgotten is sent (and closed) after this long. */
 export const LATCH_MAX_MS = 60000
+/** Piece 086: recording cap (30 s), countdown start (25 s), and inactivity auto-end (5 min). */
+export const RECORD_MAX_MS = 30000
+export const RECORD_COUNTDOWN_START_MS = 25000
+export const INACTIVITY_END_MS = 300000
+export function recordingCountdownSeconds(elapsedMs: number): number | null {
+  if (!Number.isFinite(elapsedMs) || elapsedMs < RECORD_COUNTDOWN_START_MS || elapsedMs >= RECORD_MAX_MS) return null
+  return Math.max(1, Math.min(5, Math.ceil((RECORD_MAX_MS - elapsedMs) / 1000)))
+}
+export function recordingCountdownLabel(secondsLeft: number | null | undefined): string | null {
+  return typeof secondsLeft === 'number' && secondsLeft > 0 ? `Sending in ${secondsLeft}s` : null
+}
 
 // ---------------------------------------------------------------------------
 // The call's transcript and its scene
@@ -905,12 +922,14 @@ export function sceneFileFrom(manifestScene: unknown): string {
 export const sceneUrl = (pack: string, file: string): string => `${packRoot(pack)}/${file}` // MY-COMPANIONS: a user pack's through the pack route
 
 /** Words for a speech (not microphone) problem. The microphone's own come from the core's describeMicError. */
-export type SpeechProblem = 'not_connected' | 'limit' | 'failed' | 'too_short' | 'no_words' | 'not_sent' | 'no_answer'
+export type SpeechProblem = 'not_connected' | 'limit' | 'too_long' | 'inactive' | 'failed' | 'too_short' | 'no_words' | 'not_sent' | 'no_answer'
 export interface CallNotice { title: string; steps: string[] }
 export function describeSpeechProblem(problem: SpeechProblem): CallNotice {
   switch (problem) {
     case 'not_connected': return { title: "Speech isn't connected yet", steps: ['You can still type to the Director as usual.'] }
     case 'limit': return { title: 'Voice is paused for now', steps: ['The voice limit has been reached. You can keep typing to the Director.'] }
+    case 'too_long': return { title: 'Please speak for under 30 seconds.', steps: ['Hold the button and try a shorter message.'] }
+    case 'inactive': return { title: 'Call ended after 5 minutes of inactivity', steps: ['The microphone has been released. You can start a new call anytime.'] }
     case 'failed': return { title: "Couldn't hear that", steps: ['Hold the button and try again.'] }
     case 'too_short': return { title: 'That was too short', steps: ['Hold the button the whole time you speak.'] }
     case 'no_words': return { title: "I didn't catch any words", steps: ['Hold the button and try again, a little closer to the microphone.'] }
