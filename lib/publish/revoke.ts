@@ -1,0 +1,204 @@
+// Shared published-deck revocation, snapshot reaping, Q&A teardown, and
+// session row-locking primitives (Piece 058: STUDIO_CLOSE_DECK_ENABLED).
+//
+// SERVER ONLY.
+
+import { prisma } from '@/lib/prisma';
+import {
+  deletePresentationSnapshot,
+  retryDeleteStaleSnapshots,
+} from '@/lib/publish/layout';
+import { isLegacyCorpusStatus } from '@/lib/publish/qa-corpus';
+import { deleteQaCorpus, isQaBackendConfigured } from '@/lib/publish/qa';
+
+export const STUDIO_CLOSE_DECK_FLAG = 'STUDIO_CLOSE_DECK_ENABLED';
+
+/** Exact "true" server-side gate (default OFF). Always false in browser contexts. */
+export function isStudioCloseDeckEnabled(
+  env: Record<string, string | undefined> | null | undefined = process.env,
+): boolean {
+  if (typeof window !== 'undefined') return false;
+  return Boolean(env && env[STUDIO_CLOSE_DECK_FLAG] === 'true');
+}
+
+export interface LockedChatSession {
+  id: string;
+  userId: string;
+  status: string;
+}
+
+type SessionRowLockClient = {
+  $transaction?: <T>(fn: (tx: any) => Promise<T>) => Promise<T>;
+};
+
+/**
+ * Acquire an exclusive PostgreSQL row lock on `fe_chat_sessions(id)` inside a
+ * transaction so concurrent publish commits, closing writes, deleted commits,
+ * and session PATCHes serialize on the exact same session row (Piece 058).
+ */
+export async function withSessionRowLock<T>(
+  prismaClient: SessionRowLockClient,
+  sessionId: string,
+  fn: (tx: any, lockedSession: LockedChatSession | null) => Promise<T>,
+): Promise<T> {
+  if (typeof prismaClient?.$transaction !== 'function') {
+    throw new Error('Session row lock transaction unavailable');
+  }
+  return prismaClient.$transaction(async (tx: any) => {
+    if (typeof tx?.$queryRaw !== 'function') {
+      throw new Error('Session row lock raw query unavailable');
+    }
+    const rows = (await tx.$queryRaw`
+      SELECT id, user_id, status
+      FROM fe_chat_sessions
+      WHERE id = ${sessionId}
+      FOR UPDATE
+    `) as Array<{ id: string; user_id: string; status: string }>;
+    const row = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+    const lockedSession: LockedChatSession | null = row
+      ? { id: row.id, userId: row.user_id, status: row.status }
+      : null;
+    return fn(tx, lockedSession);
+  });
+}
+
+export interface RevokePublishedDeckInput {
+  prismaClient?: any;
+  deck: {
+    id: string;
+    version: number;
+    snapshotPresentationId: string;
+    staleSnapshotIds: string[];
+    qaCorpusStatus: string;
+    revokedAt?: Date | null;
+  };
+  ownerUserId: string;
+  /** Keep an existing revokedAt timestamp when retrying cleanup during close-deck. */
+  preserveRevokedAt?: boolean;
+  /** Await Researcher Q&A corpus deletion and report strict qaTornDown status. */
+  awaitQaTeardown?: boolean;
+}
+
+export type RevokePublishedDeckResult =
+  | {
+      ok: true;
+      deck: any;
+      snapshotDeleted: boolean;
+      remainingStale: number;
+      qaTornDown: boolean;
+    }
+  | {
+      ok: false;
+      status: 404 | 409 | 500;
+      error: string;
+    };
+
+/**
+ * Extracted Unpublish / revocation core (Piece 058):
+ * 1. Marks the PublishedDeck revoked and parks the live snapshot ID (plus any
+ *    carried-over backlog) in `staleSnapshotIds` under the existing 052
+ *    optimistic `version` CAS (retrying once on lost CAS, 409 if contended).
+ * 2. Reaps the parked snapshot(s) on the Layout Service with verified owner
+ *    forwarding and tidies confirmed-deleted IDs out of `staleSnapshotIds`.
+ * 3. Optionally awaits Researcher Q&A corpus teardown (close-deck path) so the
+ *    caller can require strict cleanup confirmation before marking `deleted`.
+ */
+export async function revokePublishedDeck({
+  prismaClient = prisma,
+  deck,
+  ownerUserId,
+  preserveRevokedAt = false,
+  awaitQaTeardown = false,
+}: RevokePublishedDeckInput): Promise<RevokePublishedDeckResult> {
+  let current = deck;
+  let revokedCount = 0;
+
+  for (let attempt = 0; attempt < 2 && revokedCount === 0; attempt++) {
+    const carriedStale = await retryDeleteStaleSnapshots(
+      current.staleSnapshotIds,
+      deck.id,
+      ownerUserId,
+    );
+    const toReap = current.snapshotPresentationId;
+    const stagedStale = toReap
+      ? Array.from(new Set([...carriedStale, toReap]))
+      : carriedStale;
+
+    const res = await prismaClient.publishedDeck.updateMany({
+      where: { id: current.id, version: current.version },
+      data: {
+        revokedAt: preserveRevokedAt && current.revokedAt ? current.revokedAt : new Date(),
+        qaCorpusStatus: 'none',
+        qaCorpusVersion: null,
+        ...(isLegacyCorpusStatus(current.qaCorpusStatus) ? { qaAutoAnswer: false } : {}),
+        staleSnapshotIds: stagedStale,
+        version: { increment: 1 },
+      },
+    });
+    revokedCount = res.count;
+    if (revokedCount === 0) {
+      const fresh = await prismaClient.publishedDeck.findUnique({ where: { id: deck.id } });
+      if (!fresh) {
+        return { ok: false, status: 404, error: 'Published deck not found' };
+      }
+      current = fresh;
+    }
+  }
+
+  if (revokedCount === 0) {
+    return { ok: false, status: 409, error: 'Publish state changed, please retry' };
+  }
+
+  const revokedSnapshotId = current.snapshotPresentationId;
+  let snapshotDeleted = true;
+  if (revokedSnapshotId) {
+    const { ok } = await deletePresentationSnapshot(revokedSnapshotId, ownerUserId);
+    snapshotDeleted = ok;
+    if (ok) {
+      const fresh = await prismaClient.publishedDeck.findUnique({ where: { id: deck.id } });
+      if (fresh && Array.isArray(fresh.staleSnapshotIds) && fresh.staleSnapshotIds.includes(revokedSnapshotId)) {
+        await prismaClient.publishedDeck
+          .updateMany({
+            where: { id: deck.id, version: fresh.version },
+            data: {
+              staleSnapshotIds: fresh.staleSnapshotIds.filter((sid: string) => sid !== revokedSnapshotId),
+              version: { increment: 1 },
+            },
+          })
+          .catch(() => {});
+      }
+    }
+  }
+
+  const revoked = await prismaClient.publishedDeck.findUnique({ where: { id: deck.id } });
+  if (!revoked) {
+    return { ok: false, status: 500, error: 'Internal server error' };
+  }
+
+  const remainingStale = Array.isArray(revoked.staleSnapshotIds)
+    ? revoked.staleSnapshotIds.length
+    : 0;
+  if (remainingStale > 0) snapshotDeleted = false;
+
+  let qaTornDown = true;
+  if (awaitQaTeardown && isQaBackendConfigured()) {
+    const deletedCorpus = await deleteQaCorpus(revoked.id);
+    qaTornDown = deletedCorpus === true;
+    if (qaTornDown) {
+      await prismaClient.publishedDeck
+        .update({
+          where: { id: revoked.id },
+          data: { qaCorpusStatus: 'none', qaCorpusVersion: null },
+        })
+        .catch(() => {});
+    }
+  }
+
+  return {
+    ok: true,
+    deck: revoked,
+    snapshotDeleted,
+    remainingStale,
+    qaTornDown,
+  };
+}

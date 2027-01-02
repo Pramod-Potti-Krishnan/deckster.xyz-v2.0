@@ -19,6 +19,11 @@ import { isLegacyCorpusStatus, refreshQaCorpus, teardownQaCorpus } from '@/lib/p
 import { clampVisitorBurst, clampVisitorDaily } from '@/lib/publish/qa-limits';
 import { isQaBackendConfigured } from '@/lib/publish/qa';
 import type { QaCorpusBuildClaim } from '@/lib/publish/qa-corpus';
+import {
+  isStudioCloseDeckEnabled,
+  revokePublishedDeck,
+  withSessionRowLock,
+} from '@/lib/publish/revoke';
 
 /**
  * PATCH /api/publish/[slug]
@@ -269,6 +274,19 @@ export async function PATCH(
       );
     }
 
+    const closeDeckEnabled = isStudioCloseDeckEnabled();
+    if (closeDeckEnabled) {
+      const ownerSession = await prisma.chatSession.findUnique({
+        where: { id: existing.sessionId },
+      });
+      if (ownerSession && (ownerSession.status === 'closing' || ownerSession.status === 'deleted')) {
+        return NextResponse.json(
+          { error: 'This deck is being deleted and cannot be updated.', code: 'SESSION_CLOSING' },
+          { status: 409 }
+        );
+      }
+    }
+
     // STUDIO_FROZEN_ROTATION_ENABLED (Piece 052, default OFF): changes to
     // passcode or visibility on a live published deck replace the public copy
     // by copying ONLY the frozen snapshot record (never the editable draft),
@@ -338,10 +356,38 @@ export async function PATCH(
         attemptData.qaCorpusVersion = null;
       }
 
-      const res = await prisma.publishedDeck.updateMany({
-        where: { id: existing.id, version: existing.version },
-        data: { ...attemptData, version: { increment: 1 } },
-      });
+      let res: { count: number };
+      if (closeDeckEnabled) {
+        const lockedOutcome = await withSessionRowLock(prisma, existing.sessionId, async (tx, locked) => {
+          if (locked && (locked.status === 'closing' || locked.status === 'deleted')) {
+            return { closing: true as const, count: 0 };
+          }
+          const r = await tx.publishedDeck.updateMany({
+            where: { id: existing.id, version: existing.version },
+            data: { ...attemptData, version: { increment: 1 } },
+          });
+          return { closing: false as const, count: r.count };
+        });
+        if (lockedOutcome.closing) {
+          const { ok } = await deletePresentationSnapshot(copied.snapshotId, user.id);
+          if (!ok) {
+            await prisma.publishedDeck.update({
+              where: { id: existing.id },
+              data: { staleSnapshotIds: { push: copied.snapshotId }, version: { increment: 1 } },
+            }).catch(() => {});
+          }
+          return NextResponse.json(
+            { error: 'This deck is being deleted and cannot be updated.', code: 'SESSION_CLOSING' },
+            { status: 409 }
+          );
+        }
+        res = { count: lockedOutcome.count };
+      } else {
+        res = await prisma.publishedDeck.updateMany({
+          where: { id: existing.id, version: existing.version },
+          data: { ...attemptData, version: { increment: 1 } },
+        });
+      }
       if (res.count === 0) {
         const { ok } = await deletePresentationSnapshot(copied.snapshotId, user.id);
         if (!ok) {
@@ -452,10 +498,31 @@ export async function PATCH(
         attemptData.qaCorpusVersion = null;
       }
 
-      const res = await prisma.publishedDeck.updateMany({
-        where: { id: current.id, version: current.version },
-        data: { ...attemptData, version: { increment: 1 } },
-      });
+      let res: { count: number };
+      if (closeDeckEnabled) {
+        const lockedOutcome = await withSessionRowLock(prisma, existing.sessionId, async (tx, locked) => {
+          if (locked && (locked.status === 'closing' || locked.status === 'deleted')) {
+            return { closing: true as const, count: 0 };
+          }
+          const r = await tx.publishedDeck.updateMany({
+            where: { id: current.id, version: current.version },
+            data: { ...attemptData, version: { increment: 1 } },
+          });
+          return { closing: false as const, count: r.count };
+        });
+        if (lockedOutcome.closing) {
+          return NextResponse.json(
+            { error: 'This deck is being deleted and cannot be updated.', code: 'SESSION_CLOSING' },
+            { status: 409 }
+          );
+        }
+        res = { count: lockedOutcome.count };
+      } else {
+        res = await prisma.publishedDeck.updateMany({
+          where: { id: current.id, version: current.version },
+          data: { ...attemptData, version: { increment: 1 } },
+        });
+      }
       if (res.count > 0) {
         buildClaim = attemptClaim;
         updated = await prisma.publishedDeck.findUnique({ where: { id: existing.id } });
@@ -545,97 +612,19 @@ export async function DELETE(
       );
     }
 
-    // Revoke under an optimistic version-CAS so a concurrent lifecycle op can't
-    // clobber the stale-id sweep. Set revokedAt FIRST, then reap the snapshot
-    // (best effort) — deleting before the update would, on a lost CAS, leave the
-    // deck "published" while its snapshot is already destroyed (iframe → 404).
-    // On a lost CAS, re-read and retry the revoke ONCE against the fresh version
-    // (re-sweeping the fresh backlog); if it still loses, 409.
-    let current = existing;
-    let revokedCount = 0;
-    for (let attempt = 0; attempt < 2 && revokedCount === 0; attempt++) {
-      // Self-heal: retry earlier failed deletes (safe anytime — unreferenced).
-      const carriedStale = await retryDeleteStaleSnapshots(current.staleSnapshotIds, existing.id, user.id);
-      // Pre-park the snapshot being revoked IN THE SAME version-CAS that flips
-      // revokedAt, BEFORE the external Layout delete. Once the revoke lands, the
-      // id is already durably recorded in staleSnapshotIds, so no later failure —
-      // a failed Layout DELETE, a failed tidy-up write, or the route throwing —
-      // can lose it: the next lifecycle op's sweep reaps it. dedup via Set. Uses
-      // current.snapshotPresentationId, which a concurrent republish may have
-      // swapped, so it's re-read on each CAS attempt.
-      const toReap = current.snapshotPresentationId;
-      const stagedStale = toReap
-        ? Array.from(new Set([...carriedStale, toReap]))
-        : carriedStale;
-      const res = await prisma.publishedDeck.updateMany({
-        where: { id: current.id, version: current.version },
-        data: {
-          revokedAt: new Date(),
-          qaCorpusStatus: 'none',
-          qaCorpusVersion: null,
-          ...(isLegacyCorpusStatus(current.qaCorpusStatus) ? { qaAutoAnswer: false } : {}),
-          staleSnapshotIds: stagedStale,
-          version: { increment: 1 },
-        },
-      });
-      revokedCount = res.count;
-      if (revokedCount === 0) {
-        const fresh = await prisma.publishedDeck.findUnique({ where: { id: existing.id } });
-        if (!fresh) {
-          return NextResponse.json(
-            { error: 'Published deck not found' },
-            { status: 404 }
-          );
-        }
-        current = fresh;
-      }
-    }
-
-    if (revokedCount === 0) {
+    const revokeResult = await revokePublishedDeck({
+      prismaClient: prisma,
+      deck: existing,
+      ownerUserId: user.id,
+    });
+    if (!revokeResult.ok) {
       return NextResponse.json(
-        { error: 'Publish state changed, please retry' },
-        { status: 409 }
+        { error: revokeResult.error },
+        { status: revokeResult.status }
       );
     }
 
-    // Snapshot cleanup on the Layout Service — never fail the request. The
-    // snapshot that was live when we revoked (current.snapshotPresentationId — a
-    // concurrent republish may have swapped the pointer) is already durably parked
-    // by the revoke CAS above. On success, best-effort REMOVE it from
-    // staleSnapshotIds (tidy-up) under a version-CAS so a concurrent op isn't
-    // clobbered; if that removal loses or throws it's non-fatal — the next op's
-    // sweep deletes the already-gone id (404 → ok) and drops it. On failure, the
-    // {layout}/p/{snapshotId} URL is still live, so leave it parked (already
-    // recorded) and don't claim the copy is gone.
-    const revokedSnapshotId = current.snapshotPresentationId;
-    let snapshotDeleted = true;
-    if (revokedSnapshotId) {
-      const { ok } = await deletePresentationSnapshot(revokedSnapshotId, user.id);
-      snapshotDeleted = ok;
-      if (ok) {
-        const fresh = await prisma.publishedDeck.findUnique({ where: { id: existing.id } });
-        if (fresh && fresh.staleSnapshotIds.includes(revokedSnapshotId)) {
-          await prisma.publishedDeck.updateMany({
-            where: { id: existing.id, version: fresh.version },
-            data: {
-              staleSnapshotIds: fresh.staleSnapshotIds.filter((sid) => sid !== revokedSnapshotId),
-              version: { increment: 1 },
-            },
-          }).catch(() => {});
-        }
-      }
-    }
-
-    // Re-read for the response (updateMany returns only a count).
-    const revoked = await prisma.publishedDeck.findUnique({ where: { id: existing.id } });
-    if (!revoked) {
-      return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
-    }
-
-    const remainingStale = Array.isArray(revoked.staleSnapshotIds)
-      ? revoked.staleSnapshotIds.length
-      : 0;
-    if (remainingStale > 0) snapshotDeleted = false;
+    const { deck: revoked, snapshotDeleted, remainingStale } = revokeResult;
 
     // Drop the frozen corpus with the deck. /ask already refuses a revoked
     // deck before it reads anything, so this is hygiene rather than the

@@ -2004,7 +2004,8 @@ await check('11. CAS retry loop refuses revoked-to-live Republish race and concu
 // ===========================================================================
 // 12. Exact-once strip helper restores all 6 modified files byte-for-byte to Piece 020 HEAD
 // ===========================================================================
-await check('12. studio-052-frozen-link-strip.mjs restores ALL 6 modified Studio files byte-for-byte to repaired 020 (b326b86e) and is idempotent', () => {
+await check('12. studio-052-frozen-link-strip.mjs restores ALL 6 modified Studio files byte-for-byte to repaired 020 (b326b86e) and is idempotent', async () => {
+  const { stripCloseDeck058Later } = await import('./studio-058-delete-deck-strip.mjs')
   for (const rel of [
     'lib/publish/layout.ts',
     'app/api/publish/route.ts',
@@ -2013,7 +2014,7 @@ await check('12. studio-052-frozen-link-strip.mjs restores ALL 6 modified Studio
     'app/api/publish/by-session/[sessionId]/route.ts',
     'components/publish-dialog.tsx',
   ]) {
-    const cur = read(rel)
+    const cur = stripCloseDeck058Later(rel, read(rel))
     const orig = git('show', `${PIECE_052_BASE_COMMIT}:${rel}`)
     const stripped = strip052FrozenLink(rel, cur)
     assert.equal(stripped, orig, `${rel} strip mismatch against ${PIECE_052_BASE_COMMIT}`)

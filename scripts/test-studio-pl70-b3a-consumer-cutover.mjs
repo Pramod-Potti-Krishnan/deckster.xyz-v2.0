@@ -20,11 +20,12 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { stripStudioCard4FirmLogo } from './studio-card4-firm-logo-strip.mjs' // LATER-CHANGES: registry read (CARD4-FIRM-LOGO): this test reads .env.example and the registry through the strip of the change registered after it
 import { stripNarrationExtra } from './studio-narration-extra-strip.mjs' // NARRATION-EXTRA: a later change on files this proof reads; its lines come out first
+import { stripCloseDeck058Later } from './studio-058-delete-deck-strip.mjs' // LATER-CHANGES: registry read (PIECE-058)
 
 const root = path.resolve(fileURLToPath(new URL('../', import.meta.url)))
 const nodeRequire = createRequire(path.join(root, 'package.json'))
 const ts = nodeRequire('typescript')
-const read = (rel) => stripStudioCard4FirmLogo(rel, stripNarrationExtra(rel, fs.readFileSync(path.join(root, rel), 'utf8'))) // LATER-CHANGES: registry read (CARD4-FIRM-LOGO) // NARRATION-EXTRA
+const read = (rel) => stripStudioCard4FirmLogo(rel, stripNarrationExtra(rel, stripCloseDeck058Later(rel, fs.readFileSync(path.join(root, rel), 'utf8')))) // LATER-CHANGES: registry read (CARD4-FIRM-LOGO) // NARRATION-EXTRA
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000 })
 const STRIP = await import('./studio-pl70-stepb-b3a-strip.mjs')
 const REGISTRY = await import('./studio-later-changes.mjs')

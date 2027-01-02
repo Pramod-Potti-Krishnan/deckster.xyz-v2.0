@@ -830,6 +830,7 @@ async function checkSignedModeMatrix(overrides = {}) {
 
 async function checkInvariants() {
   const { stripStopCapability057Later } = await import('./studio-057-stop-capability-strip.mjs')
+  const { stripCloseDeck058Later } = await import('./studio-058-delete-deck-strip.mjs')
   // 1. lib/director-rest-entitlement.ts and app/builder/page.tsx match base da118b13 byte-for-byte
   assert.equal(
     readRaw('lib/director-rest-entitlement.ts'),
@@ -859,7 +860,7 @@ async function checkInvariants() {
   if (fs.existsSync(publishDir)) {
     for (const file of walk(publishDir)) {
       const rel = path.relative(ROOT, file)
-      assert.equal(readRaw(rel), readBase(rel), `guest publication route untouched: ${rel}`)
+      assert.equal(stripCloseDeck058Later(rel, readRaw(rel)), readBase(rel), `guest publication route untouched: ${rel}`)
       assert.equal(readRaw(rel).includes('studio-director-rest-sign'), false, `guest publication stays uncoupled: ${rel}`)
     }
   }
@@ -914,13 +915,14 @@ async function checkStripHelper() {
   const { PIECE_047_BASE_COMMIT, PIECE_047_STRIP_FILES, undo047DirectorLocks } = await import('./studio-047-director-locks-strip.mjs')
   const { undo046BrandOwner } = await import('./studio-046-brand-owner-strip.mjs')
   const { stripStopCapability057Later } = await import('./studio-057-stop-capability-strip.mjs')
+  const { stripCloseDeck058Later } = await import('./studio-058-delete-deck-strip.mjs')
   const { stripLaterChanges } = await import('./studio-later-changes.mjs')
 
   assert.equal(PIECE_047_BASE_COMMIT, BASE_COMMIT)
   assert.equal(undo047DirectorLocks.stripFirst, true)
 
   for (const rel of PIECE_047_STRIP_FILES) {
-    const current = stripStopCapability057Later(rel, readRaw(rel))
+    const current = stripStopCapability057Later(rel, stripCloseDeck058Later(rel, readRaw(rel)))
     const base = readBase(rel)
     const stripped = undo047DirectorLocks(rel, current)
     assert.equal(stripped, base, `${rel}: strip restores exact da118b13 bytes`)

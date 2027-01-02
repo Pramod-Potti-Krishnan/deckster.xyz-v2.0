@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict'
 import crypto from 'node:crypto'
+import net from 'node:net'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -72,6 +73,7 @@ function loadModule(rel, { env = {}, deps = {}, globals = {}, bareVm = false } =
     const reqFn = (id) => {
       if (id in deps) return deps[id]
       if (id === 'node:crypto' || id === 'crypto') return { ...crypto, default: crypto }
+      if (id === 'node:net' || id === 'net') return { ...net, default: net }
       if (id.endsWith('.css')) return {}
       if (id.startsWith('@/') || id.startsWith('.')) return run(resolveRel(id, fileRel))
       throw new Error(`Unexpected import ${id} from ${fileRel}`)
@@ -133,7 +135,38 @@ function makeServerWorld({
   qaDeleteFailIds = new Set(),
 } = {}) {
   const sessionMap = new Map(sessions.map((s) => [s.id, { ...s }]))
-  const deckMap = new Map(decks.map((d) => [d.id, { ...d, staleSnapshotIds: [...(d.staleSnapshotIds ?? [])] }]))
+  const deckMap = new Map(
+    decks.map((d) => [
+      d.id,
+      {
+        viewCount: 0,
+        publishedAt: new Date('2027-01-01T00:00:00Z'),
+        republishedAt: null,
+        revokedAt: null,
+        passcodeHash: null,
+        allowPdf: true,
+        allowPptx: true,
+        sourceUpdatedAt: null,
+        qaEnabled: false,
+        qaCorpusStatus: 'none',
+        qaCorpusVersion: null,
+        qaDailyCap: 50,
+        qaMonthlyCap: 500,
+        qaVisitorBurstLimit: 5,
+        qaVisitorDailyLimit: 20,
+        qaTonePreset: 'balanced',
+        qaToneInstruction: null,
+        qaCiteWebSources: false,
+        qaAutoAnswer: false,
+        narrationEnabled: false,
+        narrationBudgetMinutes: null,
+        qaReserveMinutes: null,
+        version: 0,
+        ...d,
+        staleSnapshotIds: [...(d.staleSnapshotIds ?? [])],
+      },
+    ]),
+  )
   const snapshots = new Map(Object.entries(layoutSnapshots))
   const authors = new Map(Object.entries(authorDecks))
   const corpora = new Map(Object.entries(qaCorpora))
@@ -447,7 +480,11 @@ function makeServerWorld({
     '@/lib/auth-options': { authOptions: {} },
     '@/lib/prisma': { prisma },
     '@/lib/publish/slug': { generateSlug: () => `slug-058-${++nextSlug}` },
-    '@/lib/studio-p2-publish': { linkOriginOf: () => 'https://studio.example.test' },
+    '@/lib/studio-p2-publish': {
+      linkOriginOf: () => 'https://studio.example.test',
+      publicBaseUrl: () => 'https://studio.example.test',
+      STUDIO_P2_PUBLISH_ORIGIN_ENABLED: false,
+    },
     '@/lib/studio-deck-bindings': {
       isStudioDeckBindingsWriteEnabled: () => false,
       applyDeckBindingsToSessionList: async (_p, _u, rows) => rows,
@@ -742,7 +779,11 @@ await check('5. delete_race: stale publish commit rejected & orphan snapshot rea
       '@/lib/api-hardening': { requireApprovedUser: async () => null, passcodeLengthPlausible: () => true },
       '@/lib/prisma': { prisma: w.prisma },
       '@/lib/publish/slug': { generateSlug: () => 'slug-race-1' },
-      '@/lib/studio-p2-publish': { linkOriginOf: () => 'https://studio.example.test' },
+      '@/lib/studio-p2-publish': {
+      linkOriginOf: () => 'https://studio.example.test',
+      publicBaseUrl: () => 'https://studio.example.test',
+      STUDIO_P2_PUBLISH_ORIGIN_ENABLED: false,
+    },
       '@/lib/studio-deck-bindings': { resolveAuthoritativeSlotPresentationId: async (_p, a) => a.legacyPresentationId },
       '@/lib/publish/service-urls': { getLayoutServiceBaseUrl: () => LAYOUT_URL, getResearcherBaseUrl: () => RESEARCHER_URL },
     },
@@ -989,7 +1030,7 @@ await check('7. UI unified confirmation, live-build Open deck + Stop, Stop from 
   const stoppedAndClosed = await hook.stopAndCloseSession('sess-ui-1', { buildId: 'b-tab1-live', userId: OWNER_A })
   assert.equal(stoppedAndClosed.kind, 'deleted')
   assert.equal(wsInstances.length, 1)
-  assert.deepEqual(wsInstances[0].protocols, ['deckster.v1', 'deckster-auth.signed-ws-tok-058'])
+  assert.deepEqual(plain(wsInstances[0].protocols), ['deckster.v1', 'deckster-auth.signed-ws-tok-058'])
   assert.equal(sentHttp.length, 1)
   assert.equal(sentHttp[0].action, 'stop')
   assert.equal(sentHttp[0].control_token, 'cap-tab2-058')
@@ -1073,7 +1114,7 @@ await check('7. UI unified confirmation, live-build Open deck + Stop, Stop from 
   await sbConfirmBtn.props.onClick({ preventDefault() {} })
   sbTree = renderSb()
   // sb-idle disappeared (terminal + deleted); sb-run STAYED with Open deck and Stop!
-  assert.deepEqual(sbState.sessions.map((s) => s.id), ['sb-run', 'sb-closing'])
+  assert.deepEqual(plain(sbState.sessions.map((s) => s.id)), ['sb-run', 'sb-closing'])
   const liveBar = nodes(sbTree).find((n) => n.props?.['data-studio-session-live-build'] === 'true')
   assert.ok(liveBar, 'Sidebar must show live-build controls on 409')
   assert.ok(textOf(liveBar).includes('Open deck'))
@@ -1083,7 +1124,7 @@ await check('7. UI unified confirmation, live-build Open deck + Stop, Stop from 
   await sbStopBtn.props.onClick({ stopPropagation() {} })
   sbTree = renderSb()
   assert.equal(sbStopCalls.length, 1)
-  assert.deepEqual(sbState.sessions.map((s) => s.id), ['sb-closing'], 'Card disappears ONLY after terminal Stop + delete')
+  assert.deepEqual(plain(sbState.sessions.map((s) => s.id)), ['sb-closing'], 'Card disappears ONLY after terminal Stop + delete')
 
   // Verify Dashboard source uses CONFIRM_COPY and renders Open deck & Stop on live build
   const dashSrc = read('app/(app)/dashboard/page.tsx')
@@ -1120,6 +1161,156 @@ await check('8. Way back: with switches OFF, already-revoked deck & pending stal
   assert.equal(retry.status, 200)
   assert.equal(retry.body.snapshotDeleted, true)
   assert.equal(w.snapshots.has('snap-wb'), false)
+})
+
+// ===========================================================================
+// 9. delete_race ordering 2 + Piece 047 stale-session 401 + Sidebar single delete + Dashboard runtime
+// ===========================================================================
+await check('9. delete_race ordering 2 (publish wins first -> delete revokes & reaps), stale session 401 before signing, Sidebar single delete & Dashboard runtime', async () => {
+  // 9a. Race ordering 2: publish acquires row lock first & commits snapshot; delete acquires lock next, marks closing, revokes & reaps that newly-committed snapshot!
+  const wRace2 = makeServerWorld({
+    env: { STUDIO_CLOSE_DECK_ENABLED: 'true' },
+    sessions: [{ id: 'sess-race2', userId: OWNER_A, title: 'Race 2', status: 'active', currentStage: 6, finalPresentationId: 'author-r2' }],
+    authorDecks: { 'author-r2': { id: 'author-r2', slides: [{}, {}], updated_at: '2027-01-01T00:00:00Z' } },
+  })
+  const pubRoute2 = wRace2.loadRoute('app/api/publish/route.ts')
+  const sidRoute2 = wRace2.loadRoute('app/api/sessions/[id]/route.ts')
+  const pRes = await pubRoute2.POST({ headers: new Headers(), json: async () => ({ sessionId: 'sess-race2', visibility: 'public' }) })
+  assert.equal(pRes.status, 200)
+  const committedSnapId = pRes.body.deck.snapshotPresentationId
+  assert.equal(wRace2.snapshots.has(committedSnapId), true)
+  const dRes = await sidRoute2.DELETE({}, { params: Promise.resolve({ id: 'sess-race2' }) })
+  assert.equal(dRes.status, 200)
+  assert.equal(dRes.body.deleted, true)
+  assert.equal(wRace2.sessionMap.get('sess-race2').status, 'deleted')
+  assert.equal(wRace2.snapshots.has(committedSnapId), false, 'newly-committed snapshot MUST be reaped (404)')
+  assert.ok(wRace2.deckMap.values().next().value.revokedAt, 'newly-committed PublishedDeck MUST be revoked')
+  assert.equal(wRace2.authors.has('author-r2'), true, 'author deck preserved')
+
+  // 9b. Piece 047 stale-session check: NextAuth session.user.id !== DB user.id returns 401 BEFORE minting Director REST entitlement or calling Director!
+  const wStale = makeServerWorld({
+    env: { STUDIO_CLOSE_DECK_ENABLED: 'true' },
+    sessions: [{ id: 'sess-stale', userId: OWNER_A, title: 'Stale', status: 'active', currentStage: 6 }],
+  })
+  const sidStale = wStale.loadRoute('app/api/sessions/[id]/route.ts', {
+    'next-auth': { getServerSession: async () => ({ user: { id: 'stale-old-id', email: OWNER_EMAIL } }) },
+  })
+  const staleRes = await sidStale.DELETE({}, { params: Promise.resolve({ id: 'sess-stale' }) })
+  assert.equal(staleRes.status, 401)
+  assert.equal(wStale.events.filter((e) => e[0] === 'fetch').length, 0, 'stale session must not call Director')
+
+  // 9c. Sidebar SINGLE-ROW delete routes through unified confirm dialog with exact CONFIRM_COPY!
+  const jsx = (type, props, key) => ({ type, props: props ?? {}, key })
+  const nodes = (v) => (Array.isArray(v) ? v.flatMap(nodes) : !v || typeof v !== 'object' ? [] : [v, ...nodes(v.props?.children)])
+  const textOf = (v) => (Array.isArray(v) ? v.map(textOf).join('') : !v ? '' : typeof v === 'object' ? textOf(v.props?.children) : String(v))
+  const sbSrc = read('components/chat-history-sidebar.tsx')
+  const sbNames = [...sbSrc.matchAll(/const \[(\w+),\s*\w+\]\s*=\s*useState/g)].map((m) => m[1])
+  const sState = {}
+  let sCur = 0
+  const closedIds = []
+  const sbSingleMod = loadModule('components/chat-history-sidebar.tsx', {
+    env: { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', NEXT_PUBLIC_STUDIO_CLOSE_DECK_ENABLED: 'true' },
+    deps: {
+      react: {
+        useState(initial) {
+          const name = sbNames[sCur++]
+          if (!(name in sState)) sState[name] = typeof initial === 'function' ? initial() : initial
+          return [sState[name], (v) => { sState[name] = typeof v === 'function' ? v(sState[name]) : v }]
+        },
+        useEffect() {},
+      },
+      'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'Fragment' },
+      'lucide-react': Object.fromEntries(['X', 'Plus', 'Search', 'CheckSquare', 'Trash2', 'Check', 'Loader2', 'MessageSquare'].map((n) => [n, n])),
+      '@/hooks/use-chat-sessions': {
+        CLOSE_DECK_CONFIRM_COPY: CONFIRM_COPY,
+        useChatSessions: () => ({
+          loading: false,
+          loadSessions: async () => null,
+          deleteSession: async () => { throw new Error('legacy deleteSession must not be called when 058 UI is ON') },
+          closeSession: async (id) => { closedIds.push(id); return { kind: 'deleted', session: { id, status: 'deleted' } } },
+          stopAndCloseSession: async () => ({ kind: 'deleted' }),
+        }),
+      },
+      '@/hooks/use-auth': { useAuth: () => ({ user: { id: OWNER_A } }) },
+      '@/hooks/use-toast': { useToast: () => ({ toast() {} }) },
+      '@/hooks/use-session-cache': { sessionCacheKey: (o, i) => `${o}:${i}`, sessionMetadataCacheKey: (o, i) => `${o}:m:${i}` },
+      './session-list-item': { SessionListItem: 'SessionListItem' },
+      './ui/button': { Button: 'Button' },
+      './ui/input': { Input: 'Input' },
+      './ui/checkbox': { Checkbox: 'Checkbox' },
+      './delete-confirm-modal': { DeleteConfirmModal: 'DeleteConfirmModal' },
+      '@/lib/studio-create-word': { studioCreateLabel: (_u, o) => o },
+      './ui/alert-dialog': Object.fromEntries(['AlertDialog', 'AlertDialogAction', 'AlertDialogContent', 'AlertDialogDescription', 'AlertDialogFooter', 'AlertDialogHeader', 'AlertDialogTitle'].map((n) => [n, n])),
+      './studio-session-history.css': {},
+    },
+    globals: { sessionStorage: { removeItem() {} } },
+  })
+  const renderSingle = (ov) => {
+    if (ov) Object.assign(sState, ov)
+    sCur = 0
+    return sbSingleMod.ChatHistorySidebar({ isOpen: true, currentSessionId: 'other', onClose() {}, onSessionSelect() {}, onNewChat() {} })
+  }
+  let sTree = renderSingle({
+    sessions: [{ id: 'sb-one', title: 'Single Row', createdAt: '2027-01-01T00:00:00Z', updatedAt: '2027-01-01T00:00:00Z', lastMessageAt: null, currentStage: 6, status: 'active', isFavorite: false, messages: [] }],
+    totalSessionCount: 1,
+  })
+  const rowItem = nodes(sTree).find((n) => n.type === 'SessionListItem')
+  assert.equal(rowItem.props.onDelete, undefined, 'Sidebar single delete must suppress legacy SessionListItem modal when 058 UI is ON')
+  const rowTrigger = nodes(sTree).find((n) => n.props?.['data-studio-close-deck-trigger'] === 'true')
+  assert.ok(rowTrigger, 'Sidebar single delete must render unified close-deck trigger button')
+  rowTrigger.props.onClick({ stopPropagation() {} })
+  sTree = renderSingle()
+  assert.ok(textOf(sTree).includes(CONFIRM_COPY), 'Sidebar single delete must display exact 058 confirmation copy')
+  const confirmOne = nodes(sTree).find((n) => n.props?.['data-studio-close-deck-confirm'] === 'true')
+  await confirmOne.props.onClick({ preventDefault() {} })
+  assert.deepEqual(closedIds, ['sb-one'])
+  assert.deepEqual(plain(sState.sessions), [])
+})
+
+// ===========================================================================
+// 10. Exact-once strip helper recovers ea77bf89 byte-for-byte & is registered
+// ===========================================================================
+await check('10. studio-058-delete-deck-strip.mjs restores ALL 17 modified files byte-for-byte to ea77bf89, idempotent, drift/dup throw ERR_ASSERTION, registry wired', async () => {
+  const {
+    CLOSE_DECK_058_BASE_COMMIT,
+    CLOSE_DECK_058_FILES,
+    CLOSE_DECK_058_PAIRS,
+    CLOSE_DECK_058_PRODUCT_FILES,
+    CLOSE_DECK_058_SCOPE_FILES,
+    stripCloseDeck058,
+    stripCloseDeck058Later,
+  } = await import('./studio-058-delete-deck-strip.mjs')
+  const { LATER_CHANGE_FILES, LATER_STRIPS } = await import('./studio-later-changes.mjs')
+
+  assert.equal(CLOSE_DECK_058_BASE_COMMIT, BASE_COMMIT)
+  assert.equal(stripCloseDeck058Later.stripFirst, true)
+  for (const rel of CLOSE_DECK_058_PRODUCT_FILES) {
+    assert.ok(CLOSE_DECK_058_SCOPE_FILES.has(rel), `scope includes ${rel}`)
+  }
+  for (const rel of CLOSE_DECK_058_SCOPE_FILES) {
+    assert.ok(LATER_CHANGE_FILES.has(rel), `LATER_CHANGE_FILES includes ${rel}`)
+  }
+  assert.ok(LATER_STRIPS.includes(stripCloseDeck058Later), 'LATER_STRIPS includes stripCloseDeck058Later')
+
+  for (const rel of CLOSE_DECK_058_FILES) {
+    const cur = read(rel)
+    const base = git('show', `${BASE_COMMIT}:${rel}`)
+    const peeled = stripCloseDeck058(rel, cur)
+    assert.equal(peeled, base, `${rel}: stripCloseDeck058 must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
+    assert.equal(stripCloseDeck058Later(rel, cur), base, `${rel}: stripCloseDeck058Later(cur) === base`)
+    assert.equal(stripCloseDeck058Later(rel, base), base, `${rel}: stripCloseDeck058Later(base) is no-op`)
+    assert.equal(stripCloseDeck058Later(rel, peeled), peeled, `${rel}: idempotent`)
+    assert.throws(() => stripCloseDeck058(rel, peeled), { code: 'ERR_ASSERTION' }, `${rel}: 2nd strict strip throws`)
+    assert.equal(stripCloseDeck058(rel, `${cur}\n// sentinel-058\n`), `${base}\n// sentinel-058\n`)
+    for (const [after, _before, label] of CLOSE_DECK_058_PAIRS[rel]) {
+      const mid = Math.max(1, Math.floor(after.length / 2))
+      const drifted = cur.replace(after, () => `${after.slice(0, mid)}/*DRIFT*/${after.slice(mid)}`)
+      assert.throws(() => stripCloseDeck058(rel, drifted), { code: 'ERR_ASSERTION' }, `${rel} :: ${label} drift`)
+      assert.throws(() => stripCloseDeck058(rel, `${cur}\n${after}`), { code: 'ERR_ASSERTION' }, `${rel} :: ${label} duplicate`)
+      assert.throws(() => stripCloseDeck058Later(rel, `${cur}\n${after}`), { code: 'ERR_ASSERTION' }, `${rel} :: ${label} later duplicate`)
+    }
+  }
+  assert.equal(stripCloseDeck058('lib/unrelated.ts', 'hello'), 'hello')
 })
 
 console.log(`\nALL ${passed} PIECE 058 STUDIO CHECKS PASSED!`)
