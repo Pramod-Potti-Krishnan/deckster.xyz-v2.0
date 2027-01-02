@@ -372,6 +372,7 @@ function createGenerationHarness({
   responseExtra = {},
   responseElements = null,
   responseResolver = null,
+  getElementGeometryOverride = null,
 } = {}) {
   let uuid = 0
   let refCursor = 0
@@ -584,6 +585,10 @@ function createGenerationHarness({
   const sendElementCommand = async (action, params) => {
     commands.push({ action, params: clone(params) })
     if (action === 'getElementGeometry') {
+      if (getElementGeometryOverride) {
+        const overridden = getElementGeometryOverride(params, layoutElements)
+        if (overridden !== undefined) return overridden
+      }
       const target = layoutElements.get(params.elementId)
       if (!target) {
         return { success: false, action: 'getElementGeometry', elementId: params.elementId, error: 'Element not found' }
@@ -2444,7 +2449,467 @@ await check('no change on viewing (all 8 forms) and no repeat generation (070 si
 })
 
 // ===========================================================================
-// 13. Exact-once strip helpers recover base byte-for-byte & fail closed on drift
+// 13. Regression proofs for v111-repair Defects 1–4
+// ===========================================================================
+await check('Defect 1 regression: linked caption live geometry reads real getElementGeometry.position (rejects impossible fit, preserves resized height 2.4, ignores mismatched/failed responses)', async () => {
+  const savedArea = { grid_row: '4/13', grid_column: '2/18', start_col: 2, start_row: 4, width: 16, height: 9 }
+  const savedImg = { grid_row: '5/10.6', grid_column: '2/18', start_col: 2, start_row: 5, width: 16, height: 5.6 }
+  const savedCap = { grid_row: '10.8/11.8', grid_column: '2/18', start_col: 2, start_row: 10.8, width: 16, height: 1 }
+  const baseSummary = {
+    version: 1,
+    status: 'applied',
+    labels: ['Pilot', 'Scale'],
+    label_source: 'colon_list',
+    segment_count: 2,
+    layout: 'equal',
+    layout_basis: 'equal_columns_no_segment_geometry',
+    area: savedArea,
+    image_position: savedImg,
+    caption_position: savedCap,
+    component_type: 'TEXT_BOX',
+  }
+  const makeRefine = (id, capId) => ({
+    elementId: id,
+    elementType: 'INFOGRAPHIC',
+    slideIndex: 2,
+    gridPosition: { start_col: 2, start_row: 5, position_width: 16, position_height: 5.6, auto_position: false },
+    generationConfig: {
+      captionElementId: capId,
+      infographic: { mode: 'v1', caption_row: clone(baseSummary) },
+    },
+    existingElement: {
+      element_id: id,
+      component_type: 'INFOGRAPHIC',
+      renderer_type: 'image',
+      mode: 'v1',
+      content: '<img src="https://offline.invalid/infographic.png">',
+      generation_config: {
+        captionElementId: capId,
+        infographic: { mode: 'v1', caption_row: clone(baseSummary) },
+      },
+    },
+    research: { store_name: null, session_id: null },
+  })
+
+  // 1a. Live caption resized on canvas to height 2.4 (gridRow 10.8/13.2 -> reserved = 2.6):
+  //     Requesting Height = 2.4 MUST fail BEFORE any request (0 requests, 0 session calls, 0 mutating Layout commands).
+  const genTooShort = createGenerationHarness({
+    manualFlag: 'true',
+    captionFlag: 'true',
+    type: 'INFOGRAPHIC',
+    mode: 'refine',
+    blankBounds: null,
+    refineContext: makeRefine('info-tall-cap', 'cap-tall-1'),
+    extraLayoutElements: [
+      { elementId: 'cap-tall-1', componentType: 'TEXT_BOX', gridRow: '10.8/13.2', gridColumn: '2/18', zIndex: 1001 },
+    ],
+  })
+  const tooShortForm = createFormHarness({
+    file: 'components/generation-panel/forms/infographic-form.tsx',
+    component: 'InfographicForm',
+    manualFlag: 'true',
+    initialProps: {
+      panelMode: 'refine',
+      elementContext: { elementId: 'info-tall-cap', slideIndex: 2, startCol: 2, startRow: 5, width: 16, height: 5.6 },
+      targetElementId: 'info-tall-cap',
+      existingTarget: { elementId: 'info-tall-cap', rendererType: 'image', mode: 'v1', generationConfig: genTooShort.panel.refineContext.generationConfig },
+    },
+  })
+  findInputUnderLabel(tooShortForm.getTree(), 'Height').props.onChange({ target: { value: '2.4' } })
+  const tooShortRes = await genTooShort.handleGenerate(tooShortForm.submit())
+  assert.equal(tooShortRes.status, 'failed', 'height 2.4 <= live reserved 2.6 must fail before request')
+  assert.equal(genTooShort.requests.length, 0, 'zero Text Labs requests on live caption overflow')
+  assert.equal(genTooShort.getSessionCalls(), 0, 'zero session calls on live caption overflow')
+  assert.equal(
+    genTooShort.commands.filter(c => ['insertImage', 'insertTextBox', 'deleteElement', 'resizeTextBox'].includes(c.action)).length,
+    0,
+    'zero mutating Layout commands on live caption overflow',
+  )
+
+  // 1b. Editing Width = 20 on edit preserves resized live caption height 2.4 (image height = 9 - 2.6 = 6.4, caption at 10.6/13).
+  const genKeepHeight = createGenerationHarness({
+    manualFlag: 'true',
+    captionFlag: 'true',
+    type: 'INFOGRAPHIC',
+    mode: 'refine',
+    blankBounds: null,
+    refineContext: makeRefine('info-keep-cap', 'cap-tall-2'),
+    extraLayoutElements: [
+      { elementId: 'cap-tall-2', componentType: 'TEXT_BOX', gridRow: '10.8/13.2', gridColumn: '2/18', zIndex: 1001 },
+    ],
+  })
+  const keepHeightForm = createFormHarness({
+    file: 'components/generation-panel/forms/infographic-form.tsx',
+    component: 'InfographicForm',
+    manualFlag: 'true',
+    initialProps: {
+      panelMode: 'refine',
+      elementContext: { elementId: 'info-keep-cap', slideIndex: 2, startCol: 2, startRow: 5, width: 16, height: 5.6 },
+      targetElementId: 'info-keep-cap',
+      existingTarget: { elementId: 'info-keep-cap', rendererType: 'image', mode: 'v1', generationConfig: genKeepHeight.panel.refineContext.generationConfig },
+    },
+  })
+  findInputUnderLabel(keepHeightForm.getTree(), 'Width').props.onChange({ target: { value: '20' } })
+  const keepHeightRes = await genKeepHeight.handleGenerate(keepHeightForm.submit())
+  assert.equal(keepHeightRes.status, 'inserted', 'captioned edit with tall live caption inserted')
+  assert.deepEqual(genKeepHeight.requests[0].body.position_config, {
+    start_col: 2, start_row: 4, position_width: 20, position_height: 6.4, auto_position: false,
+  }, 'image height accounts for live caption height 2.4 + 0.2 gap')
+  assert.deepEqual(
+    await genKeepHeight.reloadElementGeometry('cap-tall-2'),
+    { startCol: 2, startRow: 10.6, width: 20, height: 2.4 },
+    'linked caption preserves resized height 2.4 (NOT shrunk back to 1.0)',
+  )
+
+  // 1c. Mismatched elementId or success:false response for caption is ignored safely (falls back to saved height 1.0).
+  const genMismatch = createGenerationHarness({
+    manualFlag: 'true',
+    captionFlag: 'true',
+    type: 'INFOGRAPHIC',
+    mode: 'refine',
+    blankBounds: null,
+    refineContext: makeRefine('info-mismatch-cap', 'cap-expected'),
+    extraLayoutElements: [
+      { elementId: 'cap-expected', componentType: 'TEXT_BOX', gridRow: '10.8/11.8', gridColumn: '2/18', zIndex: 1001 },
+    ],
+    getElementGeometryOverride: params => {
+      if (params.elementId === 'cap-expected') {
+        return {
+          success: true,
+          action: 'getElementGeometry',
+          elementId: 'wrong-element-id',
+          position: { gridRow: '10.8/16.8', gridColumn: '2/18' },
+        }
+      }
+      return undefined
+    },
+  })
+  const mismatchForm = createFormHarness({
+    file: 'components/generation-panel/forms/infographic-form.tsx',
+    component: 'InfographicForm',
+    manualFlag: 'true',
+    initialProps: {
+      panelMode: 'refine',
+      elementContext: { elementId: 'info-mismatch-cap', slideIndex: 2, startCol: 2, startRow: 5, width: 16, height: 5.6 },
+      targetElementId: 'info-mismatch-cap',
+      existingTarget: { elementId: 'info-mismatch-cap', rendererType: 'image', mode: 'v1', generationConfig: genMismatch.panel.refineContext.generationConfig },
+    },
+  })
+  findInputUnderLabel(mismatchForm.getTree(), 'Width').props.onChange({ target: { value: '20' } })
+  const mismatchRes = await genMismatch.handleGenerate(mismatchForm.submit())
+  assert.equal(mismatchRes.status, 'inserted', 'mismatched caption elementId falls back safely to saved caption height 1.0')
+  assert.deepEqual(genMismatch.requests[0].body.position_config, {
+    start_col: 2, start_row: 4, position_width: 20, position_height: 7.8, auto_position: false,
+  })
+})
+
+await check('Defect 2 regression: CA2-2427 OFF parity & ON draft preservation when elementContext carries numeric slideIndex', () => {
+  const ctxWithSlide = { elementId: 'el-1', slideIndex: 0, startCol: 2, startRow: 4, width: 12, height: 9 }
+  const ctxNoSlide = { elementId: 'el-1', startCol: 2, startRow: 4, width: 12, height: 9 }
+
+  // 2a. OFF Repro A: InfographicForm draft with geometryEdited:true & geometryContext:null keeps draft bounds when elementContext has slideIndex:0
+  for (const offFlag of [undefined, 'false']) {
+    const infoOff = createFormHarness({
+      file: 'components/generation-panel/forms/infographic-form.tsx',
+      component: 'InfographicForm',
+      manualFlag: offFlag,
+      studio: true,
+      initialProps: {
+        elementContext: { elementId: 'blank-1', slideIndex: 0, startCol: 2, startRow: 4, width: 12, height: 9 },
+        targetElementId: 'blank-1',
+        initialDraft: {
+          infographicControls: {
+            mode: 'v1',
+            operation: 'generate',
+            contentMode: 'automatic',
+            segmentRows: [],
+            manualContentError: null,
+            overrides: {},
+            segmentColorsInput: '',
+            positionModified: true,
+            geometryEdited: true,
+            geometryContext: null,
+            zIndex: 1000,
+            themeSource: { mode: 'deck', overrides: null },
+            positionPreset: 'custom',
+            startCol: 4,
+            startRow: 5,
+            width: 22,
+            height: 10,
+            showPosition: false,
+          },
+        },
+      },
+    })
+    const infoData = infoOff.submit()
+    assert.equal(infoData.infographicConfig.start_col, 4, `OFF (${String(offFlag)}) InfographicForm keeps draft startCol 4`)
+    assert.equal(infoData.infographicConfig.start_row, 5, `OFF (${String(offFlag)}) InfographicForm keeps draft startRow 5`)
+    assert.equal(infoData.infographicConfig.width, 22, `OFF (${String(offFlag)}) InfographicForm keeps draft width 22`)
+    assert.equal(infoData.infographicConfig.height, 10, `OFF (${String(offFlag)}) InfographicForm keeps draft height 10`)
+
+    // 2b. OFF Repro B: ImageForm, ShapeForm, IconLabelForm, TextBoxForm, MetricsForm keep geometryEdited draft bounds
+    //     when prior geometryContext omitted slideIndex and live elementContext includes slideIndex:0
+    const imgOff = createFormHarness({
+      file: 'components/generation-panel/forms/image-form.tsx',
+      component: 'ImageForm',
+      manualFlag: offFlag,
+      studio: true,
+      initialProps: {
+        elementContext: ctxWithSlide,
+        targetElementId: 'el-1',
+        initialDraft: {
+          imageGeometry: {
+            startCol: 5, startRow: 6, width: 18, height: 8,
+            selectedAspectRatio: 'custom', selectedPositionPreset: null,
+            geometryEdited: true, geometryContext: ctxNoSlide,
+            showStyle: false, showPosition: false, showPadding: false,
+          },
+        },
+      },
+    })
+    const imgOffData = imgOff.submit()
+    assert.deepEqual(
+      [imgOffData.imageConfig.start_col, imgOffData.imageConfig.start_row, imgOffData.imageConfig.width, imgOffData.imageConfig.height],
+      [5, 6, 18, 8],
+      `OFF (${String(offFlag)}) ImageForm keeps geometryEdited draft bounds`,
+    )
+
+    const shapeOff = createFormHarness({
+      file: 'components/generation-panel/forms/shape-form.tsx',
+      component: 'ShapeForm',
+      manualFlag: offFlag,
+      studio: true,
+      initialProps: {
+        elementContext: ctxWithSlide,
+        targetElementId: 'el-1',
+        initialDraft: {
+          shapeControls: {
+            count: 1, shapeType: 'circle', sides: 6,
+            fillColor: '#3B82F6', strokeColor: '#1E40AF', strokeWidth: 2,
+            opacity: 1, rotation: 0, size: 'medium', targetBackground: 'light',
+            advancedModified: true, explicitFields: ['position'], zIndex: 1000,
+            themeSource: { mode: 'deck', overrides: null },
+            x: 240, y: 300, widthPx: 1080, heightPx: 480,
+            paddingConfig: { top: 0, right: 0, bottom: 0, left: 0 },
+            showStyling: false, showPosition: false, showPadding: false,
+            geometryEdited: true, geometryContext: ctxNoSlide,
+          },
+        },
+      },
+    })
+    const shapeOffData = shapeOff.submit()
+    assert.deepEqual(
+      [shapeOffData.shapeConfig.start_col, shapeOffData.shapeConfig.start_row, shapeOffData.shapeConfig.position_width, shapeOffData.shapeConfig.position_height],
+      [5, 6, 18, 8],
+      `OFF (${String(offFlag)}) ShapeForm keeps geometryEdited draft bounds`,
+    )
+
+    const iconOff = createFormHarness({
+      file: 'components/generation-panel/forms/icon-label-form.tsx',
+      component: 'IconLabelForm',
+      manualFlag: offFlag,
+      studio: true,
+      initialProps: {
+        elementContext: ctxWithSlide,
+        targetElementId: 'el-1',
+        initialDraft: {
+          iconLabelControls: {
+            count: 1, mode: 'icon', size: 'medium', style: 'circle', font: 'poppins',
+            color: null, strokeWidth: 2, operation: 'generate', targetBackground: 'light',
+            excludeIconsInput: '', advancedModified: true, explicitFields: ['position'],
+            zIndex: 1000, showPosition: false, showPadding: false,
+            positionConfig: { start_col: 5, start_row: 6, position_width: 18, position_height: 8, auto_position: false },
+            paddingConfig: { top: 0, right: 0, bottom: 0, left: 0 },
+            themeSource: { mode: 'deck', overrides: null },
+            geometryEdited: true, geometryContext: ctxNoSlide,
+          },
+        },
+      },
+    })
+    const iconOffData = iconOff.submit()
+    assert.deepEqual(
+      [iconOffData.positionConfig.start_col, iconOffData.positionConfig.start_row, iconOffData.positionConfig.position_width, iconOffData.positionConfig.position_height],
+      [5, 6, 18, 8],
+      `OFF (${String(offFlag)}) IconLabelForm keeps geometryEdited draft bounds`,
+    )
+
+    const tbOff = createFormHarness({
+      file: 'components/generation-panel/forms/text-box-form.tsx',
+      component: 'TextBoxForm',
+      manualFlag: offFlag,
+      studio: true,
+      initialProps: {
+        elementContext: ctxWithSlide,
+        targetElementId: 'el-1',
+        initialDraft: {
+          textBoxControls: {
+            targetValue: '__body_text_auto__', roleContext: null, structure: 'auto',
+            count: 1, countAuto: true, layoutChoice: 'auto', gridCols: 2,
+            multiBoxColorMode: 'SAME', textboxOverrides: {}, geometryMode: 'AUTO',
+            manualGeometryOverrides: {}, zIndex: 1000, positionModified: true,
+            paddingModified: false, paddingConfig: { top: 0, right: 0, bottom: 0, left: 0 },
+            positionConfig: { start_col: 5, start_row: 6, position_width: 18, position_height: 8, auto_position: false },
+            geometryEdited: true, geometryContext: ctxNoSlide,
+            sections: { instances: false, boxDesign: false, heading: false, content: false, positioning: false, padding: false },
+          },
+        },
+      },
+    })
+    const tbOffData = tbOff.submit()
+    assert.deepEqual(
+      [tbOffData.positionConfig.start_col, tbOffData.positionConfig.start_row, tbOffData.positionConfig.position_width, tbOffData.positionConfig.position_height],
+      [5, 6, 18, 8],
+      `OFF (${String(offFlag)}) TextBoxForm keeps geometryEdited draft bounds`,
+    )
+
+    const metricsOff = createFormHarness({
+      file: 'components/generation-panel/forms/metrics-form.tsx',
+      component: 'MetricsForm',
+      manualFlag: offFlag,
+      studio: true,
+      initialProps: {
+        elementContext: ctxWithSlide,
+        targetElementId: 'el-1',
+        initialDraft: {
+          metricsControls: {
+            count: 1, countAuto: true, layoutChoice: 'auto', multiBoxColorMode: 'SAME',
+            visualOverrides: {}, fitMode: 'AUTO', manualOverrides: {},
+            positionModified: true, geometryEdited: true, geometryContext: ctxNoSlide,
+            paddingModified: false, zIndex: 1000,
+            positionConfig: { start_col: 5, start_row: 6, position_width: 18, position_height: 8, auto_position: false },
+            paddingConfig: { top: 0, right: 0, bottom: 0, left: 0 },
+            sections: { instances: false, cardDesign: false, value: false, label: false, description: false, spacing: false, positioning: false, padding: false },
+          },
+        },
+      },
+    })
+    const metricsOffData = metricsOff.submit()
+    assert.deepEqual(
+      [metricsOffData.positionConfig.start_col, metricsOffData.positionConfig.start_row, metricsOffData.positionConfig.position_width, metricsOffData.positionConfig.position_height],
+      [5, 6, 18, 8],
+      `OFF (${String(offFlag)}) MetricsForm keeps geometryEdited draft bounds`,
+    )
+  }
+
+  // 2c. ON Repro C: ImageForm first mount with elementContext.slideIndex:1 keeps initialDraft explicitFields ('position' & 'aspectRatio')
+  const imgOn = createFormHarness({
+    file: 'components/generation-panel/forms/image-form.tsx',
+    component: 'ImageForm',
+    manualFlag: 'true',
+    studio: true,
+    initialProps: {
+      elementContext: { elementId: 'img-1', slideIndex: 1, startCol: 2, startRow: 4, width: 12, height: 9 },
+      targetElementId: 'img-1',
+      initialDraft: {
+        formData: {
+          componentType: 'IMAGE',
+          prompt: 'Hero',
+          count: 1,
+          layout: 'horizontal',
+          advancedModified: true,
+          useDeckTheme: true,
+          imageConfig: { aspect_ratio: '16:9', auto_position: false },
+        },
+      },
+    },
+  })
+  const imgOnFirst = imgOn.submit()
+  assert.equal(imgOnFirst.imageConfig.auto_position, false, 'ON ImageForm first mount keeps explicit position override')
+  assert.ok(imgOnFirst.imageConfig.aspect_ratio, 'ON ImageForm first mount keeps explicit aspect_ratio override')
+  // Switching slide with same elementId DOES clear explicit position/aspectRatio overrides
+  imgOn.render({
+    elementContext: { elementId: 'img-1', slideIndex: 2, startCol: 3, startRow: 5, width: 10, height: 6 },
+    targetElementId: 'img-1',
+  })
+  const imgOnSwitched = imgOn.submit()
+  assert.equal(imgOnSwitched.imageConfig.auto_position, undefined, 'ON ImageForm clears position override on real slide change')
+  assert.equal(imgOnSwitched.imageConfig.aspect_ratio, undefined, 'ON ImageForm clears aspect_ratio override on real slide change')
+})
+
+await check('Defect 3 regression: ChartForm ON preserves saved Manual positionConfig on first mount with numeric slideIndex, and resets on real target/slide switch', async () => {
+  const savedManualPos = { start_col: 6, start_row: 5, position_width: 18, position_height: 9, auto_position: false }
+  const chartForm = createFormHarness({
+    file: 'components/generation-panel/forms/chart-form.tsx',
+    component: 'ChartForm',
+    manualFlag: 'true',
+    studio: true,
+    initialProps: {
+      elementContext: { elementId: 'chart-1', slideIndex: 0, startCol: 2, startRow: 4, width: 14, height: 10 },
+      initialDraft: {
+        formData: {
+          componentType: 'CHART',
+          prompt: 'Revenue growth',
+          count: 1,
+          layout: 'horizontal',
+          advancedModified: true,
+          useDeckTheme: true,
+          chartConfig: {
+            chart_type: 'bar_vertical',
+            requested_data_source_mode: 'illustrative',
+            include_insights: false,
+            series_names: [],
+            placeholder_mode: false,
+            data: null,
+          },
+          positionConfig: savedManualPos,
+        },
+      },
+    },
+  })
+  const firstSubmit = chartForm.submit()
+  assert.deepEqual(clone(firstSubmit.positionConfig), savedManualPos, 'ChartForm ON keeps saved Manual positionConfig on first mount with slideIndex:0')
+  const genChart = createGenerationHarness({
+    manualFlag: 'true',
+    type: 'CHART',
+    blankBounds: { elementId: 'chart-1', slideIndex: 0, startCol: 2, startRow: 4, width: 14, height: 10 },
+  })
+  const chartRes = await genChart.handleGenerate(firstSubmit)
+  assert.equal(chartRes.status, 'inserted')
+  assert.deepEqual(await genChart.reloadElementGeometry(chartRes.elementIds[0]), { startCol: 6, startRow: 5, width: 18, height: 9 })
+
+  // Switching to a different target (elementId OR slideIndex) resets to live Auto bounds
+  chartForm.render({
+    elementContext: { elementId: 'chart-2', slideIndex: 0, startCol: 3, startRow: 5, width: 12, height: 8 },
+  })
+  assert.deepEqual(clone(chartForm.submit().positionConfig), {
+    start_col: 3, start_row: 5, position_width: 12, position_height: 8, auto_position: true,
+  }, 'ChartForm resets to live Auto bounds when switching to chart-2')
+})
+
+await check('Defect 4 regression: stale uiManualGeometry.targetElementId fails closed when activeTargetElementId is null (0 requests, 0 Layout commands)', async () => {
+  const genNoTarget = createGenerationHarness({
+    manualFlag: 'true',
+    type: 'SHAPE',
+    mode: 'generate',
+    blankBounds: null,
+    refineContext: null,
+  })
+  const staleRes = await genNoTarget.handleGenerate({
+    componentType: 'SHAPE',
+    prompt: 'Stale target shape',
+    count: 1,
+    layout: 'horizontal',
+    advancedModified: true,
+    useDeckTheme: false,
+    shapeConfig: { shape_type: 'circle', prompt: null, x: 60, y: 180, width_px: 600, height_px: 360, start_col: 2, start_row: 4, position_width: 10, position_height: 6 },
+    uiManualPosition: { start_col: 2, start_row: 4, position_width: 10, position_height: 6, auto_position: false },
+    uiManualGeometry: {
+      targetElementId: 'shape-A',
+      targetSlideIndex: 1,
+      openingPosition: { start_col: 2, start_row: 4, position_width: 6, position_height: 6, auto_position: false },
+      editedFields: ['position_width'],
+      aspectRatioPreset: null,
+    },
+  })
+  assert.equal(staleRes.status, 'failed', 'stale targetElementId with null active target must fail closed')
+  assert.match(genNoTarget.panel.error, /selected element changed/i)
+  assert.equal(genNoTarget.requests.length, 0, 'zero network requests when active target is null')
+  assert.equal(genNoTarget.commands.length, 0, 'zero Layout commands when active target is null')
+  assert.equal(genNoTarget.getSessionCalls(), 0, 'zero session calls when active target is null')
+})
+
+// ===========================================================================
+// 14. Exact-once strip helpers recover base byte-for-byte & fail closed on drift
 // ===========================================================================
 await check('strip helpers recover 3b037fa0 byte-for-byte (clean GIT_* env) and fail closed on drift/duplication', () => {
   const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')))

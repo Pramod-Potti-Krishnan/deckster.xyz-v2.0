@@ -200,8 +200,8 @@ import {
       const expectedBlankId = invocation ? null : generationPanel.blankElementId
       const activeTargetElementId = refineContext?.elementId ?? expectedBlankId
       if (
-        uiManualGeometry.targetElementId
-        && activeTargetElementId
+        !invocation
+        && uiManualGeometry.targetElementId
         && uiManualGeometry.targetElementId !== activeTargetElementId
       ) {
         setGenerationError('The selected element changed before generation started. Reopen the element and try again.')
@@ -292,7 +292,15 @@ import {
               const capResp = await generationLayoutServiceApis.sendElementCommand('getElementGeometry', {
                 elementId: captionRefineState.captionElementId,
               })
-              const capGeom = capResp && typeof capResp === 'object' ? (capResp.geometry ?? capResp) : null
+              const capOk = Boolean(
+                capResp
+                && typeof capResp === 'object'
+                && capResp.success === true
+                && capResp.elementId === captionRefineState.captionElementId,
+              )
+              const capGeom = capOk
+                ? (capResp.position ?? capResp.geometry ?? capResp)
+                : null
               const capRow = parseGridSpan(capGeom?.gridRow ?? capGeom?.grid_row)
               const capCol = parseGridSpan(capGeom?.gridColumn ?? capGeom?.grid_column)
               if (capRow && capCol && capRow[1] > capRow[0] && capCol[1] > capCol[0]) {

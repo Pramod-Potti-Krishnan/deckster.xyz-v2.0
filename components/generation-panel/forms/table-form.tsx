@@ -236,8 +236,12 @@ export function TableForm({
     position_height: elementContext.height,
     auto_position: false,
   } : null)
-  const currentTargetKey = `${typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : ''}:${elementContext?.elementId ?? ''}`
-  const previousTargetKeyRef = useRef<string>(currentTargetKey)
+  const currentTargetId = elementContext?.elementId ?? null
+  const currentSlideIndex = typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : null
+  const previousTargetRef = useRef<{ elementId: string | null; slideIndex: number | null }>({
+    elementId: currentTargetId,
+    slideIndex: currentSlideIndex,
+  })
   const [paddingConfig, setPaddingConfig] = useState<TextLabsPaddingConfig>(() => initialTableFormData?.paddingConfig ?? { top: 0, right: 0, bottom: 0, left: 0 })
 
   const recordEditedFields = useCallback((...fields: ManualGeometryField[]) => {
@@ -262,9 +266,18 @@ export function TableForm({
 
   useEffect(() => {
     const manualEnabled = isManualGeometryEnabled()
-    const targetChanged = manualEnabled && previousTargetKeyRef.current !== currentTargetKey
+    const prevTarget = previousTargetRef.current
+    const idChanged = (prevTarget.elementId !== null && currentTargetId !== null && prevTarget.elementId !== currentTargetId)
+      || (prevTarget.elementId !== null && currentTargetId === null)
+    const slideChanged = prevTarget.slideIndex !== null && currentSlideIndex !== null && prevTarget.slideIndex !== currentSlideIndex
+    const targetChanged = manualEnabled && (idChanged || slideChanged)
+    if (manualEnabled) {
+      previousTargetRef.current = {
+        elementId: currentTargetId ?? (targetChanged ? null : prevTarget.elementId),
+        slideIndex: currentSlideIndex ?? (targetChanged ? null : prevTarget.slideIndex),
+      }
+    }
     if (targetChanged) {
-      previousTargetKeyRef.current = currentTargetKey
       setGeometryEdited(false)
       clearManualGeometryTracking(elementContext)
     }
@@ -279,7 +292,9 @@ export function TableForm({
     if (manualEnabled) {
       const previous = geometryContextRef.current
       const sameOwner = !previous?.elementId || !elementContext.elementId || previous.elementId === elementContext.elementId
-      const sameSlide = previous?.slideIndex === elementContext.slideIndex
+      const sameSlide = previous?.slideIndex === undefined
+        || elementContext.slideIndex === undefined
+        || previous.slideIndex === elementContext.slideIndex
       const sameBounds = previous?.startCol === elementContext.startCol
         && previous?.startRow === elementContext.startRow
         && previous?.width === elementContext.width
@@ -316,7 +331,7 @@ export function TableForm({
       position_width: elementContext.width,
       position_height: elementContext.height,
     }))
-  }, [clearManualGeometryTracking, currentTargetKey, elementContext])
+  }, [clearManualGeometryTracking, currentSlideIndex, currentTargetId, elementContext])
 
   const updatePositionConfig = useCallback((next: TextLabsPositionConfig) => {
     if (!isManualGeometryEnabled()) {

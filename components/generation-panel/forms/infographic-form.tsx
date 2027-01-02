@@ -177,9 +177,13 @@ export function InfographicForm({
     position_height: elementContext.height,
     auto_position: false,
   } : null)
-  const currentTargetKey = `${typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : ''}:${targetElementId ?? elementContext?.elementId ?? ''}`
+  const currentTargetId = targetElementId ?? elementContext?.elementId ?? null
+  const currentSlideIndex = typeof elementContext?.slideIndex === 'number' ? elementContext.slideIndex : null
   const previousTargetIdRef = useRef<string | null | undefined>(targetElementId)
-  const previousTargetKeyRef = useRef<string>(currentTargetKey)
+  const previousTargetRef = useRef<{ elementId: string | null; slideIndex: number | null }>({
+    elementId: currentTargetId,
+    slideIndex: currentSlideIndex,
+  })
 
   const recordEditedFields = useCallback((...fields: ManualGeometryField[]) => {
     const next = orderedManualFields([...editedFieldsRef.current, ...fields])
@@ -219,13 +223,20 @@ export function InfographicForm({
 
   useEffect(() => {
     const manualEnabled = isManualGeometryEnabled()
-    const targetChanged = manualEnabled && (
-      previousTargetIdRef.current !== targetElementId
-      || previousTargetKeyRef.current !== currentTargetKey
-    )
-    if (targetChanged) {
+    const prevTarget = previousTargetRef.current
+    const idChanged = previousTargetIdRef.current !== targetElementId
+      || (prevTarget.elementId !== null && currentTargetId !== null && prevTarget.elementId !== currentTargetId)
+      || (prevTarget.elementId !== null && currentTargetId === null)
+    const slideChanged = prevTarget.slideIndex !== null && currentSlideIndex !== null && prevTarget.slideIndex !== currentSlideIndex
+    const targetChanged = manualEnabled && (idChanged || slideChanged)
+    if (manualEnabled) {
       previousTargetIdRef.current = targetElementId
-      previousTargetKeyRef.current = currentTargetKey
+      previousTargetRef.current = {
+        elementId: currentTargetId ?? (targetChanged ? null : prevTarget.elementId),
+        slideIndex: currentSlideIndex ?? (targetChanged ? null : prevTarget.slideIndex),
+      }
+    }
+    if (targetChanged) {
       setGeometryEdited(false)
       clearManualGeometryTracking(elementContext)
     }
@@ -238,7 +249,10 @@ export function InfographicForm({
       const firstContext = !geometryContextInitializedRef.current
       const sameOwner = !previous?.elementId || !elementContext.elementId
         || previous.elementId === elementContext.elementId
-      const sameSlide = previous?.slideIndex === elementContext.slideIndex
+      const sameSlide = !manualEnabled
+        || previous?.slideIndex === undefined
+        || elementContext.slideIndex === undefined
+        || previous.slideIndex === elementContext.slideIndex
       const sameBounds = previous?.startCol === elementContext.startCol
         && previous?.startRow === elementContext.startRow
         && previous?.width === elementContext.width
@@ -246,7 +260,7 @@ export function InfographicForm({
       geometryContextInitializedRef.current = true
       geometryContextRef.current = {
         elementId: elementContext.elementId,
-        slideIndex: elementContext.slideIndex,
+        ...(manualEnabled && typeof elementContext.slideIndex === 'number' ? { slideIndex: elementContext.slideIndex } : {}),
         startCol: elementContext.startCol, startRow: elementContext.startRow,
         width: elementContext.width, height: elementContext.height,
       }
@@ -279,7 +293,7 @@ export function InfographicForm({
     setWidth(elementContext.width)
     setHeight(elementContext.height)
     setPositionPreset('custom')
-  }, [clearManualGeometryTracking, currentTargetKey, elementContext, STUDIO_CONTENT_FIELDS || isManualGeometryEnabled() ? targetElementId : null])
+  }, [clearManualGeometryTracking, currentSlideIndex, currentTargetId, elementContext, STUDIO_CONTENT_FIELDS || isManualGeometryEnabled() ? targetElementId : null])
 
   // A refine target can be a raster V1 image or V2 HTML persisted through the
   // diagram renderer. Preserve that path instead of silently reverting V2 to V1.
