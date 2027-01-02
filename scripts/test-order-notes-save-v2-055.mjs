@@ -3251,7 +3251,7 @@ await check('CHIEF CA2-2488 §B.2 (first_read_500_once): failed first read auto-
   }
 })
 
-await check('CHIEF CA2-2542 §A (showReloadAction & 3-conflict scroll): ordinary type->save->answer NEVER shows Reload deck; conflict, failed save, and >10s (11s) waiting DO show Reload deck with confirmation; hides cleanly on settle/unmount/slide-switch; conflict view scrolls and keeps >=2-line textarea', async () => {
+await check('CHIEF CA2-2542 §A (showReloadAction & 3-conflict scroll): ordinary type->save->answer NEVER shows Reload deck; conflict, failed save, and >10s (11s) waiting DO show Reload deck with confirmation; continuous across same-deck slide switch & mid-save typing; clears on settle/deck-switch/unmount; conflict view scrolls and keeps >=2-line textarea', async () => {
   // 1. Ordinary type -> debounce -> saving -> 200 answer -> Saved -> idle: Reload deck NEVER appears (0 times)!
   {
     let release = null
@@ -3435,7 +3435,57 @@ await check('CHIEF CA2-2542 §A (showReloadAction & 3-conflict scroll): ordinary
     h.unmount()
   }
 
-  // 5. Timer cleanup on slide switch & unmount/exit (zero leaked timers)!
+  // 5. Continuous slow-save timer across same-deck slide switch & mid-save typing (REPAIR-GEMINI-C.md L32 / Defect D1);
+  //    resets & clears cleanly ONLY on settlement, deck change, or unmount (zero extra/leaked timers)!
+  {
+    let release = null
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      customFetch: (c, { stored, nextVersion }) => {
+        if (c.method === 'PATCH') {
+          return new Promise((res) => {
+            release = () => {
+              slideById(stored, 'slide_a').speaker_notes = c.body.speaker_notes
+              const after = nextVersion()
+              stored.updated_at = after
+              res(jsonResponse(200, { ok: true, slide_id: 'slide_a', updated_at: after }))
+            }
+          })
+        }
+      },
+    })
+    h.render(); await settle()
+    h.typeIn('Speaker notes', 'Switch-slide slow save')
+    await h.clock.advance(800) // PATCH starts; 2 timers: 15s PATCH timeout + 10_001ms slow-save timer
+    assert.equal(h.clock.count(), 2, '15s PATCH timeout + 10_001ms slow-save timer')
+    await h.clock.advance(6_000) // 6s waiting on Slide 1
+    assert.equal(h.reloadTriggerButton(), null, 'still hidden at 6s on Slide 1')
+
+    // Switch to Slide 2 on the SAME deck while continuously saving -> MUST NOT reset timer or add extra timers!
+    h.frame.idx = 1; h.render({ currentSlideIndex: 1 }); await settle()
+    assert.equal(h.clock.count(), 2, 'same-deck slide switch adds zero extra timers')
+    await h.clock.advance(4_000) // 10,000ms total continuous saving -> still hidden at exact 10.0s
+    assert.equal(h.reloadTriggerButton(), null, 'still hidden at exact 10,000ms total across slide switch')
+    await h.clock.advance(1) // 10,001ms total continuous saving -> Reload deck appears!
+    assert.ok(h.reloadTriggerButton(), 'at 10,001ms total across same-deck slide switch: Reload deck appears')
+    assert.equal(h.clock.count(), 1, 'slow-save timer fired, leaving only 15s PATCH timeout')
+
+    // At 10.5s with Reload deck visible & confirmation open, switching to Slide 3 on SAME deck keeps Reload deck & confirmation!
+    await h.clock.advance(499) // 10,500ms total
+    h.reloadTriggerButton().props.onClick(); h.root.flush()
+    assert.ok(h.reloadConfirmButton(), 'confirmation opened at 10.5s')
+    h.frame.idx = 2; h.render({ currentSlideIndex: 2 }); await settle()
+    assert.ok(h.reloadConfirmButton(), 'same-deck slide switch at 10.5s preserves open Reload confirmation')
+    h.reloadCancelButton().props.onClick(); h.root.flush()
+    assert.ok(h.reloadTriggerButton(), 'Reload deck remains visible after Cancel on Slide 3 until save settles')
+
+    // Settlement hides Reload deck cleanly
+    release(); await settle()
+    assert.equal(h.reloadTriggerButton(), null, 'settlement hides Reload deck cleanly')
+    h.unmount()
+  }
+
+  // 5b. Mid-save typing on same deck MUST NOT reset the 10_001ms slow-save timer!
   {
     let release = null
     const h = createMountedNotesV2Harness({
@@ -3445,17 +3495,68 @@ await check('CHIEF CA2-2542 §A (showReloadAction & 3-conflict scroll): ordinary
       },
     })
     h.render(); await settle()
-    h.typeIn('Speaker notes', 'Switch-slide slow save')
-    await h.clock.advance(800)
-    await h.clock.advance(6_000) // 6s waiting on slide A
+    h.typeIn('Speaker notes', 'First draft')
+    await h.clock.advance(800) // PATCH #1 starts
+    await h.clock.advance(4_000) // 4s waiting
     assert.equal(h.reloadTriggerButton(), null)
+    // User types more text mid-save -> debounce timer runs, slow-save timer MUST NOT reset!
+    h.typeIn('Speaker notes', 'First draft plus more')
+    await h.clock.advance(6_001) // 10,001ms total continuous saving
+    assert.ok(h.reloadTriggerButton(), 'mid-save typing does NOT reset 10,001ms slow-save timer')
+    h.unmount()
+    release(jsonResponse(200, { ok: true, slide_id: 'slide_a', updated_at: h.nextVersion() }))
+    await settle()
+    await h.clock.advance(15_000)
+    assert.equal(h.clock.count(), 0)
+  }
 
-    // Switch to slide B -> timer resets cleanly on slide switch
-    h.frame.idx = 1; h.render({ currentSlideIndex: 1 }); await settle()
-    await h.clock.advance(5_000) // 5s on slide B (11s total, 5s since switch) -> timer was cleared & restarted!
-    assert.equal(h.reloadTriggerButton(), null, 'slide switch cleared previous 10s timer cleanly')
+  // 5c. Deck switch & unmount immediately clear slow-save timer and Reload confirmation (zero leaked timers)!
+  {
+    let release = null
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      extraDecks: {
+        'deck-other': {
+          id: 'deck-other',
+          updated_at: '2027-01-01T12:00:00.000Z',
+          slides: [{ slide_id: 'slide_z', script: '', speaker_notes: 'Other note', references: [] }],
+        },
+      },
+      customFetch: (c) => {
+        if (c.method === 'PATCH') return new Promise((res) => { release = res })
+      },
+    })
+    h.render(); await settle()
+    h.typeIn('Speaker notes', 'Deck-switch slow save')
+    await h.clock.advance(800)
+    await h.clock.advance(11_000)
+    assert.ok(h.reloadTriggerButton(), 'Reload deck visible at 11s on deck-055')
+    h.reloadTriggerButton().props.onClick(); h.root.flush()
+    assert.ok(h.reloadConfirmButton(), 'confirmation open on deck-055')
 
-    // Unmount while saving in flight -> panel slow-save timer cleared immediately (leaves only in-flight PATCH timeout until release)
+    // Switch to another deck -> clears Reload deck & confirmation cleanly!
+    h.frame.ids = ['slide_z']; h.frame.idx = 0
+    h.render({ presentationId: 'deck-other', approvedIframeNavigationUrl: 'https://layout.example/p/deck-other' })
+    await settle()
+    assert.equal(h.reloadTriggerButton(), null, 'deck switch clears Reload deck')
+    assert.equal(h.reloadConfirmButton(), null, 'deck switch clears open confirmation')
+    h.unmount()
+    release(jsonResponse(200, { ok: true, slide_id: 'slide_a', updated_at: h.nextVersion() }))
+    await settle()
+    await h.clock.advance(15_000)
+    assert.equal(h.clock.count(), 0, 'zero timers after deck switch, unmount & settle')
+  }
+  {
+    let release = null
+    const h = createMountedNotesV2Harness({
+      slides: threeSimpleSlides(),
+      customFetch: (c) => {
+        if (c.method === 'PATCH') return new Promise((res) => { release = res })
+      },
+    })
+    h.render(); await settle()
+    h.typeIn('Speaker notes', 'Unmount slow save')
+    await h.clock.advance(800)
     const timersBeforeUnmount = h.clock.count()
     assert.equal(timersBeforeUnmount, 2, 'in-flight PATCH timeout + panel slow-save timer active before unmount')
     h.unmount()
