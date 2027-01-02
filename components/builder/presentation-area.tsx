@@ -306,7 +306,7 @@ export function PresentationArea({
   const stageFillingPlanTotal = stageActionsEnabled && narrationActive
     && (narrationPhase === 'building' || narrationPhase === 'qa' || narrationPhase === 'finalizing')
     && (buildNarration?.slideCount ?? 0) > 0
-    && Boolean(presentationId && (!buildNarration?.buildPresentationId || buildNarration.buildPresentationId === presentationId))
+    && Boolean(presentationId && buildNarration?.buildPresentationId && buildNarration.buildPresentationId === presentationId)
     ? buildNarration!.slideCount
     : null
   // RAIL-SLIDES-1-MIDBUILD (NEXT_PUBLIC_STUDIO_RAIL_BUILD_COUNT, default off): while the viewer shows this build's filling deck the rail keeps the plan's slide count (the frame only holds the slides persisted when it loaded). Null otherwise; then nothing extra reaches the viewer.
@@ -332,7 +332,8 @@ export function PresentationArea({
     presentationUrl
     && presentationId
     && !isBlankPresentation
-    && (!buildNarration?.buildPresentationId || buildNarration.buildPresentationId === presentationId),
+    && buildNarration?.buildPresentationId
+    && buildNarration.buildPresentationId === presentationId,
   )
   const stageSettledFinal = Boolean(
     !studioPartialArtifact
@@ -352,7 +353,7 @@ export function PresentationArea({
     && (activeVersion !== 'strawman' || Boolean(buildNarration?.buildPresentationId && buildNarration.buildPresentationId === presentationId))
     ? (() => {
         const done = Math.max(0, buildNarration?.slidesDone ?? 0)
-        const persisted = typeof slideCount === 'number' && slideCount > 0 ? slideCount : done
+        const persisted = typeof slideCount === 'number' ? Math.max(0, slideCount) : done
         return done >= 1 && persisted >= 1 ? Math.min(done, persisted) : 0
       })()
     : 0
@@ -634,7 +635,7 @@ export function PresentationArea({
         ) : studioShell && studioInitialNativeDeferred ? (
           <div className="flex-1 flex min-h-0 items-center justify-center p-4" data-studio-initial-native-deferred="true">
             {toolbarPortalTarget && createPortal(<div data-studio-v4-delivery="true"><div className="flex flex-shrink-0 items-center gap-1">
-              <PresentationDownloadControls presentationUrl={null} presentationId={null} slideCount={null} stage={0} />
+              <PresentationDownloadControls presentationUrl={null} presentationId={null} slideCount={null} stage={0} {...(stageActionsEnabled ? { stageDownloadAllowed: false, stageDownloadBlockedReason: 'Waiting for finished slides' } : {})} />
               <PublishControls sessionId={null} deckTitle={deckTitle ?? null} slideCount={null} hasFinalDeck={false} />
             </div></div>, toolbarPortalTarget)}
             <div className="flex w-full min-h-0 flex-col items-center gap-3">
