@@ -131,6 +131,8 @@ form:has(+ [data-studio-voice-call="buttons"][data-voice-buttons="c"]) [data-stu
 [data-studio-voice-call="stage"] .studio-voice-notice ol, [data-studio-voice-call="notice"] .studio-voice-notice ol { margin: 2px 0 0; padding-left: 18px; color: var(--ss-muted); }
 [data-studio-voice-call="stage"] .studio-voice-notice-actions, [data-studio-voice-call="notice"] .studio-voice-notice-actions { display: flex; align-items: center; gap: 6px; flex: none; }
 [data-studio-voice-call="stage"] .studio-voice-notice-actions button, [data-studio-voice-call="notice"] .studio-voice-notice-actions button { min-height: 28px; padding: 0 10px; border-radius: 9999px; border: 1px solid var(--ss-line); background: var(--ss-surface); color: var(--ss-text); font-weight: 600; display: inline-flex; align-items: center; justify-content: center; }
+[data-studio-voice-call="stage"] .studio-voice-notice[data-studio-voice-notice-tone="neutral"], [data-studio-voice-call="notice"] .studio-voice-notice[data-studio-voice-notice-tone="neutral"] { border-color: var(--ss-line, #cbd5e1); background: var(--ss-surface, #f8fafc); }
+[data-studio-voice-call="stage"] .studio-voice-notice[data-studio-voice-notice-tone="neutral"] .studio-voice-notice-actions button, [data-studio-voice-call="notice"] .studio-voice-notice[data-studio-voice-notice-tone="neutral"] .studio-voice-notice-actions button { background: var(--ss-panel, #ffffff); }
 
 /* a phone: the call is the whole screen (under the status bar and the home indicator), the talk button wide and tall */
 @media (max-width: 767px) {

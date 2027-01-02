@@ -23,6 +23,14 @@
     "app/api/researcher/upload/\\[step\\]/route.ts": {
       "maxDuration": 90
     },
+    "app/api/studio/voice/speak/route.ts": {
+      "maxDuration": 30,
+      "supportsCancellation": true
+    },
+    "app/api/studio/voice/transcribe/route.ts": {
+      "maxDuration": 30,
+      "supportsCancellation": true
+    },
     "app/api/**/route.ts": {
       "maxDuration": 30
     }

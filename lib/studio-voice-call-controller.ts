@@ -11,7 +11,7 @@ import {
 } from '@/lib/studio/voice'
 import {
   actionsFromFrame, appendTranscript, applyDirectorSignal, callControls, closesOpenAction, rearmBeat, REPLY_LEAD_MS, LATCH_MAX_MS, TAP_TALK_MS, chipLabel, companionScene, describeSpeechProblem, disarmVoiceTurn, initialDirectorTrack, armVoiceTurn, progressCaption, progressTextFromFrame,
-  isProgressSpoken, matchSpokenAnswer, signalFromFrame, spokenLineFromFrame, type CallControls, type CallMode, type CallNotice, type CallPhase, type TranscriptEntry, type ChipLabel, type CompanionScene, type DirectorTrack, type SpeechProblem, type VoiceAction,
+  isProgressSpoken, matchSpokenAnswer, signalFromFrame, spokenLineFromFrame, INACTIVITY_END_MS, RECONNECTING_LABEL, RECORD_MAX_MS, callLifetimeOn, recordingCountdownSeconds, type CallControls, type CallMode, type CallNotice, type CallPhase, type TranscriptEntry, type ChipLabel, type CompanionScene, type DirectorTrack, type SpeechProblem, type VoiceAction,
 } from '@/lib/studio-voice-call-ui'
 import { VoiceRouterError, type VoiceRouterPort } from '@/lib/studio-voice-call-router'
 import { askAnswerKey } from '@/lib/director-ask-identity'
@@ -94,6 +94,8 @@ export interface VoiceCallSnapshot {
   controls: CallControls
   activeQuestion?: ActiveCallQuestion | null // VOICE-CALL-CC
   readingQuestions?: boolean // VOICE-CALL-CC
+  recordingSecondsLeft?: number | null
+  disconnected?: boolean
 }
 
 export interface VoiceCallOptions {
@@ -139,7 +141,13 @@ interface SpeechItem {
   kind: 'reply' | 'filler' | 'progress'
   turn: number
   phased: boolean
-  audio: Promise<Blob | null>
+  audio: Promise<Blob | null> | null
+  callId?: number
+  speechTurn?: number
+  ctl?: AbortController
+  audioSettled?: boolean
+  prepared?: boolean
+  startAudio?: (ctl: AbortController) => Promise<Blob | null>
   behavior?: {
     queued: QueuedAvatarBehavior
     utteranceId?: string
@@ -212,6 +220,12 @@ export class VoiceCallController {
   private openAction: { messageId: string; timestamp: unknown; actions: VoiceAction[] } | null = null
   private activeQuestion: ActiveCallQuestion | null = null // VOICE-CALL-CC
   private readingQuestions = false // VOICE-CALL-CC
+  private callId = 0
+  private speechTurn = 0
+  private speechFetching: SpeechItem | null = null
+  private lastUserInputAt = 0
+  private recordingStartedAt: number | null = null
+  private submittingRecording = false
 
   constructor(options: VoiceCallOptions) {
     this.env = options.env
@@ -289,11 +303,18 @@ export class VoiceCallController {
 
   private build(): VoiceCallSnapshot {
     const scene = this.scene()
+    const lifetime = callLifetimeOn()
+    const connected = this.isConnected()
+    const disconnected = lifetime && this.active && !connected
+    const recordingSecondsLeft = lifetime && this.active && this.holding && this.cs.phase === 'listening' && this.recordingStartedAt !== null
+      ? recordingCountdownSeconds(this.env.now() - this.recordingStartedAt)
+      : null
     return {
-      active: this.active, starting: this.starting, phase: this.cs.phase, scene, chip: chipLabel(scene), dance: this.track.dance,
+      active: this.active, starting: this.starting, phase: this.cs.phase, scene, chip: disconnected ? RECONNECTING_LABEL : chipLabel(scene), dance: this.track.dance,
       caption: this.caption, progress: progressCaption(this.status, scene), notice: this.notice, mode: this.mode, muted: this.muted, reducedMotion: this.env.reducedMotion(), holding: this.holding, latched: this.latched, transcript: this.transcript,
-      controls: callControls({ active: this.active, starting: this.starting, phase: this.cs.phase, speakingNow: this.speakingNow, connected: this.isConnected(), muted: this.muted }),
+      controls: callControls({ active: this.active, starting: this.starting, phase: this.cs.phase, speakingNow: this.speakingNow, connected, muted: this.muted }),
       ...(STUDIO_VOICE_CALL_CC_ENABLED ? { activeQuestion: this.activeQuestion, readingQuestions: this.readingQuestions } : {}), // VOICE-CALL-CC
+      ...(lifetime ? { recordingSecondsLeft, disconnected } : {}),
     }
   }
 
@@ -348,6 +369,15 @@ export class VoiceCallController {
     this.muted = false
     this.latched = false
     this.quietSince = this.env.now()
+    if (callLifetimeOn()) {
+      this.callId++
+      this.speechTurn++
+      this.speechFetching = null
+      this.speechOff = false
+      this.lastUserInputAt = this.quietSince
+      this.recordingStartedAt = null
+      this.submittingRecording = false
+    }
     this.armTick()
     this.emit()
   }
@@ -365,6 +395,15 @@ export class VoiceCallController {
     this.startToken++
     this.holding = false
     this.latched = false
+    if (callLifetimeOn()) {
+      this.callId++
+      this.speechTurn++
+      this.speechOff = false
+      this.recordingStartedAt = null
+      this.submittingRecording = false
+      this.stopSpeech()
+      this.cancelPendingTurn()
+    }
     this.dispatch({ type: 'end' })
     this.active = false
     this.starting = false
@@ -380,6 +419,13 @@ export class VoiceCallController {
     this.emit()
   }
 
+  private endCallForInactivity(): void {
+    this.endCall()
+    const words = describeSpeechProblem('inactive')
+    this.notice = { kind: 'turn', title: words.title, steps: words.steps, retry: true, ...(words.tone ? { tone: words.tone } : {}) }
+    this.emit()
+  }
+
   dispose(): void {
     this.endCall()
     this.disposed = true
@@ -391,7 +437,8 @@ export class VoiceCallController {
   setMuted(muted: boolean): void {
     if (!this.active || this.muted === muted) return
     this.muted = muted
-    if (muted) { this.holding = false; this.latched = false }
+    if (muted) { this.holding = false; this.latched = false; if (callLifetimeOn()) this.recordingStartedAt = null }
+    if (callLifetimeOn()) this.lastUserInputAt = this.env.now()
     this.dispatch({ type: 'mute', muted })
     this.mic?.setMuted?.(muted)
     this.emit()
@@ -399,6 +446,7 @@ export class VoiceCallController {
 
   dismissNotice(): void {
     if (!this.notice) return
+    if (callLifetimeOn() && this.active) this.lastUserInputAt = this.env.now()
     this.notice = null
     this.emit()
   }
@@ -407,32 +455,66 @@ export class VoiceCallController {
 
   /** The talk button (or Space) goes down: listening. Talking over Director cancels what it is saying and the turn that is pending (the core's barge-in). */
   pttDown(): void {
+    if (callLifetimeOn() && this.submittingRecording) return
     if (!this.active || this.starting || this.holding || !this.isConnected() || !canTalk(this.cs)) return
     this.notice = this.notice?.kind === 'mic' ? this.notice : null
     this.holding = true
     this.status = null
-    this.quietSince = this.env.now()
+    const now = this.env.now()
+    this.quietSince = now
+    if (callLifetimeOn()) {
+      this.lastUserInputAt = now
+      this.recordingStartedAt = now
+      if (this.playing || this.queue.length || this.speechCtl || this.speakingNow) this.stopSpeech()
+      else this.speechTurn++
+      if (this.awaiting || this.turnCtl) this.cancelPendingTurn()
+    }
     this.dispatch({ type: 'talk_start', source: 'ptt' })
     this.emit()
   }
 
   /** The talk button (or Space) comes up: the recording goes to the router if it is worth sending. */
   async pttUp(): Promise<void> {
-    if (!this.holding) return
+    if (!this.holding || (callLifetimeOn() && this.submittingRecording)) return
     this.holding = false
     this.latched = false
+    if (callLifetimeOn()) {
+      this.recordingStartedAt = null
+      this.lastUserInputAt = this.env.now()
+    }
     if (this.cs.phase !== 'listening' || this.cs.source !== 'ptt') { this.emit(); return }
     const recording = this.recording
     this.recording = null
     if (!recording) { this.dispatch({ type: 'talk_end', source: 'ptt', keep: false }); this.emit(); return }
+    if (callLifetimeOn() && !this.isConnected()) {
+      recording.cancel()
+      this.dispatch({ type: 'talk_end', source: 'ptt', keep: false })
+      this.setTurnNotice('not_sent')
+      this.emit()
+      return
+    }
+    const callIdAtStart = this.callId
+    if (callLifetimeOn()) {
+      this.submittingRecording = true
+      this.emit()
+    }
     let heard: { blob: Blob; durationMs: number; peak: number }
     try {
       heard = await recording.stop()
     } catch {
+      if (callLifetimeOn() && (this.disposed || !this.active || this.cs.phase !== 'listening' || callIdAtStart !== this.callId)) return
       this.finishRecordingFailed()
       return
+    } finally {
+      if (callLifetimeOn() && callIdAtStart === this.callId) this.submittingRecording = false
     }
-    if (this.disposed || !this.active || this.cs.phase !== 'listening') return
+    if (this.disposed || !this.active || this.cs.phase !== 'listening' || (callLifetimeOn() && callIdAtStart !== this.callId)) return
+    if (callLifetimeOn() && !this.isConnected()) {
+      this.dispatch({ type: 'talk_end', source: 'ptt', keep: false })
+      this.setTurnNotice('not_sent')
+      this.emit()
+      return
+    }
     const verdict = worthSending({ durationMs: heard.durationMs, peakLevel: heard.peak })
     if (!verdict.ok) {
       this.dispatch({ type: 'talk_end', source: 'ptt', keep: false })
@@ -451,13 +533,17 @@ export class VoiceCallController {
    */
   talkPress(): void {
     if (!this.active) return
+    if (callLifetimeOn() && this.submittingRecording) return
+    if (callLifetimeOn()) this.lastUserInputAt = this.env.now()
     if (this.latched) { void this.pttUp(); return }
+    if (callLifetimeOn() && !this.isConnected()) { this.emit(); return }
     this.pressedAt = this.env.now()
     this.pttDown()
   }
 
   talkRelease(): void {
-    if (!this.holding) return
+    if (!this.holding || (callLifetimeOn() && this.submittingRecording)) return
+    if (callLifetimeOn()) this.lastUserInputAt = this.env.now()
     if (this.env.now() - this.pressedAt < TAP_TALK_MS) { this.latched = true; this.emit(); return }
     void this.pttUp()
   }
@@ -472,6 +558,11 @@ export class VoiceCallController {
   stop(): void {
     if (!this.active) return
     if (STUDIO_VOICE_CALL_CC_ENABLED) this.readingQuestions = false // VOICE-CALL-CC
+    if (callLifetimeOn()) {
+      this.lastUserInputAt = this.env.now()
+      this.stopSpeech()
+      this.cancelPendingTurn()
+    }
     this.dispatch({ type: 'skip' })
     this.awaiting = null
     this.emit()
@@ -480,6 +571,7 @@ export class VoiceCallController {
   /** CC-3: Read the currently open question set aloud on explicit request (never sends a chat message). */ // VOICE-CALL-CC
   readQuestionSetAloud(text?: string): void { // VOICE-CALL-CC
     if (!STUDIO_VOICE_CALL_CC_ENABLED || !this.active || this.disposed || this.speechOff) return // VOICE-CALL-CC
+    if (callLifetimeOn()) this.lastUserInputAt = this.env.now()
     const spoken = (typeof text === 'string' && text.trim()) ? text.trim() : (this.activeQuestion ? formatQuestionSetForSpeech(this.activeQuestion.questionSet) : '') // VOICE-CALL-CC
     const chunks = spoken ? splitSentences(cleanForSpeech(spoken)) : [] // VOICE-CALL-CC
     if (!chunks.length) return // VOICE-CALL-CC
@@ -498,6 +590,7 @@ export class VoiceCallController {
   stopReadingQuestions(): void { // VOICE-CALL-CC
     if (!STUDIO_VOICE_CALL_CC_ENABLED || !this.active) return // VOICE-CALL-CC
     if (!this.readingQuestions && !this.speakingNow && !this.playing && !this.queue.length) return // VOICE-CALL-CC
+    if (callLifetimeOn()) this.lastUserInputAt = this.env.now()
     this.readingQuestions = false // VOICE-CALL-CC
     this.stopSpeech() // VOICE-CALL-CC
     if (this.cs.phase === 'speaking' || (this.cs.phase === 'thinking' && !this.awaiting)) this.dispatch({ type: 'skip' }) // VOICE-CALL-CC
@@ -509,6 +602,7 @@ export class VoiceCallController {
   dismissActiveQuestion(): void { // VOICE-CALL-CC
     if (!STUDIO_VOICE_CALL_CC_ENABLED) return // VOICE-CALL-CC
     if (!this.activeQuestion && !this.readingQuestions) return // VOICE-CALL-CC
+    if (callLifetimeOn() && this.active) this.lastUserInputAt = this.env.now()
     this.activeQuestion = null // VOICE-CALL-CC
     this.openAction = null // VOICE-CALL-CC
     if (this.readingQuestions) { // VOICE-CALL-CC
@@ -521,23 +615,33 @@ export class VoiceCallController {
 
   private beginTurn(turn: number, audio: Blob): void {
     const now = this.env.now()
+    if (callLifetimeOn()) {
+      this.speechOff = false
+      this.turnCtl?.abort()
+    }
     const ctl = new AbortController()
     this.turnCtl = ctl
     this.awaiting = { turn, text: null, transcribedAt: null, lastActivity: now, replyTextArrived: false, fillerUsed: false, sendObserved: false }
-    void this.runTurn(turn, audio, ctl)
+    void this.runTurn(turn, audio, ctl, this.callId)
   }
 
-  private async runTurn(turn: number, audio: Blob, ctl: AbortController): Promise<void> {
+  private async runTurn(turn: number, audio: Blob, ctl: AbortController, callId: number): Promise<void> {
     let text: string
     try {
       const heard = await this.port.transcribe(audio, { signal: ctl.signal })
+      if (callLifetimeOn() && (!this.active || this.disposed || callId !== this.callId || ctl.signal.aborted || this.awaiting?.turn !== turn)) return
       this.meter.add(heard.costUsd)
       text = heard.text.trim()
     } catch (error) {
+      if (callLifetimeOn() && (!this.active || this.disposed || callId !== this.callId || ctl.signal.aborted)) return
       this.turnFailed(turn, error)
       return
     }
     if (this.awaiting?.turn !== turn) return
+    if (callLifetimeOn() && !this.isConnected()) {
+      this.failTurn(turn, 'not_sent')
+      return
+    }
     if (!text) { this.failTurn(turn, 'no_words'); return }
     const now = this.env.now()
     this.awaiting.text = text
@@ -566,6 +670,7 @@ export class VoiceCallController {
     } catch {
       /* the page toasts a failed send itself; below, a turn the socket never saw is told to the user */
     }
+    if (callLifetimeOn() && (!this.active || this.disposed || callId !== this.callId || ctl.signal.aborted)) return
     disarmVoiceTurn()
     if (this.awaiting?.turn !== turn) return
     if (!this.awaiting.sendObserved) this.failTurn(turn, 'not_sent')
@@ -576,6 +681,7 @@ export class VoiceCallController {
     if (this.awaiting?.turn !== turn) return
     const kind = error instanceof VoiceRouterError ? error.kind : 'failed'
     if (kind === 'aborted') return
+    if (callLifetimeOn() && kind === 'too_long') { this.failTurn(turn, 'too_long'); return }
     this.failTurn(turn, kind === 'not_connected' ? 'not_connected' : kind === 'limit' ? 'limit' : 'failed')
   }
 
@@ -728,7 +834,67 @@ export class VoiceCallController {
     }
   }
 
+  private isCurrentSpeech(callId: number, speechTurn: number, turn: number, signal?: AbortSignal): boolean {
+    return this.active && !this.disposed && !signal?.aborted
+      && this.callId === callId && this.speechTurn === speechTurn && this.cs.turn === turn
+  }
+
+  private cancelPendingTurn(): void {
+    if (this.awaiting && this.awaiting.sendObserved) this.owedReplies++
+    this.awaiting = null
+    const ctl = this.turnCtl
+    this.turnCtl = null
+    ctl?.abort()
+    disarmVoiceTurn()
+  }
+
   private enqueue(text: string, kind: SpeechItem['kind'], turn: number, phased: boolean, behavior?: QueuedAvatarBehavior): void {
+    if (callLifetimeOn()) {
+      if (this.speechOff || !this.active || this.disposed) return
+      const callId = this.callId
+      const speechTurn = this.speechTurn
+      const item: SpeechItem = {
+        text,
+        kind,
+        turn,
+        phased,
+        audio: null,
+        callId,
+        speechTurn,
+        startAudio: (ctl: AbortController) => {
+          if (!this.isCurrentSpeech(callId, speechTurn, turn, ctl.signal)) return Promise.resolve(null)
+          const voice = this.getVoiceId?.()
+          const cacheKey = voiceTtsCacheKey(text, voice)
+          const cached = kind === 'filler' ? this.fillerCache.get(cacheKey) : undefined
+          if (cached) return Promise.resolve<Blob | null>(cached)
+          const speakOpts = voice ? { signal: ctl.signal, voice } : { signal: ctl.signal }
+          return this.port.speak(text, speakOpts).then(spoken => {
+            if (!this.isCurrentSpeech(callId, speechTurn, turn, ctl.signal)) return null
+            this.meter.add(spoken.costUsd)
+            if (kind === 'filler') this.fillerCache.set(cacheKey, spoken.audio)
+            return spoken.audio
+          }, (error: unknown) => {
+            if (!this.isCurrentSpeech(callId, speechTurn, turn, ctl.signal)) return null
+            if (error instanceof VoiceRouterError && error.kind === 'aborted') return null
+            if (!this.speechOff) {
+              this.speechOff = true
+              this.notice = { kind: 'turn', ...describeSpeechProblem(error instanceof VoiceRouterError && error.kind === 'limit' ? 'limit' : 'not_connected'), retry: false }
+              if (this.playing === item) {
+                this.stopSpeech()
+                this.afterSpeech()
+              } else {
+                this.queue = []
+              }
+              this.emit()
+            }
+            return null
+          })
+        },
+        ...(behavior ? { behavior: { queued: behavior } } : {}),
+      }
+      this.queue.push(item)
+      return
+    }
     const voice = this.getVoiceId?.() // VOICE-PRESENTER-PROFILE
     const cacheKey = voiceTtsCacheKey(text, voice) // VOICE-PRESENTER-PROFILE
     const cached = kind === 'filler' ? this.fillerCache.get(cacheKey) : undefined // VOICE-PRESENTER-PROFILE
@@ -763,12 +929,129 @@ export class VoiceCallController {
     } // VOICE-CALL-CC
   }
 
+  private prepareLifetimeSpeech(item: SpeechItem, blob: Blob, ctl: AbortController): void {
+    if (item.prepared) return
+    item.prepared = true
+    if (this.ownsHumanBehavior()) this.player.prepareHumanSpeech?.(blob, item.text, ctl.signal)
+    if (this.env.prepareSpeech) {
+      try { void Promise.resolve(this.env.prepareSpeech(blob, item.text)).catch(() => {}) } catch {}
+    }
+  }
+
+  private dropStaleSpeechItem(item: SpeechItem): void {
+    if (this.speechFetching === item) {
+      this.speechFetching = null
+      if (this.speechCtl === item.ctl) this.speechCtl = null
+      item.ctl?.abort()
+    }
+  }
+
+  private beginItemAudio(item: SpeechItem): Promise<Blob | null> {
+    if (item.audio) return item.audio
+    const ctl = new AbortController()
+    item.ctl = ctl
+    this.speechCtl = ctl
+    item.audioSettled = false
+    this.speechFetching = item
+    const audio = item.startAudio!(ctl).then(blob => {
+      item.audioSettled = true
+      if (this.speechFetching === item) this.speechFetching = null
+      if (this.speechCtl === ctl) this.speechCtl = null
+      return blob
+    })
+    item.audio = audio
+    return audio
+  }
+
+  private prefetchNext(): void {
+    if (!this.active || this.disposed || this.speechOff) return
+    if (!this.playing || !this.playing.audioSettled || this.speechFetching) return
+    while (this.queue.length) {
+      const next = this.queue[0]!
+      if (!next.startAudio || next.callId === undefined || next.speechTurn === undefined
+        || !this.isCurrentSpeech(next.callId, next.speechTurn, next.turn)) {
+        this.dropStaleSpeechItem(this.queue.shift()!)
+        continue
+      }
+      if (next.kind === 'reply' && this.env.now() < this.replyLeadUntil) return
+      if (next.audio) return
+      const audio = this.beginItemAudio(next)
+      const ctl = next.ctl!
+      void audio.then(blob => {
+        if (!blob || !this.isCurrentSpeech(next.callId!, next.speechTurn!, next.turn, ctl.signal)) return
+        this.prepareLifetimeSpeech(next, blob, ctl)
+      })
+      return
+    }
+  }
+
+  private pumpLifetime(): void {
+    if (!this.active || this.disposed) { this.afterSpeech(); return }
+    if (this.playing) { this.prefetchNext(); return }
+    if (!this.queue.length) { this.afterSpeech(); return }
+    while (this.queue.length) {
+      const item = this.queue.shift()!
+      if (!item.startAudio || item.callId === undefined || item.speechTurn === undefined
+        || !this.isCurrentSpeech(item.callId, item.speechTurn, item.turn)) {
+        this.dropStaleSpeechItem(item)
+        continue
+      }
+      if (this.speechOff) { this.dropStaleSpeechItem(item); this.queue = []; this.afterSpeech(); return }
+      if (item.kind === 'reply' && this.env.now() < this.replyLeadUntil) { this.queue.unshift(item); return }
+      if (this.speechFetching && this.speechFetching !== item) this.dropStaleSpeechItem(this.speechFetching)
+      const { callId, speechTurn, turn } = item
+      this.playing = item
+      const audio = this.beginItemAudio(item)
+      const ctl = item.ctl!
+      void audio.then(blob => {
+        if (this.playing !== item) return
+        if (!this.isCurrentSpeech(callId, speechTurn, turn, ctl.signal) || !blob) {
+          this.playing = null
+          this.speakingNow = false
+          if (this.active && !this.disposed) { this.pump(); this.emit() }
+          return
+        }
+        this.prepareLifetimeSpeech(item, blob, ctl)
+        this.player.play(blob, {
+          text: item.text,
+          alignHumanSpeech: this.ownsHumanBehavior(),
+          onStart: () => {
+            if (this.playing !== item) return
+            if (!this.isCurrentSpeech(callId, speechTurn, turn, ctl.signal)) {
+              this.playing = null
+              this.speakingNow = false
+              this.player.stop()
+              if (this.active && !this.disposed) { this.pump(); this.emit() }
+              return
+            }
+            this.speakingNow = true
+            if (item.behavior) item.behavior.utteranceId = this.player.timingSignal?.()?.utteranceId
+            this.showCaption(item.text)
+            this.transcript = appendTranscript(this.transcript, 'director', item.text, undefined, item.kind === 'reply' && this.joinTurn === item.turn)
+            this.joinTurn = item.kind === 'reply' ? item.turn : null
+            if (item.phased && this.audioStartedFor !== item.turn) {
+              this.audioStartedFor = item.turn
+              this.dispatch({ type: 'audio_started', turn: item.turn })
+            }
+            this.emit()
+          },
+          onEnd: () => { this.spoken(item) },
+          onError: () => { this.spoken(item) },
+        })
+        if (this.playing === item) this.prefetchNext()
+      })
+      return
+    }
+    this.afterSpeech()
+  }
+
   private pump(): void {
+    if (callLifetimeOn()) { this.pumpLifetime(); return }
     if (this.playing || !this.queue.length || !this.active) { this.afterSpeech(); return }
     if (this.queue[0]!.kind === 'reply' && this.env.now() < this.replyLeadUntil) return // the tick tries again: the gesture is seen first
     const item = this.queue.shift()!
     this.playing = item
-    void item.audio.then(blob => {
+    void item.audio?.then(blob => {
       if (this.playing !== item || !this.active) return
       if (!blob) { this.playing = null; this.pump(); return }
       this.player.play(blob, {
@@ -797,6 +1080,7 @@ export class VoiceCallController {
     if (this.playing !== item) return
     this.playing = null
     this.speakingNow = false
+    if (callLifetimeOn() && (!this.active || this.disposed || (item.callId !== undefined && item.callId !== this.callId))) return
     this.quietSince = this.env.now()
     this.captionUntil = this.env.now() + CAPTION_HOLD_MS
     if (this.beatHidden && !this.queue.length) { this.track = rearmBeat(this.track, this.env.now()); this.beatHidden = false }
@@ -812,6 +1096,22 @@ export class VoiceCallController {
   }
 
   private stopSpeech(): void {
+    if (callLifetimeOn()) {
+      this.speechTurn++
+      const playingCtl = this.playing?.ctl
+      const fetchingCtl = this.speechFetching?.ctl
+      const ctl = this.speechCtl
+      this.queue = []
+      this.playing = null
+      this.speechFetching = null
+      this.speechCtl = null
+      this.speakingNow = false
+      ctl?.abort()
+      if (fetchingCtl && fetchingCtl !== ctl) fetchingCtl.abort()
+      if (playingCtl && playingCtl !== ctl && playingCtl !== fetchingCtl) playingCtl.abort()
+      this.player.stop()
+      return
+    }
     this.speechCtl?.abort()
     this.speechCtl = null
     this.queue = []
@@ -876,10 +1176,20 @@ export class VoiceCallController {
   tick(): void {
     if (!this.active || this.disposed) return
     const now = this.env.now()
+    if (callLifetimeOn()) {
+      if (this.holding && this.cs.phase === 'listening' && this.recordingStartedAt !== null && now - this.recordingStartedAt >= RECORD_MAX_MS) {
+        void this.pttUp()
+        return
+      }
+      if (now - this.lastUserInputAt >= INACTIVITY_END_MS) {
+        this.endCallForInactivity()
+        return
+      }
+    }
     if (this.latched && now - this.pressedAt >= LATCH_MAX_MS) { void this.pttUp(); return } // a tap-latched microphone left on is sent after a minute
     if (STUDIO_VOICE_CALL_CC_ENABLED && this.activeQuestion && !this.speakingNow && !this.playing && now >= this.captionUntil) this.captionUntil = now + CAPTION_HOLD_MS // VOICE-CALL-CC
     if (this.caption && !this.speakingNow && !this.playing && now >= this.captionUntil) this.caption = null
-    if (!this.playing && this.queue.length) this.pump()
+    if ((callLifetimeOn() || !this.playing) && this.queue.length) this.pump()
     const awaiting = this.awaiting
     if (awaiting && awaiting.transcribedAt !== null && this.cs.phase === 'thinking') {
       if (now - awaiting.lastActivity > REPLY_TIMEOUT_MS) { this.failTurn(awaiting.turn, 'no_answer'); return }
