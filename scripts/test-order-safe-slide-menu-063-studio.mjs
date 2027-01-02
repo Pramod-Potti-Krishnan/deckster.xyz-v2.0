@@ -850,7 +850,7 @@ await check('layoutDenied: PresentationViewer tracks manual B1-blank slide IDs i
   assert.equal(builtRes.toasts[0].title, 'Refine slide')
   assert.equal(builtRes.toasts[0].description, 'Layout change is only allowed on an empty blank slide; use Refine or create a new slide')
 
-  // ON with onRefineSlide ABSENT: built slide -> DENIED with 0 changeSlideLayout commands & "Add Slide" toast (no Refine direction)
+  // ON with onRefineSlide ABSENT: built slide -> DENIED with 0 changeSlideLayout commands & "Change Layout" toast (no Refine direction)
   const builtNoRefineRes = await runHandleChangeLayout({
     safeOn: true,
     slides: deckSlides,
@@ -861,7 +861,7 @@ await check('layoutDenied: PresentationViewer tracks manual B1-blank slide IDs i
   })
   assert.equal(builtNoRefineRes.sent.length, 0, 'ON (no Refine): built slide relayout must send 0 changeSlideLayout commands')
   assert.equal(builtNoRefineRes.toasts.length, 1, 'ON (no Refine): denied relayout must inform user')
-  assert.equal(builtNoRefineRes.toasts[0].title, 'Add Slide')
+  assert.equal(builtNoRefineRes.toasts[0].title, 'Change Layout')
   assert.equal(builtNoRefineRes.toasts[0].description, 'Layout change is only allowed on an empty blank slide')
   assert.equal(/Refine/i.test(builtNoRefineRes.toasts[0].description || ''), false, 'ON (no Refine): rejection copy must not direct to Refine')
 
@@ -1322,16 +1322,23 @@ await check('layoutDenied (live PresentationViewer + SlideThumbnailStrip): saveS
   assert.equal(h1.getDeleteDialogProps().open, true, 'Delete Slide opens single confirmation dialog')
   h1.unmount()
 
-  // Scenario 2: onRefineSlide ABSENT -> rejection toast uses "Add Slide" / "Layout change is only allowed on an empty blank slide", zero commands
+  // Scenario 2: onRefineSlide ABSENT -> rejection toast uses "Change Layout" / "Layout change is only allowed on an empty blank slide", zero commands on direct AND chat attempts
   const hNoRef = await mountViewerHarness({ safeOn: true, withRefineCallback: false, initialSlides: [] })
   await hNoRef.addManualBlank('blank-A', [slidesAB[0]])
   await hNoRef.addManualBlank('blank-B', slidesAB)
   await hNoRef.sendSaveEvent({ type: 'saveStatusChanged', status: 'unsaved', slides: [1], hasPendingChanges: true, pendingSlideCount: 1 })
   hNoRef.toasts.length = 0
   await hNoRef.getStripProps().onChangeLayout(1, 'C1-text')
-  assert.equal(hNoRef.changeLayoutCommands().length, 0)
-  assert.equal(hNoRef.toasts[0].title, 'Add Slide')
+  const parityViewerNoRef = hNoRef.getParityViewer()
+  assert.ok(parityViewerNoRef?.actions?.changeLayout, 'no-Refine chat parity viewer changeLayout must be registered')
+  const chatResNoRef = await parityViewerNoRef.actions.changeLayout(1, 'C1-text')
+  assert.equal(chatResNoRef, false, 'no-Refine chat /layout for edited B must fail')
+  assert.equal(hNoRef.changeLayoutCommands().length, 0, 'no-Refine direct & chat layout requests must send 0 commands')
+  assert.equal(hNoRef.toasts.length, 2, 'both direct and chat attempts must surface refusal toast')
+  assert.equal(hNoRef.toasts[0].title, 'Change Layout')
   assert.equal(hNoRef.toasts[0].description, 'Layout change is only allowed on an empty blank slide')
+  assert.equal(hNoRef.toasts[1].title, 'Change Layout')
+  assert.equal(hNoRef.toasts[1].description, 'Layout change is only allowed on an empty blank slide')
   hNoRef.unmount()
 
   // Scenario 3: Viewing B with slides:[0] -> clears A, leaves B eligible!

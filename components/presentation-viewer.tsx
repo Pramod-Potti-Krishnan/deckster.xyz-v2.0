@@ -3150,7 +3150,7 @@ export function PresentationViewer({
               description: 'Layout change is only allowed on an empty blank slide; use Refine or create a new slide',
             }
           : {
-              title: 'Add Slide',
+              title: 'Change Layout',
               description: 'Layout change is only allowed on an empty blank slide',
             },
       )
