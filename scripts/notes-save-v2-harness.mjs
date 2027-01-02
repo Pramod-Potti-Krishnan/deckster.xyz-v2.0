@@ -634,7 +634,7 @@ export function createMountedNotesV2Harness({
           React.createElement('div', { 'data-tabs-value': value, 'data-tabs-onchange': onValueChange }, children),
         TabsList: ({ children }) => React.createElement('div', null, children),
         TabsTrigger: ({ children, value }) => React.createElement('button', { 'data-tab-trigger': value }, children),
-        TabsContent: ({ children, value }) => React.createElement('div', { 'data-tab-content': value }, children),
+        TabsContent: ({ children, value, className }) => React.createElement('div', { 'data-tab-content': value, className }, children),
       },
       '@/components/ui/textarea': {
         Textarea: (props) => React.createElement('textarea', props),
@@ -717,7 +717,37 @@ export function createMountedNotesV2Harness({
       throw new Error(`unexpected hook mutant require: ${spec}`)
     })
     useSlideNotesV2 = mod.exports.useSlideNotesV2
-    SlideNotesPanelV2 = loader.load('components/slide-notes-panel-v2').SlideNotesPanelV2
+    if (Object.prototype.hasOwnProperty.call(sourceOverrides, 'components/slide-notes-panel-v2.tsx')) {
+      const panelSrc = sourceOverrides['components/slide-notes-panel-v2.tsx']
+      const panelCompiled = ts.transpileModule(panelSrc, {
+        fileName: 'components/slide-notes-panel-v2.tsx',
+        compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+      })
+      const panelMod = { exports: {} }
+      const panelFn = vm.runInContext(`(function(module, exports, require){${panelCompiled.outputText}\n})`, loader.context)
+      panelFn(panelMod, panelMod.exports, (spec) => {
+        if (spec === 'react') return React
+        if (spec === 'react/jsx-runtime') return require('react/jsx-runtime')
+        if (spec === 'lucide-react') return lucideIcons
+        if (spec === '@/lib/utils') return { cn: (...args) => args.filter(Boolean).join(' ') }
+        if (spec === '@/components/ui/tabs') return {
+          Tabs: ({ children, value, onValueChange }) =>
+            React.createElement('div', { 'data-tabs-value': value, 'data-tabs-onchange': onValueChange }, children),
+          TabsList: ({ children }) => React.createElement('div', null, children),
+          TabsTrigger: ({ children, value }) => React.createElement('button', { 'data-tab-trigger': value }, children),
+          TabsContent: ({ children, value, className }) => React.createElement('div', { 'data-tab-content': value, className }, children),
+        }
+        if (spec === '@/components/ui/textarea') return { Textarea: (props) => React.createElement('textarea', props) }
+        if (spec === '@/components/deck-qa-inbox') return { DeckQaInbox: () => null }
+        if (spec === '@/components/slide-script-preview') return { SlideScriptPreview: () => null }
+        if (spec === '@/lib/studio-notes-save-v2') return coreMod
+        if (spec.endsWith('.css')) return {}
+        throw new Error(`unexpected panel mutant require: ${spec}`)
+      })
+      SlideNotesPanelV2 = panelMod.exports.SlideNotesPanelV2
+    } else {
+      SlideNotesPanelV2 = loader.load('components/slide-notes-panel-v2').SlideNotesPanelV2
+    }
   } else {
     useSlideNotesV2 = loader.load('hooks/use-slide-notes-v2').useSlideNotesV2
     SlideNotesPanelV2 = loader.load('components/slide-notes-panel-v2').SlideNotesPanelV2
@@ -1107,6 +1137,8 @@ export function createMountedNotesV2Harness({
       return wrapper ? hostNodes(wrapper).find((n) => n.type === 'button') ?? null : null
     },
     panelNode: () => findHost((n) => n.props?.['data-studio-slide-notes'] === 'true'),
+    notesBodyNode: () => findHost((n) => n.props?.['data-studio-notes-body'] === 'true'),
+    tabContentNode: (tab) => findHost((n) => n.props?.['data-tab-content'] === tab),
     hasBeforeUnloadListener: () => (winListeners.get('beforeunload')?.size ?? 0) > 0,
     hasVisibilityListener: () => (docListeners.get('visibilitychange')?.size ?? 0) > 0,
     hasMessageListener: () => (winListeners.get('message')?.size ?? 0) > 0,
