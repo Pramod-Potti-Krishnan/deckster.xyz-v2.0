@@ -203,8 +203,15 @@ export async function stopActiveBuildAndAwaitTerminal(
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         })
-          .then((res) => {
-            if (!res.ok) sendWsFallback();
+          .then(async (res) => {
+            if (!res.ok) {
+              sendWsFallback();
+              return;
+            }
+            const body = await res.json().catch(() => null);
+            if (body && typeof body.status === 'string' && body.status !== 'ok') {
+              sendWsFallback();
+            }
           })
           .catch(() => {
             sendWsFallback();
@@ -252,9 +259,18 @@ export async function stopActiveBuildAndAwaitTerminal(
         } else if (typeof ar?.run_id === 'string' && ar.run_id && !targetBuildId) {
           targetBuildId = ar.run_id;
         }
-        const buildTerminal = !bs || TERMINAL_BUILD_PHASES.has(phase);
-        const agentTerminal = !ar || TERMINAL_BUILD_PHASES.has(agentStatus);
-        if (buildTerminal && agentTerminal) {
+        const explicitBuildTerminal = Boolean(bs && TERMINAL_BUILD_PHASES.has(phase));
+        const explicitAgentTerminal = Boolean(ar && TERMINAL_BUILD_PHASES.has(agentStatus));
+        const buildBlocks = Boolean(bs && !TERMINAL_BUILD_PHASES.has(phase));
+        const agentBlocks = Boolean(ar && !TERMINAL_BUILD_PHASES.has(agentStatus));
+        // Only treat the build as already terminal when Director explicitly reports a
+        // terminal build/agent state. Never resolve ok:true on an absent build_state
+        // when targetBuildId was provided and Stop has not yet been dispatched!
+        if (
+          !buildBlocks &&
+          !agentBlocks &&
+          (explicitBuildTerminal || explicitAgentTerminal || (!targetBuildId && !bs && !ar))
+        ) {
           finish({ ok: true, terminalPhase: phase || agentStatus || 'stopped' });
           return;
         }

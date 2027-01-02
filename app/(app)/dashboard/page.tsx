@@ -129,7 +129,7 @@ interface LiveBuildControl {
 function PresentationCard({ presentation, onOpen, getStatusColor, getStageName, onDelete, deleteDisabled, duplicate, liveBuild, closingRetry }: {
   presentation: Presentation; onOpen: (id: string) => void
   onDelete?: (presentation: Presentation) => void; deleteDisabled?: boolean; duplicate?: DuplicateControl
-  liveBuild?: LiveBuildControl; closingRetry?: { busy: boolean; onRetry: () => void }
+  liveBuild?: LiveBuildControl; closingRetry?: { busy: boolean; error?: string; onRetry: () => void }
   getStatusColor: (status: string) => string; getStageName: (stage: number) => string
 }) {
   const href = `/builder?session_id=${encodeURIComponent(presentation.id)}`
@@ -147,7 +147,7 @@ function PresentationCard({ presentation, onOpen, getStatusColor, getStageName, 
     <CardHeader data-studio-deck-card-header="true"><div className="flex items-start justify-between gap-2"><div className="min-w-0 flex-1"><CardTitle className="text-lg line-clamp-1">{isClosing ? <span>{deckTitle(presentation)}</span> : <Link href={href} onClick={event => event.stopPropagation()} {...(DECK_TITLE_NAMES ? studioDeckTitleProps(presentation.title, deckTitle(presentation)) : {})}>{deckTitle(presentation)}</Link>}</CardTitle>{(!cardsV2 || description !== null) && <CardDescription className="line-clamp-2 mt-1">{description}</CardDescription>}</div>
       <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" className="h-8 w-8 p-0 shrink-0" aria-label={`Manage ${deckTitle(presentation)}`} onClick={event => event.stopPropagation()} onPointerDown={event => event.stopPropagation()}>{duplicate?.state === "busy" ? <Loader2 className="h-4 w-4 animate-spin" /> : <MoreVertical className="h-4 w-4" />}</Button></DropdownMenuTrigger><DropdownMenuContent align="end" data-studio-deck-menu="true" onClick={event => event.stopPropagation()}>{isClosing ? <DropdownMenuItem disabled>Edit</DropdownMenuItem> : <DropdownMenuItem asChild><Link href={href}>Edit</Link></DropdownMenuItem>}{!isClosing && duplicate && !duplicate.reason ? <DropdownMenuItem data-studio-deck-duplicate="true" disabled={duplicate.state !== "idle"} onSelect={() => duplicate?.onSelect()}>{duplicate.state === "busy" ? "Copying…" : "Duplicate"}</DropdownMenuItem> : <DropdownMenuItem disabled aria-describedby={unavailableNote}>Duplicate</DropdownMenuItem>}{onDelete ? <DropdownMenuItem disabled={deleteDisabled} data-studio-deck-delete="true" className="text-red-600" onSelect={() => onDelete(presentation)}>{isClosing ? "Retry deletion…" : "Delete session…"}</DropdownMenuItem> : <DropdownMenuItem disabled className="text-red-600" aria-describedby={unavailableNote}>Delete</DropdownMenuItem>}{duplicate ? duplicateNote ? <p id={unavailableNote} className="max-w-56 px-2 py-2 text-xs text-muted-foreground">{duplicateNote}</p> : null : <p id={unavailableNote} className="max-w-56 px-2 py-2 text-xs text-muted-foreground">{LAUNCH_WORDING ? onDelete ? "Duplicating decks isn't available right now." : "Duplicating and deleting decks isn't available right now." : onDelete ? "Duplicate is not connected in this library." : "Duplicate and delete are not connected in this library."}</p>}</DropdownMenuContent></DropdownMenu>
     </div></CardHeader>
-    <CardContent data-studio-deck-card-content="true"><div className="space-y-3"><div className="flex items-center justify-between"><div data-studio-deck-meta="true" className="flex items-center space-x-4 text-sm text-slate-500">{slideCountLabel ? <span data-studio-deck-count="true">{studioDeckCardCountLabel(presentation.slideCount, presentation.status)}</span> : <span>{presentation.slideCount} slides</span>}<span>Updated {new Date(presentation.updatedAt).toLocaleDateString()}</span></div><div className="flex gap-2"><Badge data-studio-deck-status={isClosing ? "closing" : presentation.status} className={isClosing ? "bg-amber-100 text-amber-800" : getStatusColor(presentation.status)}>{isClosing ? "Deleting" : cardsV2 ? deckCardStatusLabel(presentation) : presentation.status}</Badge>{!cardsV2 && !isClosing && presentation.currentStage && <Badge variant="outline" className="text-xs">Stage {presentation.currentStage}: {getStageName(presentation.currentStage)}</Badge>}</div></div>{liveBuild && <div data-studio-deck-live-build="true" role="status" onClick={event => event.stopPropagation()} className="rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-950 space-y-2"><p className="font-medium">{liveBuild.error || "Stop any active build first."}</p><div className="flex items-center gap-2"><Button type="button" size="sm" variant="outline" asChild><Link href={href} data-studio-deck-open="true">Open deck</Link></Button><Button type="button" size="sm" variant="destructive" data-studio-deck-stop="true" disabled={liveBuild.stopping} onClick={liveBuild.onStop}>{liveBuild.stopping ? <><Loader2 className="mr-1.5 h-3 w-3 animate-spin" />Stopping…</> : "Stop"}</Button></div></div>}{isClosing && closingRetry && <div data-studio-deck-closing="true" role="status" onClick={event => event.stopPropagation()} className="flex items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 p-2 text-xs text-red-900"><span>Deletion incomplete</span><Button type="button" size="sm" variant="outline" data-studio-deck-retry-delete="true" disabled={closingRetry.busy} onClick={closingRetry.onRetry}>{closingRetry.busy ? "Retrying…" : "Retry deletion"}</Button></div>}{presentation.tags.length > 0 && <div className="flex flex-wrap gap-1">{presentation.tags.slice(0, 3).map(tag => <Badge key={tag} variant="outline" className="text-xs"><Tag className="h-3 w-3 mr-1" />{tag}</Badge>)}{presentation.tags.length > 3 && <Badge variant="outline" className="text-xs">+{presentation.tags.length - 3}</Badge>}</div>}</div></CardContent>
+    <CardContent data-studio-deck-card-content="true"><div className="space-y-3"><div className="flex items-center justify-between"><div data-studio-deck-meta="true" className="flex items-center space-x-4 text-sm text-slate-500">{slideCountLabel ? <span data-studio-deck-count="true">{studioDeckCardCountLabel(presentation.slideCount, presentation.status)}</span> : <span>{presentation.slideCount} slides</span>}<span>Updated {new Date(presentation.updatedAt).toLocaleDateString()}</span></div><div className="flex gap-2"><Badge data-studio-deck-status={isClosing ? "closing" : presentation.status} className={isClosing ? "bg-amber-100 text-amber-800" : getStatusColor(presentation.status)}>{isClosing ? "Deleting" : cardsV2 ? deckCardStatusLabel(presentation) : presentation.status}</Badge>{!cardsV2 && !isClosing && presentation.currentStage && <Badge variant="outline" className="text-xs">Stage {presentation.currentStage}: {getStageName(presentation.currentStage)}</Badge>}</div></div>{liveBuild && <div data-studio-deck-live-build="true" role="status" onClick={event => event.stopPropagation()} className="rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-950 space-y-2"><p className="font-medium">{liveBuild.error || "Stop any active build first."}</p><div className="flex items-center gap-2"><Button type="button" size="sm" variant="outline" asChild><Link href={href} data-studio-deck-open="true">Open deck</Link></Button><Button type="button" size="sm" variant="destructive" data-studio-deck-stop="true" disabled={liveBuild.stopping} onClick={liveBuild.onStop}>{liveBuild.stopping ? <><Loader2 className="mr-1.5 h-3 w-3 animate-spin" />Stopping…</> : "Stop"}</Button></div></div>}{isClosing && closingRetry && <div data-studio-deck-closing="true" role="status" onClick={event => event.stopPropagation()} className="flex items-center justify-between gap-2 rounded-md border border-red-200 bg-red-50 p-2 text-xs text-red-900"><span data-studio-deck-closing-error={closingRetry.error ? "true" : undefined}>{closingRetry.error || "Deletion incomplete"}</span><Button type="button" size="sm" variant="outline" data-studio-deck-retry-delete="true" disabled={closingRetry.busy} onClick={closingRetry.onRetry}>{closingRetry.busy ? "Retrying…" : "Retry deletion"}</Button></div>}{presentation.tags.length > 0 && <div className="flex flex-wrap gap-1">{presentation.tags.slice(0, 3).map(tag => <Badge key={tag} variant="outline" className="text-xs"><Tag className="h-3 w-3 mr-1" />{tag}</Badge>)}{presentation.tags.length > 3 && <Badge variant="outline" className="text-xs">+{presentation.tags.length - 3}</Badge>}</div>}</div></CardContent>
   </Card>
 }
 
@@ -200,6 +200,7 @@ function DashboardForAccount({ user, isLoading }: Pick<ReturnType<typeof useAuth
   const [deleteNotice, setDeleteNotice] = useState("")
   const [liveBuildsById, setLiveBuildsById] = useState<Record<string, { buildId: string | null; stopping: boolean; error?: string }>>({})
   const [retryingClosingById, setRetryingClosingById] = useState<Record<string, boolean>>({})
+  const [retryErrorById, setRetryErrorById] = useState<Record<string, string>>({})
   // FRONTEND-2 Pass 3 (NEXT_PUBLIC_STUDIO_DUPLICATE_DECK, exact "true", default off, read at build time): a deck's card menu can copy it (lib/studio-duplicate-deck.ts). Off, none of this runs.
   const duplicateDeckEnabled = process.env.NEXT_PUBLIC_STUDIO_DUPLICATE_DECK === "true"
   const [duplicating, setDuplicating] = useState<{ id: string; title: string } | null>(null)
@@ -339,6 +340,12 @@ function DashboardForAccount({ user, isLoading }: Pick<ReturnType<typeof useAuth
       delete next[presentation.id]
       return next
     })
+    setRetryErrorById(prev => {
+      if (!(presentation.id in prev)) return prev
+      const next = { ...prev }
+      delete next[presentation.id]
+      return next
+    })
     if (loadedSessionIds.current.delete(presentation.id) && paginationRef.current) {
       const page = paginationRef.current
       const adjusted = { ...page, nextOffset: Math.max(0, page.nextOffset - 1), sessionCount: loadedSessionIds.current.size }
@@ -363,15 +370,17 @@ function DashboardForAccount({ user, isLoading }: Pick<ReturnType<typeof useAuth
       return false
     }
     if (outcome.kind === 'cleanup_incomplete') {
-      setPresentations(items => items.map(item => item.id === presentation.id ? { ...item, sessionStatus: 'closing' } : item))
+      setPresentations(items => items.map(item => item.id === presentation.id ? { ...item, sessionStatus: 'closing', finalPresentationUrl: null, strawmanPreviewUrl: null } : item))
       setLiveBuildsById(prev => {
         if (!(presentation.id in prev)) return prev
         const next = { ...prev }
         delete next[presentation.id]
         return next
       })
+      setRetryErrorById(prev => ({ ...prev, [presentation.id]: outcome.message }))
       setDeleteTarget(null)
-      setDeleteError(outcome.message)
+      setDeleteError("")
+      toast({ title: "Cleanup pending", description: outcome.message, variant: "destructive" })
       return false
     }
     setDeleteError(outcome.message || "The server did not confirm deletion. This session is still shown. Try again, or cancel and refresh the library to check its status.")
@@ -403,9 +412,21 @@ function DashboardForAccount({ user, isLoading }: Pick<ReturnType<typeof useAuth
   const handleRetryClosingCard = async (presentation: Presentation) => {
     if (!owner || !closeSession) return
     setRetryingClosingById(prev => ({ ...prev, [presentation.id]: true }))
+    setRetryErrorById(prev => {
+      if (!(presentation.id in prev)) return prev
+      const next = { ...prev }
+      delete next[presentation.id]
+      return next
+    })
     try {
       const outcome = await closeSession(presentation.id)
       if (currentOwner.current !== owner) return
+      if (outcome.kind === 'error') {
+        const msg = outcome.message || "Could not finish deletion. Please try again."
+        setRetryErrorById(prev => ({ ...prev, [presentation.id]: msg }))
+        toast({ title: "Delete failed", description: msg, variant: "destructive" })
+        return
+      }
       handleCloseDeckOutcome(presentation, owner, outcome)
     } finally {
       if (currentOwner.current === owner) {
@@ -818,7 +839,7 @@ function DashboardForAccount({ user, isLoading }: Pick<ReturnType<typeof useAuth
 
           {(["completed", "strawman"] as const).map(tab => <TabsContent key={tab} value={tab} className="space-y-6">
             {!hasLoadedSessions && !sessionsError ? <div data-studio-deck-loading="true" role="status" className="flex items-center justify-center gap-3 py-12 text-sm text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin" />Loading presentations…</div> : !hasLoadedSessions && sessionsError ? <div data-studio-deck-empty="true" className="text-center py-12"><h3 className="text-lg font-semibold mb-2">Your library is unavailable</h3><p className="text-slate-600">Retry the library above to load your presentations.</p></div> : <>
-              <div data-studio-deck-grid="true" data-studio-deck-view={view} className={deckGrid4 ? "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6" : "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"}>{filteredPresentations.map(presentation => <PresentationCard key={presentation.id} presentation={presentation} onOpen={id => router.push(`/builder?session_id=${encodeURIComponent(id)}`)} getStatusColor={getStatusColor} getStageName={getStageName} onDelete={studioShell && hasLoadedSessions ? requestDelete : undefined} deleteDisabled={isLoadingSessions || isLoadingMore || isDeletingSession} duplicate={duplicateControl(presentation)} liveBuild={closeDeckUi && liveBuildsById[presentation.id] ? { ...liveBuildsById[presentation.id], onStop: () => { void handleStopAndDeleteCard(presentation) } } : undefined} closingRetry={closeDeckUi && presentation.sessionStatus === 'closing' ? { busy: Boolean(retryingClosingById[presentation.id]), onRetry: () => { void handleRetryClosingCard(presentation) } } : undefined} />)}</div>
+              <div data-studio-deck-grid="true" data-studio-deck-view={view} className={deckGrid4 ? "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6" : "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"}>{filteredPresentations.map(presentation => <PresentationCard key={presentation.id} presentation={presentation} onOpen={id => router.push(`/builder?session_id=${encodeURIComponent(id)}`)} getStatusColor={getStatusColor} getStageName={getStageName} onDelete={studioShell && hasLoadedSessions ? requestDelete : undefined} deleteDisabled={isLoadingSessions || isLoadingMore || isDeletingSession} duplicate={duplicateControl(presentation)} liveBuild={closeDeckUi && liveBuildsById[presentation.id] ? { ...liveBuildsById[presentation.id], onStop: () => { void handleStopAndDeleteCard(presentation) } } : undefined} closingRetry={closeDeckUi && presentation.sessionStatus === 'closing' ? { busy: Boolean(retryingClosingById[presentation.id]), error: retryErrorById[presentation.id], onRetry: () => { void handleRetryClosingCard(presentation) } } : undefined} />)}</div>
               {filteredPresentations.length === 0 && hasLoadedSessions && <div data-studio-deck-empty="true" className="text-center py-12"><Sparkles className="h-12 w-12 text-slate-400 mx-auto mb-4" /><h3 className="text-lg font-semibold mb-2">{hasActiveCriteria ? "No matching presentations" : tab === "completed" ? "No completed presentations found" : "No strawman previews found"}</h3><p className="text-slate-600 mb-4">{hasActiveCriteria ? "Try a different search or clear the folder, tag, and status filters." : tab === "completed" ? "Complete a strawman preview to create your first presentation." : "Create a presentation to generate a strawman preview."}</p>{hasActiveCriteria ? <Button variant="outline" onClick={clearFilters}><X className="mr-2 h-4 w-4" />Clear search and filters</Button> : <Button data-studio-deck-primary="true" asChild><Link href="/builder"><Plus className="mr-2 h-4 w-4" />{studioCreateLabel(createWord, "Create Presentation")}</Link></Button>}</div>}
             </>}
           </TabsContent>)}

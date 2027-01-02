@@ -373,6 +373,16 @@ export async function PATCH(
       if (closeDeckEnabled) {
         const lockedOutcome = await withSessionRowLock(prisma, existing.sessionId, async (tx, locked) => {
           if (locked && (locked.status === 'closing' || locked.status === 'deleted')) {
+            const curDeck = await tx.publishedDeck.findUnique({ where: { id: existing.id } });
+            if (curDeck) {
+              const curStale = Array.isArray(curDeck.staleSnapshotIds) ? curDeck.staleSnapshotIds : [];
+              if (!curStale.includes(copied.snapshotId)) {
+                await tx.publishedDeck.update({
+                  where: { id: existing.id },
+                  data: { staleSnapshotIds: { push: copied.snapshotId }, version: { increment: 1 } },
+                }).catch(() => {});
+              }
+            }
             return { closing: true as const, count: 0 };
           }
           const r = await tx.publishedDeck.updateMany({
@@ -383,10 +393,18 @@ export async function PATCH(
         });
         if (lockedOutcome.closing) {
           const { ok } = await deletePresentationSnapshot(copied.snapshotId, user.id);
-          if (!ok) {
-            await prisma.publishedDeck.update({
-              where: { id: existing.id },
-              data: { staleSnapshotIds: { push: copied.snapshotId }, version: { increment: 1 } },
+          if (ok) {
+            await withSessionRowLock(prisma, existing.sessionId, async (tx) => {
+              const fresh = await tx.publishedDeck.findUnique({ where: { id: existing.id } });
+              if (fresh && Array.isArray(fresh.staleSnapshotIds) && fresh.staleSnapshotIds.includes(copied.snapshotId)) {
+                await tx.publishedDeck.updateMany({
+                  where: { id: existing.id, version: fresh.version },
+                  data: {
+                    staleSnapshotIds: fresh.staleSnapshotIds.filter((sid: string) => sid !== copied.snapshotId),
+                    version: { increment: 1 },
+                  },
+                }).catch(() => {});
+              }
             }).catch(() => {});
           }
           return NextResponse.json(
@@ -404,10 +422,19 @@ export async function PATCH(
       if (res.count === 0) {
         const { ok } = await deletePresentationSnapshot(copied.snapshotId, user.id);
         if (!ok) {
-          await prisma.publishedDeck.update({
-            where: { id: existing.id },
-            data: { staleSnapshotIds: { push: copied.snapshotId }, version: { increment: 1 } },
-          }).catch(() => {});
+          if (closeDeckEnabled) {
+            await withSessionRowLock(prisma, existing.sessionId, async (tx) => {
+              await tx.publishedDeck.update({
+                where: { id: existing.id },
+                data: { staleSnapshotIds: { push: copied.snapshotId }, version: { increment: 1 } },
+              }).catch(() => {});
+            }).catch(() => {});
+          } else {
+            await prisma.publishedDeck.update({
+              where: { id: existing.id },
+              data: { staleSnapshotIds: { push: copied.snapshotId }, version: { increment: 1 } },
+            }).catch(() => {});
+          }
         }
         return NextResponse.json(
           { error: 'Publish state changed, please retry' },

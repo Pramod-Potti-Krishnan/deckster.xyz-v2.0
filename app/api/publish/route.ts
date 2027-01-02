@@ -286,6 +286,18 @@ export async function POST(req: NextRequest) {
       if (closeDeckEnabled) {
         const lockedSwap = await withSessionRowLock(prisma, sessionId, async (tx, locked) => {
           if (!locked || locked.userId !== user.id || locked.status === 'closing' || locked.status === 'deleted') {
+            // Park our newly-created orphan snapshot while still holding the shared row
+            // lock so a concurrent DELETE Step 4 cannot mark `deleted` before it is reaped.
+            const curDeck = await tx.publishedDeck.findUnique({ where: { id: existing.id } });
+            if (curDeck) {
+              const curStale = Array.isArray(curDeck.staleSnapshotIds) ? curDeck.staleSnapshotIds : [];
+              if (!curStale.includes(snapshot.snapshotId)) {
+                await tx.publishedDeck.update({
+                  where: { id: existing.id },
+                  data: { staleSnapshotIds: { push: snapshot.snapshotId }, version: { increment: 1 } },
+                }).catch(() => {});
+              }
+            }
             return { closingRefused: true as const, count: 0 };
           }
           const res = await tx.publishedDeck.updateMany({
@@ -296,10 +308,18 @@ export async function POST(req: NextRequest) {
         });
         if (lockedSwap.closingRefused) {
           const { ok } = await deletePresentationSnapshot(snapshot.snapshotId, user.id);
-          if (!ok) {
-            await prisma.publishedDeck.update({
-              where: { id: existing.id },
-              data: { staleSnapshotIds: { push: snapshot.snapshotId }, version: { increment: 1 } },
+          if (ok) {
+            await withSessionRowLock(prisma, sessionId, async (tx) => {
+              const fresh = await tx.publishedDeck.findUnique({ where: { id: existing.id } });
+              if (fresh && Array.isArray(fresh.staleSnapshotIds) && fresh.staleSnapshotIds.includes(snapshot.snapshotId)) {
+                await tx.publishedDeck.updateMany({
+                  where: { id: existing.id, version: fresh.version },
+                  data: {
+                    staleSnapshotIds: fresh.staleSnapshotIds.filter((sid: string) => sid !== snapshot.snapshotId),
+                    version: { increment: 1 },
+                  },
+                }).catch(() => {});
+              }
             }).catch(() => {});
           }
           return NextResponse.json(
@@ -324,10 +344,19 @@ export async function POST(req: NextRequest) {
         // residual, so it stays non-fatal and we still return the 409.
         const { ok } = await deletePresentationSnapshot(snapshot.snapshotId, user.id);
         if (!ok) {
-          await prisma.publishedDeck.update({
-            where: { id: existing.id },
-            data: { staleSnapshotIds: { push: snapshot.snapshotId }, version: { increment: 1 } },
-          }).catch(() => {});
+          if (closeDeckEnabled) {
+            await withSessionRowLock(prisma, sessionId, async (tx) => {
+              await tx.publishedDeck.update({
+                where: { id: existing.id },
+                data: { staleSnapshotIds: { push: snapshot.snapshotId }, version: { increment: 1 } },
+              }).catch(() => {});
+            }).catch(() => {});
+          } else {
+            await prisma.publishedDeck.update({
+              where: { id: existing.id },
+              data: { staleSnapshotIds: { push: snapshot.snapshotId }, version: { increment: 1 } },
+            }).catch(() => {});
+          }
         }
         return NextResponse.json(
           { error: 'Publish state changed, please retry' },
@@ -395,13 +424,37 @@ export async function POST(req: NextRequest) {
         if (closeDeckEnabled) {
           const lockedCreate = await withSessionRowLock(prisma, sessionId, async (tx, locked) => {
             if (!locked || locked.userId !== user.id || locked.status === 'closing' || locked.status === 'deleted') {
-              return { closingRefused: true as const, record: null as PublishedDeck | null };
+              const curDeck = await tx.publishedDeck.findUnique({ where: { sessionId } });
+              if (curDeck) {
+                const curStale = Array.isArray(curDeck.staleSnapshotIds) ? curDeck.staleSnapshotIds : [];
+                if (!curStale.includes(snapshot.snapshotId)) {
+                  await tx.publishedDeck.update({
+                    where: { id: curDeck.id },
+                    data: { staleSnapshotIds: { push: snapshot.snapshotId }, version: { increment: 1 } },
+                  }).catch(() => {});
+                }
+              }
+              return { closingRefused: true as const, parkedDeckId: curDeck?.id ?? null, record: null as PublishedDeck | null };
             }
             const created = await tx.publishedDeck.create({ data: createData });
-            return { closingRefused: false as const, record: created as PublishedDeck };
+            return { closingRefused: false as const, parkedDeckId: null as string | null, record: created as PublishedDeck };
           });
           if (lockedCreate.closingRefused) {
-            await deletePresentationSnapshot(snapshot.snapshotId, user.id);
+            const { ok } = await deletePresentationSnapshot(snapshot.snapshotId, user.id);
+            if (ok && lockedCreate.parkedDeckId) {
+              await withSessionRowLock(prisma, sessionId, async (tx) => {
+                const fresh = await tx.publishedDeck.findUnique({ where: { id: lockedCreate.parkedDeckId! } });
+                if (fresh && Array.isArray(fresh.staleSnapshotIds) && fresh.staleSnapshotIds.includes(snapshot.snapshotId)) {
+                  await tx.publishedDeck.updateMany({
+                    where: { id: fresh.id, version: fresh.version },
+                    data: {
+                      staleSnapshotIds: fresh.staleSnapshotIds.filter((sid: string) => sid !== snapshot.snapshotId),
+                      version: { increment: 1 },
+                    },
+                  }).catch(() => {});
+                }
+              }).catch(() => {});
+            }
             return NextResponse.json(
               { error: 'This deck is being deleted and cannot be published.', code: 'SESSION_CLOSING' },
               { status: 409 }
