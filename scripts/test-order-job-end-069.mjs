@@ -28,6 +28,7 @@ import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createEnvironment, installHostNetworkGuard } from './studio-chat-harness/fake-env.mjs'
+import { lucideStub } from './studio-chat-harness/esm-packages.mjs'
 
 const cleanGitEnv = () => Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')),
@@ -35,7 +36,7 @@ const cleanGitEnv = () => Object.fromEntries(
 
 const require = createRequire(import.meta.url)
 const React = require('react')
-const { Root } = await import('./studio-chat-harness/mini-react.mjs')
+const { Root, hostNodes, textOf } = await import('./studio-chat-harness/mini-react.mjs')
 const { createModuleLoader } = await import('./studio-chat-harness/module-loader.mjs')
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -48,7 +49,7 @@ const gitShow = (rev, rel) => execFileSync('git', ['show', `${rev}:${rel}`], {
 })
 const releaseNetwork = installHostNetworkGuard(net, dns)
 
-const BASE_COMMIT = 'def66c65019855613abcb7942bbb7f1df206e4ab'
+const BASE_COMMIT = 'd586147873d21d3fe2d5ec79c1c648905607e727'
 const FAILSAFE_FLAG = 'NEXT_PUBLIC_STUDIO_COMPOSE_JOB_FAILSAFE_ENABLED'
 const LEDGER_FLAG = 'NEXT_PUBLIC_STUDIO_JOB_LEDGER'
 const FLAG = 'NEXT_PUBLIC_STUDIO_JOB_HEARTBEAT_RECOVERY_ENABLED'
@@ -58,6 +59,7 @@ const EXACT_UNKNOWN_MSG = 'Progress unknown. Check the deck before retrying.'
 const LIB_PATH = 'lib/studio-compose-job-failsafe.ts'
 const HOOK_PATH = 'hooks/use-studio-compose-job-failsafe.ts'
 const PAGE_PATH = 'app/builder/page.tsx'
+const STRIP_PATH = 'components/slide-thumbnail-strip.tsx'
 
 let passed = 0
 let failed = 0
@@ -533,6 +535,357 @@ await check('useStudioComposeJobFailsafe exposes reportStatusPoll/refreshJobStat
   assert.ok(pageSrc.includes('slideComposePollSeqRef'), 'page.tsx must track monotonic poll sequence per job')
 })
 
+await check('069-D1 regression: 3s polls before confirmDueAt do NOT stop early, and unified nextPollSeq prevents post-confirm seq drops', async () => {
+  const lib = loadLib({ [FAILSAFE_FLAG]: 'true', [LEDGER_FLAG]: 'true', [FLAG]: 'true' })
+  // Pure reducer check: interval_s=10 -> confirmDueAt = 20_000; 3s ticks at 13_000 and 16_000 must NOT stop early
+  let st = lib.createComposeJobHeartbeatState(SESSION, 'job-d1', 0)
+  const staleHb = lib.parseSlideComposeJobHeartbeat(directorHeartbeat({ alive: false, interval_s: 10.0, age_s: 50.0 }))
+  const r1 = lib.reduceComposeJobHeartbeatState(st, { sessionId: SESSION, jobId: 'job-d1', seq: 1, now: 10_000, status: 'building', heartbeat: staleHb })
+  assert.equal(r1.effect.kind, 'confirm_stale_once')
+  assert.equal(r1.state.confirmDueAt, 20_000)
+
+  const r2 = lib.reduceComposeJobHeartbeatState(r1.state, { sessionId: SESSION, jobId: 'job-d1', seq: 2, now: 13_000, status: 'building', heartbeat: staleHb })
+  assert.equal(r2.effect.kind, 'ignore', '3s poll at t=13s (< confirmDueAt=20s) MUST NOT stop early')
+  assert.equal(r2.state.terminal, null, 'still waiting during confirmation interval')
+  assert.equal(r2.state.stalePendingConfirm, true)
+
+  const r3 = lib.reduceComposeJobHeartbeatState(r2.state, { sessionId: SESSION, jobId: 'job-d1', seq: 3, now: 16_000, status: 'building', heartbeat: staleHb })
+  assert.equal(r3.effect.kind, 'ignore', '3s poll at t=16s (< confirmDueAt=20s) MUST NOT stop early')
+  assert.equal(r3.state.terminal, null)
+
+  const r4 = lib.reduceComposeJobHeartbeatState(r3.state, { sessionId: SESSION, jobId: 'job-d1', seq: 4, now: 20_000, status: 'building', heartbeat: staleHb })
+  assert.equal(r4.effect.kind, 'stop_waiting_unknown', 'at confirmDueAt=20s still stale -> stop_waiting_unknown')
+  assert.equal(r4.effect.message, EXACT_UNKNOWN_MSG)
+
+  // Controller + unified nextPollSeq check: after confirmation timer runs and gets alive=true, next poller tick using nextPollSeq is NOT dropped!
+  const clock = makeClock(1_700_000_000_000)
+  const h = makeControllerHarness(lib, {
+    clock,
+    fetchImpl: async () => answer(200, directorStatusBody('job-seq', 'building', {
+      heartbeat: directorHeartbeat({ alive: true, interval_s: 10.0, age_s: 1.0, stage_label: 'Recovered live' }),
+    })),
+  })
+  assert.equal(typeof h.controller.nextPollSeq, 'function', 'controller exposes unified nextPollSeq')
+  h.register(makeJob('job-seq'))
+  const s1 = h.controller.nextPollSeq('job-seq')
+  assert.equal(s1, 1)
+  h.controller.reportStatusPoll({
+    sessionId: SESSION,
+    jobId: 'job-seq',
+    seq: s1,
+    status: 200,
+    body: directorStatusBody('job-seq', 'building', { heartbeat: directorHeartbeat({ alive: false, interval_s: 10.0 }) }),
+  })
+  // 3s later regular poll with stale heartbeat -> must NOT stop early!
+  await clock.advance(3 * SEC)
+  const s2 = h.controller.nextPollSeq('job-seq')
+  assert.equal(s2, 2)
+  h.controller.reportStatusPoll({
+    sessionId: SESSION,
+    jobId: 'job-seq',
+    seq: s2,
+    status: 200,
+    body: directorStatusBody('job-seq', 'building', { heartbeat: directorHeartbeat({ alive: false, interval_s: 10.0 }) }),
+  })
+  assert.equal(h.state.jobs['job-seq'].status, 'building', '3s poll before interval_s keeps job building')
+  // Advance remaining 7s so stale confirm timer fires (allocating internal seq=3) and recovers alive=true
+  await clock.advance(7 * SEC)
+  assert.equal(h.fetches.length, 1, 'confirmation timer fired once at 10s')
+  assert.equal(h.state.jobs['job-seq'].status, 'building', 'recovered alive=true')
+  // Subsequent regular poll allocates seq=4 (> internal seq 3) and is NOT dropped!
+  const s4 = h.controller.nextPollSeq('job-seq')
+  assert.ok(s4 >= 4, `nextPollSeq after internal confirm must advance past internal seq (got ${s4})`)
+  h.controller.reportStatusPoll({
+    sessionId: SESSION,
+    jobId: 'job-seq',
+    seq: s4,
+    status: 404,
+    body: null,
+  })
+  assert.equal(h.state.jobs['job-seq'].status, 'error', 'subsequent poll with unified nextPollSeq was accepted (not dropped)')
+  h.controller.dispose()
+
+  // Hook exposes nextPollSeq & page.tsx uses it
+  const { useStudioComposeJobFailsafe } = loadHook({ [FAILSAFE_FLAG]: 'true', [LEDGER_FLAG]: 'true', [FLAG]: 'true' })
+  let capturedHook = null
+  function SeqHarness() {
+    capturedHook = useStudioComposeJobFailsafe({
+      enabled: true, sessionId: SESSION, presentationId: DECK, ownerKey: 'k-seq',
+      jobs: {}, setJobs() {}, getViewerApi: () => null, captureOwner: () => () => true,
+      armJob() {}, disarmJob() {}, onFailed() {}, onDismissed() {},
+    })
+    return null
+  }
+  const r = new Root()
+  r.setElement(React.createElement(SeqHarness))
+  r.flush()
+  assert.equal(typeof capturedHook.nextPollSeq, 'function', 'useStudioComposeJobFailsafe exposes nextPollSeq')
+  r.unmount()
+  assert.ok(readFile(PAGE_PATH).includes('composeFailsafe.nextPollSeq'), 'page.tsx wires composeFailsafe.nextPollSeq')
+})
+
+await check('069-D2 regression: mounted SlideThumbnailStrip renders Refresh status + Dismiss ONLY (ZERO Retry) on Progress unknown compose AND refine cards', () => {
+  const makeMenuStub = (prefix) => {
+    const wrap = (tag) => ({ children, ...props }) => React.createElement('div', { 'data-menu-part': `${prefix}:${tag}`, ...props }, children)
+    return {
+      [`${prefix}`]: wrap('root'),
+      [`${prefix}Trigger`]: ({ children, asChild, ...props }) => asChild ? children : React.createElement('button', props, children),
+      [`${prefix}Content`]: wrap('content'),
+      [`${prefix}Item`]: ({ children, onSelect, ...props }) => React.createElement('button', { type: 'button', onClick: onSelect, ...props }, children),
+      [`${prefix}Separator`]: () => React.createElement('hr'),
+      [`${prefix}Sub`]: wrap('sub'),
+      [`${prefix}SubTrigger`]: wrap('subtrigger'),
+      [`${prefix}SubContent`]: wrap('subcontent'),
+    }
+  }
+  const loadStrip = (env) => {
+    const envObj = createEnvironment({ processEnv: { ...env } })
+    const loader = createModuleLoader({
+      root: repo,
+      globals: { ...envObj.globals, process: { env: { ...env } }, console: { log() {}, info() {}, warn() {}, error() {} } },
+      stubs: {
+        react: React,
+        'react/jsx-runtime': require('react/jsx-runtime'),
+        'lucide-react': lucideStub(React),
+        '@/lib/utils': { cn: (...xs) => xs.flat(Infinity).filter((x) => typeof x === 'string' && x).join(' ') },
+        '@/components/ui/tooltip': {
+          TooltipProvider: ({ children }) => React.createElement(React.Fragment, null, children),
+          Tooltip: ({ children }) => React.createElement(React.Fragment, null, children),
+          TooltipTrigger: ({ children }) => children,
+          TooltipContent: () => null,
+        },
+        '@radix-ui/react-tooltip': { Portal: ({ children }) => React.createElement(React.Fragment, null, children) },
+        '@/components/ui/dialog': {
+          Dialog: ({ children }) => React.createElement('div', { 'data-dialog': 'true' }, children),
+          DialogTrigger: ({ children }) => children,
+          DialogContent: ({ children }) => React.createElement('div', null, children),
+          DialogHeader: ({ children }) => React.createElement('div', null, children),
+          DialogTitle: ({ children }) => React.createElement('div', null, children),
+          DialogDescription: ({ children }) => React.createElement('div', null, children),
+        },
+        '@/components/ui/context-menu': makeMenuStub('ContextMenu'),
+        '@/components/ui/dropdown-menu': makeMenuStub('DropdownMenu'),
+        './slide-layout-picker': { SLIDE_LAYOUTS: [{ id: 'B1-blank', name: 'Blank', icon: null }] },
+        '@/lib/rail-live-preview': { STUDIO_RAIL_LIVE_PREVIEW_FALLBACK_ENABLED: false, railLivePreviewCandidate: () => false },
+        './rail-live-preview': { RailLivePreview: () => null },
+        './studio-thumbnail-lag-cue': { StudioThumbnailLagCue: () => null },
+        '@/lib/studio-slide-rail-v2': { STUDIO_SLIDE_RAIL_V2: false, slideRailV2Number: (n) => String(n) },
+        '@/lib/studio-rail-layout-label': { STUDIO_RAIL_LAYOUT_LABELS: false, railLayoutName: () => null },
+        '@/lib/studio-rail-add-slide': { STUDIO_RAIL_ADD_SLIDE: false },
+        './studio-rail-build-placeholder': { RailBuildPlaceholderCard: () => null },
+        './studio-rail-add-slide': { RailAddSlideButton: () => null },
+        './studio-thumbnails.css': {},
+        '@/lib/studio-template-match': { STUDIO_TEMPLATE_MATCH_ENABLED: false },
+        '@/components/builder/studio-template-match-chip': { StudioTemplateMatchChip: () => null },
+        '@/lib/studio-dialog-focus': { STUDIO_DIALOG_FOCUS_ENABLED: false },
+      },
+    })
+    return loader.load(STRIP_PATH).SlideThumbnailStrip
+  }
+
+  const envOn = { NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', [FAILSAFE_FLAG]: 'true', [LEDGER_FLAG]: 'true', [FLAG]: 'true' }
+  const libOn = loadLib(envOn)
+  const StripOn = loadStrip(envOn)
+  const refreshed = []
+  const dismissed = []
+  const retried = []
+
+  // Decorated compose card in "Progress unknown. Check the deck before retrying."
+  const composeCard = libOn.decorateComposeJobCard(
+    {
+      jobId: 'job-unk-c',
+      kind: 'compose',
+      targetIndex: 1,
+      targetLayoutIndex: 1,
+      status: 'error',
+      title: 'Revenue chart',
+      errors: [EXACT_UNKNOWN_MSG],
+      onRetry: (id) => retried.push(id),
+      onCheckAgain: (id) => refreshed.push(id),
+    },
+    { errors: [EXACT_UNKNOWN_MSG], recovery_state: 'unknown' },
+    { enabled: true, heartbeatRecoveryEnabled: true, onDismiss: (id) => dismissed.push(id) },
+  )
+  // Decorated refine card in "Progress unknown" (even with 068 OFF!)
+  const refineCard = libOn.decorateComposeJobCard(
+    {
+      jobId: 'job-unk-r',
+      kind: 'refine',
+      targetIndex: 0,
+      targetLayoutIndex: 0,
+      targetSlideId: 'slide-1',
+      status: 'error',
+      title: 'Slide 1',
+      errors: [EXACT_UNKNOWN_MSG],
+      onRetry: (id) => retried.push(id),
+      onCheckAgain: (id) => refreshed.push(id),
+    },
+    { errors: [EXACT_UNKNOWN_MSG], recovery_state: 'unknown' },
+    { enabled: true, refineRecoveryEnabled: false, heartbeatRecoveryEnabled: true, onDismiss: (id) => dismissed.push(id) },
+  )
+
+  const root = new Root()
+  root.setElement(React.createElement(StripOn, {
+    slides: [{ slideNumber: 1, slideId: 'slide-1', title: 'Intro' }],
+    currentSlide: 1,
+    onSlideClick() {},
+    totalSlides: 1,
+    composeJobs: [composeCard, refineCard],
+  }))
+  root.flush()
+
+  // Verify compose card has exact text, Refresh status + Dismiss, ZERO Retry!
+  const composeActions = hostNodes(root.tree).filter((n) => n.props?.['data-compose-failsafe-actions'] === 'true')[0]
+  assert.ok(composeActions, 'compose unknown card renders action bar')
+  assert.ok(textOf(root.tree).includes(EXACT_UNKNOWN_MSG), 'exact Progress unknown copy rendered')
+  const composeRetry = hostNodes(composeActions).filter((n) => n.props?.['data-compose-failsafe-action'] === 'retry')
+  const composeRefresh = hostNodes(composeActions).filter((n) => n.props?.['data-compose-failsafe-action'] === 'refresh-status')
+  const composeDismiss = hostNodes(composeActions).filter((n) => n.props?.['data-compose-failsafe-action'] === 'dismiss')
+  assert.equal(composeRetry.length, 0, '069-D2: compose Progress unknown MUST have ZERO Retry button')
+  assert.equal(composeRefresh.length, 1, '069-D2: compose Progress unknown MUST render Refresh status button')
+  assert.equal(composeDismiss.length, 1, '069-D2: compose Progress unknown MUST render Dismiss button')
+  composeRefresh[0].props.onClick()
+  composeDismiss[0].props.onClick()
+  assert.deepEqual(refreshed, ['job-unk-c'], 'clicking Refresh status invokes onCheckAgain(jobId)')
+  assert.deepEqual(dismissed, ['job-unk-c'], 'clicking Dismiss invokes onDismiss(jobId)')
+  assert.equal(retried.length, 0, 'ZERO Retry calls')
+
+  // Verify refine card hitting Progress unknown (even with 068 OFF) ALSO renders Refresh status + Dismiss ONLY, ZERO Try again!
+  const refineBar = hostNodes(root.tree).filter((n) => n.props?.['data-refine-recovery-bar'] === 'true')[0]
+  assert.ok(refineBar, '069-D2: refine Progress unknown card renders recovery bar even with 068 OFF')
+  assert.ok(textOf(refineBar).includes(EXACT_UNKNOWN_MSG), 'refine bar shows Progress unknown message')
+  const refineRetry = hostNodes(refineBar).filter((n) => n.props?.['data-refine-recovery-action'] === 'retry')
+  const refineRefresh = hostNodes(refineBar).filter((n) => n.props?.['data-refine-recovery-action'] === 'check-again')
+  const refineDismiss = hostNodes(refineBar).filter((n) => n.props?.['data-refine-recovery-action'] === 'dismiss')
+  assert.equal(refineRetry.length, 0, '069-D2: refine Progress unknown MUST have ZERO Try again')
+  assert.equal(refineRefresh.length, 1, '069-D2: refine Progress unknown MUST render Refresh status button')
+  assert.equal(refineDismiss.length, 1, '069-D2: refine Progress unknown MUST render Dismiss button')
+  refineRefresh[0].props.onClick({ stopPropagation() {} })
+  refineDismiss[0].props.onClick({ stopPropagation() {} })
+  assert.deepEqual(refreshed, ['job-unk-c', 'job-unk-r'])
+  assert.deepEqual(dismissed, ['job-unk-c', 'job-unk-r'])
+  root.unmount()
+
+  // With 069 OFF, compose strip renders ZERO refresh-status button
+  const StripOff = loadStrip({ NEXT_PUBLIC_STUDIO_V4_SHELL: 'true', [FAILSAFE_FLAG]: 'true' })
+  const rootOff = new Root()
+  rootOff.setElement(React.createElement(StripOff, {
+    slides: [{ slideNumber: 1, slideId: 'slide-1', title: 'Intro' }],
+    currentSlide: 1,
+    onSlideClick() {},
+    totalSlides: 1,
+    composeJobs: [composeCard],
+  }))
+  rootOff.flush()
+  assert.equal(hostNodes(rootOff.tree).filter((n) => n.props?.['data-compose-failsafe-action'] === 'refresh-status').length, 0, 'OFF: zero refresh-status button')
+  rootOff.unmount()
+})
+
+await check('069-D3 regression: refreshJobStatus after unknown_stopped updates to confirmed terminal error OR resumes live building (under ceiling)', async () => {
+  const lib = loadLib({ [FAILSAFE_FLAG]: 'true', [LEDGER_FLAG]: 'true', [FLAG]: 'true' })
+
+  // Case A: unknown_stopped -> refreshJobStatus receives confirmed terminal error -> replaces Progress unknown with confirmed failure & re-enables Retry
+  const clockA = makeClock()
+  let nextRespA = answer(200, directorStatusBody('job-d3-err', 'building', { heartbeat: directorHeartbeat({ alive: false, interval_s: 5.0 }) }))
+  const hA = makeControllerHarness(lib, { clock: clockA, fetchImpl: async () => nextRespA })
+  hA.register(makeJob('job-d3-err'))
+  hA.controller.reportStatusPoll({
+    sessionId: SESSION, jobId: 'job-d3-err', seq: 1, status: 200,
+    body: directorStatusBody('job-d3-err', 'building', { heartbeat: directorHeartbeat({ alive: false, interval_s: 5.0 }) }),
+  })
+  await clockA.advance(5 * SEC)
+  assert.equal(hA.state.jobs['job-d3-err'].errors?.[0], EXACT_UNKNOWN_MSG, 'entered unknown_stopped')
+  const failsBefore = hA.failed.length
+
+  nextRespA = answer(200, directorStatusBody('job-d3-err', 'error', { errors: ['Slide Builder rejected layout'] }))
+  await hA.controller.refreshJobStatus('job-d3-err')
+  assert.equal(hA.state.jobs['job-d3-err'].status, 'error')
+  assert.equal(hA.state.jobs['job-d3-err'].recovery_state, 'confirmed_failure', '069-D3: confirmed error updates recovery_state')
+  assert.deepEqual(hA.state.jobs['job-d3-err'].errors, ['Slide Builder rejected layout'], '069-D3: replaces Progress unknown with real error')
+  assert.equal(hA.failed.length, failsBefore, 'no duplicate onFailed toast when updating already-errored card')
+  const cardAfterErr = lib.decorateComposeJobCard(
+    { jobId: 'job-d3-err', kind: 'compose', status: 'error', onRetry: () => {} },
+    hA.state.jobs['job-d3-err'],
+    { enabled: true, heartbeatRecoveryEnabled: true, onDismiss: () => {} },
+  )
+  assert.equal(typeof cardAfterErr.onRetry, 'function', 'confirmed terminal error re-enables Retry')
+  hA.controller.dispose()
+
+  // Case B: unknown_stopped -> refreshJobStatus receives building + alive:true under 25m ceiling -> resumes active building & re-arms poller!
+  const clockB = makeClock()
+  let nextRespB = answer(200, directorStatusBody('job-d3-live', 'building', { heartbeat: directorHeartbeat({ alive: false, interval_s: 5.0 }) }))
+  const hB = makeControllerHarness(lib, { clock: clockB, fetchImpl: async () => nextRespB })
+  hB.register(makeJob('job-d3-live'))
+  hB.controller.reportStatusPoll({
+    sessionId: SESSION, jobId: 'job-d3-live', seq: 1, status: 200,
+    body: directorStatusBody('job-d3-live', 'building', { heartbeat: directorHeartbeat({ alive: false, interval_s: 5.0 }) }),
+  })
+  await clockB.advance(5 * SEC)
+  assert.equal(hB.state.jobs['job-d3-live'].status, 'error', 'entered unknown_stopped')
+  const armedBefore = hB.armed.length
+
+  nextRespB = answer(200, directorStatusBody('job-d3-live', 'building', {
+    heartbeat: directorHeartbeat({ alive: true, interval_s: 10.0, age_s: 1.0, stage_label: 'Building slide 2' }),
+  }))
+  await hB.controller.refreshJobStatus('job-d3-live')
+  assert.equal(hB.state.jobs['job-d3-live'].status, 'building', '069-D3: explicit refresh with alive=true resumes building')
+  assert.equal(hB.state.jobs['job-d3-live'].errors, undefined, '069-D3: errors cleared on live resume')
+  assert.equal(hB.state.jobs['job-d3-live'].recovery_state, undefined, '069-D3: recovery_state cleared on live resume')
+  assert.equal(hB.armed.length, armedBefore + 1, '069-D3: poller re-armed on live resume')
+  hB.controller.dispose()
+})
+
+await check('069-D4 regression: normal live built/error polls with handledByLivePoller=true do NOT double-delete/double-reload/double-toast', async () => {
+  const lib = loadLib({ [FAILSAFE_FLAG]: 'true', [LEDGER_FLAG]: 'true', [FLAG]: 'true' })
+  const clock = makeClock()
+  const h = makeControllerHarness(lib, { clock })
+
+  // Live built poll from startSlideComposePoller -> records terminal built, does NOT delete job or call onLateBuiltRefresh!
+  h.register(makeJob('job-live-built'))
+  const effBuilt = h.controller.reportStatusPoll({
+    sessionId: SESSION,
+    jobId: 'job-live-built',
+    seq: 1,
+    status: 200,
+    body: directorStatusBody('job-live-built', 'built', { real_slide_id: 'slide-real-99' }),
+    handledByLivePoller: true,
+  })
+  assert.equal(effBuilt, 'built_refresh_once')
+  assert.ok(h.state.jobs['job-live-built'], '069-D4: live built poll does NOT prematurely delete job before startSlideComposePoller handles selection/foundById')
+  assert.equal(h.lateBuilt.length, 0, '069-D4: live built poll does NOT fire duplicate onLateBuiltRefresh reload')
+  assert.equal(h.disarmed.length, 0, '069-D4: live built poll does NOT disarm before foundById check')
+
+  // Later stale building poll after live built is STILL ignored (terminal built wins!)
+  const effAfterBuilt = h.controller.reportStatusPoll({
+    sessionId: SESSION,
+    jobId: 'job-live-built',
+    seq: 2,
+    status: 200,
+    body: directorStatusBody('job-live-built', 'building', { heartbeat: directorHeartbeat({ alive: false, interval_s: 5.0 }) }),
+    handledByLivePoller: true,
+  })
+  assert.equal(effAfterBuilt, 'ignore', 'terminal built still wins over subsequent non-terminal polls')
+
+  // Live error poll from startSlideComposePoller -> records terminal error, does NOT call deps.onFailed (no double toast)!
+  h.register(makeJob('job-live-err'))
+  const effErr = h.controller.reportStatusPoll({
+    sessionId: SESSION,
+    jobId: 'job-live-err',
+    seq: 1,
+    status: 200,
+    body: directorStatusBody('job-live-err', 'error', { errors: ['Generator failed'] }),
+    handledByLivePoller: true,
+  })
+  assert.equal(effErr, 'terminal_error')
+  assert.equal(h.failed.length, 0, '069-D4: live error poll does NOT fire duplicate onFailed toast')
+  h.controller.dispose()
+
+  // Verify page.tsx passes handledByLivePoller: true and exits early on stop_waiting_unknown
+  const pageSrc = readFile(PAGE_PATH)
+  assert.ok(pageSrc.includes('handledByLivePoller: true'), 'page.tsx startSlideComposePoller passes handledByLivePoller: true')
+  assert.ok(pageSrc.includes("hbEffect === 'stop_waiting_unknown'"), 'page.tsx returns early when reportStatusPoll stops waiting')
+})
+
 await check('CA2-2427 OFF parity across all nonliteral flag values (even with FAILSAFE + LEDGER ON)', async () => {
   for (const val of NONLITERAL_FLAG_VALUES) {
     const env = { [FAILSAFE_FLAG]: 'true', [LEDGER_FLAG]: 'true', ...(val === undefined ? {} : { [FLAG]: val }) }
@@ -579,7 +932,7 @@ await check('strict NEXT_PUBLIC_STUDIO_JOB_HEARTBEAT_RECOVERY_ENABLED === "true"
   assert.equal(typeof strip069.stripJobEnd069, 'function')
   assert.equal(typeof strip069.stripJobEnd069Later, 'function')
 
-  for (const rel of [LIB_PATH, HOOK_PATH, PAGE_PATH]) {
+  for (const rel of [LIB_PATH, HOOK_PATH, PAGE_PATH, STRIP_PATH]) {
     const baseText = gitShow(BASE_COMMIT, rel)
     const cur = readFile(rel)
     const peeled = strip069.stripJobEnd069(rel, cur)
