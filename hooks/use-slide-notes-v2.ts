@@ -19,6 +19,42 @@ const READ_FRAME_ORDER_TIMEOUT_MS = 8_000
 const ACQUIRE_DECK_WRITE_TURN_TIMEOUT_MS = 15_000
 const RELEASE_DECK_WRITE_TURN_TIMEOUT_MS = 5_000
 
+const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:Z|([+-])(\d{2}):?(\d{2}))?$/i
+
+/** Parse an ISO timestamp with Layout's exact microsecond precision without truncating to ms. */
+function parseDeckVersionInstant(value: string | null | undefined): { seconds: number; micros: number } | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  const match = ISO_TIMESTAMP_RE.exec(trimmed)
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2]) - 1
+  const day = Number(match[3])
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = Number(match[6])
+  const frac = (match[7] || '').padEnd(6, '0').slice(0, 6)
+  const micros = Number(frac)
+  let utcMs = Date.UTC(year, month, day, hour, minute, second)
+  if (!Number.isFinite(utcMs) || !Number.isFinite(micros)) return null
+  if (match[8]) {
+    const sign = match[8] === '+' ? 1 : -1
+    const offsetMinutes = Number(match[9]) * 60 + Number(match[10])
+    utcMs -= sign * offsetMinutes * 60000
+  }
+  return { seconds: utcMs / 1000, micros }
+}
+
+function compareDeckVersionInstants(a: string | null | undefined, b: string | null | undefined): number | null {
+  const parsedA = parseDeckVersionInstant(a)
+  const parsedB = parseDeckVersionInstant(b)
+  if (!parsedA || !parsedB) return null
+  if (parsedA.seconds !== parsedB.seconds) return parsedA.seconds > parsedB.seconds ? 1 : -1
+  if (parsedA.micros !== parsedB.micros) return parsedA.micros > parsedB.micros ? 1 : -1
+  return 0
+}
+
 export interface NotesV2ViewerBridge {
   beginStructuralChange: (kind: 'move' | 'add' | 'duplicate' | 'delete') => StructuralMutationHandle
   beginSelectionChange: () => number
@@ -314,7 +350,7 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
                 deckId,
                 turnId,
                 frameGen: capturedGen,
-                outcome: outcome === 'success' ? 'uncertain' : outcome,
+                outcome: outcome === 'success' ? 'failure' : outcome,
               })
             }
             return false
@@ -330,22 +366,26 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
           }
         }
 
-        // If a same-tab write (e.g. footer/logo/canvas) advanced the edit frame before our turn,
-        // NEVER blindly overwrite our draft's stamp: cancel the turn with 0 stale PATCHes and let
-        // 055 run its full GET + 4-row stale-note comparison before retrying cleanly.
+        // CA2-2560 §B.4: Compare frameVersion and expectedUpdatedAt as points in time with Layout's
+        // microsecond precision. ONLY a strictly later frame sends 055 back to read and compare.
+        // For an older or equal-instant frame, proceed with 055's checked expectedUpdatedAt on PATCH.
         const frameVersion = typeof grant.currentVersion === 'string' && grant.currentVersion.trim()
           ? grant.currentVersion.trim()
           : null
-        if (frameVersion && expectedUpdatedAt && frameVersion !== expectedUpdatedAt) {
+        const frameVsExpected = frameVersion && expectedUpdatedAt
+          ? compareDeckVersionInstants(frameVersion, expectedUpdatedAt)
+          : null
+        if (frameVersion && expectedUpdatedAt && frameVsExpected !== null && frameVsExpected > 0) {
           await releaseTurn('cancelled')
           return { kind: 'conflict', status: 409, currentUpdatedAt: frameVersion }
         }
+        const frameMatchesBase = Boolean(frameVersion && expectedUpdatedAt && frameVersion === expectedUpdatedAt)
 
         let patchResult: SlideNarrationUpdateV2Result
         try {
           patchResult = await updateSlideNarrationV2(deckId, slideId, fields, expectedUpdatedAt, opts)
         } catch (error: any) {
-          await releaseTurn('uncertain')
+          await releaseTurn('failure')
           return {
             kind: 'uncertain',
             code: 'WRITE_ERROR',
@@ -358,10 +398,17 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
         if (patchResult.kind === 'ok') {
           if (expectedUpdatedAt && patchResult.updatedAt && expectedUpdatedAt !== patchResult.updatedAt) {
             const stepKey = `${capturedGen}|${deckId}|${expectedUpdatedAt}|${patchResult.updatedAt}`
+            // Suppress the separate legacy recordDeckVersionStep relay on both paths:
+            // - matching base: releaseDeckWriteTurn records the verified before/after step once before unlocking;
+            // - older/unmatched frame: release without a version step so the stale canvas never advances across another tab's edit.
             turnRecordedStepsRef.current.add(stepKey)
-            await releaseTurn('success', { before: expectedUpdatedAt, after: patchResult.updatedAt })
+            if (frameMatchesBase) {
+              await releaseTurn('success', { before: expectedUpdatedAt, after: patchResult.updatedAt })
+            } else {
+              await releaseTurn('success')
+            }
           } else {
-            await releaseTurn('cancelled')
+            await releaseTurn('success')
           }
           return patchResult
         }
@@ -376,7 +423,8 @@ export function useSlideNotesV2(options: UseSlideNotesV2Options): UseSlideNotesV
           return patchResult
         }
 
-        await releaseTurn('uncertain')
+        // CA2-2560 §B.3: an unanswered note ends the turn like failure (no version step, no frame lock).
+        await releaseTurn('failure')
         return patchResult
       },
       readFrameState: async () => {

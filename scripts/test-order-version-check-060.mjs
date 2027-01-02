@@ -941,10 +941,9 @@ function createNotesTurnHarness({
     ],
   }
 
-  // Simulated Layout iframe state (queue + local version + freshReadRequired)
+  // Simulated Layout iframe state (queue + local version; no freshReadRequired lock per CA2-2560 §B.3)
   const frameState = {
     version: initialVersion,
-    freshReadRequired: false,
     queueTail: Promise.resolve(),
     activeTurn: null,
   }
@@ -1092,12 +1091,8 @@ function createNotesTurnHarness({
         if (custom !== undefined) return custom
       }
       assert.equal(options?.requireRequestId, true, 'acquireDeckWriteTurn must pass requireRequestId: true')
-      return new Promise((resolve, reject) => {
+      return new Promise((resolve) => {
         enqueueFrameWrite(() => {
-          if (frameState.freshReadRequired) {
-            reject(new Error('Fresh read required before further writes'))
-            return Promise.resolve()
-          }
           let releaseTurn
           const turnDone = new Promise((r) => { releaseTurn = r })
           frameState.activeTurn = {
@@ -1130,8 +1125,6 @@ function createNotesTurnHarness({
         if (params.outcome === 'success' && params.before === frameState.version && params.after && params.after !== params.before) {
           frameState.version = params.after
           recorded = true
-        } else if (params.outcome === 'uncertain') {
-          frameState.freshReadRequired = true
         }
         frameState.activeTurn = null
         active.release()
@@ -1158,7 +1151,6 @@ function createNotesTurnHarness({
     } else if (action === 'releaseDeckWriteTurn') {
       const active = frameState.activeTurn
       if (active && active.turnId === params.turnId && active.deckId === params.deckId && active.frameGen === params.frameGen) {
-        if (params.outcome === 'uncertain') frameState.freshReadRequired = true
         frameState.activeTurn = null
         active.release()
       }
@@ -1167,9 +1159,6 @@ function createNotesTurnHarness({
 
   function runLayoutQueuedWrite(kind, fn, delayGate = null) {
     return enqueueFrameWrite(async () => {
-      if (frameState.freshReadRequired) {
-        return { ok: false, status: 409, reason: 'fresh_read_required' }
-      }
       inFlightWrites += 1
       if (inFlightWrites > maxConcurrentWrites) maxConcurrentWrites = inFlightWrites
       const sentVersion = frameState.version
@@ -1381,10 +1370,18 @@ await check('trusted capability ON: confirmed failure (409 from other tab) relea
     h1.cleanup()
   }
 
-  // 2. Uncertain / timeout completion: releases with outcome='uncertain', keeps draft, requires fresh read in BOTH Studio & Layout!
+  // 2. Uncertain / timeout completion (Case E): releases like failure without locking Layout, keeps draft,
+  //    then next retry after fresh GET+compare stores the note cleanly and returns idle!
+  let blipAttempt = 0
   const h2 = createNotesTurnHarness({
     capabilityOn: true,
-    onNarrationPatch: async () => ({ kind: 'uncertain', status: undefined, code: 'TIMEOUT', message: 'Network timeout', timedOut: true }),
+    onNarrationPatch: async () => {
+      blipAttempt += 1
+      if (blipAttempt === 1) {
+        return { kind: 'uncertain', status: undefined, code: 'TIMEOUT', message: 'Network timeout', timedOut: true }
+      }
+      return undefined
+    },
   })
   try {
     await settle(10)
@@ -1392,12 +1389,19 @@ await check('trusted capability ON: confirmed failure (409 from other tab) relea
     await h2.v2.controller.drainDeck('deck-060')
     await settle(10)
 
-    const releases = h2.sentCommands.filter((c) => c.action === 'releaseDeckWriteTurn')
-    assert.equal(releases.length, 1)
-    assert.equal(releases[0].params.outcome, 'uncertain')
-    assert.equal(h2.frameState.freshReadRequired, true, 'Layout frame must require fresh read after uncertain turn')
+    const releases1 = h2.sentCommands.filter((c) => c.action === 'releaseDeckWriteTurn')
+    assert.equal(releases1.length, 1)
+    assert.equal(releases1[0].params.outcome, 'failure', 'uncertain PATCH must end turn like failure (no lock)')
     assert.equal(h2.v2.controller.getSnapshot().activeDraft.notes, 'Uncertain Draft')
     assert.equal(h2.v2.controller.getSnapshot().hasUnsavedOrInFlightCurrentDeck, true)
+
+    // After 1s backoff + 2s saved fade, second attempt stores the draft and returns idle!
+    await new Promise((r) => setTimeout(r, 3800))
+    await settle(10)
+    assert.equal(h2.serverDeck.slides[0].speaker_notes, 'Uncertain Draft')
+    assert.equal(h2.patchCalls.length, 2, 'exactly 2 PATCHes (1 timeout + 1 success after GET+compare)')
+    assert.equal(h2.v2.controller.getSnapshot().saveState, 'idle')
+    assert.equal(h2.v2.controller.getSnapshot().hasUnsavedOrInFlightCurrentDeck, false)
   } finally {
     h2.cleanup()
   }
@@ -1458,6 +1462,85 @@ await check('trusted capability ON: confirmed failure (409 from other tab) relea
     assert.equal(h4.patchCalls.length, 0, 'deckId mismatch on turn grant must reject without sending PATCH')
   } finally {
     h4.cleanup()
+  }
+})
+
+await check('CA2-2560 §B.4 (Case D + microsecond precision): stale older frame behind server stores note in 2 PATCHes without advancing stale canvas; strictly later frame (+1us) rereads first', async () => {
+  // 1. Case D: another tab edits slide 1 (v0 -> v1) while our frame stays at v0; we edit slide 0 note!
+  const hD = createNotesTurnHarness({ capabilityOn: true, initialVersion: '2027-01-01T10:00:00.000000Z' })
+  try {
+    await settle(10)
+    const v0 = hD.frameState.version
+    const vOther = '2027-01-01T10:00:00.000001Z' // strictly later by 1 microsecond!
+    hD.serverDeck.slides[1].speaker_notes = 'from the other tab'
+    hD.serverDeck.updated_at = vOther
+
+    hD.v2.controller.editField('deck-060', 'slide_0', 'speaker_notes', 'my note')
+    await hD.v2.controller.drainDeck('deck-060')
+    await settle(10)
+
+    // Saved in 2 PATCHes (1st 409 on v0, GET+compare adopts vOther, 2nd PATCH sends vOther -> 200 OK!)
+    assert.equal(hD.serverDeck.slides[0].speaker_notes, 'my note', 'slide 0 note must be stored')
+    assert.equal(hD.serverDeck.slides[1].speaker_notes, 'from the other tab', 'other tab slide 1 edit must be preserved')
+    assert.equal(hD.patchCalls.length, 2, 'exactly 2 PATCHes')
+    assert.equal(hD.patchCalls[0].expectedUpdatedAt, v0)
+    assert.equal(hD.patchCalls[1].expectedUpdatedAt, vOther)
+
+    // Frame stamp MUST NOT advance across the other tab's edit; release without version step AND suppress legacy relay!
+    assert.equal(hD.frameState.version, v0, 'stale canvas version MUST stay at v0 (not jump across other tab edit)')
+    assert.equal(hD.postedCommands.filter((c) => c.action === 'recordDeckVersionStep').length, 0,
+      'separate legacy recordDeckVersionStep relay MUST be suppressed for older frame')
+    const rels = hD.sentCommands.filter((c) => c.action === 'releaseDeckWriteTurn')
+    assert.equal(rels.length, 2)
+    assert.equal(rels[1].params.before, undefined, 'release for older frame must NOT pass a before version step')
+    assert.equal(rels[1].params.after, undefined, 'release for older frame must NOT pass an after version step')
+
+    // Saved indicator fades cleanly to idle
+    await new Promise((r) => setTimeout(r, 2300))
+    await settle(8)
+    assert.equal(hD.v2.controller.getSnapshot().saveState, 'idle')
+    assert.equal(hD.v2.controller.getSnapshot().hasUnsavedOrInFlightCurrentDeck, false)
+  } finally {
+    hD.cleanup()
+  }
+
+  // 2. Strictly later frame by ONLY 1 microsecond MUST send 055 back to read & compare (0 stale PATCHes)!
+  const hLater = createNotesTurnHarness({ capabilityOn: true, initialVersion: '2027-01-01T10:00:00.000000Z' })
+  try {
+    await settle(10)
+    const vLater = '2027-01-01T10:00:00.000001Z'
+    hLater.serverDeck.updated_at = vLater
+    hLater.frameState.version = vLater
+
+    hLater.v2.controller.editField('deck-060', 'slide_0', 'speaker_notes', 'Note after 1us frame advance')
+    await hLater.v2.controller.drainDeck('deck-060')
+    await settle(10)
+
+    assert.equal(hLater.patchCalls.length, 1, 'strictly later (+1us) frame must reread first with 0 stale PATCHes')
+    assert.equal(hLater.patchCalls[0].expectedUpdatedAt, vLater, 'PATCH must carry the reread vLater stamp')
+    assert.equal(hLater.serverDeck.slides[0].speaker_notes, 'Note after 1us frame advance')
+    // Matching base after reread -> retains normal success version step!
+    assert.equal(hLater.frameState.version, hLater.serverDeck.updated_at, 'matching base must advance frame version normally')
+    assert.equal(hLater.postedCommands.filter((c) => c.action === 'recordDeckVersionStep').length, 0)
+  } finally {
+    hLater.cleanup()
+  }
+
+  // 3. Same instant in different timezone offset (+02:00 vs Z) is NOT strictly later -> no spurious reread!
+  const hSameInstant = createNotesTurnHarness({ capabilityOn: true, initialVersion: '2027-01-01T10:00:00.123456Z' })
+  try {
+    await settle(10)
+    hSameInstant.frameState.version = '2027-01-01T12:00:00.123456+02:00'
+
+    hSameInstant.v2.controller.editField('deck-060', 'slide_0', 'speaker_notes', 'Same instant tz note')
+    await hSameInstant.v2.controller.drainDeck('deck-060')
+    await settle(10)
+
+    assert.equal(hSameInstant.patchCalls.length, 1, 'equivalent instant in different tz must NOT cause reread loop')
+    assert.equal(hSameInstant.serverDeck.slides[0].speaker_notes, 'Same instant tz note')
+    assert.equal(hSameInstant.postedCommands.filter((c) => c.action === 'recordDeckVersionStep').length, 0)
+  } finally {
+    hSameInstant.cleanup()
   }
 })
 
