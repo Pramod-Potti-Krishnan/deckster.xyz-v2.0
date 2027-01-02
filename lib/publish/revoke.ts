@@ -236,25 +236,35 @@ export function hasPendingQaCorpus(deck: {
   );
 }
 
+export const QA_CORPUS_CLOSE_DELETE_TIMEOUT_MS = 10_000;
+
 /**
- * Strict Researcher Q&A corpus deletion for the close-deck path (CA2-2552 §B):
+ * Strict Researcher Q&A corpus deletion for the close-deck path (CA2-2552 §B, CA2-2563 §B.1):
  * - Always sends DELETE /api/v1/qa/corpus/{qaCorpusId} for any PublishedDeck row.
+ * - Enforces a 10-second timeout (`QA_CORPUS_CLOSE_DELETE_TIMEOUT_MS`) via AbortController
+ *   with timer cleanup in `finally`; timeout aborts the fetch and fails closed identically
+ *   to any other error.
  * - Requires HTTP 2xx AND parsed JSON `{ deleted: true }` to confirm removal.
  * - Only when the deck row shows NO Q&A signs (`allowNotFound: true`) does HTTP 404
  *   count as "nothing there" (service without Q&A routes); every other failure
- *   (500/503/network/missing config/200 {deleted: false}/missing field/non-JSON) fails closed.
+ *   (500/503/network/timeout/missing config/200 {deleted: false}/missing field/non-JSON) fails closed.
  */
 async function deleteQaCorpusForClose(
   qaCorpusId: string,
-  { allowNotFound }: { allowNotFound: boolean },
+  {
+    allowNotFound,
+    timeoutMs = QA_CORPUS_CLOSE_DELETE_TIMEOUT_MS,
+  }: { allowNotFound: boolean; timeoutMs?: number },
 ): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     const apiKey = process.env.KNOWLEDGE_API_KEY;
     if (apiKey) headers['X-API-Key'] = apiKey;
     const response = await fetch(
       `${getResearcherBaseUrl()}/api/v1/qa/corpus/${encodeURIComponent(qaCorpusId)}`,
-      { method: 'DELETE', headers, cache: 'no-store' },
+      { method: 'DELETE', headers, signal: controller.signal, cache: 'no-store' },
     );
     if (response.status === 404) {
       return allowNotFound;
@@ -276,6 +286,8 @@ async function deleteQaCorpusForClose(
     );
   } catch {
     return false;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

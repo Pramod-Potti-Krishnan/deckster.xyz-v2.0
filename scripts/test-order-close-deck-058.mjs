@@ -542,11 +542,11 @@ function makeServerWorld({
     },
   }
 
-  const loadRoute = (rel, extraDeps = {}) =>
+  const loadRoute = (rel, extraDeps = {}, extraGlobals = {}) =>
     loadModule(rel, {
       env: fullEnv,
       deps: { ...commonDeps, ...extraDeps },
-      globals: { fetch: fetchImpl },
+      globals: { fetch: fetchImpl, ...extraGlobals },
     })
 
   return {
@@ -2991,6 +2991,200 @@ await check('18. D1 regression: legacy PublishedDeck {qaEnabled:false, qaAutoAns
     assert.equal(res.body.error, QA_RETRY_COPY)
     assert.equal(qaCalls, 1)
     assert.equal(w.sessionMap.get('sess-d1-fail').status, 'closing')
+  }
+})
+
+// ===========================================================================
+// 19. CA2-2563 §B.1: 10-second timeout (10_000 ms) on Researcher Q&A corpus
+//     DELETE in deleteQaCorpusForClose (aborts hanging fetch, cleans up timer,
+//     returns 503 CLEANUP_INCOMPLETE + exact retry copy + retry card kept)
+// ===========================================================================
+await check('19. CA2-2563 §B.1: deleteQaCorpusForClose aborts hanging Researcher DELETE at 10_000 ms, cleans timer, returns 503 CLEANUP_INCOMPLETE with retry card & exact copy', async () => {
+  const QA_RETRY_COPY = "We couldn't remove the saved questions yet. Try again."
+
+  function makeFakeClock() {
+    let now = 0
+    let nextId = 1
+    const timers = new Map()
+    const scheduled = []
+    return {
+      setTimeout(fn, delay = 0, ...args) {
+        const id = nextId++
+        const ms = Number(delay) || 0
+        const entry = { id, fn, args, delay: ms, fireAt: now + ms, cleared: false }
+        timers.set(id, entry)
+        scheduled.push(entry)
+        return id
+      },
+      clearTimeout(id) {
+        const entry = timers.get(id)
+        if (entry) {
+          entry.cleared = true
+          timers.delete(id)
+        }
+      },
+      advance(ms) {
+        now += ms
+        while (true) {
+          const due = [...timers.values()]
+            .filter((t) => !t.cleared && t.fireAt <= now)
+            .sort((a, b) => a.fireAt - b.fireAt || a.id - b.id)
+          if (due.length === 0) break
+          const t = due[0]
+          timers.delete(t.id)
+          t.fn(...t.args)
+        }
+      },
+      activeTimers() {
+        return timers.size
+      },
+      scheduled,
+    }
+  }
+
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 10; i += 1) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+  }
+
+  // 19a & 19b: Hanging Researcher DELETE for BOTH a PublishedDeck WITH Q&A signs AND a legacy PublishedDeck WITHOUT Q&A signs
+  for (const scenario of [
+    {
+      label: 'with Q&A signs',
+      sessionId: 'sess-b1-to-qa',
+      deckId: 'pub-b1-to-qa',
+      slug: 'slug-b1-to-qa',
+      snapId: 'snap-b1-to-qa',
+      authorId: 'author-b1-to-qa',
+      deckFields: { qaEnabled: true, qaAutoAnswer: true, qaCorpusStatus: 'consent_ready', qaCorpusVersion: 4 },
+      retryReply: { ok: true, status: 200, json: async () => ({ deleted: true }), text: async () => '{"deleted":true}' },
+    },
+    {
+      label: 'without Q&A signs (legacy qaAutoAnswer:true)',
+      sessionId: 'sess-b1-to-noqa',
+      deckId: 'pub-b1-to-noqa',
+      slug: 'slug-b1-to-noqa',
+      snapId: 'snap-b1-to-noqa',
+      authorId: 'author-b1-to-noqa',
+      deckFields: { qaEnabled: false, qaAutoAnswer: true, qaCorpusStatus: 'none', qaCorpusVersion: null },
+      retryReply: { ok: false, status: 404, json: async () => ({ detail: 'Not Found' }), text: async () => 'Not Found' },
+    },
+  ]) {
+    const clock = makeFakeClock()
+    let mode = 'hang'
+    let capturedSignal = null
+    let qaCalls = 0
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false' },
+      sessions: [{ id: scenario.sessionId, userId: OWNER_A, title: `Timeout ${scenario.label}`, status: 'active', currentStage: 6, finalPresentationId: scenario.authorId }],
+      decks: [{ id: scenario.deckId, slug: scenario.slug, userId: OWNER_A, sessionId: scenario.sessionId, sourcePresentationId: scenario.authorId, snapshotPresentationId: scenario.snapId, title: `Timeout ${scenario.label}`, slideCount: 2, visibility: 'public', version: 1, revokedAt: null, staleSnapshotIds: [], ...scenario.deckFields }],
+      layoutSnapshots: { [scenario.snapId]: { id: scenario.snapId, slides: [{}, {}] } },
+      qaCorpora: scenario.deckFields.qaEnabled ? { [scenario.deckId]: { ready: true } } : {},
+      qaDeleteHandler: (_cid, _u, init) => {
+        qaCalls += 1
+        capturedSignal = init?.signal ?? null
+        if (mode === 'hang') {
+          return new Promise((_resolve, reject) => {
+            if (!init?.signal) return
+            const onAbort = () => {
+              const err = new Error('The operation was aborted')
+              err.name = 'AbortError'
+              reject(err)
+            }
+            if (init.signal.aborted) {
+              onAbort()
+              return
+            }
+            init.signal.addEventListener('abort', onAbort, { once: true })
+          })
+        }
+        w.corpora.delete(scenario.deckId)
+        return Promise.resolve(scenario.retryReply)
+      },
+    })
+    const sidRoute = w.loadRoute('app/api/sessions/[id]/route.ts', {}, {
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimeout,
+    })
+
+    let settled = false
+    const delPromise = sidRoute.DELETE({}, { params: Promise.resolve({ id: scenario.sessionId }) }).then((res) => {
+      settled = true
+      return res
+    })
+    await flushMicrotasks()
+
+    assert.equal(qaCalls, 1, `${scenario.label}: Researcher DELETE called once`)
+    assert.ok(capturedSignal && typeof capturedSignal.addEventListener === 'function', `${scenario.label}: Researcher DELETE fetch MUST receive an AbortSignal`)
+    assert.equal(capturedSignal.aborted, false, `${scenario.label}: signal not aborted before timeout`)
+    assert.ok(
+      clock.scheduled.some((t) => t.delay === 10_000),
+      `${scenario.label}: MUST schedule exact 10_000 ms timeout (saw delays: ${clock.scheduled.map((t) => t.delay).join(',')})`,
+    )
+
+    // At 9_999 ms: still waiting, NOT aborted yet
+    clock.advance(9_999)
+    await flushMicrotasks()
+    assert.equal(settled, false, `${scenario.label}: must not abort before 10_000 ms`)
+    assert.equal(capturedSignal.aborted, false, `${scenario.label}: signal still active at 9_999 ms`)
+
+    // At 10_000 ms: aborts fetch and fails closed identically to any other Q&A failure!
+    clock.advance(1)
+    await flushMicrotasks()
+    const failRes = await delPromise
+    assert.equal(settled, true)
+    assert.equal(capturedSignal.aborted, true, `${scenario.label}: fetch signal aborted at 10_000 ms`)
+    assert.equal(failRes.status, 503, `${scenario.label}: timeout returns 503`)
+    assert.equal(failRes.body.code, 'CLEANUP_INCOMPLETE')
+    assert.equal(failRes.body.qaTornDown, false)
+    assert.equal(failRes.body.snapshotDeleted, true)
+    assert.equal(failRes.body.retryCleanup, true)
+    assert.equal(failRes.body.error, QA_RETRY_COPY)
+    assert.equal(w.sessionMap.get(scenario.sessionId).status, 'closing', `${scenario.label}: session stays closing (retry card kept)`)
+    assert.equal(clock.activeTimers(), 0, `${scenario.label}: timeout timer cleared in finally`)
+    if (scenario.deckFields.qaEnabled) {
+      assert.equal(w.deckMap.get(scenario.deckId).qaCorpusStatus, 'consent_ready', 'pending Q&A status preserved on timeout')
+      assert.equal(w.deckMap.get(scenario.deckId).qaCorpusVersion, 4, 'pending Q&A version preserved on timeout')
+      assert.equal(w.deckMap.get(scenario.deckId).qaEnabled, true, 'qaEnabled preserved on timeout')
+    }
+
+    // Retry once Researcher responds promptly -> succeeds & clears timer in finally!
+    mode = 'ok'
+    const okRes = await sidRoute.DELETE({}, { params: Promise.resolve({ id: scenario.sessionId }) })
+    assert.equal(okRes.status, 200, `${scenario.label}: retry succeeds once Researcher responds`)
+    assert.equal(okRes.body.deleted, true)
+    assert.equal(okRes.body.qaTornDown, true)
+    assert.equal(w.sessionMap.get(scenario.sessionId).status, 'deleted')
+    assert.equal(clock.activeTimers(), 0, `${scenario.label}: timer cleared in finally on fast success`)
+  }
+
+  // 19c: Missing Researcher config throws before fetch -> timer still cleaned up, 0 leaked timers, 503 CLEANUP_INCOMPLETE
+  {
+    const clock = makeFakeClock()
+    const w = makeServerWorld({
+      env: { STUDIO_CLOSE_DECK_ENABLED: 'true', PUBLIC_QA_ENABLED: 'false' },
+      sessions: [{ id: 'sess-b1-nocfg', userId: OWNER_A, title: 'Timeout NoCfg', status: 'active', currentStage: 6, finalPresentationId: 'author-b1nc' }],
+      decks: [{ id: 'pub-b1nc', slug: 'slug-b1nc', userId: OWNER_A, sessionId: 'sess-b1-nocfg', sourcePresentationId: 'author-b1nc', snapshotPresentationId: 'snap-b1nc', title: 'Timeout NoCfg', slideCount: 2, visibility: 'public', version: 1, revokedAt: null, staleSnapshotIds: [], qaEnabled: false, qaCorpusStatus: 'none', qaCorpusVersion: null }],
+      layoutSnapshots: { 'snap-b1nc': { id: 'snap-b1nc', slides: [{}, {}] } },
+    })
+    const sidRoute = w.loadRoute(
+      'app/api/sessions/[id]/route.ts',
+      {
+        '@/lib/publish/service-urls': {
+          getLayoutServiceBaseUrl: () => LAYOUT_URL,
+          getPublicLayoutBaseUrl: () => LAYOUT_URL,
+          getDownloadServiceUrl: () => 'https://downloads.example.test',
+          getResearcherBaseUrl: () => { throw new Error('RESEARCHER_SERVICE_URL missing') },
+        },
+      },
+      { setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout },
+    )
+    const res = await sidRoute.DELETE({}, { params: Promise.resolve({ id: 'sess-b1-nocfg' }) })
+    assert.equal(res.status, 503)
+    assert.equal(res.body.code, 'CLEANUP_INCOMPLETE')
+    assert.equal(res.body.error, QA_RETRY_COPY)
+    assert.equal(clock.activeTimers(), 0, 'missing Researcher config leaks 0 timers')
   }
 })
 
