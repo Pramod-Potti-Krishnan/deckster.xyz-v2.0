@@ -8394,6 +8394,15 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
     messages, answeredIds: session.answeredActionsRef.current, userTurns: session.userMessages,
     sessionId: currentSessionId, locked: approvalGatesLocked,
   })
+  const studioOutlineDetailEnabled = process.env.NEXT_PUBLIC_STUDIO_OUTLINE_DETAIL_ENABLED === 'true'
+  const handleOutlineRequestChanges = useCallback(() => {
+    if (!studioOutlineDetailEnabled) return
+    if (studioPanelFocusChatHidden) setStudioPanelFocusReveal(reveal => ({ ...reveal, chat: true }))
+    setShowChat(true)
+    selectWorkspacePane('chat')
+    bringToFront('deck')
+    requestAnimationFrame(() => textareaRef.current?.focus())
+  }, [bringToFront, selectWorkspacePane, studioOutlineDetailEnabled, studioPanelFocusChatHidden])
   // PASS2B (E2E-2), two values derived at render from state already held here; both stay false unless their flag is exactly "true" (Studio shell only).
   // J1-10 (NEXT_PUBLIC_STUDIO_CHAT_EDIT_PROMPT): the last user turn is the click on "I'd like to make changes" / "Make some changes" and nothing has
   // been typed since: the composer is focused once, when that starts, and its placeholder says what to type. Nothing is sent or stored.
@@ -9743,7 +9752,8 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
           {studioStrawmanPhase === 'strawman' && <StudioStrawmanNote />}{/* STRAWMAN-STAGE (F-06, F-11): the one plain line under the strawman deck, nothing else; off, never drawn */}
           {studioOutlineCanvas && <StudioOutlineCanvas key={studioOutlineCanvas.outline.message_id}
             outline={studioOutlineCanvas.outline.payload} contextByIndex={slideContextByIndex}
-            onApprove={() => handleActionClick(studioOutlineCanvas.approve, studioOutlineCanvas.gate.message_id, studioOutlineCanvas.answerKey)} />}
+            onApprove={() => handleActionClick(studioOutlineCanvas.approve, studioOutlineCanvas.gate.message_id, studioOutlineCanvas.answerKey)}
+            {...(studioOutlineDetailEnabled ? { onRequestChanges: handleOutlineRequestChanges } : {})} />}
           </div>
         </div>
       </div>

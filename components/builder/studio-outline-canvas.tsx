@@ -13,17 +13,32 @@ interface StudioOutlineCanvasProps {
   contextByIndex?: Record<number, SlideContextItem> | null
   /** Resolves once the approval was handed over (or refused); the button is busy until then. */
   onApprove: () => unknown
+  /** Optional callback to open chat and focus the composer without sending or approving. */
+  onRequestChanges?: () => void
 }
 
 const two = (value: number) => String(value).padStart(2, "0")
 
-export function StudioOutlineCanvas({ outline, contextByIndex, onApprove }: StudioOutlineCanvasProps) {
+export function StudioOutlineCanvas({ outline, contextByIndex, onApprove, onRequestChanges }: StudioOutlineCanvasProps) {
+  const outlineDetailEnabled = process.env.NEXT_PUBLIC_STUDIO_OUTLINE_DETAIL_ENABLED === "true"
   const slides = outline.slides
   const [selected, setSelected] = useState(0)
   const [approving, setApproving] = useState(false)
   const index = Math.min(selected, slides.length - 1)
   const slide = slides[index]
   const purpose = contextByIndex?.[index]?.key_message || slide.narrative
+  const displayedPurpose = outlineDetailEnabled
+    ? (contextByIndex?.[index]?.key_message?.trim() || slide.narrative?.trim() || "")
+    : purpose
+  const slideTitle = outlineDetailEnabled
+    ? (typeof slide.title === "string" ? slide.title.trim() : "")
+    : slide.title
+  const slideType = outlineDetailEnabled && typeof slide.slide_type === "string"
+    ? slide.slide_type.trim()
+    : ""
+  const keyPoints = outlineDetailEnabled && Array.isArray(slide.key_points)
+    ? slide.key_points.map(point => (typeof point === "string" ? point.trim() : "")).filter(Boolean)
+    : []
   const audience = outline.metadata?.target_audience
   // The viewer it covers stays mounted; while covered it is inert, and exactly what this made inert is restored on unmount.
   const sectionRef = useRef<HTMLElement>(null)
@@ -39,7 +54,7 @@ export function StudioOutlineCanvas({ outline, contextByIndex, onApprove }: Stud
     try { await onApprove() } finally { setApproving(false) }
   }
   return (
-    <section ref={sectionRef} data-studio-outline-canvas="true" aria-label="Outline review">
+    <section ref={sectionRef} data-studio-outline-canvas="true" aria-label="Outline review" data-studio-outline-detail={outlineDetailEnabled ? "true" : undefined}>
       <div data-studio-outline-canvas-part="body">
         <div data-studio-outline-canvas-part="heading">
           <div>
@@ -52,10 +67,23 @@ export function StudioOutlineCanvas({ outline, contextByIndex, onApprove }: Stud
         <div data-studio-outline-canvas-part="main">
           <div data-studio-outline-canvas-part="slide" aria-live="polite">
             <span data-studio-outline-canvas-part="slide-number">Slide {two(index + 1)} / {two(slides.length)}</span>
-            <h3>{slide.title}</h3>
-            <div data-studio-outline-canvas-part="wire-lines" aria-hidden="true"><i /><i /><i /></div>
-            <div data-studio-outline-canvas-part="wire-blocks" aria-hidden="true"><i /><i /><i /></div>
-            {purpose && <p data-studio-outline-canvas-part="purpose"><Sparkles size={14} aria-hidden="true" /><span>{purpose}</span></p>}
+            {(!outlineDetailEnabled || slideTitle) && <h3>{slide.title}</h3>}
+            {outlineDetailEnabled ? (
+              <>
+                {slideType && <span data-studio-outline-canvas-part="slide-type">{slideType}</span>}
+                {keyPoints.length > 0 && (
+                  <ul data-studio-outline-canvas-part="key-points">
+                    {keyPoints.map((point, pointIndex) => <li key={pointIndex}>{point}</li>)}
+                  </ul>
+                )}
+              </>
+            ) : (
+              <>
+                <div data-studio-outline-canvas-part="wire-lines" aria-hidden="true"><i /><i /><i /></div>
+                <div data-studio-outline-canvas-part="wire-blocks" aria-hidden="true"><i /><i /><i /></div>
+              </>
+            )}
+            {displayedPurpose && <p data-studio-outline-canvas-part="purpose"><Sparkles size={14} aria-hidden="true" /><span>{displayedPurpose}</span></p>}
           </div>
           <ol data-studio-outline-canvas-part="list" aria-label="Outline slides">
             {slides.map((item, i) => (
@@ -71,9 +99,25 @@ export function StudioOutlineCanvas({ outline, contextByIndex, onApprove }: Stud
         </div>
         <div data-studio-outline-canvas-part="footer">
           <span><FileText size={13} aria-hidden="true" />Approved structure → your selected theme.</span>
-          <button type="button" data-studio-outline-canvas-part="approve" disabled={approving} aria-busy={approving || undefined} onClick={approve}>
-            Approve &amp; build<ArrowRight size={14} aria-hidden="true" />
-          </button>
+          {outlineDetailEnabled ? (
+            <div data-studio-outline-canvas-part="actions">
+              <button
+                type="button"
+                data-studio-outline-canvas-part="request-changes"
+                disabled={approving}
+                onClick={() => { if (!approving) onRequestChanges?.() }}
+              >
+                Request changes
+              </button>
+              <button type="button" data-studio-outline-canvas-part="approve" disabled={approving} aria-busy={approving || undefined} onClick={approve}>
+                Approve &amp; build<ArrowRight size={14} aria-hidden="true" />
+              </button>
+            </div>
+          ) : (
+            <button type="button" data-studio-outline-canvas-part="approve" disabled={approving} aria-busy={approving || undefined} onClick={approve}>
+              Approve &amp; build<ArrowRight size={14} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
     </section>

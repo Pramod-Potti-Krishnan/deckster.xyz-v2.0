@@ -67,3 +67,17 @@
 [data-studio-v4-shell="true"] [data-studio-director-part="outline-review-details"] > summary { color: var(--ss-muted); font-size: 10.5px; cursor: pointer; }
 [data-studio-v4-shell="true"] [data-studio-director-part="outline-review-details"] > summary:focus-visible { outline: 2px solid var(--ss-accent); outline-offset: 3px; border-radius: 4px; }
 [data-studio-v4-shell="true"] [data-studio-director-part="outline-review-deck-count"] { margin: 2px 0 0; color: var(--ss-muted); font-size: 10.5px; line-height: 1.6; }
+
+/* Piece 072 (flag NEXT_PUBLIC_STUDIO_OUTLINE_DETAIL_ENABLED): slide_type, scrollable key_points list, and Request changes beside Approve. */
+[data-studio-outline-canvas="true"][data-studio-outline-detail="true"] [data-studio-outline-canvas-part="slide-type"] { display: inline-flex; align-items: center; margin: 0 0 14px; padding: 3px 8px; border: 1px solid var(--ss-line); border-radius: 999px; background: var(--ss-soft); color: var(--ss-muted); font-size: 10px; line-height: 1.4; }
+[data-studio-outline-canvas="true"][data-studio-outline-detail="true"] [data-studio-outline-canvas-part="key-points"] { display: flex; flex-direction: column; gap: 8px; max-height: 240px; margin: 0; padding: 0 6px 0 18px; overflow-y: auto; list-style: disc; font-size: 13px; line-height: 1.55; color: var(--ss-text); overflow-wrap: anywhere; scrollbar-width: thin; }
+[data-studio-outline-canvas="true"][data-studio-outline-detail="true"] [data-studio-outline-canvas-part="actions"] { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+[data-studio-outline-canvas="true"][data-studio-outline-detail="true"] [data-studio-outline-canvas-part="request-changes"] { display: inline-flex; align-items: center; justify-content: center; min-height: 36px; padding: 8px 14px; border: 1px solid var(--ss-line); border-radius: 7px; background: var(--ss-panel); color: var(--ss-text); font-size: 12px; font-weight: 500; cursor: pointer; }
+[data-studio-outline-canvas="true"][data-studio-outline-detail="true"] [data-studio-outline-canvas-part="request-changes"]:hover { background: var(--ss-soft); }
+[data-studio-outline-canvas="true"][data-studio-outline-detail="true"] [data-studio-outline-canvas-part="request-changes"]:focus-visible { outline: 2px solid var(--ss-accent); outline-offset: 2px; }
+[data-studio-outline-canvas="true"][data-studio-outline-detail="true"] [data-studio-outline-canvas-part="request-changes"]:disabled { opacity: .6; cursor: not-allowed; }
+@container (max-width: 620px) {
+  [data-studio-outline-canvas="true"][data-studio-outline-detail="true"] [data-studio-outline-canvas-part="key-points"] { max-height: 180px; overflow-y: auto; }
+  [data-studio-outline-canvas="true"][data-studio-outline-detail="true"] [data-studio-outline-canvas-part="footer"] { position: sticky; bottom: 0; z-index: 2; background: var(--ss-surface); padding-bottom: 12px; }
+  [data-studio-outline-canvas="true"][data-studio-outline-detail="true"] [data-studio-outline-canvas-part="actions"] { width: 100%; justify-content: flex-end; }
+}
