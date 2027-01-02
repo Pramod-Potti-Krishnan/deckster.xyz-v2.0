@@ -9,6 +9,23 @@ function isCloseDeckServerEnabled(): boolean {
   return process.env.STUDIO_CLOSE_DECK_ENABLED === 'true';
 }
 
+function hasCloseDeckRequestHeader(req: NextRequest | null | undefined): boolean {
+  const headers = (req as { headers?: Headers | Record<string, unknown> } | null | undefined)?.headers;
+  if (!headers) return false;
+  let raw: unknown = null;
+  if (typeof (headers as Headers).get === 'function') {
+    raw = (headers as Headers).get('x-studio-close-deck');
+  } else if (typeof headers === 'object') {
+    for (const [k, v] of Object.entries(headers)) {
+      if (k.toLowerCase() === 'x-studio-close-deck') {
+        raw = v;
+        break;
+      }
+    }
+  }
+  return typeof raw === 'string' && raw.trim() === '1';
+}
+
 /**
  * GET /api/sessions/[id]
  * Fetch a specific session with all messages
@@ -465,6 +482,16 @@ export async function DELETE(
         snapshotDeleted: true,
         qaTornDown: true,
       });
+    }
+
+    if (hasCloseDeckRequestHeader(req)) {
+      return NextResponse.json(
+        {
+          error: 'Deck deletion requires an updated server. Please try again later.',
+          code: 'CLOSE_DECK_UNAVAILABLE',
+        },
+        { status: 503 }
+      );
     }
 
     // Soft delete by setting status to 'deleted'

@@ -49,7 +49,8 @@ export async function GET(req: NextRequest) {
     sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
 
     // Fetch sessions (when STUDIO_CLOSE_DECK_ENABLED is on, include `closing` rows in the owner list for retry without restoring access)
-    const includeClosing = isStudioCloseDeckEnabled() && status === 'active';
+    const closeDeckEnabled = isStudioCloseDeckEnabled();
+    const includeClosing = closeDeckEnabled && status === 'active';
     const statusWhere = includeClosing ? { in: ['active', 'closing'] } : (status as string);
     const sessions = await prisma.chatSession.findMany({
       where: {
@@ -58,6 +59,7 @@ export async function GET(req: NextRequest) {
         // Exclude old empty sessions that clutter the UI
         NOT: {
           AND: [
+            ...(closeDeckEnabled ? [{ status: { not: 'closing' } }] : []),
             { lastMessageAt: null },
             { createdAt: { lt: sevenDaysAgo } }
           ]
@@ -107,9 +109,10 @@ export async function GET(req: NextRequest) {
     });
 
     // PL-70 B3a: off (both flags unset) returns the same rows without a read; shadow compares and logs a closed reason only; enforce takes the pointer fields from DeckBinding only
-    const activeOnly = includeClosing ? sessions.filter((row) => row.status !== 'closing') : sessions;
+    const redactClosing = closeDeckEnabled && (includeClosing || status === 'closing');
+    const activeOnly = redactClosing ? sessions.filter((row) => row.status !== 'closing') : sessions;
     const boundActive = await applyDeckBindingsToSessionList(prisma, user.id, activeOnly, process.env.NEXT_PUBLIC_LAYOUT_SERVICE_URL ?? ''); // PL-70 B3a
-    const listedSessions = includeClosing
+    const listedSessions = redactClosing
       ? (() => {
           const boundById = new Map(boundActive.map((row) => [row.id, row]));
           return sessions.map((row) =>
