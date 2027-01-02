@@ -351,8 +351,10 @@ export interface ComposeJobFailsafeController<TJob extends ComposeFailsafeJob> {
   restore(): Promise<void>
   /** Call on a timer with the page's current viewer API; re-adds in-deck placeholders after a viewer (re)load. */
   onViewerApi(api: ComposeFailsafeViewerApi | null): Promise<void>
+  /** Piece 069: allocate a unified monotonic sequence number for a job's status polls & refreshes. */
+  nextPollSeq(jobId: string): number
   /** Piece 069: feed a status poll (or ledger row) with sequence & optional Director heartbeat into the failsafe. */
-  reportStatusPoll(poll: ComposeJobStatusPollInput): void
+  reportStatusPoll(poll: ComposeJobStatusPollInput): ComposeJobHeartbeatEffect['kind'] | void
   /** Piece 069: explicit user-triggered status refresh (no automatic paid retry). */
   refreshJobStatus(jobId: string): Promise<void>
   dismiss(jobId: string): void
@@ -376,6 +378,7 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
   const refineRecoveryEnabled = deps.refineRecoveryEnabled ?? STUDIO_REFINE_RECOVERY_ENABLED
   const heartbeatRecoveryEnabled = deps.heartbeatRecoveryEnabled ?? STUDIO_JOB_HEARTBEAT_RECOVERY_ENABLED
   const heartbeatStates = new Map<string, ComposeJobHeartbeatState>()
+  const pollSeqByJob = new Map<string, number>()
   const staleConfirmTimers = new Map<string, unknown>()
   const refreshedLateBuilt = new Set<string>()
   const readRecords = () => readComposeJobRecords(deps.storage, key, { allowRefine: refineRecoveryEnabled })
@@ -774,6 +777,13 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
     } as TJob
   }
 
+  function nextPollSeq(jobId: string): number {
+    const prev = Math.max(pollSeqByJob.get(jobId) ?? 0, heartbeatStates.get(jobId)?.lastSeq ?? 0)
+    const next = prev + 1
+    pollSeqByJob.set(jobId, next)
+    return next
+  }
+
   function clearStaleConfirmTimer(jobId: string) {
     const handle = staleConfirmTimers.get(jobId)
     if (handle != null) {
@@ -782,7 +792,14 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
     }
   }
 
-  function applyHeartbeatEffect(jobId: string, state: ComposeJobHeartbeatState, effect: ComposeJobHeartbeatEffect, realSlideId?: string | null) {
+  function applyHeartbeatEffect(
+    jobId: string,
+    prevTerminal: ComposeJobHeartbeatState['terminal'],
+    state: ComposeJobHeartbeatState,
+    effect: ComposeJobHeartbeatEffect,
+    realSlideId?: string | null,
+    poll?: ComposeJobStatusPollInput,
+  ) {
     heartbeatStates.set(jobId, state)
     if (effect.kind === 'ignore') return
     const currentJob = deps.getJobs()[jobId]
@@ -790,6 +807,9 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
       clearStaleConfirmTimer(jobId)
       if (refreshedLateBuilt.has(jobId)) return
       refreshedLateBuilt.add(jobId)
+      // Live poller owns normal live built completion (selection restore + foundById + single reload).
+      // Only trigger failsafe late-built cleanup/refresh when completing after unknown_stopped or outside live poller.
+      if (poll?.handledByLivePoller && prevTerminal !== 'unknown_stopped') return
       deps.disarmJob(jobId)
       if (currentJob) {
         if ((currentJob.kind ?? 'compose') === 'refine') {
@@ -816,6 +836,36 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
       }
       return
     }
+    if (effect.kind === 'resume_waiting_live') {
+      clearStaleConfirmTimer(jobId)
+      const resumedJob: TJob = {
+        ...currentJob,
+        status: 'building',
+        errors: undefined,
+        recovery_state: undefined,
+        ...(effect.stageLabel ? { lastProgressText: effect.stageLabel } : {}),
+      }
+      deps.setJobs(previous => {
+        const cur = previous[jobId]
+        if (!cur) return previous
+        return {
+          ...previous,
+          [jobId]: {
+            ...cur,
+            status: 'building',
+            errors: undefined,
+            recovery_state: undefined,
+            ...(effect.stageLabel ? { lastProgressText: effect.stageLabel } : {}),
+          },
+        }
+      })
+      if (entry) {
+        entry.lastLifeAt = deps.now()
+        schedule(jobId)
+      }
+      deps.armJob(resumedJob)
+      return
+    }
     if (effect.kind === 'confirm_stale_once') {
       clearStaleConfirmTimer(jobId)
       const isOwner = deps.captureOwner()
@@ -826,7 +876,7 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
           if (disposed || !isOwner() || !liveJob || liveJob.status !== 'building') return
           const sessionId = String(liveJob.request.session_id ?? deps.sessionId)
           const presId = liveJob.target_presentation_id ?? deps.presentationId
-          const confirmSeq = (heartbeatStates.get(jobId)?.lastSeq ?? 0) + 1
+          const confirmSeq = nextPollSeq(jobId)
           try {
             const response = await deps.fetchJson(buildSlideComposeJobStatusPath({ jobId, sessionId, presentationId: presId }))
             const body = response.status === 404 || !response.ok ? null : await response.json().catch(() => null)
@@ -862,20 +912,43 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
     }
     if (effect.kind === 'terminal_error') {
       clearStaleConfirmTimer(jobId)
-      if (currentJob.status !== 'building') return
       const isRefine = refineRecoveryEnabled && (currentJob.kind ?? 'compose') === 'refine'
+      if (prevTerminal === 'unknown_stopped') {
+        deps.disarmJob(currentJob.job_id)
+        deps.setJobs(previous => {
+          const cur = previous[currentJob.job_id]
+          if (!cur) return previous
+          return {
+            ...previous,
+            [currentJob.job_id]: {
+              ...cur,
+              status: 'error',
+              recovery_state: 'confirmed_failure',
+              errors: effect.errors,
+            },
+          }
+        })
+        if (isRefine) {
+          const api = deps.getViewerApi()
+          if (api?.refineOverlayClear) void Promise.resolve(api.refineOverlayClear(currentJob.job_id)).catch(() => undefined)
+        }
+        return
+      }
+      if (currentJob.status !== 'building') return
+      if (poll?.handledByLivePoller) return
       if (isRefine) failRefine(currentJob, effect.errors, 'confirmed_failure')
       else fail(currentJob, effect.errors)
     }
   }
 
-  function reportStatusPoll(poll: ComposeJobStatusPollInput) {
+  function reportStatusPoll(poll: ComposeJobStatusPollInput): ComposeJobHeartbeatEffect['kind'] | void {
     if (disposed || !heartbeatRecoveryEnabled) return
     const currentJob = deps.getJobs()[poll.jobId]
     const existingState = heartbeatStates.get(poll.jobId)
     if (!currentJob && !existingState) return
     const expectedSession = existingState?.sessionId ?? String(currentJob?.request?.session_id ?? deps.sessionId)
     if (poll.sessionId !== expectedSession) return
+    pollSeqByJob.set(poll.jobId, Math.max(pollSeqByJob.get(poll.jobId) ?? 0, poll.seq))
     const acceptedAt = existingState?.acceptedAt ?? tracked.get(poll.jobId)?.acceptedAt ?? restoredAcceptedAt.get(poll.jobId) ?? deps.now()
     const prevState = existingState ?? createComposeJobHeartbeatState(expectedSession, poll.jobId, acceptedAt)
     const now = deps.now()
@@ -907,7 +980,8 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
       isStaleConfirmation: poll.isStaleConfirmation,
       explicitRefresh: poll.explicitRefresh,
     })
-    applyHeartbeatEffect(poll.jobId, reduced.state, reduced.effect, realSlideId)
+    applyHeartbeatEffect(poll.jobId, prevState.terminal, reduced.state, reduced.effect, realSlideId, poll)
+    return reduced.effect.kind
   }
 
   function handleHeartbeatCeiling(job: TJob) {
@@ -939,7 +1013,7 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
     const isOwner = deps.captureOwner()
     const sessionId = String(job.request.session_id ?? deps.sessionId)
     const presId = job.target_presentation_id ?? deps.presentationId
-    const nextSeq = (heartbeatStates.get(jobId)?.lastSeq ?? 0) + 1
+    const nextSeq = nextPollSeq(jobId)
     try {
       const response = await deps.fetchJson(buildSlideComposeJobStatusPath({ jobId, sessionId, presentationId: presId }))
       const body = response.status === 404 || !response.ok ? null : await response.json().catch(() => null)
@@ -957,11 +1031,12 @@ export function createComposeJobFailsafe<TJob extends ComposeFailsafeJob>(
     for (const handle of staleConfirmTimers.values()) deps.clearTimer(handle)
     staleConfirmTimers.clear()
     heartbeatStates.clear()
+    pollSeqByJob.clear()
     tracked.clear()
     debt.clear()
   }
 
-  return { sync, restore, onViewerApi, reportStatusPoll, refreshJobStatus, dismiss, dispose }
+  return { sync, restore, onViewerApi, nextPollSeq, reportStatusPoll, refreshJobStatus, dismiss, dispose }
 }
 
 /** Piece 069 (NEXT_PUBLIC_STUDIO_JOB_HEARTBEAT_RECOVERY_ENABLED): Director heartbeat payload & sequence-gated reducer. */
@@ -986,6 +1061,7 @@ export interface ComposeJobStatusPollInput {
   body: unknown
   isStaleConfirmation?: boolean
   explicitRefresh?: boolean
+  handledByLivePoller?: boolean
 }
 
 export interface ComposeJobHeartbeatState {
@@ -1015,6 +1091,7 @@ export interface ComposeJobHeartbeatEvent {
 export type ComposeJobHeartbeatEffect =
   | { kind: 'ignore' }
   | { kind: 'keep_waiting_live'; stageLabel: string | null }
+  | { kind: 'resume_waiting_live'; stageLabel: string | null }
   | { kind: 'confirm_stale_once'; delayMs: number }
   | { kind: 'stop_waiting_unknown'; message: string }
   | { kind: 'terminal_error'; errors: string[] }
@@ -1116,6 +1193,19 @@ export function reduceComposeJobHeartbeatState(
     }
   }
   if (state.terminal === 'unknown_stopped') {
+    if (event.explicitRefresh && event.status === 'building' && event.heartbeat?.alive && event.now < state.acceptedAt + COMPOSE_JOB_FAILSAFE_MAX_MS) {
+      return {
+        state: {
+          ...state,
+          lastSeq: event.seq,
+          terminal: null,
+          stalePendingConfirm: false,
+          confirmDueAt: null,
+          lastHeartbeat: event.heartbeat,
+        },
+        effect: { kind: 'resume_waiting_live', stageLabel: event.heartbeat.stage_label },
+      }
+    }
     return { state: { ...state, lastSeq: event.seq }, effect: { kind: 'ignore' } }
   }
   // Missing status (404): replace spinner visibly; late built still allowed to refresh once.
@@ -1161,6 +1251,13 @@ export function reduceComposeJobHeartbeatState(
     return {
       state: { ...state, lastSeq: event.seq, stalePendingConfirm: true, confirmDueAt: event.now + delayMs, lastHeartbeat: hb },
       effect: { kind: 'confirm_stale_once', delayMs },
+    }
+  }
+  const confirmDue = state.confirmDueAt == null || event.now >= state.confirmDueAt
+  if (!event.isStaleConfirmation && !confirmDue) {
+    return {
+      state: { ...state, lastSeq: event.seq, lastHeartbeat: hb },
+      effect: { kind: 'ignore' },
     }
   }
   return {

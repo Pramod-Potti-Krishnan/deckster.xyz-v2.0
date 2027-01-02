@@ -298,6 +298,8 @@ export function SlideThumbnailStrip({
   const safeSlideMenuEnabled = process.env.NEXT_PUBLIC_STUDIO_SAFE_SLIDE_MENU_ENABLED === 'true'
   const refineRecoveryEnabled = process.env.NEXT_PUBLIC_STUDIO_COMPOSE_JOB_FAILSAFE_ENABLED === 'true'
     && process.env.NEXT_PUBLIC_STUDIO_REFINE_RECOVERY_ENABLED === 'true'
+  const jobHeartbeatRecoveryEnabled = process.env.NEXT_PUBLIC_STUDIO_COMPOSE_JOB_FAILSAFE_ENABLED === 'true'
+    && process.env.NEXT_PUBLIC_STUDIO_JOB_HEARTBEAT_RECOVERY_ENABLED === 'true'
   const isVertical = orientation === 'vertical'
   const hasCrudActions = onDuplicateSlide || onDeleteSlide || onChangeLayout || onReorderSlides || (safeSlideMenuEnabled && Boolean(onRefineSlide))
 
@@ -389,6 +391,11 @@ export function SlideThumbnailStrip({
               <button type="button" data-compose-failsafe-action="retry" aria-label={`Retry slide ${visualNumber}`}
                 onClick={() => job.onRetry?.(job.jobId)}
                 className="rounded px-1.5 py-0.5 text-red-700 hover:bg-red-100 focus:outline-none focus:ring-2 focus:ring-purple-500">Retry</button>
+            )}
+            {jobHeartbeatRecoveryEnabled && !job.onRetry && job.onCheckAgain && (
+              <button type="button" data-compose-failsafe-action="refresh-status" aria-label={`Refresh status for slide ${visualNumber}`}
+                onClick={() => job.onCheckAgain?.(job.jobId)}
+                className="rounded px-1.5 py-0.5 text-indigo-700 hover:bg-indigo-100 focus:outline-none focus:ring-2 focus:ring-purple-500">Refresh status</button>
             )}
             <button type="button" data-compose-failsafe-action="dismiss" aria-label={`Dismiss failed slide ${visualNumber}`}
               onClick={() => job.onDismiss?.(job.jobId)}
@@ -814,12 +821,14 @@ export function SlideThumbnailStrip({
             </DropdownMenu>
           )}
         </div>
-        {refineRecoveryEnabled && refineJob?.status === 'error' ? (
+        {(refineRecoveryEnabled || (jobHeartbeatRecoveryEnabled && refineJob?.recoveryState === 'unknown' && !refineJob?.onRetry)) && refineJob?.status === 'error' ? (
           <div data-refine-recovery-bar="true" className="flex flex-wrap items-center gap-1 px-1.5 pb-1.5 text-[10px] font-medium">
-            {STUDIO_THUMBNAILS
-              ? <ThumbnailFailureDetails slideNumber={visualNumber} kind="refine" reason={refineJob.errors?.filter(Boolean).join('; ') || 'Refinement failed'} />
-              : <span className="text-red-700">Refine failed</span>}
-            {refineJob.recoveryState === 'confirmed_failure' && refineJob.onRetry && (
+            {jobHeartbeatRecoveryEnabled && refineJob.failureCaption === 'Progress unknown. Check the deck before retrying.' && !refineJob.onRetry
+              ? <span data-heartbeat-unknown-caption="true" className="text-red-700">{refineJob.failureCaption}</span>
+              : STUDIO_THUMBNAILS
+                ? <ThumbnailFailureDetails slideNumber={visualNumber} kind="refine" reason={refineJob.errors?.filter(Boolean).join('; ') || 'Refinement failed'} />
+                : <span className="text-red-700">Refine failed</span>}
+            {refineRecoveryEnabled && refineJob.recoveryState === 'confirmed_failure' && refineJob.onRetry && (
               <button
                 type="button"
                 data-refine-recovery-action="retry"
@@ -838,7 +847,7 @@ export function SlideThumbnailStrip({
                 onClick={(e) => { e.stopPropagation(); refineJob.onCheckAgain?.(refineJob.jobId) }}
                 className="rounded px-1.5 py-0.5 text-indigo-700 hover:bg-indigo-100 focus:outline-none focus:ring-2 focus:ring-purple-500"
               >
-                Check again
+                {jobHeartbeatRecoveryEnabled && refineJob.failureCaption === 'Progress unknown. Check the deck before retrying.' && !refineJob.onRetry ? 'Refresh status' : 'Check again'}
               </button>
             )}
             {refineJob.onDismiss && (

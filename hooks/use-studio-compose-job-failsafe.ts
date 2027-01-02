@@ -92,8 +92,12 @@ export function useStudioComposeJobFailsafe<TJob extends ComposeFailsafeJob>(opt
     })
   }, [])
 
+  const nextPollSeq = useCallback((jobId: string) => {
+    return controllerRef.current?.nextPollSeq(jobId) ?? 0
+  }, [])
+
   const reportStatusPoll = useCallback((poll: ComposeJobStatusPollInput) => {
-    controllerRef.current?.reportStatusPoll(poll)
+    return controllerRef.current?.reportStatusPoll(poll)
   }, [])
 
   const refreshJobStatus = useCallback((jobId: string) => {
@@ -103,5 +107,5 @@ export function useStudioComposeJobFailsafe<TJob extends ComposeFailsafeJob>(opt
   const decorate = useCallback(<TCard extends ComposeFailsafeCard>(card: TCard, job: TJob | undefined): TCard =>
     decorateComposeJobCard(card, job, { enabled, onDismiss: dismiss }), [enabled, dismiss])
 
-  return { decorate, dismiss, reportStatusPoll, refreshJobStatus }
+  return { decorate, dismiss, nextPollSeq, reportStatusPoll, refreshJobStatus }
 }

@@ -559,12 +559,10 @@ await check('069-D1 regression: 3s polls before confirmDueAt do NOT stop early, 
 
   // Controller + unified nextPollSeq check: after confirmation timer runs and gets alive=true, next poller tick using nextPollSeq is NOT dropped!
   const clock = makeClock(1_700_000_000_000)
-  const h = makeControllerHarness(lib, {
-    clock,
-    fetchImpl: async () => answer(200, directorStatusBody('job-seq', 'building', {
-      heartbeat: directorHeartbeat({ alive: true, interval_s: 10.0, age_s: 1.0, stage_label: 'Recovered live' }),
-    })),
-  })
+  const h = makeControllerHarness(lib, { clock })
+  h.outcomes['job-seq'] = answer(200, directorStatusBody('job-seq', 'building', {
+    heartbeat: directorHeartbeat({ alive: true, interval_s: 10.0, age_s: 1.0, stage_label: 'Recovered live' }),
+  }))
   assert.equal(typeof h.controller.nextPollSeq, 'function', 'controller exposes unified nextPollSeq')
   h.register(makeJob('job-seq'))
   const s1 = h.controller.nextPollSeq('job-seq')
@@ -786,8 +784,8 @@ await check('069-D3 regression: refreshJobStatus after unknown_stopped updates t
 
   // Case A: unknown_stopped -> refreshJobStatus receives confirmed terminal error -> replaces Progress unknown with confirmed failure & re-enables Retry
   const clockA = makeClock()
-  let nextRespA = answer(200, directorStatusBody('job-d3-err', 'building', { heartbeat: directorHeartbeat({ alive: false, interval_s: 5.0 }) }))
-  const hA = makeControllerHarness(lib, { clock: clockA, fetchImpl: async () => nextRespA })
+  const hA = makeControllerHarness(lib, { clock: clockA })
+  hA.outcomes['job-d3-err'] = answer(200, directorStatusBody('job-d3-err', 'building', { heartbeat: directorHeartbeat({ alive: false, interval_s: 5.0 }) }))
   hA.register(makeJob('job-d3-err'))
   hA.controller.reportStatusPoll({
     sessionId: SESSION, jobId: 'job-d3-err', seq: 1, status: 200,
@@ -797,7 +795,7 @@ await check('069-D3 regression: refreshJobStatus after unknown_stopped updates t
   assert.equal(hA.state.jobs['job-d3-err'].errors?.[0], EXACT_UNKNOWN_MSG, 'entered unknown_stopped')
   const failsBefore = hA.failed.length
 
-  nextRespA = answer(200, directorStatusBody('job-d3-err', 'error', { errors: ['Slide Builder rejected layout'] }))
+  hA.outcomes['job-d3-err'] = answer(200, directorStatusBody('job-d3-err', 'error', { errors: ['Slide Builder rejected layout'] }))
   await hA.controller.refreshJobStatus('job-d3-err')
   assert.equal(hA.state.jobs['job-d3-err'].status, 'error')
   assert.equal(hA.state.jobs['job-d3-err'].recovery_state, 'confirmed_failure', '069-D3: confirmed error updates recovery_state')
@@ -813,8 +811,8 @@ await check('069-D3 regression: refreshJobStatus after unknown_stopped updates t
 
   // Case B: unknown_stopped -> refreshJobStatus receives building + alive:true under 25m ceiling -> resumes active building & re-arms poller!
   const clockB = makeClock()
-  let nextRespB = answer(200, directorStatusBody('job-d3-live', 'building', { heartbeat: directorHeartbeat({ alive: false, interval_s: 5.0 }) }))
-  const hB = makeControllerHarness(lib, { clock: clockB, fetchImpl: async () => nextRespB })
+  const hB = makeControllerHarness(lib, { clock: clockB })
+  hB.outcomes['job-d3-live'] = answer(200, directorStatusBody('job-d3-live', 'building', { heartbeat: directorHeartbeat({ alive: false, interval_s: 5.0 }) }))
   hB.register(makeJob('job-d3-live'))
   hB.controller.reportStatusPoll({
     sessionId: SESSION, jobId: 'job-d3-live', seq: 1, status: 200,
@@ -824,7 +822,7 @@ await check('069-D3 regression: refreshJobStatus after unknown_stopped updates t
   assert.equal(hB.state.jobs['job-d3-live'].status, 'error', 'entered unknown_stopped')
   const armedBefore = hB.armed.length
 
-  nextRespB = answer(200, directorStatusBody('job-d3-live', 'building', {
+  hB.outcomes['job-d3-live'] = answer(200, directorStatusBody('job-d3-live', 'building', {
     heartbeat: directorHeartbeat({ alive: true, interval_s: 10.0, age_s: 1.0, stage_label: 'Building slide 2' }),
   }))
   await hB.controller.refreshJobStatus('job-d3-live')
@@ -852,7 +850,7 @@ await check('069-D4 regression: normal live built/error polls with handledByLive
   })
   assert.equal(effBuilt, 'built_refresh_once')
   assert.ok(h.state.jobs['job-live-built'], '069-D4: live built poll does NOT prematurely delete job before startSlideComposePoller handles selection/foundById')
-  assert.equal(h.lateBuilt.length, 0, '069-D4: live built poll does NOT fire duplicate onLateBuiltRefresh reload')
+  assert.equal(h.lateBuiltRefreshes.length, 0, '069-D4: live built poll does NOT fire duplicate onLateBuiltRefresh reload')
   assert.equal(h.disarmed.length, 0, '069-D4: live built poll does NOT disarm before foundById check')
 
   // Later stale building poll after live built is STILL ignored (terminal built wins!)

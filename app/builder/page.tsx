@@ -1358,7 +1358,8 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
   const jobHeartbeatRecoveryActive = STUDIO_COMPOSE_JOB_FAILSAFE_ENABLED && STUDIO_JOB_HEARTBEAT_RECOVERY_ENABLED
   const refineRecoveryActionInFlightRef = useRef<Set<string>>(new Set())
   const slideComposePollSeqRef = useRef<Record<string, number>>({})
-  const composeFailsafeReportStatusPollRef = useRef<((poll: ComposeJobStatusPollInput) => void) | null>(null)
+  const composeFailsafeNextPollSeqRef = useRef<((jobId: string) => number) | null>(null)
+  const composeFailsafeReportStatusPollRef = useRef<((poll: ComposeJobStatusPollInput) => string | void) | null>(null)
   const [slideComposePanelEvent, setSlideComposePanelEvent] = useState<SlideComposePanelEvent | null>(null)
   const slideComposerPresentationRef = useRef<{
     presentationUrl: string | null
@@ -1630,7 +1631,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
       if (requestSessionId) {
         try {
           const pollSeq = jobHeartbeatRecoveryActive
-            ? ((slideComposePollSeqRef.current[jobId] ?? 0) + 1)
+            ? (composeFailsafeNextPollSeqRef.current?.(jobId) || ((slideComposePollSeqRef.current[jobId] ?? 0) + 1))
             : 0
           if (jobHeartbeatRecoveryActive) slideComposePollSeqRef.current[jobId] = pollSeq
           const response = await fetch(buildSlideComposeJobStatusPath({
@@ -1642,13 +1643,15 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
           const rawBody = response.ok ? await response.json().catch(() => null) : null
           if (!isCurrentOwner()) return
           if (jobHeartbeatRecoveryActive) {
-            composeFailsafeReportStatusPollRef.current?.({
+            const hbEffect = composeFailsafeReportStatusPollRef.current?.({
               sessionId: requestSessionId,
               jobId,
               seq: pollSeq,
               status: response.status,
               body: rawBody,
+              handledByLivePoller: true,
             })
+            if (hbEffect === 'stop_waiting_unknown') return
           }
           if (response.ok) {
             const recovered = normalizeSlideComposeJobRecoveryResult(rawBody)
@@ -5352,6 +5355,7 @@ function AuthenticatedBuilderContent({ authScopeUserId }: { authScopeUserId: str
         }
       : {}),
   })
+  composeFailsafeNextPollSeqRef.current = jobHeartbeatRecoveryActive ? composeFailsafe.nextPollSeq : null
   composeFailsafeReportStatusPollRef.current = jobHeartbeatRecoveryActive ? composeFailsafe.reportStatusPoll : null
 
   const slideComposeThumbnailJobs = useMemo<SlideComposeThumbnailJob[]>(
