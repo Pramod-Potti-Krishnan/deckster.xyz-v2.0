@@ -29,6 +29,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { createEnvironment, installHostNetworkGuard } from './studio-chat-harness/fake-env.mjs'
 import { esmPackages, lucideStub } from './studio-chat-harness/esm-packages.mjs'
+import { stripVersionCheck060D2Idempotent } from './studio-060-version-check-strip.mjs'
 
 const cleanGitEnv = () => Object.fromEntries(
   Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')),
@@ -51,6 +52,7 @@ const gitShow = (rev, rel) => execFileSync('git', ['show', `${rev}:${rel}`], {
 const releaseNetwork = installHostNetworkGuard(net, dns)
 
 const BASE_COMMIT = '48103823180a71a4e2b4afdc4d36905eb262e0b3'
+const JOIN_1B_MID_COMMIT = '87c12f57700f10db17db975e67ea5bdcce3475ee'
 const UAT_BASELINE_COMMIT = '7ef141be02870c413b59741cc9b38240e73528fd'
 const VIEWER_PATH = 'components/presentation-viewer.tsx'
 const ADD_SLIDE_V2_PATH = 'components/studio-add-slide-v2.tsx'
@@ -1455,26 +1457,28 @@ await check('exact wording "Restore previous deck", strict NEXT_PUBLIC_STUDIO_SA
     )
   }
 
-  // app/builder/page.tsx and lib/studio-version-history-v2.ts MUST stay byte-identical to base 48103823
-  assert.equal(readFile(PAGE_PATH), gitShow(BASE_COMMIT, PAGE_PATH), 'app/builder/page.tsx must NOT be touched by Piece 062 Studio half')
-  assert.equal(readFile(VH_LIB_PATH), gitShow(BASE_COMMIT, VH_LIB_PATH), 'lib/studio-version-history-v2.ts must remain untouched (V2 left alone)')
+  // app/builder/page.tsx and lib/studio-version-history-v2.ts MUST stay byte-identical to join-studio-1b-mid base 87c12f57
+  assert.equal(readFile(PAGE_PATH), gitShow(JOIN_1B_MID_COMMIT, PAGE_PATH), 'app/builder/page.tsx must NOT be touched by Piece 062 Studio half')
+  assert.equal(readFile(VH_LIB_PATH), gitShow(JOIN_1B_MID_COMMIT, VH_LIB_PATH), 'lib/studio-version-history-v2.ts must remain untouched (V2 left alone)')
 })
 
-await check('studio-062-safe-refine-strip.mjs recovers 48103823 byte-for-byte for all 3 files and catches drift/duplication', async () => {
+await check('studio-062-safe-refine-strip.mjs recovers 87c12f57 (and 48103823 via 060 D2) byte-for-byte for all 3 files and catches drift/duplication', async () => {
   const strip062 = await import('./studio-062-safe-refine-strip.mjs')
   assert.equal(typeof strip062.stripSafeRefine062, 'function')
   assert.equal(typeof strip062.stripSafeRefine062Later, 'function')
 
   for (const rel of [VIEWER_PATH, ADD_SLIDE_V2_PATH, SLIDE_GEN_PANEL_PATH]) {
+    const joinBaseText = gitShow(JOIN_1B_MID_COMMIT, rel)
     const baseText = gitShow(BASE_COMMIT, rel)
     const cur = readFile(rel)
     const peeled = strip062.stripSafeRefine062(rel, cur)
-    assert.equal(peeled, baseText, `stripSafeRefine062(${rel}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
+    assert.equal(peeled, joinBaseText, `stripSafeRefine062(${rel}) must recover ${JOIN_1B_MID_COMMIT.slice(0, 8)} byte-for-byte`)
+    assert.equal(stripVersionCheck060D2Idempotent(rel, peeled), baseText, `stripVersionCheck060D2Idempotent(stripSafeRefine062(${rel})) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
     assert.throws(() => strip062.stripSafeRefine062(rel, peeled), { code: 'ERR_ASSERTION' }, `strict stripSafeRefine062(${rel}) must throw on 2nd pass`)
-    assert.equal(strip062.stripSafeRefine062Later(rel, cur), baseText, `stripSafeRefine062Later(${rel}) must recover ${BASE_COMMIT.slice(0, 8)} byte-for-byte`)
-    assert.equal(strip062.stripSafeRefine062Later(rel, baseText), baseText, `stripSafeRefine062Later(${rel}) must be idempotent on base`)
+    assert.equal(strip062.stripSafeRefine062Later(rel, cur), joinBaseText, `stripSafeRefine062Later(${rel}) must recover ${JOIN_1B_MID_COMMIT.slice(0, 8)} byte-for-byte`)
+    assert.equal(strip062.stripSafeRefine062Later(rel, joinBaseText), joinBaseText, `stripSafeRefine062Later(${rel}) must be idempotent on base`)
     const sentinel = '\n// unrelated-062-sentinel\n'
-    assert.equal(strip062.stripSafeRefine062Later(rel, cur + sentinel), baseText + sentinel, `stripSafeRefine062Later(${rel}) must preserve unrelated edits`)
+    assert.equal(strip062.stripSafeRefine062Later(rel, cur + sentinel), joinBaseText + sentinel, `stripSafeRefine062Later(${rel}) must preserve unrelated edits`)
 
     // Altered & doubled hunk must fail
     const [firstAfter] = strip062.SAFE_REFINE_062_PAIRS[rel][0]
